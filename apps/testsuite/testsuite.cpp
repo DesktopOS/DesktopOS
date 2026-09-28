@@ -142,6 +142,15 @@ int testAmdGpuNative();
 // logger.
 static void debugf(const char *format, ...) __attribute__((format(printf, 1, 2)));
 
+// The build's scratch data volume is found by the identity in its boot settings. A physical PC
+// can also have a persistent volume labeled Data, so its mount point need not be /Volumes/Data.
+static std::string testDataRoot;
+static std::string testDataSource;
+
+static std::string onTestData(std::string_view suffix) {
+  return testDataRoot + std::string(suffix);
+}
+
 static void debugf(const char *format, ...) {
   if (!desktop::base::logEnabled(desktop::base::LogLevel::kDebug)) {
     return;
@@ -5122,7 +5131,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       // launcher gives a child whatever descriptors 0, 1 and 2 have become, so builtins, compound
       // commands and external commands all redirect the same way. The test creates the directory
       // before the shell starts.
-      "dir=/Volumes/Data/redirection; "
+      "dir=\"$DESKTOP_TEST_DATA_ROOT/redirection\"; "
       "print -- one > $dir/out; print -- two >> $dir/out; "
       // Two reads under one redirection: a compound command run in this shell, so they share the
       // descriptor and the second continues where the first stopped.
@@ -5205,7 +5214,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "print -- stage-rejected:$?; "
       "print -- redir-last");
 
-  auto environment = request.initEnvironment(5);
+  auto environment = request.initEnvironment(6);
   environment.set(0, "PATH=/Desktop/Apps");
   // A HOME deliberately different from where the shell starts, which makes the check above
   // meaningful, since zsh prefers $HOME when it cannot tell the two apart.
@@ -5213,6 +5222,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   environment.set(2, "TERM=dumb");
   environment.set(3, "DESKTOP_ZSH_TEST=passed");
   environment.set(4, "PWD=/Desktop");
+  const std::string dataRootVariable = "DESKTOP_TEST_DATA_ROOT=" + testDataRoot;
+  environment.set(5, dataRootVariable.c_str());
   request.handles.standardIn = desktop::base::ChannelRef(input);
   request.handles.standardOut = desktop::base::ChannelRef(output);
 
@@ -5242,22 +5253,21 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
 }
 
 // Where the script's redirection cases write. Created here rather than by the shell, so the test is
-// of redirection and not of whichever toybox command would create it, and cleaned first since the
-// volume persists across boots.
-constexpr const char *kRedirectionDirectory = "/Volumes/Data/redirection";
-
+// of redirection and not of whichever toybox command would create it. Cleaned first in case the
+// scratch volume kept files from another boot.
 static void clearRedirectionDirectory() {
+  const auto directory = onTestData("/redirection");
   for (const char *name : {"out", "appended", "errors", "merged", "copied", "session", "here"}) {
-    unlink((std::string(kRedirectionDirectory) + "/" + name).c_str());
+    unlink((directory + "/" + name).c_str());
   }
-  rmdir(kRedirectionDirectory);
+  rmdir(directory.c_str());
 }
 
 static int useZsh() {
   debugf("Running a foreground zsh command script through the Loader:\n");
 
   clearRedirectionDirectory();
-  if (mkdir(kRedirectionDirectory, 0755)) {
+  if (mkdir(onTestData("/redirection").c_str(), 0755)) {
     debugf("  making somewhere for the shell to redirect into said errno %d.\n", errno);
     return 1;
   }
@@ -5784,7 +5794,8 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
   auto environment = request.initEnvironment(3);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "TERM=dumb");
-  environment.set(2, "TMPDIR=/Volumes/Data/toys");
+  const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
+  environment.set(2, temporaryDirectory.c_str());
   request.handles.standardOut = desktop::base::ChannelRef(output);
   request.handles.standardError = desktop::base::ChannelRef(errors);
 
@@ -6573,7 +6584,8 @@ toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::
   auto environment = request.initEnvironment(3);
   environment.set(0, "PATH=/Desktop/Apps");
   environment.set(1, "TERM=xterm-256color");
-  environment.set(2, "TMPDIR=/Volumes/Data/toys");
+  const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
+  environment.set(2, temporaryDirectory.c_str());
   request.handles.standardIn = desktop::base::ChannelRef(input);
   request.handles.standardOut = desktop::base::ChannelRef(output);
 
@@ -6724,78 +6736,74 @@ static int useToybox() {
       // Tests writing: a command that creates a file, one that reads it back, and one that removes
       // it, and the same commands refused on /Desktop, the system install, which is mounted
       // read-only.
-      {"mkdir", {"toybox", "mkdir", "/Volumes/Data/toys"}, "", 0},
+      {"mkdir", {"toybox", "mkdir", onTestData("/toys")}, "", 0},
       {"cp",
-       {"toybox", "cp", "/Desktop/Settings/System/Log.json", "/Volumes/Data/toys/copied"},
+       {"toybox", "cp", "/Desktop/Settings/System/Log.json", onTestData("/toys/copied")},
        "",
        0},
       {"cp preserving an empty xattr set",
        {"toybox", "cp", "--preserve=xattr", "/Desktop/Settings/System/Log.json",
-        "/Volumes/Data/toys/preserved"},
+        onTestData("/toys/preserved")},
        "",
        0},
       {"recursive cp",
-       {"toybox", "cp", "-r", "/Desktop/Settings", "/Volumes/Data/toys/configuration"},
+       {"toybox", "cp", "-r", "/Desktop/Settings", onTestData("/toys/configuration")},
        "",
        0},
-      {"mv", {"toybox", "mv", "/Volumes/Data/toys/copied", "/Volumes/Data/toys/moved"}, "", 0},
-      {"mkdir for cross-directory mv", {"toybox", "mkdir", "/Volumes/Data/toys/below"}, "", 0},
+      {"mv", {"toybox", "mv", onTestData("/toys/copied"), onTestData("/toys/moved")}, "", 0},
+      {"mkdir for cross-directory mv", {"toybox", "mkdir", onTestData("/toys/below")}, "", 0},
       {"cross-directory mv",
-       {"toybox", "mv", "/Volumes/Data/toys/moved", "/Volumes/Data/toys/below/moved"},
+       {"toybox", "mv", onTestData("/toys/moved"), onTestData("/toys/below/moved")},
        "",
        0},
       {"install",
-       {"toybox", "install", "/Desktop/Settings/System/Log.json", "/Volumes/Data/toys/installed"},
+       {"toybox", "install", "/Desktop/Settings/System/Log.json", onTestData("/toys/installed")},
        "",
        0},
-      {"install directory", {"toybox", "install", "-d", "/Volumes/Data/toys/installed-dir"}, "", 0},
-      {"touch", {"toybox", "touch", "-d", "@946684802", "/Volumes/Data/toys/touched"}, "", 0},
+      {"install directory", {"toybox", "install", "-d", onTestData("/toys/installed-dir")}, "", 0},
+      {"touch", {"toybox", "touch", "-d", "@946684802", onTestData("/toys/touched")}, "", 0},
       {"touch timestamp",
-       {"toybox", "stat", "-c", "%Y", "/Volumes/Data/toys/touched"},
+       {"toybox", "stat", "-c", "%Y", onTestData("/toys/touched")},
        "946684802",
        0},
       {"cp preserved timestamp",
-       {"toybox", "cp", "-p", "/Volumes/Data/toys/touched", "/Volumes/Data/toys/cp-time"},
+       {"toybox", "cp", "-p", onTestData("/toys/touched"), onTestData("/toys/cp-time")},
        "",
        0},
-      {"cp timestamp",
-       {"toybox", "stat", "-c", "%Y", "/Volumes/Data/toys/cp-time"},
-       "946684802",
-       0},
+      {"cp timestamp", {"toybox", "stat", "-c", "%Y", onTestData("/toys/cp-time")}, "946684802", 0},
       {"install preserved timestamp",
-       {"toybox", "install", "-p", "/Volumes/Data/toys/touched", "/Volumes/Data/toys/install-time"},
+       {"toybox", "install", "-p", onTestData("/toys/touched"), onTestData("/toys/install-time")},
        "",
        0},
       {"install timestamp",
-       {"toybox", "stat", "-c", "%Y", "/Volumes/Data/toys/install-time"},
+       {"toybox", "stat", "-c", "%Y", onTestData("/toys/install-time")},
        "946684802",
        0},
       {"readlink", {"toybox", "readlink", "/Desktop/Test/Relative.txt"}, "Sectors.txt", 0},
       {"dd",
-       {"toybox", "dd", "if=/Desktop/Test/Sectors.txt", "of=/Volumes/Data/toys/dd.out", "bs=512",
-        "count=2", "status=none"},
+       {"toybox", "dd", "if=/Desktop/Test/Sectors.txt", "of=" + onTestData("/toys/dd.out"),
+        "bs=512", "count=2", "status=none"},
        "",
        0},
-      {"dd size", {"toybox", "stat", "-c", "%s", "/Volumes/Data/toys/dd.out"}, "1024", 0},
+      {"dd size", {"toybox", "stat", "-c", "%s", onTestData("/toys/dd.out")}, "1024", 0},
       {"split",
-       {"toybox", "split", "-b", "512", "/Volumes/Data/toys/dd.out", "/Volumes/Data/toys/part"},
+       {"toybox", "split", "-b", "512", onTestData("/toys/dd.out"), onTestData("/toys/part")},
        "",
        0},
-      {"split output", {"toybox", "ls", "/Volumes/Data/toys"}, "partab", 0},
+      {"split output", {"toybox", "ls", onTestData("/toys")}, "partab", 0},
       {"shuf", {"toybox", "shuf", "-e", "-n", "1", "alpha", "beta"}, "", 0},
-      {"truncate", {"toybox", "truncate", "-s", "40", "/Volumes/Data/toys/made"}, "", 0},
-      {"ls after truncate", {"toybox", "ls", "/Volumes/Data/toys"}, "made", 0},
-      {"stat", {"toybox", "stat", "-c", "%s", "/Volumes/Data/toys/made"}, "40", 0},
-      {"rm", {"toybox", "rm", "/Volumes/Data/toys/made"}, "", 0},
+      {"truncate", {"toybox", "truncate", "-s", "40", onTestData("/toys/made")}, "", 0},
+      {"ls after truncate", {"toybox", "ls", onTestData("/toys")}, "made", 0},
+      {"stat", {"toybox", "stat", "-c", "%s", onTestData("/toys/made")}, "40", 0},
+      {"rm", {"toybox", "rm", onTestData("/toys/made")}, "", 0},
       {"rm copied trees",
-       {"toybox", "rm", "-rf", "/Volumes/Data/toys/preserved", "/Volumes/Data/toys/configuration",
-        "/Volumes/Data/toys/below", "/Volumes/Data/toys/installed",
-        "/Volumes/Data/toys/installed-dir", "/Volumes/Data/toys/dd.out",
-        "/Volumes/Data/toys/partaa", "/Volumes/Data/toys/partab", "/Volumes/Data/toys/touched",
-        "/Volumes/Data/toys/cp-time", "/Volumes/Data/toys/install-time"},
+       {"toybox", "rm", "-rf", onTestData("/toys/preserved"), onTestData("/toys/configuration"),
+        onTestData("/toys/below"), onTestData("/toys/installed"), onTestData("/toys/installed-dir"),
+        onTestData("/toys/dd.out"), onTestData("/toys/partaa"), onTestData("/toys/partab"),
+        onTestData("/toys/touched"), onTestData("/toys/cp-time"), onTestData("/toys/install-time")},
        "",
        0},
-      {"rmdir", {"toybox", "rmdir", "/Volumes/Data/toys"}, "", 0},
+      {"rmdir", {"toybox", "rmdir", onTestData("/toys")}, "", 0},
 
       // Refused where nothing may be written, which checks that /Desktop really is read-only.
       {"mkdir on the system volume", {"toybox", "mkdir", "/Desktop/nothing"}, "", 1},
@@ -6805,11 +6813,11 @@ static int useToybox() {
        1},
   };
 
-  // Whatever a previous boot left: the data volume persists across boots, and mkdir on an existing
-  // directory fails. Neither is expected to succeed, so their output is discarded.
+  // Remove anything a previous boot left on the scratch volume, since mkdir on an existing
+  // directory fails. The cleanup is allowed to find nothing, so its output is discarded.
   long left = 0;
   int ignored = 0;
-  runToybox({"toybox", "rm", "-rf", "/Volumes/Data/toys"}, left, ignored);
+  runToybox({"toybox", "rm", "-rf", onTestData("/toys")}, left, ignored);
 
   // A modification time read from the volume. mkfatimage writes the records, so the date depends on
   // when the image was built, but it cannot be 1980, which is what a zero record decodes to.
@@ -6849,7 +6857,7 @@ static int useToybox() {
   // Commands with dynamic names feed their output into the next check, so they are outside the
   // static expectation table. TMPDIR points at this isolated directory for every toybox launch.
   long dynamicCode = -1;
-  auto dynamicRoot = std::string("/Volumes/Data/toys");
+  auto dynamicRoot = onTestData("/toys");
   runToybox({"toybox", "mkdir", dynamicRoot}, dynamicCode, failures);
   if (dynamicCode) {
     desktop::base::logError("toybox mktemp fixture mkdir exited with %ld.", dynamicCode);
@@ -10628,8 +10636,6 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
 // The build's writable volume is labeled Data. Its mount point can be qualified when labels clash.
 constexpr const char *kDataVolume = "Data";
 
-constexpr const char *kDataRoot = "/Volumes/Data";
-
 // The expected byte at an offset of the file the test writes.
 //
 // A pattern rather than a constant, so a page written to the wrong place, a run written twice or a
@@ -10642,8 +10648,8 @@ static unsigned char writtenByte(uint64_t offset) {
 //
 // This is the only place a test decodes the format itself. Reading a file back through the file
 // system reads the cache it was written into, which says nothing about the disk; reading the block
-// the format names does. The label identifies the volume, since the two disks are enumerated in an
-// order that differs between machines.
+// the format names does. The mount table identifies the source, and the label checks that it is
+// the build's data format.
 struct VolumeHead {
   std::string label;
   uint64_t generation = 0;
@@ -10722,8 +10728,8 @@ static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Clie
 
 // Creating, writing, growing and removing files on a writable volume.
 //
-// On /Volumes/Data, since /Desktop is the read-only system install. The last part checks that
-// /Desktop is enforced read-only by the kernel.
+// On the build's data volume, since /Desktop is the read-only system install. The last part checks
+// that /Desktop is enforced read-only by the kernel.
 static desktop::base::Task writableCaller(desktop::base::Executor &executor,
                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
   // A little over two clusters at this volume's cluster size, so the chain is walked, and enough
@@ -10744,9 +10750,11 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
 
-  auto data = co_await desktop::vfs::openPath(executor, root, kDataRoot, got.results().getDevice());
+  auto data =
+      co_await desktop::vfs::openPath(executor, root, testDataRoot, got.results().getDevice());
   if (!data.ok() || !data.directory.isValid()) {
-    debugf("  walking to %s failed with %ld.\n", kDataRoot, static_cast<long>(data.status));
+    debugf("  walking to %s failed with %ld.\n", testDataRoot.c_str(),
+           static_cast<long>(data.status));
     ++failures;
     executor.stop();
     co_return;
@@ -10757,7 +10765,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client writable(dataTransport);
   dataTransport.start();
 
-  // A leftover from a previous boot, since the image persists between boots. It is normally absent.
+  // A leftover is possible when the scratch volume persists between boots.
   auto stale = writable.removeRequest();
   stale.setName(kName);
   (void)co_await stale.send();
@@ -10839,8 +10847,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   // Read the volume as blocks rather than files: reading back through the file system reads the
   // cache the writes went into, which says nothing about the disk.
   //
-  // The volume is found by label rather than position, since the order the two disks are enumerated
-  // in differs between machines.
+  // Open the source of the selected mount, since another attached volume can have the same label.
   if (inode) {
     desktop::ChannelHandle volumes;
     if (openService("volumes", volumes) != desktop::SystemCallError::kSuccess) {
@@ -10851,48 +10858,32 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
       desktop::rpc::VolumeRegistry::Client registry(volumesTransport);
       volumesTransport.start();
 
-      auto names = co_await registry.listRequest().send();
-      auto checked = false;
-
-      if (names.ok()) {
-        for (auto name : names.results().getVolumes()) {
-          auto openRequest = registry.openRequest();
-          openRequest.setName(name);
-
-          auto opened = co_await openRequest.send();
-          if (!opened.ok()) {
-            continue;
-          }
-
-          desktop::base::rpc::Client blockTransport(executor, opened.handles.volume,
-                                                    desktop::rpc::Block::kInterfaceId);
-          desktop::rpc::Block::Client block(blockTransport);
-          blockTransport.start();
-
-          auto described = co_await readVolumeHead(block);
-          if (!described.ok() || (described.label != kDataVolume)) {
-            blockTransport.stop();
-            continue;
-          }
-
-          // The generation of the volume's newest checkpoint. The build writes generation one, so
-          // anything higher is a commit this machine made, which shows the writes reached the
-          // volume. The format never overwrites in place, so there is no block to inspect; the
-          // check is that a new root was published.
-          debugf("  and %s is at checkpoint %llu, having been written as 1: %s.\n", name.cStr(),
-                 static_cast<unsigned long long>(described.generation),
-                 (described.generation > 1) ? "committed" : "not committed");
-          failures += described.generation <= 1;
-          checked = true;
-
-          blockTransport.stop();
-          break;
-        }
-      }
-
-      if (!checked) {
-        debugf("  the data volume could not be found by name.\n");
+      auto openRequest = registry.openRequest();
+      openRequest.setName(testDataSource.c_str());
+      auto opened = co_await openRequest.send();
+      if (!opened.ok()) {
+        debugf("  opening the build's data source %s failed with %ld.\n", testDataSource.c_str(),
+               static_cast<long>(opened.status()));
         ++failures;
+      } else {
+        desktop::base::rpc::Client blockTransport(executor, opened.handles.volume,
+                                                  desktop::rpc::Block::kInterfaceId);
+        desktop::rpc::Block::Client block(blockTransport);
+        blockTransport.start();
+
+        auto described = co_await readVolumeHead(block);
+        if (!described.ok() || described.label != kDataVolume) {
+          debugf("  %s does not describe the build's data volume.\n", testDataSource.c_str());
+          ++failures;
+        } else {
+          // The build writes generation one; a later checkpoint shows that the write reached the
+          // volume rather than remaining only in the file system cache.
+          debugf("  and %s is at checkpoint %llu, having been written as 1: %s.\n",
+                 testDataSource.c_str(), static_cast<unsigned long long>(described.generation),
+                 described.generation > 1 ? "committed" : "not committed");
+          failures += described.generation <= 1;
+        }
+        blockTransport.stop();
       }
 
       volumesTransport.stop();
@@ -11094,8 +11085,8 @@ static int useStandardFilesystem() {
     return ok;
   };
 
-  // On the writable data volume. Removed first, since Data.img keeps guest writes across runs.
-  const fs::path root = "/Volumes/Data/stdfs";
+  // On the build's writable data volume. Remove leftovers from boots where it persisted.
+  const fs::path root = onTestData("/stdfs");
   std::error_code ec;
   fs::remove_all(root, ec);
 
@@ -11237,7 +11228,7 @@ static int useStandardFilesystem() {
   return failures;
 }
 
-// Writing to the one writable volume on this machine.
+// Writing to the build's scratch data volume.
 static int useWritableFiles() {
   debugf("Writing to a volume:\n");
 
@@ -12061,7 +12052,8 @@ static int useFileSystem() {
 // caller knowing which format serves them. Every walk starts from a handle, so nothing here can
 // reach outside what it was given.
 static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
-                                           desktop::rpc::Vfs::Client &vfs, int &failures) {
+                                           desktop::rpc::Vfs::Client &vfs,
+                                           const std::string &dataIdentifier, int &failures) {
   auto got = co_await vfs.rootRequest().send();
   if (!got.ok()) {
     debugf("  asking for the root failed with %ld.\n", static_cast<long>(got.status()));
@@ -12240,7 +12232,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client mounted(volumesTransport);
   volumesTransport.start();
 
-  bool data = false;
+  std::vector<std::string> mountNames;
   bool homeMounted = false;
   bool mountsListed = true;
   uint32_t mountCursor = 0;
@@ -12255,7 +12247,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
     for (auto entry : mounts.results().getEntries()) {
       std::string_view name = entry.getName().cStr();
-      data = data || (name == kDataVolume) || name.starts_with("Data (");
+      mountNames.emplace_back(name);
       const std::string homeOnMount = std::string("/Volumes/") + std::string(name) + "/Home";
       homeMounted = homeMounted || homeTarget == homeOnMount;
     }
@@ -12266,12 +12258,44 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     mountCursor = mounts.results().getNext();
   }
 
-  if (!mountsListed || !data) {
-    debugf("  /Volumes does not hold the build's data volume.\n");
-    ++failures;
-  }
   if (mountsListed && link.ok() && !homeMounted) {
     debugf("  /Home names %s rather than a mounted volume's Home directory.\n", homeTarget.c_str());
+    ++failures;
+  }
+
+  auto mountedVolumes = co_await vfs.mountsRequest().send();
+  if (!mountedVolumes.ok()) {
+    debugf("  asking for mounted volume identities failed with %ld.\n",
+           static_cast<long>(mountedVolumes.status()));
+    ++failures;
+  } else {
+    bool ambiguous = false;
+    for (auto mount : mountedVolumes.results().getMounts()) {
+      if (std::string_view(mount.getIdentifier().cStr()) != dataIdentifier ||
+          !std::string_view(mount.getTarget().cStr()).starts_with("/Volumes/")) {
+        continue;
+      }
+      if (!testDataRoot.empty()) {
+        debugf("  more than one volume has the build's data identity %s.\n",
+               dataIdentifier.c_str());
+        ++failures;
+        testDataRoot.clear();
+        ambiguous = true;
+        break;
+      }
+      testDataRoot = mount.getTarget().cStr();
+      testDataSource = mount.getSource().cStr();
+    }
+    if (testDataRoot.empty() && !ambiguous) {
+      debugf("  /Volumes has no unique volume with the build's data identity %s.\n",
+             dataIdentifier.c_str());
+      ++failures;
+    }
+  }
+  if (mountsListed && !testDataRoot.empty() &&
+      std::find(mountNames.begin(), mountNames.end(), testDataRoot.substr(strlen("/Volumes/"))) ==
+          mountNames.end()) {
+    debugf("  /Volumes did not list the build's data volume at %s.\n", testDataRoot.c_str());
     ++failures;
   }
 
@@ -12421,6 +12445,16 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 static int useNamespace() {
   debugf("Walking the namespace:\n");
 
+  desktop::settings::Diagnostic diagnostic;
+  auto boot = desktop::settings::domain::open({}, "system.boot", diagnostic);
+  const auto *homeVolume = boot ? boot->get("homeVolume") : nullptr;
+  if (!homeVolume || !homeVolume->isString() || homeVolume->asString().empty()) {
+    desktop::base::logError("The installed boot settings have no data volume identity: %s.",
+                            diagnostic.format().c_str());
+    return 1;
+  }
+  const std::string dataIdentifier = homeVolume->asString();
+
   desktop::ChannelHandle channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
@@ -12437,7 +12471,7 @@ static int useNamespace() {
   desktop::rpc::Vfs::Client vfs(transport);
 
   transport.start();
-  executor.spawn(namespaceCaller(executor, vfs, failures));
+  executor.spawn(namespaceCaller(executor, vfs, dataIdentifier, failures));
   executor.run();
 
   desktop::base::handleClose(channel);
@@ -12702,7 +12736,12 @@ static int usePosixFiles() {
   // in $HOME.
   struct stat throughLink = {};
   struct stat throughVolume = {};
-  const std::string homeOnVolume = std::string(kDataRoot) + "/Home";
+  char homeTarget[256] = {};
+  auto homeTargetLength = readlink("/Home", homeTarget, sizeof(homeTarget));
+  const std::string homeOnVolume =
+      homeTargetLength > 0 && homeTargetLength < static_cast<ssize_t>(sizeof(homeTarget))
+          ? std::string(homeTarget, homeTargetLength)
+          : std::string();
   if (stat("/Home", &throughLink) || stat(homeOnVolume.c_str(), &throughVolume)) {
     debugf("  stat of the home directory said errno %d.\n", errno);
     ++failures;
@@ -12715,15 +12754,12 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // lstat of /Home sees the namespace's link rather than the directory on the data volume: the link
+  // lstat of /Home sees the namespace's link rather than the directory on the home volume: the link
   // a listing of / shows. The two stat() calls above still agree on the directory it names.
   struct stat homeLink = {};
-  char homeTarget[64] = {};
-  auto homeTargetLength = readlink("/Home", homeTarget, sizeof(homeTarget));
   if (lstat("/Home", &homeLink) || !S_ISLNK(homeLink.st_mode) || !homeLink.st_ino ||
-      (homeLink.st_dev != namespaceRoot.st_dev) ||
-      (homeTargetLength != static_cast<ssize_t>(homeOnVolume.size())) ||
-      memcmp(homeTarget, homeOnVolume.data(), homeOnVolume.size())) {
+      (homeLink.st_dev != namespaceRoot.st_dev) || !homeOnVolume.starts_with("/Volumes/") ||
+      !homeOnVolume.ends_with("/Home")) {
     debugf("  /Home is not visible as the namespace's symbolic link.\n");
     ++failures;
   }
@@ -13022,7 +13058,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
 
   // Writing still works while a root is held, which shows the allocator is not reusing blocks the
   // snapshot still references.
-  std::string path = std::string(kDataRoot) + "/AfterTheSnapshot.txt";
+  std::string path = onTestData("/AfterTheSnapshot.txt");
   auto written = std::string(4096, 'k');
   auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
 
@@ -13114,7 +13150,7 @@ static int useSnapshots() {
 static int usePosixWrites() {
   debugf("Writing a file through the C library:\n");
 
-  const std::string directory = std::string(kDataRoot) + "/posix";
+  const std::string directory = onTestData("/posix");
   const std::string path = directory + "/written";
   const std::string renamed = directory + "/renamed";
   constexpr size_t kLength = 9000;
@@ -13312,7 +13348,7 @@ static int usePosixWrites() {
   failures += !stat(path.c_str(), &gone);
   failures += stat(renamed.c_str(), &gone) != 0;
 
-  auto across = std::string(kDataRoot) + "/elsewhere";
+  auto across = onTestData("/elsewhere");
   errno = 0;
   failures += !rename(renamed.c_str(), across.c_str()) || (errno != EXDEV);
 
@@ -13430,7 +13466,7 @@ static int useSignals() {
 static int usePosixDescriptors() {
   debugf("Redirecting this program's own descriptors:\n");
 
-  const std::string directory = std::string(kDataRoot) + "/descriptors";
+  const std::string directory = onTestData("/descriptors");
   const std::string path = directory + "/redirected";
   const std::string second = directory + "/reopened";
   constexpr const char *kFirst = "through descriptor one\n";
@@ -16312,7 +16348,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // Writing through the namespace, to the one writable volume on this machine.
+  // Writing through the namespace, to the build's scratch data volume.
   if (auto result = runTest("useWritableFiles", useWritableFiles)) {
     return result;
   }
