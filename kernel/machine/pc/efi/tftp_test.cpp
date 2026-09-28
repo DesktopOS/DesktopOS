@@ -32,6 +32,8 @@ struct Server {
   // Loss: called with each datagram's sequence number in its direction; true drops it.
   std::function<bool(uint64_t)> dropToClient = [](uint64_t) { return false; };
   std::function<bool(uint64_t)> dropToServer = [](uint64_t) { return false; };
+  // Loss of one block however often it is sent.
+  std::function<bool(uint32_t)> dropBlock = [](uint32_t) { return false; };
 
   static constexpr uint16_t kTransferPort = 4000;
 
@@ -46,6 +48,7 @@ struct Server {
   uint64_t toClient = 0;
   uint64_t toServer = 0;
   uint64_t dataSent = 0;
+  unsigned requests = 0;
   std::deque<Datagram> queue;
 
   uint32_t lastBlock() const { return static_cast<uint32_t>(file.size() / blockSize) + 1; }
@@ -57,6 +60,10 @@ struct Server {
   }
 
   void sendBlock(uint32_t block) {
+    if (dropBlock(block)) {
+      ++toClient;
+      return;
+    }
     std::vector<uint8_t> packet{0, 3, static_cast<uint8_t>(block >> 8),
                                 static_cast<uint8_t>(block)};
     auto offset = static_cast<size_t>(block - 1) * blockSize;
@@ -106,7 +113,13 @@ struct Server {
       queueDatagram({0, 5, 0, 1, 'n', 'o', 0});
       return;
     }
+    // A new transfer: the previous one, if any, was abandoned.
     started = true;
+    finished = false;
+    highestSent = 0;
+    previousAcknowledgement = 0;
+    high = 0;
+    ++requests;
     if (!options) {
       blockSize = 512;
       window = 1;
@@ -180,6 +193,9 @@ struct Transport {
     server.fromClient(port, static_cast<const uint8_t *>(data), size);
     return true;
   }
+
+  // Datagrams already sent to the old port never reach the new one.
+  void renew() { server.queue.clear(); }
 
   bool receive(uint16_t &port, void *data, size_t &size) {
     if (server.queue.empty()) {
@@ -298,6 +314,19 @@ int main() {
     expectFile("blocks lost in the middle of windows", server, 1468, 16);
   }
   {
+    // Block 1, which no earlier window repeats: the transfer is requested again rather than left
+    // to the server's timer.
+    Server server;
+    server.file = pattern(100000);
+    server.dropToClient = [](uint64_t sequence) { return sequence == 1; };
+    std::vector<uint8_t> read;
+    Statistics statistics;
+    auto result = run(server, read, statistics);
+    check(result == Result::kSuccess && read == server.file && statistics.timeouts == 0 &&
+              statistics.restarts == 1 && server.requests == 2,
+          "the first block lost, and the file requested again");
+  }
+  {
     // The first data datagram of each window is 1, 17, 33, ...; the option acknowledgement is
     // datagram zero. Every window after the first starts with a block the client already has.
     Server server;
@@ -360,10 +389,10 @@ int main() {
           "a server that will not say a file's size is left to another client");
   }
   {
-    // Every resend of the first window loses its first block, and the rest keep arriving.
+    // Every resend of one block is lost, and the blocks after it keep arriving.
     Server server;
     server.file = pattern(100000);
-    server.dropToClient = [](uint64_t sequence) { return sequence % 16 == 1; };
+    server.dropBlock = [](uint32_t block) { return block == 20; };
     std::vector<uint8_t> read;
     Statistics statistics;
     check(run(server, read, statistics) == Result::kFailed,

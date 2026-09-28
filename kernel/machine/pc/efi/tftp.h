@@ -26,8 +26,13 @@
 //       The next datagram from the server, its source port in `port` and `size` in and out. False
 //       when nothing arrived before the transport's timeout.
 //
+//   void renew();
+//       Sends from a new local port from now on.
+//
 // A transport sends from one local port for the length of a transfer, and a different one for each
-// transfer, so a late datagram from the last cannot be mistaken for part of the next.
+// transfer and after each renew, so a late datagram from an abandoned transfer cannot be mistaken
+// for part of the next, and a server that has not yet seen one abandoned does not take the next
+// request for a repeat of it.
 namespace desktop::efi::tftp {
 
 constexpr uint16_t kServerPort = 69;
@@ -41,6 +46,9 @@ constexpr uint32_t kWindowSize = 16;
 // is taken not to be there.
 constexpr unsigned kMaximumTimeouts = 8;
 constexpr unsigned kRequestAttempts = 4;
+
+// How many times a transfer that lost its first block is requested again.
+constexpr unsigned kRestarts = 3;
 
 enum class Result {
   kSuccess,
@@ -60,6 +68,8 @@ struct Statistics {
   // Blocks that arrived ahead of one that was missing, each answered by acknowledging what had
   // arrived so the server resends from there.
   uint32_t gaps = 0;
+  // Transfers abandoned and requested again for a lost first block.
+  uint32_t restarts = 0;
 };
 
 namespace detail {
@@ -174,174 +184,199 @@ Result read(Transport &transport, const char *name, Allocate &&allocate, void *&
   size_t received = 0;
   uint16_t server = 0;
 
-  // The request, until the server answers it. Its answer comes from the port the rest of the
-  // transfer uses.
-  bool answered = false;
-  for (unsigned attempt = 0; attempt < kRequestAttempts && !answered; ++attempt) {
-    if (!transport.send(kServerPort, request, length)) {
+  // A transfer that loses its first block is abandoned and requested again, a few times.
+  for (unsigned restarts = 0;; ++restarts) {
+    bool restart = false;
+    // The request, until the server answers it. Its answer comes from the port the rest of the
+    // transfer uses.
+    bool answered = false;
+    for (unsigned attempt = 0; attempt < kRequestAttempts && !answered; ++attempt) {
+      if (!transport.send(kServerPort, request, length)) {
+        return Result::kFailed;
+      }
+      received = sizeof(packet);
+      answered = transport.receive(server, packet, received);
+      if (!answered) {
+        ++statistics.timeouts;
+      }
+    }
+
+    if (!answered || received < 4) {
       return Result::kFailed;
     }
-    received = sizeof(packet);
-    answered = transport.receive(server, packet, received);
-    if (!answered) {
-      ++statistics.timeouts;
+
+    auto opcode = read16(packet);
+    if (opcode == kError) {
+      return read16(packet + 2) == kErrorFileNotFound ? Result::kNotFound : Result::kFailed;
     }
-  }
 
-  if (!answered || received < 4) {
-    return Result::kFailed;
-  }
+    // A server that ignores options sends the first block instead, and the file's size is then
+    // unknown until its end.
+    if (opcode != kOptionAcknowledgement) {
+      return Result::kUnsupported;
+    }
 
-  auto opcode = read16(packet);
-  if (opcode == kError) {
-    return read16(packet + 2) == kErrorFileNotFound ? Result::kNotFound : Result::kFailed;
-  }
-
-  // A server that ignores options sends the first block instead, and the file's size is then
-  // unknown until its end.
-  if (opcode != kOptionAcknowledgement) {
-    return Result::kUnsupported;
-  }
-
-  uint64_t fileSize = 0;
-  bool sized = false;
-  uint64_t blockSize = 512;
-  uint64_t windowSize = 1;
-  packet[received < sizeof(packet) ? received : sizeof(packet) - 1] = 0;
-  for (size_t at = 2; at < received;) {
-    const auto *option = reinterpret_cast<const char *>(packet + at);
-    while (at < received && packet[at]) {
+    uint64_t fileSize = 0;
+    bool sized = false;
+    uint64_t blockSize = 512;
+    uint64_t windowSize = 1;
+    packet[received < sizeof(packet) ? received : sizeof(packet) - 1] = 0;
+    for (size_t at = 2; at < received;) {
+      const auto *option = reinterpret_cast<const char *>(packet + at);
+      while (at < received && packet[at]) {
+        ++at;
+      }
       ++at;
-    }
-    ++at;
-    if (at >= received) {
-      break;
-    }
-    const auto *value = reinterpret_cast<const char *>(packet + at);
-    while (at < received && packet[at]) {
+      if (at >= received) {
+        break;
+      }
+      const auto *value = reinterpret_cast<const char *>(packet + at);
+      while (at < received && packet[at]) {
+        ++at;
+      }
       ++at;
-    }
-    ++at;
 
-    uint64_t number = 0;
-    if (!parseNumber(value, number)) {
+      uint64_t number = 0;
+      if (!parseNumber(value, number)) {
+        return Result::kFailed;
+      }
+      if (equalIgnoringCase(option, "tsize")) {
+        fileSize = number;
+        sized = true;
+      } else if (equalIgnoringCase(option, "blksize")) {
+        blockSize = number;
+      } else if (equalIgnoringCase(option, "windowsize")) {
+        windowSize = number;
+      }
+    }
+
+    // Granting more than was asked breaks the protocol, and would overrun the packet buffer.
+    if (!blockSize || blockSize > kBlockSize || !windowSize || windowSize > kWindowSize) {
       return Result::kFailed;
     }
-    if (equalIgnoringCase(option, "tsize")) {
-      fileSize = number;
-      sized = true;
-    } else if (equalIgnoringCase(option, "blksize")) {
-      blockSize = number;
-    } else if (equalIgnoringCase(option, "windowsize")) {
-      windowSize = number;
+
+    if (!sized) {
+      return Result::kUnsupported;
     }
-  }
 
-  // Granting more than was asked breaks the protocol, and would overrun the packet buffer.
-  if (!blockSize || blockSize > kBlockSize || !windowSize || windowSize > kWindowSize) {
-    return Result::kFailed;
-  }
+    statistics.blockSize = static_cast<uint32_t>(blockSize);
+    statistics.windowSize = static_cast<uint32_t>(windowSize);
 
-  if (!sized) {
-    return Result::kUnsupported;
-  }
+    // Allocated once, by the first attempt.
+    if (!contents) {
+      contents = allocate(fileSize);
+      if (!contents) {
+        return Result::kFailed;
+      }
+      size = fileSize;
+    } else if (size != fileSize) {
+      return Result::kFailed;
+    }
+    auto *into = static_cast<uint8_t *>(contents);
 
-  statistics.blockSize = static_cast<uint32_t>(blockSize);
-  statistics.windowSize = static_cast<uint32_t>(windowSize);
+    // Blocks are counted from one, and numbered on the wire by the low 16 bits of the count, which
+    // the server wraps to zero after 65535.
+    uint32_t expected = 1;
+    uint32_t sinceAcknowledged = 0;
 
-  auto *into = static_cast<uint8_t *>(allocate(fileSize));
-  if (!into) {
-    return Result::kFailed;
-  }
-  contents = into;
-  size = fileSize;
+    // Acknowledged one block before the window ends, so the server's next window starts with the
+    // last block of this one, which is then sent twice. A server resends a window only for an
+    // acknowledgement that moves it forward, so a client that acknowledges whole windows cannot
+    // recover the first block of one: repeating the acknowledgement before it moves nothing, and
+    // the server waits out its own timer instead, a second or more with dnsmasq. On the laptop a
+    // block went missing that way about once in 5000, which cost more than the transfer. Starting
+    // each window with a block already held means the first can be lost harmlessly, and any other
+    // loss is acknowledged up to a block the server has not yet had acknowledged, so it resends
+    // at once. The cost is one block in each window sent twice.
+    const uint64_t acknowledgeEvery = windowSize > 1 ? windowSize - 1 : 1;
+    // The block a gap was last reported before, so a gap is reported once however many blocks
+    // arrive past it.
+    uint32_t gapReported = 0;
+    unsigned timeouts = 0;
+    detail::acknowledge(transport, server, 0);
 
-  // Blocks are counted from one, and numbered on the wire by the low 16 bits of the count, which
-  // the server wraps to zero after 65535.
-  uint32_t expected = 1;
-  uint32_t sinceAcknowledged = 0;
+    for (;;) {
+      uint16_t from = 0;
+      received = sizeof(packet);
+      if (!transport.receive(from, packet, received)) {
+        ++statistics.timeouts;
+        if (++timeouts >= kMaximumTimeouts) {
+          return Result::kFailed;
+        }
 
-  // Acknowledged one block before the window ends, so the server's next window starts with the
-  // last block of this one, which is then sent twice. A server resends a window only for an
-  // acknowledgement that moves it forward, so a client that acknowledges whole windows cannot
-  // recover the first block of one: repeating the acknowledgement before it moves nothing, and
-  // the server waits out its own timer instead, a second or more with dnsmasq. On the laptop a
-  // block went missing that way about once in 5000, which cost more than the transfer. Starting
-  // each window with a block already held means the first can be lost harmlessly, and any other
-  // loss is acknowledged up to a block the server has not yet had acknowledged, so it resends
-  // at once. The cost is one block in each window sent twice.
-  const uint64_t acknowledgeEvery = windowSize > 1 ? windowSize - 1 : 1;
-  // The block a gap was last reported before, so a gap is reported once however many blocks arrive
-  // past it.
-  uint32_t gapReported = 0;
-  unsigned timeouts = 0;
-  detail::acknowledge(transport, server, 0);
+        // Says again what has arrived, in case the last acknowledgement was lost. A server that saw
+        // it resends the window on its own timer.
+        detail::acknowledge(transport, server, expected - 1);
+        sinceAcknowledged = 0;
+        continue;
+      }
 
-  for (;;) {
-    uint16_t from = 0;
-    received = sizeof(packet);
-    if (!transport.receive(from, packet, received)) {
-      ++statistics.timeouts;
-      if (++timeouts >= kMaximumTimeouts) {
+      if (from != server || received < 4) {
+        continue;
+      }
+
+      opcode = read16(packet);
+      if (opcode == kError) {
+        return Result::kFailed;
+      }
+      if (opcode != kData) {
+        continue;
+      }
+
+      auto distance = static_cast<uint16_t>(read16(packet + 2) - static_cast<uint16_t>(expected));
+      if (distance) {
+        // Behind is a block sent again, already placed. Ahead is a gap: one went missing, so say
+        // where, once, and the server resends from there.
+        //
+        // Except for the first block, which no earlier window repeats. Acknowledging block zero
+        // again moves nothing, so the server would wait out its timer; asking for the file again
+        // costs a round trip instead.
+        if (distance < 0x8000 && expected == 1 && restarts < kRestarts) {
+          uint8_t abandon[] = {0, kError, 0, 0, 0};
+          transport.send(server, abandon, sizeof(abandon));
+          transport.renew();
+          ++statistics.restarts;
+          restart = true;
+          break;
+        }
+        if (distance < 0x8000 && gapReported != expected) {
+          ++statistics.gaps;
+          detail::acknowledge(transport, server, expected - 1);
+          gapReported = expected;
+          sinceAcknowledged = 0;
+        }
+        continue;
+      }
+
+      auto offset = static_cast<uint64_t>(expected - 1) * blockSize;
+      auto bytes = received - 4;
+      if (bytes > blockSize || offset + bytes > fileSize) {
         return Result::kFailed;
       }
 
-      // Says again what has arrived, in case the last acknowledgement was lost. A server that saw
-      // it resends the window on its own timer.
-      detail::acknowledge(transport, server, expected - 1);
-      sinceAcknowledged = 0;
-      continue;
-    }
+      for (size_t at = 0; at < bytes; ++at) {
+        into[offset + at] = packet[4 + at];
+      }
 
-    if (from != server || received < 4) {
-      continue;
-    }
+      // Only progress resets the count. A server whose every resend loses the same block still
+      // sends the blocks after it, which must not keep the transfer alive forever.
+      timeouts = 0;
 
-    opcode = read16(packet);
-    if (opcode == kError) {
-      return Result::kFailed;
-    }
-    if (opcode != kData) {
-      continue;
-    }
+      // A short block is the last, including an empty one after a file that fills its last block.
+      if (bytes < blockSize) {
+        detail::acknowledge(transport, server, expected);
+        return offset + bytes == fileSize ? Result::kSuccess : Result::kFailed;
+      }
 
-    auto distance = static_cast<uint16_t>(read16(packet + 2) - static_cast<uint16_t>(expected));
-    if (distance) {
-      // Behind is a block sent again, already placed. Ahead is a gap: one went missing, so say
-      // where, once, and the server resends from there.
-      if (distance < 0x8000 && gapReported != expected) {
-        ++statistics.gaps;
+      ++expected;
+      if (++sinceAcknowledged == acknowledgeEvery) {
         detail::acknowledge(transport, server, expected - 1);
-        gapReported = expected;
         sinceAcknowledged = 0;
       }
-      continue;
     }
 
-    auto offset = static_cast<uint64_t>(expected - 1) * blockSize;
-    auto bytes = received - 4;
-    if (bytes > blockSize || offset + bytes > fileSize) {
+    if (!restart) {
       return Result::kFailed;
-    }
-
-    for (size_t at = 0; at < bytes; ++at) {
-      into[offset + at] = packet[4 + at];
-    }
-
-    // Only progress resets the count. A server whose every resend loses the same block still sends
-    // the blocks after it, which must not keep the transfer alive forever.
-    timeouts = 0;
-
-    // A short block is the last, including an empty one after a file that fills its last block.
-    if (bytes < blockSize) {
-      detail::acknowledge(transport, server, expected);
-      return offset + bytes == fileSize ? Result::kSuccess : Result::kFailed;
-    }
-
-    ++expected;
-    if (++sinceAcknowledged == acknowledgeEvery) {
-      detail::acknowledge(transport, server, expected - 1);
-      sinceAcknowledged = 0;
     }
   }
 }

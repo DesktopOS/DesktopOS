@@ -160,13 +160,16 @@ has. A server resends only for an acknowledgement that moves it forward, so with
 that overlap a lost first block waits out the server's timer: on the laptop on
 2026-09-28 that happened 7 times in about 35,000 blocks and cost 1-1.4 s each, 7 of
 the 10.8 s the files took. With it, a lost block is acknowledged up to and resent at
-once, for one block in 16 sent twice. A server that will not
+once, for one block in 16 sent twice. The first block of a file has no earlier
+window to repeat it, so when it goes missing the loader abandons the transfer and
+asks again from a new port, up to three times, which costs a round trip. A server that will not
 say a file's size is left to the firmware's client, as is a transfer that fails.
 `tftp_test.cpp` checks the client on the build machine against a simulated server
 that behaves as dnsmasq does and loses datagrams.
 
 With no partition to write the boot log to, the loader sends it to UDP port 6970 on
-the server, including each file's block size, window, timeouts and gaps. Both tools
+the server, including each file's block size, window, timeouts, gaps and
+restarts. Both tools
 below print it.
 
 `ninja netboot` fills `Netboot/` in a build directory with the loader, kernel,

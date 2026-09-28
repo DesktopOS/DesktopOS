@@ -271,11 +271,16 @@ void *readVolumeFile(FileProtocol *root, const char16_t *path, uint64_t &size) {
   return contents;
 }
 
+// Local ports for the loader's transfers, one each. Above the range firmware picks its own from.
+uint16_t NextTftpPort = 50000;
+
 // The loader's TFTP client's view of the network: datagrams to and from the boot server through
 // the firmware's UDP calls, from one local port per transfer. See tftp.h.
 struct PxeTransport {
   Medium &medium;
   uint16_t localPort;
+
+  void renew() { localPort = NextTftpPort++; }
 
   bool send(uint16_t port, const void *data, size_t size) {
     uint16_t destination = port;
@@ -302,9 +307,6 @@ struct PxeTransport {
     return true;
   }
 };
-
-// Local ports for the loader's transfers, one each. Above the range firmware picks its own from.
-uint16_t NextTftpPort = 50000;
 
 // The firmware's TFTP client, for a server that declines what the loader's own client asks for.
 // It sends one block per round trip and first transfers each file in part to learn its size.
@@ -378,7 +380,9 @@ void *readNetworkFile(Medium &medium, const char16_t *path, uint64_t &size) {
     recordNumber(statistics.timeouts);
     record(" timeouts, ");
     recordNumber(statistics.gaps);
-    record(" gaps\r\n");
+    record(" gaps, ");
+    recordNumber(statistics.restarts);
+    record(" restarts\r\n");
     debug(text);
     debugHex("boot: TFTP bytes", size);
     return contents;
