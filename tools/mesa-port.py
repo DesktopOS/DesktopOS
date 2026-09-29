@@ -207,6 +207,30 @@ def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pa
         "         desktop_gpu_mapping_invalidate(reply_ptr, submit->reply_size);",
     )
 
+    # Mesa trusts the C library's <threads.h> only on Android, and otherwise declares its own C11
+    # thread types and constants and builds its own functions over pthreads. mlibc defines those
+    # functions too, and the linker takes them from libbase.so rather than Mesa's archive, so Mesa
+    # passed its numbering to mlibc's functions: its mtx_plain is mlibc's mtx_recursive, and its
+    # thrd_busy and thrd_error are swapped. Mesa uses mlibc's C11 threads instead.
+    replace_once(
+        destination / "meson.build",
+        "  if with_platform_android\n    # Current only Android's c11 <threads.h> are verified",
+        "  if with_platform_android or host_machine.system() == 'managarm'\n"
+        "    # Current only Android's c11 <threads.h> are verified",
+    )
+    # Android's mtx_t is pthread_mutex_t itself. mlibc's is a distinct type over the same object,
+    # which mlibc's pthread and C11 functions both reach through __mlibc_mutex.
+    monotonic = destination / "src/util/cnd_monotonic.c"
+    replace_once(
+        monotonic,
+        "pthread_cond_timedwait(&cond->cond, mtx, abs_time);",
+        "pthread_cond_timedwait(&cond->cond, (pthread_mutex_t *)mtx, abs_time);",
+    )
+    replace_once(
+        monotonic,
+        "pthread_cond_wait(&cond->cond, mtx)",
+        "pthread_cond_wait(&cond->cond, (pthread_mutex_t *)mtx)",
+    )
     patch_simple_mtx(destination)
     patch_libdrm(root, destination)
     if radv:

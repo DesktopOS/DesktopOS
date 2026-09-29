@@ -79,6 +79,11 @@ device wherever the amdgpu driver serves one.
 
 Mesa reads `program_invocation_name` while creating an instance, so the C
 library must set it; see [program_name.h](../../library/base/mlibc/program_name.h).
+Mesa uses mlibc's C11 `<threads.h>`, which upstream trusts only on Android. Mesa's own
+fallback declares its own types and constants but links mlibc's functions, whose numbering
+differs: its plain mutex is mlibc's recursive one, and `thrd_busy` and `thrd_error` are
+swapped.
+
 Mesa has no futex for this system, so its `simple_mtx` wraps a C11 mutex. mlibc's
 `mtx_lock` fails at once, without blocking, when its caller already holds the mutex, and
 Mesa ignores the result, so a second acquisition would carry on unlocked and its unlock
