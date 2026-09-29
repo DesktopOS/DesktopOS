@@ -721,6 +721,8 @@ inline constexpr Register kMp1C2pMsg90{Block::kMp1, 0, 0x029a, "MP1_SMN_C2PMSG_9
 namespace smu10 {
 inline constexpr uint16_t kGetSmuVersion = 0x02;
 inline constexpr uint16_t kGetDriverIfVersion = 0x03;
+inline constexpr uint16_t kGetGfxclkFrequency = 0x2a;
+inline constexpr uint16_t kGetFclkFrequency = 0x2b;
 inline constexpr uint16_t kGetMinGfxclkFrequency = 0x2c;
 inline constexpr uint16_t kGetMaxGfxclkFrequency = 0x2d;
 inline constexpr uint16_t kPowerUpSdma = 0x0e;

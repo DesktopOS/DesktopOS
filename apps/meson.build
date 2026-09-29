@@ -325,8 +325,9 @@ app_programs += ['vkpresent']
 # Skia Graphite each frame, timing each part.
 program_sources += {'graphitepresent': files('vulkan/graphitepresent.cpp')}
 program_schemas += {'graphitepresent': ['service_registry', 'console', 'logger']}
-program_libraries += {'graphitepresent': ['skia', 'drawing']}
-program_extra_flags += {'graphitepresent': skia_public_flags}
+# gpu and the amdgpu protocol headers are for reading the AMD GPU's clocks.
+program_libraries += {'graphitepresent': ['skia', 'drawing', 'gpu']}
+program_extra_flags += {'graphitepresent': skia_public_flags + ['-I' + src_root / 'drivers'] + amdgpu_protocol_flags}
 app_programs += ['graphitepresent']
 
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']

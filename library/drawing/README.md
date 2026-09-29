@@ -86,7 +86,10 @@ and presenting, and the GPU time of each frame whose finish its own present saw.
 device can time frames, it then presents 60 frames of each part alone and reports their GPU
 times: clearing the screen, the gradient, and the shadows, borders, title bars and window
 contents each over a cleared screen, then the whole frame again, to show whether the GPU's
-speed changed over the run.
+speed changed over the run. On the AMD GPU it samples the graphics and data fabric clocks
+every 2 ms during each, through a native context of its own. Last, it times a clear and
+the whole frame drawn into a surface Graphite allocates, tiled as the driver chooses,
+rather than the swapchain's linear image.
 
 On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080) on 2026-09-29, in one suite
 run with commit 26183ef5, opening the display took 73 ms and the first frame, which
@@ -96,8 +99,16 @@ recording the drawing 84 us (at most 190 us), and presenting 16.55 ms. Presentin
 waiting for the GPU to finish the frame and for the flip. In a later run of the same
 program with the GPU timing of commit 84907d9b, which gave the same intervals and host
 times, all 239 frames after the first were timed: the GPU drew each in 4.79 to 5.22 ms
-(median 4.96 ms), about 30% of a frame at 60 Hz, and the first in 5.68 ms. How that time
-divides among the gradient, shadows and scaled images is not measured.
+(median 4.96 ms), about 30% of a frame at 60 Hz, and the first in 5.68 ms. With commit
+20aea8a7, the parts alone took medians of 2.67 ms to clear the screen, 2.73 ms for the
+gradient, and, each over a clear, 5.66 ms for the shadows, 4.65 ms for the borders, 2.80
+ms for the title bars and 4.68 ms for the window contents; the whole frame again took
+5.05 ms. Clearing alone is a fixed 2.67 ms, and the parts that read what they draw over or
+sample an image (translucent shadows, anti-aliased borders, the contents) add 2 to 3 ms
+each, where opaque ones add almost nothing. The shadows alone cost more than the whole
+frame, in which the windows cover most of them. At 1200 MHz, eight render backends would
+clear 1920x1080 in well under a millisecond, so either the clocks, the linear image or
+the memory path is slowing the GPU.
 
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the

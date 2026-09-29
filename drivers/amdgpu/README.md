@@ -213,7 +213,11 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       amdgpu reads: the shader layout from `picasso_gpu_info.bin`, CU and render backend
       harvesting from the GC's registers, the graphics clock range and SMU version from the
       SMU, the PCI Express link from the function's capability, and firmware versions from
-      the files' headers. The capset is what libdrm builds from the same answers, with the
+      the files' headers. `AMDGPU_INFO_SENSOR` answers the current graphics and data fabric
+      clocks (`GFX_SCLK`, `GFX_MCLK`) in MHz by asking the SMU each time, as
+      `smu10_read_sensor` does, and no other sensor. The driver sends the SMU none of the
+      clock-limit messages Linux sends, so the clocks are the SMU firmware's own choice.
+      The capset is what libdrm builds from the same answers, with the
       product name from libdrm's `amdgpu.ids`, which the image installs at
       `/Desktop/Data/libdrm/amdgpu.ids`. How the answers differ from Linux's is under
       [Reference data](#reference-data).

@@ -6,11 +6,17 @@
  *   Desktop Graphics Utilities
  **********************************************************/
 #include <algorithm>
+#include <amdgpu/protocol.h>
+#include <atomic>
 #include <base/process.h>
 #include <chrono>
 #include <cmath>
+#include <cstring>
 #include <drawing/vulkan.h>
+#include <gpu/native.h>
+#include <mutex>
 #include <stdio.h>
+#include <thread>
 #include <vector>
 
 #include "include/core/SkCanvas.h"
@@ -20,13 +26,17 @@
 #include "include/core/SkSurface.h"
 #include "include/effects/SkGradient.h"
 #include "include/gpu/graphite/Image.h"
+#include "include/gpu/graphite/Recording.h"
+#include "include/gpu/graphite/Surface.h"
 
 // Takes the screen through drawing::VulkanDisplay and draws a frame shaped like the compositor's
 // with Skia Graphite for each of 240 frames: a full-screen gradient, and three moving windows, each
 // a shadow, a frame and a title bar around the same GPU-resident image of window contents, scaled.
 // It reports how long each part of a frame took, to size a compositor that draws on the GPU. Then,
 // where the device can time its work, it draws each part of the frame on its own for 60 frames, to
-// say how the GPU's time divides among them.
+// say how the GPU's time divides among them, with the graphics and memory clocks the AMD GPU driver
+// reports while each runs; and draws the whole frame and a clear into a surface Graphite allocates
+// itself rather than the linear scanout image, to compare.
 //
 // Exits 0 when every frame was presented, 2 when there is no display to present to, and 1 on any
 // failure. See drivers/presentation-proposal.md.
@@ -121,6 +131,129 @@ void drawFrame(SkCanvas &canvas, SkISize size, const SkImage &contents, int fram
   }
 }
 
+// The AMD GPU's graphics and data fabric clocks in MHz, read with amdgpu's sensor query through a
+// native context of its own every 2 ms on a thread, while a part of the frame is presented.
+class ClockSampler {
+public:
+  // Null where there is no AMD GPU, or its driver does not answer the query.
+  static std::unique_ptr<ClockSampler> open() {
+    std::unique_ptr<ClockSampler> sampler(new ClockSampler);
+    sampler->gpu_ = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+    if (!sampler->gpu_) {
+      return nullptr;
+    }
+    desktop_gpu_capabilities capabilities{};
+    desktop_gpu_get_capabilities(sampler->gpu_, &capabilities);
+    sampler->context_ =
+        desktop_gpu_context_create(sampler->gpu_, "graphitepresent", capabilities.max_timelines);
+    if (!sampler->context_) {
+      return nullptr;
+    }
+    sampler->responses_ = desktop_gpu_resource_create(sampler->context_, VIRTGPU_BLOB_MEM_HOST3D,
+                                                      VIRTGPU_BLOB_FLAG_USE_MAPPABLE, 0, kSize);
+    size_t size = 0;
+    sampler->shared_ = sampler->responses_ ? static_cast<amdvgpu_shmem *>(desktop_gpu_resource_map(
+                                                 sampler->responses_, nullptr, &size))
+                                           : nullptr;
+    if (!sampler->shared_ || (size != kSize) || !sampler->read(AMDGPU_INFO_SENSOR_GFX_SCLK)) {
+      return nullptr;
+    }
+    return sampler;
+  }
+
+  ~ClockSampler() {
+    stop();
+    if (responses_) {
+      desktop_gpu_resource_destroy(responses_);
+    }
+    if (context_) {
+      desktop_gpu_context_destroy(context_);
+    }
+    if (gpu_) {
+      desktop_gpu_close(gpu_);
+    }
+  }
+
+  // An AMDGPU_INFO_SENSOR_* clock in MHz, or zero if it could not be read.
+  uint32_t read(uint32_t sensor) {
+    amdgpu_ccmd_query_info_req request{};
+    request.hdr.cmd = AMDGPU_CCMD_QUERY_INFO;
+    request.hdr.len = sizeof(request);
+    request.hdr.seqno = ++seqno_;
+    request.hdr.rsp_off = 0;
+    request.info.query = AMDGPU_INFO_SENSOR;
+    request.info.return_size = sizeof(uint32_t);
+    request.info.sensor_info.type = sensor;
+
+    auto *memory = reinterpret_cast<uint8_t *>(shared_) + shared_->base.rsp_mem_offset;
+    constexpr uint32_t kAnswer = (sizeof(amdgpu_ccmd_query_info_rsp) + sizeof(uint32_t) + 7) & ~7u;
+    memset(memory, 0, kAnswer);
+    reinterpret_cast<vdrm_ccmd_rsp *>(memory)->len = kAnswer;
+    uint64_t completion = 0;
+    if (desktop_gpu_submit(context_, &request, sizeof(request), 0, nullptr, 0, &completion) ||
+        (__atomic_load_n(&shared_->base.seqno, __ATOMIC_ACQUIRE) != seqno_)) {
+      return 0;
+    }
+    const auto *answer = reinterpret_cast<const amdgpu_ccmd_query_info_rsp *>(memory);
+    uint32_t value = 0;
+    if (!answer->hdr.ret) {
+      memcpy(&value, answer->payload, sizeof(value));
+    }
+    return value;
+  }
+
+  void start() {
+    graphics_.clear();
+    fabric_.clear();
+    running_ = true;
+    thread_ = std::thread([this] {
+      while (running_) {
+        auto graphics = read(AMDGPU_INFO_SENSOR_GFX_SCLK);
+        auto fabric = read(AMDGPU_INFO_SENSOR_GFX_MCLK);
+        {
+          std::lock_guard lock(mutex_);
+          graphics_.push_back(graphics);
+          fabric_.push_back(fabric);
+        }
+        std::this_thread::sleep_for(std::chrono::milliseconds(2));
+      }
+    });
+  }
+
+  void stop() {
+    running_ = false;
+    if (thread_.joinable()) {
+      thread_.join();
+    }
+  }
+
+  // What start() to stop() read, sorted.
+  std::vector<long long> graphics() { return sorted(graphics_); }
+  std::vector<long long> fabric() { return sorted(fabric_); }
+
+private:
+  static constexpr uint64_t kSize = 4096;
+
+  ClockSampler() = default;
+
+  std::vector<long long> sorted(const std::vector<uint32_t> &samples) {
+    std::lock_guard lock(mutex_);
+    std::vector<long long> result(samples.begin(), samples.end());
+    std::sort(result.begin(), result.end());
+    return result;
+  }
+
+  desktop_gpu *gpu_ = nullptr;
+  desktop_gpu_context *context_ = nullptr;
+  desktop_gpu_resource *responses_ = nullptr;
+  amdvgpu_shmem *shared_ = nullptr;
+  uint32_t seqno_ = 0;
+  std::thread thread_;
+  std::atomic<bool> running_ = false;
+  std::mutex mutex_;
+  std::vector<uint32_t> graphics_, fabric_;
+};
+
 // Microseconds, sorted in place, as "min / median / max".
 void report(const char *what, std::vector<long long> &samples) {
   if (samples.empty()) {
@@ -204,6 +337,63 @@ bool present(desktop::drawing::VulkanDisplay &display, const SkImage &contents, 
   run.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(last - begun).count();
   return true;
 }
+// Draws `frames` frames of `parts` into a surface of `size` that Graphite allocates, tiled as it
+// chooses, submitting and waiting for each. The GPU time in microseconds of each frame after the
+// first, which uploads the window contents; empty if the surface could not be drawn or timed.
+std::vector<long long> drawOffscreen(desktop::drawing::VulkanContext &context, SkISize size,
+                                     unsigned parts, int frames) {
+  auto &graphite = context.graphite();
+  auto recorder = graphite.makeRecorder();
+  auto contents =
+      SkImages::TextureFromImage(recorder.get(), makeContents().get(), {.fMipmapped = false});
+  auto surface = SkSurfaces::RenderTarget(
+      recorder.get(), SkImageInfo::Make(size, kBGRA_8888_SkColorType, kPremul_SkAlphaType));
+  if (!contents || !surface) {
+    return {};
+  }
+
+  std::vector<long long> times;
+  for (int frame = 0; frame < frames; ++frame) {
+    drawFrame(*surface->getCanvas(), size, *contents, frame, parts);
+    auto recording = recorder->snap();
+    long long elapsed = -1;
+    skgpu::graphite::InsertRecordingInfo info;
+    info.fRecording = recording.get();
+    info.fGpuStatsFlags = skgpu::GpuStatsFlags::kElapsedTime;
+    info.fFinishedContext = &elapsed;
+    info.fFinishedWithStatsProc = [](skgpu::graphite::GpuFinishedContext context,
+                                     skgpu::CallbackResult result, const skgpu::GpuStats &stats) {
+      if (result == skgpu::CallbackResult::kSuccess) {
+        *static_cast<long long *>(context) = static_cast<long long>(stats.elapsedTime / 1000);
+      }
+    };
+    if (!graphite.insertRecording(info)) {
+      return {};
+    }
+    graphite.submit(skgpu::graphite::SyncToCpu::kYes);
+    if (frame && (elapsed >= 0)) {
+      times.push_back(elapsed);
+    }
+  }
+  return times;
+}
+
+// A sampler's clocks since start(), as "min / median / max" of each.
+void reportClocks(ClockSampler *sampler) {
+  if (!sampler) {
+    return;
+  }
+  sampler->stop();
+  auto graphics = sampler->graphics();
+  auto fabric = sampler->fabric();
+  if (graphics.empty()) {
+    return;
+  }
+  printf(
+      "    %zu clock samples, MHz: graphics %lld / %lld / %lld, data fabric %lld / %lld / %lld\n",
+      graphics.size(), graphics.front(), graphics[graphics.size() / 2], graphics.back(),
+      fabric.front(), fabric[fabric.size() / 2], fabric.back());
+}
 } // namespace
 
 int main(int, char *[], char *[]) {
@@ -259,12 +449,21 @@ int main(int, char *[], char *[]) {
     report(label, whole.drawing);
   }
 
+  auto sampler = ClockSampler::open();
+  if (sampler) {
+    printf("Clocks between runs, MHz: graphics %u, data fabric %u.\n",
+           sampler->read(AMDGPU_INFO_SENSOR_GFX_SCLK), sampler->read(AMDGPU_INFO_SENSOR_GFX_MCLK));
+  } else {
+    printf("No clocks: there is no AMD GPU, or it does not report them.\n");
+  }
+
   // Each part on its own: every one but the gradient over a cleared screen, and the whole frame
   // again last, to show whether the GPU's speed changed over the run.
-  struct {
+  struct Named {
     const char *name;
     unsigned parts;
-  } const alone[] = {
+  };
+  const Named alone[] = {
       {"clearing the screen", 0},  {"the gradient", kGradient}, {"shadows", kShadows},
       {"borders", kBorders},       {"title bars", kTitles},     {"window contents", kContents},
       {"the whole frame", kWhole},
@@ -275,6 +474,9 @@ int main(int, char *[], char *[]) {
       kPartFrames - 1);
   for (const auto &part : alone) {
     Run run;
+    if (sampler) {
+      sampler->start();
+    }
     if (!present(*display, *contents, part.parts, kPartFrames, run)) {
       return 1;
     }
@@ -284,6 +486,26 @@ int main(int, char *[], char *[]) {
     } else {
       report(label, run.drawing);
     }
+    reportClocks(sampler.get());
+  }
+
+  // The same frames into a surface Graphite allocates rather than the swapchain's linear image.
+  const Named offscreen[] = {alone[0], alone[6]};
+  printf("Drawing on the GPU into a surface Graphite allocates, each for %d frames after one, "
+         "min / median / max:\n",
+         kPartFrames - 1);
+  for (const auto &part : offscreen) {
+    if (sampler) {
+      sampler->start();
+    }
+    auto times = drawOffscreen(*context, size, part.parts, kPartFrames);
+    snprintf(label, sizeof(label), "%s (%zu timed)", part.name, times.size());
+    if (times.empty()) {
+      printf("  %s\n", label);
+    } else {
+      report(label, times);
+    }
+    reportClocks(sampler.get());
   }
   return 0;
 }

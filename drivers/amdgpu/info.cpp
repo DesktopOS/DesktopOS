@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include "info.h"
+#include "smu.h"
 
 #include <algorithm>
 #include <bit>
@@ -483,8 +484,35 @@ int32_t DeviceInfo::answer(const drm_amdgpu_info &request, std::span<uint8_t> ou
     return 0;
   }
 
+  case AMDGPU_INFO_SENSOR: {
+    // amdgpu_info_ioctl over smu10_read_sensor: the clocks the SMU is running the graphics engine
+    // and the data fabric at, in MHz, which it answers in MHz already. Only these two: the others
+    // need the SMU's metrics table. ENOENT, as for amdgpu without power management, when the SMU
+    // did not answer at bring-up.
+    if (!facts_.maxEngineClock) {
+      return -ENOENT;
+    }
+    uint16_t message = 0;
+    switch (request.sensor_info.type) {
+    case AMDGPU_INFO_SENSOR_GFX_SCLK:
+      message = smu10::kGetGfxclkFrequency;
+      break;
+    case AMDGPU_INFO_SENSOR_GFX_MCLK:
+      message = smu10::kGetFclkFrequency;
+      break;
+    default:
+      return -EINVAL;
+    }
+    auto reply = Smu(mmio_).send(message);
+    if (!reply.ok()) {
+      return -EINVAL;
+    }
+    copyOut(out, reply.value);
+    return 0;
+  }
+
   default:
-    // Sensors, video capabilities, the VBIOS and the rest: nothing the driver can answer yet.
+    // Video capabilities, the VBIOS and the rest: nothing the driver can answer yet.
     return -EINVAL;
   }
 }
