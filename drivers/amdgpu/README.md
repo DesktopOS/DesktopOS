@@ -243,7 +243,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     is waiting waits for it. `Display.flush` flips back to the CPU surface, and a blob, or
     everything of a context's, leaves the screen before its memory is freed. A flip whose
     interrupt has not come after 100 ms completes once `FLIP_CONTROL` says it is done, with
-    a warning. See [display.cpp](display.cpp).
+    a warning. See [display.cpp](display.cpp). On the laptop with commit `d8e15c18`, six
+    presents of two blobs in turn completed 16.6 ms apart, one a frame, each by its
+    interrupt.
 
     A destroyed buffer's mappings go at once and its memory once every submission the
     context had made has completed; a closed context waits the same way. A GPUVM fault in a
