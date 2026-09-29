@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tempfile
 import unittest
+import uuid
 from pathlib import Path
 from unittest import mock
 
@@ -31,12 +32,16 @@ def load_deploy():
 
 
 deploy = load_deploy()
+desktopfs = sys.modules["desktopfs"]
 
 PARTITIONS = [
     {"label": "BOOT", "kind": "esp", "offset": 1048576, "size": 50331648},
     {"label": "DESKTOPOS", "kind": "desktopfs", "offset": 51380224, "size": 67108864},
     {"label": "Data", "kind": "desktopfs", "offset": 118489088, "size": 67108864},
 ]
+
+# What renew_home returns in tests that do not read a disk.
+HOME = "desktopfs:00000000-0000-4000-8000-000000000000"
 
 
 def stick(**overrides) -> dict:
@@ -168,22 +173,28 @@ class ArgumentTest(unittest.TestCase):
             image = Path(directory) / "Desktop.usb"
             with image.open("wb") as into:
                 into.truncate(1024 * 1024)
+            (Path(directory) / deploy.LAYOUT).write_text(json.dumps({"partitions": PARTITIONS}))
 
             arguments = ["deploy.py", "write", "test", "x86_64", "--disk", "/dev/disk4", "--image", str(image)]
             with (
                 mock.patch.object(deploy.sys, "argv", arguments),
                 mock.patch.object(deploy.sys, "platform", "darwin"),
+                mock.patch.object(deploy, "build_directory", return_value=directory),
                 mock.patch.object(deploy, "prepare") as prepare,
                 mock.patch.object(deploy, "chosen", return_value=stick()),
                 mock.patch.object(deploy, "confirm"),
                 mock.patch.object(deploy, "quiesce"),
                 mock.patch.object(deploy, "copy_region") as copy_region,
+                mock.patch.object(deploy, "renew_home", return_value=HOME) as renew_home,
+                mock.patch.object(deploy, "esp", return_value=contextlib.nullcontext(directory)),
                 mock.patch.object(deploy.subprocess, "run"),
+                contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(deploy.main(), 0)
 
             prepare.assert_not_called()
             copy_region.assert_called_once_with(str(image), 0, "/dev/rdisk4", 0, 1024 * 1024)
+            renew_home.assert_called_once_with("disk4", PARTITIONS[2])
 
     def test_a_saved_image_updates_boot_files_and_arguments_without_rebuilding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -203,12 +214,16 @@ class ArgumentTest(unittest.TestCase):
                 mock.patch.object(deploy, "esp", return_value=contextlib.nullcontext(directory)),
                 mock.patch.object(deploy, "put") as put,
                 mock.patch.object(deploy.subprocess, "run"),
+                contextlib.redirect_stdout(io.StringIO()),
             ):
                 self.assertEqual(deploy.main(), 0)
 
             prepare.assert_not_called()
             self.assertEqual(read_file.call_args_list, [mock.call(str(image), path) for path in source_paths])
-            self.assertEqual(put.call_args_list, [mock.call(directory, path, contents[path]) for path in source_paths])
+            # The command line is written as one line of text.
+            expected = [mock.call(directory, path, contents[path]) for path, _source in deploy.ESP_FILES]
+            expected.append(mock.call(directory, deploy.COMMAND_LINE_PATH, contents[deploy.COMMAND_LINE_PATH] + b"\n"))
+            self.assertEqual(put.call_args_list, expected)
 
 
 class CommandLineTest(unittest.TestCase):
@@ -249,6 +264,10 @@ class CommandLineTest(unittest.TestCase):
             def run(command, **_kwargs):
                 events.append(command[1] if command[0] == "diskutil" else command[0])
 
+            def renew_home(_identifier, _entry):
+                events.append("renew")
+                return HOME
+
             arguments = ["deploy.py", action, "test", "--disk", "/dev/disk4", "--no-build", "--yes"]
             if line is not None:
                 arguments.extend(["--command-line", line])
@@ -264,6 +283,7 @@ class CommandLineTest(unittest.TestCase):
                 mock.patch.object(deploy, "copy_region", side_effect=copy_region),
                 mock.patch.object(deploy, "image_esp_file", side_effect=image_file),
                 mock.patch.object(deploy, "esp", side_effect=esp),
+                mock.patch.object(deploy, "renew_home", side_effect=renew_home),
                 mock.patch.object(deploy.subprocess, "run", side_effect=run),
                 contextlib.redirect_stdout(output),
             ):
@@ -277,31 +297,34 @@ class CommandLineTest(unittest.TestCase):
             for line in ("log=debug keeplog=1", ""):
                 with self.subTest(action=action, line=line):
                     content, events, _reads, _output = self.deploy_action(action, line)
-                    self.assertEqual(content, (line + "\n").encode())
+                    # A written stick's data volume is new, so its home= comes with it rather than from the line.
+                    expected = deploy.with_home(line, HOME) if action == "write" else line
+                    self.assertEqual(content, (expected + "\n").encode())
                     self.assertEqual(events.count("mount"), 1)
                     self.assertEqual(events[-2:], ["unmount", "eject"])
-                    if action in ("write", "system"):
+                    if action == "write":
+                        self.assertEqual(events[:5], ["copy", "sync", "renew", "sync", "mount"])
+                    if action == "system":
                         self.assertEqual(events[:3], ["copy", "sync", "mount"])
 
     def test_omitting_arguments_keeps_each_actions_default(self) -> None:
         for action, expected in (
-            ("write", b"image arguments\n"),
+            ("write", f"image arguments home={HOME}\n".encode()),
             ("update", b"existing arguments\n"),
             ("system", b"existing arguments\n"),
             ("boot-args", b"\n"),
         ):
             with self.subTest(action=action):
-                content, events, _reads, _output = self.deploy_action(action, None)
+                content, _events, _reads, _output = self.deploy_action(action, None)
                 self.assertEqual(content, expected)
-                if action in ("write", "system"):
-                    self.assertNotIn("mount", events)
 
     def test_explicit_arguments_override_saved_images(self) -> None:
         for action in ("write", "update"):
             for line in ("log=debug", ""):
                 with self.subTest(action=action, line=line):
                     content, _events, reads, output = self.deploy_action(action, line, saved_image=True)
-                    self.assertEqual(content, (line + "\n").encode())
+                    expected = deploy.with_home(line, HOME) if action == "write" else line
+                    self.assertEqual(content, (expected + "\n").encode())
                     self.assertNotIn(deploy.COMMAND_LINE_PATH, reads)
                     self.assertNotIn("boot files and boot arguments are from", output)
 
@@ -310,6 +333,56 @@ class CommandLineTest(unittest.TestCase):
         self.assertEqual(content, b"image arguments\n")
         self.assertIn(deploy.COMMAND_LINE_PATH, reads)
         self.assertIn("boot files and boot arguments are from", output)
+
+
+class RenewHomeTest(unittest.TestCase):
+    """Giving a written stick's data volume an identity no other stick shares."""
+
+    def renew(self, superblock: bytes) -> tuple[str, list[list[str]], bytes | None]:
+        commands = []
+        written = None
+
+        def run(command, **_kwargs):
+            nonlocal written
+            commands.append(command)
+            if any(word.startswith("of=") for word in command):
+                source = next(word for word in command if word.startswith("if="))[3:]
+                written = Path(source).read_bytes()
+            return subprocess.CompletedProcess(command, 0, superblock, b"")
+
+        with mock.patch.object(deploy.subprocess, "run", side_effect=run):
+            home = deploy.renew_home("disk4", PARTITIONS[2])
+
+        return home, commands, written
+
+    def test_the_superblock_is_rewritten_in_place_with_the_identity_returned(self) -> None:
+        superblock = desktopfs.MAGIC + bytes(desktopfs.BLOCK_SIZE - len(desktopfs.MAGIC))
+        home, commands, written = self.renew(superblock)
+
+        block = f"{PARTITIONS[2]['offset'] // desktopfs.BLOCK_SIZE}"
+        self.assertIn(f"iseek={block}", commands[0])
+        self.assertIn(f"oseek={block}", commands[1])
+        self.assertIn("of=/dev/rdisk4", commands[1])
+
+        self.assertTrue(home.startswith("desktopfs:"))
+        identity = uuid.UUID(home.removeprefix("desktopfs:"))
+        offset = desktopfs.SUPERBLOCK_UUID_OFFSET
+        self.assertEqual(written, desktopfs.with_identity(superblock, identity.bytes))
+        self.assertEqual(written[offset : offset + 16], identity.bytes)
+
+    def test_each_renewal_is_a_different_identity(self) -> None:
+        superblock = desktopfs.MAGIC + bytes(desktopfs.BLOCK_SIZE - len(desktopfs.MAGIC))
+        self.assertNotEqual(self.renew(superblock)[0], self.renew(superblock)[0])
+
+    def test_a_partition_that_is_not_desktopfs_is_left_alone(self) -> None:
+        with self.assertRaises(SystemExit) as raised:
+            self.renew(bytes(desktopfs.BLOCK_SIZE))
+
+        self.assertIn("Data", str(raised.exception))
+
+    def test_a_short_read_is_an_error(self) -> None:
+        with self.assertRaises(SystemExit):
+            self.renew(desktopfs.MAGIC)
 
 
 class EspFilesTest(unittest.TestCase):
