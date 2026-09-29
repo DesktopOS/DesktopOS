@@ -78,12 +78,13 @@ pitch, and the driver leaves the register as firmware set it.
    completes on the context's progress page when the flip interrupt says the old buffer
    is no longer being read, which is when the client may draw into it again. A later
    `Display.flush` flips back to the CPU surface. `blank` blanks HUBP 0.
-6. **A Vulkan window-system backend.** A DesktopOS platform in Mesa's WSI
-   (`VK_KHR_surface` and `VK_KHR_swapchain`, with a private surface-creation entry point)
-   allocates each swapchain image as a scanout-capable blob, and `vkQueuePresentKHR`
-   waits for the rendering and calls `present`. Graphite, and anything else using Vulkan,
-   then presents through the standard API rather than a DesktopOS-specific export of
-   Vulkan memory.
+6. **A Vulkan window-system backend.** `VK_KHR_display` in Mesa's WSI, over `Display`
+   and `present`: one display, its one mode and one plane, as the laptop has. Each
+   swapchain image is a scanout-capable blob, and `vkQueuePresentKHR` waits for the
+   rendering and calls `present`. Graphite, and anything else using Vulkan, then presents
+   through the standard API rather than a DesktopOS-specific export of Vulkan memory. See
+   the [amendment](#amendment-phase-3) for why this platform, and how the WSI reaches the
+   blob behind an image.
 7. **The compositor on the GPU is a separate proposal.** Drawing the scene with
    Graphite needs window contents as textures, which is its own design. The first
    client of the steps above is a test program that owns the screen.
@@ -103,10 +104,46 @@ of phase 3 only as far as Venus shares it.
    flipping back. A suite check draws two buffers of different colors through the native
    context, presents them in turn, and records the interval between completions and
    what `FLIP_CONTROL` and the surface address read, then flushes back.
-3. **WSI.** The Mesa backend, and a small Vulkan program that clears a swapchain image
-   to a new color each frame and presents it, run by the suite and timed.
+3. **WSI.** In the order the [amendment](#amendment-phase-3) gives: handle descriptors;
+   blob export and import in libgpu and both Mesa backends; `VK_KHR_display`; and a small
+   Vulkan program that clears a swapchain image to a new color each frame and presents
+   it, run by the suite and timed.
 4. **Graphite presents.** `drawing::VulkanContext` draws into swapchain images; the
    proposal for the compositor follows from what this measures.
+
+## Amendment: phase 3
+
+**Accepted 2026-09-29 as proposed: `VK_KHR_display`, and handle descriptors.** Two things the accepted proposal assumed do not
+hold.
+
+**A private surface cannot pass the loader.** The Khronos loader creates surfaces itself
+for the platforms it knows, and sends any other instance-level function to its
+physical-device trampolines ([gpa_helper.c](../external/Vulkan-Loader/loader/gpa_helper.c)),
+which would take the `VkInstance` for a physical device. Of the platforms it knows,
+`VK_KHR_display` is the one that fits: a program takes a display, its mode and a plane,
+with no window system, which is what owning the laptop's screen is. Mesa's implementation
+of it drives Linux KMS, so the port replaces it, as it replaced the transports: displays
+from `Display.mode`, one plane, and a swapchain presenting through `Gpu.present`.
+
+**The WSI needs the blob behind an image.** Mesa's WSI allocates each swapchain image
+through the driver and finds its memory by exporting it as a dma-buf file descriptor.
+In the port, both drivers' exports already end in DesktopOS code: RADV's in `vdrm`'s
+`bo_export_dmabuf` and Venus's in its renderer backend, both of which refuse today. The
+proposal is a DesktopOS equivalent of a dma-buf:
+
+1. **Handle descriptors.** A descriptor kind in the [C runtime's
+   table](../library/base-cpp/files.cpp) that holds a kernel handle: `dup` duplicates it,
+   `close` closes it, and two functions wrap a handle in a descriptor and read it back.
+2. **Blob export and import.** libgpu wraps a duplicate of a resource's `GpuResource`
+   channel in a handle descriptor, and opens a resource from one. The channel is the
+   capability; nothing about a blob is global.
+3. **Both Mesa backends export** through it, so RADV's and Venus's `vkGetMemoryFdKHR`
+   answer for scanout memory.
+4. **`VK_KHR_display`**, built on 1 to 3.
+5. **The test program.**
+
+The same descriptors are how clients' GPU buffers would later reach the compositor, so
+this is not only for the WSI.
 
 ## Decisions
 
