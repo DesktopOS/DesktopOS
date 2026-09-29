@@ -24,7 +24,9 @@
 // Takes the screen through drawing::VulkanDisplay and draws a frame shaped like the compositor's
 // with Skia Graphite for each of 240 frames: a full-screen gradient, and three moving windows, each
 // a shadow, a frame and a title bar around the same GPU-resident image of window contents, scaled.
-// It reports how long each part of a frame took, to size a compositor that draws on the GPU.
+// It reports how long each part of a frame took, to size a compositor that draws on the GPU. Then,
+// where the device can time its work, it draws each part of the frame on its own for 60 frames, to
+// say how the GPU's time divides among them.
 //
 // Exits 0 when every frame was presented, 2 when there is no display to present to, and 1 on any
 // failure. See drivers/presentation-proposal.md.
@@ -33,6 +35,17 @@ using Clock = std::chrono::steady_clock;
 
 constexpr int kNoDisplay = 2;
 constexpr int kFrames = 240;
+constexpr int kPartFrames = 60;
+
+// The parts of a frame. A frame without the gradient is cleared instead.
+enum Part : unsigned {
+  kGradient = 1,
+  kShadows = 2,
+  kBorders = 4,
+  kTitles = 8,
+  kContents = 16,
+  kWhole = kGradient | kShadows | kBorders | kTitles | kContents,
+};
 
 // Window contents: what a client would have drawn, made once on the CPU and uploaded.
 constexpr int kContentWidth = 800;
@@ -57,15 +70,20 @@ sk_sp<SkImage> makeContents() {
   return surface->makeImageSnapshot();
 }
 
-// One frame: `frame` moves the windows along their paths.
-void drawFrame(SkCanvas &canvas, SkISize size, const SkImage &contents, int frame) {
+// One frame of the given parts: `frame` moves the windows along their paths.
+void drawFrame(SkCanvas &canvas, SkISize size, const SkImage &contents, int frame, unsigned parts) {
+  if (!(parts & kGradient)) {
+    canvas.clear(SkColorSetRGB(0x10, 0x20, 0x30));
+  }
   SkPoint ends[2] = {{0, 0}, {0, static_cast<float>(size.height())}};
   SkColor4f colors[2] = {SkColor4f::FromColor(SkColorSetRGB(0x20, 0x50, 0x80)),
                          SkColor4f::FromColor(SkColorSetRGB(0x10, 0x20, 0x30))};
   SkPaint background;
   background.setShader(SkShaders::LinearGradient(
       ends, SkGradient(SkGradient::Colors(SkSpan(colors), SkTileMode::kClamp), {})));
-  canvas.drawPaint(background);
+  if (parts & kGradient) {
+    canvas.drawPaint(background);
+  }
 
   SkPaint shadow;
   shadow.setAntiAlias(true);
@@ -87,11 +105,19 @@ void drawFrame(SkCanvas &canvas, SkISize size, const SkImage &contents, int fram
     auto outer =
         SkRect::MakeXYWH(left - 4, top - kTitleHeight - 4, width + 8, height + kTitleHeight + 8);
 
-    canvas.drawRRect(SkRRect::MakeRectXY(outer.makeOffset(8, 8), 6, 6), shadow);
-    canvas.drawRRect(SkRRect::MakeRectXY(outer, 6, 6), border);
-    canvas.drawRect(SkRect::MakeXYWH(left, top - kTitleHeight, width, kTitleHeight), title);
-    canvas.drawImageRect(&contents, SkRect::MakeXYWH(left, top, width, height),
-                         SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+    if (parts & kShadows) {
+      canvas.drawRRect(SkRRect::MakeRectXY(outer.makeOffset(8, 8), 6, 6), shadow);
+    }
+    if (parts & kBorders) {
+      canvas.drawRRect(SkRRect::MakeRectXY(outer, 6, 6), border);
+    }
+    if (parts & kTitles) {
+      canvas.drawRect(SkRect::MakeXYWH(left, top - kTitleHeight, width, kTitleHeight), title);
+    }
+    if (parts & kContents) {
+      canvas.drawImageRect(&contents, SkRect::MakeXYWH(left, top, width, height),
+                           SkSamplingOptions(SkFilterMode::kLinear), nullptr);
+    }
   }
 }
 
@@ -107,6 +133,76 @@ void report(const char *what, std::vector<long long> &samples) {
 
 long long since(Clock::time_point from) {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - from).count();
+}
+// Per frame after the first: waiting for an image, recording the drawing, and presenting, which
+// runs the drawing and returns once the image is on the screen; the time from one present's return
+// to the next; and, where the device can time it, how long the drawing took on the GPU, which
+// presenting includes along with waiting for the flip. The first frame may compile pipelines, so it
+// is kept apart.
+struct Run {
+  std::vector<long long> acquiring, recording, presenting, intervals, drawing;
+  long long first = 0;
+  long long firstDrawn = -1;
+  long long milliseconds = 0;
+};
+
+// Presents `frames` frames of `parts`. False, having said why, if one could not be presented.
+bool present(desktop::drawing::VulkanDisplay &display, const SkImage &contents, unsigned parts,
+             int frames, Run &run) {
+  auto size = display.size();
+  auto finished = display.finishedFrames().count;
+  auto last = Clock::now();
+  auto begun = last;
+  for (int frame = 0; frame < frames; ++frame) {
+    auto at = Clock::now();
+    auto *surface = display.acquire();
+    if (!surface) {
+      fprintf(stderr, "graphitepresent: acquiring frame %d failed\n", frame);
+      return false;
+    }
+    auto acquired = since(at);
+
+    at = Clock::now();
+    drawFrame(*surface->getCanvas(), size, contents, frame, parts);
+    auto recorded = since(at);
+
+    at = Clock::now();
+    if (!display.present()) {
+      fprintf(stderr, "graphitepresent: presenting frame %d failed\n", frame);
+      return false;
+    }
+    auto presented = since(at);
+
+    auto now = Clock::now();
+    auto interval = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
+    last = now;
+
+    // Only a frame whose finish present() has already seen is timed. Any other is skipped, since
+    // the time reported would be an earlier frame's.
+    long long drawn = -1;
+    if (display.timesFrames()) {
+      auto finishes = display.finishedFrames();
+      if (finishes.count == finished + 1) {
+        drawn = static_cast<long long>(finishes.lastGpuNanoseconds / 1000);
+      }
+      finished = finishes.count;
+    }
+
+    if (!frame) {
+      run.first = acquired + recorded + presented;
+      run.firstDrawn = drawn;
+      continue;
+    }
+    if (drawn >= 0) {
+      run.drawing.push_back(drawn);
+    }
+    run.acquiring.push_back(acquired);
+    run.recording.push_back(recorded);
+    run.presenting.push_back(presented);
+    run.intervals.push_back(interval);
+  }
+  run.milliseconds = std::chrono::duration_cast<std::chrono::milliseconds>(last - begun).count();
+  return true;
 }
 } // namespace
 
@@ -136,86 +232,57 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
-  // Per frame: waiting for an image, recording the drawing, and presenting, which runs the drawing
-  // and returns once the image is on the screen; the time from one present's return to the next;
-  // and, where the device can time it, how long the drawing took on the GPU, which presenting
-  // includes along with waiting for the flip.
-  std::vector<long long> acquiring, recording, presenting, intervals, drawing;
-  long long first = 0;
-  long long firstDrawn = -1;
-  uint64_t finished = 0;
-  auto last = Clock::now();
-  auto begun = last;
-  for (int frame = 0; frame < kFrames; ++frame) {
-    auto at = Clock::now();
-    auto *surface = display->acquire();
-    if (!surface) {
-      fprintf(stderr, "graphitepresent: acquiring frame %d failed\n", frame);
-      return 1;
-    }
-    auto acquired = since(at);
-
-    at = Clock::now();
-    drawFrame(*surface->getCanvas(), size, *contents, frame);
-    auto recorded = since(at);
-
-    at = Clock::now();
-    if (!display->present()) {
-      fprintf(stderr, "graphitepresent: presenting frame %d failed\n", frame);
-      return 1;
-    }
-    auto presented = since(at);
-
-    auto now = Clock::now();
-    auto interval = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
-    last = now;
-
-    // Only a frame whose finish present() has already seen is timed. Any other is skipped, since
-    // the time reported would be an earlier frame's.
-    long long drawn = -1;
-    if (display->timesFrames()) {
-      auto frames = display->finishedFrames();
-      if (frames.count == finished + 1) {
-        drawn = static_cast<long long>(frames.lastGpuNanoseconds / 1000);
-      }
-      finished = frames.count;
-    }
-
-    // The first frame compiles each pipeline, so it is reported on its own.
-    if (!frame) {
-      first = acquired + recorded + presented;
-      firstDrawn = drawn;
-      continue;
-    }
-    if (drawn >= 0) {
-      drawing.push_back(drawn);
-    }
-    acquiring.push_back(acquired);
-    recording.push_back(recorded);
-    presenting.push_back(presented);
-    intervals.push_back(interval);
+  Run whole;
+  if (!present(*display, *contents, kWhole, kFrames, whole)) {
+    return 1;
   }
 
-  auto total = std::chrono::duration_cast<std::chrono::milliseconds>(last - begun).count();
   printf("%d frames presented in %lld ms; the first took %lld us. After it, min / median / max:\n",
-         kFrames, static_cast<long long>(total), first);
-  report("between presents", intervals);
-  report("acquiring", acquiring);
-  report("recording", recording);
-  report("presenting", presenting);
+         kFrames, whole.milliseconds, whole.first);
+  report("between presents", whole.intervals);
+  report("acquiring", whole.acquiring);
+  report("recording", whole.recording);
+  report("presenting", whole.presenting);
   if (!display->timesFrames()) {
     printf("  drawing on the GPU: not timed; the device cannot time its work\n");
+    return 0;
+  }
+  if (whole.firstDrawn >= 0) {
+    printf("  drawing on the GPU, the first frame: %lld us\n", whole.firstDrawn);
+  }
+  char label[64];
+  snprintf(label, sizeof(label), "drawing on the GPU (%zu of %d timed)", whole.drawing.size(),
+           kFrames - 1);
+  if (whole.drawing.empty()) {
+    printf("  %s\n", label);
   } else {
-    if (firstDrawn >= 0) {
-      printf("  drawing on the GPU, the first frame: %lld us\n", firstDrawn);
+    report(label, whole.drawing);
+  }
+
+  // Each part on its own: every one but the gradient over a cleared screen, and the whole frame
+  // again last, to show whether the GPU's speed changed over the run.
+  struct {
+    const char *name;
+    unsigned parts;
+  } const alone[] = {
+      {"clearing the screen", 0},  {"the gradient", kGradient}, {"shadows", kShadows},
+      {"borders", kBorders},       {"title bars", kTitles},     {"window contents", kContents},
+      {"the whole frame", kWhole},
+  };
+  printf(
+      "Drawing on the GPU by part, alone over a cleared screen but for the gradient, each for %d "
+      "frames after one, min / median / max:\n",
+      kPartFrames - 1);
+  for (const auto &part : alone) {
+    Run run;
+    if (!present(*display, *contents, part.parts, kPartFrames, run)) {
+      return 1;
     }
-    char label[64];
-    snprintf(label, sizeof(label), "drawing on the GPU (%zu of %d timed)", drawing.size(),
-             kFrames - 1);
-    if (drawing.empty()) {
+    snprintf(label, sizeof(label), "%s (%zu timed)", part.name, run.drawing.size());
+    if (run.drawing.empty()) {
       printf("  %s\n", label);
     } else {
-      report(label, drawing);
+      report(label, run.drawing);
     }
   }
   return 0;

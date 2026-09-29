@@ -82,7 +82,11 @@ semaphore, which the DesktopOS WSI signals at once anyway.
 compositor-shaped frame through it: a full-screen gradient, and three moving windows, each
 a shadow, a frame and a title bar around one GPU-resident 800x600 image drawn at scales 1,
 1.25 and 0.75. It reports the time between presents, the time spent acquiring, recording
-and presenting, and the GPU time of each frame whose finish its own present saw.
+and presenting, and the GPU time of each frame whose finish its own present saw. Where the
+device can time frames, it then presents 60 frames of each part alone and reports their GPU
+times: clearing the screen, the gradient, and the shadows, borders, title bars and window
+contents each over a cleared screen, then the whole frame again, to show whether the GPU's
+speed changed over the run.
 
 On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080) on 2026-09-29, in one suite
 run with commit 26183ef5, opening the display took 73 ms and the first frame, which
