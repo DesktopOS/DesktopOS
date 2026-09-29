@@ -10,6 +10,7 @@
 #include <base/system/handle.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
+#include <base/tls.h>
 #include <bits/ensure.h>
 #include <mlibc/all-sysdeps.hpp>
 #include <mlibc/allocator.hpp>
@@ -195,6 +196,7 @@ void Sysdeps<ThreadExit>::operator()() {
   // The code is zero because the kernel has nowhere to keep a thread's result: pthread_join reads
   // it from the control block.
   allocatorThreadDone();
+  __desktop_releaseTls();
   desktop::base::exitThread(0);
 }
 

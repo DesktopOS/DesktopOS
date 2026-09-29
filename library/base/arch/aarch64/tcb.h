@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include "tcb.inc"
 #include <mlibc/tcb.hpp>
 
 // The thread pointer for a given control block. The two addresses differ on some architectures, and
@@ -18,6 +19,12 @@
 // field off compares the stack canary against the wrong word and records the wrong owner in
 // mutexes.
 namespace desktop::base {
+static_assert(static_cast<ptrdiff_t>(offsetof(Tcb, dtvSize)) -
+                  static_cast<ptrdiff_t>(sizeof(Tcb) - TP_TCB_OFFSET) ==
+              DESKTOP_TLS_VECTOR_SIZE);
+static_assert(static_cast<ptrdiff_t>(offsetof(Tcb, dtvPointers)) -
+                  static_cast<ptrdiff_t>(sizeof(Tcb) - TP_TCB_OFFSET) ==
+              DESKTOP_TLS_VECTOR);
 
 // Whether the thread-local blocks are above or below the thread pointer, which decides where the
 // control block goes in the allocation holding both.

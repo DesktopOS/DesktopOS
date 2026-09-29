@@ -13,12 +13,15 @@
 #define _POSIX_C_SOURCE 202405L
 
 #include <base/log.h>
+#include <condition_variable>
 #include <dlfcn.h>
 #include <link.h>
+#include <mutex>
 #include <stddef.h>
 #include <stdexcept>
 #include <stdint.h>
 #include <string.h>
+#include <thread>
 
 // What dlopen and its friends do once the process is running. See library/loader.md.
 //
@@ -32,6 +35,20 @@ namespace {
 
 // The object the suite opens. Nothing links against it -- see apps/testsuite/plugin.cpp -- so this
 // name is the only thing that reaches it.
+alignas(8192) thread_local int StartupTls = 17;
+
+bool startupTlsAligned() {
+  auto address = reinterpret_cast<uintptr_t>(&StartupTls);
+  // Hide the declared alignment from constant folding: this tests the loader's actual address.
+  asm volatile("" : "+r"(address));
+  return address % 8192 == 0;
+}
+
+bool pluginTlsAligned(void *handle) {
+  auto address = dlsym(handle, "pluginTlsZero");
+  return address && reinterpret_cast<uintptr_t>(address) % 8192 == 0;
+}
+
 constexpr const char *kPlugin = "libtestplugin.so";
 
 // And the same file named as a path, which is a different name and so a different object. There is
@@ -62,12 +79,16 @@ int said(const char *what) {
 struct Search {
   uintptr_t wanted;
   bool found;
+  size_t tlsIndex = 0;
+  void *tlsData = nullptr;
 };
 
 int findObject(struct dl_phdr_info *info, size_t, void *state) {
   auto &search = *static_cast<Search *>(state);
   if (info->dlpi_addr == search.wanted) {
     search.found = true;
+    search.tlsIndex = info->dlpi_tls_modid;
+    search.tlsData = info->dlpi_tls_data;
   }
 
   return 0;
@@ -101,6 +122,44 @@ int desktop::testRuntimeObjects() {
   }
   failures += said("RTLD_NOLOAD did not say why it found nothing");
 
+  // This thread has a TCB before the first TLS module is opened. Release and join it even if
+  // opening fails, so a failed assertion cannot leave a waiting thread behind.
+  struct Worker {
+    std::mutex mutex;
+    std::condition_variable ready;
+    bool run = false;
+    int (*check)(int, int) = nullptr;
+    void *handle = nullptr;
+    int failures = 0;
+    ~Worker() { release(); }
+    void release() {
+      {
+        std::lock_guard held(mutex);
+        run = true;
+      }
+      ready.notify_one();
+      if (thread.joinable()) {
+        thread.join();
+      }
+    }
+    std::thread thread{[this] {
+      std::unique_lock held(mutex);
+      ready.wait(held, [this] { return run; });
+      if (check) {
+        failures += !pluginTlsAligned(handle);
+        failures += check(23, 53);
+        auto value = static_cast<int *>(dlsym(handle, "pluginTlsValue"));
+        failures += !value || *value != 53;
+        failures += check(53, 54);
+      }
+    }};
+  } worker;
+
+  if (dlopen("libtesttlsrejected.so", RTLD_NOW)) {
+    failures += report("a late fixed-offset TLS object was accepted");
+  }
+  failures += said("a fixed-offset TLS rejection did not explain the failure");
+
   auto *handle = dlopen(kPlugin, RTLD_NOW);
   if (!handle) {
     base::logError("Runtime loading: %s could not be opened: %s.", kPlugin, dlerror());
@@ -109,6 +168,36 @@ int desktop::testRuntimeObjects() {
 
   if (dlerror()) {
     failures += report("dlerror answered after a successful open");
+  }
+
+  auto check = reinterpret_cast<int (*)(int, int)>(dlsym(handle, "pluginTlsCheck"));
+  auto destroyed = reinterpret_cast<int (*)()>(dlsym(handle, "pluginTlsDestroyed"));
+  auto value = static_cast<int *>(dlsym(handle, "pluginTlsValue"));
+  if (!check || !destroyed || !value) {
+    failures += report("TLS fixture symbols did not resolve");
+  } else {
+    failures += StartupTls != 17 || !startupTlsAligned();
+    StartupTls = 18;
+    failures += !pluginTlsAligned(handle);
+    failures += check(24, 43);
+    failures += *value != 43;
+    worker.handle = handle;
+    worker.check = check;
+    worker.release();
+    failures += worker.failures;
+    // A later-created thread also starts from the template, rather than the opener's copy.
+    std::thread later([&] {
+      failures += StartupTls != 17 || !startupTlsAligned();
+      failures += !pluginTlsAligned(handle);
+      failures += check(23, 63);
+      failures += check(63, 64);
+    });
+    later.join();
+    failures += StartupTls != 18;
+    failures += check(43, 44);
+    if (destroyed() != 2) {
+      failures += report("C++ TLS destructors did not run on both worker exits");
+    }
   }
 
   auto *answer = reinterpret_cast<int (*)()>(dlsym(handle, "pluginAnswer"));
@@ -184,9 +273,21 @@ int desktop::testRuntimeObjects() {
   // And that the object is in the walk at all, at the base dladdr just reported.
   Search search{reinterpret_cast<uintptr_t>(located.dli_fbase), false};
   dl_iterate_phdr(findObject, &search);
-  if (!search.found) {
-    failures += report("dl_iterate_phdr does not report the opened object");
+  if (!search.found || !search.tlsIndex || !search.tlsData) {
+    failures += report("dl_iterate_phdr does not report the opened object's TLS");
   }
+  // Iteration must report an unallocated block as null, without creating one.
+  std::thread iterationThread([&] {
+    Search own{search.wanted, false};
+    dl_iterate_phdr(findObject, &own);
+    failures += !own.found || own.tlsIndex != search.tlsIndex || own.tlsData != nullptr;
+    if (check) {
+      failures += check(23, 73);
+      dl_iterate_phdr(findObject, &own);
+      failures += !own.tlsData || own.tlsData == search.tlsData;
+    }
+  });
+  iterationThread.join();
 
   // Opened without RTLD_GLOBAL, so its names answer through its own handle and not to a lookup that
   // named no object.
@@ -208,6 +309,29 @@ int desktop::testRuntimeObjects() {
   }
 
   // And now with it, which promotes what is already there rather than placing a second copy.
+  if (dependent && value) {
+    auto address = reinterpret_cast<int *(*)()>(dlsym(dependent, "dependentTlsAddress"));
+    if (!address || address() != value) {
+      failures += report("a later dependency resolved TLS to another block");
+    }
+    auto registers = reinterpret_cast<bool (*)()>(dlsym(dependent, "dependentTlsRegisters"));
+    if (!registers || !registers()) {
+      failures += report("the TLS descriptor resolver did not preserve vector registers");
+    }
+    auto next = reinterpret_cast<int (*)()>(dlsym(dependent, "dependentTlsNext"));
+    if (!next || next() != 71 || next() != 72) {
+      failures += report("TLS in a later opened object was not initialized");
+    } else {
+      std::thread descriptorThread([&] {
+        failures += !registers || !registers();
+        failures += next() != 71 || next() != 72;
+        auto threadValue = static_cast<int *>(dlsym(dependent, "dependentTlsValue"));
+        failures += !threadValue || *threadValue != 73;
+      });
+      descriptorThread.join();
+    }
+  }
+
   auto *shared = dlopen(kPlugin, RTLD_NOW | RTLD_GLOBAL);
   if (shared != handle) {
     failures += report("opening the same object twice answered with two different handles");
@@ -243,6 +367,14 @@ int desktop::testRuntimeObjects() {
   auto *atPathAgain = dlopen(kPluginPath, RTLD_NOW);
   if (atPathAgain != atPath) {
     failures += report("opening the same path twice answered with two different handles");
+  }
+
+  // The first object is global now, so the copy's constructor binds to its TLS symbols.
+  // A lookup through the copy's handle still returns its own unchanged initialization image.
+  auto copyValue = static_cast<int *>(dlsym(atPath, "pluginTlsValue"));
+  if (!pluginTlsAligned(atPath) || !copyValue || *copyValue != 23 || copyValue == value ||
+      (value && (dlsym(handle, "pluginTlsValue") != value || *value != 44))) {
+    failures += report("TLS vector growth moved or shared an existing block");
   }
 
   auto *copy = reinterpret_cast<int (*)()>(dlsym(atPath, "pluginAnswer"));

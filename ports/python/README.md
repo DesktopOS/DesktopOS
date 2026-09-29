@@ -48,7 +48,7 @@ without `--no-undefined`, unlike every other shared object in this tree; binding
 so a name nothing answers fails the import rather than the call.
 
 `dlopen` here takes the path the importer found -- see [library/loader.md](../../library/loader.md).
-A module cannot have a `PT_TLS`, which the Loader refuses for anything opened after start-up.
+Modules can use native TLS under the [runtime TLS contract](../../library/loader.md#thread-local-storage).
 
 ## Interactive use
 

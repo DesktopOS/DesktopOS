@@ -1,0 +1,24 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Thread local storage runtime
+ *   Desktop Base Library
+ **********************************************************/
+#pragma once
+#include <base/module.h>
+#include <desktop/export.h>
+
+// Internal runtime boundary shared by dynamic startup, object loading and the descriptor
+// resolvers. Registration copies metadata and publishes it before object constructors run.
+// Allocation and resolution use anonymous pages directly, without malloc or thread-local state.
+extern "C" {
+Export void __desktop_initializeTls(const desktop::base::Modules *modules);
+Export void __desktop_registerTls(const desktop::base::Module *module);
+Export void *__desktop_allocateTcb();
+Export void *__desktop_tlsAddress(uint64_t index, uint64_t offset);
+// Returns an existing block without allocating it, for dl_iterate_phdr.
+Export void *__desktop_tlsData(uint64_t index);
+// Called after thread-local destructors and allocator teardown; leaves the TCB for pthread_join.
+Export void __desktop_releaseTls();
+}

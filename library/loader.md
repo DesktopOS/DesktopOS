@@ -104,10 +104,10 @@ eager. `dlvsym` always fails, since no object here is versioned.
 
 ### Limitations
 
-An object with `PT_TLS` is refused with `kNoCall`. Every thread-local offset the Loader
-assigns falls in a block each thread allocated at creation, and there is no way to give
-a running process's threads another one. Supporting it would need dynamic thread
-vectors, lazily allocated per-thread blocks, and a non-static `TLSDESC` resolver.
+A relocation requiring a fixed thread-pointer offset for a TLS module loaded after
+startup is refused with `kNoCall`. Initial-exec TLS in a later object can refer to a
+startup module, whose offset is fixed. General-dynamic and descriptor accesses support
+later modules; see [thread-local storage](#thread-local-storage).
 
 `dlclose` releases a reference but unloads nothing; the object stays mapped and its
 handle stays usable for the life of the process. Unloading would require running the
@@ -167,17 +167,43 @@ opened object and one in `thread-stacks` for `faults.py --all` to show.
 
 ## Thread-local storage
 
-The Loader assigns each TLS module an offset and supplies its initialization image.
-The executable's local-exec block is placed first. x86-64 uses TLS variant II,
-below the thread pointer; aarch64 uses variant I, above it. The architecture's TCB
-header defines the relationship between the thread pointer and mlibc's control block.
+The Loader assigns every nonempty `PT_TLS` segment a module index and supplies its
+initialization image, zero-filled extent, alignment and first-byte congruence. A template
+need not start at an aligned address; its symbol offsets rely on that congruence. Startup modules also receive
+fixed thread-pointer offsets: the executable's local-exec block is placed first.
+x86-64 uses variant II, below the thread pointer; AArch64 uses variant I, above it.
+The architecture's TCB header defines the relationship to mlibc's control block.
 
-`__rtld_allocateTcb` runs for every new thread, not just startup. Each thread needs
-its own initialized TLS blocks and dynamic thread vector. Allocation must avoid
-using thread-local state before that thread's control block is installed.
+[library/base/mlibc/tls.cpp](base/mlibc/tls.cpp) owns thread storage. Startup and
+`pthread_create` allocate a TCB with initialized startup blocks. Each thread owns a
+separately allocated dynamic thread vector. An object loaded through `dlopen` receives
+a new module index; the process publishes immutable template metadata before running
+any constructor in that load. Existing and newly created threads allocate that module's
+block on first access, copying the template and leaving the remainder zero. Vector
+growth preserves block addresses and existing values. Template publication uses
+release/acquire synchronization; resolution touches only the calling thread's vector
+and requires neither the object registry lock nor the heap allocator.
 
-AArch64 commonly uses `TLSDESC`. Every object with thread-local storage is known at
-startup, so descriptors bind to the architecture's static resolver, whose special
-register-preservation convention is implemented in assembly under `library/base/arch/`.
-That is also why an object opened later may not have a `PT_TLS`: there is no resolver
-for a block that is not in the initial set.
+`__dlapi_get_tls` resolves module-and-offset accesses through this runtime. TLS
+`dlsym` returns storage for the calling thread. `dl_iterate_phdr` reports the module ID
+and the calling thread's existing block, or null if it has not been allocated; iteration
+does not allocate TLS. `TLSDESC` relocations against startup modules use the static
+resolver. Later modules use a dynamic resolver with a read-only module-and-offset
+argument mapped by the Loader. Assembly resolvers under `library/base/arch/` preserve
+the descriptor ABI across runtime calls, including SIMD registers.
+
+TLS allocation uses zeroed anonymous kernel pages directly, avoiding recursion through
+allocator TLS or `errno`. A failure during first access or template publication ends
+the process with a debug-console message, since the TLS access ABI has no error return.
+TCB allocation failure is returned to startup or mlibc's thread creation path.
+
+After mlibc runs C++ thread-local and pthread-key destructors and tears down the
+allocator, thread exit releases dynamically allocated blocks and the thread vector.
+Startup blocks remain with the TCB, which mlibc retains for `pthread_join`. Module
+metadata and images remain valid for the process lifetime; `dlclose` unloads nothing.
+
+The runtime-loading fixtures exercise initialized and zero-filled TLS, alignment beyond
+one page, constructor access, C++ destructors, threads created before and after an open,
+TLS symbol lookup, cross-library references, stable addresses during vector growth and
+fixed-offset rejection. On x86-64 the dependent fixture requests TLS descriptors while
+the main fixture uses the default module-and-offset model; AArch64 emits descriptors.

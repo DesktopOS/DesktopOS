@@ -96,14 +96,9 @@ controller-specific code in each driver. See [drivers/README.md](../../../driver
 
 ## Thread-local storage
 
-AArch64 uses TLS variant I, with blocks above the thread pointer. The TCB offset is
-defined in `library/base/arch/aarch64/tcb.h`; allocation and thread-pointer setup
-must use the same layout. The executable's local-exec block is assigned first.
-
-The compiler emits `R_AARCH64_TLSDESC`. The Loader binds descriptors to the static
-resolver because objects are all known at startup. The resolver's calling convention
-preserves everything except `x0`, and its implementation is assembly rather than an
-ordinary AAPCS64 function. See [loader.md](../../../library/loader.md).
+User-space TLS layout, descriptor resolution and thread storage lifetime are described
+in [loader.md](../../../library/loader.md#thread-local-storage). The kernel saves and
+restores `TPIDR_EL0` as part of each thread's context.
 
 ## Raspberry Pi sources
 

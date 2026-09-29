@@ -803,18 +803,24 @@ test_plugin_library = custom_target(
   ],
 )
 
-# A second fixture, which needs the first; see apps/testsuite/dependent.cpp.
+# A second fixture, which needs the first; use descriptors on x86-64 as well as AArch64.
+# LLVM's LTO backend does not retain the x86 TLS dialect, so compile this fixture to machine code.
+test_dependent_flags = host_machine.cpu_family() == 'x86_64' ? [
+  '-mtls-dialect=gnu2',
+  '-fno-lto',
+  '-fno-whole-program-vtables',
+] : []
 test_dependent_object = static_library(
   'testdependent',
   files('apps/testsuite/dependent.cpp'),
-  cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+  cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags + test_dependent_flags,
   pic: true,
 )
 
 test_dependent_library = custom_target(
   'libtestdependent.so',
   output: ['libtestdependent.so', 'libtestdependent.so.dbg'],
-  input: [test_dependent_object, test_plugin_library[0]],
+  input: [test_dependent_object, test_plugin_library[0], base_shared_library[0]],
   build_by_default: true,
   command: [
     link_tool,
@@ -837,6 +843,53 @@ test_dependent_library = custom_target(
     '@INPUT0@',
     '--no-whole-archive',
     '@INPUT1@',
+    '@INPUT2@',
+    '-z',
+    'max-page-size=0x1000',
+    '--eh-frame-hdr',
+  ],
+)
+
+# Fixed-offset TLS cannot be added to a running thread's static block.
+test_tls_rejected_object = static_library(
+  'testtlsrejected',
+  files('apps/testsuite/tls_rejected.cpp'),
+  sources: system_call_generated_headers,
+  cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags,
+  pic: true,
+)
+
+test_tls_rejected_library = custom_target(
+  'libtesttlsrejected.so',
+  output: ['libtesttlsrejected.so', 'libtesttlsrejected.so.dbg'],
+  input: [
+    test_tls_rejected_object,
+    cxx_shared_library[0],
+    base_shared_library[0],
+  ],
+  build_by_default: true,
+  command: [
+    link_tool,
+    '--ld',
+    cross_tools['ld'],
+    '--objcopy',
+    cross_tools['objcopy'],
+    '--output',
+    '@OUTPUT0@',
+    '--debug-output',
+    '@OUTPUT1@',
+    '--style',
+    'shared',
+    '--',
+    '-shared',
+    '-soname',
+    'libtesttlsrejected.so',
+    '--no-undefined',
+    '--whole-archive',
+    '@INPUT0@',
+    '--no-whole-archive',
+    '@INPUT1@',
+    '@INPUT2@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',
@@ -1118,6 +1171,7 @@ system_libraries = {
   'libfont.so': font_shared_library[0],
   'libtestplugin.so': test_plugin_library[0],
   'libtestdependent.so': test_dependent_library[0],
+  'libtesttlsrejected.so': test_tls_rejected_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libvulkan_virtio.so': mesa_icds[0],

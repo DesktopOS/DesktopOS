@@ -330,10 +330,18 @@ bool readObject(const Located &image, const char *name, Object &object) {
     }
 
     if (phdr.p_type == PT_TLS) {
+      if (object.tlsAlign || phdr.p_filesz > phdr.p_memsz || phdr.p_offset > payload.size ||
+          phdr.p_filesz > payload.size - phdr.p_offset ||
+          (phdr.p_align && (phdr.p_align & (phdr.p_align - 1))) || phdr.p_memsz > SIZE_MAX / 2 ||
+          phdr.p_align > SIZE_MAX / 2) {
+        desktop::base::logError("%s has an invalid TLS segment.", name);
+        return false;
+      }
       object.tlsImage = static_cast<const uint8_t *>(payload.data) + phdr.p_offset;
       object.tlsImageSize = phdr.p_filesz;
       object.tlsSize = phdr.p_memsz;
       object.tlsAlign = phdr.p_align ? phdr.p_align : 1;
+      object.tlsBias = phdr.p_vaddr & (object.tlsAlign - 1);
       continue;
     }
 
@@ -630,6 +638,8 @@ struct Span {
 // Everything placed so far, and the local address to write to reach a given target address.
 struct Placement {
   std::vector<Span> spans;
+  // Space for immutable (module, offset) arguments used by dynamic TLS descriptors.
+  uintptr_t descriptorNext = 0;
 
   void *write(uintptr_t address, size_t size) const {
     for (const auto &span : spans) {
@@ -718,8 +728,8 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
 constexpr const char *kTlsDescriptorResolver = "__desktop_tlsdesc_static";
 
 // Applies one object's relocations, writing through the placement rather than into the process.
-void relocateObject(const Scope &scope, const Object &object, const Placement &placement,
-                    size_t &applied, size_t &unresolved) {
+void relocateObject(const Scope &scope, const Object &object, Placement &placement, size_t &applied,
+                    size_t &unresolved) {
   auto apply = [&](const Elf64_Rela &entry, bool knownRelative) {
     auto type = ELF64_R_TYPE(entry.r_info);
     auto address = object.base + entry.r_offset;
@@ -808,22 +818,36 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
              entry.r_addend;
     };
 
-    // A descriptor is two words: a function for the program to call and its argument. Every object
-    // here is in the initial set, so the offset is known now and the function is the
-    // two-instruction static resolver in the base library.
+    // Startup modules have a fixed TP offset. Later modules use an immutable (module, offset)
+    // argument in a separate read-only mapping; the resolver allocates this thread's block lazily.
     if (type == kRelocationTlsDescriptor) {
       auto descriptor = reinterpret_cast<uint64_t *>(at(2 * sizeof(uint64_t)));
 
       const Object *resolverDefiner = nullptr;
-      auto resolver = resolve(scope, kTlsDescriptorResolver, resolverDefiner);
+      auto owner = symbol ? definer : &object;
+      auto dynamic = owner->group != 0;
+      auto resolverName = dynamic ? "__desktop_tlsdesc_dynamic" : kTlsDescriptorResolver;
+      auto resolver = resolve(scope, resolverName, resolverDefiner);
       if (!resolver) {
         desktop::base::logWarning("%s uses thread-local descriptors, but nothing defines %s.",
-                                  object.name.c_str(), kTlsDescriptorResolver);
+                                  object.name.c_str(), resolverName);
         throw desktop::NotFoundException();
       }
 
       descriptor[0] = resolverDefiner->base + resolver->st_value;
-      descriptor[1] = static_cast<uint64_t>(threadOffset());
+      if (dynamic) {
+        auto argument = placement.descriptorNext;
+        auto words = reinterpret_cast<uint64_t *>(placement.write(argument, 2 * sizeof(uint64_t)));
+        if (!words) {
+          throw desktop::InvalidFormatException();
+        }
+        words[0] = owner->tlsIndex;
+        words[1] = (symbol ? symbol->st_value : 0) + entry.r_addend;
+        descriptor[1] = argument;
+        placement.descriptorNext += 2 * sizeof(uint64_t);
+      } else {
+        descriptor[1] = static_cast<uint64_t>(threadOffset());
+      }
       ++applied;
       return;
     }
@@ -858,6 +882,11 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
     // The same offset the descriptor above provides, for an object linked knowing its block is in
     // the initial set, so no function call is needed.
     case kRelocationTlsPointer:
+      if ((symbol ? definer : &object)->group != 0) {
+        desktop::base::logWarning("%s requires a static offset for dynamically loaded TLS.",
+                                  object.name.c_str());
+        throw desktop::NotImplementedException();
+      }
       *value = static_cast<uint64_t>(threadOffset());
       break;
 
@@ -909,15 +938,15 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     auto align = object.tlsAlign ? object.tlsAlign : 1;
 
     if (kTlsAboveThreadPointer) {
-      // Each block starts where the previous one ended, rounded up to its alignment.
-      tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
+      // Preserve the template's first-byte congruence, so each symbol has its ELF alignment.
+      tlsExtent += (object.tlsBias - tlsExtent) & (align - 1);
       object.tlsOffset = static_cast<intptr_t>(tlsExtent);
       tlsExtent += object.tlsSize;
     } else {
       // Each block ends where the previous one began, so the size is added first and the offset is
       // the negated running total.
-      tlsExtent += object.tlsSize;
-      tlsExtent = (tlsExtent + align - 1) & ~(align - 1);
+      tlsExtent += object.tlsSize + object.tlsBias;
+      tlsExtent = ((tlsExtent + align - 1) & ~(align - 1)) - object.tlsBias;
       object.tlsOffset = -static_cast<intptr_t>(tlsExtent);
     }
   };
@@ -1066,17 +1095,23 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     return;
   }
 
-  // Only the initial set can have thread-local storage. Every offset the loader assigns falls in a
-  // block each thread allocated at creation, and a running process's threads cannot be given
-  // another one. Checked here rather than at a relocation, since an object with PT_TLS fails
-  // whether or not it relocates against it.
+  // Module IDs are never reused after a successful load. Failed loads are dropped by the
+  // caller, so their unpublished IDs can be assigned again on the next attempt.
+  size_t tlsIndex = 1;
+  for (size_t i = 0; i < added; ++i) {
+    tlsIndex = std::max(tlsIndex, objects[i].tlsIndex + 1);
+  }
+  size_t descriptors = 0;
   for (size_t i = added; i < objects.size(); ++i) {
-    if (objects[i].tlsSize) {
-      desktop::base::logWarning(
-          "%s has thread-local storage, which cannot be added to the threads of a "
-          "running process.",
-          objects[i].name.c_str());
-      throw desktop::NotImplementedException();
+    auto &object = objects[i];
+    if (object.tlsSize) {
+      object.tlsIndex = tlsIndex++;
+    }
+    for (size_t j = 0; j < object.relocationCount; ++j) {
+      descriptors += ELF64_R_TYPE(object.relocations[j].r_info) == kRelocationTlsDescriptor;
+    }
+    for (size_t j = 0; j < object.pltRelocationCount; ++j) {
+      descriptors += ELF64_R_TYPE(object.pltRelocations[j].r_info) == kRelocationTlsDescriptor;
     }
   }
 
@@ -1097,6 +1132,27 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
   Placement placement;
   for (size_t i = added; i < objects.size(); ++i) {
     placeObject(placed[i - added], objects[i], placement);
+  }
+
+  if (descriptors) {
+    // Reserve separately from ELF segments. Arguments survive relocation and are read-only in
+    // the child, with the same ownership and rollback boundary as the placed objects.
+    auto extent = alignUp(descriptors * 2 * sizeof(uint64_t));
+    auto reservation = desktop::base::Vmar::reserve(space, extent);
+    Span span;
+    span.start = reservation.start();
+    span.limit = span.start + extent;
+    span.permissions = desktop::MemoryPermissions::kRead;
+    span.vmar = reservation;
+    span.pageset = desktop::base::Pageset::create(extent);
+    span.pageset.alloc(0, extent);
+    span.scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
+    span.scratch = span.scratchVmar.start();
+    mapAt(span.scratchVmar, span.scratch, extent, desktop::MemoryPermissions::kReadWrite,
+          span.pageset, 0);
+    placement.descriptorNext = span.start;
+    placement.spans.push_back(std::move(span));
+    placed.push_back(std::move(reservation));
   }
 
   // Resolved against the whole graph, not only the new part, since new objects mostly refer to the
@@ -1222,6 +1278,7 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
     module.tlsImageSize = object.tlsImageSize;
     module.tlsSize = object.tlsSize;
     module.tlsAlign = object.tlsAlign;
+    module.tlsBias = object.tlsBias;
     module.tlsOffset = object.tlsOffset;
     module.tlsIndex = object.tlsIndex;
 

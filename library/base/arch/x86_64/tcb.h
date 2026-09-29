@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include "tcb.inc"
 #include <mlibc/tcb.hpp>
 
 // The thread pointer for a given control block. The two addresses differ on some architectures, and
@@ -17,6 +18,10 @@
 // added. Adding sizeof(Tcb) as variant I does would put %fs:0 past the self pointer and shift every
 // thread-local access by one block.
 namespace desktop::base {
+static_assert(static_cast<ptrdiff_t>(offsetof(Tcb, dtvSize)) - static_cast<ptrdiff_t>(0) ==
+              DESKTOP_TLS_VECTOR_SIZE);
+static_assert(static_cast<ptrdiff_t>(offsetof(Tcb, dtvPointers)) - static_cast<ptrdiff_t>(0) ==
+              DESKTOP_TLS_VECTOR);
 
 // Whether the thread-local blocks are above or below the thread pointer, which decides where the
 // control block goes in the allocation holding both.

@@ -34,7 +34,7 @@ interface Loader {
   #
   # `base` is the named object's address, which closeObject takes. It is never zero; failures are
   # errors. kNotFound: no library directory has the name. kBadFormat: the image cannot be placed.
-  # kNoCall: the object needs thread-local storage, which cannot be added after startup.
+  # kNoCall: a relocation requires a static TLS offset for an object loaded after startup.
   openObject @1 (name :Text, global :Bool) -> (base :UInt64, objects :List(Object));
 
   # Ends every program in a scope and reports what is left.
@@ -81,10 +81,9 @@ enum ProgramScope {
 
 # One object the Loader placed in a running process, as that process needs to see it.
 #
-# The same fields as desktop::base::Module, minus the thread-local ones, since openObject refuses
-# objects with PT_TLS.
+# Object locations, initializers and TLS templates for the process runtime.
 struct Object {
-  # The object's soname.
+  # The object's requested name (a soname or path).
   name @0 :Text;
 
   # Where it was placed and where its program headers are. Both are addresses in the calling
@@ -97,4 +96,12 @@ struct Object {
   # process, so the caller runs them in the order they arrive.
   initArray @4 :UInt64;
   initCount @5 :UInt64;
+
+  # TLS templates and module index. Blocks are allocated lazily inside the calling process.
+  tlsImage @6 :UInt64;
+  tlsImageSize @7 :UInt64;
+  tlsSize @8 :UInt64;
+  tlsAlign @9 :UInt64;
+  tlsIndex @10 :UInt64;
+  tlsBias @11 :UInt64;
 }

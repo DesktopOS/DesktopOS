@@ -1490,6 +1490,17 @@ public:
       entry.setPhdrCount(object.phdrCount);
       entry.setInitArray(object.initArray ? object.base + object.initArray : 0);
       entry.setInitCount(object.initCount);
+      entry.setTlsImageSize(object.tlsImageSize);
+      entry.setTlsSize(object.tlsSize);
+      entry.setTlsAlign(object.tlsAlign);
+      entry.setTlsBias(object.tlsBias);
+      entry.setTlsIndex(object.tlsIndex);
+      for (size_t i = 0; object.tlsSize && i < object.phdrCount; ++i) {
+        if (object.phdrs[i].p_type == PT_TLS) {
+          entry.setTlsImage(object.base + object.phdrs[i].p_vaddr);
+          break;
+        }
+      }
     }
 
     desktop::base::logDebug("%s opened %s at %llx, placing %u object(s).", session->name.c_str(),

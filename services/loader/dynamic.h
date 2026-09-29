@@ -69,6 +69,8 @@ struct Object {
   size_t tlsImageSize = 0;
   size_t tlsSize = 0;
   size_t tlsAlign = 0;
+  // Congruence of the template's first byte, which need not itself be aligned.
+  size_t tlsBias = 0;
 
   // The offset of this object's storage in the initial thread block, relative to the thread
   // pointer. Zero for an object with no thread-local storage.
@@ -141,14 +143,13 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
 
 // Places and relocates the objects from `added` onward into a running process.
 //
-// The same placement and binding as loadGraph, resolving against all of `objects`. Thread-local
-// storage is not supported: an object with PT_TLS needs a slot in every existing thread's vector,
-// which cannot be reached from here. Throws NotImplementedException for such an object, after
-// logging it.
+// The same placement and binding as loadGraph, resolving against all of `objects`. TLS modules
+// receive new indices for lazy per-thread allocation. Fixed TP-offset relocations against these
+// modules throw NotImplementedException; they cannot fit in existing threads' static blocks.
 //
-// `reservations` gets one entry per placed object, which the caller keeps as long as the process
-// may reach the objects. Nothing is appended if loading throws: what was placed is released, the
-// added objects are unusable, and the caller drops them.
+// `reservations` gets the object reservations and any descriptor-argument reservation, which the
+// caller keeps as long as the process may reach the objects. Nothing is appended if loading throws:
+// what was placed is released, the added objects are unusable, and the caller drops them.
 void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations);
 } // namespace loader

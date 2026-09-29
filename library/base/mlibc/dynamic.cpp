@@ -17,6 +17,7 @@
 #include <base/process.h>
 #include <base/system/debug.h>
 #include <base/system/thread.h>
+#include <base/tls.h>
 #include <elf.h>
 #include <link.h>
 #include <mlibc/dlapi.hpp>
@@ -50,10 +51,6 @@ const desktop::base::Modules *Modules;
 // loader, so every answer is off.
 constexpr mlibc::RtldConfig kConfig{false, false, false};
 
-uintptr_t alignUp(uintptr_t value, uintptr_t alignment) {
-  return (value + alignment - 1) & ~(alignment - 1);
-}
-
 // Reports a failure and stops, for failures before the C library works. The debug port needs no
 // setup; the console is a program reached over a channel, which is not yet possible here.
 [[noreturn]] void fail(const char *message) {
@@ -77,93 +74,12 @@ bool tcb_available_flag = false;
 
 extern "C" {
 
-// Allocates a thread control block and its thread-local storage.
-//
-// The thread pointer is what gets placed: every offset the loader assigned is relative to it, and
-// is only as aligned as requested if the pointer is. The block is derived from it, and which side
-// the storage is on depends on the architecture (see arch/<cpu_family>/tcb.h).
-//
-// Called for every thread, since mlibc's thread creation calls it for each, so nothing here may
-// read state it also writes, and no two calls may return the same block.
-Tcb *__rtld_allocateTcb() {
-  auto initial = Modules ? Modules->tlsInitialSize : 0;
-  auto slots = Modules ? Modules->tlsSlots : 1;
-  auto strictest = Modules && (Modules->tlsAlign > alignof(Tcb)) ? Modules->tlsAlign : alignof(Tcb);
+// Thread storage is owned by libbase so runtime opens and thread startup share one registry.
+Tcb *__rtld_allocateTcb() { return static_cast<Tcb *>(__desktop_allocateTcb()); }
 
-  using Keys = frg::array<Tcb::LocalKey, PTHREAD_KEYS_MAX>;
-
-  // Pages from the kernel rather than the heap, with everything the block needs carved out of them.
-  //
-  // malloc is not usable here: the allocator reports failure through errno, errno is thread-local,
-  // and a thread-local access calls __dlapi_get_tls, which reads the block being created. The first
-  // thread would fault on a null block before running any program code. mlibc's own rtld has a
-  // separate allocator for this reason; this uses the kernel, which the heap is built on anyway.
-  //
-  // The last term is slack for the rounding below, which costs nothing since the kernel allocates
-  // whole pages.
-  auto extent = initial + strictest + sizeof(Tcb) + slots * sizeof(void *) + sizeof(Keys) +
-                alignof(uintptr_t);
-
-  uintptr_t allocation = 0;
-  if (desktop::base::allocate(0, extent, desktop::MemoryPermissions::kReadWrite, &allocation) !=
-      desktop::SystemCallError::kSuccess) {
-    return nullptr;
-  }
-
-  // Far enough in for whatever sits below the thread pointer: the control block when storage is
-  // above it, or the storage when it is below.
-  auto pointer = alignUp(
-      allocation + (desktop::base::kTlsAboveThreadPointer ? sizeof(Tcb) : initial), strictest);
-
-  auto tcb = new (desktop::base::blockAtThreadPointer(reinterpret_cast<void *>(pointer))) Tcb;
-
-  // Nothing is zeroed: anonymous pages arrive zeroed, and every field not set below should be zero.
-  tcb->selfPointer = tcb;
-  tcb->stackCanary = __stack_chk_guard;
-  tcb->cancelBits = 1;
-  tcb->isJoinable = 1;
-
-  // The vector and keys go after everything else, which differs by layout: with storage above the
-  // thread pointer, the far side of the control block is the first block, not the end of the
-  // allocation.
-  auto after = desktop::base::kTlsAboveThreadPointer
-                   ? alignUp(pointer + initial, alignof(uintptr_t))
-                   : reinterpret_cast<uintptr_t>(tcb) + sizeof(Tcb);
-
-  tcb->dtvSize = slots;
-  tcb->dtvPointers = reinterpret_cast<void **>(after);
-  tcb->localKeys = reinterpret_cast<Keys *>(after + slots * sizeof(void *));
-
-  // One entry per object with thread-local storage, pointing at its block. Slot zero stays null; it
-  // is what a thread-local relocation against nothing was bound to.
-  for (uint64_t i = 0; Modules && (i < Modules->count); ++i) {
-    const auto &module = Modules->modules[i];
-    if (!module.tlsSize) {
-      continue;
-    }
-
-    auto block = reinterpret_cast<char *>(pointer) + module.tlsOffset;
-    tcb->dtvPointers[module.tlsIndex] = block;
-
-    // The template, then zeroes. The pages are already zero, as the part of a segment past its file
-    // content must be.
-    if (module.tlsImageSize) {
-      memcpy(block, reinterpret_cast<const void *>(module.tlsImage), module.tlsImageSize);
-    }
-  }
-
-  return tcb;
-}
-
-// The address of a thread-local symbol for this thread.
-//
-// The compiler emits a pair (object and offset in its block) and a call here to convert it. The
-// loader made the object an index rather than a pointer (mlibc treats it as opaque), so this is a
-// subscript and an addition.
 void *__dlapi_get_tls(struct __abi_tls_entry *entry) {
-  auto tcb = mlibc::get_current_tcb();
-  auto index = reinterpret_cast<uintptr_t>(entry->object);
-  return static_cast<char *>(tcb->dtvPointers[index]) + entry->offset + TLS_DTV_OFFSET;
+  return __desktop_tlsAddress(reinterpret_cast<uintptr_t>(entry->object),
+                              entry->offset + TLS_DTV_OFFSET);
 }
 
 // The stack the process started on, where the C library reads its arguments and environment. Its
@@ -204,7 +120,7 @@ int __dlapi_iterate_phdr(int (*callback)(struct dl_phdr_info *, size_t, void *),
         info.dlpi_adds = walking.loaded;
         info.dlpi_subs = 0;
         info.dlpi_tls_modid = object.tlsIndex;
-        info.dlpi_tls_data = nullptr;
+        info.dlpi_tls_data = object.tlsIndex ? __desktop_tlsData(object.tlsIndex) : nullptr;
 
         return walking.callback(&info, sizeof(info), walking.data);
       },
@@ -271,6 +187,7 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
   // need thread-local state, so cannot run before the next line.
   desktop::base::recordObjects(Modules);
 
+  __desktop_initializeTls(Modules);
   auto tcb = __rtld_allocateTcb();
   if (!tcb) {
     fail("There is no memory for a thread control block.\n");

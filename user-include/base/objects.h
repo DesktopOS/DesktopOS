@@ -39,7 +39,7 @@ struct LoadedObject {
   uint64_t phdrCount;
 
   // The index of this object's thread-local block in a thread's vector, or zero if it has none.
-  // Reported for dl_iterate_phdr; unused here.
+  // Reported for dl_iterate_phdr and used for TLS symbol lookup.
   uint64_t tlsIndex;
 };
 

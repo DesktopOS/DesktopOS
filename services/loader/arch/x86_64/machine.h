@@ -23,9 +23,8 @@ constexpr const char *kElfMachineName = "x86";
 
 // The relocations the loader applies, by function. This is the only place the numbers appear.
 //
-// Shared objects built here contain the first five in quantity and the thread-local pair
-// occasionally; compilers emit the descriptor form instead of that pair only when asked, which this
-// build does not do on this architecture.
+// The default compiler TLS model emits the module-and-offset pair. Descriptors are supported too;
+// the runtime-loading dependent fixture requests them explicitly.
 constexpr uint32_t kRelocationRelative = R_X86_64_RELATIVE;
 constexpr uint32_t kRelocationAbsolute = R_X86_64_64;
 constexpr uint32_t kRelocationGlobalData = R_X86_64_GLOB_DAT;

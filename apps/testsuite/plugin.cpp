@@ -5,6 +5,7 @@
  *   Runtime loading fixture
  *   Desktop Test Suite
  **********************************************************/
+#include <atomic>
 #include <desktop/export.h>
 #include <stddef.h>
 #include <stdexcept>
@@ -20,14 +21,31 @@
 // never saw: that a name in here can be found, that a name out there can be reached from in here,
 // that a constructor ran before either, that an exception thrown here is caught out there with the
 // type it was thrown as, and that a fault in here is reported as being in here.
+extern "C" {
+Export thread_local int pluginTlsValue = 23;
+alignas(8192) Export thread_local int pluginTlsZero[2];
+}
+
 namespace {
+std::atomic<int> TlsDestroyed{0};
+struct TlsMarker {
+  std::string text = "initialized TLS string";
+  ~TlsMarker() { ++TlsDestroyed; }
+};
+thread_local TlsMarker Marker;
 
 // Set before anything in this object is called, by the initialiser the Loader names in its reply
 // and the process runs. A caller reads it through pluginConstructed to check the ordering held.
 std::string *Constructed = nullptr;
 
 struct Construct {
-  Construct() { Constructed = new std::string("constructed"); }
+  Construct() {
+    Constructed = new std::string("constructed");
+    // A constructor must see the initialized template before dlopen returns.
+    if (pluginTlsValue == 23 && !pluginTlsZero[0]) {
+      pluginTlsValue = 24;
+    }
+  }
 };
 
 const Construct Ran;
@@ -44,6 +62,20 @@ extern "C" {
 // The plainest thing an opened object can be asked for: a name that resolves to a function, called
 // through a pointer the caller was handed rather than through a relocation.
 Export int pluginAnswer() { return 42; }
+
+// Initialized, zero-filled, over-aligned and C++ TLS, reached through compiler-emitted accesses.
+Export int pluginTlsCheck(int expected, int next) {
+  int failures = 0;
+  failures += pluginTlsValue != expected;
+  failures += pluginTlsZero[0] != (expected == 23 || expected == 24 ? 0 : expected);
+  failures += pluginTlsZero[1] != 0;
+  failures += Marker.text != "initialized TLS string";
+  pluginTlsValue = next;
+  pluginTlsZero[0] = next;
+  return failures;
+}
+
+Export int pluginTlsDestroyed() { return TlsDestroyed.load(); }
 
 // A name the process finds through the handle rather than in the global scope, and one whose value
 // is written by a constructor.

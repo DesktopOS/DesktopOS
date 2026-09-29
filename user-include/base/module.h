@@ -18,9 +18,9 @@ namespace desktop::base {
 // constructors, giving threads their thread-local storage, and answering dl_iterate_phdr. This
 // table provides what those need.
 //
-// Written by the loader into a page of the process's memory and named by kAuxModules on the initial
-// stack. Offsets and counts rather than pointers, since the loader and the process share no address
-// space.
+// Written by the loader into a read-only mapping and named by kAuxModules on the initial stack.
+// Addresses are integers in the target process's address space, distinct from the loader's
+// mappings.
 struct Module {
   // The object's load address. Zero for the executable, which is loaded at its link address.
   uint64_t base;
@@ -43,10 +43,12 @@ struct Module {
   uint64_t tlsImageSize;
   uint64_t tlsSize;
   uint64_t tlsAlign;
+  // The template's first-byte offset modulo alignment. Symbols are offsets from this byte.
+  uint64_t tlsBias;
 
   // The block's offset from the thread pointer, as thread-local relocations use it (signed:
   // negative for blocks below the thread pointer, positive above), and its slot in each thread's
-  // vector.
+  // vector. Runtime-loaded modules have an index but no fixed TP offset.
   //
   // The slot is what a module relocation was bound to. mlibc treats that value as opaque (a pointer
   // to a type it never defines), so the loader uses an index, making lookup a subscript.

@@ -12,6 +12,7 @@
 #include <base/objects.h>
 #include <base/process.h>
 #include <base/rpc/client.h>
+#include <base/tls.h>
 #include <dlfcn.h>
 #include <elf.h>
 #include <loader.capnp.h>
@@ -406,6 +407,7 @@ Entry *byName(const char *name) {
 struct Placed {
   uintptr_t base = 0;
   std::vector<std::unique_ptr<Entry>> objects;
+  std::vector<Module> tls;
 
   // Initializers to run before use, in the Loader's order (dependencies first). Run by the caller,
   // since the Loader cannot call into this process.
@@ -475,6 +477,15 @@ Task askLoader(Executor &executor, const char *name, bool global, Placed &placed
     entry->base = object.getBase();
     entry->phdrs = reinterpret_cast<const Elf64_Phdr *>(object.getPhdrs());
     entry->phdrCount = object.getPhdrCount();
+    entry->tlsIndex = object.getTlsIndex();
+    Module module{};
+    module.tlsImage = object.getTlsImage();
+    module.tlsImageSize = object.getTlsImageSize();
+    module.tlsSize = object.getTlsSize();
+    module.tlsAlign = object.getTlsAlign();
+    module.tlsBias = object.getTlsBias();
+    module.tlsIndex = object.getTlsIndex();
+    placed.tls.push_back(module);
     entry->global = global;
     placed.objects.push_back(std::move(entry));
     placed.initialisers.emplace_back(object.getInitArray(), object.getInitCount());
@@ -514,7 +525,7 @@ const char *describe(SystemCallError status) {
   case SystemCallError::kBadFormat:
     return "it names something nothing defines";
   case SystemCallError::kNoCall:
-    return "it needs thread-local storage of its own, which cannot be added after start-up";
+    return "it requires a static TLS offset for a library loaded after start-up";
   case SystemCallError::kNoMemory:
     return "there is no memory for it";
   default:
@@ -603,6 +614,11 @@ void *openObject(const char *name, int flags) {
       loaded.push_back(std::move(entry));
     }
 
+    // Publish every TLS template before any constructor can reach this load or a dependency.
+    for (const auto &module : placed.tls) {
+      __desktop_registerTls(&module);
+    }
+
     // Only now, since a constructor may call dlsym or throw, both of which walk what was just
     // added. Dependencies first, the order they arrived in.
     for (const auto &[array, count] : placed.initialisers) {
@@ -685,6 +701,9 @@ void *resolveSymbol(void *handle, const char *name, const void *caller, const ch
 
     auto symbol = lookupIn(*entry, name, hash);
     if (symbol && (symbol->st_shndx != SHN_UNDEF)) {
+      if (ELF64_ST_TYPE(symbol->st_info) == STT_TLS) {
+        return __desktop_tlsAddress(entry->tlsIndex, symbol->st_value);
+      }
       return reinterpret_cast<void *>(entry->base + symbol->st_value);
     }
   }
@@ -720,7 +739,8 @@ int describeAddress(const void *address, ObjectSymbol &into) {
   auto count = symbolCount(*entry);
   for (size_t i = 0; i < count; ++i) {
     const auto &symbol = entry->symbols[i];
-    if ((symbol.st_shndx == SHN_UNDEF) || !symbol.st_value) {
+    if ((symbol.st_shndx == SHN_UNDEF) || ELF64_ST_TYPE(symbol.st_info) == STT_TLS ||
+        !symbol.st_value) {
       continue;
     }
 
