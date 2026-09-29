@@ -35,9 +35,16 @@ appears once, in ascending identity order. Process and thread identities share a
 counter and therefore have gaps. `threadList` acquires a process reference before
 dropping the live-list lock and inspecting its thread list, avoiding nested locks.
 
-`top` computes CPU shares from successive samples and divides by total processor
-capacity: 100% means all processors busy. Its first screen has no interval and sorts
-by accumulated time. When output is not a terminal, it prints one plain screen.
+`top` computes CPU usage from successive samples, using the uptime returned with
+the processor counters as the interval timestamp. Both individual CPUs and process
+rows use one processor as 100%; a process running threads on several processors can
+exceed 100%. The sum of process percentages should approximately match the sum of
+the individual CPU percentages when all rows are shown. The counters are separate
+queries, in-flight corrections are approximate, and processes that exit between
+samples are absent from the second listing. Terminal height can hide process rows.
+Its first screen has no interval, reports zero usage and sorts by accumulated time;
+a newly observed process also reports zero usage until its next sample. When output
+is not a terminal, it prints one plain screen.
 
 Kernel CPU accounting does not imply complete POSIX timing support: the current
 libc `Times` and `GetRusage` sysdeps still return zeroed usage fields.

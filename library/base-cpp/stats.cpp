@@ -516,9 +516,8 @@ bool read(Snapshot &into, const Wanted &wanted) {
     ok = readMemory(into.memory) && ok;
   }
 
-  // Processors before processes, since the uptime comes with the processor statistics and process
-  // times are read against it. In the other order a process could report more time than the machine
-  // had been running.
+  // The uptime comes with the processor statistics. Process totals are queried separately and
+  // can include work after that timestamp; the result is not an atomic snapshot.
   if (wanted.processors || wanted.processes) {
     ok = readProcessors(into.processors, into.upMicroseconds) && ok;
   }

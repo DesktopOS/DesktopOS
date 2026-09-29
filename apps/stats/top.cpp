@@ -14,7 +14,6 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
-#include <ctime>
 #include <map>
 #include <poll.h>
 #include <string>
@@ -44,16 +43,7 @@ void usage() {
   printf("  -b          print one plain screen and stop (the default when output is not a "
          "terminal)\n");
   printf("Press q to quit.\n");
-}
-
-uint64_t nowMicroseconds() {
-  timespec now = {};
-  if (clock_gettime(CLOCK_MONOTONIC, &now)) {
-    return 0;
-  }
-
-  return (static_cast<uint64_t>(now.tv_sec) * 1000000) +
-         (static_cast<uint64_t>(now.tv_nsec) / 1000);
+  printf("CPU usage: 100%% is one processor; processes can exceed 100%%.\n");
 }
 
 // Restores the terminal's original mode.
@@ -203,15 +193,15 @@ void draw(const desktop::stats::Snapshot &now, const Sample &before, uint64_t el
 
     printf("%6llu %6llu %4u %7s %10s %10s  %s\n", static_cast<unsigned long long>(process->id),
            static_cast<unsigned long long>(process->parentId), process->threads,
-           formatShare(was, process->processorMicroseconds, elapsed, processors).c_str(),
+           formatShare(was, process->processorMicroseconds, elapsed).c_str(),
            formatBytes(process->residentPages * now.memory.pageSize).c_str(),
            formatDuration(process->processorMicroseconds).c_str(), process->name.c_str());
   }
 }
 
-Sample sampleOf(const desktop::stats::Snapshot &from, uint64_t taken) {
+Sample sampleOf(const desktop::stats::Snapshot &from) {
   Sample sample;
-  sample.taken = taken;
+  sample.taken = from.upMicroseconds;
 
   for (const auto &process : from.processes) {
     sample.processorMicroseconds[process.id] = process.processorMicroseconds;
@@ -273,8 +263,11 @@ int main(int argc, char *argv[], char *[]) {
       return 1;
     }
 
-    auto taken = nowMicroseconds();
-    auto elapsed = before.taken ? (taken - before.taken) : 0;
+    // Use the timestamp read with the processor counters, so query latency does not change the
+    // interval against which their idle time is measured.
+    auto elapsed = (before.taken && (now.upMicroseconds > before.taken))
+                       ? (now.upMicroseconds - before.taken)
+                       : 0;
 
     if (interactive) {
       // Home and clear, all this needs from a terminal.
@@ -290,7 +283,7 @@ int main(int argc, char *argv[], char *[]) {
       return 1;
     }
 
-    before = sampleOf(now, taken);
+    before = sampleOf(now);
     if (limit && (++drawn >= limit)) {
       break;
     }

@@ -35,17 +35,11 @@ std::string formatDuration(uint64_t microseconds);
 // since two counters read a moment apart can exceed it by rounding error.
 std::string formatPercent(uint64_t part, uint64_t whole);
 
-// The share of the machine a counter's change between two readings represents, to one decimal.
-//
-// Of the whole machine, so 100% means every processor busy: an unambiguous denominator, and one a
-// column sums to. The per-core figure traditional top prints lacks that property and needs
-// explaining when it exceeds 100.
-//
-// Zero when the counter did not advance. It can go backward here, since the samples are a moment
-// apart and a list position may hold a different process in the second, and a negative share would
-// be an arithmetic artifact.
-std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds,
-                        size_t processors);
+// Processor usage over an interval, to one decimal. 100% means one processor fully busy;
+// concurrent threads can use more than 100%. See services/stats.md for top's accounting contract.
+// Zero when there is no interval or the counter did not advance, including approximate samples
+// whose in-flight corrections make the total go backwards.
+std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds);
 
 // Memory figures, computed once.
 //

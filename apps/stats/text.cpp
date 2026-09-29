@@ -7,6 +7,7 @@
  **********************************************************/
 #include "text.h"
 
+#include <algorithm>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
@@ -330,29 +331,30 @@ std::string formatDuration(uint64_t microseconds) {
   return buffer;
 }
 
-std::string formatPercent(uint64_t part, uint64_t whole) {
+namespace {
+std::string percent(uint64_t part, uint64_t whole) {
   if (!whole) {
     return "0.0%";
   }
 
   auto tenths = (part * 1000 + (whole / 2)) / whole;
-  if (tenths > 1000) {
-    tenths = 1000;
-  }
-
   char buffer[32];
   snprintf(buffer, sizeof(buffer), "%llu.%llu%%", static_cast<unsigned long long>(tenths / 10),
            static_cast<unsigned long long>(tenths % 10));
   return buffer;
 }
+} // namespace
 
-std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds,
-                        size_t processors) {
-  if ((after <= before) || !elapsedMicroseconds || !processors) {
+std::string formatPercent(uint64_t part, uint64_t whole) {
+  return percent(std::min(part, whole), whole);
+}
+
+std::string formatShare(uint64_t before, uint64_t after, uint64_t elapsedMicroseconds) {
+  if ((after <= before) || !elapsedMicroseconds) {
     return "0.0%";
   }
 
-  return formatPercent(after - before, elapsedMicroseconds * processors);
+  return percent(after - before, elapsedMicroseconds);
 }
 
 MemorySummary summarise(const Memory &memory) {

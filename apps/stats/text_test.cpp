@@ -165,19 +165,20 @@ void checkPercent() {
 }
 
 void checkShare() {
-  // Half of one processor over a second, on a machine with two: a quarter of the machine.
-  check("a quarter of the machine", text::formatShare(0, 500000, 1000000, 2), "25.0%");
-  check("all of one of two", text::formatShare(0, 1000000, 1000000, 2), "50.0%");
-  check("all of the machine", text::formatShare(0, 2000000, 1000000, 2), "100.0%");
+  // Process usage and individual CPU usage share a denominator: one processor's elapsed time.
+  check("half a processor", text::formatShare(0, 500000, 1000000), "50.0%");
+  check("one full processor", text::formatShare(0, 1000000, 1000000), "100.0%");
+  check("two full processors", text::formatShare(0, 2000000, 1000000), "200.0%");
+  check("several threads", text::formatShare(100000, 2350000, 1000000), "225.0%");
+  check("matches a CPU", text::formatShare(100000, 850000, 1000000),
+        text::formatPercent(750000, 1000000));
 
-  // A counter that did not move, and one that moved backwards. The second happens: two samples are
-  // a moment apart and a position in a list can hold a different process in the second.
-  check("nothing happened", text::formatShare(1000, 1000, 1000000, 2), "0.0%");
-  check("time ran backwards", text::formatShare(2000, 1000, 1000000, 2), "0.0%");
+  // Counters are matched by process identity. Approximate in-flight corrections can still make a
+  // later sample smaller, which must not wrap into a huge percentage.
+  check("nothing happened", text::formatShare(1000, 1000, 1000000), "0.0%");
+  check("time ran backwards", text::formatShare(2000, 1000, 1000000), "0.0%");
 
-  // No time between the samples, and a machine with no processors: neither is a division to do.
-  check("no time passed", text::formatShare(0, 1000, 0, 2), "0.0%");
-  check("no processors", text::formatShare(0, 1000, 1000000, 0), "0.0%");
+  check("no time passed", text::formatShare(0, 1000, 0), "0.0%");
 }
 
 void checkSummary() {
