@@ -340,6 +340,17 @@ def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:
 
 
 def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path) -> None:
+    # RADV learns what its syncobjs can do by trying one through a DRM provider over its file
+    # descriptor. There is none here, so every attempt failed and no sync type could back a fence.
+    # The device's own provider, vdrm_desktop.c's through amdgpu_virtio, is the one its syncobjs use.
+    replace_once(
+        destination / "src/amd/vulkan/winsys/amdgpu/radv_amdgpu_winsys.c",
+        "   info->syncobj_sync_type = vk_drm_syncobj_get_type(fd);",
+        "   info->syncobj_sync_type =\n"
+        "      is_virtio ? vk_drm_syncobj_get_type_from_provider(ac_drm_device_get_sync_provider(dev))\n"
+        "                : vk_drm_syncobj_get_type(fd);",
+    )
+
     # vdrm's transport is libgpu in place of a virtio-gpu device node or a vtest pipe.
     vdrm = destination / "src/virtio/vdrm"
     shutil.copyfile(ports / "vdrm_desktop.c", vdrm / "vdrm_desktop.c")
