@@ -7,13 +7,13 @@ home router, and TFTP, which serves the files. It also prints the log the loader
 sends back, including how each file was transferred. Run it with sudo, which DHCP
 needs; it builds and serves as the user who ran sudo. It keeps serving across
 rebuilds: run `ninja -C <build directory> netboot` and restart the PC.
+Ctrl-C stops dnsmasq.
 stage is what the build runs to fill <build directory>/Netboot.
 See kernel/boot.md."""
 
 from __future__ import annotations
 
 import argparse
-import contextlib
 import grp
 import ipaddress
 import os
@@ -187,9 +187,20 @@ def serve(arguments) -> int:
             stderr=subprocess.STDOUT,
             text=True,
         )
-        with contextlib.suppress(KeyboardInterrupt):
+        try:
             report(server.stdout)
-        return server.wait()
+            return server.wait()
+        except KeyboardInterrupt:
+            return 130
+        finally:
+            if server.poll() is None:
+                server.terminate()
+                try:
+                    server.wait(timeout=10)
+                except subprocess.TimeoutExpired:
+                    server.kill()
+                    server.wait()
+            server.stdout.close()
     finally:
         os.remove(written.name)
 
