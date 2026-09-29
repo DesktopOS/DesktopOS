@@ -15,9 +15,9 @@
   [Mesa port](../ports/mesa/README.md#presenting).
 - Phase 4 done: `drawing::VulkanDisplay` presents Graphite surfaces drawn into swapchain
   images. On the laptop on 2026-09-29, `graphitepresent` presented 240 compositor-shaped
-  1920x1080 frames one a frame at 60 Hz, recording each in a median of 84 us; see the
-  [drawing library](../library/drawing/README.md#presenting). What the GPU spends drawing a
-  frame is not yet measured apart from waiting for the flip.
+  1920x1080 frames one a frame at 60 Hz, recording each in a median of 84 us and drawing
+  it on the GPU in a median of 4.96 ms; see the
+  [drawing library](../library/drawing/README.md#presenting).
 
 Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and

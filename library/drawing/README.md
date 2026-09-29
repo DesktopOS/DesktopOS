@@ -89,8 +89,11 @@ run with commit 26183ef5, opening the display took 73 ms and the first frame, wh
 compiles each pipeline, 116 ms. After it, 239 frames were presented 16.57 to 16.69 ms apart
 (median 16.64 ms), one a frame at 60 Hz. Per frame, acquiring took a median of 3 us,
 recording the drawing 84 us (at most 190 us), and presenting 16.55 ms. Presenting includes
-waiting for the GPU to finish the frame and for the flip, which these figures do not
-separate, so they bound the GPU's drawing time only by the frame interval.
+waiting for the GPU to finish the frame and for the flip. In a later run of the same
+program with the GPU timing of commit 84907d9b, which gave the same intervals and host
+times, all 239 frames after the first were timed: the GPU drew each in 4.79 to 5.22 ms
+(median 4.96 ms), about 30% of a frame at 60 Hz, and the first in 5.68 ms. How that time
+divides among the gradient, shadows and scaled images is not measured.
 
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the
