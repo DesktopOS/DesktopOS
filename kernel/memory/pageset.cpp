@@ -777,6 +777,12 @@ size_t Pageset::reclaimSome(size_t wanted) {
       index = reclaimCursor_;
       reclaimCursor_ = (reclaimCursor_ + 1) % slots_.size();
 
+      // An offer withdrawn since the check above. Its pages are the program's again, so the rest of
+      // this pass must leave them alone.
+      if (!reclaimable()) {
+        break;
+      }
+
       // A detached pageset has no pager, so a dropped page could never be fetched again.
       if (detached_) {
         continue;

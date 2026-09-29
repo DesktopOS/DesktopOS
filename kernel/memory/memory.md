@@ -173,8 +173,9 @@ Both mean the program is tearing down memory it is using as a lock.
 moves them into the cache, and withdrawing the offer returns them unchanged.
 `purgesVolatileUnderPressure` covers the case where something does: under a simulated
 shortage it checks that the pressure level rose, that a watcher of the pressure object
-was notified, that the level settled afterwards, that the offered pageset's pages were
-taken, and that ordinary memory kept its contents.
+was notified, that the level settled afterwards, that the offered pageset was purged
+(each of its pages reading as it was or as zeroes, since a purge can stop partway), and
+that ordinary memory kept its contents.
 
 Fault-time reclaim is not tested. A test allocating against its initial free-page count
 cannot force it, because the background sweep can free enough memory first, so the

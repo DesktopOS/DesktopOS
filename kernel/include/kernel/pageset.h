@@ -364,7 +364,13 @@ public:
   // are not the kernel's.
   //
   // Applies to the whole pageset rather than a range, since a partially purged cache is no more
-  // useful than an empty one. Callers that lose part of a cache discard the rest.
+  // useful than an empty one. Callers that lose part of a cache discard the rest: a purge can stop
+  // partway, so after one each page reads either as it was or as zeroes.
+  //
+  // Withdrawing an offer stops a sweep in progress from taking further pages. Not covered: the one
+  // page a sweep has already taken from its slot but not yet unmapped, which stays readable and
+  // writable through the old mapping until the unmap lands, and a write to it in that window is
+  // lost.
   bool setVolatile(bool wanted);
 
   // Whether a sweep may reclaim this: pager-backed memory, or memory a program offered as volatile.

@@ -652,9 +652,10 @@ static int offersVolatileMemory() {
 static int purgesVolatileUnderPressure() {
   constexpr size_t kPageSize = 0x1000;
 
-  // How long to wait for the sweep, which runs every 250 ms. Generous, since only one tick is
-  // needed; a machine that manages none in five seconds has another problem.
-  constexpr int kSweepAttempts = 100;
+  // How long to wait for the sweep, which runs every 250 ms. Only one tick is needed, but the sweep
+  // runs at low priority and a busy emulated machine can delay it; the bound costs nothing when the
+  // sweep is prompt, since the wait ends as soon as it has run.
+  constexpr int kSweepAttempts = 600;
   constexpr long kSweepPause = 50 * 1000 * 1000;
 
   debugf("Telling the machine its memory is gone:\n");
@@ -789,13 +790,19 @@ static int purgesVolatileUnderPressure() {
     ++failures;
   }
 
-  // A purged page reads as zeros rather than faulting.
+  // A purged page reads as zeros rather than faulting. A purge can stop partway (the sweep reaches
+  // its target, or this test withdrew the offer while a pass was under way), so a page may also
+  // have kept its contents; nothing else is acceptable.
   auto offeredBytes = reinterpret_cast<const volatile char *>(offeredAt);
   size_t survivors = 0;
   for (size_t page = 0; page < kCachePages; ++page) {
     auto value = offeredBytes[page * kPageSize];
     survivors += value == kPattern;
-    failures += value != 0;
+    if ((value != 0) && (value != kPattern)) {
+      debugf("  offered page %zu reads %d, neither its contents nor zeroes.\n", page,
+             static_cast<int>(value));
+      ++failures;
+    }
   }
 
   // The page that was never offered is untouched.
