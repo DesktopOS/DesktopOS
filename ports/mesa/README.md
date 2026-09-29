@@ -79,6 +79,12 @@ device wherever the amdgpu driver serves one.
 
 Mesa reads `program_invocation_name` while creating an instance, so the C
 library must set it; see [program_name.h](../../library/base/mlibc/program_name.h).
+Mesa has no futex for this system, so its `simple_mtx` wraps a C11 mutex. mlibc's
+`mtx_lock` fails at once, without blocking, when its caller already holds the mutex, and
+Mesa ignores the result, so a second acquisition would carry on unlocked and its unlock
+would release the first holder's lock. The port makes a failed lock abort instead, and
+each lock records where it was last taken and released. The abort, and a failed
+held-lock check, print those places to standard error.
 libdrm and Mesa's DRM headers build their requests from `<sys/ioctl.h>`'s Linux request
 encoding and take device numbers apart with `<sys/sysmacros.h>`, both of which the base
 library supplies beside mlibc's headers.
