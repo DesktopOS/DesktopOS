@@ -16,12 +16,12 @@
 - Except for anonymous namespaces, do not define new top level namespaces -- everything should be directly within the desktop namespace or a namespace under it.
 
 ## Testing
-- When debugging something that only reproduces on real hardware, flashing and booting is the slow step: minimize round trips by batching every useful change and piece of instrumentation into each build, and skip extensive QEMU testing in between. Don't commit temporary debug code or logging. Once the issue is resolved, commit the fix and anything with lasting debugging value, and discard the rest.
+- When debugging something that only reproduces on real hardware, minimize round trips by batching every useful change and piece of instrumentation into each build, and skip extensive QEMU testing in between. Don't commit temporary debug code or logging. Once the issue is resolved, commit the fix and anything with lasting debugging value, and discard the rest.
 - `tools/run.py test aarch64 --headless` is how to validate a change: it builds the test build, boots it with no window, prints the debug console, and exits non-zero if a suite fails or the kernel panics. `x86_64` for the other architecture.
 - Without `--headless` the same command opens a window and never exits, so only a person can run it.
 - `tools/run.py production aarch64` builds and boots the product instead: no DBG, and the shell rather than the test suite.
 - A headless test run ends by stopping the machine through the Power service, and passes only if it does. `--power restart` ends the same suite with a restart instead; a change to the Power service (`services/power.md`) has to pass both. `--power none` ends with the suite starting a shell.
-- `--hardware` boots the same build with emulated real devices in place of the virtio ones: SATA disks behind AHCI, PS/2 input on x86_64 or USB input on aarch64, and a UEFI framebuffer on x86_64. Both device sets have to pass.
+- `--hardware` boots the same build with emulated real devices in place of the virtio ones: SATA disks behind AHCI, PS/2 input on x86_64 or USB input on aarch64, and a UEFI framebuffer on x86_64.
 - Test builds live in `build-<arch>`, production builds in `build-<arch>-production`. Inside either, a plain `ninja` rebuilds the boot disk and volume images, and `ninja run` boots them.
 - The logger boots at `info`, so `logDebug` output is dropped unless the run passes `--command-line log=debug` (or a per-tag override; see `library/commandline.md`). The kernel's own output always reaches the captured console.
 - Don't test things that are likely to change frequently and be quite dynamic, such as an exact list of settings or files on the system.
