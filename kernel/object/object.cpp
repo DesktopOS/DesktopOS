@@ -49,6 +49,17 @@ void intrusive_ptr_release(Object *object) { object->close(); }
 
 void Object::reference() { ++refCount_; }
 
+bool Object::tryReference() {
+  auto count = refCount_.load(std::memory_order_relaxed);
+  do {
+    if (count <= 0) {
+      return false;
+    }
+  } while (!refCount_.compare_exchange_weak(count, count + 1, std::memory_order_relaxed));
+
+  return true;
+}
+
 void Object::signal(int count, int maxCount) {
   Notifications pending;
   signal(count, maxCount, pending);

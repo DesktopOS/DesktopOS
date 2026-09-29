@@ -92,6 +92,18 @@ public:
   friend void intrusive_ptr_release(Object *p);
 
   void reference();
+
+  // Takes a reference unless the count has already reached zero, and returns whether it did.
+  //
+  // For code that finds an object through a raw pointer on a list the object's destructor removes
+  // it from. Holding the list's lock keeps the memory valid, since the destructor must take the
+  // same lock to unlink, but not the object alive: the last reference may already have been dropped
+  // with the destructor waiting for that lock. reference() would then raise the count from zero,
+  // and the reference taken would destroy the object a second time when dropped.
+  //
+  // Adopt the result with boost::intrusive_ptr<T>(object, false).
+  bool tryReference();
+
   bool wait(int64_t timeout = -1);
   static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
 

@@ -76,7 +76,9 @@ AddressSpaceRef Process::nextRunningSpace(uint64_t after, uint64_t &id) {
 }
 
 ProcessRef Process::largest() {
-  ProcessRef victim;
+  // Referenced only once chosen: replacing a referenced candidate would drop a reference under
+  // LiveLock, and if it were the last, the destructor would take LiveLock again.
+  Process *victim = nullptr;
   uint64_t most = 0;
 
   Spinlock::Region lock(LiveLock);
@@ -100,11 +102,16 @@ ProcessRef Process::largest() {
     auto held = space->privatePages() + space->compressedBytes() / kPageSize;
     if (held > most) {
       most = held;
-      victim = ProcessRef(&process);
+      victim = &process;
     }
   }
 
-  return victim;
+  // A process whose last reference is gone is waiting in its destructor to leave the list.
+  if (!victim || !victim->tryReference()) {
+    return nullptr;
+  }
+
+  return ProcessRef(victim, false);
 }
 
 // The kernel's and the system call's enumerations are defined separately, so the cast below is only
@@ -217,8 +224,9 @@ bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry 
   } else {
     Spinlock::Region lock(LiveLock);
     for (auto &process : Live) {
-      if (process.id_ == id) {
-        found = ProcessRef(&process);
+      // A process whose last reference is gone is waiting in its destructor to leave the list.
+      if ((process.id_ == id) && process.tryReference()) {
+        found = ProcessRef(&process, false);
         break;
       }
     }

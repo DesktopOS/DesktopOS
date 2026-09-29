@@ -101,8 +101,11 @@ size_t reclaimableCopy(std::vector<PagesetRef> &into) {
       Spinlock::Region lock(ReclaimLock);
       wanted = ReclaimableCount;
       if (into.capacity() >= wanted) {
+        // A pageset whose last reference is gone is waiting in its destructor to leave the list.
         for (auto &pageset : Reclaimable) {
-          into.emplace_back(&pageset);
+          if (pageset.tryReference()) {
+            into.emplace_back(&pageset, false);
+          }
         }
 
         return into.size();
@@ -146,7 +149,9 @@ size_t compressibleCopy(std::vector<PagesetRef> &into) {
       wanted = CompressibleCount;
       if (into.capacity() >= wanted) {
         for (auto &pageset : Compressible) {
-          into.emplace_back(&pageset);
+          if (pageset.tryReference()) {
+            into.emplace_back(&pageset, false);
+          }
         }
 
         return into.size();
@@ -440,8 +445,12 @@ void Pageset::mappers(std::vector<VmarRef> &into) {
       Spinlock::Region lock(mappingsLock_);
       wanted = mappingCount_;
       if (into.capacity() >= wanted) {
+        // A reservation whose last reference is gone is waiting in its destructor to detach, and
+        // must be skipped rather than referenced again. Its pages are unmapped with it.
         for (auto &mapping : mappings_) {
-          into.emplace_back(mapping.vmar);
+          if (mapping.vmar->tryReference()) {
+            into.emplace_back(mapping.vmar, false);
+          }
         }
 
         return;
