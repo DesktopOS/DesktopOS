@@ -7,6 +7,7 @@
  **********************************************************/
 #include "compute.h"
 #include "context.h"
+#include "display.h"
 #include "firmware.h"
 #include "gfx.h"
 #include "heap.h"
@@ -254,6 +255,11 @@ constexpr uint8_t kSourceCpPrivInstr = 185;
 constexpr uint8_t kClientVmc = 0x12;
 constexpr uint8_t kClientUtcl2 = 0x1b;
 constexpr uint8_t kSourceVmFault = 0;
+// The first pipe's flip completing (irqsrcs_dcn_1_0.h): client DCE, source HUBP0_FLIP_INTERRUPT.
+constexpr uint8_t kClientDce = 0x04;
+constexpr uint8_t kSourceHubp0Flip = 0x4f;
+// How long the flip check waits for the flip to complete: several frames at 60 Hz.
+constexpr auto kFlipTimeout = std::chrono::milliseconds(100);
 
 // The interrupt checks: how many fences with interrupts an engine writes one after another, each
 // waited for before the next so that every one needs the vector re-armed, and how long each may
@@ -369,26 +375,34 @@ private:
 };
 
 // Every bound device is reachable by its manager-assigned name, so the driver accepts callers and
-// answers them as a GPU.
+// answers them as a display, whose accelerator is the GPU behind the gate.
 class Callers : public rpc::DeviceProvider::Service {
 public:
   explicit Callers(base::Executor &executor) : executor_(executor), gate_(executor) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    if (!display_) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
     std::erase_if(servers_, [](const auto &server) { return server->finished(); });
-    auto server = std::make_unique<rpc::Gpu::Server>(executor_, context.paramHandles.client, gate_);
+    auto server =
+        std::make_unique<rpc::Display::Server>(executor_, context.paramHandles.client, *display_);
     server->start();
     servers_.push_back(std::move(server));
     context.reply();
     co_return;
   }
 
+  void show(DisplayService &display) { display_ = &display; }
+
   Gate &gate() { return gate_; }
 
 private:
   base::Executor &executor_;
   Gate gate_;
-  std::vector<std::unique_ptr<rpc::Gpu::Server>> servers_;
+  DisplayService *display_ = nullptr;
+  std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
 };
 
 // Turns callers away when the bring-up stage holding it ends early, so none waits for a GPU that
@@ -438,18 +452,15 @@ public:
       co_return;
     }
 
+    // The display first, from what firmware left running, so that the screen does not wait for
+    // the GPU and survives its bring-up failing. Without it the device is declined, and the
+    // firmware framebuffer driver shows the screen instead.
     report();
-    querySmu();
-    readFirmware();
     mapCarveOut();
-    if (startPsp()) {
-      auto memory = frameBuffer();
-      if (!(co_await startInterrupts(memory.size - kTmrSize - kWorkSize, reason))) {
-        base::logError("Not taking interrupts: %s.", reason);
-        callers_.gate().open(nullptr);
-      }
-    } else {
-      callers_.gate().open(nullptr);
+    if (!startDisplay(reason)) {
+      base::logWarning("Declining %s: %s.", name_.c_str(), reason);
+      context.fail(SystemCallError::kNotFound);
+      co_return;
     }
 
     auto pair = base::Channel::create();
@@ -459,10 +470,96 @@ public:
     providerServer_->start();
     context.handles.provider = pair.second.release();
     context.reply();
+    executor_.spawn(bringUp());
     co_return;
   }
 
 private:
+  // Serves Display for the first pipe's scanout, if it is one the driver can show.
+  bool startDisplay(const char *&reason) {
+    if (!carveOut_) {
+      reason = "the carve-out is not mapped";
+      return false;
+    }
+    auto memory = frameBuffer();
+    auto scanout = Scanout::read(mmio_, memory.gpu, memory.size, reason);
+    if (!scanout) {
+      return false;
+    }
+    display_ = std::make_unique<DisplayService>(
+        executor_, mmio_, *scanout, carveOut_ + (scanout->address - memory.gpu), callers_.gate());
+    callers_.show(*display_);
+    base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",
+                  scanout->width, scanout->height,
+                  static_cast<unsigned long long>(scanout->address), scanout->pitch);
+    return true;
+  }
+
+  // The GPU behind the display: the SMU, firmware, PSP and interrupts, then the checks that decide
+  // whether the gate serves callers.
+  base::Task bringUp() {
+    querySmu();
+    readFirmware();
+    if (!startPsp()) {
+      callers_.gate().open(nullptr);
+      co_return;
+    }
+    const char *reason = nullptr;
+    auto memory = frameBuffer();
+    if (!(co_await startInterrupts(memory.size - kTmrSize - kWorkSize, reason))) {
+      base::logError("Not taking interrupts: %s.", reason);
+      callers_.gate().open(nullptr);
+    }
+  }
+
+  // Flips the first pipe to the surface it already shows, as amdgpu does when it first programs
+  // the plane. Nothing on the screen changes, but the flip still waits for vertical sync and raises
+  // its interrupt, which presenting through Gpu will rely on; see
+  // drivers/presentation-proposal.md. True if the interrupt arrived.
+  base::Async<bool> checkFlip() {
+    mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptEnable);
+    auto high = read(kHubp0SurfaceAddressHigh);
+    auto low = read(kHubp0SurfaceAddress);
+    auto before = flips_.count;
+    base::logInfo("Flipping the first pipe to the surface it shows, at GPU %llx.",
+                  static_cast<unsigned long long>((uint64_t{high} << 32) | low));
+    base::logSync();
+
+    auto submitted = std::chrono::steady_clock::now();
+    mmio_.write(kHubp0SurfaceAddressHigh, high);
+    mmio_.write(kHubp0SurfaceAddress, low);
+    auto pendingAfterWrite = (read(kHubp0FlipControl) & kFlipPending) != 0;
+
+    auto timer = base::Timer::create();
+    std::optional<std::chrono::steady_clock::time_point> cleared;
+    auto deadline = submitted + kFlipTimeout;
+    while (std::chrono::steady_clock::now() < deadline) {
+      if (!cleared && !(read(kHubp0FlipControl) & kFlipPending)) {
+        cleared = std::chrono::steady_clock::now();
+      }
+      if (cleared && (flips_.count != before)) {
+        break;
+      }
+      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+
+    auto micros = [submitted](std::chrono::steady_clock::time_point at) {
+      return static_cast<long long>(
+          std::chrono::duration_cast<std::chrono::microseconds>(at - submitted).count());
+    };
+    auto arrived = flips_.count != before;
+    base::logInfo("  The flip was %spending after the write; it completed %s%lld us later "
+                  "(polled every millisecond); its interrupt %s%lld us after the write.",
+                  pendingAfterWrite ? "" : "not ", cleared ? "" : "not within ",
+                  cleared ? micros(*cleared) : micros(deadline),
+                  arrived ? "arrived " : "did not arrive within ",
+                  arrived ? micros(flips_.last) : micros(deadline));
+    dump(kHubp0FlipControl);
+    dump(kHubp0FlipInterrupt);
+    co_return arrived;
+  }
+
   volatile uint8_t *mapConfiguration(::Device::Reader description) {
     auto extent =
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
@@ -966,6 +1063,10 @@ private:
             server_->ringFailed(timeline);
           }
           counted = &rejected_;
+        } else if ((entry.client == kClientDce) && (entry.source == kSourceHubp0Flip)) {
+          // Acknowledged at the pipe as amdgpu's display core does, or it would stay raised.
+          counted = &flips_;
+          mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptClear);
         } else if (((entry.client == kClientUtcl2) || (entry.client == kClientVmc)) &&
                    (entry.source == kSourceVmFault)) {
           // gmc_v9_0_process_interrupt's decoding.
@@ -1076,7 +1177,11 @@ private:
             dump(*reg);
           }
         });
-    if (!sdmaWorks || !startGraphics()) {
+    if (!sdmaWorks) {
+      co_return;
+    }
+    (void)co_await checkFlip();
+    if (!startGraphics()) {
       co_return;
     }
 
@@ -2046,6 +2151,7 @@ private:
   Counted endOfPipes_;
   Counted computeEndOfPipes_;
   Counted translatedEndOfPipes_;
+  Counted flips_;
   Counted faults_;
   Counted rejected_;
   uint32_t smuVersion_ = 0;
@@ -2069,6 +2175,7 @@ private:
   base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
   Callers callers_{executor_};
+  std::unique_ptr<DisplayService> display_;
 };
 
 // Called by the Loader when the Device Manager opens the name this process declares.

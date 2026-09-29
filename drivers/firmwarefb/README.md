@@ -1,10 +1,10 @@
 # Firmware framebuffer display
 
 `FirmwareFb` presents CPU-rendered frames through the linear framebuffer initialized
-by UEFI Graphics Output Protocol (GOP). This is the initial display path for a UEFI
-PC, including the intended Ryzen 5 PRO 3500U/Radeon machine. Physical hardware has
-not yet been tested. It requires firmware to expose a working, directly addressable
-GOP framebuffer and the rest of DesktopOS to boot successfully on that PC.
+by UEFI Graphics Output Protocol (GOP). It is the display path for a UEFI PC with no
+native display driver. It requires firmware to expose a working, directly addressable
+GOP framebuffer. On the Ryzen 5 PRO 3500U laptop the [AMD GPU driver](../amdgpu/README.md)
+takes the display instead when it binds, showing the same surface.
 
 The driver does not program AMD registers or run GPU command streams. Firmware
 initializes the display engine, panel and link before the OS takes control. The

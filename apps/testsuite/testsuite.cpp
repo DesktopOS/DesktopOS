@@ -8517,6 +8517,7 @@ static int firmwareFramebufferPixels() {
 }
 
 // Exercise the selected display through the same shared-memory contract as the compositor.
+// `firmware` is a display in the mode firmware set, which must match the firmware's handoff.
 static desktop::base::Task displayCaller(desktop::base::Executor &executor,
                                          desktop::rpc::Display::Client &display, int &failures,
                                          bool firmware) {
@@ -9758,7 +9759,9 @@ static int useDisplay() {
         ++failures;
       } else {
         auto name = response.results().getDevices()[0].getDriver();
-        firmware = std::string_view(name.cStr()) == "driver.firmware-framebuffer";
+        // The AMD driver shows the surface firmware left, in firmware's mode.
+        firmware = (std::string_view(name.cStr()) == "driver.firmware-framebuffer") ||
+                   (std::string_view(name.cStr()) == "driver.amdgpu");
         desktop::base::logInfo("Display test driver: %s", name.cStr());
       }
       executor.stop();

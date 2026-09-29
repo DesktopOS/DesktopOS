@@ -7,13 +7,16 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 
 ## Current behavior
 
-The driver identifies the chip, reports the state firmware left it in, asks the SMU
-what it is running, reads the firmware the PSP will load, maps the carve-out, starts
-the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
+The driver identifies the chip, reports the state firmware left it in, maps the
+carve-out and serves [`Display`](../display.capnp) for the surface firmware left on
+the screen. It then asks the SMU what it is running, reads the firmware the PSP will
+load, starts the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
 memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
 compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
 in a translated address space and the kernel rings' work in it. It then serves clients
-Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding it:
+Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp), reached as the
+display's accelerator. Steps 1 to 3 and 6 run before the driver answers the Device
+Manager; the rest follow, so the screen does not wait for them. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
 2. Maps the register BAR (BAR 5). The firmware framebuffer lies in BAR 0 of the same
@@ -43,6 +46,14 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
    checks CPU access by writing 64 bytes 1 GB in, reading them back, and restoring
    what was there, far from the firmware framebuffer at the start and the PSP's
    region at the end.
+
+   It then reads the first display pipe's surface (HUBP 0): its viewport, pitch,
+   format, tiling and address. If it is linear 32-bit ARGB inside the carve-out, the
+   driver serves [`Display`](../display.capnp) for it in firmware's mode, as
+   [display.cpp](display.cpp) describes, and answers the Device Manager; otherwise it
+   declines the device, and FirmwareFb shows the screen. `Display` needs nothing the
+   later steps do. Its `accelerator` waits for them, and answers `kNoCall` if they fail.
+   See [presentation-proposal.md](../presentation-proposal.md).
 7. Logs both memory hubs' apertures and translation controls as firmware left them,
    then starts the PSP as amdgpu does, calling `logSync` before each step: gives it a
    4 KB kernel-mode ring and waits for its answer, then sends `SETUP_TMR` to reserve
@@ -86,7 +97,13 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
     the pump timestamps, and on a timeout whether the fence was written and the IH's
     pointers and status. Entries other than those the checks wait for are logged, the
     first sixteen only.
-13. Once SDMA's traps have arrived, starts the graphics engines in `gfx_v9_0_hw_init`'s
+13. Once SDMA's traps have arrived, enables the first pipe's flip interrupt and flips
+    it to the surface it already shows, as amdgpu does when it first programs the
+    plane, calling `logSync` first. Nothing on the screen changes; the flip waits for
+    vertical sync. The driver logs whether the flip was pending after the write, when
+    it completed (polled every millisecond) and when its interrupt (client DCE, source
+    `HUBP0_FLIP_INTERRUPT`) reached the pump, which acknowledges it at the pipe. The
+    result does not stop bring-up. It then starts the graphics engines in `gfx_v9_0_hw_init`'s
     order ([gfx.cpp](gfx.cpp)), calling `logSync` before each step:
     - `SetGfxCGPG(1)` sent to the SMU, as amdgpu's `smu10_init_power_gate_state` does,
       handing graphics power gating to the RLC;
@@ -234,8 +251,9 @@ and frame buffer memory come from the heap.
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
 It is listed in `tools/format.py`'s `VENDORED_FILES`.
 
-It presents the device class `gpu`, whose interface is [`Gpu`](../gpu.capnp). It is not a
-`display` driver, so the Device Manager still gives the firmware framebuffer to FirmwareFb.
+It presents the device class `display`, with [`Gpu`](../gpu.capnp) as the display's
+accelerator. Bound, it keeps the Device Manager from giving the firmware framebuffer to
+FirmwareFb.
 
 Every address comes from the hardware at run time: BARs from PCI enumeration, and the
 frame buffer from the memory controller's own registers. The chip table in

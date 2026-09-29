@@ -1,15 +1,16 @@
 # Native GPU service
 
 [`Gpu`](gpu.capnp) is the same interface whatever the device: `capabilities` names the
-`GpuProtocol` its capset describes and its contexts' submissions carry. Two places offer
-it. The class interface of a `gpu` device is `Gpu`. The [AMD GPU driver](amdgpu/README.md)
-presents one speaking the `amdgpuNative` protocol, Mesa's amdgpu native context, as
-[gpu-proposal.md](gpu-proposal.md) describes; its behavior is in the driver's
-[README](amdgpu/README.md#current-behavior). And [`Display.accelerator`](display.capnp)
-returns a channel speaking `Gpu`, with the `venus` protocol, when virtio-gpu negotiated VIRGL, blob resources and context
-initialization, published a valid host-visible shared-memory aperture, and supplied a
-Venus capset. Firmware displays and incomplete virtio devices answer `kNoCall` there.
-`Display.frame` and `Display.flush` remain available independently.
+`GpuProtocol` its capset describes and its contexts' submissions carry. Two places can
+offer it: the class interface of a `gpu` device, which no driver presents at present, and
+[`Display.accelerator`](display.capnp), which returns a channel speaking `Gpu`. The
+[AMD GPU driver](amdgpu/README.md) is a display whose accelerator speaks the
+`amdgpuNative` protocol, Mesa's amdgpu native context, as [gpu-proposal.md](gpu-proposal.md)
+describes; its behavior is in the driver's [README](amdgpu/README.md#current-behavior).
+VirtioGpu's speaks the `venus` protocol when virtio-gpu negotiated VIRGL, blob resources
+and context initialization, published a valid host-visible shared-memory aperture, and
+supplied a Venus capset. Firmware displays and incomplete virtio devices answer `kNoCall`
+there. `Display.frame` and `Display.flush` remain available independently.
 
 [libgpu](../library/gpu/README.md) opens the first GPU speaking the protocol its caller
 asks for, trying each `gpu/*` device in the order the registry lists them and then the

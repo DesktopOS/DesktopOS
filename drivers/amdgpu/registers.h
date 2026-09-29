@@ -148,6 +148,34 @@ inline constexpr uint32_t kViewportWidthMask = 0x00003fff;
 inline constexpr uint32_t kViewportHeightMask = 0x3fff0000;
 inline constexpr unsigned kViewportHeightShift = 16;
 
+// The first pipe's surface: its format, layout and pitch, where it is, how it flips, and whether
+// the pipe fetches it at all. See drivers/presentation-proposal.md.
+inline constexpr Register kHubp0SurfaceConfig{Block::kDce, 2, 0x0559,
+                                              "HUBP0_DCSURF_SURFACE_CONFIG"};
+inline constexpr uint32_t kSurfacePixelFormatMask = 0x0000007f;
+inline constexpr uint32_t kSurfaceFormatArgb8888 = 8;
+inline constexpr Register kHubp0TilingConfig{Block::kDce, 2, 0x055b, "HUBP0_DCSURF_TILING_CONFIG"};
+inline constexpr uint32_t kTilingSwModeMask = 0x0000001f;
+inline constexpr Register kHubp0Cntl{Block::kDce, 2, 0x0566, "HUBP0_DCHUBP_CNTL"};
+inline constexpr uint32_t kHubpBlankEnable = 0x00000001;
+inline constexpr uint32_t kHubpNoOutstandingRequest = 0x00000002;
+inline constexpr uint32_t kHubpTtuDisable = 0x00001000;
+inline constexpr Register kHubp0SurfacePitch{Block::kDce, 2, 0x057b,
+                                             "HUBPREQ0_DCSURF_SURFACE_PITCH"};
+inline constexpr uint32_t kSurfacePitchMask = 0x00003fff;
+inline constexpr Register kHubp0SurfaceAddress{Block::kDce, 2, 0x057d,
+                                               "HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS"};
+inline constexpr Register kHubp0SurfaceAddressHigh{Block::kDce, 2, 0x057e,
+                                                   "HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH"};
+inline constexpr Register kHubp0FlipControl{Block::kDce, 2, 0x058e, "HUBPREQ0_DCSURF_FLIP_CONTROL"};
+inline constexpr uint32_t kFlipImmediate = 0x00000002;
+inline constexpr uint32_t kFlipPending = 0x80000000;
+inline constexpr Register kHubp0FlipInterrupt{Block::kDce, 2, 0x0592,
+                                              "HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT"};
+inline constexpr uint32_t kFlipInterruptEnable = 0x00000001;
+inline constexpr uint32_t kFlipInterruptClear = 0x00000100;
+inline constexpr uint32_t kFlipOccurred = 0x00010000;
+
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
 inline constexpr Register kRccDev0Epf0Strap0{Block::kNbio, 2, 0x000f, "RCC_DEV0_EPF0_STRAP0"};

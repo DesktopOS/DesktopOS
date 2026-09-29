@@ -99,6 +99,7 @@ if arch == 'x86_64'
       'amdgpu/amdgpu.cpp',
       'amdgpu/compute.cpp',
       'amdgpu/context.cpp',
+      'amdgpu/display.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/gfx.cpp',
       'amdgpu/heap.cpp',
@@ -114,7 +115,7 @@ if arch == 'x86_64'
       'amdgpu/vm.cpp',
     ),
   }
-  program_schemas += {'AmdGpu': ['device', 'gpu', 'service_registry', 'logger']}
+  program_schemas += {'AmdGpu': ['device', 'display', 'gpu', 'service_registry', 'logger']}
   program_libraries += {'AmdGpu': ['pci']}
   program_extra_flags += {'AmdGpu': amdgpu_protocol_flags}
   service_programs += ['AmdGpu']

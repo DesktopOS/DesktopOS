@@ -1,6 +1,6 @@
 # Proposal: presentation on the AMD GPU
 
-**Status: proposal, 2026-09-29, awaiting review.** Step 8 of the
+**Status: proposal, accepted 2026-09-29 with the recommendations below; phase 1 written.** Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and
 Graphite draws through it, but the result only reaches the screen by being read back to
 the CPU. This proposal gets GPU-drawn frames to the panel without a copy, and without
@@ -95,6 +95,12 @@ of phase 3 only as far as Venus shares it.
    to a new color each frame and presents it, run by the suite and timed.
 4. **Graphite presents.** `drawing::VulkanContext` draws into swapchain images; the
    proposal for the compositor follows from what this measures.
+
+## Decisions
+
+Made in review on 2026-09-29, each as recommended below: AmdGpu becomes the `display`
+driver; CPU flushes go to firmware's scanout; Vulkan presents through a Mesa WSI
+backend; and scanout accepts linear buffers only.
 
 ## Questions for review
 
