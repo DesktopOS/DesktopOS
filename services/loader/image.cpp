@@ -304,6 +304,10 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   auto vmar = desktop::base::Vmar::reserve(space, kStackSize);
   auto start = vmar.start();
 
+  // Named in the kernel's fault reports, so a fault here says it was the first thread's stack.
+  // Later threads' stacks are in a reservation of their own; see desktop::base::stackVmar.
+  vmar.label("stack", 5, start);
+
   auto pageset = desktop::base::Pageset::create(kStackSize);
   pageset.alloc(0, kStackSize);
 

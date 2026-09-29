@@ -6,7 +6,6 @@
  *   Desktop Base Library
  **********************************************************/
 #include <abi-bits/errno.h>
-#include <abi-bits/vm-flags.h>
 #include <base/memory.h>
 #include <base/system/handle.h>
 #include <base/system/process.h>
@@ -102,18 +101,24 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     }
     auto allocationSize = *guard_size + *stack_size;
 
+    // From the stack reservation rather than the heap, so a fault report names it; see
+    // desktop::base::stackVmar.
+    desktop::VmarHandle stacks;
     uintptr_t allocated = 0;
-    if (failed(desktop::base::allocate(0, allocationSize, desktop::MemoryPermissions::kReadWrite,
-                                       &allocated))) {
+    if (failed(desktop::base::stackVmar(&stacks)) ||
+        failed(desktop::base::vmarAlloc(stacks, 0, allocationSize,
+                                        static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+                                        &allocated))) {
       return EAGAIN;
     }
 
     // Allocated read/write because that is its permanent protection ceiling. Removing access from
     // the guard pages can then be done with the same mapping calls, whereas an allocation starting
     // inaccessible could never be made writable for the usable stack.
-    if (*guard_size &&
-        sysdep<VmProtect>(reinterpret_cast<void *>(allocated), *guard_size, PROT_NONE)) {
-      desktop::base::release(allocated, allocationSize);
+    if (*guard_size && failed(desktop::base::vmarProtect(
+                           stacks, allocated, *guard_size,
+                           static_cast<long>(desktop::MemoryPermissions::kNoAccess)))) {
+      desktop::base::vmarFree(stacks, allocated, allocationSize);
       return EAGAIN;
     }
 

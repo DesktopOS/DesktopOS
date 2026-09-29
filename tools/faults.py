@@ -27,9 +27,13 @@ WHERE = (
     r"| (?P<outside>outside any reservation))?"
 )
 
+# Where the fault address is, in the same forms: "thread-stacks+0x1ff000" or "heap+0x40" says what memory was touched,
+# and a fault in a stack's guard pages is a stack overflow.
+TOUCHED = r"(?P<touched> in [^\s(),]+\+0x[0-9a-f]+| in reservation \S+| outside any reservation)?"
+
 # A page fault. x86-64 says rip and aarch64 says pc.
 FAULT = re.compile(
-    r"Page fault in process (?P<process>\d+) \((?P<name>[^)]+)\) at (?P<at>" + ADDRESS + ") "
+    r"Page fault in process (?P<process>\d+) \((?P<name>[^)]+)\) at (?P<at>" + ADDRESS + ")" + TOUCHED + " "
     r"\((?:rip|pc) (?P<pc>" + ADDRESS + ")" + WHERE + r",\s*(?P<how>[^)]*)\)"
 )
 
@@ -55,7 +59,7 @@ KILLED = re.compile(r"Out of memory: ending process (\d+)")
 # The rest, recognized by the function running rather than the address. The suite names every child it expects to fault
 # with a name ending in Child (see apps/testsuite/testsuite.cpp), so the symbol says whether a fault was the point of a
 # test or the reason it failed.
-DELIBERATE = re.compile(r"Child\(\)")
+DELIBERATE = re.compile(r"Child\([^)]*\)")
 
 
 def symbolizer() -> str | None:
@@ -123,6 +127,11 @@ def locate(fault: re.Match) -> tuple[str, str]:
     return fault.group("name"), fault.group("pc")
 
 
+# The labels the base library and the Loader give memory that holds data rather than an object's code. See
+# library/base/memory.cpp and services/loader/image.cpp.
+DATA = ("heap", "stack", "thread-stacks")
+
+
 def resolve(tool: str | None, files: DebugFiles, fault: re.Match) -> str:
     if fault.group("pc") == "(nullptr)":
         return "a call through a null pointer"
@@ -132,6 +141,9 @@ def resolve(tool: str | None, files: DebugFiles, fault: re.Match) -> str:
 
     if fault.group("reservation"):
         return f"pc {fault.group('pc')}, in unlabelled memory {fault.group('reservation')}"
+
+    if fault.group("object") in DATA:
+        return f"pc {fault.group('pc')}, in {fault.group('object')}+{fault.group('offset')}; executing data"
 
     name, address = locate(fault)
     debug = files.find(name)
@@ -150,9 +162,19 @@ def self_test() -> int:
 
     cases = (
         (
-            "arch/x86_64/paging.cpp <725>: Page fault in process 12 (vkpresent) at (nullptr) "
+            "arch/x86_64/paging.cpp <725>: Page fault in process 12 (vkpresent) at (nullptr) outside any reservation "
             "(rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)",
             ("vkpresent", "(nullptr)", "libvulkan_radeon.so", "0xcca3d4", "not present read user"),
+        ),
+        (
+            "Page fault in process 30 (Compositor) at 0x11000200ff8 in thread-stacks+0x200ff8 "
+            "(rip 0x40a000 in Compositor+0x40a000, protection write user)",
+            ("Compositor", "0x11000200ff8", "Compositor", "0x40a000", "protection write user"),
+        ),
+        (
+            "Page fault in process 31 (zsh) at 0x10000000040 in heap+0x40 (pc 0x10000000040 in heap+0x40, "
+            "permission fault at level 3, fetch)",
+            ("zsh", "0x10000000040", "heap", "0x40", "permission fault at level 3, fetch"),
         ),
         (
             "arch/aarch64/exception.cpp <221>: Page fault in process 7 (TestSuite) at 0x7e50 "
@@ -256,7 +278,8 @@ def main() -> int:
                 unexpected += 1
 
             note = " (the suite meant this one)" if deliberate else ""
-            print(f"{name} ({process}){' at ' + at if at else ''}, {fault.group('how')}{note}")
+            touched = fault.groupdict().get("touched") or ""
+            print(f"{name} ({process}){' at ' + at + touched if at else ''}, {fault.group('how')}{note}")
             print("    " + where)
 
     if not unexpected and not arguments.all:

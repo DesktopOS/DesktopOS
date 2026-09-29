@@ -715,14 +715,17 @@ extern "C" void pageFaultHandler(TrapFrame *frame) {
   // A ring three fault is the process's problem: report it and end the whole process (see
   // terminateOrPanic for why not just the thread) rather than the system.
   //
-  // The report names what the faulting instruction belongs to, since a bare rip in a library says
-  // nothing without the process's layout. tools/faults.py reads it; see library/loader.md.
+  // The report names what the address and the faulting instruction belong to, since a bare rip in
+  // a library, or an address in a stack, says nothing without the process's layout.
+  // tools/faults.py reads it; see library/loader.md.
   if (frame->cs & 3) {
+    char touched[kVmarLabelLength + 32];
     char where[kVmarLabelLength + 32];
+    currentProcess()->addressSpace().describe(address, touched, sizeof(touched));
     currentProcess()->addressSpace().describe(frame->rip, where, sizeof(where));
 
-    DbgPrintf("Page fault in process %u (%s) at %p (rip %p%s,%s%s%s%s%s)",
-              currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer,
+    DbgPrintf("Page fault in process %u (%s) at %p%s (rip %p%s,%s%s%s%s%s)",
+              currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer, touched,
               reinterpret_cast<void *>(frame->rip), where,
               (frame->errorCode & kFaultPresent) ? " protection" : " not present",
               (frame->errorCode & kFaultWrite) ? " write" : " read",

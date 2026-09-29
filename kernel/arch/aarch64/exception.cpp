@@ -215,14 +215,17 @@ void pageFaultHandler(TrapFrame *frame) {
   unsigned level;
   auto status = describeFaultStatus(esr, level);
 
-  // The report names what the faulting instruction belongs to, since a bare pc in a library says
-  // nothing without the process's layout. tools/faults.py reads it; see library/loader.md.
+  // The report names what the address and the faulting instruction belong to, since a bare pc in a
+  // library, or an address in a stack, says nothing without the process's layout.
+  // tools/faults.py reads it; see library/loader.md.
   if (fromUserMode(frame)) {
+    char touched[kVmarLabelLength + 32];
     char where[kVmarLabelLength + 32];
+    currentProcess()->addressSpace().describe(address, touched, sizeof(touched));
     currentProcess()->addressSpace().describe(frame->elr, where, sizeof(where));
 
-    DbgPrintf("Page fault in process %u (%s) at %p (pc %p%s, %s at level %u, %s)",
-              currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer,
+    DbgPrintf("Page fault in process %u (%s) at %p%s (pc %p%s, %s at level %u, %s)",
+              currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer, touched,
               reinterpret_cast<void *>(frame->elr), where, status, level,
               fetch ? "fetch" : (write ? "write" : "read"));
 

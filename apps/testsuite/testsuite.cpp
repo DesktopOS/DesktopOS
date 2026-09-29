@@ -12271,18 +12271,60 @@ static int openedObjectFaultChild() {
   return 2;
 }
 
-static desktop::base::Task openedObjectFaultLauncher(desktop::base::Executor &executor,
-                                                     desktop::rpc::Loader::Client &loader,
-                                                     int &failures) {
+// Recurses until it runs off the bottom of its thread's stack into the guard page below it. Named
+// Child, like every function the suite means to fault in, so tools/faults.py passes over it.
+//
+// Never set; it gives the recursion a way out the compiler cannot rule out, so it is not refused as
+// infinite.
+static volatile bool StopOverflowing = false;
+
+[[gnu::noinline]] static int overflowStackChild(int depth) {
+  if (StopOverflowing) {
+    return depth;
+  }
+
+  // Used after the call, so the recursion cannot become a loop.
+  volatile char frame[512];
+  frame[0] = static_cast<char>(depth);
+  return overflowStackChild(depth + 1) + frame[0];
+}
+
+// Runs overflowStackChild on a thread with a small stack and a guard page, so the fault is in the
+// thread stack reservation the base library labels; see desktop::base::stackVmar. Any exit code it
+// returns means the overflow was not caught.
+static int stackOverflowChild() {
+  pthread_attr_t attributes;
+  pthread_attr_init(&attributes);
+  pthread_attr_setstacksize(&attributes, 64 * 1024);
+  pthread_attr_setguardsize(&attributes, 4096);
+
+  pthread_t thread;
+  if (pthread_create(
+          &thread, &attributes,
+          [](void *) -> void * { return reinterpret_cast<void *>(overflowStackChild(0)); },
+          nullptr)) {
+    desktop::base::logError("Starting the overflowing thread failed.");
+    return 1;
+  }
+
+  pthread_join(thread, nullptr);
+  return 2;
+}
+
+// Launches TestSuite with `argument` and checks the kernel ended it for faulting. What the fault
+// report says is tools/faults.py's to check.
+static desktop::base::Task faultingChildLauncher(desktop::base::Executor &executor,
+                                                 desktop::rpc::Loader::Client &loader,
+                                                 const char *argument, int &failures) {
   auto request = loader.launchRequest();
   request.setName("TestSuite");
   auto arguments = request.initArguments(2);
   arguments.set(0, "TestSuite");
-  arguments.set(1, "--opened-object-fault");
+  arguments.set(1, argument);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
-    debugf("  launching the faulting child failed with %ld.\n",
+    debugf("  launching TestSuite %s failed with %ld.\n", argument,
            static_cast<long>(launched.status()));
     ++failures;
     executor.stop();
@@ -12292,7 +12334,7 @@ static desktop::base::Task openedObjectFaultLauncher(desktop::base::Executor &ex
   desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
   if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
       status != desktop::SystemCallError::kSuccess) {
-    debugf("  waiting for the faulting child failed with %ld.\n", static_cast<long>(status));
+    debugf("  waiting for TestSuite %s failed with %ld.\n", argument, static_cast<long>(status));
     ++failures;
     executor.stop();
     co_return;
@@ -12302,7 +12344,7 @@ static desktop::base::Task openedObjectFaultLauncher(desktop::base::Executor &ex
   long code = 0;
   child.tryExitCode(&code);
   if (code != -1) {
-    desktop::base::logError("The faulting child exited with %ld rather than being ended at -1.",
+    desktop::base::logError("TestSuite %s exited with %ld rather than being ended at -1.", argument,
                             code);
     ++failures;
   }
@@ -12310,11 +12352,7 @@ static desktop::base::Task openedObjectFaultLauncher(desktop::base::Executor &ex
   executor.stop();
 }
 
-// A fault inside an object opened after start-up, which is the case a fault report used to leave
-// unlocatable. The report itself is read by tools/faults.py, not here; see library/loader.md.
-static int faultsInOpenedObject() {
-  debugf("Faulting inside an opened object:\n");
-
+static int runFaultingChild(const char *argument) {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
@@ -12330,12 +12368,22 @@ static int faultsInOpenedObject() {
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
-  executor.spawn(openedObjectFaultLauncher(executor, loader, failures));
+  executor.spawn(faultingChildLauncher(executor, loader, argument, failures));
   executor.run();
 
   transport.stop();
   desktop::base::handleClose(channel);
   return failures;
+}
+
+// Faults the kernel's report should place in memory the Loader or the base library labelled: inside
+// an object opened after start-up, which a report used to leave unlocatable, and in a thread
+// stack's guard page. The reports themselves are read by tools/faults.py, not here; see
+// library/loader.md.
+static int faultsInLabelledMemory() {
+  debugf("Faulting inside an opened object and off the end of a thread stack:\n");
+
+  return runFaultingChild("--opened-object-fault") + runFaultingChild("--stack-overflow");
 }
 
 // Faults on eight cold compressed files on the system volume at once, two runs of each. DesktopFs
@@ -16880,6 +16928,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--opened-object-fault")) {
     return openedObjectFaultChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--stack-overflow")) {
+    return stackOverflowChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -17102,7 +17153,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("fault in an opened object", faultsInOpenedObject)) {
+  if (auto result = runTest("faults in labelled memory", faultsInLabelledMemory)) {
     return result;
   }
 

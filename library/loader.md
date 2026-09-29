@@ -124,19 +124,31 @@ most likely in a running process. None has been observed under QEMU or HVF.
 
 The Loader labels each object's reservation, at start-up and on `dlopen` alike, with
 the object's name (its soname, or the name it was requested by) and its load bias, through
-`vmarLabel` in [vmar.h](../common-include/base/system/vmar.h). When a program counter
-takes a page fault or another exception that ends the process, the kernel looks up the
-reservation holding it and appends where it is to the report:
+`vmarLabel` in [vmar.h](../common-include/base/system/vmar.h). Memory that holds data is
+labelled too, with its own start as the base:
+
+- `stack`: the first thread's stack, which the Loader builds.
+- `thread-stacks`: every later thread's stack, including its guard pages, allocated from a
+  reservation of their own by [memory.cpp](base/memory.cpp) rather than from the heap.
+- `heap`: the reservation the C library allocates from, `mmap` included.
+
+When a process takes a page fault or another exception that ends it, the kernel looks up
+the reservation holding the program counter and appends where it is to the report. A page
+fault's report does the same for the fault address:
 
 ```
-Page fault in process 12 (vkpresent) at (nullptr) (rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)
+Page fault in process 12 (vkpresent) at (nullptr) outside any reservation (rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)
+Page fault in process 30 (Compositor) at 0x11000200ff8 in thread-stacks+0x200ff8 (rip 0x40a000 in Compositor+0x40a000, protection write user)
 ```
 
-The offset is the program counter minus the load bias, so it is the address to read the
-object's debug file at, for an executable at its link address as much as for a library.
-A reservation nothing labelled is given as its range (`in reservation <start>-<limit>`),
-and an address in no reservation as `outside any reservation`, which is usually a jump to
-a bad address. The Loader itself is placed by the kernel rather than into a reservation,
+For an object, the offset is the program counter minus the load bias, so it is the
+address to read the object's debug file at, for an executable at its link address as much
+as for a library. A fault address in `stack` or `thread-stacks` that is a protection fault
+is usually a stack overflow into a guard page; a program counter in any of the three is
+executing data. A reservation nothing labelled is given as its range
+(`in reservation <start>-<limit>`), and an address in no reservation as
+`outside any reservation`: a null or wild pointer, or for a program counter, a jump to a
+bad address. The Loader itself is placed by the kernel rather than into a reservation,
 so its own faults say the latter.
 
 [tools/faults.py](../tools/faults.py) reads a captured log and resolves each fault to a
@@ -148,9 +160,10 @@ and `--self-test` checks its patterns against a sample of each report form:
 tools/faults.py build-x86_64/run.log
 ```
 
-The suite's `fault in an opened object` test opens the [test plugin](../apps/testsuite/plugin.cpp)
-and calls a function in it that faults, so every headless run leaves one such report for
-`faults.py --all` to resolve.
+The suite's `faults in labelled memory` test starts two children that fault: one calls a
+function in the [test plugin](../apps/testsuite/plugin.cpp) that faults, and one overflows
+a thread's stack into its guard page. Every headless run therefore leaves a report in an
+opened object and one in `thread-stacks` for `faults.py --all` to show.
 
 ## Thread-local storage
 

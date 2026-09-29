@@ -13,10 +13,11 @@
 #include <stddef.h>
 #include <stdint.h>
 
-// The reservation is process-wide, so the function creating it cannot be inline: a copy per caller
-// would reserve a second terabyte and give a heap that disagrees with the C library's. C linkage,
-// like the system calls.
+// The reservations are process-wide, so the functions creating them cannot be inline: a copy per
+// caller would reserve a second terabyte and give a heap that disagrees with the C library's. C
+// linkage, like the system calls.
 extern "C" Export long __desktop_processVmar(void *vmar);
+extern "C" Export long __desktop_stackVmar(void *vmar);
 
 namespace desktop::base {
 
@@ -43,9 +44,16 @@ inline VmarRef processVmar() {
   return VmarRef(vmar);
 }
 
-// Allocates zeroed anonymous memory from that reservation, where the C library heap and thread
-// control blocks come from. `protection` is both the initial protection and the permanent ceiling
-// for later protect calls.
+// The reservation thread stacks come from, created on first use like the one above and likewise
+// never to be closed. Separate from it so a fault report says a fault was in a stack; see
+// library/loader.md.
+inline SystemCallError stackVmar(VmarHandle *vmar) {
+  return static_cast<SystemCallError>(__desktop_stackVmar(vmar));
+}
+
+// Allocates zeroed anonymous memory from the process reservation, where the C library heap and
+// thread control blocks come from. `protection` is both the initial protection and the permanent
+// ceiling for later protect calls.
 //
 // `requestedStart` is a page-aligned address, or zero to let the system choose. Pages are produced
 // as touched, so an oversized region only costs addresses until used.
