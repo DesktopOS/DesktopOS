@@ -231,82 +231,39 @@ def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pa
         "pthread_cond_wait(&cond->cond, mtx)",
         "pthread_cond_wait(&cond->cond, (pthread_mutex_t *)mtx)",
     )
-    patch_simple_mtx(destination)
+    # Mesa's futex, which its simple_mtx and util_queue fences use in place of C11 mutexes and
+    # condition variables, over DesktopOS's.
+    shutil.copyfile(ports / "futex_desktop.cpp", destination / "src/util/futex_desktop.cpp")
+    replace_once(
+        destination / "src/util/futex.h",
+        "#elif defined(__OpenBSD__)\n#define UTIL_FUTEX_SUPPORTED 1",
+        "#elif defined(__OpenBSD__)\n#define UTIL_FUTEX_SUPPORTED 1\n"
+        "#elif defined(__managarm__)\n#define UTIL_FUTEX_SUPPORTED 1",
+    )
+    replace_once(
+        destination / "src/util/futex.c",
+        "#else\n#error UTIL_FUTEX_SUPPORTED is not implemented",
+        "#elif defined(__managarm__)\n/* futex_desktop.cpp */\n#else\n#error UTIL_FUTEX_SUPPORTED is not implemented",
+    )
+    # Its own library, since DesktopOS's system headers need C++20 and Mesa builds C++17.
+    replace_once(
+        destination / "src/util/meson.build",
+        "libmesa_util_links += libmesa_util_simd\n",
+        "libmesa_util_links += libmesa_util_simd\n"
+        "if host_machine.system() == 'managarm'\n"
+        "  libmesa_util_links += static_library(\n"
+        "    'mesa_util_futex',\n"
+        "    'futex_desktop.cpp',\n"
+        "    include_directories : [inc_util],\n"
+        "    override_options : ['cpp_std=c++20'],\n"
+        "    gnu_symbol_visibility : 'hidden',\n"
+        "    build_by_default : false,\n"
+        "  )\n"
+        "endif\n",
+    )
     patch_libdrm(root, destination)
     if radv:
         patch_radv(root, destination, ports)
-
-
-def patch_simple_mtx(destination: pathlib.Path) -> None:
-    """Mesa has no futex for this system, so simple_mtx wraps a C11 mutex. mlibc's mtx_lock
-    fails at once when its caller already holds the mutex, and simple_mtx ignores that, so the
-    caller would go on unlocked and its unlock would release the first holder's lock. A lock
-    records where it was taken and released, a failed lock aborts naming both acquisitions, and a
-    failed held-lock check names its caller and the last release."""
-    header = destination / "src/util/simple_mtx.h"
-    replace_once(
-        header,
-        "typedef struct simple_mtx_t {\n   util_once_flag flag;\n   mtx_t mtx;\n} simple_mtx_t;",
-        "typedef struct simple_mtx_t {\n   util_once_flag flag;\n   mtx_t mtx;\n"
-        "   const char *held_at;\n   int held_line;\n"
-        "   const char *released_at;\n   int released_line;\n} simple_mtx_t;",
-    )
-    replace_once(
-        header,
-        "static inline void\nsimple_mtx_lock(simple_mtx_t *mtx)\n{\n"
-        "   _simple_mtx_init_with_once(mtx);\n   mtx_lock(&mtx->mtx);\n}\n\n"
-        "static inline void\nsimple_mtx_unlock(simple_mtx_t *mtx)\n{\n"
-        "   _simple_mtx_init_with_once(mtx);\n   mtx_unlock(&mtx->mtx);\n}\n\n"
-        "static inline void\nsimple_mtx_assert_locked(simple_mtx_t *mtx)\n{\n"
-        "#ifndef NDEBUG\n   _simple_mtx_init_with_once(mtx);\n"
-        "   /* NOTE: this would not work for recursive mutexes, but\n"
-        "    * mtx_t doesn't support those\n    */\n"
-        "   int ret = mtx_trylock(&mtx->mtx);\n   assert(ret == thrd_busy);\n"
-        "   if (ret == thrd_success)\n      mtx_unlock(&mtx->mtx);\n"
-        "#else\n   (void)mtx;\n#endif\n}",
-        "void _simple_mtx_fail(const simple_mtx_t *mtx, const char *what, const char *file, "
-        "int line);\n\n"
-        "static inline void\n_simple_mtx_lock(simple_mtx_t *mtx, const char *file, int line)\n{\n"
-        "   _simple_mtx_init_with_once(mtx);\n"
-        "   if (mtx_lock(&mtx->mtx) != thrd_success)\n"
-        '      _simple_mtx_fail(mtx, "could not be locked", file, line);\n'
-        "   mtx->held_at = file;\n   mtx->held_line = line;\n}\n\n"
-        "static inline void\n_simple_mtx_unlock(simple_mtx_t *mtx, const char *file, int line)\n{\n"
-        "   _simple_mtx_init_with_once(mtx);\n"
-        "   mtx->released_at = file;\n   mtx->released_line = line;\n"
-        "   mtx_unlock(&mtx->mtx);\n}\n\n"
-        "static inline void\n_simple_mtx_assert_locked(simple_mtx_t *mtx, const char *file, int line)\n{\n"
-        "#ifndef NDEBUG\n   _simple_mtx_init_with_once(mtx);\n"
-        "   int ret = mtx_trylock(&mtx->mtx);\n"
-        "   if (ret == thrd_success) {\n      mtx_unlock(&mtx->mtx);\n"
-        '      _simple_mtx_fail(mtx, "is not held", file, line);\n   }\n'
-        "#else\n   (void)mtx;\n#endif\n}\n\n"
-        "#define simple_mtx_lock(mtx) _simple_mtx_lock((mtx), __FILE__, __LINE__)\n"
-        "#define simple_mtx_unlock(mtx) _simple_mtx_unlock((mtx), __FILE__, __LINE__)\n"
-        "#define simple_mtx_assert_locked(mtx) _simple_mtx_assert_locked((mtx), __FILE__, __LINE__)",
-    )
-    source = destination / "src/util/simple_mtx.c"
-    replace_once(
-        source,
-        '#include "simple_mtx.h"\n',
-        '#include "simple_mtx.h"\n\n#include <stdio.h>\n#include <stdlib.h>\n',
-    )
-    replace_once(
-        source,
-        "   mtx->flag = flag;\n",
-        "   mtx->flag = flag;\n   mtx->held_at = NULL;\n   mtx->released_at = NULL;\n",
-    )
-    replace_once(
-        source,
-        "void\nsimple_mtx_destroy(simple_mtx_t *mtx)",
-        "void\n_simple_mtx_fail(const simple_mtx_t *mtx, const char *what, const char *file, int line)\n{\n"
-        '   fprintf(stderr, "simple_mtx %p %s at %s:%d; last taken at %s:%d, last released at %s:%d\\n",\n'
-        "           (const void *)mtx, what, file, line,\n"
-        '           mtx->held_at ? mtx->held_at : "(never)", mtx->held_line,\n'
-        '           mtx->released_at ? mtx->released_at : "(never)", mtx->released_line);\n'
-        "   fflush(stderr);\n   abort();\n}\n\n"
-        "void\nsimple_mtx_destroy(simple_mtx_t *mtx)",
-    )
 
 
 def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:

@@ -87,12 +87,11 @@ fallback declares its own types and constants but links mlibc's functions, whose
 differs: its plain mutex is mlibc's recursive one, and `thrd_busy` and `thrd_error` are
 swapped.
 
-Mesa has no futex for this system, so its `simple_mtx` wraps a C11 mutex. mlibc's
-`mtx_lock` fails at once, without blocking, when its caller already holds the mutex, and
-Mesa ignores the result, so a second acquisition would carry on unlocked and its unlock
-would release the first holder's lock. The port makes a failed lock abort instead, and
-each lock records where it was last taken and released. The abort, and a failed
-held-lock check, print those places to standard error.
+Mesa's own locks, `simple_mtx` and the `util_queue` fences, are built on a futex, which
+upstream implements only for Linux, FreeBSD, OpenBSD and Windows.
+[futex_desktop.cpp](futex_desktop.cpp) gives it DesktopOS's, so an uncontended lock
+or unlock is one atomic instruction and a contended one a futex wait or wake.
+
 libdrm and Mesa's DRM headers build their requests from `<sys/ioctl.h>`'s Linux request
 encoding and take device numbers apart with `<sys/sysmacros.h>`, both of which the base
 library supplies beside mlibc's headers.
