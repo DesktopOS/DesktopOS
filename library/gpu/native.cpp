@@ -395,6 +395,28 @@ desktop::base::Task unmapResource(desktop_gpu_resource &resource, bool &okay, Co
   done.signal();
 }
 
+desktop::base::Task presentResource(desktop_gpu_resource &resource,
+                                    const desktop_gpu_presentation &presentation,
+                                    uint32_t &timeline, uint64_t &completion, bool &okay,
+                                    Completion &done) {
+  auto request = resource.client->presentRequest();
+  request.setWidth(presentation.width);
+  request.setHeight(presentation.height);
+  request.setFormat(presentation.format);
+  request.setStride(presentation.stride);
+  request.setOffset(presentation.offset);
+  auto presented = co_await request.send();
+  okay = presented.ok();
+  if (okay) {
+    timeline = presented.results().getTimeline();
+    completion = presented.results().getCompletion();
+  } else if (presented.status() != desktop::SystemCallError::kNotReady) {
+    desktop::base::logWarning("Presenting a GPU blob failed with %ld.",
+                              static_cast<long>(presented.status()));
+  }
+  done.signal();
+}
+
 // Runs plain work on the executor thread, for what must not race the transports: stopping them and
 // destroying the objects that hold them.
 desktop::base::Task perform(std::function<void()> work, Completion &done) {
@@ -666,6 +688,19 @@ int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
   bool okay = false;
   call(*resource->context->gpu,
        [&](Completion &done) { return unmapResource(*resource, okay, done); });
+  return okay ? 0 : -1;
+}
+
+int desktop_gpu_resource_present(desktop_gpu_resource *resource,
+                                 const desktop_gpu_presentation *presentation, uint32_t *timeline,
+                                 uint64_t *completion) {
+  if (!resource || !presentation || !timeline || !completion) {
+    return -1;
+  }
+  bool okay = false;
+  call(*resource->context->gpu, [&](Completion &done) {
+    return presentResource(*resource, *presentation, *timeline, *completion, okay, done);
+  });
   return okay ? 0 : -1;
 }
 

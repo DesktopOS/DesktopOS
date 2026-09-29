@@ -65,6 +65,29 @@ Export uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *reso
 Export void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size);
 Export int desktop_gpu_resource_unmap(desktop_gpu_resource *resource);
 
+// Pixel formats for presentation, as virtio-gpu numbers them: 32 bits a pixel, blue in the lowest
+// byte, with alpha or an unused byte on top.
+#define DESKTOP_GPU_FORMAT_B8G8R8A8 1
+#define DESKTOP_GPU_FORMAT_B8G8R8X8 2
+
+// One packed plane of `height` rows of `width` pixels, `stride` bytes apart, from `offset` bytes
+// into the resource.
+typedef struct desktop_gpu_presentation {
+  uint32_t width;
+  uint32_t height;
+  uint32_t format;
+  uint32_t stride;
+  uint32_t offset;
+} desktop_gpu_presentation;
+
+// Shows the resource on the display whose GPU this is. The pixels must be finished. With
+// `*timeline` zero it is on the screen on return; otherwise it is once desktop_gpu_completed says
+// `*completion` has completed on `*timeline`, and whatever was shown before it is then no longer
+// read. -1 if it cannot be shown, including while the display is blanked.
+Export int desktop_gpu_resource_present(desktop_gpu_resource *resource,
+                                        const desktop_gpu_presentation *presentation,
+                                        uint32_t *timeline, uint64_t *completion);
+
 // Transfers ownership of cache lines between the guest CPU and an external GPU renderer.
 Export int desktop_gpu_mapping_writeback(const void *address, size_t size);
 Export int desktop_gpu_mapping_invalidate(void *address, size_t size);

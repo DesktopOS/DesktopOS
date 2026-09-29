@@ -175,11 +175,11 @@ struct Bo {
 };
 
 bool makeBuffer(Client &client, desktop_gpu_context *context, uint32_t blobId, uint32_t heap,
-                Bo &bo) {
+                Bo &bo, uint64_t size = kBufferSize) {
   amdgpu_ccmd_gem_new_req request{};
   request.hdr.cmd = AMDGPU_CCMD_GEM_NEW;
   request.blob_id = blobId;
-  request.r.alloc_size = kBufferSize;
+  request.r.alloc_size = size;
   request.r.phys_alignment = 4096;
   request.r.preferred_heap = heap;
   request.r.flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
@@ -187,14 +187,14 @@ bool makeBuffer(Client &client, desktop_gpu_context *context, uint32_t blobId, u
     return false;
   }
   bo.resource = desktop_gpu_resource_create(context, VIRTGPU_BLOB_MEM_HOST3D,
-                                            VIRTGPU_BLOB_FLAG_USE_MAPPABLE, blobId, kBufferSize);
+                                            VIRTGPU_BLOB_FLAG_USE_MAPPABLE, blobId, size);
   if (!bo.resource) {
     return false;
   }
   bo.id = desktop_gpu_resource_command_id(bo.resource);
-  size_t size = 0;
-  bo.cpu = static_cast<volatile uint8_t *>(desktop_gpu_resource_map(bo.resource, nullptr, &size));
-  return bo.id && bo.cpu && (size == kBufferSize);
+  size_t mapped = 0;
+  bo.cpu = static_cast<volatile uint8_t *>(desktop_gpu_resource_map(bo.resource, nullptr, &mapped));
+  return bo.id && bo.cpu && (mapped == size);
 }
 
 int mapBuffer(Client &client, const Bo &bo, uint64_t address, uint32_t op) {
@@ -482,6 +482,110 @@ int testAmdGpuNative() {
   desktop_gpu_context_destroy(context);
   desktop_gpu_close(gpu);
   base::logInfo("amdgpu native context: %d failure(s).", failures);
+  return failures;
+}
+
+// Presents frame buffer memory on the display the AMD GPU drives, as a client presenting its own
+// frames would: two buffers of the display's mode, filled red and blue through their mappings,
+// shown in turn. Each presentation must complete on the timeline present names, one flip at a time,
+// so completions come a frame apart; a buffer of the wrong size is refused; and destroying the
+// buffers returns the screen to the CPU surface. Only where the GPU presents: elsewhere it finds
+// none and passes. See drivers/presentation-proposal.md.
+int testAmdGpuPresentation(uint32_t width, uint32_t height) {
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  if (!gpu) {
+    base::logInfo("amdgpu presentation: no such GPU.");
+    return 0;
+  }
+
+  int failures = 0;
+  auto check = [&](bool condition, const char *what) {
+    if (!condition) {
+      base::logError("amdgpu presentation: %s.", what);
+      ++failures;
+    }
+    return condition;
+  };
+
+  desktop_gpu_capabilities capabilities{};
+  desktop_gpu_get_capabilities(gpu, &capabilities);
+  auto *context = desktop_gpu_context_create(gpu, "suite-present", capabilities.max_timelines);
+  Client client(context);
+  if (!check(context && client.start(), "no context and response memory")) {
+    desktop_gpu_context_destroy(context);
+    desktop_gpu_close(gpu);
+    return failures;
+  }
+
+  uint32_t stride = width * 4;
+  uint64_t size = (uint64_t{stride} * height + 4095) & ~uint64_t{4095};
+  Bo buffers[2];
+  const uint32_t colors[2] = {0x00c00000, 0x000000c0};
+  if (check(makeBuffer(client, context, 1, AMDGPU_GEM_DOMAIN_VRAM, buffers[0], size) &&
+                makeBuffer(client, context, 2, AMDGPU_GEM_DOMAIN_VRAM, buffers[1], size),
+            "GEM_NEW and createBlob did not make both buffers")) {
+    for (size_t which = 0; which < 2; ++which) {
+      auto *pixels = reinterpret_cast<volatile uint32_t *>(buffers[which].cpu);
+      for (uint64_t pixel = 0; pixel < uint64_t{stride / 4} * height; ++pixel) {
+        pixels[pixel] = colors[which];
+      }
+    }
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+
+    // One pixel short of the mode is not the mode.
+    desktop_gpu_presentation wrong{width - 1, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+    uint32_t timeline = 0;
+    uint64_t completion = 0;
+    check(desktop_gpu_resource_present(buffers[0].resource, &wrong, &timeline, &completion) != 0,
+          "a buffer that is not the mode was presented");
+
+    using Clock = std::chrono::steady_clock;
+    constexpr int kRounds = 6;
+    std::vector<long long> intervals;
+    auto last = Clock::now();
+    for (int round = 0; round < kRounds; ++round) {
+      desktop_gpu_presentation shown{width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+      if (!check(desktop_gpu_resource_present(buffers[round % 2].resource, &shown, &timeline,
+                                              &completion) == 0,
+                 "a buffer of the display's mode was refused")) {
+        break;
+      }
+      if (!check(timeline != 0, "presentation completes as it answers, not at a flip")) {
+        break;
+      }
+      auto start = Clock::now();
+      int done = 0;
+      while (!(done = desktop_gpu_completed(context, timeline, completion)) &&
+             (Clock::now() - start < std::chrono::seconds(1))) {
+        auto generation = desktop_gpu_progress_generation(context);
+        if (!(done = desktop_gpu_completed(context, timeline, completion))) {
+          desktop_gpu_wait_progress(context, generation, 10'000'000);
+        }
+      }
+      if (!check(done > 0, "a presentation did not complete within a second")) {
+        break;
+      }
+      auto now = Clock::now();
+      intervals.push_back(
+          std::chrono::duration_cast<std::chrono::microseconds>(now - last).count());
+      last = now;
+    }
+
+    std::string list;
+    for (auto interval : intervals) {
+      list += " " + std::to_string(interval);
+    }
+    base::logInfo("amdgpu presentation: %zu flips on timeline %u, us from each to the next:%s.",
+                  intervals.size(), timeline, list.c_str());
+  }
+
+  // Destroying a buffer on the screen puts the CPU surface back first.
+  desktop_gpu_resource_destroy(buffers[0].resource);
+  desktop_gpu_resource_destroy(buffers[1].resource);
+  client.stop();
+  desktop_gpu_context_destroy(context);
+  desktop_gpu_close(gpu);
+  base::logInfo("amdgpu presentation: %d failure(s).", failures);
   return failures;
 }
 } // namespace desktop

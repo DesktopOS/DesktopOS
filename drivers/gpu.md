@@ -24,8 +24,9 @@ progress page, a read-only page laid out as [`desktop_gpu_progress`](../user-inc
 when the host answers the fenced command, meaning host processing and GPU work on its timeline
 have finished, the driver raises that timeline's completed sequence, increments a generation
 word and wakes futex waiters on it. A failed submission marks the context lost instead. `present`
-returns after the fenced `SET_SCANOUT_BLOB` response. Submission dependencies must be completed
-tokens from the same context.
+returns after the fenced `SET_SCANOUT_BLOB` response, with timeline zero, since the blob is on the
+screen by then; the AMD driver's instead completes at a flip, on a timeline of its own. Submission
+dependencies must be completed tokens from the same context.
 
 Mappable host blobs receive ranges from the host-visible aperture when `map` is called.
 The returned pageset covers only that range and enforces the cache mode returned by

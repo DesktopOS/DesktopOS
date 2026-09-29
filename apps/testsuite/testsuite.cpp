@@ -134,6 +134,7 @@ int testRuntimeObjects();
 int testGraphite(bool accelerated);
 int testGpuThreads(bool accelerated);
 int testAmdGpuNative();
+int testAmdGpuPresentation(uint32_t width, uint32_t height);
 } // namespace desktop
 
 // System integration tests, running in a dynamically linked process built by Loader.
@@ -8516,6 +8517,60 @@ static int firmwareFramebufferPixels() {
   return failures;
 }
 
+// Presents GPU memory on the AMD GPU's display, at the display's mode, which the check needs and
+// libgpu does not report. See apps/testsuite/amdgpu.cpp.
+static int presentOnAmdGpu() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  int failures = 0;
+  desktop::ChannelHandle devices;
+  if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+  desktop::ChannelHandle device;
+  {
+    desktop::base::rpc::Client transport(executor, devices,
+                                         desktop::rpc::DeviceRegistry::kInterfaceId);
+    desktop::rpc::DeviceRegistry::Client registry(transport);
+    transport.start();
+    executor.spawn(openDevice(executor, registry, "display/0", device, failures));
+    executor.run();
+    transport.stop();
+  }
+  desktop::base::handleClose(devices);
+  if (!device.isValid()) {
+    return failures ? failures : 1;
+  }
+
+  uint32_t width = 0;
+  uint32_t height = 0;
+  {
+    desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+    desktop::rpc::Display::Client display(transport);
+    transport.start();
+    executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &display,
+                      uint32_t &width, uint32_t &height) -> desktop::base::Task {
+      auto mode = co_await display.modeRequest().send();
+      if (mode.ok()) {
+        width = mode.results().getWidth();
+        height = mode.results().getHeight();
+      }
+      executor.stop();
+    }(executor, display, width, height));
+    executor.run();
+    transport.stop();
+  }
+  desktop::base::handleClose(device);
+  if (!width || !height) {
+    debugf("  display/0 reported no mode.\n");
+    return 1;
+  }
+  return desktop::testAmdGpuPresentation(width, height);
+}
+
 // Exercise the selected display through the same shared-memory contract as the compositor.
 // `firmware` is a display in the mode firmware set, which must match the firmware's handoff.
 static desktop::base::Task displayCaller(desktop::base::Executor &executor,
@@ -16853,6 +16908,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("amdgpu presentation", presentOnAmdGpu)) {
+    return result;
+  }
   if (auto result = runTest("amdgpu native context", desktop::testAmdGpuNative)) {
     return result;
   }

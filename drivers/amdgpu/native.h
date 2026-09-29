@@ -25,8 +25,10 @@
 
 namespace desktop::amdgpu {
 
+class Presenter;
+
 // What every client's context shares: the device's description, the memory contexts are made from,
-// and the kernel rings that run their work.
+// the kernel rings that run their work, and the display they present to.
 struct Device {
   base::Executor &executor;
   const DeviceInfo &info;
@@ -38,6 +40,8 @@ struct Device {
   std::array<Submitter *, kTimelines> rings{};
   // Woken whenever a ring retires submissions, or a context is lost.
   Waiters retired;
+  // What the display shows. A buffer leaves the screen before its memory is freed.
+  Presenter *presenter = nullptr;
 };
 
 // One client's side of Mesa's amdgpu native-context protocol, as virglrenderer's amdgpu renderer

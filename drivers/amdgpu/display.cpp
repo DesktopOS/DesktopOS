@@ -8,6 +8,8 @@
 #include "display.h"
 
 #include <algorithm>
+#include <base/log.h>
+#include <base/timer.h>
 #include <chrono>
 #include <cstring>
 
@@ -17,6 +19,10 @@ constexpr size_t kPageSize = 4096;
 
 // How long hubp1_set_blank waits for the pipe's outstanding requests to drain.
 constexpr auto kBlankDrain = std::chrono::microseconds(200);
+
+// How long a flip may wait for its interrupt before the pipe's own state is believed instead:
+// several frames at 60 Hz.
+constexpr uint64_t kFlipWatchMicroseconds = 100000;
 
 // The writes are complete, and the caller may reuse its source, once they leave the processor's
 // write-combining buffers.
@@ -51,9 +57,84 @@ std::optional<Scanout> Scanout::read(const Mmio &mmio, uint64_t base, uint64_t s
   return std::nullopt;
 }
 
-DisplayService::DisplayService(base::Executor &executor, const Mmio &mmio, Scanout mode,
+Presenter::Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode)
+    : executor_(executor), mmio_(mmio), mode_(mode), shown_(mode.address) {}
+
+bool Presenter::holds(const void *owner, uint64_t begin, uint64_t end) const {
+  auto within = [&](uint64_t address) { return (address >= begin) && (address < end); };
+  return ((shownOwner_ == owner) && owner && within(shown_)) ||
+         (pending_ && (pending_->owner == owner) && owner && within(pending_->address));
+}
+
+// The high word first: writing the low word latches the flip, as amdgpu's
+// hubp1_program_surface_flip_and_addr does.
+base::Async<bool> Presenter::show(uint64_t address, const void *owner, std::function<void()> done) {
+  while (pending_) {
+    co_await settled_.wait();
+  }
+  pending_ = Flip{address, owner, std::move(done)};
+  mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
+  mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
+  executor_.spawn(watch(flips_));
+  co_return true;
+}
+
+base::Async<bool> Presenter::showSurface() {
+  if (pending_ ? (pending_->address == mode_.address) : (shown_ == mode_.address)) {
+    co_return true;
+  }
+  co_return co_await show(mode_.address, nullptr, {});
+}
+
+base::Async<bool> Presenter::release(const void *owner, uint64_t begin, uint64_t end) {
+  if (!holds(owner, begin, end)) {
+    co_return true;
+  }
+  co_await show(mode_.address, nullptr, {});
+  while (pending_ || holds(owner, begin, end)) {
+    co_await settled_.wait();
+  }
+  co_return true;
+}
+
+void Presenter::flipped() {
+  if (!pending_) {
+    return;
+  }
+  auto flip = std::move(*pending_);
+  pending_.reset();
+  ++flips_;
+  shown_ = flip.address;
+  shownOwner_ = flip.owner;
+  settled_.wake(executor_);
+  if (flip.done) {
+    flip.done();
+  }
+}
+
+// Completes a flip whose interrupt has not come once the pipe says it is no longer pending, so a
+// lost interrupt cannot stop the display.
+base::Task Presenter::watch(uint64_t generation) {
+  auto timer = base::Timer::create();
+  for (;;) {
+    timer.set(kSystemCallTimerRelative, kFlipWatchMicroseconds);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    if (!pending_ || (flips_ != generation)) {
+      co_return;
+    }
+    if (!(mmio_.read(kHubp0FlipControl) & kFlipPending)) {
+      base::logWarning("A flip to GPU %llx completed without its interrupt.",
+                       static_cast<unsigned long long>(pending_->address));
+      flipped();
+      co_return;
+    }
+  }
+}
+
+DisplayService::DisplayService(base::Executor &executor, const Mmio &mmio, Presenter &presenter,
                                volatile uint8_t *scanout, rpc::Gpu::Service &gpu)
-    : executor_(executor), mmio_(mmio), mode_(mode), scanout_(scanout), gpu_(gpu) {
+    : executor_(executor), mmio_(mmio), presenter_(presenter), mode_(presenter.mode()),
+      scanout_(scanout), gpu_(gpu) {
   frameSize_ = (size_t{mode_.width} * mode_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
   frame_ = base::PagesetRef::create(frameSize_);
   frame_.alloc(0, frameSize_);
@@ -114,12 +195,13 @@ void DisplayService::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t heigh
 }
 
 // The copy is made even while blanked: the pipe is not reading the scanout then, and unblanking
-// shows it as it is.
+// shows it as it is. A client's presented buffer gives way to the CPU surface at the next vertical
+// sync; the reply does not wait for it.
 base::rpc::Handled DisplayService::flush(FlushContext context) {
   auto rectangle = context.params();
   copy(rectangle.getX(), rectangle.getY(), rectangle.getWidth(), rectangle.getHeight());
+  co_await presenter_.showSurface();
   context.reply();
-  co_return;
 }
 
 base::rpc::Handled DisplayService::watch(WatchContext context) {
@@ -149,6 +231,7 @@ base::rpc::Handled DisplayService::blank(BlankContext context) {
   auto blanked = context.params().getBlanked();
   if (blanked != blanked_) {
     blanked_ = blanked;
+    presenter_.setBlanked(blanked);
     mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable,
                  blanked ? (kHubpBlankEnable | kHubpTtuDisable) : 0);
     if (blanked) {

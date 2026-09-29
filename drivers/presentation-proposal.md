@@ -2,7 +2,9 @@
 
 **Status: proposal, accepted 2026-09-29 with the recommendations below; phase 1 written.
 On the laptop with commit `698b5e7f` it bound the display and passed the suite, but drew
-with the wrong pitch (see [below](#what-the-hardware-needs)), since fixed.** Step 8 of the
+with the wrong pitch (see [below](#what-the-hardware-needs)), fixed in `d3eb59d5`.
+Phase 2 written.** `present` reports the timeline its completion is on, zero where the
+blob is already on the screen, so a flip that completes later fits the same interface. Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and
 Graphite draws through it, but the result only reaches the screen by being read back to
 the CPU. This proposal gets GPU-drawn frames to the panel without a copy, and without

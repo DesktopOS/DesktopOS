@@ -98,10 +98,12 @@ struct FaultReport {
 };
 
 // The rings the driver offers each client, as virtio timelines: amdgpu_virtio numbers them from 1
-// in the order of amdgpu's IP types, one for each available ring.
+// in the order of amdgpu's IP types, one for each available ring. After them comes the timeline a
+// context's presentations complete on, which no ring runs.
 inline constexpr uint32_t kGraphicsTimeline = 1;
 inline constexpr uint32_t kComputeTimeline = 2;
-inline constexpr uint32_t kTimelines = 3;
+inline constexpr uint32_t kPresentTimeline = 3;
+inline constexpr uint32_t kTimelines = 4;
 
 // amdgpu's client address space on GMC 9 as it sets it up on Raven: a 48-bit space whose upper
 // half is reached through the sign-extended high range, less AMDGPU_VA_RESERVED_BOTTOM below and

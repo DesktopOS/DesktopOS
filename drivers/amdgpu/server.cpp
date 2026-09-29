@@ -7,6 +7,8 @@
  **********************************************************/
 #include "server.h"
 
+#include "display.h"
+
 #include <algorithm>
 #include <base/channel.h>
 #include <base/log.h>
@@ -18,6 +20,16 @@ namespace {
 
 // Blob sizes and the CPU's view of them are in pages.
 constexpr uint32_t kBlobAlignment = 4096;
+
+// Presentation formats, as virtio-gpu numbers them (<gpu/native.h>). Both have the byte order of
+// the display engine's 32-bit ARGB, the format firmware's surface uses, which the pipe keeps.
+constexpr uint32_t kFormatB8G8R8A8 = 1;
+constexpr uint32_t kFormatB8G8R8X8 = 2;
+
+// Where a presented surface may start within its buffer. The display engine's own requirement is
+// not established; 256 bytes is a conservative choice, and the buffers in the laptop's Linux trace
+// were aligned far more.
+constexpr uint64_t kSurfaceAlignment = 256;
 
 // A token's fields: the context in the top 24 bits, the timeline in the next 8, the sequence in the
 // low 32.
@@ -55,6 +67,9 @@ public:
   base::Async<bool> close();
 
   NativeContext *native() { return native_.get(); }
+
+  // What the display shows, which the context's buffers can be presented to.
+  Presenter *presenter() { return server_.device_.presenter; }
 
   // Whether nothing can reach this service any more, so it may be destroyed.
   bool reclaimable() const;
@@ -136,9 +151,46 @@ public:
     context.reply();
   }
 
+  // Flips the display to this buffer; see drivers/presentation-proposal.md. It must be frame
+  // buffer memory holding the display's mode: its size, 32-bit pixels with firmware's pitch, from
+  // an offset the display engine can start at. The completion is on kPresentTimeline, and is
+  // reached when the buffer is on the screen.
   base::rpc::Handled present(PresentContext context) override {
-    context.fail(SystemCallError::kNoCall);
-    co_return;
+    auto *native = owner_.native();
+    auto *presenter = owner_.presenter();
+    if (closed_ || !native) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto request = context.params();
+    auto format = request.getFormat();
+    auto offset = uint64_t{request.getOffset()};
+    if (!presenter || !object_ || (object_->buffer->heap() != Buffer::Heap::kVram) ||
+        (owner_.timelines_ <= kPresentTimeline)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    const auto &mode = presenter->mode();
+    if ((request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
+        (request.getStride() != mode.pitch * 4) ||
+        ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8)) ||
+        (offset % kSurfaceAlignment) || (offset > object_->buffer->size()) ||
+        (mode.bytes() > object_->buffer->size() - offset)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (presenter->blanked()) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+
+    auto &vm = native->vm();
+    auto sequence = vm.nextSequence(kPresentTimeline);
+    co_await presenter->show(object_->buffer->gpu() + offset, &vm,
+                             [&vm, sequence] { vm.complete(kPresentTimeline, sequence); });
+    context.results().setCompletion(token(owner_.id_, kPresentTimeline, sequence));
+    context.results().setTimeline(kPresentTimeline);
+    context.reply();
   }
 
   base::rpc::Handled destroy(DestroyContext context) override {

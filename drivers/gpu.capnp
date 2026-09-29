@@ -68,11 +68,16 @@ interface GpuResource {
   # Revokes every mapping before the device is allowed to reuse the aperture range.
   unmap @2 () -> ();
 
-  # Presents a blob directly. The four-plane metadata follows SET_SCANOUT_BLOB; the first version
-  # accepts one packed plane and a full-resource rectangle. kNotReady while Display.blank has the
-  # display off.
+  # Presents a blob directly. The four-plane metadata follows SET_SCANOUT_BLOB, including its
+  # format values (1 is B8G8R8A8, 2 is B8G8R8X8); the first version accepts one packed plane and a
+  # full-resource rectangle. kNotReady while Display.blank has the display off.
+  #
+  # With `timeline` zero the blob is on the screen when this answers. Otherwise the answer means the
+  # flip is queued, and `completion` is reached on that timeline of the resource's context once the
+  # blob is on the screen; whatever was shown before it is then no longer read. The blob must hold
+  # finished pixels when this is called.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
-              stride :UInt32, offset :UInt32) -> (completion :UInt64);
+              stride :UInt32, offset :UInt32) -> (completion :UInt64, timeline :UInt32);
 
   # Permanently closes the resource. Closing the channel has the same effect.
   destroy @4 () -> ();

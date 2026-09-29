@@ -486,8 +486,10 @@ private:
     if (!scanout) {
       return false;
     }
-    display_ = std::make_unique<DisplayService>(
-        executor_, mmio_, *scanout, carveOut_ + (scanout->address - memory.gpu), callers_.gate());
+    presenter_ = std::make_unique<Presenter>(executor_, mmio_, *scanout);
+    display_ = std::make_unique<DisplayService>(executor_, mmio_, *presenter_,
+                                                carveOut_ + (scanout->address - memory.gpu),
+                                                callers_.gate());
     callers_.show(*display_);
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",
                   scanout->width, scanout->height,
@@ -1067,6 +1069,9 @@ private:
           // Acknowledged at the pipe as amdgpu's display core does, or it would stay raised.
           counted = &flips_;
           mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptClear);
+          if (presenter_) {
+            presenter_->flipped();
+          }
         } else if (((entry.client == kClientUtcl2) || (entry.client == kClientVmc)) &&
                    (entry.source == kSourceVmFault)) {
           // gmc_v9_0_process_interrupt's decoding.
@@ -2049,7 +2054,8 @@ private:
                           gfxVmids_,
                           kContextLimits,
                           {nullptr, &*gfxSubmitter_, &*computeSubmitter_},
-                          {}});
+                          {},
+                          presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
     callers_.gate().open(server_.get());
     executor_.spawn(watchSubmissions());
@@ -2175,6 +2181,7 @@ private:
   base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
   Callers callers_{executor_};
+  std::unique_ptr<Presenter> presenter_;
   std::unique_ptr<DisplayService> display_;
 };
 

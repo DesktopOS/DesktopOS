@@ -235,6 +235,16 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       `BO_QUERY_INFO`, `RESERVE_VMID`, `SET_PSTATE` (reporting no stable power state) and
       `CS_QUERY_FENCE_STATUS` (answered without waiting out its timeout) complete the set.
 
+    A `GpuResource`'s `present` flips the display to a frame buffer blob that holds the
+    display's mode (its size, 32-bit B8G8R8X8 or B8G8R8A8, firmware's pitch, from a
+    256-byte-aligned offset) at the next vertical sync. It answers once the flip is
+    written; its completion is on timeline 3 and is reached when the flip interrupt says the
+    blob is on the screen. One flip is in flight at a time, so a present made while another
+    is waiting waits for it. `Display.flush` flips back to the CPU surface, and a blob, or
+    everything of a context's, leaves the screen before its memory is freed. A flip whose
+    interrupt has not come after 100 ms completes once `FLIP_CONTROL` says it is done, with
+    a warning. See [display.cpp](display.cpp).
+
     A destroyed buffer's mappings go at once and its memory once every submission the
     context had made has completed; a closed context waits the same way. A GPUVM fault in a
     context's VMID, or a packet the CP rejects on a ring it has work on, marks it lost,

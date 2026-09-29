@@ -24,6 +24,11 @@ way (`tools/run.py test aarch64 --headless --graphics vulkan`, UTM 5.0.6).
 objects. A resource's command ID is valid only in command streams submitted on
 its parent context.
 
+`desktop_gpu_resource_present` shows a resource on the display whose GPU it is. It
+returns the timeline its completion is on: zero when the resource is already on the
+screen, as VirtioGpu's is, and otherwise one `desktop_gpu_completed` reports, as the
+AMD driver's flips are.
+
 Mapped resources are bounded pageset views carrying the cache mode selected by
 the driver. The library releases its virtual mapping before asking the driver to
 revoke and recycle the aperture range. Closing a context closes its remaining

@@ -49,6 +49,10 @@ public:
   // kGtt: the pages, which the driver may share with a client.
   const base::Pageset &pages() const { return pages_; }
 
+  // kVram: where the buffer starts in the GPU's frame buffer aperture, which the display engine
+  // reads too.
+  uint64_t gpu() const { return vram_.gpu; }
+
   // The physical address of the page at `offset`.
   uint64_t physical(uint64_t offset) const {
     return (heap_ == Heap::kVram) ? vram_.physical + offset
