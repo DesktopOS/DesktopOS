@@ -9,7 +9,10 @@
   60 Hz, each by its interrupt. `present` reports the timeline its completion is on, zero
   where the blob is already on the screen, so a flip that completes later fits the same
   interface.
-- Phase 3 written, as the [amendment](#amendment-phase-3) describes; awaiting the laptop.
+- Phase 3 done: on the laptop on 2026-09-29, the suite's run of `vkpresent` presented 120
+  frames through `VK_KHR_display` at 1920x1080 in 1989 ms, 16.6 to 16.7 ms apart after the
+  first (median 16.6 ms), one a frame at 60 Hz. See the
+  [Mesa port](../ports/mesa/README.md#presenting).
 
 Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and

@@ -449,6 +449,17 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         "   drmFreeVersion(version);\n\n   if (instance->debug_flags & RADV_DEBUG_STARTUP)",
         "   drmFreeVersion(version);\n#endif\n\n   if (instance->debug_flags & RADV_DEBUG_STARTUP)",
     )
+    # With VK_KHR_display enabled, RADV opens the device's primary node as the KMS master for the
+    # display WSI. radv_desktop.c's device has no nodes at all, and wsi_display_desktop.c reaches the
+    # display through libgpu rather than a file descriptor, so there is nothing to open.
+    replace_once(
+        physical,
+        "   if (instance->vk.enabled_extensions.KHR_display) {\n"
+        "      wsi_master_fd = open(drm_device->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);",
+        "   if (instance->vk.enabled_extensions.KHR_display &&\n"
+        "       (drm_device->available_nodes & (1 << DRM_NODE_PRIMARY))) {\n"
+        "      wsi_master_fd = open(drm_device->nodes[DRM_NODE_PRIMARY], O_RDWR | O_CLOEXEC);",
+    )
 
 
 def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list[str]:

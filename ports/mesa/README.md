@@ -91,8 +91,12 @@ The backend imports each through the display's GPU. A present waits on the CPU f
 fence Mesa's WSI signals behind the frame's rendering, since nothing here waits for a
 buffer implicitly, then presents the image and waits until it is on the screen. So two
 images suffice, one shown and one drawn. VirtioGpu cannot share resources, so under Venus
-the extension is offered but reports no display. [vkpresent](../../apps/vulkan/vkpresent.cpp)
-checks it.
+the extension is offered but reports no display. RADV would otherwise open its device's
+primary node as the KMS master when `VK_KHR_display` is enabled; the port's device has no
+nodes, so the patch in [mesa-port.py](../../tools/mesa-port.py) skips that.
+[vkpresent](../../apps/vulkan/vkpresent.cpp) checks it: on the laptop on 2026-09-29, in the
+suite's run, it presented 120 frames at 1920x1080 in 1989 ms, 16.6 to 16.7 ms apart after
+the first, one a frame at 60 Hz.
 
 ## C library
 
