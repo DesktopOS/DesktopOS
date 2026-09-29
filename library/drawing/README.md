@@ -77,6 +77,14 @@ a shadow, a frame and a title bar around one GPU-resident 800x600 image drawn at
 1.25 and 0.75. It reports the time between presents and the time spent acquiring,
 recording and presenting.
 
+On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080) on 2026-09-29, in one suite
+run with commit 26183ef5, opening the display took 73 ms and the first frame, which
+compiles each pipeline, 116 ms. After it, 239 frames were presented 16.57 to 16.69 ms apart
+(median 16.64 ms), one a frame at 60 Hz. Per frame, acquiring took a median of 3 us,
+recording the drawing 84 us (at most 190 us), and presenting 16.55 ms. Presenting includes
+waiting for the GPU to finish the frame and for the flip, which these figures do not
+separate, so they bound the GPU's drawing time only by the frame interval.
+
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the
 CPU and with Graphite, and compares them: twice with a readback after each frame, then 20
