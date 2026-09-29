@@ -70,9 +70,9 @@ describes the design.
   RADV takes for `AMD_FORCE_VPIPE`, with no file descriptor. A machine without such a
   GPU reports no device.
 
-ACO's one thread-local variable becomes a thread-specific key, since the Loader cannot
-give a library opened by a running process thread-local storage (see
-[library/loader.md](../../library/loader.md#limitations)).
+Mesa uses native thread-local storage, including ACO's instruction allocator and
+Venus's call-once context. Libraries opened at runtime receive per-thread blocks through
+the [TLS runtime](../../library/loader.md#thread-local-storage).
 
 The TestSuite's vkinfo and Graphite checks expect a device wherever the amdgpu driver
 serves one. On 2026-09-29, the production build of 5fc03371 netbooted on the HP EliteBook

@@ -108,36 +108,6 @@ def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pa
         "#endif /* DETECT_OS_ANDROID */",
         "#endif /* platform libsync */",
     )
-    call_once = destination / "src/util/u_call_once.c"
-    replace_once(
-        call_once,
-        "static thread_local struct util_call_once_context_t call_once_context;\n\n"
-        "static void\nutil_call_once_data_slow_once(void)\n{\n"
-        "   struct util_call_once_context_t *once_context = &call_once_context;\n"
-        "   once_context->func(once_context->data);\n}\n\n"
-        "void\nutil_call_once_data_slow(once_flag *once, util_call_once_data_func func, const void *data)\n{\n"
-        "   struct util_call_once_context_t *once_context = &call_once_context;\n"
-        "   once_context->data = data;\n"
-        "   once_context->func = func;\n"
-        "   call_once(once, util_call_once_data_slow_once);\n}",
-        "static once_flag call_once_key_once = ONCE_FLAG_INIT;\n"
-        "static tss_t call_once_key;\n\n"
-        "static void\nutil_call_once_key_init(void)\n{\n"
-        "   assert(tss_create(&call_once_key, NULL) == thrd_success);\n}\n\n"
-        "static void\nutil_call_once_data_slow_once(void)\n{\n"
-        "   struct util_call_once_context_t *once_context = tss_get(call_once_key);\n"
-        "   assert(once_context);\n"
-        "   once_context->func(once_context->data);\n}\n\n"
-        "void\nutil_call_once_data_slow(once_flag *once, util_call_once_data_func func, const void *data)\n{\n"
-        "   call_once(&call_once_key_once, util_call_once_key_init);\n"
-        "   struct util_call_once_context_t once_context = { data, func };\n"
-        "   void *previous = tss_get(call_once_key);\n"
-        "   assert(tss_set(call_once_key, &once_context) == thrd_success);\n"
-        "   call_once(once, util_call_once_data_slow_once);\n"
-        "   assert(tss_set(call_once_key, previous) == thrd_success);\n"
-        "}",
-    )
-
     ring = vulkan / "vn_ring.c"
     replace_once(
         ring,
@@ -377,33 +347,6 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         destination / "src/amd/compiler/aco_util.h",
         "#include <array>\n",
         "#include <algorithm>\n#include <array>\n",
-    )
-
-    # The Loader cannot give a library loaded into a running process thread-local storage, so
-    # ACO's one thread-local, the program whose instructions it is allocating, becomes a
-    # thread-specific key, as u_call_once's does for Venus.
-    aco = destination / "src/amd/compiler/aco_ir.cpp"
-    replace_once(
-        aco,
-        "thread_local aco::monotonic_buffer_resource* instruction_buffer = nullptr;",
-        "static once_flag instruction_buffer_once = ONCE_FLAG_INIT;\n"
-        "static tss_t instruction_buffer_key;\n\n"
-        "static void\ninstruction_buffer_init(void)\n{\n"
-        "   ASSERTED int created = tss_create(&instruction_buffer_key, NULL);\n"
-        "   assert(created == thrd_success);\n}",
-    )
-    replace_once(
-        aco,
-        "   instruction_buffer = &program->m;",
-        "   call_once(&instruction_buffer_once, instruction_buffer_init);\n"
-        "   ASSERTED int set = tss_set(instruction_buffer_key, &program->m);\n"
-        "   assert(set == thrd_success);",
-    )
-    replace_once(
-        aco,
-        "   void* data = instruction_buffer->allocate(total_size, alignof(uint32_t));",
-        "   void* data = static_cast<aco::monotonic_buffer_resource*>(tss_get(instruction_buffer_key))\n"
-        "                   ->allocate(total_size, alignof(uint32_t));",
     )
 
     # RADV finds its device through libgpu rather than DRM nodes, and reaches it only through
