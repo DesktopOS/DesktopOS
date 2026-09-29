@@ -10,9 +10,11 @@
 #include "ring.h"
 
 #include <array>
+#include <chrono>
 #include <cstdint>
 #include <deque>
 #include <functional>
+#include <optional>
 #include <span>
 
 namespace desktop::amdgpu {
@@ -62,6 +64,19 @@ public:
   size_t pending() const { return pending_.size(); }
   size_t pending(const Context &context) const;
 
+  // The oldest submission still pending, once it has waited longer than `limit`. Each submission
+  // is reported once, so a stuck ring is described when it stops rather than every time it is
+  // looked at.
+  struct Overdue {
+    uint32_t fence;
+    uint32_t completed;
+    uint32_t timeline;
+    uint32_t sequence;
+    size_t pending;
+    std::chrono::steady_clock::duration waited;
+  };
+  std::optional<Overdue> overdue(std::chrono::steady_clock::duration limit);
+
 private:
   struct Pending {
     uint32_t fence;
@@ -71,6 +86,7 @@ private:
     // The ring's write pointer after the submission, which the CP has consumed once it completes.
     uint64_t end;
     std::function<void()> retired;
+    std::chrono::steady_clock::time_point submitted;
   };
 
   CommandRing &ring_;
@@ -80,5 +96,6 @@ private:
   std::deque<Pending> pending_;
   // Where the CP has certainly read up to: the end of the last retired submission.
   uint64_t retiredPointer_;
+  std::optional<uint32_t> reported_;
 };
 } // namespace desktop::amdgpu

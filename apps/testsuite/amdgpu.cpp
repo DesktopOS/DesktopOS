@@ -2,6 +2,7 @@
 #include <atomic>
 #include <base/log.h>
 #include <cerrno>
+#include <chrono>
 #include <cstddef>
 #include <cstdio>
 #include <cstring>
@@ -108,17 +109,33 @@ public:
 
   uint64_t completion() const { return completion_; }
 
-  // Waits up to a second for the last submission on `timeline` to complete.
+  // Waits up to a second for the last submission on `timeline` to complete. Past that it fails,
+  // but waits up to ten seconds in all to say whether the completion was late or never came.
   bool wait(uint32_t timeline) {
-    for (int round = 0; round < 100; ++round) {
+    using Clock = std::chrono::steady_clock;
+    auto start = Clock::now();
+    for (;;) {
       auto generation = desktop_gpu_progress_generation(context_);
       auto done = desktop_gpu_completed(context_, timeline, completion_);
+      auto waited = Clock::now() - start;
+      auto late = waited > std::chrono::seconds(1);
+      if (done && late) {
+        base::logError("amdgpu native context: timeline %u reached %llu after %lld ms%s.", timeline,
+                       static_cast<unsigned long long>(completion_ & 0xffffffff),
+                       static_cast<long long>(
+                           std::chrono::duration_cast<std::chrono::milliseconds>(waited).count()),
+                       (done < 0) ? ", the context lost" : "");
+      }
       if (done) {
-        return done > 0;
+        return (done > 0) && !late;
+      }
+      if (waited > std::chrono::seconds(10)) {
+        base::logError("amdgpu native context: timeline %u never reached %llu.", timeline,
+                       static_cast<unsigned long long>(completion_ & 0xffffffff));
+        return false;
       }
       desktop_gpu_wait_progress(context_, generation, 10'000'000);
     }
-    return false;
   }
 
   int query(drm_amdgpu_info info, void *out) {

@@ -72,8 +72,11 @@ ACO's one thread-local variable becomes a thread-specific key, since the Loader 
 give a library opened by a running process thread-local storage (see
 [library/loader.md](../../library/loader.md#limitations)).
 
-RADV has not run on the laptop yet: the TestSuite's vkinfo and Graphite checks expect a
-device wherever the amdgpu driver serves one.
+The TestSuite's vkinfo and Graphite checks expect a device wherever the amdgpu driver
+serves one. On 2026-09-29, the production build of 5fc03371 netbooted on the HP EliteBook
+745 G6 (Picasso) passed both: vkinfo's fenced submission completed on "AMD Radeon Vega 8
+Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the first in
+201 ms, including shader compilation, the next in 1.3 ms).
 
 ## C library
 

@@ -263,6 +263,12 @@ constexpr unsigned kInterruptRounds = 3;
 constexpr auto kInterruptTimeout = std::chrono::seconds(1);
 constexpr uint64_t kInterruptPollMicroseconds = 1000;
 
+// How long a client's submission may stay pending before its ring's state is logged, and how often
+// that is checked. Work on this GPU takes microseconds to milliseconds, so a second means a ring
+// that stopped or an interrupt that never came.
+constexpr auto kOverdueSubmission = std::chrono::seconds(1);
+constexpr uint64_t kOverdueCheckMicroseconds = 250000;
+
 // How many IH entries the pump logs whole, in case something unexpected floods the ring.
 constexpr unsigned kLoggedEntries = 16;
 
@@ -1570,6 +1576,47 @@ private:
     co_return true;
   }
 
+  // Logs a ring's state once for each client submission that has been pending longer than
+  // kOverdueSubmission, then retires what the ring has finished. Anything that retires then had its
+  // fence written without an end-of-pipe interrupt reaching the pump.
+  base::Task watchSubmissions() {
+    auto timer = base::Timer::create();
+    for (;;) {
+      timer.set(kSystemCallTimerRelative, kOverdueCheckMicroseconds);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+      reportOverdue("graphics ring", *gfxSubmitter_, endOfPipes_,
+                    [this] { reportGraphics(*gfx_); });
+      reportOverdue("compute queue", *computeSubmitter_, computeEndOfPipes_,
+                    [this] { reportCompute(*compute_); });
+    }
+  }
+
+  void reportOverdue(const char *ring, Submitter &submitter, const Counted &endOfPipes,
+                     const std::function<void()> &report) {
+    auto overdue = submitter.overdue(kOverdueSubmission);
+    if (!overdue) {
+      return;
+    }
+    base::logWarning(
+        "The %s's oldest submission (fence %x, timeline %u sequence %u) has waited %lld ms; the "
+        "ring reports fence %x, %zu submission(s) pending; %llu interrupts, %llu entries, %llu "
+        "end-of-pipe from this ring.",
+        ring, overdue->fence, overdue->timeline, overdue->sequence,
+        static_cast<long long>(
+            std::chrono::duration_cast<std::chrono::milliseconds>(overdue->waited).count()),
+        overdue->completed, overdue->pending, static_cast<unsigned long long>(interrupts_),
+        static_cast<unsigned long long>(entries_),
+        static_cast<unsigned long long>(endOfPipes.count));
+    report();
+    auto before = submitter.pending();
+    submitter.retire();
+    base::logWarning("  Retiring without an interrupt retired %zu of %zu.",
+                     before - submitter.pending(), before);
+    if ((submitter.pending() != before) && server_) {
+      server_->retired();
+    }
+  }
+
   void reportComputeState(const ComputeQueue &compute, bool error) const {
     auto state = compute.state();
     auto log = error ? base::logError : base::logInfo;
@@ -1900,6 +1947,7 @@ private:
                           {}});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
     callers_.gate().open(server_.get());
+    executor_.spawn(watchSubmissions());
     return true;
   }
 

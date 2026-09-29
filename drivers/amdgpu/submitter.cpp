@@ -48,8 +48,8 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
 
   auto sequence = context.nextSequence(timeline);
   auto fence = ring_.submit(submission);
-  pending_.push_back(
-      {fence, &context, timeline, sequence, ring_.writePointer(), std::move(retired)});
+  pending_.push_back({fence, &context, timeline, sequence, ring_.writePointer(), std::move(retired),
+                      std::chrono::steady_clock::now()});
   return {.sequence = sequence, .flushed = submission.flush.has_value()};
 }
 
@@ -64,6 +64,20 @@ void Submitter::retire() {
     }
     done.context->complete(done.timeline, done.sequence);
   }
+}
+
+std::optional<Submitter::Overdue> Submitter::overdue(std::chrono::steady_clock::duration limit) {
+  if (pending_.empty()) {
+    return std::nullopt;
+  }
+  const auto &oldest = pending_.front();
+  auto waited = std::chrono::steady_clock::now() - oldest.submitted;
+  if ((waited <= limit) || (reported_ == oldest.fence)) {
+    return std::nullopt;
+  }
+  reported_ = oldest.fence;
+  return Overdue{oldest.fence,    ring_.completed(), oldest.timeline,
+                 oldest.sequence, pending_.size(),   waited};
 }
 
 size_t Submitter::pending(const Context &context) const {
