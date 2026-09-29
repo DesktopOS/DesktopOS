@@ -203,6 +203,19 @@ struct FileOperations {
   // rather than a service. See services/files.md for why the descriptor table lock is released
   // while waiting.
   int (*pipe)(int descriptors[2]);
+
+  // A descriptor holding a kernel handle, which it takes whether or not this succeeds: the
+  // DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read, written or
+  // seeked; fstat reports an empty regular file whose inode identifies the handle, shared by its
+  // duplicates. Closing the last one closes the handle.
+  //
+  // `rights` must be those the handle has, since nothing can ask the kernel for them and
+  // readHandle duplicates with them.
+  int (*wrapHandle)(Handle handle, HandleRights rights, int *descriptor);
+
+  // A new handle to what a descriptor holds, with its rights, owned by the caller. EBADF if the
+  // descriptor holds no handle.
+  int (*readHandle)(int descriptor, Handle *duplicate, HandleRights *rights);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

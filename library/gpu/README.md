@@ -24,6 +24,13 @@ way (`tools/run.py test aarch64 --headless --graphics vulkan`, UTM 5.0.6).
 objects. A resource's command ID is valid only in command streams submitted on
 its parent context.
 
+`desktop_gpu_resource_export` gives a descriptor standing for a resource, as a dma-buf
+descriptor stands for a buffer on Linux: a channel to it from `GpuResource.share`,
+held as a [handle descriptor](../../services/files.md#libc-descriptors-and-concurrency).
+`desktop_gpu_resource_import` opens a resource from one, through any context of the
+same GPU; destroying the import closes only its channel. Drivers that cannot share
+resources, VirtioGpu among them, refuse the export.
+
 `desktop_gpu_resource_present` shows a resource on the display whose GPU it is. It
 returns the timeline its completion is on: zero when the resource is already on the
 screen, as VirtioGpu's is, and otherwise one `desktop_gpu_completed` reports, as the

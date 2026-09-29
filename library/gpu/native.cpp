@@ -4,6 +4,7 @@
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
+#include <base/files.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -94,6 +95,8 @@ struct desktop_gpu_resource {
   void *address = nullptr;
   size_t size = 0;
   uint32_t commandId = 0;
+  // Opened from a descriptor: destroying it closes only this channel to the resource.
+  bool imported = false;
 };
 
 namespace {
@@ -303,6 +306,34 @@ desktop::base::Task submit(desktop_gpu_context &context, const void *command, si
   done.signal();
 }
 
+// Takes `channel` as a GpuResource driven through `context`'s GPU, reading its size and command ID.
+// Null, with the channel closed, if it does not answer.
+desktop::base::Async<desktop_gpu_resource *> adoptResource(desktop_gpu_context &context,
+                                                           desktop::ChannelHandle channel) {
+  auto resource = std::make_unique<desktop_gpu_resource>();
+  resource->context = &context;
+  resource->channel = std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(channel));
+  resource->transport = std::make_unique<desktop::base::rpc::Client>(
+      context.gpu->executor, resource->channel->handle(), desktop::rpc::GpuResource::kInterfaceId);
+  resource->client = std::make_unique<desktop::rpc::GpuResource::Client>(*resource->transport);
+  resource->transport->start();
+
+  auto information = co_await resource->client->infoRequest().send();
+  if (information.ok() && information.results().getSize() <= std::numeric_limits<size_t>::max()) {
+    resource->size = static_cast<size_t>(information.results().getSize());
+    resource->commandId = information.results().getCommandId();
+    co_return resource.release();
+  }
+  if (!information.ok()) {
+    desktop::base::logWarning("Reading GPU blob information failed with %ld.",
+                              static_cast<long>(information.status()));
+  } else {
+    desktop::base::logWarning("The GPU blob service returned an unsupported size.");
+  }
+  resource->transport->stop();
+  co_return nullptr;
+}
+
 desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory, uint32_t flags,
                                    uint64_t blobId, uint64_t size, desktop_gpu_resource *&result,
                                    Completion &done) {
@@ -320,28 +351,27 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     co_return;
   }
 
-  auto resource = std::make_unique<desktop_gpu_resource>();
-  resource->context = &context;
-  resource->channel =
-      std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(created.handles.resource));
-  resource->transport = std::make_unique<desktop::base::rpc::Client>(
-      context.gpu->executor, resource->channel->handle(), desktop::rpc::GpuResource::kInterfaceId);
-  resource->client = std::make_unique<desktop::rpc::GpuResource::Client>(*resource->transport);
-  resource->transport->start();
+  result = co_await adoptResource(context, created.handles.resource);
+  done.signal();
+}
 
-  auto information = co_await resource->client->infoRequest().send();
-  if (information.ok() && information.results().getSize() <= std::numeric_limits<size_t>::max()) {
-    resource->size = static_cast<size_t>(information.results().getSize());
-    resource->commandId = information.results().getCommandId();
-    result = resource.release();
-  } else {
-    if (!information.ok()) {
-      desktop::base::logWarning("Reading GPU blob information failed with %ld.",
-                                static_cast<long>(information.status()));
-    } else {
-      desktop::base::logWarning("The GPU blob service returned an unsupported size.");
-    }
-    resource->transport->stop();
+desktop::base::Task importResource(desktop_gpu_context &context, desktop::ChannelHandle channel,
+                                   desktop_gpu_resource *&result, Completion &done) {
+  result = co_await adoptResource(context, channel);
+  if (result) {
+    result->imported = true;
+  }
+  done.signal();
+}
+
+desktop::base::Task shareResource(desktop_gpu_resource &resource, desktop::ChannelHandle &shared,
+                                  Completion &done) {
+  auto answer = co_await resource.client->shareRequest().send();
+  if (answer.ok()) {
+    shared = answer.handles.resource;
+  } else if (answer.status() != desktop::SystemCallError::kNoCall) {
+    desktop::base::logWarning("Sharing a GPU blob failed with %ld.",
+                              static_cast<long>(answer.status()));
   }
   done.signal();
 }
@@ -646,8 +676,10 @@ void desktop_gpu_resource_destroy(desktop_gpu_resource *resource) {
     (void)desktop_gpu_resource_unmap(resource);
   }
   auto &gpu = *resource->context->gpu;
-  bool okay = false;
-  call(gpu, [&](Completion &done) { return destroyResource(*resource, okay, done); });
+  if (!resource->imported) {
+    bool okay = false;
+    call(gpu, [&](Completion &done) { return destroyResource(*resource, okay, done); });
+  }
   call(gpu, [&](Completion &done) {
     return perform(
         [resource] {
@@ -689,6 +721,41 @@ int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
   call(*resource->context->gpu,
        [&](Completion &done) { return unmapResource(*resource, okay, done); });
   return okay ? 0 : -1;
+}
+
+int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor) {
+  const auto *files = desktop::base::fileOperations();
+  if (!resource || !descriptor || !files || !files->wrapHandle) {
+    return -1;
+  }
+  desktop::ChannelHandle shared;
+  call(*resource->context->gpu,
+       [&](Completion &done) { return shareResource(*resource, shared, done); });
+  if (!shared.isValid()) {
+    return -1;
+  }
+  // A new channel end has every right, and the handle keeps them through the descriptor.
+  return files->wrapHandle(shared, desktop::HandleRights(desktop::ChannelRights::kAll), descriptor)
+             ? -1
+             : 0;
+}
+
+desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu_context *context, int descriptor) {
+  const auto *files = desktop::base::fileOperations();
+  if (!context || !files || !files->readHandle) {
+    return nullptr;
+  }
+  desktop::Handle held;
+  desktop::HandleRights rights;
+  if (files->readHandle(descriptor, &held, &rights)) {
+    return nullptr;
+  }
+  desktop_gpu_resource *resource = nullptr;
+  call(*context->gpu, [&](Completion &done) {
+    return importResource(*context, desktop::ChannelHandle(static_cast<uint64_t>(held)), resource,
+                          done);
+  });
+  return resource;
 }
 
 int desktop_gpu_resource_present(desktop_gpu_resource *resource,

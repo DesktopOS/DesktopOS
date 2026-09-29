@@ -10,6 +10,7 @@
 #include <base/commandline.h>
 #include <base/error.h>
 #include <base/executor.h>
+#include <base/files.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
 #include <base/ioport.h>
@@ -3617,6 +3618,72 @@ static int usePort() {
 // One process holds both ends here, so a transfer moves a handle within one table rather than
 // between address spaces. The mechanism is the same either way: the receiving table is the one the
 // call is made against.
+// A descriptor holding a kernel handle, as a dma-buf descriptor holds a buffer on Linux: the
+// descriptor stands for the handle, is not a stream, and gives back a working handle to the same
+// object. See user-include/base/files.h.
+static int useHandleDescriptors() {
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->wrapHandle || !files->readHandle) {
+    debugf("  the file library has no handle descriptors.\n");
+    return 1;
+  }
+
+  desktop::ChannelHandle first;
+  desktop::ChannelHandle second;
+  if (desktop::base::channelCreate(&first, &second) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  int failures = 0;
+  int descriptor = -1;
+  if (files->wrapHandle(first, desktop::HandleRights(desktop::ChannelRights::kAll), &descriptor)) {
+    debugf("  wrapping a channel failed.\n");
+    desktop::base::handleClose(second);
+    return 1;
+  }
+
+  // A duplicate is the same descriptor: one identity for both, and neither can be read or seeked.
+  auto copy = dup(descriptor);
+  struct stat original{};
+  struct stat duplicate{};
+  failures += (copy < 0) || fstat(descriptor, &original) || fstat(copy, &duplicate) ||
+              (original.st_ino != duplicate.st_ino) || !S_ISREG(original.st_mode);
+  char byte = 0;
+  failures += (read(descriptor, &byte, 1) != -1);
+  failures += (lseek(descriptor, 0, SEEK_SET) != -1) || (errno != ESPIPE);
+
+  // What it gives back is the channel: a message written through it arrives at the other end.
+  desktop::Handle held;
+  desktop::HandleRights rights;
+  if (files->readHandle(copy, &held, &rights)) {
+    debugf("  reading the handle back failed.\n");
+    ++failures;
+  } else {
+    desktop::ChannelHandle through(static_cast<uint64_t>(held));
+    const char message[] = "held";
+    char buffer[8] = {};
+    size_t size = sizeof(buffer);
+    size_t handles = 0;
+    failures += desktop::base::channelWrite(through, message, sizeof(message), nullptr, 0) !=
+                desktop::SystemCallError::kSuccess;
+    failures += (desktop::base::channelRead(second, buffer, &size, nullptr, &handles) !=
+                 desktop::SystemCallError::kSuccess) ||
+                strcmp(buffer, message);
+    desktop::base::handleClose(through);
+  }
+
+  // A descriptor that holds no handle has none to give.
+  failures += !files->readHandle(STDOUT_FILENO, &held, &rights);
+
+  close(descriptor);
+  close(copy);
+  desktop::base::handleClose(second);
+  if (failures) {
+    desktop::base::logError("Handle descriptors: %d failed check(s).", failures);
+  }
+  return failures;
+}
+
 static int useChannel() {
   desktop::ChannelHandle first;
   desktop::ChannelHandle second;
@@ -16802,6 +16869,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("useHandleDescriptors", useHandleDescriptors)) {
+    return result;
+  }
   if (auto result = runTest("useChannel", useChannel)) {
     return result;
   }

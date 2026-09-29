@@ -231,6 +231,13 @@ requests `File.flush`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
 copy-on-write. Standard streams are ordinary descriptor entries and return their
 actual kind through `fstat` and terminal queries.
 
+A descriptor can also hold a kernel handle (`FileOperations.wrapHandle`), the
+DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read,
+written or seeked; `fstat` reports an empty regular file whose inode it shares only
+with its duplicates, and `readHandle` gives back a new handle to the object with the
+rights it was wrapped with. The last close closes the handle. libgpu uses it to export
+GPU resources; see [libgpu](../library/gpu/README.md).
+
 The process-wide file executor and descriptor table are serialized at the operations
 table entry points. Internal methods can call each other without recursively taking
 the lock. In-process pipe waits release the table lock so another thread can supply

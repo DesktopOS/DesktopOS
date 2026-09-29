@@ -65,6 +65,18 @@ Export uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *reso
 Export void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size);
 Export int desktop_gpu_resource_unmap(desktop_gpu_resource *resource);
 
+// A descriptor standing for the resource, the DesktopOS form of a dma-buf: another channel to it,
+// which the C library holds (see <base/files.h>'s wrapHandle). Whoever it reaches can do everything
+// with the resource this process can. -1 where the driver cannot share resources.
+Export int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor);
+
+// The resource a descriptor from desktop_gpu_resource_export stands for, driven through `context`'s
+// GPU. Its command ID names it only in command streams of the context that made it. The descriptor
+// is left open. Destroying the import closes only its own channel: the resource lasts while any
+// other channel to it, or descriptor for it, does. Null if it holds no GPU resource.
+Export desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu_context *context,
+                                                         int descriptor);
+
 // Pixel formats for presentation, as virtio-gpu numbers them: 32 bits a pixel, blue in the lowest
 // byte, with alpha or an unused byte on top.
 #define DESKTOP_GPU_FORMAT_B8G8R8A8 1

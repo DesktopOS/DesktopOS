@@ -1121,6 +1121,12 @@ public:
     co_return;
   }
 
+  // A resource here has one channel, whose end closes it.
+  desktop::base::rpc::Handled share(ShareContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
   desktop::base::rpc::Handled destroy(DestroyContext context) override {
     if (!(co_await close())) {
       context.fail(desktop::SystemCallError::kUnexpected);

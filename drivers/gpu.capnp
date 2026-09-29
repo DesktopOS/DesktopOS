@@ -79,6 +79,12 @@ interface GpuResource {
   present @3 (width :UInt32, height :UInt32, format :UInt32,
               stride :UInt32, offset :UInt32) -> (completion :UInt64, timeline :UInt32);
 
-  # Permanently closes the resource. Closing the channel has the same effect.
+  # Permanently closes the resource, for every channel to it. Closing the last channel has the same
+  # effect.
   destroy @4 () -> ();
+
+  # Another channel to the same resource, which may be given to someone else: whoever holds it can
+  # do everything this one can. The resource lasts until destroy or until its last channel closes.
+  # kNoCall where the driver cannot share resources.
+  share @5 () -> (resource :UInt32 $Rpc.handle(channel));
 }

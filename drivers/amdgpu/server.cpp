@@ -71,6 +71,8 @@ public:
   // What the display shows, which the context's buffers can be presented to.
   Presenter *presenter() { return server_.device_.presenter; }
 
+  base::Executor &executor() { return server_.device_.executor; }
+
   // Whether nothing can reach this service any more, so it may be destroyed.
   bool reclaimable() const;
 
@@ -81,7 +83,6 @@ private:
 
   struct Entry {
     std::unique_ptr<ResourceService> service;
-    std::unique_ptr<rpc::GpuResource::Server> server;
   };
 
   NativeServer &server_;
@@ -93,12 +94,55 @@ private:
   bool closing_ = false;
 };
 
-// One blob: the response memory (blob ID 0) or a buffer GEM_NEW made.
+// One blob: the response memory (blob ID 0) or a buffer GEM_NEW made, served on each channel it has
+// been given on: the one createBlob answered with, and any share made since. It is released when
+// the last closes, or at once by destroy.
 class ResourceService : public rpc::GpuResource::Service {
 public:
   ResourceService(ContextService &owner, NativeContext::Object *object, uint64_t blobId,
                   uint64_t size, uint32_t flags)
       : owner_(owner), object_(object), blobId_(blobId), size_(size), flags_(flags) {}
+
+  // Serves the resource on another channel.
+  void serve(base::Channel channel) {
+    auto server =
+        std::make_unique<rpc::GpuResource::Server>(owner_.executor(), channel.handle(), *this);
+    server->onEnded(
+        [](void *opaque) {
+          auto &service = *static_cast<ResourceService *>(opaque);
+          if (!--service.channels_) {
+            service.close();
+          }
+        },
+        this);
+    server->start();
+    (void)channel.release();
+    ++channels_;
+    servers_.push_back(std::move(server));
+  }
+
+  // Stops serving every channel, as when the context closes.
+  void stop() {
+    for (auto &server : servers_) {
+      server->stop();
+    }
+  }
+
+  bool finished() const {
+    return std::all_of(servers_.begin(), servers_.end(),
+                       [](const auto &server) { return server->finished(); });
+  }
+
+  base::rpc::Handled share(ShareContext context) override {
+    if (closed_ || !owner_.native()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto pair = base::Channel::create();
+    serve(std::move(pair.first));
+    context.handles.resource = pair.second.release();
+    context.reply();
+  }
 
   base::rpc::Handled info(InfoContext context) override {
     if (closed_ || !owner_.native()) {
@@ -219,6 +263,8 @@ private:
   uint64_t size_;
   uint32_t flags_;
   bool closed_ = false;
+  unsigned channels_ = 0;
+  std::vector<std::unique_ptr<rpc::GpuResource::Server>> servers_;
 };
 
 ContextService::ContextService(NativeServer &server, uint32_t id, uint32_t timelines,
@@ -261,13 +307,8 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
 
   auto pair = base::Channel::create();
   auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
-  auto server = std::make_unique<rpc::GpuResource::Server>(server_.device_.executor,
-                                                           pair.first.handle(), *service);
-  server->onEnded([](void *opaque) { static_cast<ResourceService *>(opaque)->close(); },
-                  service.get());
-  server->start();
-  (void)pair.first.release();
-  resources_.push_back({std::move(service), std::move(server)});
+  service->serve(std::move(pair.first));
+  resources_.push_back({std::move(service)});
   context.handles.resource = pair.second.release();
   context.reply();
 }
@@ -318,7 +359,7 @@ base::Async<bool> ContextService::close() {
   auto held = co_await lock_.lock();
   for (auto &resource : resources_) {
     resource.service->close();
-    resource.server->stop();
+    resource.service->stop();
   }
   co_await native_->close();
   native_.reset();
@@ -329,12 +370,8 @@ bool ContextService::reclaimable() const {
   if (native_ || closing_ == false) {
     return false;
   }
-  for (const auto &resource : resources_) {
-    if (!resource.server->finished()) {
-      return false;
-    }
-  }
-  return true;
+  return std::all_of(resources_.begin(), resources_.end(),
+                     [](const auto &resource) { return resource.service->finished(); });
 }
 
 NativeServer::NativeServer(Device &device, std::string name)

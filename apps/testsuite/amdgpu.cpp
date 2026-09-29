@@ -8,6 +8,7 @@
 #include <cstring>
 #include <gpu/native.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 namespace desktop {
@@ -577,6 +578,29 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     }
     base::logInfo("amdgpu presentation: %zu flips on timeline %u, us from each to the next:%s.",
                   intervals.size(), timeline, list.c_str());
+
+    // The blue buffer again, through a descriptor that stands for it, as a dma-buf does: exported,
+    // imported, and presented through the import. Closing the import and the descriptor leaves the
+    // buffer, which is still the context's.
+    int descriptor = -1;
+    if (check(desktop_gpu_resource_export(buffers[1].resource, &descriptor) == 0,
+              "a buffer could not be exported")) {
+      auto *imported = desktop_gpu_resource_import(context, descriptor);
+      if (check(imported, "an exported buffer could not be imported")) {
+        desktop_gpu_presentation shown{width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+        check(desktop_gpu_resource_present(imported, &shown, &timeline, &completion) == 0,
+              "an imported buffer could not be presented");
+        auto start = Clock::now();
+        while ((desktop_gpu_completed(context, timeline, completion) == 0) &&
+               (Clock::now() - start < std::chrono::seconds(1))) {
+          desktop_gpu_wait_progress(context, desktop_gpu_progress_generation(context), 10'000'000);
+        }
+        check(desktop_gpu_completed(context, timeline, completion) > 0,
+              "the imported buffer's presentation did not complete");
+        desktop_gpu_resource_destroy(imported);
+      }
+      close(descriptor);
+    }
   }
 
   // Destroying a buffer on the screen puts the CPU surface back first.

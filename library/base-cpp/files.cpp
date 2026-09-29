@@ -239,6 +239,23 @@ struct DirectoryDescription {
   bool readOnly = false;
 };
 
+// A kernel handle behind a descriptor: the DesktopOS form of what Linux gives as a dma-buf or other
+// object descriptor. Duplicates share it, and the last to close releases the handle. The rights
+// are recorded because nothing can ask the kernel for a handle's rights, and duplicating it needs
+// them.
+struct HandleDescription {
+  HandleDescription(Handle held, HandleRights rights, uint64_t inode)
+      : held(held), rights(rights), inode(inode) {}
+  HandleDescription(const HandleDescription &) = delete;
+  HandleDescription &operator=(const HandleDescription &) = delete;
+  ~HandleDescription() { (void)base::handleClose(held); }
+
+  Handle held;
+  HandleRights rights;
+  // Reported as st_ino, so every descriptor over this one compares equal and no other does.
+  uint64_t inode;
+};
+
 struct Descriptor {
   bool open = false;
   int stream = -1;
@@ -255,6 +272,8 @@ struct Descriptor {
   // by duplicates.
   std::shared_ptr<PipeDescription> pipe;
   bool writer = false;
+
+  std::shared_ptr<HandleDescription> handle;
 
   // The canonical path this was opened as, which enables openat() and fstatat().
   //
@@ -278,6 +297,8 @@ public:
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
   int makePipe(int descriptors[2]);
+  int wrapHandle(Handle handle, HandleRights rights, int *descriptor);
+  int readHandle(int descriptor, Handle *duplicate, HandleRights *rights);
 
   // The pipe behind a descriptor, or null. Returned so waiting can happen after releasing the table
   // lock; see PipeDescription.
@@ -1455,6 +1476,35 @@ int Files::makePipe(int descriptors[2]) {
   return 0;
 }
 
+// A descriptor holding a kernel handle, which it now owns. Neither readable nor writable: what the
+// handle refers to is used through its own interface, reached by readHandle().
+int Files::wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
+  static uint64_t lastInode = 0;
+  Descriptor opened;
+  opened.open = true;
+  opened.flags = O_RDWR;
+  opened.handle = std::make_shared<HandleDescription>(handle, rights, ++lastInode);
+  if (auto error = place(std::move(opened), 0, descriptor)) {
+    return error;
+  }
+  return 0;
+}
+
+// A new handle to what a descriptor holds, with the rights it was given. EBADF for a descriptor
+// that holds none, and the kernel's refusal if the handle cannot be duplicated.
+int Files::readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
+  auto *entry = find(descriptor);
+  if (!entry || !entry->handle) {
+    return EBADF;
+  }
+  if (auto error = base::handleDuplicate(entry->handle->held, entry->handle->rights, duplicate);
+      error != SystemCallError::kSuccess) {
+    return static_cast<int>(error);
+  }
+  *rights = entry->handle->rights;
+  return 0;
+}
+
 std::shared_ptr<PipeDescription> Files::pipeFor(int descriptor, bool *writer) {
   auto *entry = find(descriptor);
   if (!entry || !entry->pipe) {
@@ -1787,7 +1837,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto *entry = find(descriptor);
-  if (entry && entry->pipe) {
+  if (entry && (entry->pipe || entry->handle)) {
     return ESPIPE;
   }
   if (!entry) {
@@ -1912,6 +1962,13 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     if (entry->memory) {
       into->kind = base::FileKind::kRegular;
       into->size = entry->memory->bytes.size();
+      return 0;
+    }
+
+    // A handle has no bytes to measure, only an identity.
+    if (entry->handle) {
+      into->kind = base::FileKind::kRegular;
+      into->inode = entry->handle->inode;
       return 0;
     }
 
@@ -2746,6 +2803,15 @@ int writeFile(int descriptor, const void *buffer, size_t count, long *transferre
   return files().write(descriptor, buffer, count, transferred);
 }
 
+int wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
+  std::lock_guard held(tableLock());
+  return files().wrapHandle(handle, rights, descriptor);
+}
+int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
+  std::lock_guard held(tableLock());
+  return files().readHandle(descriptor, duplicate, rights);
+}
+
 int makePipe(int descriptors[2]) {
   std::lock_guard held(tableLock());
   return files().makePipe(descriptors);
@@ -2962,7 +3028,9 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .releaseTerminalForeground =
                                                   releaseTerminalForeground,
                                               .space = fileSpace,
-                                              .pipe = makePipe};
+                                              .pipe = makePipe,
+                                              .wrapHandle = wrapHandle,
+                                              .readHandle = readHandle};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.
