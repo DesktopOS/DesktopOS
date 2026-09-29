@@ -78,6 +78,22 @@ serves one. On 2026-09-29, the production build of 5fc03371 netbooted on the HP 
 Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the first in
 201 ms, including shader compilation, the next in 1.3 ms).
 
+## Presenting
+
+[wsi_display_desktop.c](wsi_display_desktop.c) replaces Mesa's `wsi_common_display.c`,
+which drives Linux KMS, as the drivers' `VK_KHR_display`. It offers `display/0` when its
+GPU speaks the amdgpu native protocol: one display in its one mode (a refresh rate of
+60 Hz is assumed, since `Display.mode` reports none), one plane, `B8G8R8A8` formats and
+FIFO presentation. Swapchain images are linear frame buffer memory made through Mesa's
+DRM image path with only `DRM_FORMAT_MOD_LINEAR`, and exported by `vkGetMemoryFdKHR` as
+the descriptor libgpu gives in place of a dma-buf; `vdrm`'s `bo_export_dmabuf` makes it.
+The backend imports each through the display's GPU. A present waits on the CPU for the
+fence Mesa's WSI signals behind the frame's rendering, since nothing here waits for a
+buffer implicitly, then presents the image and waits until it is on the screen. So two
+images suffice, one shown and one drawn. VirtioGpu cannot share resources, so under Venus
+the extension is offered but reports no display. [vkpresent](../../apps/vulkan/vkpresent.cpp)
+checks it.
+
 ## C library
 
 Mesa reads `program_invocation_name` while creating an instance, so the C

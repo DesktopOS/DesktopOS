@@ -314,6 +314,13 @@ program_schemas += {'vkinfo': ['service_registry', 'console', 'logger']}
 program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkinfo']
 
+# Takes the screen through VK_KHR_display and presents a cleared swapchain image each frame, timed.
+# Like vkinfo, it opens the loader at run time and says so where there is no display to present to.
+program_sources += {'vkpresent': files('vulkan/vkpresent.cpp')}
+program_schemas += {'vkpresent': ['service_registry', 'console', 'logger']}
+program_extra_flags += {'vkpresent': ['-I' + src_root / 'external' / 'mesa' / 'include']}
+app_programs += ['vkpresent']
+
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}

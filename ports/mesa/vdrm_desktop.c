@@ -563,16 +563,24 @@ static void desktop_wait_fence(struct vdrm_device *vdev, uintptr_t fence) {
   desktop_wait_token(to_desktop_device(vdev), &token);
 }
 
-/* Nothing is shared with another device or process. */
-static uint32_t desktop_dmabuf_to_handle(struct vdrm_device *vdev, int fd) { return 0; }
-
-static int desktop_bo_export_dmabuf(struct vdrm_device *vdev, uint32_t handle) { return -ENOTSUP; }
-
 static desktop_gpu_resource *desktop_resource(struct desktop_device *device, uint32_t handle) {
   simple_mtx_lock(&device->handles_lock);
   desktop_gpu_resource *resource = _mesa_hash_table_u64_search(device->handles, handle);
   simple_mtx_unlock(&device->handles_lock);
   return resource;
+}
+
+/* Nothing is imported: a blob's command ID names it only in the context that made it. */
+static uint32_t desktop_dmabuf_to_handle(struct vdrm_device *vdev, int fd) { return 0; }
+
+/* A descriptor standing for the blob, which DesktopOS gives in place of a dma-buf (see libgpu's
+ * desktop_gpu_resource_export), for the window-system code to present it. */
+static int desktop_bo_export_dmabuf(struct vdrm_device *vdev, uint32_t handle) {
+  desktop_gpu_resource *resource = desktop_resource(to_desktop_device(vdev), handle);
+  int descriptor = -1;
+  if (!resource || desktop_gpu_resource_export(resource, &descriptor))
+    return -EINVAL;
+  return descriptor;
 }
 
 static uint32_t desktop_handle_to_res_id(struct vdrm_device *vdev, uint32_t handle) {

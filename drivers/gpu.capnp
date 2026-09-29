@@ -75,9 +75,11 @@ interface GpuResource {
   # With `timeline` zero the blob is on the screen when this answers. Otherwise the answer means the
   # flip is queued, and `completion` is reached on that timeline of the resource's context once the
   # blob is on the screen; whatever was shown before it is then no longer read. The blob must hold
-  # finished pixels when this is called.
+  # finished pixels when this is called. With `wait`, it answers only once the blob is on the
+  # screen, for a caller that cannot read the progress page of the context that made it.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
-              stride :UInt32, offset :UInt32) -> (completion :UInt64, timeline :UInt32);
+              stride :UInt32, offset :UInt32, wait :Bool)
+          -> (completion :UInt64, timeline :UInt32);
 
   # Permanently closes the resource, for every channel to it. Closing the last channel has the same
   # effect.

@@ -234,6 +234,13 @@ def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pa
     # Mesa's futex, which its simple_mtx and util_queue fences use in place of C11 mutexes and
     # condition variables, over DesktopOS's.
     shutil.copyfile(ports / "futex_desktop.cpp", destination / "src/util/futex_desktop.cpp")
+
+    # VK_KHR_display over the display's GPU in place of Linux KMS. The file is replaced rather than
+    # added, so the WSI's meson.build needs no change; the tree is hard-linked to the submodule, so
+    # the link goes before the copy.
+    display_wsi = destination / "src/vulkan/wsi/wsi_common_display.c"
+    display_wsi.unlink()
+    shutil.copyfile(ports / "wsi_display_desktop.c", display_wsi)
     replace_once(
         destination / "src/util/futex.h",
         "#elif defined(__OpenBSD__)\n#define UTIL_FUTEX_SUPPORTED 1",

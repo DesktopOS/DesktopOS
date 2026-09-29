@@ -71,6 +71,9 @@ struct desktop_gpu {
   uint32_t blobAlignment = 0;
   uint32_t maxTimelines = 0;
   uint64_t apertureSize = 0;
+  // Reached as a display's accelerator: the display's mode. Zero otherwise.
+  uint32_t displayWidth = 0;
+  uint32_t displayHeight = 0;
 };
 
 struct desktop_gpu_context {
@@ -86,6 +89,8 @@ struct desktop_gpu_context {
 };
 
 struct desktop_gpu_resource {
+  desktop_gpu *gpu = nullptr;
+  // The context that made it, or null for an import.
   desktop_gpu_context *context = nullptr;
   std::unique_ptr<desktop::base::Channel> channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
@@ -128,6 +133,9 @@ struct Completion {
   int done = 0;
 };
 
+// Any protocol, for callers that want a display's GPU whatever it speaks.
+constexpr uint32_t kAnyProtocol = UINT32_MAX;
+
 // Takes `channel` as the GPU if it speaks `protocol`, reading its capabilities into `gpu`.
 // Otherwise closes it, leaving `gpu` without a channel.
 desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channel,
@@ -139,11 +147,12 @@ desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channe
   gpu.transport->start();
 
   auto capabilities = co_await gpu.client->capabilitiesRequest().send();
-  if (capabilities.ok() &&
-      (static_cast<uint32_t>(capabilities.results().getProtocol()) == protocol)) {
+  auto spoken =
+      capabilities.ok() ? static_cast<uint32_t>(capabilities.results().getProtocol()) : 0u;
+  if (capabilities.ok() && ((protocol == kAnyProtocol) || (spoken == protocol))) {
     auto capset = capabilities.results().getCapset();
     gpu.device = capabilities.results().getDevice().cStr();
-    gpu.protocol = protocol;
+    gpu.protocol = spoken;
     gpu.capset.assign(capset.begin(), capset.end());
     gpu.capsetVersion = capabilities.results().getCapsetVersion();
     gpu.blobAlignment = capabilities.results().getBlobAlignment();
@@ -161,7 +170,8 @@ desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channe
 
 // The first GPU speaking `protocol`: each `gpu/*` device in the order the registry lists them, then
 // the accelerator of `display/0`.
-desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool &okay, Completion &done) {
+desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnly, bool &okay,
+                            Completion &done) {
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
     done.signal();
@@ -193,7 +203,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool &okay, Com
   auto listGpus = deviceRegistry.listRequest();
   listGpus.setClass("gpu");
   auto gpus = co_await listGpus.send();
-  if (gpus.ok()) {
+  if (gpus.ok() && !displayOnly) {
     std::vector<std::string> names;
     for (auto name : gpus.results().getDevices()) {
       names.emplace_back(name.cStr());
@@ -222,12 +232,17 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool &okay, Com
                                                   desktop::rpc::Display::kInterfaceId);
       desktop::rpc::Display::Client displayClient(displayTransport);
       displayTransport.start();
+      auto mode = co_await displayClient.modeRequest().send();
       auto accelerated = co_await displayClient.acceleratorRequest().send();
       displayTransport.stop();
       if (accelerated.ok()) {
         okay = co_await adopt(
             gpu, desktop::base::Channel(desktop::base::ChannelRef(accelerated.handles.gpu)),
             protocol);
+      }
+      if (okay && mode.ok()) {
+        gpu.displayWidth = mode.results().getWidth();
+        gpu.displayHeight = mode.results().getHeight();
       }
     }
   }
@@ -308,13 +323,13 @@ desktop::base::Task submit(desktop_gpu_context &context, const void *command, si
 
 // Takes `channel` as a GpuResource driven through `context`'s GPU, reading its size and command ID.
 // Null, with the channel closed, if it does not answer.
-desktop::base::Async<desktop_gpu_resource *> adoptResource(desktop_gpu_context &context,
+desktop::base::Async<desktop_gpu_resource *> adoptResource(desktop_gpu &gpu,
                                                            desktop::ChannelHandle channel) {
   auto resource = std::make_unique<desktop_gpu_resource>();
-  resource->context = &context;
+  resource->gpu = &gpu;
   resource->channel = std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(channel));
   resource->transport = std::make_unique<desktop::base::rpc::Client>(
-      context.gpu->executor, resource->channel->handle(), desktop::rpc::GpuResource::kInterfaceId);
+      gpu.executor, resource->channel->handle(), desktop::rpc::GpuResource::kInterfaceId);
   resource->client = std::make_unique<desktop::rpc::GpuResource::Client>(*resource->transport);
   resource->transport->start();
 
@@ -351,13 +366,16 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     co_return;
   }
 
-  result = co_await adoptResource(context, created.handles.resource);
+  result = co_await adoptResource(*context.gpu, created.handles.resource);
+  if (result) {
+    result->context = &context;
+  }
   done.signal();
 }
 
-desktop::base::Task importResource(desktop_gpu_context &context, desktop::ChannelHandle channel,
+desktop::base::Task importResource(desktop_gpu &gpu, desktop::ChannelHandle channel,
                                    desktop_gpu_resource *&result, Completion &done) {
-  result = co_await adoptResource(context, channel);
+  result = co_await adoptResource(gpu, channel);
   if (result) {
     result->imported = true;
   }
@@ -435,6 +453,7 @@ desktop::base::Task presentResource(desktop_gpu_resource &resource,
   request.setFormat(presentation.format);
   request.setStride(presentation.stride);
   request.setOffset(presentation.offset);
+  request.setWait(presentation.flags & DESKTOP_GPU_PRESENT_WAIT);
   auto presented = co_await request.send();
   okay = presented.ok();
   if (okay) {
@@ -583,12 +602,36 @@ desktop_gpu *desktop_gpu_open(uint32_t protocol) {
   }
 
   bool okay = false;
-  call(*gpu, [&](Completion &done) { return openGpu(*gpu, protocol, okay, done); });
+  call(*gpu, [&](Completion &done) { return openGpu(*gpu, protocol, false, okay, done); });
   if (!okay) {
     stopCalls(*gpu);
     return nullptr;
   }
   return gpu.release();
+}
+
+desktop_gpu *desktop_gpu_open_display() {
+  auto gpu = std::unique_ptr<desktop_gpu>(new (std::nothrow) desktop_gpu());
+  if (!gpu || !gpu->executor.valid()) {
+    return nullptr;
+  }
+
+  bool okay = false;
+  call(*gpu, [&](Completion &done) { return openGpu(*gpu, kAnyProtocol, true, okay, done); });
+  if (!okay) {
+    stopCalls(*gpu);
+    return nullptr;
+  }
+  return gpu.release();
+}
+
+int desktop_gpu_display_mode(desktop_gpu *gpu, uint32_t *width, uint32_t *height) {
+  if (!gpu || !width || !height || !gpu->displayWidth) {
+    return -1;
+  }
+  *width = gpu->displayWidth;
+  *height = gpu->displayHeight;
+  return 0;
 }
 
 void desktop_gpu_close(desktop_gpu *gpu) {
@@ -675,7 +718,7 @@ void desktop_gpu_resource_destroy(desktop_gpu_resource *resource) {
   if (resource->address) {
     (void)desktop_gpu_resource_unmap(resource);
   }
-  auto &gpu = *resource->context->gpu;
+  auto &gpu = *resource->gpu;
   if (!resource->imported) {
     bool okay = false;
     call(gpu, [&](Completion &done) { return destroyResource(*resource, okay, done); });
@@ -699,7 +742,7 @@ void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, si
     return nullptr;
   }
   bool okay = false;
-  call(*resource->context->gpu,
+  call(*resource->gpu,
        [&](Completion &done) { return mapResource(*resource, address, okay, done); });
   if (!okay) {
     return nullptr;
@@ -718,8 +761,7 @@ int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
   resource->mapping = {};
   resource->pages = {};
   bool okay = false;
-  call(*resource->context->gpu,
-       [&](Completion &done) { return unmapResource(*resource, okay, done); });
+  call(*resource->gpu, [&](Completion &done) { return unmapResource(*resource, okay, done); });
   return okay ? 0 : -1;
 }
 
@@ -729,8 +771,7 @@ int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor)
     return -1;
   }
   desktop::ChannelHandle shared;
-  call(*resource->context->gpu,
-       [&](Completion &done) { return shareResource(*resource, shared, done); });
+  call(*resource->gpu, [&](Completion &done) { return shareResource(*resource, shared, done); });
   if (!shared.isValid()) {
     return -1;
   }
@@ -740,9 +781,9 @@ int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor)
              : 0;
 }
 
-desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu_context *context, int descriptor) {
+desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu *gpu, int descriptor) {
   const auto *files = desktop::base::fileOperations();
-  if (!context || !files || !files->readHandle) {
+  if (!gpu || !files || !files->readHandle) {
     return nullptr;
   }
   desktop::Handle held;
@@ -751,8 +792,8 @@ desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu_context *context, 
     return nullptr;
   }
   desktop_gpu_resource *resource = nullptr;
-  call(*context->gpu, [&](Completion &done) {
-    return importResource(*context, desktop::ChannelHandle(static_cast<uint64_t>(held)), resource,
+  call(*gpu, [&](Completion &done) {
+    return importResource(*gpu, desktop::ChannelHandle(static_cast<uint64_t>(held)), resource,
                           done);
   });
   return resource;
@@ -765,7 +806,7 @@ int desktop_gpu_resource_present(desktop_gpu_resource *resource,
     return -1;
   }
   bool okay = false;
-  call(*resource->context->gpu, [&](Completion &done) {
+  call(*resource->gpu, [&](Completion &done) {
     return presentResource(*resource, *presentation, *timeline, *completion, okay, done);
   });
   return okay ? 0 : -1;

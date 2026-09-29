@@ -30,6 +30,14 @@ typedef struct desktop_gpu_capabilities {
 // The first GPU speaking `protocol`, a DESKTOP_GPU_PROTOCOL_* value: each `gpu/*` device, then the
 // accelerator of `display/0`. Null if none does.
 Export desktop_gpu *desktop_gpu_open(uint32_t protocol);
+
+// The GPU of `display/0`, whatever protocol it speaks, for presenting on that display. Null if the
+// display has none.
+Export desktop_gpu *desktop_gpu_open_display(void);
+
+// The mode of the display a GPU was reached through: its width and height in pixels. -1 for a GPU
+// that is not a display's.
+Export int desktop_gpu_display_mode(desktop_gpu *gpu, uint32_t *width, uint32_t *height);
 Export void desktop_gpu_close(desktop_gpu *gpu);
 Export int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *capabilities);
 
@@ -70,26 +78,31 @@ Export int desktop_gpu_resource_unmap(desktop_gpu_resource *resource);
 // with the resource this process can. -1 where the driver cannot share resources.
 Export int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor);
 
-// The resource a descriptor from desktop_gpu_resource_export stands for, driven through `context`'s
-// GPU. Its command ID names it only in command streams of the context that made it. The descriptor
-// is left open. Destroying the import closes only its own channel: the resource lasts while any
-// other channel to it, or descriptor for it, does. Null if it holds no GPU resource.
-Export desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu_context *context,
-                                                         int descriptor);
+// The resource a descriptor from desktop_gpu_resource_export stands for, driven through `gpu`,
+// which must be a connection to the driver that made it. Its command ID names it only in command
+// streams of the context that made it. The descriptor is left open. Destroying the import closes
+// only its own channel: the resource lasts while any other channel to it, or descriptor for it,
+// does. Null if it holds no GPU resource.
+Export desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu *gpu, int descriptor);
 
 // Pixel formats for presentation, as virtio-gpu numbers them: 32 bits a pixel, blue in the lowest
 // byte, with alpha or an unused byte on top.
 #define DESKTOP_GPU_FORMAT_B8G8R8A8 1
 #define DESKTOP_GPU_FORMAT_B8G8R8X8 2
 
+// Returns only once the resource is on the screen, for a caller that cannot read the progress page
+// of the context that made it, as with an import.
+#define DESKTOP_GPU_PRESENT_WAIT 1
+
 // One packed plane of `height` rows of `width` pixels, `stride` bytes apart, from `offset` bytes
-// into the resource.
+// into the resource, and DESKTOP_GPU_PRESENT_* flags.
 typedef struct desktop_gpu_presentation {
   uint32_t width;
   uint32_t height;
   uint32_t format;
   uint32_t stride;
   uint32_t offset;
+  uint32_t flags;
 } desktop_gpu_presentation;
 
 // Shows the resource on the display whose GPU this is. The pixels must be finished. With

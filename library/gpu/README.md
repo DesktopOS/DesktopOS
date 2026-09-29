@@ -27,14 +27,18 @@ its parent context.
 `desktop_gpu_resource_export` gives a descriptor standing for a resource, as a dma-buf
 descriptor stands for a buffer on Linux: a channel to it from `GpuResource.share`,
 held as a [handle descriptor](../../services/files.md#libc-descriptors-and-concurrency).
-`desktop_gpu_resource_import` opens a resource from one, through any context of the
-same GPU; destroying the import closes only its channel. Drivers that cannot share
-resources, VirtioGpu among them, refuse the export.
+`desktop_gpu_resource_import` opens a resource from one, through any connection to the
+same driver; destroying the import closes only its channel. Drivers that cannot share
+resources, VirtioGpu among them, refuse the export. `desktop_gpu_open_display` opens the
+GPU of `display/0` whatever it speaks, and `desktop_gpu_display_mode` reports that
+display's size, which is what window-system code presenting there needs.
 
 `desktop_gpu_resource_present` shows a resource on the display whose GPU it is. It
 returns the timeline its completion is on: zero when the resource is already on the
 screen, as VirtioGpu's is, and otherwise one `desktop_gpu_completed` reports, as the
-AMD driver's flips are.
+AMD driver's flips are. With `DESKTOP_GPU_PRESENT_WAIT` it returns only once the
+resource is on the screen, for a caller that cannot read the progress page of the context
+that made it, as with an import.
 
 Mapped resources are bounded pageset views carrying the cache mode selected by
 the driver. The library releases its virtual mapping before asking the driver to

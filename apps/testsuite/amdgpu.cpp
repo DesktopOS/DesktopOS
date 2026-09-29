@@ -579,28 +579,38 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     base::logInfo("amdgpu presentation: %zu flips on timeline %u, us from each to the next:%s.",
                   intervals.size(), timeline, list.c_str());
 
-    // The blue buffer again, through a descriptor that stands for it, as a dma-buf does: exported,
-    // imported, and presented through the import. Closing the import and the descriptor leaves the
-    // buffer, which is still the context's.
+    // The red buffer again, through a descriptor that stands for it, as a dma-buf does: exported,
+    // imported through the GPU of the display rather than the context, and presented through the
+    // import, waiting for it to be on the screen, as the Vulkan window-system code does. Closing
+    // the import and the descriptor leaves the buffer, which is still the context's.
     int descriptor = -1;
-    if (check(desktop_gpu_resource_export(buffers[1].resource, &descriptor) == 0,
-              "a buffer could not be exported")) {
-      auto *imported = desktop_gpu_resource_import(context, descriptor);
+    auto *display = desktop_gpu_open_display();
+    uint32_t displayWidth = 0;
+    uint32_t displayHeight = 0;
+    check(display && !desktop_gpu_display_mode(display, &displayWidth, &displayHeight) &&
+              (displayWidth == width) && (displayHeight == height),
+          "the display's GPU does not report the display's mode");
+    if (display && check(desktop_gpu_resource_export(buffers[0].resource, &descriptor) == 0,
+                         "a buffer could not be exported")) {
+      auto *imported = desktop_gpu_resource_import(display, descriptor);
       if (check(imported, "an exported buffer could not be imported")) {
-        desktop_gpu_presentation shown{width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+        desktop_gpu_presentation shown{width,  height, DESKTOP_GPU_FORMAT_B8G8R8X8,
+                                       stride, 0,      DESKTOP_GPU_PRESENT_WAIT};
+        auto start = Clock::now();
         check(desktop_gpu_resource_present(imported, &shown, &timeline, &completion) == 0,
               "an imported buffer could not be presented");
-        auto start = Clock::now();
-        while ((desktop_gpu_completed(context, timeline, completion) == 0) &&
-               (Clock::now() - start < std::chrono::seconds(1))) {
-          desktop_gpu_wait_progress(context, desktop_gpu_progress_generation(context), 10'000'000);
-        }
+        auto waited =
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
         check(desktop_gpu_completed(context, timeline, completion) > 0,
-              "the imported buffer's presentation did not complete");
+              "a waited presentation returned before it completed");
+        base::logInfo("amdgpu presentation: an imported buffer was on the screen %lld us after "
+                      "presenting it.",
+                      static_cast<long long>(waited));
         desktop_gpu_resource_destroy(imported);
       }
       close(descriptor);
     }
+    desktop_gpu_close(display);
   }
 
   // Destroying a buffer on the screen puts the CPU surface back first.

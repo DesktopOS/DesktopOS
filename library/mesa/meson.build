@@ -4,6 +4,7 @@ mesa_ports = files(
   '../../ports/mesa/vdrm_desktop.c',
   '../../ports/mesa/radv_desktop.c',
   '../../ports/mesa/futex_desktop.cpp',
+  '../../ports/mesa/wsi_display_desktop.c',
 )
 
 # RADV is built for the PC alone, whose AMD GPU the amdgpu driver serves. It compiles its BVH and

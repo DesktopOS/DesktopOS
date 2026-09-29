@@ -1,0 +1,654 @@
+/*
+ * Copyright (C) 2026 Andrew Harper
+ * SPDX-License-Identifier: MIT
+ */
+
+/* VK_KHR_display on DesktopOS: display/0, in the one mode it has, with one plane, presenting
+ * swapchain images through the display's GPU. It replaces Mesa's wsi_common_display.c, which drives
+ * Linux KMS; see drivers/presentation-proposal.md.
+ *
+ * Each swapchain image is linear frame buffer memory, allocated through Mesa's DRM image path with
+ * only DRM_FORMAT_MOD_LINEAR, exported as the descriptor DesktopOS gives in place of a dma-buf, and
+ * imported through the display's GPU. A present waits for the frame's rendering, since nothing
+ * waits for a buffer implicitly here, then asks the GPU to show the image and waits until it is on
+ * the screen. So presenting is FIFO, paced by the display, and an image is free again as soon as
+ * another has replaced it. */
+
+#include <stdlib.h>
+#include <string.h>
+
+#include "util/macros.h"
+#include "util/simple_mtx.h"
+#include "vk_device.h"
+#include "vk_instance.h"
+#include "vk_physical_device.h"
+#include "vk_util.h"
+#include "wsi_common_display.h"
+#include "wsi_common_entrypoints.h"
+#include "wsi_common_private.h"
+
+#include "drm-uapi/drm_fourcc.h"
+
+#include <gpu/native.h>
+
+/* Display.mode reports no refresh rate. The laptop's panel measured 60.1 Hz by its flips. */
+#define DESKTOP_REFRESH_MILLIHERTZ 60000
+
+/* What VK_KHR_display reports for a display with no stated size: 96 pixels to the inch. */
+#define DESKTOP_MM_PER_PIXEL (25.4 / 96.0)
+
+struct wsi_display {
+  struct wsi_interface base;
+  const VkAllocationCallbacks *alloc;
+
+  /* The display's GPU and mode, found on first use, so a program that never asks about displays
+   * never opens it. Guarded by lock. */
+  simple_mtx_t lock;
+  bool looked;
+  desktop_gpu *gpu;
+  uint32_t width;
+  uint32_t height;
+
+  /* The one display and its one mode. Only their addresses are used, as the handles. */
+  char display;
+  char mode;
+};
+
+static struct wsi_display *wsi_display_of(struct wsi_device *wsi_device) {
+  return (struct wsi_display *)wsi_device->wsi[VK_ICD_WSI_PLATFORM_DISPLAY];
+}
+
+static struct wsi_display *wsi_display_of_physical(VkPhysicalDevice physicalDevice) {
+  VK_FROM_HANDLE(vk_physical_device, pdevice, physicalDevice);
+  return wsi_display_of(pdevice->wsi_device);
+}
+
+/* Whether there is a display, opening its GPU the first time. */
+static bool wsi_display_present(struct wsi_display *wsi) {
+  simple_mtx_lock(&wsi->lock);
+  if (!wsi->looked) {
+    wsi->looked = true;
+    /* Presenting imports each image through this GPU, which needs a driver that can share
+     * resources. VirtioGpu cannot, so only a display whose GPU speaks amdgpu native context is
+     * offered. */
+    desktop_gpu_capabilities capabilities;
+    wsi->gpu = desktop_gpu_open_display();
+    if (wsi->gpu && (desktop_gpu_get_capabilities(wsi->gpu, &capabilities) ||
+                     (capabilities.protocol != DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE) ||
+                     desktop_gpu_display_mode(wsi->gpu, &wsi->width, &wsi->height))) {
+      desktop_gpu_close(wsi->gpu);
+      wsi->gpu = NULL;
+    }
+  }
+  bool present = wsi->gpu != NULL;
+  simple_mtx_unlock(&wsi->lock);
+  return present;
+}
+
+static VkDisplayKHR wsi_display_handle(struct wsi_display *wsi) {
+  return (VkDisplayKHR)(uintptr_t)&wsi->display;
+}
+
+static VkDisplayModeKHR wsi_mode_handle(struct wsi_display *wsi) {
+  return (VkDisplayModeKHR)(uintptr_t)&wsi->mode;
+}
+
+static void wsi_fill_display(struct wsi_display *wsi, VkDisplayPropertiesKHR *properties) {
+  properties->display = wsi_display_handle(wsi);
+  properties->displayName = "DesktopOS display";
+  properties->physicalResolution = (VkExtent2D){wsi->width, wsi->height};
+  properties->physicalDimensions = (VkExtent2D){
+      (uint32_t)(wsi->width * DESKTOP_MM_PER_PIXEL + 0.5),
+      (uint32_t)(wsi->height * DESKTOP_MM_PER_PIXEL + 0.5),
+  };
+  properties->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  properties->planeReorderPossible = VK_FALSE;
+  properties->persistentContent = VK_FALSE;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetPhysicalDeviceDisplayProperties2KHR(
+    VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount,
+    VkDisplayProperties2KHR *pProperties) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayProperties2KHR, out, pProperties, pPropertyCount);
+  if (wsi_display_present(wsi)) {
+    vk_outarray_append_typed(VkDisplayProperties2KHR, &out, properties) {
+      wsi_fill_display(wsi, &properties->displayProperties);
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+wsi_GetPhysicalDeviceDisplayPropertiesKHR(VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount,
+                                          VkDisplayPropertiesKHR *pProperties) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayPropertiesKHR, out, pProperties, pPropertyCount);
+  if (wsi_display_present(wsi)) {
+    vk_outarray_append_typed(VkDisplayPropertiesKHR, &out, properties) {
+      wsi_fill_display(wsi, properties);
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetPhysicalDeviceDisplayPlaneProperties2KHR(
+    VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount,
+    VkDisplayPlaneProperties2KHR *pProperties) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayPlaneProperties2KHR, out, pProperties, pPropertyCount);
+  if (!wsi_display_present(wsi))
+    return vk_outarray_status(&out);
+
+  vk_outarray_append_typed(VkDisplayPlaneProperties2KHR, &out, properties) {
+    properties->displayPlaneProperties.currentDisplay = wsi_display_handle(wsi);
+    properties->displayPlaneProperties.currentStackIndex = 0;
+  }
+  return vk_outarray_status(&out);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetPhysicalDeviceDisplayPlanePropertiesKHR(
+    VkPhysicalDevice physicalDevice, uint32_t *pPropertyCount,
+    VkDisplayPlanePropertiesKHR *pProperties) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayPlanePropertiesKHR, out, pProperties, pPropertyCount);
+  if (!wsi_display_present(wsi))
+    return vk_outarray_status(&out);
+
+  vk_outarray_append_typed(VkDisplayPlanePropertiesKHR, &out, properties) {
+    properties->currentDisplay = wsi_display_handle(wsi);
+    properties->currentStackIndex = 0;
+  }
+  return vk_outarray_status(&out);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+wsi_GetDisplayPlaneSupportedDisplaysKHR(VkPhysicalDevice physicalDevice, uint32_t planeIndex,
+                                        uint32_t *pDisplayCount, VkDisplayKHR *pDisplays) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayKHR, out, pDisplays, pDisplayCount);
+  if ((planeIndex == 0) && wsi_display_present(wsi)) {
+    vk_outarray_append_typed(VkDisplayKHR, &out, display) { *display = wsi_display_handle(wsi); }
+  }
+  return vk_outarray_status(&out);
+}
+
+static void wsi_fill_mode(struct wsi_display *wsi, VkDisplayModePropertiesKHR *properties) {
+  properties->displayMode = wsi_mode_handle(wsi);
+  properties->parameters.visibleRegion = (VkExtent2D){wsi->width, wsi->height};
+  properties->parameters.refreshRate = DESKTOP_REFRESH_MILLIHERTZ;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDisplayModeProperties2KHR(
+    VkPhysicalDevice physicalDevice, VkDisplayKHR display, uint32_t *pPropertyCount,
+    VkDisplayModeProperties2KHR *pProperties) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayModeProperties2KHR, out, pProperties, pPropertyCount);
+  if ((display == wsi_display_handle(wsi)) && wsi_display_present(wsi)) {
+    vk_outarray_append_typed(VkDisplayModeProperties2KHR, &out, properties) {
+      wsi_fill_mode(wsi, &properties->displayModeProperties);
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+wsi_GetDisplayModePropertiesKHR(VkPhysicalDevice physicalDevice, VkDisplayKHR display,
+                                uint32_t *pPropertyCount, VkDisplayModePropertiesKHR *pProperties) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VK_OUTARRAY_MAKE_TYPED(VkDisplayModePropertiesKHR, out, pProperties, pPropertyCount);
+  if ((display == wsi_display_handle(wsi)) && wsi_display_present(wsi)) {
+    vk_outarray_append_typed(VkDisplayModePropertiesKHR, &out, properties) {
+      wsi_fill_mode(wsi, properties);
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+/* The display has only the mode firmware set; nothing here can change it. */
+VKAPI_ATTR VkResult VKAPI_CALL
+wsi_CreateDisplayModeKHR(VkPhysicalDevice physicalDevice, VkDisplayKHR display,
+                         const VkDisplayModeCreateInfoKHR *pCreateInfo,
+                         const VkAllocationCallbacks *pAllocator, VkDisplayModeKHR *pMode) {
+  return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDisplayPlaneCapabilitiesKHR(
+    VkPhysicalDevice physicalDevice, VkDisplayModeKHR mode, uint32_t planeIndex,
+    VkDisplayPlaneCapabilitiesKHR *pCapabilities) {
+  struct wsi_display *wsi = wsi_display_of_physical(physicalDevice);
+  VkExtent2D extent = {wsi->width, wsi->height};
+
+  /* The plane covers the whole display, unscaled and opaque. */
+  *pCapabilities = (VkDisplayPlaneCapabilitiesKHR){
+      .supportedAlpha = VK_DISPLAY_PLANE_ALPHA_OPAQUE_BIT_KHR,
+      .minSrcExtent = extent,
+      .maxSrcExtent = extent,
+      .minDstExtent = extent,
+      .maxDstExtent = extent,
+  };
+  return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDisplayPlaneCapabilities2KHR(
+    VkPhysicalDevice physicalDevice, const VkDisplayPlaneInfo2KHR *pDisplayPlaneInfo,
+    VkDisplayPlaneCapabilities2KHR *pCapabilities) {
+  VkResult result = wsi_GetDisplayPlaneCapabilitiesKHR(physicalDevice, pDisplayPlaneInfo->mode,
+                                                       pDisplayPlaneInfo->planeIndex,
+                                                       &pCapabilities->capabilities);
+  vk_foreach_struct(ext, pCapabilities->pNext) {
+    if (ext->sType == VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR)
+      ((VkSurfaceProtectedCapabilitiesKHR *)ext)->supportsProtected = VK_FALSE;
+  }
+  return result;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_CreateDisplayPlaneSurfaceKHR(
+    VkInstance _instance, const VkDisplaySurfaceCreateInfoKHR *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface) {
+  VK_FROM_HANDLE(vk_instance, instance, _instance);
+  VkIcdSurfaceDisplay *surface = vk_zalloc2(&instance->alloc, pAllocator, sizeof(*surface), 8,
+                                            VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+  if (!surface)
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  surface->base.platform = VK_ICD_WSI_PLATFORM_DISPLAY;
+  surface->displayMode = pCreateInfo->displayMode;
+  surface->planeIndex = pCreateInfo->planeIndex;
+  surface->planeStackIndex = pCreateInfo->planeStackIndex;
+  surface->transform = pCreateInfo->transform;
+  surface->globalAlpha = pCreateInfo->globalAlpha;
+  surface->alphaMode = pCreateInfo->alphaMode;
+  surface->imageExtent = pCreateInfo->imageExtent;
+  *pSurface = VkIcdSurfaceBase_to_handle(&surface->base);
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_display_surface_get_support(VkIcdSurfaceBase *surface,
+                                                struct wsi_device *wsi_device,
+                                                uint32_t queueFamilyIndex, VkBool32 *pSupported) {
+  *pSupported = wsi_display_present(wsi_display_of(wsi_device));
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_display_surface_get_capabilities2(VkIcdSurfaceBase *surface,
+                                                      struct wsi_device *wsi_device,
+                                                      const void *info_next,
+                                                      VkSurfaceCapabilities2KHR *caps) {
+  struct wsi_display *wsi = wsi_display_of(wsi_device);
+  if (!wsi_display_present(wsi))
+    return VK_ERROR_SURFACE_LOST_KHR;
+
+  /* Images are the display's size. Two are enough: one shown and one drawn, since a present
+   * returns once its image is on the screen. */
+  VkSurfaceCapabilitiesKHR *capabilities = &caps->surfaceCapabilities;
+  VkExtent2D extent = {wsi->width, wsi->height};
+  capabilities->minImageCount = 2;
+  capabilities->maxImageCount = 0;
+  capabilities->currentExtent = extent;
+  capabilities->minImageExtent = extent;
+  capabilities->maxImageExtent = extent;
+  capabilities->maxImageArrayLayers = 1;
+  capabilities->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  capabilities->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  capabilities->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+
+  VkImageUsageFlags usage = wsi_caps_get_image_usage();
+  VkImageUsageFlags2CreateInfoKHR *usage2 =
+      vk_find_struct(caps->pNext, IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR);
+  if (usage2)
+    usage2->usage = usage;
+  else
+    capabilities->supportedUsageFlags = usage;
+
+  vk_foreach_struct(ext, caps->pNext) {
+    switch (ext->sType) {
+    case VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR:
+      ((VkSurfaceProtectedCapabilitiesKHR *)ext)->supportsProtected = VK_FALSE;
+      break;
+    case VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_KHR: {
+      VkSurfacePresentScalingCapabilitiesKHR *scaling = (void *)ext;
+      scaling->supportedPresentScaling = 0;
+      scaling->supportedPresentGravityX = 0;
+      scaling->supportedPresentGravityY = 0;
+      scaling->minScaledImageExtent = extent;
+      scaling->maxScaledImageExtent = extent;
+      break;
+    }
+    case VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_KHR: {
+      VkSurfacePresentModeCompatibilityKHR *compatible = (void *)ext;
+      if (compatible->pPresentModes && compatible->presentModeCount)
+        compatible->pPresentModes[0] = VK_PRESENT_MODE_FIFO_KHR;
+      compatible->presentModeCount = 1;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return VK_SUCCESS;
+}
+
+/* The display engine's 32-bit format, blue in the lowest byte. */
+static const VkFormat surface_formats[] = {
+    VK_FORMAT_B8G8R8A8_SRGB,
+    VK_FORMAT_B8G8R8A8_UNORM,
+};
+
+static VkResult wsi_display_surface_get_formats(VkIcdSurfaceBase *surface,
+                                                struct wsi_device *wsi_device,
+                                                uint32_t *pSurfaceFormatCount,
+                                                VkSurfaceFormatKHR *pSurfaceFormats) {
+  VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
+  for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
+    vk_outarray_append_typed(VkSurfaceFormatKHR, &out, format) {
+      format->format = surface_formats[i];
+      format->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+static VkResult wsi_display_surface_get_formats2(VkIcdSurfaceBase *surface,
+                                                 struct wsi_device *wsi_device,
+                                                 const void *info_next,
+                                                 uint32_t *pSurfaceFormatCount,
+                                                 VkSurfaceFormat2KHR *pSurfaceFormats) {
+  VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
+  for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
+    vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, format) {
+      format->surfaceFormat.format = surface_formats[i];
+      format->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+static VkResult wsi_display_surface_get_present_modes(VkIcdSurfaceBase *surface,
+                                                      struct wsi_device *wsi_device,
+                                                      uint32_t *pPresentModeCount,
+                                                      VkPresentModeKHR *pPresentModes) {
+  VK_OUTARRAY_MAKE_TYPED(VkPresentModeKHR, out, pPresentModes, pPresentModeCount);
+  vk_outarray_append_typed(VkPresentModeKHR, &out, mode) { *mode = VK_PRESENT_MODE_FIFO_KHR; }
+  return vk_outarray_status(&out);
+}
+
+static VkResult wsi_display_surface_get_present_rectangles(VkIcdSurfaceBase *surface,
+                                                           struct wsi_device *wsi_device,
+                                                           uint32_t *pRectCount, VkRect2D *pRects) {
+  struct wsi_display *wsi = wsi_display_of(wsi_device);
+  VK_OUTARRAY_MAKE_TYPED(VkRect2D, out, pRects, pRectCount);
+  vk_outarray_append_typed(VkRect2D, &out, rect) {
+    *rect = (VkRect2D){.offset = {0, 0}, .extent = {wsi->width, wsi->height}};
+  }
+  return vk_outarray_status(&out);
+}
+
+struct wsi_desktop_image {
+  struct wsi_image base;
+  /* The image's memory, imported through the display's GPU. */
+  desktop_gpu_resource *resource;
+  /* Held by the application between acquire and present. */
+  bool acquired;
+};
+
+struct wsi_desktop_swapchain {
+  struct wsi_swapchain base;
+  struct wsi_display *wsi;
+  /* The image on the screen, or -1 before the first present. */
+  int shown;
+  struct wsi_desktop_image images[0];
+};
+
+static struct wsi_image *wsi_desktop_get_wsi_image(struct wsi_swapchain *drv_chain,
+                                                   uint32_t image_index) {
+  struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  return &chain->images[image_index].base;
+}
+
+/* Any image the application does not hold and the display is not showing. Presents return once
+ * their image is on the screen, so waiting would not free one: with none now there is none until
+ * the application presents or releases. */
+static VkResult wsi_desktop_acquire_next_image(struct wsi_swapchain *drv_chain,
+                                               const VkAcquireNextImageInfoKHR *info,
+                                               uint32_t *image_index) {
+  struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  for (uint32_t i = 0; i < chain->base.image_count; i++) {
+    if (!chain->images[i].acquired && ((int)i != chain->shown)) {
+      chain->images[i].acquired = true;
+      *image_index = i;
+      return VK_SUCCESS;
+    }
+  }
+  return info->timeout ? VK_TIMEOUT : VK_NOT_READY;
+}
+
+static VkResult wsi_desktop_release_images(struct wsi_swapchain *drv_chain, uint32_t count,
+                                           const uint32_t *indices) {
+  struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  for (uint32_t i = 0; i < count; i++)
+    chain->images[indices[i]].acquired = false;
+  return VK_SUCCESS;
+}
+
+/* wsi_common_queue_present has submitted work that waits for the frame's rendering and signals
+ * fences[image_index]; this waits for it on the CPU, then shows the image. */
+static VkResult wsi_desktop_queue_present(struct wsi_swapchain *drv_chain, uint32_t image_index,
+                                          uint64_t present_id, const VkPresentRegionKHR *damage) {
+  struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  struct wsi_desktop_image *image = &chain->images[image_index];
+
+  VkResult result = chain->base.wsi->WaitForFences(
+      chain->base.device, 1, &chain->base.fences[image_index], VK_TRUE, UINT64_MAX);
+  if (result != VK_SUCCESS)
+    return result;
+
+  desktop_gpu_presentation presentation = {
+      .width = chain->wsi->width,
+      .height = chain->wsi->height,
+      .format = DESKTOP_GPU_FORMAT_B8G8R8A8,
+      .stride = image->base.row_pitches[0],
+      .offset = (uint32_t)image->base.offsets[0],
+      .flags = DESKTOP_GPU_PRESENT_WAIT,
+  };
+  uint32_t timeline = 0;
+  uint64_t completion = 0;
+  image->acquired = false;
+  if (desktop_gpu_resource_present(image->resource, &presentation, &timeline, &completion))
+    return VK_ERROR_SURFACE_LOST_KHR;
+  chain->shown = image_index;
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_desktop_wait_for_present(struct wsi_swapchain *drv_chain, uint64_t waitValue,
+                                             uint64_t timeout) {
+  return wsi_swapchain_wait_for_present_semaphore(drv_chain, waitValue, timeout);
+}
+
+static VkResult wsi_desktop_swapchain_destroy(struct wsi_swapchain *drv_chain,
+                                              const VkAllocationCallbacks *pAllocator) {
+  struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  for (uint32_t i = 0; i < chain->base.image_count; i++) {
+    /* The import's channel goes; the driver flips away from the memory before freeing it. */
+    desktop_gpu_resource_destroy(chain->images[i].resource);
+    if (chain->images[i].base.image != VK_NULL_HANDLE)
+      wsi_destroy_image(&chain->base, &chain->images[i].base);
+  }
+  wsi_swapchain_finish(&chain->base);
+  vk_free(pAllocator, chain);
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_desktop_image_init(struct wsi_desktop_swapchain *chain,
+                                       struct wsi_desktop_image *image) {
+  VkResult result = wsi_create_image(&chain->base, &chain->base.image_info, &image->base);
+  if (result != VK_SUCCESS)
+    return result;
+
+  /* One linear plane the display engine can scan out. */
+  if ((image->base.num_planes != 1) || (image->base.dma_buf_fd < 0) ||
+      (image->base.drm_modifier != DRM_FORMAT_MOD_LINEAR)) {
+    wsi_destroy_image(&chain->base, &image->base);
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  image->resource = desktop_gpu_resource_import(chain->wsi->gpu, image->base.dma_buf_fd);
+  if (!image->resource) {
+    wsi_destroy_image(&chain->base, &image->base);
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  image->acquired = false;
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device,
+                                                     struct wsi_device *wsi_device,
+                                                     const VkSwapchainCreateInfoKHR *pCreateInfo,
+                                                     const VkAllocationCallbacks *pAllocator,
+                                                     struct wsi_swapchain **swapchain_out) {
+  struct wsi_display *wsi = wsi_display_of(wsi_device);
+  if (!wsi_display_present(wsi))
+    return VK_ERROR_SURFACE_LOST_KHR;
+  if ((pCreateInfo->imageExtent.width != wsi->width) ||
+      (pCreateInfo->imageExtent.height != wsi->height) || !wsi_device->supports_modifiers)
+    return VK_ERROR_INITIALIZATION_FAILED;
+
+  uint32_t count = MAX2(pCreateInfo->minImageCount, 2);
+  struct wsi_desktop_swapchain *chain =
+      vk_zalloc(pAllocator, sizeof(*chain) + count * sizeof(chain->images[0]), 8,
+                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+  if (!chain)
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  /* Linear only: the display engine is given the surface as firmware left it. */
+  uint64_t linear = DRM_FORMAT_MOD_LINEAR;
+  const uint64_t *modifiers = &linear;
+  uint32_t modifier_count = 1;
+  struct wsi_drm_image_params params = {
+      .base.image_type = WSI_IMAGE_TYPE_DRM,
+      .same_gpu = true,
+      .num_modifier_lists = 1,
+      .num_modifiers = &modifier_count,
+      .modifiers = &modifiers,
+  };
+  VkResult result =
+      wsi_swapchain_init(wsi_device, &chain->base, device, pCreateInfo, &params.base, pAllocator);
+  if (result != VK_SUCCESS) {
+    vk_free(pAllocator, chain);
+    return result;
+  }
+
+  chain->base.destroy = wsi_desktop_swapchain_destroy;
+  chain->base.get_wsi_image = wsi_desktop_get_wsi_image;
+  chain->base.acquire_next_image = wsi_desktop_acquire_next_image;
+  chain->base.release_images = wsi_desktop_release_images;
+  chain->base.queue_present = wsi_desktop_queue_present;
+  chain->base.wait_for_present = wsi_desktop_wait_for_present;
+  chain->base.present_mode = VK_PRESENT_MODE_FIFO_KHR;
+  chain->base.image_count = count;
+  chain->wsi = wsi;
+  chain->shown = -1;
+
+  for (uint32_t i = 0; i < count; i++) {
+    result = wsi_desktop_image_init(chain, &chain->images[i]);
+    if (result != VK_SUCCESS) {
+      for (uint32_t j = 0; j < i; j++) {
+        desktop_gpu_resource_destroy(chain->images[j].resource);
+        wsi_destroy_image(&chain->base, &chain->images[j].base);
+      }
+      wsi_swapchain_finish(&chain->base);
+      vk_free(pAllocator, chain);
+      return result;
+    }
+  }
+
+  *swapchain_out = &chain->base;
+  return VK_SUCCESS;
+}
+
+VkResult wsi_display_init_wsi(struct wsi_device *wsi_device, const VkAllocationCallbacks *alloc,
+                              int display_fd) {
+  struct wsi_display *wsi = vk_zalloc(alloc, sizeof(*wsi), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+  if (!wsi)
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  wsi->alloc = alloc;
+  simple_mtx_init(&wsi->lock, mtx_plain);
+  wsi->base.get_support = wsi_display_surface_get_support;
+  wsi->base.get_capabilities2 = wsi_display_surface_get_capabilities2;
+  wsi->base.get_formats = wsi_display_surface_get_formats;
+  wsi->base.get_formats2 = wsi_display_surface_get_formats2;
+  wsi->base.get_present_modes = wsi_display_surface_get_present_modes;
+  wsi->base.get_present_rectangles = wsi_display_surface_get_present_rectangles;
+  wsi->base.create_swapchain = wsi_display_surface_create_swapchain;
+  wsi_device->wsi[VK_ICD_WSI_PLATFORM_DISPLAY] = &wsi->base;
+  return VK_SUCCESS;
+}
+
+void wsi_display_finish_wsi(struct wsi_device *wsi_device, const VkAllocationCallbacks *alloc) {
+  struct wsi_display *wsi = wsi_display_of(wsi_device);
+  if (!wsi)
+    return;
+  desktop_gpu_close(wsi->gpu);
+  simple_mtx_destroy(&wsi->lock);
+  vk_free(alloc, wsi);
+}
+
+/* No DRM syncobjs back the display here. */
+void wsi_display_setup_syncobj_fd(struct wsi_device *wsi_device, int fd) {}
+
+/* VK_EXT_display_control's events and power control, and VK_EXT_acquire_drm_display, need a display
+ * driver this does not have. */
+VkResult wsi_register_device_event(VkDevice device, struct wsi_device *wsi_device,
+                                   const VkDeviceEventInfoEXT *device_event_info,
+                                   const VkAllocationCallbacks *allocator, struct vk_sync **sync,
+                                   int sync_fd) {
+  return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+VkResult wsi_register_display_event(VkDevice device, struct wsi_device *wsi_device,
+                                    VkDisplayKHR display,
+                                    const VkDisplayEventInfoEXT *display_event_info,
+                                    const VkAllocationCallbacks *allocator, struct vk_sync **sync,
+                                    int sync_fd) {
+  return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_ReleaseDisplayEXT(VkPhysicalDevice physicalDevice,
+                                                     VkDisplayKHR display) {
+  return VK_SUCCESS;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_DisplayPowerControlEXT(
+    VkDevice _device, VkDisplayKHR display, const VkDisplayPowerInfoEXT *pDisplayPowerInfo) {
+  return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL
+wsi_RegisterDeviceEventEXT(VkDevice _device, const VkDeviceEventInfoEXT *device_event_info,
+                           const VkAllocationCallbacks *allocator, VkFence *_fence) {
+  return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_RegisterDisplayEventEXT(
+    VkDevice _device, VkDisplayKHR display, const VkDisplayEventInfoEXT *display_event_info,
+    const VkAllocationCallbacks *allocator, VkFence *_fence) {
+  return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetSwapchainCounterEXT(VkDevice _device,
+                                                          VkSwapchainKHR _swapchain,
+                                                          VkSurfaceCounterFlagBitsEXT counter,
+                                                          uint64_t *pCounterValue) {
+  return VK_ERROR_FEATURE_NOT_PRESENT;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_AcquireDrmDisplayEXT(VkPhysicalDevice physicalDevice,
+                                                        int32_t drmFd, VkDisplayKHR display) {
+  return VK_ERROR_INITIALIZATION_FAILED;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_GetDrmDisplayEXT(VkPhysicalDevice physicalDevice, int32_t drmFd,
+                                                    uint32_t connectorId, VkDisplayKHR *pDisplay) {
+  *pDisplay = VK_NULL_HANDLE;
+  return VK_ERROR_INITIALIZATION_FAILED;
+}

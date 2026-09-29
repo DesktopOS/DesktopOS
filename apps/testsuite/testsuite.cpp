@@ -5021,6 +5021,70 @@ static int useVulkan() {
   return failures;
 }
 
+// Runs vkpresent, which takes the screen through VK_KHR_display and presents 120 cleared frames.
+//
+// Where the AMD GPU drives the display every frame must be presented; anywhere else vkpresent must
+// say there is no display to present to. Its output is a few lines, logged either way, so the kept
+// log of a hardware run records the frame timing. See drivers/presentation-proposal.md.
+static int useVulkanPresentation() {
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  auto presents = gpu != nullptr;
+  desktop_gpu_close(gpu);
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto output = desktop::base::Channel::create();
+  auto errors = desktop::base::Channel::create();
+  CapturedStream captured;
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
+  desktop::rpc::Stream::Server errorServer(executor, errors.first.handle(), captured);
+  outputServer.start();
+  errorServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  long code = -1;
+  executor.spawn(redirectedLauncher(executor, loader, "vkpresent", output.second.release(),
+                                    errors.second.release(), code, failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+
+  constexpr long kNoDisplay = 2;
+  auto expected = presents ? 0 : kNoDisplay;
+  failures += code != expected;
+
+  const auto &text = captured.captured();
+  size_t start = 0;
+  while (start < text.size()) {
+    auto end = text.find('\n', start);
+    end = (end == std::string::npos) ? text.size() : end;
+    if (failures) {
+      desktop::base::logError("vkpresent | %.*s", static_cast<int>(end - start),
+                              text.data() + start);
+    } else {
+      desktop::base::logInfo("vkpresent | %.*s", static_cast<int>(end - start),
+                             text.data() + start);
+    }
+    start = end + 1;
+  }
+  if (failures) {
+    desktop::base::logError("vkpresent exited with %ld, expecting %ld.", code, expected);
+  }
+  return failures;
+}
+
 // Both ends of the child's streams, closed from their own task rather than inside the handler
 // requesting it, since the read that requested it is still unwinding there.
 struct StreamHangup {
@@ -16978,6 +17042,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("useVulkanPresentation", useVulkanPresentation)) {
+    return result;
+  }
   if (auto result = runTest("amdgpu presentation", presentOnAmdGpu)) {
     return result;
   }
