@@ -71,11 +71,18 @@ code does, so none is reused while a wait on it may be pending. With the Desktop
 `present` returns once the image is on the screen, so drawing the next frame does not
 overlap waiting for this one. The display must be destroyed before its context.
 
+Where the device offers `timestampComputeAndGraphics`, each frame's recording is timed on
+the GPU with Graphite's elapsed-time statistic, which brackets its command buffer with
+timestamp queries; each recording is submitted on its own, as that requires.
+`finishedFrames` gives the count of frames finished and the last one's GPU time. The time
+starts at the command buffer's first command, so it does not include waiting on the acquire
+semaphore, which the DesktopOS WSI signals at once anyway.
+
 [graphitepresent](../../apps/vulkan/graphitepresent.cpp), run by the suite, draws a
 compositor-shaped frame through it: a full-screen gradient, and three moving windows, each
 a shadow, a frame and a title bar around one GPU-resident 800x600 image drawn at scales 1,
-1.25 and 0.75. It reports the time between presents and the time spent acquiring,
-recording and presenting.
+1.25 and 0.75. It reports the time between presents, the time spent acquiring, recording
+and presenting, and the GPU time of each frame whose finish its own present saw.
 
 On the laptop (AMD Radeon Vega 8 through RADV, 1920x1080) on 2026-09-29, in one suite
 run with commit 26183ef5, opening the display took 73 ms and the first frame, which

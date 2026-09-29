@@ -404,14 +404,19 @@ struct VulkanSwapchain {
     sk_sp<SkSurface> surface;
   };
 
-  // A semaphore to destroy once the submission waiting on it has finished, for Graphite's finished
-  // callback. A new one is made for each acquire, as Skia's own window code does, so none is
-  // reused while a wait on it may still be pending.
+  // What Graphite's finished callback does for a frame: destroy the semaphore its acquisition
+  // signaled, and record how long it took on the GPU. A new semaphore is made for each acquire, as
+  // Skia's own window code does, so none is reused while a wait on it may still be pending.
   struct Release {
     VkDevice device;
     PFN_vkDestroySemaphore destroySemaphore;
     VkSemaphore semaphore;
+    VulkanDisplay::FinishedFrames *finished;
   };
+
+  // Written only by the finished callbacks, which Graphite runs on this thread.
+  VulkanDisplay::FinishedFrames finished;
+  bool timed = false;
 
   VulkanDevice &device;
   VkSurfaceKHR surface = VK_NULL_HANDLE;
@@ -528,6 +533,7 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
   swapchain->createSemaphore = swapchain->deviceProc<PFN_vkCreateSemaphore>("vkCreateSemaphore");
   swapchain->destroySemaphore = swapchain->deviceProc<PFN_vkDestroySemaphore>("vkDestroySemaphore");
   swapchain->waitIdle = swapchain->deviceProc<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+  swapchain->timed = context.graphite().supportedGpuStats() & skgpu::GpuStatsFlags::kElapsedTime;
 
   auto extent = mode.parameters.visibleRegion;
   VkDisplaySurfaceCreateInfoKHR surfaceInfo{.sType =
@@ -668,6 +674,10 @@ uint32_t VulkanDisplay::imageCount() const {
   return static_cast<uint32_t>(swapchain_->images.size());
 }
 
+bool VulkanDisplay::timesFrames() const { return swapchain_->timed; }
+
+VulkanDisplay::FinishedFrames VulkanDisplay::finishedFrames() const { return swapchain_->finished; }
+
 SkSurface *VulkanDisplay::acquire() {
   auto &swapchain = *swapchain_;
   if (swapchain.current >= 0) {
@@ -723,11 +733,21 @@ bool VulkanDisplay::present() {
   info.fSignalSemaphores = &signal;
 
   // Graphite calls this whether the recording ran or failed, so the semaphore is always released.
-  info.fFinishedContext =
-      new VulkanSwapchain::Release{device.device, swapchain.destroySemaphore, swapchain.acquired};
-  info.fFinishedProc = [](skgpu::graphite::GpuFinishedContext context, skgpu::CallbackResult) {
+  // Timing needs the recording to be the only one in its submission, which it is: it is submitted
+  // below on its own.
+  if (swapchain.timed) {
+    info.fGpuStatsFlags = skgpu::GpuStatsFlags::kElapsedTime;
+  }
+  info.fFinishedContext = new VulkanSwapchain::Release{device.device, swapchain.destroySemaphore,
+                                                       swapchain.acquired, &swapchain.finished};
+  info.fFinishedWithStatsProc = [](skgpu::graphite::GpuFinishedContext context,
+                                   skgpu::CallbackResult result, const skgpu::GpuStats &stats) {
     auto *release = static_cast<VulkanSwapchain::Release *>(context);
     release->destroySemaphore(release->device, release->semaphore, nullptr);
+    if (result == skgpu::CallbackResult::kSuccess) {
+      ++release->finished->count;
+      release->finished->lastGpuNanoseconds = stats.elapsedTime;
+    }
     delete release;
   };
   swapchain.acquired = VK_NULL_HANDLE;

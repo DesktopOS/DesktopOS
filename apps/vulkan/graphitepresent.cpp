@@ -137,10 +137,13 @@ int main(int, char *[], char *[]) {
   }
 
   // Per frame: waiting for an image, recording the drawing, and presenting, which runs the drawing
-  // and returns once the image is on the screen; and the time from one present's return to the
-  // next.
-  std::vector<long long> acquiring, recording, presenting, intervals;
+  // and returns once the image is on the screen; the time from one present's return to the next;
+  // and, where the device can time it, how long the drawing took on the GPU, which presenting
+  // includes along with waiting for the flip.
+  std::vector<long long> acquiring, recording, presenting, intervals, drawing;
   long long first = 0;
+  long long firstDrawn = -1;
+  uint64_t finished = 0;
   auto last = Clock::now();
   auto begun = last;
   for (int frame = 0; frame < kFrames; ++frame) {
@@ -167,10 +170,25 @@ int main(int, char *[], char *[]) {
     auto interval = std::chrono::duration_cast<std::chrono::microseconds>(now - last).count();
     last = now;
 
+    // Only a frame whose finish present() has already seen is timed. Any other is skipped, since
+    // the time reported would be an earlier frame's.
+    long long drawn = -1;
+    if (display->timesFrames()) {
+      auto frames = display->finishedFrames();
+      if (frames.count == finished + 1) {
+        drawn = static_cast<long long>(frames.lastGpuNanoseconds / 1000);
+      }
+      finished = frames.count;
+    }
+
     // The first frame compiles each pipeline, so it is reported on its own.
     if (!frame) {
       first = acquired + recorded + presented;
+      firstDrawn = drawn;
       continue;
+    }
+    if (drawn >= 0) {
+      drawing.push_back(drawn);
     }
     acquiring.push_back(acquired);
     recording.push_back(recorded);
@@ -185,5 +203,20 @@ int main(int, char *[], char *[]) {
   report("acquiring", acquiring);
   report("recording", recording);
   report("presenting", presenting);
+  if (!display->timesFrames()) {
+    printf("  drawing on the GPU: not timed; the device cannot time its work\n");
+  } else {
+    if (firstDrawn >= 0) {
+      printf("  drawing on the GPU, the first frame: %lld us\n", firstDrawn);
+    }
+    char label[64];
+    snprintf(label, sizeof(label), "drawing on the GPU (%zu of %d timed)", drawing.size(),
+             kFrames - 1);
+    if (drawing.empty()) {
+      printf("  %s\n", label);
+    } else {
+      report(label, drawing);
+    }
+  }
   return 0;
 }

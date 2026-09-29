@@ -90,6 +90,20 @@ public:
   // which the image is no longer acquired either way.
   bool present();
 
+  // Whether the device can time a frame's drawing on the GPU.
+  bool timesFrames() const;
+
+  // The frames whose drawing has finished on the GPU, and how long the last of them took there in
+  // nanoseconds: from the start of its commands to their end, not counting waits before them. The
+  // time is zero where timesFrames() is false. A frame is counted once present() or a later call
+  // learns it has finished; with the DesktopOS window-system code, that is by the time its own
+  // present() returns.
+  struct FinishedFrames {
+    uint64_t count = 0;
+    uint64_t lastGpuNanoseconds = 0;
+  };
+  FinishedFrames finishedFrames() const;
+
 private:
   VulkanDisplay(VulkanContext &context, SkISize size);
 
