@@ -8,6 +8,7 @@
 #include <skia/vulkan.h>
 
 #include "include/gpu/graphite/vk/VulkanGraphiteContext.h"
+#include "include/gpu/graphite/vk/VulkanGraphiteTypes.h"
 #include "src/gpu/GpuTypesPriv.h"
 #include "src/gpu/vk/vulkanmemoryallocator/VulkanMemoryAllocatorPriv.h"
 
@@ -22,5 +23,9 @@ std::unique_ptr<skgpu::graphite::Context>
 makeGraphiteContext(const skgpu::VulkanBackendContext &context,
                     const skgpu::graphite::ContextOptions &options) {
   return skgpu::graphite::ContextFactory::MakeVulkan(context, options);
+}
+
+skgpu::graphite::BackendSemaphore makeVulkanSemaphore(VkSemaphore semaphore) {
+  return skgpu::graphite::BackendSemaphores::MakeVulkan(semaphore);
 }
 } // namespace desktop::skia

@@ -29,11 +29,12 @@ choices are part of the measured configuration, not a claim of optimal tuning.
 entry points are supplied through `VulkanBackendContext`; the library does not require
 a Vulkan loader merely to load or create a raster surface.
 
-[vulkan.cpp](vulkan.cpp), compiled into `libskia.so`, exports two functions declared in
+[vulkan.cpp](vulkan.cpp), compiled into `libskia.so`, exports the functions declared in
 [skia/vulkan.h](../../user-include/skia/vulkan.h). Skia's VMA allocator factory is private,
-and `ContextFactory::MakeVulkan`, although declared `SK_API`, is defined in a file that
-never includes that declaration, so hidden visibility keeps it out of the export table.
-The [drawing library's Vulkan context](../../library/drawing/README.md#vulkan) uses both.
+and `ContextFactory::MakeVulkan` and `BackendSemaphores::MakeVulkan`, although declared
+`SK_API`, are defined in files that never include those declarations, so hidden visibility
+keeps them out of the export table. The
+[drawing library's Vulkan context](../../library/drawing/README.md#vulkan) uses them.
 Host tests use the same CPU sources, with the host allocator and C++ runtime.
 On macOS only the allocator source uses the upstream macOS capacity query.
 

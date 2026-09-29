@@ -8,6 +8,7 @@
 #pragma once
 
 #include "include/core/SkRefCnt.h"
+#include "include/gpu/graphite/BackendSemaphore.h"
 #include "include/gpu/graphite/Context.h"
 #include "include/gpu/graphite/ContextOptions.h"
 #include "include/gpu/vk/VulkanBackendContext.h"
@@ -26,4 +27,8 @@ makeVulkanMemoryAllocator(const skgpu::VulkanBackendContext &context);
 SK_API std::unique_ptr<skgpu::graphite::Context>
 makeGraphiteContext(const skgpu::VulkanBackendContext &context,
                     const skgpu::graphite::ContextOptions &options);
+
+// skgpu::graphite::BackendSemaphores::MakeVulkan, unexported for the same reason: a semaphore for
+// InsertRecordingInfo to wait on or signal.
+SK_API skgpu::graphite::BackendSemaphore makeVulkanSemaphore(VkSemaphore semaphore);
 } // namespace desktop::skia

@@ -13,6 +13,9 @@
   frames through `VK_KHR_display` at 1920x1080 in 1989 ms, 16.6 to 16.7 ms apart after the
   first (median 16.6 ms), one a frame at 60 Hz. See the
   [Mesa port](../ports/mesa/README.md#presenting).
+- Phase 4 written: `drawing::VulkanDisplay` presents Graphite surfaces drawn into swapchain
+  images, and `graphitepresent` times compositor-shaped frames through it (see the
+  [drawing library](../library/drawing/README.md#presenting)); awaiting the laptop.
 
 Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and

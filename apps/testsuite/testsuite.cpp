@@ -5021,12 +5021,14 @@ static int useVulkan() {
   return failures;
 }
 
-// Runs vkpresent, which takes the screen through VK_KHR_display and presents 120 cleared frames.
+// Runs a program that takes the screen through VK_KHR_display and presents frames, and logs what it
+// printed.
 //
-// Where the AMD GPU drives the display every frame must be presented; anywhere else vkpresent must
-// say there is no display to present to. Its output is a few lines, logged either way, so the kept
-// log of a hardware run records the frame timing. See drivers/presentation-proposal.md.
-static int useVulkanPresentation() {
+// Where the AMD GPU drives the display every frame must be presented, and the program exits 0;
+// anywhere else it must say there is no display to present to, and exit 2. Its output is a few
+// lines, logged either way, so the kept log of a hardware run records the frame timing. See
+// drivers/presentation-proposal.md.
+static int runPresenter(const char *program) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   auto presents = gpu != nullptr;
   desktop_gpu_close(gpu);
@@ -5056,7 +5058,7 @@ static int useVulkanPresentation() {
   transport.start();
 
   long code = -1;
-  executor.spawn(redirectedLauncher(executor, loader, "vkpresent", output.second.release(),
+  executor.spawn(redirectedLauncher(executor, loader, program, output.second.release(),
                                     errors.second.release(), code, failures));
   executor.run();
   desktop::base::handleClose(channel);
@@ -5071,19 +5073,26 @@ static int useVulkanPresentation() {
     auto end = text.find('\n', start);
     end = (end == std::string::npos) ? text.size() : end;
     if (failures) {
-      desktop::base::logError("vkpresent | %.*s", static_cast<int>(end - start),
+      desktop::base::logError("%s | %.*s", program, static_cast<int>(end - start),
                               text.data() + start);
     } else {
-      desktop::base::logInfo("vkpresent | %.*s", static_cast<int>(end - start),
+      desktop::base::logInfo("%s | %.*s", program, static_cast<int>(end - start),
                              text.data() + start);
     }
     start = end + 1;
   }
   if (failures) {
-    desktop::base::logError("vkpresent exited with %ld, expecting %ld.", code, expected);
+    desktop::base::logError("%s exited with %ld, expecting %ld.", program, code, expected);
   }
   return failures;
 }
+
+// vkpresent: 120 swapchain images cleared to a new color each, through Mesa's WSI alone.
+static int useVulkanPresentation() { return runPresenter("vkpresent"); }
+
+// graphitepresent: compositor-shaped frames drawn with Skia Graphite through
+// drawing::VulkanDisplay.
+static int useGraphitePresentation() { return runPresenter("graphitepresent"); }
 
 // Both ends of the child's streams, closed from their own task rather than inside the handler
 // requesting it, since the read that requested it is still unwinding there.
@@ -17188,6 +17197,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVulkanPresentation", useVulkanPresentation)) {
+    return result;
+  }
+  if (auto result = runTest("useGraphitePresentation", useGraphitePresentation)) {
     return result;
   }
   if (auto result = runTest("amdgpu presentation", presentOnAmdGpu)) {

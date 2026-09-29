@@ -42,12 +42,40 @@ device on the first Vulkan 1.1 physical device with a graphics queue, and a Skia
 context on it. It opens `libvulkan.so.1` only when created, so CPU-only programs never
 load the loader. Skia chooses the instance extensions and device features it can use.
 Memory comes from Skia's VMA-based allocator. Creation fails with a reason when there is
-no loader, instance or device, which is the answer on every machine without a Venus GPU.
+no loader, instance or device, which is the answer on every machine without a Venus GPU or
+the laptop's AMD GPU.
 
 Drawing goes through a Graphite `Recorder` and `SkSurfaces::RenderTarget`. `readPixels`
 inserts the recorder's work, reads a surface back and waits for the GPU; it exists for
-tests and measurement. Nothing presents a Graphite surface yet, and the context is not
-thread-safe.
+tests and measurement. The context is not thread-safe.
+
+### Presenting
+
+A context created with `VulkanContext::Use::kDisplay` also enables `VK_KHR_surface` and
+`VK_KHR_display` on the instance and `VK_KHR_swapchain` on the device where they are
+offered, and prefers a device that reports a display. Without them it still draws
+offscreen. [`drawing::VulkanDisplay`](../../user-include/drawing/vulkan.h) then takes the
+first display in its first mode on plane 0, which is what the
+[Mesa port's WSI](../../ports/mesa/README.md#presenting) offers where the AMD GPU drives
+the screen. `open` fails with a reason anywhere else, including under Venus, which offers
+the extension with no display.
+
+The swapchain has the surface's minimum image count, at least two, in
+`B8G8R8A8_UNORM` with FIFO presentation. Each image is wrapped once as a Graphite surface on
+a recorder the display owns. A frame is `acquire`, drawing on the surface it returns, then
+`present`: this snaps the recording and inserts it waiting on a semaphore the acquisition
+signals, moving the image to `PRESENT_SRC_KHR` and signaling a semaphore per image, then
+submits and calls `vkQueuePresentKHR` on the context's one queue. A new acquire semaphore
+is made each frame and destroyed from Graphite's finished callback, as Skia's own window
+code does, so none is reused while a wait on it may be pending. With the DesktopOS WSI,
+`present` returns once the image is on the screen, so drawing the next frame does not
+overlap waiting for this one. The display must be destroyed before its context.
+
+[graphitepresent](../../apps/vulkan/graphitepresent.cpp), run by the suite, draws a
+compositor-shaped frame through it: a full-screen gradient, and three moving windows, each
+a shadow, a frame and a title bar around one GPU-resident 800x600 image drawn at scales 1,
+1.25 and 0.75. It reports the time between presents and the time spent acquiring,
+recording and presenting.
 
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the

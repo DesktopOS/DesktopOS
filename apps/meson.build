@@ -321,6 +321,14 @@ program_schemas += {'vkpresent': ['service_registry', 'console', 'logger']}
 program_extra_flags += {'vkpresent': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkpresent']
 
+# Takes the screen through drawing::VulkanDisplay and presents a compositor-shaped frame drawn with
+# Skia Graphite each frame, timing each part.
+program_sources += {'graphitepresent': files('vulkan/graphitepresent.cpp')}
+program_schemas += {'graphitepresent': ['service_registry', 'console', 'logger']}
+program_libraries += {'graphitepresent': ['skia', 'drawing']}
+program_extra_flags += {'graphitepresent': skia_public_flags}
+app_programs += ['graphitepresent']
+
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
