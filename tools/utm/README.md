@@ -6,7 +6,7 @@ copy and CocoaSpice viewer in the selected build directory. It does not modify t
 installed application. The build-local render-server copy tracks the bundled
 binary's content so an application upgrade refreshes it.
 
-The host path uses `virtio-gpu-gl-pci` with Venus, blob resources and a 1 GiB host
+The host path uses `virtio-gpu-gl-pci` with Venus, blob resources and a 1 GB host
 memory aperture. QEMU sends display updates through a local SPICE socket. The
 viewer imports CocoaSpice's IOSurface updates and presents them with Metal. A
 headless run starts the same GPU and renderer but omits the viewer.

@@ -81,7 +81,7 @@ void unmapIoSpace(void *address);
 
 // size_t rather than unsigned, because it is used in masks against physical addresses. A 32-bit
 // `~(kPageSize - 1)` is 0xfffff000, which zero-extends against a 64-bit address and clears
-// everything above bit 31, turning a frame above 4 GiB into a different, real page.
+// everything above bit 31, turning a frame above 4 GB into a different, real page.
 constexpr size_t kPageSize = 0x1000;
 
 // A level 3 entry with the page size bit set maps this much memory directly
@@ -95,12 +95,12 @@ constexpr uint64_t kLargePageSize = 0x40000000;
 constexpr uint64_t kMediumPageSize = 0x200000;
 
 // Global, non-executable direct map at kDirectMapBase + physical address, in level-4 slot 510. A
-// gigabyte fully covered by a memory region uses one 1 GiB mapping, a gigabyte with no memory is
-// left unmapped, and a gigabyte containing a region boundary uses 2 MiB entries ending within 2 MiB
+// gigabyte fully covered by a memory region uses one 1 GB mapping, a gigabyte with no memory is
+// left unmapped, and a gigabyte containing a region boundary uses 2 MB entries ending within 2 MB
 // of the boundary. Only use addresses the page database knows about.
 constexpr uintptr_t kDirectMapBase = 0xffffff0000000000;
 
-// 1 GiB of address space for what boot must map before the pool exists, namely the firmware
+// 1 GB of address space for what boot must map before the pool exists, namely the firmware
 // framebuffer used by the kernel console. Below the pool at 0xfffffe8000000000 and clear of the
 // direct map. Mapped with mapPageRange from machineMapEarlyDevices while the kernel's tables are
 // being built.
@@ -123,7 +123,7 @@ inline bool isUserRange(const void *address, size_t length) {
   return (length <= kUserAddressLimit) && (start <= kUserAddressLimit - length);
 }
 
-// Kernel virtual pool: reservations round up to a power of two within a 1 GiB arena.
+// Kernel virtual pool: reservations round up to a power of two within a 1 GB arena.
 // reserveMapping reserves addresses; commitPages backs a portion with physical memory.
 // allocatePool does both. Free by the reservation's starting address; its size is
 // recorded by the allocator. Freeing an interior or invalid address panics.
@@ -145,7 +145,7 @@ constexpr size_t kUserStackSize = size_t{8} * 0x1000;
 // the arena of the one process it starts, since it places that image outside the reservation
 // system; a user-mode loader gets the whole lower half above this.
 //
-// The first 64 KiB are excluded, not just the first page, so a null pointer plus a structure offset
+// The first 64 KB are excluded, not just the first page, so a null pointer plus a structure offset
 // or array index still faults.
 constexpr uintptr_t kUserArenaStart = 0x10000;
 
@@ -153,7 +153,7 @@ constexpr uintptr_t kUserArenaStart = 0x10000;
 //
 // Both are unsigned; the caller knows which direction they apply. Tables are reported separately
 // because they are only freed with the address space: an unmapped range leaves its tables for the
-// next mapping in the same 2 MiB.
+// next mapping in the same 2 MB.
 struct PageTableChange {
   uint64_t pages;
   uint64_t tables;
@@ -264,8 +264,8 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
 physaddr_t userPhysicalAddress(physaddr_t root, void *address);
 
 // Physical buddy allocator. An order requests 2^order contiguous pages aligned to
-// that size, up to 4 MiB. Larger orders panic. `limit` is enforced per region;
-// regions split at 4 GiB to support that DMA boundary. Zeroing occurs after the
+// that size, up to 4 MB. Larger orders panic. `limit` is enforced per region;
+// regions split at 4 GB to support that DMA boundary. Zeroing occurs after the
 // block leaves the allocator lock.
 constexpr unsigned kMaxAllocationOrder = 10;
 constexpr physaddr_t kNoAddressLimit = ~physaddr_t{0};

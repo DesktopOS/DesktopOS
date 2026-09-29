@@ -13,7 +13,7 @@
 namespace desktop::kernel {
 namespace {
 
-// An address with no memory on any machine we run on: 16 TiB, beyond the page database and within
+// An address with no memory on any machine we run on: 16 TB, beyond the page database and within
 // both architectures' physical address width, so it is a hole rather than an invalid value.
 constexpr physaddr_t kNotMemory = physaddr_t{1} << 44;
 
@@ -122,7 +122,7 @@ void pagesetSelfTest() {
   checkContiguous(bytesInOrder(kMaxAllocationOrder), kNoAddressLimit);
   checkScatter(size_t{5} * kPageSize + 1, kNoAddressLimit);
 
-  // Below 4 GiB, where the regions are split so the limit is exact.
+  // Below 4 GB, where the regions are split so the limit is exact.
   checkContiguous(size_t{2} * kPageSize, physaddr_t{1} << 32);
   checkScatter(size_t{3} * kPageSize, physaddr_t{1} << 32);
 

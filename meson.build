@@ -1412,7 +1412,7 @@ endif
 
 if machine != 'pc'
   # The kernel, wrapped in the arm64 boot header the flat image protocol requires. The addresses are
-  # the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MiB above it,
+  # the two the linker script fixes: RAM starts at 0x40000000 and the kernel loads 1.5 MB above it,
   # leaving the megabyte between for the header and padding. See the script for why the kernel is
   # wrapped rather than built in this format.
   arm64_image = custom_target(
@@ -1441,7 +1441,7 @@ boot_disk_command = [
   mkfatimage_tool,
   '--output',
   '@OUTPUT@',
-  # The whole disk: 1 MiB before the partition for the table, then the partition. The size keeps the
+  # The whole disk: 1 MB before the partition for the table, then the partition. The size keeps the
   # volume above the FAT32 minimum; below about 33 MB the same layout is a FAT16 volume, which a
   # strict reader rightly rejects. See tools/mkfatimage.py.
   '--size',

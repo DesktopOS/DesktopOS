@@ -227,8 +227,8 @@ private:
   // reason.
   std::vector<std::pair<Inode, std::unique_ptr<Object>>> objects_;
 
-  // The whole free-space map and the next allocation position. One bit per block: 2 KiB for a 64
-  // MiB volume, so holding it costs less than reading a page of it.
+  // The whole free-space map and the next allocation position. One bit per block: 2 KB for a 64
+  // MB volume, so holding it costs less than reading a page of it.
   std::vector<uint8_t> freeMap_;
   uint64_t cursor_ = 0;
 

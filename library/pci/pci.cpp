@@ -128,7 +128,7 @@ bool Function::programOneVector(volatile uint8_t *const *bars, uint64_t address,
     auto control = read16(capability, kMsiControl);
     auto is64Bit = (control & kMsi64Bit) != 0;
     if (!is64Bit && (address >> 32)) {
-      reason = "only 32-bit MSI, but the interrupt target is above 4 GiB";
+      reason = "only 32-bit MSI, but the interrupt target is above 4 GB";
       return false;
     }
 

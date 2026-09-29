@@ -566,10 +566,10 @@ private:
       co_return false;
     }
 
-    // Memory page size 4 KiB, the only one the pool is laid out for, which every controller
+    // Memory page size 4 KB, the only one the pool is laid out for, which every controller
     // supports unless its minimum is larger.
     if ((capabilities >> 48) & 0xf) {
-      reason = "the controller's smallest memory page is larger than 4 KiB";
+      reason = "the controller's smallest memory page is larger than 4 KB";
       co_return false;
     }
 
@@ -640,7 +640,7 @@ private:
     }
 
     if ((shift < 9) || (shift > 12) || !capacity_) {
-      reason = "the namespace's block size is not between 512 bytes and 4 KiB";
+      reason = "the namespace's block size is not between 512 bytes and 4 KB";
       co_return false;
     }
     blockSize_ = 1u << shift;

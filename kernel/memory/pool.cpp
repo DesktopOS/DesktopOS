@@ -14,7 +14,7 @@
 
 namespace desktop::kernel {
 
-// Buddy allocator for 1 GiB of kernel virtual address space at kPoolBase.
+// Buddy allocator for 1 GB of kernel virtual address space at kPoolBase.
 // Free blocks use bitmaps because unmapped addresses cannot store free-list links.
 // Requests round up to a power of two; physical pages are committed separately.
 

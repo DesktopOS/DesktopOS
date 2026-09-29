@@ -15,7 +15,7 @@
 
 namespace desktop::amdgpu {
 
-// The PSP's kernel-mode ring, as amdgpu_psp.c and psp_v10_0.c drive it. A command is a 1 KiB buffer
+// The PSP's kernel-mode ring, as amdgpu_psp.c and psp_v10_0.c drive it. A command is a 1 KB buffer
 // the PSP reads and answers in place; a 64-byte ring frame points at it and at a fence, a dword the
 // PSP sets to the frame's value once the command is done. All three live in the carve-out, which
 // the PSP reaches by GPU address.

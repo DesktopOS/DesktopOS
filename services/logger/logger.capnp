@@ -47,7 +47,7 @@ interface Logger {
   # covers the caller's own earlier writes. Programs call it through logSync in <base/log.h>.
   sync @4 () -> ();
 
-  # Reads up to 16 KiB of the kernel's current log ring. `position` is a byte offset since boot;
+  # Reads up to 16 KB of the kernel's current log ring. `position` is a byte offset since boot;
   # start is later when older bytes were overwritten. Continue at start + data.size. An empty
   # result means there are no newer bytes yet. This includes kernel diagnostics and direct debug
   # port writes as well as lines accepted by the Logger; it is independent of keeplog=1.

@@ -31,7 +31,7 @@ bool failed(SystemCallError error) { return error != SystemCallError::kSuccess; 
 
 int errorOf(SystemCallError error) { return static_cast<int>(error); }
 
-// Default stack size when none is requested: upstream's default, and the same 2 MiB glibc and musl
+// Default stack size when none is requested: upstream's default, and the same 2 MB glibc and musl
 // use.
 constexpr size_t kDefaultStackSize = 0x200000;
 constexpr size_t kPageSize = 0x1000;

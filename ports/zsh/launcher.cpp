@@ -112,7 +112,7 @@ private:
 };
 
 // The middle of a pipeline is a Stream service, not a kernel object. A write stays pending while
-// the 64 KiB buffer is full, and a read while it is empty. Those pending calls provide
+// the 64 KB buffer is full, and a read while it is empty. Those pending calls provide
 // backpressure, so neither child outruns the other and the shell never needs to clone itself to
 // wait on both sides.
 class PipeStream : public ServedStream {

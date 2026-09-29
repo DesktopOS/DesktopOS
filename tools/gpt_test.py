@@ -59,7 +59,7 @@ class MasterBootRecordTest(unittest.TestCase):
 
 
 class GuidPartitionTableTest(unittest.TestCase):
-    # A 64 MiB disk with the partition at the usual megabyte, which is what the boot disk is.
+    # A 64 MB disk with the partition at the usual megabyte, which is what the boot disk is.
     SECTORS = 131072
     FIRST = 2048
 

@@ -584,7 +584,7 @@ private:
     // Every pointer this driver programs (the device context array, both rings, the scratchpad
     // array, each device context and every transfer buffer) is 64 bits. A controller without this
     // capability latches the low 32 bits and requires the upper half to be zero, so it would
-    // silently DMA a pool above 4 GiB to the wrong address. Refusing is the only correct option;
+    // silently DMA a pool above 4 GB to the wrong address. Refusing is the only correct option;
     // see the same check in drivers/ahci.
     if (!wide_ && ((poolAddress_ + kDmaPoolSize) > 0x100000000ull)) {
       reason = "the controller addresses 32 bits and its memory is above four gigabytes";
@@ -608,7 +608,7 @@ private:
       return false;
     }
     if (!(read32(operational_, kOperationalPageSize) & 1)) {
-      reason = "the controller does not support 4 KiB pages";
+      reason = "the controller does not support 4 KB pages";
       return false;
     }
 

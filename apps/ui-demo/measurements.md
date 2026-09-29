@@ -12,12 +12,12 @@ The measurements do not predict GPU performance or the cost of a complete toolki
 
 ## Configuration and scope
 
-The host is an Apple M1 Pro (10 CPU cores, 16 GiB RAM), macOS 26.6.2. Native tests
+The host is an Apple M1 Pro (10 CPU cores, 16 GB RAM), macOS 26.6.2. Native tests
 use Apple clang 21.0.0; DesktopOS uses Homebrew clang 23.1.0. Both renderer paths
 and the host FreeType baseline use `-O3`. The target uses ThinLTO. Skia is pinned
 to milestone 149, with its [CPU configuration](../../ports/skia/README.md).
 
-QEMU 11.1.1 runs four vCPUs, 512 MiB RAM and a 2560×1920 display. The regular
+QEMU 11.1.1 runs four vCPUs, 512 MB RAM and a 2560×1920 display. The regular
 matrix uses TCG with Cortex-A72 or Core 2 Duo. `--hardware` selects the alternate
 emulated input devices, not GPU acceleration. Builds and QEMU runs initiated by
 this task were serial during measurement; the host was not otherwise isolated.
@@ -84,7 +84,7 @@ bytes at scale 240 and 38,185,688 at scale 180, excluding allocation rounding an
 resize transients. Final resident-page snapshots include those buffers, code,
 fonts and runtime; they are not heap peaks. Both modes load libskia, although the
 native path touches fewer of its pages. Additional Skia private memory in the
-listed runs is eight pages (32 KiB); that difference is not its total memory cost.
+listed runs is eight pages (32 KB); that difference is not its total memory cost.
 
 The paired offscreen benchmark uses one image: 2,436,840 bytes at 640×420/180 and
 4,324,320 at 640×420/240, including seven pixels of row padding. Neither renderer

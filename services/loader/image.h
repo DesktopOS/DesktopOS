@@ -25,7 +25,7 @@ namespace loader {
 inline constexpr size_t kPageSize = 0x1000;
 
 // The initial stack size, larger than the kernel's bootstrap stack: applications have ordinary call
-// chains, and zsh has individual command-lookup frames close to 32 KiB, so eight pages is not
+// chains, and zsh has individual command-lookup frames close to 32 KB, so eight pages is not
 // enough.
 inline constexpr size_t kStackSize = 256 * kPageSize;
 

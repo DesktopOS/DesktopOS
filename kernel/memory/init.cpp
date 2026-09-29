@@ -12,14 +12,14 @@
 
 namespace desktop::kernel::boot {
 
-// Physical memory the direct map can reach: one level 3 table of 1 GiB pages.
+// Physical memory the direct map can reach: one level 3 table of 1 GB pages.
 static constexpr physaddr_t kDirectMapLimit = countof(DirectMap3) * kLargePageSize;
 
 // Physical addresses at which ranges are split into separate regions.
 //
-// 4 GiB, so a request limited below it (as for a 32-bit DMA device) selects a region instead of
-// searching inside one. The split costs nothing: the allocator's largest block is 4 MiB and
-// self-aligned, so no block can straddle a boundary this coarse. A 16 MiB split for ISA DMA would
+// 4 GB, so a request limited below it (as for a 32-bit DMA device) selects a region instead of
+// searching inside one. The split costs nothing: the allocator's largest block is 4 MB and
+// self-aligned, so no block can straddle a boundary this coarse. A 16 MB split for ISA DMA would
 // be equally free if something needs it.
 static constexpr physaddr_t kRegionBoundaries[] = {0x100000000};
 
@@ -68,9 +68,9 @@ static bool regionsTouch(physaddr_t start, physaddr_t end) {
 // their owners also map uncached or write-combining. Two mappings of one page with different cache
 // types are architecturally undefined; syscall/vmar.cpp enforces the same rule for user mappings.
 //
-// A 2 MiB page is mapped if a region touches it at all, since every page the database hands out
+// A 2 MB page is mapped if a region touches it at all, since every page the database hands out
 // must be reachable through physicalAddressToVirtual and region edges are only page aligned. So an
-// alias of up to 2 MiB can remain at each end of a run of memory. Removing it entirely would need
+// alias of up to 2 MB can remain at each end of a run of memory. Removing it entirely would need
 // level 1 tables.
 static void initializeDirectMap() {
   for (size_t i = 0; i < countof(DirectMap3); ++i) {

@@ -118,7 +118,7 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     co_return false;
   }
 
-  // The whole free-space map. At one bit per block it is 2 KiB for a 64 MiB volume, so holding it
+  // The whole free-space map. At one bit per block it is 2 KB for a 64 MB volume, so holding it
   // costs less than reading a page of it, and an allocator that read the map on demand would put a
   // disk read inside every write fault.
   auto *map = co_await objectAt(reader, desktopfs::kObjectFreeMap);
@@ -823,7 +823,7 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
 
     // As many consecutive blocks as fit in the buffer and remain in the stream, in one transfer.
     // The writer lays streams down contiguously, so this is usually the rest of the stream; reading
-    // a block at a time cost a round trip per 4 KiB.
+    // a block at a time cost a round trip per 4 KB.
     uint64_t run = 1;
     auto covered = desktopfs::kBlockSize - (at % desktopfs::kBlockSize);
     while ((run < perRead) && (covered < length) && (index + run < object.blocks.size()) &&
@@ -1450,7 +1450,7 @@ base::Async<bool> DesktopFormat::verifySeal(Reader &reader) {
     }
 
     // A run of in-use blocks, read in one transfer: a sealed volume is read in full, and reading a
-    // block at a time would cost a round trip per 4 KiB of an install.
+    // block at a time would cost a round trip per 4 KB of an install.
     uint64_t run = 1;
     while ((run < perRead) && (block + run < superblock_.blockCount) && used(block + run)) {
       ++run;
@@ -1801,7 +1801,7 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
 base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
   (void)reader;
 
-  // A popcount of the in-memory map: no reads, and a 2 KiB walk for a 64 MiB volume.
+  // A popcount of the in-memory map: no reads, and a 2 KB walk for a 64 MB volume.
   uint64_t used = 0;
   for (auto byte : freeMap_) {
     used += static_cast<uint64_t>(__builtin_popcount(byte));

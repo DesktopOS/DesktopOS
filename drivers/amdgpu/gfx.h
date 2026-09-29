@@ -25,7 +25,7 @@ namespace desktop::amdgpu {
 class Graphics final : public CommandRing {
 public:
   struct Memory {
-    // The ring, a power-of-two number of bytes between 1 KiB and 512 KiB.
+    // The ring, a power-of-two number of bytes between 1 KB and 512 KB.
     CarveOutRange ring;
     // Where the CP writes its read pointer, and where this class's fences land.
     CarveOutRange writeback;

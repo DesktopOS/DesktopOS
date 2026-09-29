@@ -55,7 +55,7 @@ struct RamDiskTrailer {
 };
 
 // Where application processors start. INIT-SIPI starts them in real mode, which can only address
-// the first megabyte, so the trampoline is below 1 MiB at the address kernel/arch/x86_64/startup.S
+// the first megabyte, so the trampoline is below 1 MB at the address kernel/arch/x86_64/startup.S
 // is assembled for and kernel/arch/x86_64/boot_tables.cpp reserves.
 //
 // Defined here because the loader must claim these pages before exiting boot services. Firmware may

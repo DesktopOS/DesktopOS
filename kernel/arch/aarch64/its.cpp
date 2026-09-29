@@ -297,7 +297,7 @@ bool initializeMessageInterruptController(physaddr_t registers, physaddr_t redis
   write64(Registers, kCommandQueueBase, queueBase);
   write64(Registers, kCommandWriter, 0);
 
-  // IDbits=13 means 14-bit INTIDs, enough for LPIs 8192 through 8223. Both tables are 64 KiB
+  // IDbits=13 means 14-bit INTIDs, enough for LPIs 8192 through 8223. Both tables are 64 KB
   // aligned because PENDBASER requires it; the property table only needs a byte per LPI but is
   // overallocated to share the same lifetime.
   auto propertyPhysical = allocateAligned(kTablePageSize);

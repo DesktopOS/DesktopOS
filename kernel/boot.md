@@ -229,7 +229,7 @@ the program, and `sysinstall --help` lists its options.
 
 The disk is prepared once, from Linux when it is shared with Linux as the
 laptop's SSD is. A system slot is a GPT partition named `DesktopOS System`, at
-least as large as the system volume (64 MiB today), with anything or nothing in
+least as large as the system volume (64 MB today), with anything or nothing in
 it; make two:
 
 ```sh

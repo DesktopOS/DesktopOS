@@ -30,7 +30,7 @@ constexpr size_t kBufferBytes = 64 * 1024;
 // Raw bytes per port line, so each line is about a kilobyte of base64.
 //
 // A flush is many lines because debugWrite holds a spinlock at high interrupt level for the whole
-// call, and one call carrying 60 KiB would hold it far too long. Lines must be whole, since the
+// call, and one call carrying 60 KB would hold it far too long. Lines must be whole, since the
 // lock is what keeps lines from interleaving with other processors', and a line split across calls
 // could not be reassembled.
 constexpr size_t kBlockBytes = 768;

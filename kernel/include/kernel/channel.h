@@ -26,7 +26,7 @@ typedef boost::intrusive_ptr<Channel> ChannelRef;
 // One queued message.
 //
 // The payload is a plain allocation rather than a vector because it is written once and read once:
-// resize would zero up to 64 KiB just before the copy from user space overwrites it. Messages are
+// resize would zero up to 64 KB just before the copy from user space overwrites it. Messages are
 // moved onto and off the queue, never copied, so the bytes cross the user/kernel boundary once in
 // each direction.
 struct ChannelMessage {

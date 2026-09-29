@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Rasterise one font into the kernel console's 8x16 glyph table.
 
-Run by hand, with the output committed: the kernel needs 1.5 KiB of glyphs and should not need a
+Run by hand, with the output committed: the kernel needs 1.5 KB of glyphs and should not need a
 font engine to build. Provenance is recorded in fonts/README.md, beside the fonts.
 
     tools/mkconsolefont.py --output kernel/kernel/console_font.cpp

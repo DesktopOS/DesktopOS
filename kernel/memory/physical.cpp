@@ -17,7 +17,7 @@ MemoryRegion Regions[kMaxRegions];
 size_t RegionCount;
 bool PageMagazinesEnabled;
 
-// Pages held back for MemoryReserve: 4 MiB, enough for a few kernel heap slabs and some page tables
+// Pages held back for MemoryReserve: 4 MB, enough for a few kernel heap slabs and some page tables
 // so an out-of-memory kill can run every destructor a process holds, and negligible on the smallest
 // machine we boot.
 //
@@ -181,7 +181,7 @@ static physaddr_t takeBlock(unsigned order, physaddr_t limit, bool reserve) {
   }
 
   // Highest region first, keeping low memory for requests that can only use it: devices limited to
-  // 4 GiB, and on a PC the 640 KiB below the first hole, the only memory a processor coming out of
+  // 4 GB, and on a PC the 640 KB below the first hole, the only memory a processor coming out of
   // reset can address.
   for (auto i = RegionCount; i--;) {
     auto &region = Regions[i];
@@ -408,7 +408,7 @@ void freePage(physaddr_t address) {
   }
 
   // Single pages go to this processor's magazine. Larger blocks are coalesced immediately, since a
-  // magazine holding 4 MiB would keep it from every other processor.
+  // magazine holding 4 MB would keep it from every other processor.
   //
   // cachePage refuses pages this processor may not take, so a double free reaches the panic below
   // rather than being cached again.

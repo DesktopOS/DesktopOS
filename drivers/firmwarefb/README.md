@@ -110,7 +110,7 @@ on hardware. QEMU's old ATI device should not determine that architecture.
 ## Validation
 
 On 2026-09-10, all system tests passed with each command below using the default
-512 MiB, four-CPU QEMU configurations:
+512 MB, four-CPU QEMU configurations:
 
 ```sh
 tools/run.py test x86_64 --headless

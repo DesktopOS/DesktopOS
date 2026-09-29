@@ -92,7 +92,7 @@ constexpr uint32_t kGptMaxEntrySize = 128;
 
 // The block sizes whose partition tables are read. Both tables count in the device's own blocks, so
 // the MBR is the first 512 bytes of block 0, the GPT header begins block 1 and its array block 2;
-// 512 and 4096 are the sizes disks are made with, NVMe namespaces formatted for 4 KiB included.
+// 512 and 4096 are the sizes disks are made with, NVMe namespaces formatted for 4 KB included.
 constexpr uint32_t kSmallestBlock = 512;
 constexpr uint32_t kLargestBlock = 4096;
 
@@ -159,7 +159,7 @@ std::string gptName(const uint8_t *from) {
   return text;
 }
 
-// The standard CRC-32 a GPT uses for its header and entry array, computed bitwise: it covers 17 KiB
+// The standard CRC-32 a GPT uses for its header and entry array, computed bitwise: it covers 17 KB
 // once per disk at boot, so a lookup table would cost more than it saves.
 uint32_t checksum(const uint8_t *from, size_t size) {
   uint32_t value = 0xffffffff;

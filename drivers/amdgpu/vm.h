@@ -18,7 +18,7 @@ namespace desktop::amdgpu {
 
 // A process address space's page tables in GMC 9's four-level format, as amdgpu lays them out on
 // Raven and Picasso: a root directory (PDB2) over bits 47-39 of the address, directories over bits
-// 38-30 (PDB1) and 29-21 (PDB0), and page tables over bits 20-12, each a 4 KiB page of 512 64-bit
+// 38-30 (PDB1) and 29-21 (PDB0), and page tables over bits 20-12, each a 4 KB page of 512 64-bit
 // entries. A directory entry holds the next table's physical address and its valid bit; a page
 // table entry holds a page's physical address and its permissions and memory type (amdgpu_vm.h).
 // Tables are pages of the carve-out heap, as the hub reads them by physical address, and go back

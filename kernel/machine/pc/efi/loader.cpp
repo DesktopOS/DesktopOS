@@ -31,7 +31,7 @@ using kernel::boot::kBootInfoVersion;
 constexpr uint64_t kPageSize = 0x1000;
 
 // The kernel reads its BootInfo as `physical | 0xffffffff80000000` through the boot page tables,
-// whose only identity entry is one 1 GiB large page. A block above this faults on the kernel's
+// whose only identity entry is one 1 GB large page. A block above this faults on the kernel's
 // first access to it. See kernel/arch/x86_64/boot_tables.cpp.
 constexpr uint64_t kBootInfoAddressLimit = 0x40000000;
 

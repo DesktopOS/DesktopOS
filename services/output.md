@@ -52,7 +52,7 @@ or unwinder can prevent these later diagnostics from completing.
 
 ## Kept logs
 
-The kernel keeps the most recent 1 MiB written to the debug port: its own
+The kernel keeps the most recent 1 MB written to the debug port: its own
 diagnostics, every line the Logger kept, and what programs wrote there directly.
 `debugLogRead` in [debug.h](../common-include/base/system/debug.h) reads it by
 position, and requires the `read-log` right, which only the Logger holds.
@@ -72,7 +72,7 @@ no log to any volume. The Loader asks for this with `Logger.keep` as soon as the
 system volume is mounted, before the drivers the volume adds and before the
 initial program, and the Logger answers once the file is chosen and holds
 everything so far, so the file starts with the kernel's first line. New text is
-stored every second, at most 16 MiB per boot. A machine with no `/Home` keeps
+stored every second, at most 16 MB per boot. A machine with no `/Home` keeps
 nothing, and removing the home volume stops keeping for the rest of the boot.
 
 The file is written on a thread of its own in the Logger,

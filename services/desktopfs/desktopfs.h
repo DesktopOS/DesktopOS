@@ -78,7 +78,7 @@ constexpr size_t kLabelSize = 64;
 constexpr size_t kMaximumNameLength = 255;
 
 // The maximum tree depth, which stops a corrupt header from sending a walk through arbitrary block
-// contents. Four levels reach 16 TiB.
+// contents. Four levels reach 16 TB.
 constexpr uint32_t kMaximumLevels = 5;
 
 // The size of the volume's cryptographic digest in bytes.

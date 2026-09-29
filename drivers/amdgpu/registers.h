@@ -420,7 +420,7 @@ inline constexpr Register kPwrMiscCntlStatus{Block::kPwr, 0, 0x0183, "PWR_MISC_C
 inline constexpr uint32_t kPwrGfxRlcCgpgEnable = 0x00000001;
 
 // The graphics hub's side of the memory controller, reported to show what firmware left it set to.
-// Aperture addresses are in 256 KiB units.
+// Aperture addresses are in 256 KB units.
 inline constexpr Register kGcSystemApertureLow{Block::kGc, 0, 0x0985,
                                                "GC MC_VM_SYSTEM_APERTURE_LOW"};
 inline constexpr Register kGcSystemApertureHigh{Block::kGc, 0, 0x0986,
@@ -484,7 +484,7 @@ inline constexpr Register kGcInvalidateEng0RangeLo{Block::kGc, 0, 0x08c7,
 inline constexpr Register kGcInvalidateEng0RangeHi{Block::kGc, 0, 0x08c8,
                                                    "GC VM_INVALIDATE_ENG0_ADDR_RANGE_HI32"};
 
-// MMHUB 9.1 (mmhub_9_1_offset.h). Location fields are in 16 MiB units, 24 bits wide.
+// MMHUB 9.1 (mmhub_9_1_offset.h). Location fields are in 16 MB units, 24 bits wide.
 inline constexpr Register kMcVmFbLocationBase{Block::kMmhub, 0, 0x082c, "MC_VM_FB_LOCATION_BASE"};
 inline constexpr Register kMcVmFbLocationTop{Block::kMmhub, 0, 0x082d, "MC_VM_FB_LOCATION_TOP"};
 inline constexpr Register kMmSystemApertureLow{Block::kMmhub, 0, 0x0831,
@@ -497,7 +497,7 @@ inline constexpr Register kMmVmContext0Cntl{Block::kMmhub, 0, 0x06c0, "MM VM_CON
 inline constexpr uint32_t kFbLocationMask = 0x00ffffff;
 
 // The rest of the MMHUB's VMID 0 setup, as mmhub_v1_0.c's gart_enable programs it
-// (mmhub_9_1_offset.h, mmhub_9_1_sh_mask.h). The AGP window is in 16 MiB units and the default
+// (mmhub_9_1_offset.h, mmhub_9_1_sh_mask.h). The AGP window is in 16 MB units and the default
 // and fault pages are page numbers.
 inline constexpr Register kMmAgpTop{Block::kMmhub, 0, 0x082e, "MM MC_VM_AGP_TOP"};
 inline constexpr Register kMmAgpBot{Block::kMmhub, 0, 0x082f, "MM MC_VM_AGP_BOT"};

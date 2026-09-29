@@ -28,7 +28,7 @@ SystemCall SystemCallError debugWrite(const void *buffer, size_t length, size_t 
 SystemCall SystemCallError debugConsoleRelease();
 
 // Copies text the kernel kept of what was written to the debug port, starting at byte `position`
-// of everything written since boot. The kernel keeps the most recent 1 MiB.
+// of everything written since boot. The kernel keeps the most recent 1 MB.
 //
 // `start` receives the position of the first byte copied, which is later than `position` when the
 // bytes between were overwritten, and `copied` how many were copied: fewer than `capacity` only

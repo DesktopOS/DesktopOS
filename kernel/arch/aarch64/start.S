@@ -31,7 +31,7 @@
 .extern exceptionVectors
 .extern _init
 
-// TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space in each half, 4 KiB granules for both
+// TCR_EL1: T0SZ and T1SZ of 16 for a 48-bit address space in each half, 4 KB granules for both
 // (TG0 encodes that as 0 and TG1 as 2; mixing them up gives a working TTBR0 and a dead TTBR1), and
 // inner-shareable write-back walks. The physical address size is ORed in from ID_AA64MMFR0_EL1
 // below.

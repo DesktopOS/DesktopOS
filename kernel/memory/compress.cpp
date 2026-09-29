@@ -76,9 +76,9 @@ Spinlock StoreLock;
 // One list head per class; class zero is unused.
 physaddr_t Partial[kMaxClass + 1];
 
-// The compressor's working memory: 8 KiB of match table and 2 KiB of output.
+// The compressor's working memory: 8 KB of match table and 2 KB of output.
 //
-// Not on the stack, which is four pages with a guard page below: 10 KiB in one frame would leave
+// Not on the stack, which is four pages with a guard page below: 10 KB in one frame would leave
 // too little room for a fault's frames. Not allocated, because the store is reached from the fault
 // path and under a spinlock.
 //

@@ -220,7 +220,7 @@ Vmar::FaultAnswer Vmar::fault(uintptr_t page, bool write, bool fetch, bool allow
     // nothing to copy, so the address gets a new zero page.
     //
     // Allocated before any tables, so a table allocation failure does not leak it. Tables already
-    // built are left in place: they cost a page each, the next fault in the same 2 MiB reuses them,
+    // built are left in place: they cost a page each, the next fault in the same 2 MB reuses them,
     // and destroyUserAddressSpace frees them.
     physical = allocatePage(true);
   } else if (record.kind == Kind::kPageset) {

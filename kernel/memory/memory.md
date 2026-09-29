@@ -81,7 +81,7 @@ kernels return `kNoCall`. It is declared in both so later call numbers do not sh
 
 ## The reserve
 
-[reserve.cpp](reserve.cpp) keeps `kReservedPages` (4 MiB, in
+[reserve.cpp](reserve.cpp) keeps `kReservedPages` (4 MB, in
 [physical.cpp](physical.cpp)) back from ordinary allocation. Only a thread inside a
 `MemoryReserve::Region` may take those pages; every other request fails once free
 memory reaches the reserve.
@@ -187,27 +187,27 @@ point.
 provides. `normalizeRanges` page-aligns, sorts, merges and clamps them to what the
 direct map can reach; `splitRanges` then splits them at `kRegionBoundaries`.
 
-There is one boundary, at 4 GiB. Devices that address 32 bits need memory below it,
+There is one boundary, at 4 GB. Devices that address 32 bits need memory below it,
 and splitting there makes such a request a choice of region rather than a search
 inside one. `pagesetCreateContiguous` and `pagesetCreateScatter` both take an
 `addressLimit` served this way, and Device Manager limits every device DMA pool with
 it. Otherwise `takeBlock` allocates from the highest region first, keeping low memory
 for requests that need it.
 
-The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GiB. A
-gigabyte fully covered by a region is one 1 GiB entry, and a gigabyte no region touches
+The direct map at `kDirectMapBase` occupies level-4 slot 510 and reaches 512 GB. A
+gigabyte fully covered by a region is one 1 GB entry, and a gigabyte no region touches
 is left unmapped, so the map does not cover the 32-bit MMIO hole (the local APIC and
 firmware framebuffer, which their owners map uncached or write-combining). A gigabyte a
-region only partly covers is mapped with 2 MiB entries that stop within 2 MiB of the
-region's edge, so an alias of up to 2 MiB can remain at each end of a run of memory.
+region only partly covers is mapped with 2 MB entries that stop within 2 MB of the
+region's edge, so an alias of up to 2 MB can remain at each end of a run of memory.
 Removing it entirely would need level 1 tables.
 
 ## Physical addresses
 
 Physical addresses are `physaddr_t`, which is 64-bit, and so is `kPageSize`. A mask
 built from a 32-bit page size is `0xfffff000`, which zero-extends against a 64-bit
-address and turns any frame above 4 GiB into a different, real page. See `alignDown` in
+address and turns any frame above 4 GB into a different, real page. See `alignDown` in
 [runtime.h](../include/kernel/runtime.h) and `frameOf` in
 [pageset.h](../include/kernel/pageset.h). `checkScatter` in
 [pageset_test.cpp](pageset_test.cpp) catches this, but only on a machine with memory
-above 4 GiB.
+above 4 GB.

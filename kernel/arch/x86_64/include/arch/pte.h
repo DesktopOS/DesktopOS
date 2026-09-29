@@ -81,7 +81,7 @@ public:
 
   // A level 2 entry mapping kMediumPageSize bytes directly instead of pointing at a level 1 table.
   // Bit 7 is the page size bit here too, so a medium page cannot be kWriteCombining either. It
-  // could in principle (PAT moves to bit 12 in a level 2 leaf, which a 2 MiB aligned frame leaves
+  // could in principle (PAT moves to bit 12 in a level 2 leaf, which a 2 MB aligned frame leaves
   // clear), but cache() always writes bit 7, and boot replaces these mappings as soon as it can
   // build level 1 tables.
   static constexpr Pte mediumPage(physaddr_t address, MemoryPermissions permissions,

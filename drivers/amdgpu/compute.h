@@ -23,7 +23,7 @@ namespace desktop::amdgpu {
 class ComputeQueue final : public CommandRing {
 public:
   struct Memory {
-    // The ring, a power-of-two number of bytes between 1 KiB and 512 KiB.
+    // The ring, a power-of-two number of bytes between 1 KB and 512 KB.
     CarveOutRange ring;
     // Where the CP reports the read pointer and polls the write pointer, and fences land.
     CarveOutRange writeback;

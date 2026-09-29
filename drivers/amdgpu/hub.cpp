@@ -14,7 +14,7 @@ namespace {
 
 constexpr unsigned kPageShift = 12;
 
-// The system aperture's bounds are in 256 KiB units, and the AGP window's in 16 MiB units; amdgpu
+// The system aperture's bounds are in 256 KB units, and the AGP window's in 16 MB units; amdgpu
 // disables the AGP window on this chip by putting its bottom above its top.
 constexpr unsigned kApertureShift = 18;
 constexpr uint32_t kAgpDisabledBottom = 0x00ffffff;
@@ -47,7 +47,7 @@ constexpr uint32_t kInvalidationEngines = 18;
 constexpr uint32_t kInvalidateRangeLo = 0xffffffff;
 constexpr uint32_t kInvalidateRangeHi = 0x1f;
 
-// amdgpu_vm_adjust_size(256 TiB, 9, 3, 48) on Raven and Picasso: three levels of directory above
+// amdgpu_vm_adjust_size(256 TB, 9, 3, 48) on Raven and Picasso: three levels of directory above
 // the page tables, 512 entries each, over 48 bits.
 constexpr uint32_t kProcessDepth = 3;
 constexpr uint64_t kLastProcessPage = (uint64_t{1} << 36) - 1;

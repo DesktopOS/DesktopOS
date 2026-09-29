@@ -215,7 +215,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   message.handles.resize(numHandles);
 
   if (bufferSize) {
-    // Not zeroed: the copy below overwrites every byte, and a message can be 64 KiB.
+    // Not zeroed: the copy below overwrites every byte, and a message can be 64 KB.
     message.data = std::make_unique_for_overwrite<uint8_t[]>(bufferSize);
     message.size = bufferSize;
 

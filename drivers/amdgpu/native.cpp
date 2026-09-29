@@ -24,7 +24,7 @@ constexpr uint32_t kMaxQuerySize = 1u << 20;
 // Commands and their answers are 8-byte aligned (drm_context_init's ccmd_alignment).
 constexpr uint32_t kCommandAlignment = 8;
 
-// The largest response memory a client may ask for; virglrenderer allows up to 4 GiB.
+// The largest response memory a client may ask for; virglrenderer allows up to 4 GB.
 constexpr uint64_t kMaxResponseSize = 16ull << 20;
 
 // The GPU addresses a client names: sign-extended 48-bit addresses, of which the hardware uses the

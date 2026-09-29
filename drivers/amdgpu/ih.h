@@ -19,7 +19,7 @@ namespace desktop::amdgpu {
 // them by moving the read pointer register, which re-arms the vector.
 class InterruptRing {
 public:
-  // `ring` is a power-of-two number of bytes, at most 256 KiB. `writeback` is where the IH writes
+  // `ring` is a power-of-two number of bytes, at most 256 KB. `writeback` is where the IH writes
   // its write pointer.
   InterruptRing(const Mmio &mmio, CarveOutRange ring, CarveOutRange writeback)
       : mmio_(mmio), ring_(ring), writeback_(writeback) {}

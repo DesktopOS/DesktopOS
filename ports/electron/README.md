@@ -74,7 +74,7 @@ behavior without reproducing Linux's implementation.
 
 Several details deserve early design work:
 
-- **Address-space allocation:** libc currently allocates within a fixed 1 TiB
+- **Address-space allocation:** libc currently allocates within a fixed 1 TB
   process VMAR in [memory.cpp](../../library/base/memory.cpp). V8's sandbox uses
   very large virtual reservations, with additional alignment and guard needs.
   Evaluate dedicated reservations and the selected V8 configuration before using

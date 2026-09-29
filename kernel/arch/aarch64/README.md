@@ -32,7 +32,7 @@ architecture stays on it rather than moving to UEFI as the PC has. See
 [boot.md](../../boot.md).
 
 The virtual layout uses `kernel_mapping_addr = 0xffffffff80000000` and
-`kDirectMapBase = 0xffffff0000000000`, with 48-bit virtual addresses and 4 KiB pages.
+`kDirectMapBase = 0xffffff0000000000`, with 48-bit virtual addresses and 4 KB pages.
 Early block mappings make the low MMIO region, including PL011, accessible before
 memory-manager initialization.
 

@@ -5104,7 +5104,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
       "  /Desktop/Apps/cat; "
       "/Desktop/Apps/printf '%s\\n' /Desktop/Apps/H* | "
       "  /Desktop/Apps/sed 's#^#pipeline-glob:#'; "
-      // More than the relay's 64 KiB capacity, showing that writer and reader make progress
+      // More than the relay's 64 KB capacity, showing that writer and reader make progress
       // together rather than the shell buffering a command's entire output.
       "/Desktop/Apps/seq 1 20000 | /Desktop/Apps/wc -l | "
       "  /Desktop/Apps/sed 's/^/pipeline-large:/'; "
@@ -6085,7 +6085,7 @@ static int usePython() {
           "print(os.read(r, 32))"},
          0, "still here");
 
-  // More than the buffer holds, across two threads: the writer fills 64 KiB then waits for the
+  // More than the buffer holds, across two threads: the writer fills 64 KB then waits for the
   // reader to make room. This only completes if the waiting releases the descriptor table's lock,
   // the constraint services/files.md records.
   expect({"python", "-c",

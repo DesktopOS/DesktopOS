@@ -516,7 +516,7 @@ private:
       return false;
     }
 
-    // Without 64-bit addressing the engine uses 32-bit addresses, so a pool above 4 GiB is
+    // Without 64-bit addressing the engine uses 32-bit addresses, so a pool above 4 GB is
     // unreachable. Refusing is the only correct option, since every address would be truncated.
     if (!wide_ && ((poolAddress_ + kDmaPoolSize) > 0x100000000ull)) {
       reason = "the controller addresses 32 bits and its memory is above four gigabytes";

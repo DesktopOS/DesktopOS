@@ -29,7 +29,7 @@ struct SystemPoolInfo;
 
 namespace desktop::kernel {
 
-// The buddy allocator's largest order (4 MiB). Orders run from zero to this inclusive, so there is
+// The buddy allocator's largest order (4 MB). Orders run from zero to this inclusive, so there is
 // one more free list than this number.
 constexpr unsigned kMaxOrder = kMaxAllocationOrder;
 constexpr unsigned kOrderCount = kMaxOrder + 1;
@@ -75,7 +75,7 @@ struct PageInfo {
 
 static_assert(sizeof(PageInfo) == 2);
 
-// Index of no block. A region cannot exceed 2^32 pages (the direct map ends at 512 GiB), so indices
+// Index of no block. A region cannot exceed 2^32 pages (the direct map ends at 512 GB), so indices
 // fit in 32 bits with room for the sentinel.
 constexpr uint32_t kNoBlock = 0xffffffff;
 
@@ -96,7 +96,7 @@ static_assert(sizeof(FreeBlockLink) <= kPageSize);
 
 // One contiguous run of usable physical memory and the allocator's state for it.
 //
-// There is one per firmware-described range, split where that makes lookups cheap: at 4 GiB, so a
+// There is one per firmware-described range, split where that makes lookups cheap: at 4 GB, so a
 // limited request selects a region; and at the end of the direct map, since pages it cannot reach
 // cannot be zeroed. Neither split affects coalescing, since both boundaries are aligned far beyond
 // the largest block.
@@ -123,7 +123,7 @@ struct MemoryRegion {
   uint32_t reservedPages;
 };
 
-// Every range a machine may describe, doubled because the 4 GiB split can divide each in two.
+// Every range a machine may describe, doubled because the 4 GB split can divide each in two.
 constexpr size_t kMaxRegions = 2 * boot::kMaxMemoryRanges;
 
 extern MemoryRegion Regions[kMaxRegions];

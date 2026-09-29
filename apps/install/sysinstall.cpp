@@ -179,9 +179,9 @@ const char *mediumName(::Medium medium) {
 std::string sizeText(uint64_t bytes) {
   char text[32];
   if (bytes >= (uint64_t{1} << 30)) {
-    snprintf(text, sizeof(text), "%.1f GiB", static_cast<double>(bytes) / (1 << 30));
+    snprintf(text, sizeof(text), "%.1f GB", static_cast<double>(bytes) / (1 << 30));
   } else {
-    snprintf(text, sizeof(text), "%llu MiB", static_cast<unsigned long long>(bytes >> 20));
+    snprintf(text, sizeof(text), "%llu MB", static_cast<unsigned long long>(bytes >> 20));
   }
   return text;
 }

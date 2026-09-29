@@ -34,12 +34,12 @@ from gpt import (
 )
 from mkfatimage import PARTITION_TYPE_ESP, Volume
 
-# Partitions start on a 1 MiB boundary. The table records sectors, so nothing requires it, but every partitioning tool
+# Partitions start on a 1 MB boundary. The table records sectors, so nothing requires it, but every partitioning tool
 # does it, and flash devices that erase in blocks of that size write much faster for it.
 ALIGNMENT = 1024 * 1024
 
 # The EFI system partition's contents and name. FAT32 needs 65525 clusters and mkfatimage formats one sector per
-# cluster, so this cannot be much below 48 MiB.
+# cluster, so this cannot be much below 48 MB.
 DEFAULT_ESP_SIZE = 48 * 1024 * 1024
 
 # Where a volume starts inside the image mkdesktopfs wrote: its --partition-offset.

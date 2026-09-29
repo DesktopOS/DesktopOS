@@ -39,7 +39,7 @@ reused by the transaction that freed it, and reused numbers mean an inode identi
 a file only while that file exists.
 
 With zero pointer-node levels, the root names one data block. Each additional level
-multiplies capacity by 256: 4 KiB, 1 MiB, 256 MiB, 64 GiB and 16 TiB. Zero block
+multiplies capacity by 256: 4 KB, 1 MB, 256 MB, 64 GB and 16 TB. Zero block
 pointers represent holes. A hole has a length and reads as zeroes; it is distinct
 from a zero-length extent at end of file.
 

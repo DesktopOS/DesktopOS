@@ -139,7 +139,7 @@ constexpr uint32_t kRegionByteCountMask = 0x3fffff;
 constexpr size_t kRegionMaximum = 0x400000;
 
 // The layout of each port's page: 32 command headers, the received-frame area, and the one command
-// table. The command list must be 1 KiB-aligned, received frames 256-byte-aligned and the command
+// table. The command list must be 1 KB-aligned, received frames 256-byte-aligned and the command
 // table 128-byte-aligned, each clearing the next; the assertions below check this.
 constexpr size_t kCommandListOffset = 0x000;
 constexpr size_t kCommandListSize = 0x400;

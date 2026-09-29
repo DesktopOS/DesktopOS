@@ -45,7 +45,7 @@ constexpr uint32_t kAlwaysOnCus = 4;
 // the VBIOS. Every Raven-family part uses the same reference.
 constexpr uint32_t kCounterFrequencyKhz = 25000;
 
-// GMC 9's fragment size on Raven (amdgpu_vm_adjust_size's default of 9, 2 MiB) and page size.
+// GMC 9's fragment size on Raven (amdgpu_vm_adjust_size's default of 9, 2 MB) and page size.
 constexpr uint32_t kFragmentSize = 2u << 20;
 constexpr uint32_t kGpuPage = 4096;
 

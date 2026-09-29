@@ -57,7 +57,7 @@ constexpr uint16_t kControlQueue = 0;
 constexpr uint16_t kQueueSize = 32;
 
 // Allocate the framebuffer once at the maximum supported mode. Resizes reuse it because clients may
-// retain mapped frame handles. Scattered pages avoid the physical allocator's 4 MiB contiguous
+// retain mapped frame handles. Scattered pages avoid the physical allocator's 4 MB contiguous
 // allocation limit.
 constexpr uint32_t kMaxWidth = 3840;
 constexpr uint32_t kMaxHeight = 2160;
@@ -855,7 +855,7 @@ desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, Boun
     if (!device.blobAlignment)
       device.blobAlignment = kPageSize;
 #if defined(__aarch64__)
-    // Apple Silicon's HVF memory slots use the host's 16 KiB page size. A smaller blob can make
+    // Apple Silicon's HVF memory slots use the host's 16 KB page size. A smaller blob can make
     // QEMU submit a slot that HVF cannot represent.
     device.blobAlignment = std::max(device.blobAlignment, uint32_t{4 * kPageSize});
 #endif

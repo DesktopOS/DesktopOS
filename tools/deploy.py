@@ -410,7 +410,7 @@ def copy_region(source: str, source_offset: int, target: str, target_offset: int
     if source_offset % block or target_offset % block or size % block:
         raise SystemExit("deploy: a partition is not megabyte-aligned, which this cannot write.")
 
-    print(f"deploy: writing {size // block} MiB to {target} at {target_offset // block} MiB. Ctrl-T reports progress.")
+    print(f"deploy: writing {size // block} MB to {target} at {target_offset // block} MB. Ctrl-T reports progress.")
     subprocess.run(
         [
             "sudo",
@@ -506,7 +506,7 @@ def main() -> int:
     if options.action == "write":
         size = os.path.getsize(image)
         if size % (1024 * 1024):
-            raise SystemExit("deploy: the image size must be a whole number of MiB.")
+            raise SystemExit("deploy: the image size must be a whole number of MB.")
         confirm(info, f"overwrite the whole disk with {image}", options.yes)
         quiesce(identifier)
         copy_region(image, 0, raw(identifier), 0, size)

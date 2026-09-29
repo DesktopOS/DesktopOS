@@ -556,7 +556,7 @@ PageRelease releaseUserPages(physaddr_t root, void *address, size_t size, Owners
     auto physical = pte->physicalAddress();
 
     // Intermediate tables are left in place: they cost a page each, will be reused by the next
-    // mapping in the same 2 MiB, and destroyUserAddressSpace frees them regardless.
+    // mapping in the same 2 MB, and destroyUserAddressSpace frees them regardless.
     pte->update(Pte(Pte::Type::kInvalid));
     ++released.pages;
 
@@ -881,7 +881,7 @@ void archReserveBootPages() {}
 
 // Builds the kernel's final address space alongside the one it is running in.
 //
-// start.S came up on two block descriptors: 1 GiB of Device memory at kernel_mapping_addr and 1 GiB
+// start.S came up on two block descriptors: 1 GB of Device memory at kernel_mapping_addr and 1 GB
 // of normal memory covering the image. The image needs remapping page by page so each program
 // header gets its own permissions, but a block cannot be split into a table while executing from
 // it: break-before-make would invalidate the mapping of the code doing the invalidation.

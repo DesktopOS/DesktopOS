@@ -197,7 +197,7 @@
 
 /* ---- Threads ----------------------------------------------------------------------------- */
 // pthreads over kernel futexes (library/base/mlibc/thread.cpp), so the GIL and threading work
-// natively. 2 MiB stacks with a guard page.
+// natively. 2 MB stacks with a guard page.
 
 #define WITH_THREAD 1
 

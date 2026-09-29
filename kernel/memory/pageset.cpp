@@ -555,7 +555,7 @@ PagesetFault Pageset::fault(size_t offset, bool write, bool allowPager) {
   }
 
   // Pages per request. The run is capped at kFaultRun, so sequential reads cost one round trip per
-  // 64 KiB and there is no further readahead.
+  // 64 KB and there is no further readahead.
   traceCounter(TraceCategory::kPager, "pagerRun", run);
 
   auto candidate = PagerRequest::create(std::move(port), key_, command, offset, run * kPageSize);

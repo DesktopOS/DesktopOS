@@ -33,7 +33,7 @@ public:
   // if the value lands in time.
   bool testRing();
 
-  // Fills `target`, whose size is a multiple of four and at most 4 MiB, with `pattern` (a
+  // Fills `target`, whose size is a multiple of four and at most 4 MB, with `pattern` (a
   // CONST_FILL packet), then writes a fence. True if the fence lands in time; the caller checks
   // the memory.
   bool fill(const CarveOutRange &target, uint32_t pattern);

@@ -28,7 +28,7 @@
 namespace {
 constexpr size_t kPageSize = 0x1000;
 
-// Memory-mapped configuration space: 4 KiB per function, 8 functions per device, 32 devices per
+// Memory-mapped configuration space: 4 KB per function, 8 functions per device, 32 devices per
 // bus, so a function's registers are at (bus << 20) | (device << 15) | (function << 12) from the
 // window base.
 constexpr unsigned kFunctionShift = 12;
@@ -474,7 +474,7 @@ private:
     // A BAR pair describes one value. Disable memory decoding while probing its mask, and write
     // both halves of a 64-bit BAR before reading either back. Restoring the low half before probing
     // the high half can make hardware return the address rather than the mask, turning a small
-    // window above 4 GiB into one nearly the size of the address space.
+    // window above 4 GB into one nearly the size of the address space.
     auto command = Configuration::read16(space, kCommand);
     Configuration::write16(space, kCommand, static_cast<uint16_t>(command & ~kCommandMemory));
 

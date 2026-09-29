@@ -28,7 +28,7 @@ Differences from upstream behavior:
 ## Pipelines
 
 Pipelines support simple external commands, connected by Stream services with
-64 KiB buffers. Full writes and empty reads remain pending. Stderr is inherited
+64 KB buffers. Full writes and empty reads remain pending. Stderr is inherited
 unless redirected or connected with `|&`. Parameter and pathname expansion happen
 before launch; `pipestatus`, `PIPEFAIL` and `!` reflect child results. An upstream
 producer whose consumer exits early is terminated with status 141.

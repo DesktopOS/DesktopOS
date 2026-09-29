@@ -14,7 +14,7 @@
 namespace desktop::kernel::boot {
 
 // The application processor trampoline. Processors leaving INIT-SIPI start in real mode and can
-// only address the first megabyte, so it is below 1 MiB, at the address startup.S was assembled
+// only address the first megabyte, so it is below 1 MB, at the address startup.S was assembled
 // for.
 void *StartApCode = reinterpret_cast<void *>(0x8000);
 ApStartupData *StartApData = reinterpret_cast<ApStartupData *>(0x9000);
@@ -37,7 +37,7 @@ constinit std::array<Pte, 512> Identity3 Aligned(kPageSize) = []() noexcept {
 // run later from .init_array and wipe what boot.asm wrote.
 constinit Pte Initial4[512] Aligned(kPageSize) = {};
 
-// The level 2 table the framebuffer aperture is mapped through. A 1 GiB page at level 3 would be
+// The level 2 table the framebuffer aperture is mapped through. A 1 GB page at level 3 would be
 // one entry, but the gigabyte containing the framebuffer also holds the local APIC, the I/O APIC,
 // other firmware devices at the top of the 32-bit space, and undecoded space, all of which would
 // get one memory type. This table maps only the aperture and leaves the rest absent, so stray
@@ -100,7 +100,7 @@ void archPrepareKernelAddressSpace() {
   invalidateTlb();
 }
 
-// Two pages below 1 MiB for the AP trampoline: processors leaving INIT-SIPI start in real mode and
+// Two pages below 1 MB for the AP trampoline: processors leaving INIT-SIPI start in real mode and
 // can only address the first megabyte. The addresses must match what startup.S was assembled for.
 void archReserveBootPages() {
   markPageRangeInUse(reinterpret_cast<physaddr_t>(StartApCode), size_t{2} * kPageSize);

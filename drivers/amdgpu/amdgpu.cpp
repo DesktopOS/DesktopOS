@@ -105,8 +105,8 @@ constexpr uint64_t kCarveOutProbe = 1ull << 30;
 constexpr size_t kProbeBytes = 64;
 
 // Where the driver's own structures go in the carve-out. The firmware framebuffer is at its start,
-// sized by the screen mode, so they go at the end: the PSP's trusted region in the top 4 MiB, where
-// amdgpu places it and aligned to its size as the PSP prefers, and everything else in the 4 MiB
+// sized by the screen mode, so they go at the end: the PSP's trusted region in the top 4 MB, where
+// amdgpu places it and aligned to its size as the PSP prefers, and everything else in the 4 MB
 // below: the PSP's ring, fence and command buffer; the MMHUB's context 0 page table and default
 // page; SDMA's ring and writeback page; the IH's write pointer writeback and ring; the RLC's
 // clear-state buffer and jump tables; the CP's graphics ring and writeback page; the compute
@@ -266,8 +266,8 @@ constexpr uint64_t kInterruptPollMicroseconds = 1000;
 // How many IH entries the pump logs whole, in case something unexpected floods the ring.
 constexpr unsigned kLoggedEntries = 16;
 
-// Where firmware is copied for the PSP to read, in the same 4 MiB, and how much room it has. The
-// images this driver loads take about 700 KiB.
+// Where firmware is copied for the PSP to read, in the same 4 MB, and how much room it has. The
+// images this driver loads take about 700 KB.
 constexpr uint64_t kStagingOffset = 1ull << 20;
 constexpr uint64_t kStagingSize = 2ull << 20;
 
@@ -550,7 +550,7 @@ private:
   void mapCarveOut() {
     auto memory = frameBuffer();
     if (memory.size <= kCarveOutProbe + kProbeBytes) {
-      base::logError("The carve-out is %llu MiB, too small to check at %llu MiB.",
+      base::logError("The carve-out is %llu MB, too small to check at %llu MB.",
                      static_cast<unsigned long long>(memory.size >> 20),
                      static_cast<unsigned long long>(kCarveOutProbe >> 20));
       return;
@@ -583,7 +583,7 @@ private:
     memcpy(probe, saved, kProbeBytes);
     publish();
 
-    base::logInfo("Mapped the %llu MiB carve-out write-combining; a write at %llu MiB %s.",
+    base::logInfo("Mapped the %llu MB carve-out write-combining; a write at %llu MB %s.",
                   static_cast<unsigned long long>(memory.size >> 20),
                   static_cast<unsigned long long>(kCarveOutProbe >> 20),
                   memcmp(back, pattern, kProbeBytes) ? "did not read back" : "read back");
@@ -630,11 +630,11 @@ private:
     }
 
     auto tmr = carveOut(memory.size - kTmrSize, kTmrSize);
-    base::logInfo(
-        "The PSP accepted its ring. Reserving %llu MiB at GPU %llx (physical %llx) as its "
-        "trusted region.",
-        static_cast<unsigned long long>(kTmrSize >> 20), static_cast<unsigned long long>(tmr.gpu),
-        static_cast<unsigned long long>(tmr.physical));
+    base::logInfo("The PSP accepted its ring. Reserving %llu MB at GPU %llx (physical %llx) as its "
+                  "trusted region.",
+                  static_cast<unsigned long long>(kTmrSize >> 20),
+                  static_cast<unsigned long long>(tmr.gpu),
+                  static_cast<unsigned long long>(tmr.physical));
     base::logSync();
     auto result = psp.setupTmr(tmr);
     if (!result.completed) {
@@ -735,7 +735,7 @@ private:
     for (const auto &image : images) {
       auto size = alignUp(image.bytes.size(), kPspPage);
       if (used + size > kStagingSize) {
-        base::logError("The firmware does not fit the %llu KiB staging area.",
+        base::logError("The firmware does not fit the %llu KB staging area.",
                        static_cast<unsigned long long>(kStagingSize >> 10));
         return false;
       }
@@ -829,7 +829,7 @@ private:
     memset(const_cast<uint8_t *>(target.cpu), 0, kFillSize);
     publish();
 
-    base::logInfo("SDMA wrote the value. Filling %zu KiB at GPU %llx with %08x.", kFillSize >> 10,
+    base::logInfo("SDMA wrote the value. Filling %zu KB at GPU %llx with %08x.", kFillSize >> 10,
                   static_cast<unsigned long long>(target.gpu), kFillPattern);
     base::logSync();
     if (!sdma.fill(target, kFillPattern)) {
@@ -856,7 +856,7 @@ private:
       return false;
     }
 
-    base::logInfo("SDMA filled %zu KiB and wrote its fence.", kFillSize >> 10);
+    base::logInfo("SDMA filled %zu KB and wrote its fence.", kFillSize >> 10);
     return true;
   }
 
@@ -1443,13 +1443,13 @@ private:
     auto first = alignUp(firmwareFrameBufferSize(), CarveOutHeap::kPageSize);
     auto end = memory.size - kTmrSize - kWorkSize;
     if (first >= end) {
-      base::logError("No frame buffer heap: firmware keeps %llu MiB of the %llu MiB carve-out.",
+      base::logError("No frame buffer heap: firmware keeps %llu MB of the %llu MB carve-out.",
                      static_cast<unsigned long long>(first >> 20),
                      static_cast<unsigned long long>(memory.size >> 20));
       return false;
     }
     heap_.emplace(carveOut(0, memory.size), first, end - first);
-    base::logInfo("Frame buffer heap: %llu MiB from %llu MiB, leaving firmware %llu KiB.",
+    base::logInfo("Frame buffer heap: %llu MB from %llu MB, leaving firmware %llu KB.",
                   static_cast<unsigned long long>((end - first) >> 20),
                   static_cast<unsigned long long>(first >> 20),
                   static_cast<unsigned long long>(first >> 10));
@@ -1489,8 +1489,8 @@ private:
       return false;
     }
 
-    base::logInfo("Context in VMID %u on the GFXHUB: %zu pages of tables, %llu KiB of frame "
-                  "buffer and %llu KiB of system memory mapped from GPU %llx.",
+    base::logInfo("Context in VMID %u on the GFXHUB: %zu pages of tables, %llu KB of frame "
+                  "buffer and %llu KB of system memory mapped from GPU %llx.",
                   context.vmid(), context.tablePages(),
                   static_cast<unsigned long long>(context.used(Heap::kVram) >> 10),
                   static_cast<unsigned long long>(context.used(Heap::kGtt) >> 10),
@@ -1557,7 +1557,7 @@ private:
     compute_.emplace(mmio_, memory, kComputeMe, kComputePipe, kComputeQueue, 0,
                      doorbells_ + size_t{kComputeDoorbellIndex} * 4, kComputeDoorbellIndex);
     base::logInfo("Starting a compute queue (MEC %u, pipe %u, queue %u) at GPU %llx, doorbell %u "
-                  "of %zu KiB.",
+                  "of %zu KB.",
                   kComputeMe, kComputePipe, kComputeQueue,
                   static_cast<unsigned long long>(memory.ring.gpu), kComputeDoorbellIndex,
                   size >> 10);
@@ -1885,7 +1885,7 @@ private:
     }
     info_.emplace(mmio_, std::move(*facts));
     const auto &described = info_->facts();
-    base::logInfo("Serving %s (%s): %u CUs (%08x), render backends %x, PCIe gen %u x%u, %llu MiB "
+    base::logInfo("Serving %s (%s): %u CUs (%08x), render backends %x, PCIe gen %u x%u, %llu MB "
                   "of frame buffer heap.",
                   described.marketingName.c_str(), variant().name, described.activeCus,
                   described.cuBitmap[0][0], described.enabledBackends, described.pcieGen,
@@ -1931,14 +1931,14 @@ private:
   }
 
   void report() const {
-    base::logInfo("Took %s: %s (%04x, PCI revision %02x, strap revision %u), %llu KiB of "
+    base::logInfo("Took %s: %s (%04x, PCI revision %02x, strap revision %u), %llu KB of "
                   "registers.",
                   name_.c_str(), variant().name, device_, pciRevision_, strapRevision(),
                   static_cast<unsigned long long>(registerSize_ / 1024));
 
     auto memory = frameBuffer();
     auto megabytes = uint64_t{read(kRccConfigMemsize)};
-    base::logInfo("Frame buffer: %llu MiB at GPU %llx, physical %llx-%llx%s.",
+    base::logInfo("Frame buffer: %llu MB at GPU %llx, physical %llx-%llx%s.",
                   static_cast<unsigned long long>(memory.size >> 20),
                   static_cast<unsigned long long>(memory.gpu),
                   static_cast<unsigned long long>(memory.physical),

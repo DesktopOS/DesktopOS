@@ -547,13 +547,13 @@ public:
               }
 
               if (driver.dmaSize) {
-                // Below 4 GiB, because a device limited to 32-bit addressing cannot use a pool
+                // Below 4 GB, because a device limited to 32-bit addressing cannot use a pool
                 // above it, and nothing here knows which devices those are: a controller's
                 // addressing width is read from its registers later, by a driver that already has
-                // the memory. A pool is at most 4 MiB and there are only a few, so bounding all of
+                // the memory. A pool is at most 4 MB and there are only a few, so bounding all of
                 // them is cheaper than a single truncated transfer.
                 //
-                // Falls back to unbounded if that fails, for a board with all its RAM above 4 GiB.
+                // Falls back to unbounded if that fails, for a board with all its RAM above 4 GB.
                 // A driver that cannot address its pool then refuses to bind and reports why.
                 try {
                   dma = desktop::base::PagesetRef::createContiguous(system_, driver.dmaSize,
@@ -688,8 +688,8 @@ public:
                 std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
             bound->transport->start();
 
-            // Logs the pool address too, since the 4 GiB bound is only observable here: a machine
-            // with all its memory below 4 GiB satisfies it trivially, so only a boot with memory
+            // Logs the pool address too, since the 4 GB bound is only observable here: a machine
+            // with all its memory below 4 GB satisfies it trivially, so only a boot with memory
             // above that checks it.
             desktop::base::logDebug("%s took %s as %s, DMA at %llx.", driver.service.c_str(),
                                     device.name.c_str(), bound->name.c_str(),

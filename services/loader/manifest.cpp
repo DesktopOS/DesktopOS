@@ -281,7 +281,7 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     constexpr uint64_t kPageSize = 0x1000;
     if (size && ((size < kPageSize) || (size > Declaration::kMaximumDmaSize) ||
                  (size & (size - 1)) || (size % kPageSize))) {
-      error = "\"dma\" is zero or a page-sized power of two no larger than 4 MiB";
+      error = "\"dma\" is zero or a page-sized power of two no larger than 4 MB";
       return false;
     }
 

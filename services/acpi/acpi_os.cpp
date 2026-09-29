@@ -159,7 +159,7 @@ AcpiOsTerminate(void) { return AE_OK; }
 ACPI_PHYSICAL_ADDRESS
 AcpiOsGetRootPointer(void) {
   // Not AcpiFindRootPointer, which reads the BIOS data area and scans the read-only region below 1
-  // MiB. This process cannot reach either, and UEFI firmware need not leave a copy there. The
+  // MB. This process cannot reach either, and UEFI firmware need not leave a copy there. The
   // address came from the kernel with the device.
   return RootPointer;
 }
@@ -299,7 +299,7 @@ volatile uint8_t *configurationSpace(const ACPI_PCI_ID *id) {
     return nullptr;
   }
 
-  // 4 KiB per function, 8 functions per device, 32 devices per bus.
+  // 4 KB per function, 8 functions per device, 32 devices per bus.
   auto offset = (uint64_t{id->Device} << 15) | (uint64_t{id->Function} << 12);
 
   return mapPhysical(window.address + offset, kPageSize);

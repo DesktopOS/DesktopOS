@@ -13,7 +13,7 @@
 
 namespace desktop::kernel {
 
-// The direct map's level 1 table, one 1 GiB block per entry, reached through slot 510 of the kernel
+// The direct map's level 1 table, one 1 GB block per entry, reached through slot 510 of the kernel
 // root. Empty here; initializeDirectMap() fills it once the size of physical memory is known, as on
 // x86-64.
 constinit Pte DirectMap3[512] Aligned(kPageSize) = {};
@@ -29,7 +29,7 @@ constinit Pte KernelPageDirectory[512] Aligned(kPageSize) = {};
 
 namespace boot {
 
-// Early global 1 GiB mappings: slot 511 covers kernel RAM; slot 510 maps Device
+// Early global 1 GB mappings: slot 511 covers kernel RAM; slot 510 maps Device
 // memory for PL011 access before mapIoSpace is available.
 // Pte operations are noexcept; clang-tidy does not model them through std::array.
 // NOLINTNEXTLINE(bugprone-throwing-static-initialization)
@@ -61,7 +61,7 @@ constinit std::array<Pte, 512> BootTtbr0L1 Aligned(kPageSize) = []() noexcept {
 uintptr_t InitialStack[0x600] Aligned(kPageSize);
 
 // There is no AP trampoline: secondaries start at an address the kernel chooses rather than one the
-// firmware fixes, so nothing needs placing below 1 MiB or reserving in kernel/memory/init.cpp.
+// firmware fixes, so nothing needs placing below 1 MB or reserving in kernel/memory/init.cpp.
 static ApStartupData BootApStartupData;
 void *StartApCode = nullptr;
 ApStartupData *StartApData = &BootApStartupData;

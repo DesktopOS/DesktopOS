@@ -149,7 +149,7 @@ struct PipeDescription {
   // Writes everything, or as much as a reader remains for.
   //
   // Not just what fits: POSIX requires a blocking write to return once it has written everything,
-  // and writing more than the buffer holds is normal (512 KiB through a 64 KiB pipe waits for the
+  // and writing more than the buffer holds is normal (512 KB through a 64 KB pipe waits for the
   // reader many times). A short return would look to callers like silent truncation.
   int write(const void *from, size_t count, long *transferred) {
     const auto *in = static_cast<const uint8_t *>(from);

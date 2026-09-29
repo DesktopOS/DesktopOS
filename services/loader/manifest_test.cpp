@@ -143,8 +143,7 @@ int main() {
             R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":4194304})",
             driver, dmaError) ||
         driver.dmaSize != loader::Declaration::kMaximumDmaSize) {
-      std::fprintf(stderr, "A 4 MiB DMA driver manifest was not preserved: %s.\n",
-                   dmaError.c_str());
+      std::fprintf(stderr, "A 4 MB DMA driver manifest was not preserved: %s.\n", dmaError.c_str());
       ++failures;
     }
   }
@@ -154,7 +153,7 @@ int main() {
       "power of two");
   failures += expectRefused(
       R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":8388608})",
-      "4 MiB");
+      "4 MB");
   failures += expectRefused(R"({"program":"Program","services":["service"],"dma":0})", "driver");
 
   failures +=

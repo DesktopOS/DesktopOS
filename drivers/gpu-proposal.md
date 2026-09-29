@@ -177,7 +177,7 @@ by default.
 
 | Heap | Backing | Client mapping | Status |
 |---|---|---|---|
-| VRAM | The carve-out, above the firmware framebuffer and below the driver's 8 MiB | `createPhysicalView`, write-combining, revoked when the buffer is destroyed | Mechanism exists (VirtioGpu's aperture uses it) |
+| VRAM | The carve-out, above the firmware framebuffer and below the driver's 8 MB | `createPhysicalView`, write-combining, revoked when the buffer is destroyed | Mechanism exists (VirtioGpu's aperture uses it) |
 | GTT | `pagesetCreateScatter` pages, PTEs marked system and snooped | The same pageset, write-back | Exists; accounting missing |
 
 Scatter pagesets are already what the README's "pinned system memory" asked for. They

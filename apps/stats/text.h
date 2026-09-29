@@ -22,8 +22,7 @@ namespace desktop::stats::text {
 // Bytes at human scale: "512 B", "1.5 KB", "128 MB". One decimal below 100 of a unit and none
 // above, since a memory figure's third digit is noise.
 //
-// Powers of two with the conventional abbreviations. KiB and MiB would be more precise about the
-// base but less familiar to readers.
+// Uses powers of two: 1 KB is 1024 bytes, 1 MB is 1024 KB, and so on.
 std::string formatBytes(uint64_t bytes);
 
 // Elapsed time at its natural scale: "1.23s", "4:05", "1:04:05", "2d 3:04:05".

@@ -67,7 +67,7 @@ void initializeProcessors();
 // aligned or unique; the result is one region per usable run, with every page available but none
 // yet allocatable.
 //
-// Ranges are split at 4 GiB, so a request limited below it selects a region instead of searching
+// Ranges are split at 4 GB, so a request limited below it selects a region instead of searching
 // one, and truncated to what the direct map can reach.
 void initializePageDatabase(const MemoryRange *ranges, size_t count);
 

@@ -123,7 +123,7 @@ static void markKernelPages() {
 }
 
 // The ACPI root system description pointer, from the firmware's configuration table via the loader.
-// Not searched for: AcpiFindRootPointer reads the BIOS data area and the region below 1 MiB, and
+// Not searched for: AcpiFindRootPointer reads the BIOS data area and the region below 1 MB, and
 // UEFI firmware need not leave a copy in either.
 physaddr_t acpiRootPointer() { return Boot.acpiRsdp; }
 

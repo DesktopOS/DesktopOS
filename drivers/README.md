@@ -167,8 +167,8 @@ RAM, as the boot archive and device table do. Copy-on-write also requires direct
 mapped memory because copying uses the direct map.
 
 The Device Manager allocates a contiguous DMA pool per device. The manifest `dma`
-field selects its size: absent means 256 KiB, zero means no pool, and nonzero values
-must be page-sized powers of two up to 4 MiB. Drivers suballocate the pool. Physical
+field selects its size: absent means 256 KB, zero means no pool, and nonzero values
+must be page-sized powers of two up to 4 MB. Drivers suballocate the pool. Physical
 allocation supports a maximum-address limit, but not arbitrary alignment or boundary
 constraints; individual drivers must lay out suballocations appropriately.
 
@@ -247,7 +247,7 @@ A current generation waits for change; zero returns immediately. A slow consumer
 can observe the latest state without receiving every intermediate transition.
 
 Xhci supports PCI and platform-MMIO controllers, one interrupter, up to 32 slots,
-4 KiB pages and 32/64-byte contexts. Command, event and transfer rings enforce cycle
+4 KB pages and 32/64-byte contexts. Command, event and transfer rings enforce cycle
 and alignment rules. Transfers copy through its DMA pool. Control, bulk and interrupt
 transfers support short packets, stalls, endpoint reset and cancellation;
 isochronous transfers are unsupported.
@@ -275,7 +275,7 @@ and recursive disconnect within the xHCI depth limit.
 UsbStorage handles `usb-class:08:06:50` (SCSI transparent, Bulk-Only Transport),
 publishes LUN 0 as Block, and validates command/status wrappers. It supports capacity,
 read/write, write-protect detection and cache synchronization, with stall and reset
-recovery. Requests are serialized and split into transfers of at most 64 KiB.
+recovery. Requests are serialized and split into transfers of at most 64 KB.
 UAS, CBI, other published LUNs and optical media are unsupported.
 
 UsbKeyboard and UsbPointer share `usbhid/`: `report.cpp` parses input report
@@ -411,9 +411,9 @@ controller, identifies it, and takes the first active namespace, or namespace 1 
 a controller older than 1.1. It then creates one I/O queue pair beside the admin
 queue. Both queues signal the one message interrupt the PCI library programs, MSI-X
 or MSI. A namespace formatted with metadata, or with blocks outside 512 bytes to
-4 KiB, is declined.
+4 KB, is declined.
 
-The Device Manager's 1 MiB pool holds the queues and eight 64 KiB transfer slots,
+The Device Manager's 1 MB pool holds the queues and eight 64 KB transfer slots,
 each with its own PRP list. A transfer copies through a slot as VirtioBlock's does,
 limited to the slot and to the controller's MDTS. Up to eight are outstanding, and
 a transfer arriving when all are busy waits for one. `Block.flush` sends Flush when

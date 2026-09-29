@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build a disk with one FAT32 partition using mtools, partitioned MBR or GPT.
 The partition starts at LBA 2048; a GPT reserves the last 33 sectors for its
-backup. FAT32 requires at least 65525 clusters; the default image is 64 MiB.
+backup. FAT32 requires at least 65525 clusters; the default image is 64 MB.
 Use a fixed volume serial and SOURCE_DATE_EPOCH timestamps for reproducibility."""
 
 from __future__ import annotations

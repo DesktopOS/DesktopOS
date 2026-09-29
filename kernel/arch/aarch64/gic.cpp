@@ -43,7 +43,7 @@ constexpr size_t kDistributorRoute = 0x6000;
 constexpr uint32_t kDistributorControlAffinityRouting = 1 << 4;
 constexpr uint32_t kDistributorControlEnableGroup1 = 1 << 1;
 
-// Redistributor. Each processor's frame is two 64 KiB pages: the first holds the wake protocol and
+// Redistributor. Each processor's frame is two 64 KB pages: the first holds the wake protocol and
 // the identity register below, the second the registers for that processor's private interrupts.
 constexpr size_t kRedistributorStride = 0x20000;
 

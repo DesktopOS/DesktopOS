@@ -63,7 +63,7 @@ void parseMemoryMap() {
   }
 
   // One region per bank, so a board whose RAM starts a gigabyte up pays nothing for the gigabyte
-  // below. The database splits banks that cross 4 GiB itself.
+  // below. The database splits banks that cross 4 GB itself.
   initializePageDatabase(banks, count);
 
   // Firmware reservations. Applied after the database exists, since a page can only be reserved

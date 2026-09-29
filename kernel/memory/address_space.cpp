@@ -21,8 +21,8 @@ static AddressSpace *SystemAddressSpace;
 // Pages examined per sweep of one address space, whether or not they are compressed.
 //
 // Counts present pages, not addresses: the walk skips absent tables whole, costing one lookup per 2
-// MiB of empty space that does not count against this. So the bound means the same for a process
-// holding 16 MiB low in its address space as for one holding it 512 MiB up.
+// MB of empty space that does not count against this. So the bound means the same for a process
+// holding 16 MB low in its address space as for one holding it 512 MB up.
 constexpr size_t kCompressLook = 4096;
 
 AddressSpace::AddressSpace(physaddr_t root, bool owned) : root_(root), owned_(owned) {}

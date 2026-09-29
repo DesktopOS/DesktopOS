@@ -40,40 +40,40 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
    manifest grants `physical-memory` for it. The kernel refuses a physical pageset
    over memory its allocator manages, so a machine whose firmware reported the
    carve-out as RAM would fail here rather than share it. The driver
-   checks CPU access by writing 64 bytes 1 GiB in, reading them back, and restoring
+   checks CPU access by writing 64 bytes 1 GB in, reading them back, and restoring
    what was there, far from the firmware framebuffer at the start and the PSP's
    region at the end.
 7. Logs both memory hubs' apertures and translation controls as firmware left them,
    then starts the PSP as amdgpu does, calling `logSync` before each step: gives it a
-   4 KiB kernel-mode ring and waits for its answer, then sends `SETUP_TMR` to reserve
-   the top 4 MiB of the carve-out as its trusted region and waits up to 2 s for the
-   fence. The ring, fence and 1 KiB command buffer are in the 4 MiB below. Unlike
+   4 KB kernel-mode ring and waits for its answer, then sends `SETUP_TMR` to reserve
+   the top 4 MB of the carve-out as its trusted region and waits up to 2 s for the
+   fence. The ring, fence and 1 KB command buffer are in the 4 MB below. Unlike
    amdgpu, the driver programs neither hub first; every address it gives the PSP is in
    the frame buffer, which firmware placed. See [psp.cpp](psp.cpp).
 8. Has the PSP load the SDMA, graphics (CE, PFP, ME), compute (MEC1 and MEC2) and
    RLC firmware, one `LOAD_IP_FW` command per image in amdgpu's order, each copied
-   page-aligned into a staging area in the same 4 MiB and preceded by `logSync`. As
+   page-aligned into a staging area in the same 4 MB and preceded by `logSync`. As
    amdgpu does, each compute file becomes two images, the engine's and its jump
    table's, and the RLC file four, its three save/restore lists before the RLC's own.
-   Twelve images in all, about 700 KiB. Video and display firmware, ASD and the trusted
+   Twelve images in all, about 700 KB. Video and display firmware, ASD and the trusted
    applications are not loaded. Loading starts nothing; every engine stays halted.
 9. Sets up the MMHUB's VMID 0, the address space SDMA's kernel queue uses, as
    `mmhub_v1_0.c` does: the system aperture over the frame buffer, so a carve-out
    address reaches memory untranslated; the L1 TLB and L2 cache on; and context 0 over a
-   2 MiB GART range at GPU address zero whose one-page table maps nothing, so a stray
+   2 MB GART range at GPU address zero whose one-page table maps nothing, so a stray
    access faults to a default page in the carve-out. It then flushes VMID 0's
    translations. See [hub.cpp](hub.cpp), which serves both hubs.
 10. Sends the SMU `PowerUpSdma`, writes amdgpu's golden SDMA settings, unhalts the
-    engine and starts its graphics queue on a 4 KiB ring with read pointer writeback,
+    engine and starts its graphics queue on a 4 KB ring with read pointer writeback,
     as `sdma_v4_0_start` does. There is no doorbell: the driver moves the
     write pointer register, pads each submission to 256 dwords with NOPs as amdgpu
     does, and polls memory. The engine then writes one value (amdgpu's ring test), and
-    fills a 64 KiB buffer with a pattern followed by a fence; the driver checks every
+    fills a 64 KB buffer with a pattern followed by a fence; the driver checks every
     dword and a guard on each side. A failure logs the read and write pointers, the
     engine's status and the MMHUB's last fault. See [sdma.cpp](sdma.cpp).
 11. Asks the Device Manager for a message interrupt and programs the function's first
     MSI-X vector with it; the table is in the register BAR. It then starts the IH's
-    ring 0 as `vega10_ih.c` does, less the doorbell: a 64 KiB ring and its write
+    ring 0 as `vega10_ih.c` does, less the doorbell: a 64 KB ring and its write
     pointer writeback in the carve-out, with read pointer re-arm, so each interrupt
     needs the read pointer written back before the next. Unlike amdgpu's ring, which
     is in system memory at a bus address, this one is addressed in the GPU's space
@@ -99,7 +99,7 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
       the load balancing amdgpu enables on Raven, and started. Once the SMU has
       handed it graphics power gating (`RLC_PG_CNTL` 1), the RLC may need all of it;
       the driver leaves gating as the SMU set it;
-    - the CP halted, a 16 KiB `CP_RB0` ring started without a doorbell, the CE, PFP
+    - the CP halted, a 16 KB `CP_RB0` ring started without a doorbell, the CE, PFP
       and ME unhalted, the clear state submitted as `gfx_v9_0_cp_gfx_start` does, and
       the MECs unhalted, as `gfx_v9_0_kcq_resume` then does. No compute queue is set
       up, so the MECs have nothing to do; amdgpu's kernel interface queue and compute
@@ -128,12 +128,12 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
 15. Once the compute queue's interrupts have arrived, starts the frame buffer heap
     ([heap.cpp](heap.cpp)) and creates a context in it ([context.cpp](context.cpp)), as
     a client's will be. The heap is the carve-out between what firmware keeps and the
-    driver's top 8 MiB. Firmware keeps its scanout, sized as `gmc_v9_0_get_vbios_fb_size`
-    sizes it (the first display pipe's viewport at 4 bytes a pixel, or 9 MiB in VGA
-    mode), and never less than the 9 MiB amdgpu keeps on Raven. The context takes a VMID
+    driver's top 8 MB. Firmware keeps its scanout, sized as `gmc_v9_0_get_vbios_fb_size`
+    sizes it (the first display pipe's viewport at 4 bytes a pixel, or 9 MB in VGA
+    mode), and never less than the 9 MB amdgpu keeps on Raven. The context takes a VMID
     from the GFXHUB's fifteen, VMID 1 here, and page tables from the heap
     ([vm.cpp](vm.cpp)): GMC 9's four-level format as amdgpu uses it on Raven and Picasso
-    (`amdgpu_vm_adjust_size(256 TiB, 9, 3, 48)`, no "translate further"), each entry
+    (`amdgpu_vm_adjust_size(256 TB, 9, 3, 48)`, no "translate further"), each entry
     holding a physical address. The context enables its VMID with a depth of 3 over the
     whole 48-bit range. Its buffers are frame buffer memory from the heap, zeroed, or
     system memory as a scatter pageset, which the kernel zeroes and keeps resident, each
@@ -199,7 +199,7 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
       `/Desktop/Data/libdrm/amdgpu.ids`. How the answers differ from Linux's is under
       [Reference data](#reference-data).
     - `GEM_NEW` allocates from the frame buffer heap or system memory, VRAM first when both
-      are allowed, within the context's quotas (512 MiB and 1 GiB). `createBlob` claims the
+      are allowed, within the context's quotas (512 MB and 1 GB). `createBlob` claims the
       buffer by its blob ID and gives it the resource ID later commands use. The client maps
       frame buffer memory write-combining through a physical view and system memory through
       its own pages, write-back unless it asked for `AMDGPU_GEM_CREATE_CPU_GTT_USWC`.
@@ -226,7 +226,7 @@ SDMA's ring and writeback page, the page table and default page both hubs share,
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
 first compute queue's ring, writeback page and end-of-pipe buffer, both compute queues'
 MQDs, and the kernel interface queue's ring, writeback page, MQD and end-of-pipe buffer
-share the 4 MiB below the PSP's region with the PSP's structures. Contexts' page tables
+share the 4 MB below the PSP's region with the PSP's structures. Contexts' page tables
 and frame buffer memory come from the heap.
 
 [clearstate_gfx9.h](clearstate_gfx9.h) is Linux's, unmodified and MIT licensed, as last
@@ -260,7 +260,7 @@ through the PSP; a dash marks a register it did not read before writing.
 
 | Register | This driver | Linux trace | Meaning |
 |---|---|---|---|
-| `RCC_CONFIG_MEMSIZE` | `00000800` | same | 2048 MiB carve-out |
+| `RCC_CONFIG_MEMSIZE` | `00000800` | same | 2048 MB carve-out |
 | `RCC_DEV0_EPF0_STRAP0` | `312d15d8` | same | strap revision 1, so not Raven2 |
 | `MC_VM_FB_LOCATION_BASE`/`TOP` | `f400`/`f47f` | same | GPU range `f400000000`-`f47fffffff` |
 | `MC_VM_FB_OFFSET` | `00000060` | same | physical `60000000`-`dfffffff` |
@@ -277,8 +277,8 @@ through the PSP; a dash marks a register it did not read before writing.
 On that machine the carve-out is the gap in the firmware memory map between low RAM
 and the PCI window. The processor reaches all of it at its physical address, so an
 APU needs neither BAR 0 nor a contiguous DMA pool to reach its frame buffer. BAR 0 is
-a 256 MiB window, BAR 2 holds the doorbells (2 MiB), and BAR 5 the registers
-(512 KiB). The function has three MSI-X vectors.
+a 256 MB window, BAR 2 holds the doorbells (2 MB), and BAR 5 the registers
+(512 KB). The function has three MSI-X vectors.
 
 In the trace amdgpu sent the SMU 34 messages, every one answered OK. Its first
 queries returned firmware `041e5d00` (4.30.93), driver interface 6, and a graphics
@@ -294,7 +294,7 @@ probe write read back.
 
 On the same machine this driver (commit `08a55e00`) had the PSP load all twelve
 images, still without programming either memory hub. With commit `e79a0d47` it then
-set up the MMHUB, started SDMA, and had it write a value and fill 64 KiB of the
+set up the MMHUB, started SDMA, and had it write a value and fill 64 KB of the
 carve-out, every dword correct and both guards intact. With commit `023bbd37` SDMA raised three
 traps through the IH's ring and MSI-X: three interrupts, three entries, nothing from
 any other source. From submitting each fence and trap to the pump taking the entry
@@ -302,11 +302,11 @@ took 53, 55 and 55 us (test build, `keeplog=1`, 2026-09-27); that span includes
 SDMA's work, the IH, the kernel's delivery and the executor's wake-up.
 
 In the trace amdgpu programmed both memory hubs and the interrupt ring before its
-first PSP access. It then created the ring at GPU `f400fa1000` (4 KiB, type 2), which
+first PSP access. It then created the ring at GPU `f400fa1000` (4 KB, type 2), which
 the PSP answered with `80020000`, and submitted twenty commands back to back, each a
 64-byte frame advancing the write pointer by 16 dwords; one more followed much later.
 Completion is a fence in memory, so no register polling appears. amdgpu placed the
-trusted region at `f47fc00000`, the top 4 MiB, and its allocator reported no part of
+trusted region at `f47fc00000`, the top 4 MB, and its allocator reported no part of
 the carve-out reserved by firmware.
 
 The trace records registers, not the commands in memory, but amdgpu's code accounts
@@ -322,7 +322,7 @@ read `MC_VM_MX_L1_TLB_CNTL` `00002501`, `VM_L2_CNTL` `00080602` (L2 cache off) a
 `VM_CONTEXT0_CNTL` `007ffe80` (context 0 off); amdgpu wrote `00003d59`, `00080603` and
 `007ffe01`, the values this driver's field changes produce.
 
-amdgpu set up the IH's ring 0 before its first PSP command: 256 KiB at bus address
+amdgpu set up the IH's ring 0 before its first PSP command: 256 KB at bus address
 `1ff080000` in system memory (`IH_RB_CNTL` `103301a1` once enabled: `MC_SPACE` 1,
 snooped, read pointer re-arm, write pointer writeback and overflow detection), with its
 read pointer doorbell on, and `INTERRUPT_CNTL` left `00000000`.
@@ -344,7 +344,7 @@ ring test passed and the ring wrote three fences, each raising an end-of-pipe in
 three traps, six interrupts carried six entries, none from another source. It stopped the RLC, gave it a 904-dword
 clear-state buffer at GPU `f4009fa000` and jump tables at `f4009c0000`, and restarted
 it. It then set up its kernel interface queue on the second MEC before the graphics
-ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8 KiB, `CP_RB0_CNTL`
+ring, which it placed in the GART (`CP_RB0_BASE` `000024b0`, 8 KB, `CP_RB0_CNTL`
 `0000080a`), and unhalted both. Its first graphics ring test, writing `SCRATCH_REG0`,
 took about 60 polls.
 
@@ -393,7 +393,7 @@ Raven, amdgpu's recovery then falls back to a mode2 reset
 2. The kernel interface queue's first fence, a `RELEASE_MEM`, was fetched but never
 completed (commit `b4476c1b`); amdgpu fences that queue with `WRITE_DATA`, which worked.
 
-With commit `9b75e127`, the frame buffer heap started at 9 MiB, the minimum firmware
+With commit `9b75e127`, the frame buffer heap started at 9 MB, the minimum firmware
 keeps, so the scanout's viewport was smaller than that. The context took VMID 1 and four
 pages of tables from the heap, and the queue's three fences through heap memory
 arrived in 43, 38 and 38 us (test build, `keeplog=1`, 2026-09-28). Its fence to a
@@ -491,7 +491,7 @@ against the trace:
    VMID 0 GART before this; the PSP needs neither, and the driver sets up the MMHUB's
    only for SDMA.
 3. **SDMA.** Done; see [Current behavior](#current-behavior). The ring test and the
-   64 KiB fill were confirmed on the laptop with commit `e79a0d47`, with the ring in
+   64 KB fill were confirmed on the laptop with commit `e79a0d47`, with the ring in
    the MMHUB's system aperture rather than the GART amdgpu used.
 4. **Interrupts.** Done; see [Current behavior](#current-behavior). SDMA's three traps
    each arrived as one interrupt with one entry on the laptop with commit `023bbd37`,

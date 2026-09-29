@@ -158,7 +158,7 @@ public:
   //
   // Each request costs a message, a wait and a reply, and sequential reads fault on every page, so
   // one page per request would make a megabyte 256 round trips. Sixteen amortizes the round trip
-  // without making the pager read 64 KiB for a single-page access.
+  // without making the pager read 64 KB for a single-page access.
   //
   // The whole run is claimed, so another fault anywhere in it waits on this request instead of
   // making its own. This also guarantees requests never overlap and never both supply the same
@@ -172,7 +172,7 @@ public:
   // Largest pageset that has a page table (every kind except fixed).
   //
   // The table is flat, one slot per page, allocated up front from a pool of committed pages, so
-  // 1 GiB of pages costs 2 MiB of slots. The limit stops one call from spending kernel memory on
+  // 1 GB of pages costs 2 MB of slots. The limit stops one call from spending kernel memory on
   // pages nobody has touched. It can be raised if the table stops being flat.
   static constexpr size_t kMaxSize = 0x40000000;
 
