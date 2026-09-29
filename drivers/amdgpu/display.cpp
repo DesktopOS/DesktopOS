@@ -29,8 +29,10 @@ std::optional<Scanout> Scanout::read(const Mmio &mmio, uint64_t base, uint64_t s
   Scanout found;
   found.width = viewport & kViewportWidthMask;
   found.height = (viewport & kViewportHeightMask) >> kViewportHeightShift;
-  // The register holds the pitch less one, as amdgpu's hubp1_program_size writes it.
-  found.pitch = (mmio.read(kHubp0SurfacePitch) & kSurfacePitchMask) + 1;
+  // The pitch as firmware wrote it: 0x780 for its 1920-pixel rows, which the firmware handoff
+  // reports as 7680 bytes. Taking it as the pitch less one, as amdgpu's hubp1_program_size writes
+  // it (0x77f for its own 1920-pixel buffers in the laptop trace), sheared every row by a pixel.
+  found.pitch = mmio.read(kHubp0SurfacePitch) & kSurfacePitchMask;
   found.address =
       (uint64_t{mmio.read(kHubp0SurfaceAddressHigh)} << 32) | mmio.read(kHubp0SurfaceAddress);
 

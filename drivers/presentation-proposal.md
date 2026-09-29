@@ -1,6 +1,8 @@
 # Proposal: presentation on the AMD GPU
 
-**Status: proposal, accepted 2026-09-29 with the recommendations below; phase 1 written.** Step 8 of the
+**Status: proposal, accepted 2026-09-29 with the recommendations below; phase 1 written.
+On the laptop with commit `698b5e7f` it bound the display and passed the suite, but drew
+with the wrong pitch (see [below](#what-the-hardware-needs)), since fixed.** Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and
 Graphite draws through it, but the result only reaches the screen by being read back to
 the CPU. This proposal gets GPU-drawn frames to the panel without a copy, and without
@@ -30,7 +32,7 @@ set up left alone:
 | Register (DCE segment 2) | Written | Meaning |
 | --- | --- | --- |
 | `HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT` (0x592) | 1 | Flip interrupt enabled |
-| `HUBPREQ0_DCSURF_SURFACE_PITCH` (0x57b) | 0x77f | Pitch in pixels, less one |
+| `HUBPREQ0_DCSURF_SURFACE_PITCH` (0x57b) | 0x77f | Pitch in pixels; see below |
 | `HUBP0_DCSURF_SURFACE_CONFIG` (0x559) | 8 | 32-bit ARGB |
 | `HUBPREQ0_DCSURF_FLIP_CONTROL` (0x58e) | 0 | Flip at vertical sync |
 | `HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH` (0x57e) | 0xf4 | Then the low word |
@@ -41,6 +43,12 @@ interrupt reaches the IH as client 4 (DCE), source 0x4F
 (`DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT`). Once Hyprland ran, it cycled three 16 MB
 buffers in the carve-out (GPU 0xf47a000000, 0xf47b000000 and 0xf47c000000) about every
 16.7 ms, one flip per 60 Hz frame, with only these writes each time.
+
+The pitch is not settled. amdgpu writes the pitch less one, 0x77f for its 1920-pixel
+buffers. Firmware left 0x780 for its scanout, whose rows the firmware handoff reports as
+1920 pixels (7680 bytes), and the phase 1 build that read it as the pitch less one drew
+every row a pixel to the right of the last. Flipped buffers therefore get firmware's
+pitch, and the driver leaves the register as firmware set it.
 
 ## Proposal
 

@@ -103,7 +103,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     vertical sync. The driver logs whether the flip was pending after the write, when
     it completed (polled every millisecond) and when its interrupt (client DCE, source
     `HUBP0_FLIP_INTERRUPT`) reached the pump, which acknowledges it at the pipe. The
-    result does not stop bring-up. It then starts the graphics engines in `gfx_v9_0_hw_init`'s
+    result does not stop bring-up. On the laptop with commit `698b5e7f`, the flip was
+    pending after the write and completed 5.1 ms later, and its interrupt arrived with
+    it. It then starts the graphics engines in `gfx_v9_0_hw_init`'s
     order ([gfx.cpp](gfx.cpp)), calling `logSync` before each step:
     - `SetGfxCGPG(1)` sent to the SMU, as amdgpu's `smu10_init_power_gate_state` does,
       handing graphics power gating to the RLC;
