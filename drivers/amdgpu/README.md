@@ -462,6 +462,15 @@ The driver answers the same except where it differs on purpose or cannot yet fin
 - The PCI Express link is the function's own capability; amdgpu takes the lesser of it and
   the upstream port's.
 - Only `GB_ADDR_CONFIG` can be read through `READ_MMR_REG`.
+- `MAX_IBS` is the driver's own limit on indirect buffers per submission, 64, for the
+  graphics and compute rings and zero for the rest. amdgpu derives a limit for each ring
+  from its size (`c0` for graphics, `7d` for compute on this laptop).
+
+On 2026-09-28 the TestSuite's amdgpu test ran on the laptop against a build of `0791ee36`
+and passed. Its answers differed from the Linux capture only as listed above. Buffers were
+created and mapped in VRAM and GTT, a graphics submission and a compute submission that
+depends on it both landed with their user fences, and an indirect buffer outside every
+mapping was refused and counted as an asynchronous error.
 
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
@@ -514,9 +523,10 @@ against the trace:
    to NC memory stays in the GPU's L2 until a later release (see
    [Reference data](#reference-data)). Phase 3 is done: the kernel rings ran a context's
    indirect buffers with their own VM flushes, and reported completions on its progress
-   page, on the laptop with commit `e923046c`. Phase 4, the native-context server, is
-   written (step 16 of [Current behavior](#current-behavior)) and has run only in QEMU,
-   where there is no such GPU; the TestSuite's amdgpu test is its check on the laptop.
+   page, on the laptop with commit `e923046c`. Phase 4 is done: the native-context
+   server (step 16 of [Current behavior](#current-behavior)) passed the TestSuite's
+   amdgpu test on the laptop with a build of `0791ee36`. Its `amdgpufault=1` fault
+   check has not yet run there.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
    [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then

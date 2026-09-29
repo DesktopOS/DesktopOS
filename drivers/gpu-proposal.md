@@ -1,7 +1,6 @@
 # Proposal: one GPU interface for Venus and AMD hardware
 
-**Status: proposal, accepted 2026-09-28; phases 1 to 3 done, phase 4 written but not yet
-run on hardware.** Written for the second half
+**Status: proposal, accepted 2026-09-28; phases 1 to 4 done.** Written for the second half
 of step 6 of the [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up), and what step 7
 (RADV) needs from it. [gpu.md](gpu.md) describes the interface as it is today; the
 decisions made in review are [at the end](#decisions).
@@ -255,12 +254,13 @@ otherwise.
    builds in a context's VM write values through both rings, remapping the target
    between rounds so that only the ring's own flush puts each value in the right page.
    Confirmed on the laptop with commit `e923046c`.
-4. **Native-context server.** Written: every command amdgpu_virtio sends, with the shared
+4. **Native-context server.** Done: every command amdgpu_virtio sends, with the shared
    response buffer, `QUERY_INFO` against Linux's answers, and the fault check behind
    `amdgpufault=1`; see step 16 of the driver's
    [current behavior](amdgpu/README.md#current-behavior). The TestSuite's
-   [amdgpu test](../apps/testsuite/amdgpu.cpp) drives the protocol directly and is to be
-   confirmed on the laptop; in QEMU it finds no such GPU.
+   [amdgpu test](../apps/testsuite/amdgpu.cpp) drives the protocol directly and passed on the
+   laptop with a build of `0791ee36`; in QEMU it finds no such GPU. The fault check has
+   not yet run on the laptop.
 5. **Mesa.** Port libdrm, and add RADV with ACO, the `vdrm` backend, the sync provider
    and enumeration. Tested: vkinfo on the laptop (step 7).
 
