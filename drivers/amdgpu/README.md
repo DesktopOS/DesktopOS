@@ -472,6 +472,11 @@ created and mapped in VRAM and GTT, a graphics submission and a compute submissi
 depends on it both landed with their user fences, and an indirect buffer outside every
 mapping was refused and counted as an asynchronous error.
 
+With `amdgpufault=1`, the same build's write to GPU `100100000` raised one no-retry fault
+from IH client `1b` in VMID 1. The GFXHUB's fault status read `00140b5c` and
+`CPC_UTCL1_STATUS` read `00000f01`, as in the step 6a runs. The driver served no clients,
+and the rest of the system booted to the shell.
+
 Linux loads the graphics, compute and SDMA firmware through the PSP on this chip. One
 PSP `LOAD_TA` fails with status `0x7` on every boot, and Linux continues. Loading with
 `amdgpu.fw_load_type=0` (direct loading) oopsed before any firmware was loaded:
@@ -525,8 +530,8 @@ against the trace:
    indirect buffers with their own VM flushes, and reported completions on its progress
    page, on the laptop with commit `e923046c`. Phase 4 is done: the native-context
    server (step 16 of [Current behavior](#current-behavior)) passed the TestSuite's
-   amdgpu test on the laptop with a build of `0791ee36`. Its `amdgpufault=1` fault
-   check has not yet run there.
+   amdgpu test on the laptop with a build of `0791ee36`. With `amdgpufault=1` the same
+   build raised and decoded the fault, and the rest of the system booted without the GPU.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
    [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then

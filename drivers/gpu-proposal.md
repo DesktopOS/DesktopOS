@@ -259,8 +259,8 @@ otherwise.
    `amdgpufault=1`; see step 16 of the driver's
    [current behavior](amdgpu/README.md#current-behavior). The TestSuite's
    [amdgpu test](../apps/testsuite/amdgpu.cpp) drives the protocol directly and passed on the
-   laptop with a build of `0791ee36`; in QEMU it finds no such GPU. The fault check has
-   not yet run on the laptop.
+   laptop with a build of `0791ee36`; in QEMU it finds no such GPU. The fault check
+   raised and decoded its fault on the laptop too.
 5. **Mesa.** Port libdrm, and add RADV with ACO, the `vdrm` backend, the sync provider
    and enumeration. Tested: vkinfo on the laptop (step 7).
 
