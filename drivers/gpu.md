@@ -56,8 +56,9 @@ blobs and has not run on one.
 
 The compositor currently runs an allocation, mapping and revocation probe when this service
 is present, then continues with CPU drawing and 2D presentation. The optional
-[Mesa Venus ICD](../ports/mesa/README.md) uses this service, and Skia Graphite draws
-offscreen through it; see the [drawing library](../library/drawing/README.md#vulkan). Shared
+[Mesa Venus ICD](../ports/mesa/README.md#venus) uses this service, and Skia Graphite draws
+offscreen through it; [RADV](../ports/mesa/README.md#radv) uses the AMD driver's in the same
+way. See the [drawing library](../library/drawing/README.md#vulkan). Shared
 application images and accelerated compositor scanout are not available.
 `--graphics=auto` therefore selects the CPU QEMU path. `--graphics=vulkan` boots the
 UTM machine, where the test suite requires [vkinfo](../apps/vulkan/vkinfo.cpp) to complete a

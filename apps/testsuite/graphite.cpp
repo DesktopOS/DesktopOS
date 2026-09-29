@@ -72,9 +72,9 @@ void drawScene(SkCanvas &canvas) {
 
 // Draws the same scene with the CPU and with Skia Graphite on Vulkan, and compares the pixels.
 //
-// With graphics=vulkan the machine has a Venus device, so the Graphite context must be made and
-// must agree with the CPU drawing. Otherwise making one must fail cleanly. See
-// library/drawing/README.md.
+// On a machine with a Vulkan device, Venus with graphics=vulkan or an AMD GPU through RADV, the
+// Graphite context must be made and must agree with the CPU drawing. Otherwise making one must fail
+// cleanly. See library/drawing/README.md.
 int testGraphite(bool accelerated) {
   timespec start;
   clock_gettime(CLOCK_MONOTONIC, &start);
@@ -85,14 +85,14 @@ int testGraphite(bool accelerated) {
   if (!context) {
     base::logInfo("Graphite: no Vulkan context: %s.", why.c_str());
     if (accelerated) {
-      base::logError("Graphite: the machine has a Venus device, but no context was made.");
+      base::logError("Graphite: the machine has a Vulkan device, but no context was made.");
       return 1;
     }
     return 0;
   }
 
   if (!accelerated) {
-    base::logError("Graphite: a Vulkan context was made on a machine without a Venus device.");
+    base::logError("Graphite: a Vulkan context was made on a machine without a Vulkan device.");
     return 1;
   }
 

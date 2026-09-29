@@ -1,6 +1,6 @@
 # Proposal: one GPU interface for Venus and AMD hardware
 
-**Status: proposal, accepted 2026-09-28; phases 1 to 4 done.** Written for the second half
+**Status: proposal, accepted 2026-09-28; phases 1 to 4 done, phase 5 written.** Written for the second half
 of step 6 of the [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up), and what step 7
 (RADV) needs from it. [gpu.md](gpu.md) describes the interface as it is today; the
 decisions made in review are [at the end](#decisions).
@@ -207,29 +207,27 @@ is held until reset.
 
 ## The Mesa port
 
-[mesa-port.py](../tools/mesa-port.py) already builds from a hard-linked tree and
-replaces files. For RADV it would:
+Written; [ports/mesa/README.md](../ports/mesa/README.md) describes it.
+[mesa-port.py](../tools/mesa-port.py) builds RADV with ACO for x86-64 in the same Meson
+configuration as Venus, from its hard-linked tree:
 
-- **Build RADV with ACO** for x86-64 only, with the vulkan driver `amd` alongside
-  `virtio`.
-- **Add a `vdrm` backend,** `vdrm_desktop.c`, implementing `vdrm_device_funcs` over
-  `libgpu`: execbuf to `desktop_gpu_submit`, blob create and map to resources, and
-  waits to the progress page. `vdrm_device_connect` selects it in place of virtgpu or
-  vpipe.
-- **Add a sync provider** that implements syncobjs in the process on completion tokens.
-  It is the same model the Venus renderer uses for its syncs. It covers binary and
-  timeline semaphores and fences within one process. Export and import, and so sharing
-  with the compositor, are not offered, as for Venus today.
-- **Replace RADV's device enumeration** (`drmGetDevices2` and `drmGetVersion` in
-  `radv_physical_device.c`) with a lookup of `gpu/*` whose protocol is `amdgpuNative`,
-  passing `is_virtio`.
-- **Port libdrm** as a submodule. RADV requires `libdrm_amdgpu` on anything but
-  Windows. The native-context path uses only its headers and its user-space VA manager,
-  but the rest of `ac_linux_drm.c` links against it. So the port builds `libdrm` and
-  `libdrm_amdgpu`, whose ioctls fail harmlessly since nothing on that path calls them.
+- **A `vdrm` backend,** [vdrm_desktop.c](../ports/mesa/vdrm_desktop.c), implements
+  `vdrm_device_funcs` over `libgpu`: execbuf to `desktop_gpu_submit`, blob create and map
+  to resources, and waits to the progress page. `vdrm_device_connect` selects it in place
+  of virtgpu or vpipe.
+- **A sync provider** in the same file implements syncobjs in the process on completion
+  tokens, the model the Venus renderer uses for its syncs. It covers binary and timeline
+  semaphores and fences within one process. Export and import, and so sharing with the
+  compositor, are not offered, as for Venus.
+- **RADV's device enumeration** ([radv_desktop.c](../ports/mesa/radv_desktop.c)) looks up
+  the first GPU whose protocol is `amdgpuNative`, and passes `is_virtio` with no file
+  descriptor.
+- **libdrm** comes from its submodule as Mesa's own subproject, linked statically into
+  both drivers, which are its only users. On the native-context path nothing calls its
+  ioctls.
 
-`vkinfo` and the Graphite test then run unchanged against RADV, with
-`VK_ICD_FILENAMES` or loader order deciding between Venus and RADV where both exist.
+`vkinfo` and the Graphite test run unchanged against RADV, with loader order deciding
+between Venus and RADV where both exist.
 
 A side effect is that VirtioGpu could offer `amdgpuNative` too, when a Linux host's
 virglrenderer exposes the DRM AMDGPU context type. RADV would then run in a virtual
@@ -261,8 +259,10 @@ otherwise.
    [amdgpu test](../apps/testsuite/amdgpu.cpp) drives the protocol directly and passed on the
    laptop with a build of `0791ee36`; in QEMU it finds no such GPU. The fault check
    raised and decoded its fault on the laptop too.
-5. **Mesa.** Port libdrm, and add RADV with ACO, the `vdrm` backend, the sync provider
-   and enumeration. Tested: vkinfo on the laptop (step 7).
+5. **Mesa.** Written: libdrm, RADV with ACO, the `vdrm` backend, the sync provider and
+   enumeration; see [the Mesa port](#the-mesa-port). The suite loads both drivers on both
+   architectures, and Venus still passed on UTM. To be confirmed by vkinfo and the Graphite
+   test on the laptop (step 7).
 
 ## Decisions
 

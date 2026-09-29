@@ -64,6 +64,7 @@
 #include <dirent.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <dlfcn.h>
 #include <entropy.capnp.h>
 #include <entropy.rpc.h>
 #include <errno.h>
@@ -76,8 +77,10 @@
 #include <filesystem.rpc.h>
 #include <filesystem>
 #include <fstream>
+#include <gpu/native.h>
 #include <icons/cursors.h>
 #include <iostream>
+#include <iterator>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <loader.capnp.h>
@@ -4818,13 +4821,81 @@ static int useLogview() {
   return failures;
 }
 
+// Loads the library each Vulkan driver manifest names, as the Vulkan loader does. A machine without
+// a driver's GPU never needs its library, so vkinfo reporting no device says nothing about whether
+// the library can be loaded at all; this does.
+static int loadVulkanDrivers() {
+  constexpr const char *kManifests = "/Desktop/Libraries/vulkan/icd.d";
+  auto *directory = opendir(kManifests);
+  if (!directory) {
+    debugf("  %s cannot be opened.\n", kManifests);
+    return 1;
+  }
+
+  int failures = 0;
+  int drivers = 0;
+  while (auto *entry = readdir(directory)) {
+    std::string name = entry->d_name;
+    if ((name.size() < 5) || (name.compare(name.size() - 5, 5, ".json") != 0)) {
+      continue;
+    }
+    ++drivers;
+    std::ifstream file(std::string(kManifests) + "/" + name);
+    std::string text((std::istreambuf_iterator<char>(file)), std::istreambuf_iterator<char>());
+    auto key = text.find("\"library_path\"");
+    auto open = (key == std::string::npos) ? key : text.find('"', text.find(':', key));
+    auto close = (open == std::string::npos) ? open : text.find('"', open + 1);
+    if (close == std::string::npos) {
+      debugf("  %s names no library.\n", name.c_str());
+      ++failures;
+      continue;
+    }
+    auto library = text.substr(open + 1, close - open - 1);
+    auto *handle = dlopen(library.c_str(), RTLD_NOW);
+    if (!handle) {
+      debugf("  %s: %s cannot be loaded: %s\n", name.c_str(), library.c_str(), dlerror());
+      ++failures;
+      continue;
+    }
+    if (!dlsym(handle, "vk_icdGetInstanceProcAddr")) {
+      debugf("  %s: %s has no vk_icdGetInstanceProcAddr.\n", name.c_str(), library.c_str());
+      ++failures;
+    } else {
+      debugf("  %s loads %s.\n", name.c_str(), library.c_str());
+    }
+    dlclose(handle);
+  }
+  closedir(directory);
+  if (!drivers) {
+    debugf("  %s holds no driver manifest.\n", kManifests);
+    ++failures;
+  }
+  return failures;
+}
+
+// Whether the machine has a Vulkan device: a Venus one when run with graphics=vulkan, or an AMD GPU
+// that RADV reaches through the native-context protocol.
+static bool hasVulkanDevice() {
+  if (bootOption("graphics", "auto") == "vulkan") {
+    return true;
+  }
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  desktop_gpu_close(gpu);
+  return gpu != nullptr;
+}
+
 // Runs vkinfo, which creates a Vulkan device and waits for one empty submission.
 //
-// A run with graphics=vulkan booted the accelerated machine, so the submission must complete. Any
-// other run has no Venus device: vkinfo must still start, load the loader and ICD, and say there is
-// no device rather than crash. See drivers/gpu.md.
+// On a machine with a Vulkan device the submission must complete. On any other, vkinfo must still
+// start, load the loader and ICDs, and say there is no device rather than crash. See
+// drivers/gpu.md.
 static int useVulkan() {
-  auto accelerated = bootOption("graphics", "auto") == "vulkan";
+  debugf("Loading the Vulkan drivers:\n");
+  if (auto failures = loadVulkanDrivers()) {
+    return failures;
+  }
+
+  auto accelerated = hasVulkanDevice();
   debugf("Running vkinfo, %s:\n",
          accelerated ? "expecting a Vulkan device" : "expecting no Vulkan device");
 
@@ -16770,9 +16841,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("Graphite", [] {
-        return desktop::testGraphite(bootOption("graphics", "auto") == "vulkan");
-      })) {
+  if (auto result = runTest("Graphite", [] { return desktop::testGraphite(hasVulkanDevice()); })) {
     return result;
   }
 

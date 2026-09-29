@@ -44,11 +44,13 @@ Host compositor and UI tests cover local calculations. [Window integration
 tests](window.cpp) additionally exercise protocol ordering, buffer leases, and
 presentation completion; successful drawing alone does not check those contracts.
 
-`useVulkan`, the [GPU threads test](gpu.cpp) and the [Graphite test](graphite.cpp) read
-`graphics=` from the boot command line. With `tools/run.py --graphics vulkan` they require a
-working Venus device: a fenced submission from [vkinfo](../vulkan/vkinfo.cpp), libgpu calls
-from four threads at once all succeeding, and Graphite drawing that matches the CPU.
-Otherwise they require each to report no device cleanly.
+`useVulkan` first loads the library each installed Vulkan driver manifest names, so a
+driver that cannot be loaded fails on every machine. It, the [GPU threads test](gpu.cpp) and
+the [Graphite test](graphite.cpp) then read `graphics=` from the boot command line. With
+`tools/run.py --graphics vulkan` they require a working Venus device: a fenced submission
+from [vkinfo](../vulkan/vkinfo.cpp), libgpu calls from four threads at once all succeeding,
+and Graphite drawing that matches the CPU. vkinfo and Graphite also expect a device where the
+AMD GPU driver serves one, for RADV. Otherwise they require each to report no device cleanly.
 
 The [amdgpu test](amdgpu.cpp) drives the AMD GPU driver's native-context protocol where one
 serves it, and logs its `QUERY_INFO` answers in the format of

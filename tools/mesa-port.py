@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
-"""Build the pinned Mesa Venus ICD against the DesktopOS user runtime."""
+"""Build the pinned Mesa Vulkan ICDs against the DesktopOS user runtime: Venus on every
+architecture, and RADV on x86-64."""
 
 from __future__ import annotations
 
@@ -19,8 +20,7 @@ def replace_once(path: pathlib.Path, before: str, after: str) -> None:
     path.write_text(original.replace(before, after))
 
 
-def copy_source(source: pathlib.Path, destination: pathlib.Path, backend: pathlib.Path) -> None:
-    shutil.rmtree(destination, ignore_errors=True)
+def link_tree(source: pathlib.Path, destination: pathlib.Path) -> None:
     shutil.copytree(
         source,
         destination,
@@ -28,6 +28,12 @@ def copy_source(source: pathlib.Path, destination: pathlib.Path, backend: pathli
         ignore=shutil.ignore_patterns(".git"),
         symlinks=True,
     )
+
+
+def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path, radv: bool) -> None:
+    shutil.rmtree(destination, ignore_errors=True)
+    link_tree(root / "external/mesa", destination)
+    backend = ports / "vn_renderer_desktop.c"
 
     vulkan = destination / "src/virtio/vulkan"
     shutil.copyfile(backend, vulkan / "vn_renderer_desktop.c")
@@ -201,6 +207,177 @@ def copy_source(source: pathlib.Path, destination: pathlib.Path, backend: pathli
         "         desktop_gpu_mapping_invalidate(reply_ptr, submit->reply_size);",
     )
 
+    patch_libdrm(root, destination)
+    if radv:
+        patch_radv(root, destination, ports)
+
+
+def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:
+    # libdrm comes from the pinned submodule, built as Mesa's own libdrm subproject. The wrap
+    # still says which dependencies the subproject provides; a directory already there is used
+    # rather than downloaded.
+    replace_once(
+        destination / "subprojects/libdrm.wrap",
+        "directory = libdrm-2.4.133",
+        "directory = libdrm",
+    )
+    link_tree(root / "external/libdrm", destination / "subprojects/libdrm")
+    replace_once(
+        destination / "subprojects/libdrm/include/drm/drm.h",
+        "#include <stdint.h>\n#include <sys/ioccom.h>",
+        "#include <stdint.h>\n#if defined(__managarm__)\n#include <sys/ioctl.h>\n#else\n"
+        "#include <sys/ioccom.h>\n#endif",
+    )
+    replace_once(
+        destination / "subprojects/libdrm/xf86drm.h",
+        "#if defined(__linux__)\n\n#define DRM_IOCTL_NR(n)",
+        "#if defined(__linux__) || defined(__managarm__)\n\n#include <sys/ioctl.h>\n#define DRM_IOCTL_NR(n)",
+    )
+    # With libdrm present, the WSI builds its DRM support, whose dma-buf header takes managarm for
+    # Linux and wants Linux's uapi headers; it gets the portable definitions drm.h uses instead.
+    replace_once(
+        destination / "include/drm-uapi/dma-buf.h",
+        "#if defined(__linux__) || defined(__managarm__)\n\n#include <linux/types.h>",
+        "#if defined(__linux__)\n\n#include <linux/types.h>",
+    )
+
+
+def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Path) -> None:
+    # vdrm's transport is libgpu in place of a virtio-gpu device node or a vtest pipe.
+    vdrm = destination / "src/virtio/vdrm"
+    shutil.copyfile(ports / "vdrm_desktop.c", vdrm / "vdrm_desktop.c")
+    replace_once(
+        vdrm / "meson.build",
+        "    'vdrm_virtgpu.c',\n    'vdrm_vpipe.c',",
+        "    'vdrm_desktop.c',",
+    )
+    replace_once(
+        vdrm / "vdrm.c",
+        "struct vdrm_device * vdrm_virtgpu_connect(int fd, uint32_t context_type);\n"
+        "struct vdrm_device * vdrm_vpipe_connect(uint32_t context_type);",
+        "struct vdrm_device * vdrm_desktop_connect(uint32_t context_type);",
+    )
+    replace_once(
+        vdrm / "vdrm.c",
+        "   if (fd >= 0) {\n      vdev = vdrm_virtgpu_connect(fd, context_type);\n   } else {\n"
+        "      vdev = vdrm_vpipe_connect(context_type);\n   }",
+        "   (void)fd;\n   vdev = vdrm_desktop_connect(context_type);",
+    )
+    replace_once(
+        vdrm / "vdrm.h",
+        "struct util_sync_provider *vdrm_vpipe_get_sync(struct vdrm_device *vdrm);",
+        "struct util_sync_provider *vdrm_desktop_get_sync(struct vdrm_device *vdrm);",
+    )
+    replace_once(
+        destination / "src/amd/common/virtio/amdgpu_virtio_device.c",
+        "   *p = vdrm_vpipe_get_sync(dev->vdev);",
+        "   *p = vdrm_desktop_get_sync(dev->vdev);",
+    )
+    # A blob's mapping is libgpu's, in its own region of the address space, so it is undone
+    # through vdrm rather than munmap.
+    replace_once(
+        vdrm / "vdrm.h",
+        "static inline int\nvdrm_bo_export_dmabuf(",
+        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);\n\nstatic inline int\nvdrm_bo_export_dmabuf(",
+    )
+    bo = destination / "src/amd/common/virtio/amdgpu_virtio_bo.c"
+    replace_once(
+        bo,
+        "      int r = os_munmap(hb->cpu_addr, hb->alloc_size);",
+        "      int r = vdrm_bo_unmap(dev->vdev, hb->handle);",
+    )
+    replace_once(
+        bo,
+        "      r = os_munmap(bo->host_blob->cpu_addr, bo->host_blob->alloc_size);",
+        "      r = vdrm_bo_unmap(dev->vdev, bo->host_blob->handle);",
+    )
+
+    # vdrm's protocol headers include libdrm's amdgpu.h, which the subproject exposes only
+    # through libdrm_amdgpu.
+    replace_once(
+        vdrm / "meson.build",
+        "  dependencies: [\n    dep_libdrm,",
+        "  dependencies: [\n    dep_libdrm,\n    dep_libdrm_amdgpu,",
+    )
+
+    # ACO leans on libstdc++'s transitive includes.
+    replace_once(
+        destination / "src/amd/compiler/aco_util.h",
+        "#include <array>\n",
+        "#include <algorithm>\n#include <array>\n",
+    )
+
+    # The Loader cannot give a library loaded into a running process thread-local storage, so
+    # ACO's one thread-local, the program whose instructions it is allocating, becomes a
+    # thread-specific key, as u_call_once's does for Venus.
+    aco = destination / "src/amd/compiler/aco_ir.cpp"
+    replace_once(
+        aco,
+        "thread_local aco::monotonic_buffer_resource* instruction_buffer = nullptr;",
+        "static once_flag instruction_buffer_once = ONCE_FLAG_INIT;\n"
+        "static tss_t instruction_buffer_key;\n\n"
+        "static void\ninstruction_buffer_init(void)\n{\n"
+        "   ASSERTED int created = tss_create(&instruction_buffer_key, NULL);\n"
+        "   assert(created == thrd_success);\n}",
+    )
+    replace_once(
+        aco,
+        "   instruction_buffer = &program->m;",
+        "   call_once(&instruction_buffer_once, instruction_buffer_init);\n"
+        "   ASSERTED int set = tss_set(instruction_buffer_key, &program->m);\n"
+        "   assert(set == thrd_success);",
+    )
+    replace_once(
+        aco,
+        "   void* data = instruction_buffer->allocate(total_size, alignof(uint32_t));",
+        "   void* data = static_cast<aco::monotonic_buffer_resource*>(tss_get(instruction_buffer_key))\n"
+        "                   ->allocate(total_size, alignof(uint32_t));",
+    )
+
+    # RADV finds its device through libgpu rather than DRM nodes, and reaches it only through
+    # amdgpu_virtio, with no file descriptor, as it does for AMD_FORCE_VPIPE.
+    radv = destination / "src/amd/vulkan"
+    shutil.copyfile(ports / "radv_desktop.c", radv / "radv_desktop.c")
+    replace_once(
+        radv / "meson.build",
+        "if with_amdgpu_virtio\n  radv_flags += '-DHAVE_AMDGPU_VIRTIO'\nendif",
+        "if with_amdgpu_virtio\n  radv_flags += ['-DHAVE_AMDGPU_VIRTIO', '-DRADV_DESKTOP']\n"
+        "  libradv_files += files('radv_desktop.c')\nendif",
+    )
+    replace_once(
+        radv / "radv_instance.c",
+        "   instance->vk.physical_devices.try_create_for_drm = create_drm_physical_device;",
+        "   instance->vk.physical_devices.enumerate = radv_desktop_enumerate;",
+    )
+    replace_once(
+        radv / "radv_physical_device.h",
+        "VkResult create_drm_physical_device(",
+        "VkResult radv_desktop_enumerate(struct vk_instance *vk_instance);\n\n"
+        "VkResult radv_physical_device_try_create(struct radv_instance *instance, struct _drmDevice *drm_device,\n"
+        "                                         struct radv_physical_device **pdev_out);\n\n"
+        "VkResult create_drm_physical_device(",
+    )
+    physical = radv / "radv_physical_device.c"
+    replace_once(
+        physical,
+        "static VkResult\nradv_physical_device_try_create(",
+        "VkResult\nradv_physical_device_try_create(",
+    )
+    replace_once(
+        physical,
+        "   fd = open(path, O_RDWR | O_CLOEXEC);\n   if (fd < 0) {\n"
+        '      return vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER, "Could not open device %s: %m", path);',
+        "#ifdef RADV_DESKTOP\n   drm_device_type = RADV_DRM_DEVICE_AMDGPU_VPIPE;\n   (void)path;\n   (void)version;\n"
+        "#else\n"
+        "   fd = open(path, O_RDWR | O_CLOEXEC);\n   if (fd < 0) {\n"
+        '      return vk_errorf(instance, VK_ERROR_INCOMPATIBLE_DRIVER, "Could not open device %s: %m", path);',
+    )
+    replace_once(
+        physical,
+        "   drmFreeVersion(version);\n\n   if (instance->debug_flags & RADV_DEBUG_STARTUP)",
+        "   drmFreeVersion(version);\n#endif\n\n   if (instance->debug_flags & RADV_DEBUG_STARTUP)",
+    )
+
 
 def cross_flags(root: pathlib.Path, root_build: pathlib.Path, arch: str) -> list[str]:
     target = "aarch64-unknown-elf" if arch == "aarch64" else "x86_64-pc-elf"
@@ -254,6 +431,9 @@ def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib
         root_build / "library/base-cpp/libbase-cpp.so",
         root_build / "library/cxx/libc++.so",
         root_build / "library/base/libbase.so",
+        # Builtins the compiler calls on its own, such as __cpu_model for addrlib's
+        # __builtin_cpu_supports.
+        root_build / "library/compiler-rt/libclang_rt.builtins.a",
     ]
     link_flags = [
         "-target",
@@ -267,7 +447,10 @@ def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib
         "-Wl,--allow-shlib-undefined",
     ] + [str(library) for library in libraries]
     path.write_text(
-        "[built-in options]\n"
+        # The system the C library's headers are written for; Mesa and libdrm enable DRM for it.
+        "[host_machine]\n"
+        "system = 'managarm'\n"
+        "\n[built-in options]\n"
         f"c_args = {flags!r}\n"
         f"cpp_args = {flags!r}\n"
         f"c_link_args = {link_flags!r}\n"
@@ -280,23 +463,85 @@ def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib
     )
 
 
+def write_manifest(path: pathlib.Path, library: str) -> None:
+    path.write_text(
+        json.dumps(
+            {
+                "file_format_version": "1.0.0",
+                "ICD": {
+                    "library_path": f"/Desktop/Libraries/{library}",
+                    "api_version": "1.4.354",
+                },
+            },
+            indent=2,
+        )
+        + "\n"
+    )
+
+
+def install(built: pathlib.Path, output: pathlib.Path, objcopy: str) -> None:
+    """Copies a built library out, its debug data split into a companion .dbg as
+    link-and-split.py does for the rest of the system."""
+    debug = output.with_name(output.name + ".dbg")
+    shutil.copyfile(built, output)
+    subprocess.run([objcopy, "--only-keep-debug", str(output), str(debug)], check=True)
+    subprocess.run([objcopy, "--strip-debug", "--strip-unneeded", str(output)], check=True)
+    subprocess.run([objcopy, "--add-gnu-debuglink=" + str(debug), str(output)], check=True)
+
+
 def main() -> int:
     parser = argparse.ArgumentParser()
     parser.add_argument("--root", type=pathlib.Path, required=True)
     parser.add_argument("--root-build", type=pathlib.Path, required=True)
     parser.add_argument("--work", type=pathlib.Path, required=True)
     parser.add_argument("--arch", choices=("aarch64", "x86_64"), required=True)
-    parser.add_argument("--backend", type=pathlib.Path, required=True)
+    parser.add_argument("--ports", type=pathlib.Path, required=True)
+    parser.add_argument("--objcopy", required=True)
     parser.add_argument("--output", type=pathlib.Path, required=True)
     parser.add_argument("--manifest", type=pathlib.Path, required=True)
+    # RADV, built when these are given.
+    parser.add_argument("--radv-output", type=pathlib.Path)
+    parser.add_argument("--radv-manifest", type=pathlib.Path)
     args = parser.parse_args()
+    radv = args.radv_output is not None
 
     source = args.work / "source"
     build = args.work / "build"
-    copy_source(args.root / "external/mesa", source, args.backend)
+    copy_source(args.root, source, args.ports, radv)
     cross = args.work / "desktop-cross.ini"
     args.work.mkdir(parents=True, exist_ok=True)
     write_cross_file(cross, args.root, args.root_build, args.arch)
+
+    options = [
+        "-Dplatforms=[]",
+        "-Dvulkan-drivers=virtio,amd" if radv else "-Dvulkan-drivers=virtio",
+        "-Dgallium-drivers=[]",
+        "-Dglx=disabled",
+        "-Dopengl=false",
+        "-Degl=disabled",
+        "-Dgbm=disabled",
+        "-Dllvm=disabled",
+        "-Dbuild-tests=false",
+        "-Dvideo-codecs=[]",
+        "-Dshader-cache=disabled",
+        "-Dzlib=disabled",
+        "-Dzstd=disabled",
+        "-Dexpat=disabled",
+        "-Dxmlconfig=disabled",
+    ]
+    # Mesa takes the system for one with DRM, so it requires libdrm. It allows libdrm's
+    # subproject only when asked, and Meson uses it only when forced to, since the wrap mode keeps
+    # every other dependency from falling back. It is linked into the ICDs rather than installed:
+    # nothing else on the system uses it.
+    options += [
+        "-Dallow-fallback-for=libdrm",
+        "--force-fallback-for=libdrm",
+        "-Dlibdrm:default_library=static",
+    ]
+    targets = ["src/virtio/vulkan/libvulkan_virtio.so"]
+    if radv:
+        options.append("-Damdgpu-virtio=true")
+        targets.append("src/amd/vulkan/libvulkan_radeon.so")
 
     environment = dict(os.environ)
     environment["PATH"] = str(args.root / ".venv/bin") + ":/opt/homebrew/bin:/usr/bin:/bin"
@@ -312,45 +557,17 @@ def main() -> int:
             str(cross),
             str(build),
             str(source),
-            "-Dplatforms=[]",
-            "-Dvulkan-drivers=virtio",
-            "-Dgallium-drivers=[]",
-            "-Dglx=disabled",
-            "-Dopengl=false",
-            "-Degl=disabled",
-            "-Dgbm=disabled",
-            "-Dllvm=disabled",
-            "-Dbuild-tests=false",
-            "-Dvideo-codecs=[]",
-            "-Dshader-cache=disabled",
-            "-Dzlib=disabled",
-            "-Dzstd=disabled",
-            "-Dexpat=disabled",
-            "-Dxmlconfig=disabled",
+            *options,
         ],
         check=True,
         env=environment,
     )
-    subprocess.run(
-        ["ninja", "-C", str(build), "src/virtio/vulkan/libvulkan_virtio.so"],
-        check=True,
-        env=environment,
-    )
-    built = build / "src/virtio/vulkan/libvulkan_virtio.so"
-    shutil.copyfile(built, args.output)
-    args.manifest.write_text(
-        json.dumps(
-            {
-                "file_format_version": "1.0.0",
-                "ICD": {
-                    "library_path": "/Desktop/Libraries/libvulkan_virtio.so",
-                    "api_version": "1.4.354",
-                },
-            },
-            indent=2,
-        )
-        + "\n"
-    )
+    subprocess.run(["ninja", "-C", str(build), *targets], check=True, env=environment)
+    install(build / "src/virtio/vulkan/libvulkan_virtio.so", args.output, args.objcopy)
+    write_manifest(args.manifest, "libvulkan_virtio.so")
+    if radv:
+        install(build / "src/amd/vulkan/libvulkan_radeon.so", args.radv_output, args.objcopy)
+        write_manifest(args.radv_manifest, "libvulkan_radeon.so")
     return 0
 
 

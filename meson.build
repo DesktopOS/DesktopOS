@@ -1120,13 +1120,19 @@ system_libraries = {
   'libtestdependent.so': test_dependent_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
-  'libvulkan_virtio.so': mesa_venus_icd[0],
-  'vulkan/icd.d/virtio_icd.json': mesa_venus_icd[1],
+  'libvulkan_virtio.so': mesa_icds[0],
+  'vulkan/icd.d/virtio_icd.json': mesa_icds[1],
   'libskia.so': skia_shared_library[0],
   'libdrawing.so': drawing_shared_library[0],
   'libui.so': ui_shared_library[0],
   'libsettings.so': settings_shared_library[0],
 }
+if mesa_radv
+  system_libraries += {
+    'libvulkan_radeon.so': mesa_icds[3],
+    'vulkan/icd.d/radeon_icd.json': mesa_icds[4],
+  }
+endif
 
 # The archive's shared objects: the three every program links, and the three needed to mount the
 # system volume (the file system library FatFs and DesktopFs use, and the two the disk driver uses).

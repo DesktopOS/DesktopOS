@@ -534,8 +534,9 @@ against the trace:
    build raised and decoded the fault, and the rest of the system booted without the GPU.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
-   [gpu-proposal.md](../gpu-proposal.md) describes. vkinfo and the Graphite test then
-   run unchanged.
+   [gpu-proposal.md](../gpu-proposal.md) describes. Written and installed on x86-64
+   ([ports/mesa](../../ports/mesa/README.md#radv)); vkinfo and the Graphite test run
+   unchanged against it, and have yet to run on the laptop.
 8. **Presentation.** Render into the firmware framebuffer, which is in the
    carve-out, then flip by rewriting the display engine's surface address, without
    porting amdgpu's display core. Mode changes wait for a display driver.
