@@ -8,6 +8,7 @@
 #pragma once
 #include <atomic>
 #include <base/system/handle.h>
+#include <base/system/vmar.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
@@ -129,6 +130,19 @@ public:
   // write.
   void writeProtectIn(Vmar &vmar, const Pageset &pageset, size_t offset, physaddr_t frame);
   void releaseIn(Vmar &vmar, uintptr_t start, size_t size);
+
+  // Names a reservation for fault reports: `label` is what it holds, and `base` the address that
+  // thing's own addresses are relative to. A loader passes an object's name and load bias, so an
+  // address in it is reported as an offset a symbolizer can read against the object's debug file.
+  // Only the last kVmarLabelLength - 1 bytes of a longer label are kept, since the end of a name
+  // is the part that identifies it.
+  void labelIn(Vmar &vmar, const char *label, size_t length, uintptr_t base);
+
+  // Where an address falls, for a fault report: " in <label>+0x<offset>" in a labelled reservation,
+  // " in reservation <start>-<limit>" in an unlabelled one, and " outside any reservation"
+  // otherwise. Takes regionLock_, so must not be called with it held; allocates nothing, so the
+  // fault handlers can call it.
+  void describe(uintptr_t address, char *buffer, size_t size);
 
   // A user word resolved for a futex: its queue key, and a kernel pointer to read it through.
   //

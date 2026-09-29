@@ -16,10 +16,10 @@
 // the Loader looks for a name -- a DT_NEEDED and a dlopen are the same lookup. Nothing has it as a
 // dependency, so a build that stopped placing it would be caught by the suite and by nothing else.
 //
-// What it is for is the four things that can only be checked from the far side of a boundary the
-// linker never saw: that a name in here can be found, that a name out there can be reached from in
-// here, that a constructor ran before either, and that an exception thrown here is caught out
-// there with the type it was thrown as.
+// What it is for is the things that can only be checked from the far side of a boundary the linker
+// never saw: that a name in here can be found, that a name out there can be reached from in here,
+// that a constructor ran before either, that an exception thrown here is caught out there with the
+// type it was thrown as, and that a fault in here is reported as being in here.
 namespace {
 
 // Set before anything in this object is called, by the initialiser the Loader names in its reply
@@ -31,6 +31,12 @@ struct Construct {
 };
 
 const Construct Ran;
+
+// Faults on purpose, in this object rather than in its caller, so the kernel's report names the
+// object and tools/faults.py can find the function. The name ends in Child, which is how faults.py
+// tells a fault the suite meant from one it did not; noinline keeps the fault in a function of that
+// name. The address is in the first page, which nothing maps.
+[[gnu::noinline]] void pluginFaultChild() { *reinterpret_cast<volatile int *>(0x7e50) = 1; }
 } // namespace
 
 extern "C" {
@@ -52,6 +58,9 @@ Export size_t pluginMeasure(const char *text) { return std::string(text).size();
 // through dl_iterate_phdr and match the type against the one in libc++, which is the whole point:
 // both are things a runtime-loaded object has to join in with rather than bring its own of.
 Export void pluginThrow() { throw std::runtime_error("thrown from an opened object"); }
+
+// Never returns: the process is ended by the fault. See pluginFaultChild.
+Export void pluginFault() { pluginFaultChild(); }
 
 // Data rather than a function, so that dlsym is checked against both kinds and dladdr has something
 // in a writable segment to name.

@@ -10,6 +10,7 @@
 #include <arch/descriptor.h>
 #include <arch/exception.h>
 #include <cstdio>
+#include <kernel/address_space.h>
 #include <kernel/debug.h>
 #include <kernel/kernel.h>
 #include <kernel/processor.h>
@@ -32,8 +33,12 @@ static void terminateOrPanic(const char *what, TrapFrame *frame) {
     // recorded and nothing below reads cr2.
     asm volatile("sti");
 
-    DbgPrintf("%s in process %u (%s) at rip %p (error %lx)", what, currentProcess()->getId(),
-              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->rip),
+    // Named like a page fault's rip, for the same reason; see pageFaultHandler.
+    char where[kVmarLabelLength + 32];
+    currentProcess()->addressSpace().describe(frame->rip, where, sizeof(where));
+
+    DbgPrintf("%s in process %u (%s) at rip %p%s (error %lx)", what, currentProcess()->getId(),
+              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->rip), where,
               frame->errorCode);
 
     currentProcess()->exit(-1);

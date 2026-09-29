@@ -27,6 +27,9 @@ struct VmarMapRequest {
   PagesetHandle pageset;
   size_t pagesetOffset;
 };
+
+// The most of a label vmarLabel keeps, counting the terminator.
+inline constexpr size_t kVmarLabelLength = 64;
 } // namespace desktop
 
 namespace desktop::base {
@@ -82,6 +85,17 @@ SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *sta
 // kAlloc. Adjacent mappings may be covered; any validation failure leaves all unchanged.
 SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
                                        long protection);
+
+// Labels a reservation for the kernel's fault reports. `name` says what the reservation holds and
+// `base` is the address its own addresses count from: a fault whose program counter is in the
+// reservation is reported as `name`+(pc - base). The Loader labels every object it places with its
+// name and load bias; see library/loader.md.
+//
+// A name longer than kVmarLabelLength - 1 keeps its end, and a space or control character in it is
+// shown as '?'. An empty name removes the label. Requires
+// kAlloc, since it changes what the reservation reports, and replaces any earlier label.
+SystemCall SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength,
+                                     uintptr_t base);
 
 // Writes dirty cache lines in a user range to the point of coherency. A device or another address
 // space may read the range after this returns.

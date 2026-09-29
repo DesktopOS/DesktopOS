@@ -147,8 +147,12 @@ void reportException(uint64_t vector, const TrapFrame *frame) {
 // kernel/arch/x86_64/exception.cpp: what the fault leaves inconsistent is shared.
 void terminateOrPanic(const char *what, TrapFrame *frame) {
   if (fromUserMode(frame)) {
-    DbgPrintf("%s in process %u (%s) at %p (syndrome %lx)", what, currentProcess()->getId(),
-              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->elr),
+    // Named like a page fault's pc, for the same reason; see pageFaultHandler.
+    char where[kVmarLabelLength + 32];
+    currentProcess()->addressSpace().describe(frame->elr, where, sizeof(where));
+
+    DbgPrintf("%s in process %u (%s) at pc %p%s (syndrome %lx)", what, currentProcess()->getId(),
+              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->elr), where,
               frame->errorCode);
 
     currentProcess()->exit(-1);
@@ -211,10 +215,15 @@ void pageFaultHandler(TrapFrame *frame) {
   unsigned level;
   auto status = describeFaultStatus(esr, level);
 
+  // The report names what the faulting instruction belongs to, since a bare pc in a library says
+  // nothing without the process's layout. tools/faults.py reads it; see library/loader.md.
   if (fromUserMode(frame)) {
-    DbgPrintf("Page fault in process %u (%s) at %p (pc %p, %s at level %u, %s)",
+    char where[kVmarLabelLength + 32];
+    currentProcess()->addressSpace().describe(frame->elr, where, sizeof(where));
+
+    DbgPrintf("Page fault in process %u (%s) at %p (pc %p%s, %s at level %u, %s)",
               currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer,
-              reinterpret_cast<void *>(frame->elr), status, level,
+              reinterpret_cast<void *>(frame->elr), where, status, level,
               fetch ? "fetch" : (write ? "write" : "read"));
 
     currentProcess()->exit(-1);

@@ -12251,6 +12251,93 @@ static desktop::base::Task concurrentFillsLauncher(desktop::base::Executor &exec
   executor.stop();
 }
 
+// Opens the plugin and calls the function in it that faults. The suite only watches this child
+// die; what the fault report says is tools/faults.py's to check. Any exit code it returns means the
+// fault did not happen.
+static int openedObjectFaultChild() {
+  auto *handle = dlopen("libtestplugin.so", RTLD_NOW);
+  if (!handle) {
+    desktop::base::logError("Opening libtestplugin.so failed: %s.", dlerror());
+    return 1;
+  }
+
+  auto *fault = reinterpret_cast<void (*)()>(dlsym(handle, "pluginFault"));
+  if (!fault) {
+    desktop::base::logError("pluginFault was not found: %s.", dlerror());
+    return 1;
+  }
+
+  fault();
+  return 2;
+}
+
+static desktop::base::Task openedObjectFaultLauncher(desktop::base::Executor &executor,
+                                                     desktop::rpc::Loader::Client &loader,
+                                                     int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("TestSuite");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "TestSuite");
+  arguments.set(1, "--opened-object-fault");
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    debugf("  launching the faulting child failed with %ld.\n",
+           static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  waiting for the faulting child failed with %ld.\n", static_cast<long>(status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  // -1 is what the kernel ends a faulting process with.
+  long code = 0;
+  child.tryExitCode(&code);
+  if (code != -1) {
+    desktop::base::logError("The faulting child exited with %ld rather than being ended at -1.",
+                            code);
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+// A fault inside an object opened after start-up, which is the case a fault report used to leave
+// unlocatable. The report itself is read by tools/faults.py, not here; see library/loader.md.
+static int faultsInOpenedObject() {
+  debugf("Faulting inside an opened object:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+  executor.spawn(openedObjectFaultLauncher(executor, loader, failures));
+  executor.run();
+
+  transport.stop();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // Faults on eight cold compressed files on the system volume at once, two runs of each. DesktopFs
 // serves each fill as its own coroutine, and each walks the file's tree through state the fills
 // share; see services/desktopfs/desktopformat.h.
@@ -16790,6 +16877,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--concurrent-fills")) {
     return concurrentFillsChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--opened-object-fault")) {
+    return openedObjectFaultChild();
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -17009,6 +17099,10 @@ int main(int argc, char *argv[], char *[]) {
   // opening an object uses the same walk as a launch, so a failure here points at that walk rather
   // than at whatever comes next.
   if (auto result = runTest("runtime objects", desktop::testRuntimeObjects)) {
+    return result;
+  }
+
+  if (auto result = runTest("fault in an opened object", faultsInOpenedObject)) {
     return result;
   }
 

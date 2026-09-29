@@ -300,6 +300,43 @@ SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size, long 
   return SystemCallError::kSuccess;
 }
 
+SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength, uintptr_t base) {
+  auto slot = slotOf(vmar);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto &caller = *currentProcess();
+  auto &callerSpace = caller.addressSpace();
+
+  // Only the end of a long name is kept, so only the end is read.
+  if (nameLength >= kVmarLabelLength) {
+    name += nameLength - (kVmarLabelLength - 1);
+    nameLength = kVmarLabelLength - 1;
+  }
+
+  // Copied into kernel memory before the lock is taken: reading user memory can fault, and the
+  // fault takes the same lock.
+  char local[kVmarLabelLength];
+  if (nameLength && (!isReadable(callerSpace, name, nameLength) ||
+                     !callerSpace.copyOut(local, name, nameLength))) {
+    return SystemCallError::kAccess;
+  }
+
+  VmarRights rights;
+  auto reservation = caller.handles().lookup<Vmar>(slot, rights);
+  if (!reservation) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, VmarRights::kAlloc)) {
+    return SystemCallError::kAccess;
+  }
+
+  reservation->space().labelIn(*reservation, local, nameLength, base);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError vmarFree(VmarHandle vmar, uintptr_t start, size_t size) {
   auto slot = slotOf(vmar);
   if (!slot) {

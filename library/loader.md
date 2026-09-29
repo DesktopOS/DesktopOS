@@ -120,6 +120,38 @@ No instruction-cache maintenance is done when placing executable pages, on eithe
 architecture, whether before a process starts or while it runs. A stale line would be
 most likely in a running process. None has been observed under QEMU or HVF.
 
+## Locating a fault
+
+The Loader labels each object's reservation, at start-up and on `dlopen` alike, with
+the object's name (its soname, or the name it was requested by) and its load bias, through
+`vmarLabel` in [vmar.h](../common-include/base/system/vmar.h). When a program counter
+takes a page fault or another exception that ends the process, the kernel looks up the
+reservation holding it and appends where it is to the report:
+
+```
+Page fault in process 12 (vkpresent) at (nullptr) (rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)
+```
+
+The offset is the program counter minus the load bias, so it is the address to read the
+object's debug file at, for an executable at its link address as much as for a library.
+A reservation nothing labelled is given as its range (`in reservation <start>-<limit>`),
+and an address in no reservation as `outside any reservation`, which is usually a jump to
+a bad address. The Loader itself is placed by the kernel rather than into a reservation,
+so its own faults say the latter.
+
+[tools/faults.py](../tools/faults.py) reads a captured log and resolves each fault to a
+function and source line, looking for `<object>.dbg` anywhere under the build directory
+beside the log. It skips the faults the test suite causes on purpose unless given `--all`,
+and `--self-test` checks its patterns against a sample of each report form:
+
+```sh
+tools/faults.py build-x86_64/run.log
+```
+
+The suite's `fault in an opened object` test opens the [test plugin](../apps/testsuite/plugin.cpp)
+and calls a function in it that faults, so every headless run leaves one such report for
+`faults.py --all` to resolve.
+
 ## Thread-local storage
 
 The Loader assigns each TLS module an offset and supplies its initialization image.

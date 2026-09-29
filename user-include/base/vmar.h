@@ -95,6 +95,12 @@ public:
     check(vmarProtect(handle_, start, size, static_cast<long>(protection)));
   }
 
+  // Names the reservation in the kernel's fault reports: a fault here is reported as `name` plus
+  // the offset from `base`. See vmarLabel.
+  void label(const char *name, size_t length, uintptr_t base) const {
+    check(vmarLabel(handle_, name, length, base));
+  }
+
   // Reserves a range in `addressSpace` at `requestedStart`, or where the system chooses if zero.
   //
   // A requested address in use throws AlreadyExistsException and one outside the arena

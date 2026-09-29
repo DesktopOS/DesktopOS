@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
 """Resolve user faults in a captured log to functions and source lines using .dbg files.
 Recognize deliberate test faults separately. Use debug files from the same build:
-    tools/faults.py build-aarch64/run.log"""
+    tools/faults.py build-aarch64/run.log
+The report format and how libraries are located are described in library/loader.md."""
 
 from __future__ import annotations
 
@@ -14,9 +15,29 @@ import sys
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
+# The kernel's formatter prints a null pointer as "(nullptr)" rather than 0x0.
+ADDRESS = r"(?:0x[0-9a-f]+|\(nullptr\))"
+
+# Where the faulting instruction is, as the kernel appends it after the program counter: an object the Loader labelled
+# its reservation with and the offset into it, an unlabelled reservation, or nowhere. Optional, so a log from before
+# the kernel said this still reads.
+WHERE = (
+    r"(?: in (?P<object>[^\s,()]+)\+(?P<offset>0x[0-9a-f]+)"
+    r"| in reservation (?P<reservation>" + ADDRESS + "-" + ADDRESS + ")"
+    r"| (?P<outside>outside any reservation))?"
+)
+
+# A page fault. x86-64 says rip and aarch64 says pc.
 FAULT = re.compile(
-    r"Page fault in process (\d+) \((?P<name>[^)]+)\) at (?P<at>0x[0-9a-f]+) "
-    r"\(pc (?P<pc>0x[0-9a-f]+), (?P<how>[^)]*)\)"
+    r"Page fault in process (?P<process>\d+) \((?P<name>[^)]+)\) at (?P<at>" + ADDRESS + ") "
+    r"\((?:rip|pc) (?P<pc>" + ADDRESS + ")" + WHERE + r",\s*(?P<how>[^)]*)\)"
+)
+
+# Any other exception that ends a process: an invalid opcode, a general protection fault, an alignment fault. There is
+# no fault address, so the exception's name stands in for it.
+EXCEPTION = re.compile(
+    r"(?P<how>[A-Z][\w ]*?) in process (?P<process>\d+) \((?P<name>[^)]+)\) at (?:(?:rip|pc) )?"
+    r"(?P<pc>" + ADDRESS + ")" + WHERE + r" \((?:error|syndrome) [0-9a-f]+\)"
 )
 
 # Deliberate faults from the test suite, which make up most of the faults a passing run prints. Each is a child the
@@ -50,6 +71,35 @@ def symbolizer() -> str | None:
     return None
 
 
+class DebugFiles:
+    """The .dbg files under a build directory, by the name of the object each describes.
+
+    Executables and the Python extensions sit at the top of the build directory, and ported libraries such as Mesa's
+    beside where they were built, so the whole tree is searched. Only once, and only when a fault needs it."""
+
+    def __init__(self, directory: str):
+        self.directory = directory
+        self.found: dict[str, str] | None = None
+
+    def find(self, name: str) -> str | None:
+        # A label is the object's soname, or for an object without one the path it was opened by.
+        name = os.path.basename(name)
+
+        # Most faults are in executables, which are at the top.
+        beside = os.path.join(self.directory, name + ".dbg")
+        if os.path.exists(beside):
+            return beside
+
+        if self.found is None:
+            self.found = {}
+            for parent, _, files in os.walk(self.directory):
+                for file in files:
+                    if file.endswith(".dbg"):
+                        self.found.setdefault(file[: -len(".dbg")], os.path.join(parent, file))
+
+        return self.found.get(name)
+
+
 def describe(tool: str, debug: str, address: str) -> str:
     result = subprocess.run([tool, "--obj=" + debug, address], capture_output=True, text=True, check=False)
 
@@ -60,17 +110,121 @@ def describe(tool: str, debug: str, address: str) -> str:
     return lines[0] + "  " + os.path.relpath(lines[1].split(":")[0], ROOT) + ":" + lines[1].split(":")[1]
 
 
+def locate(fault: re.Match) -> tuple[str, str]:
+    """The object a fault's program counter is in, and the address to read that object's debug file at."""
+
+    # The Loader labels each object with its load bias, so the offset is already the object's own address, for an
+    # executable at its link address as much as for a library.
+    if fault.group("object"):
+        return fault.group("object"), fault.group("offset")
+
+    # No label: the executable as the kernel's own loader placed it (the Loader itself), or a log from before labels.
+    # Either way the executable is the best guess, at the address as it stands.
+    return fault.group("name"), fault.group("pc")
+
+
+def resolve(tool: str | None, files: DebugFiles, fault: re.Match) -> str:
+    if fault.group("pc") == "(nullptr)":
+        return "a call through a null pointer"
+
+    if fault.group("outside"):
+        return f"pc {fault.group('pc')}, outside anything placed; a jump to a bad address"
+
+    if fault.group("reservation"):
+        return f"pc {fault.group('pc')}, in unlabelled memory {fault.group('reservation')}"
+
+    name, address = locate(fault)
+    debug = files.find(name)
+    if not tool or not debug:
+        return f"{name}+{address}, and no {os.path.basename(name)}.dbg to read it with"
+
+    return f"{os.path.basename(name)}+{address}  " + describe(tool, debug, address)
+
+
+def match(line: str) -> re.Match | None:
+    return FAULT.search(line) or EXCEPTION.search(line)
+
+
+def self_test() -> int:
+    """Checks the patterns against one line of each form the kernel prints. Needs no build or symbolizer."""
+
+    cases = (
+        (
+            "arch/x86_64/paging.cpp <725>: Page fault in process 12 (vkpresent) at (nullptr) "
+            "(rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)",
+            ("vkpresent", "(nullptr)", "libvulkan_radeon.so", "0xcca3d4", "not present read user"),
+        ),
+        (
+            "arch/aarch64/exception.cpp <221>: Page fault in process 7 (TestSuite) at 0x7e50 "
+            "(pc 0x10000041234 in libtestplugin.so+0x1234, Translation fault at level 0, write)",
+            ("TestSuite", "0x7e50", "libtestplugin.so", "0x1234", "Translation fault at level 0, write"),
+        ),
+        (
+            "Page fault in process 3 (Shell) at 0x10 (rip 0x44a9c3 in Shell+0x44a9c3, not present read user)",
+            ("Shell", "0x10", "Shell", "0x44a9c3", "not present read user"),
+        ),
+        (
+            "Page fault in process 124 (Child) at 0x10000 (rip 0x10000 outside any reservation, not present read user"
+            " fetch)",
+            ("Child", "0x10000", None, None, "not present read user fetch"),
+        ),
+        (
+            "Page fault in process 124 (Child) at 0x10000 (rip 0x10000, not present read user fetch)",
+            ("Child", "0x10000", None, None, "not present read user fetch"),
+        ),
+        (
+            "Invalid opcode exception in process 9 (python) at rip 0x1000002a000 in array.cpython-314-x86_64-desktop.so"
+            "+0x2000 (error 0)",
+            ("python", None, "array.cpython-314-x86_64-desktop.so", "0x2000", "Invalid opcode exception"),
+        ),
+        (
+            "Undefined instruction in process 9 (zsh) at pc 0x401000 in reservation 0x400000-0x480000 "
+            "(syndrome 2000000)",
+            ("zsh", None, None, None, "Undefined instruction"),
+        ),
+    )
+
+    failures = 0
+    for line, expected in cases:
+        fault = match(line)
+        got = (
+            (
+                fault.group("name"),
+                fault.groupdict().get("at"),
+                fault.group("object"),
+                fault.group("offset"),
+                fault.group("how"),
+            )
+            if fault
+            else None
+        )
+
+        if got != expected:
+            print(f"Expected {expected} from:\n    {line}\nbut read {got}")
+            failures += 1
+
+    print("Self-test failed." if failures else "Self-test passed.")
+    return 1 if failures else 0
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument("log", help="a run.log captured by tools/run.py --headless")
+    parser.add_argument("log", nargs="?", help="a run.log captured by tools/run.py --headless")
     parser.add_argument(
         "--directory",
-        help="where the .dbg files are (default: the build directory beside the log)",
+        help="the build directory whose .dbg files to use (default: the directory holding the log)",
     )
     parser.add_argument("--all", action="store_true", help="include the faults the suite makes on purpose")
+    parser.add_argument("--self-test", action="store_true", help="check the patterns against sample lines and exit")
     arguments = parser.parse_args()
 
-    directory = arguments.directory or os.path.dirname(os.path.abspath(arguments.log))
+    if arguments.self_test:
+        return self_test()
+
+    if not arguments.log:
+        parser.error("a log is required")
+
+    files = DebugFiles(arguments.directory or os.path.dirname(os.path.abspath(arguments.log)))
     tool = symbolizer()
     if not tool:
         print("llvm-symbolizer was not found; addresses are printed unresolved.", file=sys.stderr)
@@ -85,20 +239,15 @@ def main() -> int:
                 killed.add(victim.group(1))
                 continue
 
-            fault = FAULT.search(line)
+            fault = match(line)
             if not fault:
                 continue
 
-            process, name = fault.group(1), fault.group("name")
+            process, name = fault.group("process"), fault.group("name")
+            at = fault.groupdict().get("at")
+            where = resolve(tool, files, fault)
 
-            debug = os.path.join(directory, name + ".dbg")
-            where = (
-                describe(tool, debug, fault.group("pc"))
-                if tool and os.path.exists(debug)
-                else f"pc {fault.group('pc')}, and no {name}.dbg to read it with"
-            )
-
-            deliberate = (name, fault.group("at")) in EXPECTED or process in killed or bool(DELIBERATE.search(where))
+            deliberate = (name, at) in EXPECTED or process in killed or bool(DELIBERATE.search(where))
 
             if deliberate and not arguments.all:
                 continue
@@ -107,7 +256,7 @@ def main() -> int:
                 unexpected += 1
 
             note = " (the suite meant this one)" if deliberate else ""
-            print(f"{name} ({process}) at {fault.group('at')}, {fault.group('how')}{note}")
+            print(f"{name} ({process}){' at ' + at if at else ''}, {fault.group('how')}{note}")
             print("    " + where)
 
     if not unexpected and not arguments.all:

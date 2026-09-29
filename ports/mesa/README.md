@@ -17,8 +17,10 @@ The port builds two Vulkan drivers against the DesktopOS C runtime, both over th
 replaces the transport backends and patches the few places the C library differs, then
 builds both drivers in one Meson configuration. The pinned submodules remain unmodified.
 The drivers are installed with their manifests under `/Desktop/Libraries`, stripped, with
-their debug data in `.dbg` files beside them in the build directory. The Khronos loader
-opens a driver only when an application requests Vulkan; CPU drawing does not load one.
+their debug data in `.dbg` files beside them in the build directory, where
+[faults.py](../../tools/faults.py) finds them; see
+[library/loader.md](../../library/loader.md#locating-a-fault). The Khronos loader opens a
+driver only when an application requests Vulkan; CPU drawing does not load one.
 
 The port names its host system `managarm`, whose C library headers mlibc's are, so Mesa
 and libdrm treat it as a system with DRM. libdrm is built as Mesa's own subproject from

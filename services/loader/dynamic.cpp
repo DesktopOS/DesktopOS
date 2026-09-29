@@ -880,6 +880,13 @@ void relocateObject(const Scope &scope, const Object &object, const Placement &p
     apply(object.pltRelocations[i], false);
   }
 }
+
+// Names an object's reservation in the kernel's fault reports, with the base its symbols are
+// relative to, so a fault in it is reported as the offset its debug file is read at. See
+// library/loader.md.
+void label(const desktop::base::Vmar &reservation, const Object &object) {
+  reservation.label(object.name.c_str(), object.name.size(), object.base);
+}
 } // namespace
 
 void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
@@ -955,6 +962,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 
     start = reservation.start();
     object.base = object.executable ? 0 : start;
+    label(reservation, object);
     reservations[index] = std::move(reservation);
 
     if (object.executable) {
@@ -1082,6 +1090,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     // Anywhere with room. extendGraph rejects executables, so nothing requests a specific address.
     auto reservation = desktop::base::Vmar::reserve(space, alignUp(object.span));
     object.base = reservation.start();
+    label(reservation, object);
     placed[i - added] = std::move(reservation);
   }
 

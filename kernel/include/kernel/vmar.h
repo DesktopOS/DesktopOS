@@ -195,6 +195,12 @@ private:
   FaultAnswer fault(uintptr_t page, bool write, bool fetch, bool allowPager);
 
   RangeAllocator<Mapping> mappings_;
+
+  // What fault reports call this reservation, and the address offsets in it are measured from. See
+  // AddressSpace::labelIn. Empty until labelled.
+  char label_[kVmarLabelLength] = {};
+  uintptr_t labelBase_ = 0;
+
   AddressSpaceRef space_;
   uintptr_t start_;
   uintptr_t limit_;

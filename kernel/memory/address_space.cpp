@@ -7,6 +7,8 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <cstdio>
+#include <cstring>
 #include <kernel/compress.h>
 #include <kernel/pager.h>
 #include <kernel/trace.h>
@@ -497,6 +499,51 @@ uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &
 void AddressSpace::releaseIn(Vmar &vmar, uintptr_t start, size_t size) {
   Spinlock::Region lock(regionLock_);
   vmar.release(start, size);
+}
+
+void AddressSpace::labelIn(Vmar &vmar, const char *label, size_t length, uintptr_t base) {
+  if (length >= kVmarLabelLength) {
+    label += length - (kVmarLabelLength - 1);
+    length = kVmarLabelLength - 1;
+  }
+
+  // The label ends up in the log, so nothing in it may end a line or pass for another report.
+  Spinlock::Region lock(regionLock_);
+  for (size_t i = 0; i < length; ++i) {
+    vmar.label_[i] = ((label[i] > ' ') && (label[i] < 0x7f)) ? label[i] : '?';
+  }
+  vmar.label_[length] = 0;
+  vmar.labelBase_ = base;
+}
+
+void AddressSpace::describe(uintptr_t address, char *buffer, size_t size) {
+  // Copied out under the lock and formatted after it, so the lock is not held across a formatter.
+  char label[kVmarLabelLength];
+  uintptr_t base = 0;
+  uintptr_t start = 0;
+  uintptr_t limit = 0;
+
+  {
+    Spinlock::Region lock(regionLock_);
+
+    // The pointer is only good while the lock is held: ~Vmar takes it before removing the entry.
+    auto span = regions_.find(address);
+    if (span) {
+      start = span->start;
+      limit = span->limit;
+      base = span->payload->labelBase_;
+      memcpy(label, span->payload->label_, sizeof(label));
+    }
+  }
+
+  if (!limit) {
+    snprintf(buffer, size, " outside any reservation");
+  } else if (label[0]) {
+    snprintf(buffer, size, " in %s+0x%lx", label, static_cast<unsigned long>(address - base));
+  } else {
+    snprintf(buffer, size, " in reservation %p-%p", reinterpret_cast<void *>(start),
+             reinterpret_cast<void *>(limit));
+  }
 }
 
 physaddr_t AddressSpace::root() const { return root_; }
