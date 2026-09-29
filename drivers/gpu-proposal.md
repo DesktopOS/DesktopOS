@@ -1,6 +1,6 @@
 # Proposal: one GPU interface for Venus and AMD hardware
 
-**Status: proposal, accepted 2026-09-28; phases 1 to 4 done, phase 5 written.** Written for the second half
+**Status: proposal, accepted 2026-09-28; all five phases done.** Written for the second half
 of step 6 of the [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up), and what step 7
 (RADV) needs from it. [gpu.md](gpu.md) describes the interface as it is today; the
 decisions made in review are [at the end](#decisions).
@@ -259,10 +259,9 @@ otherwise.
    [amdgpu test](../apps/testsuite/amdgpu.cpp) drives the protocol directly and passed on the
    laptop with a build of `0791ee36`; in QEMU it finds no such GPU. The fault check
    raised and decoded its fault on the laptop too.
-5. **Mesa.** Written: libdrm, RADV with ACO, the `vdrm` backend, the sync provider and
-   enumeration; see [the Mesa port](#the-mesa-port). The suite loads both drivers on both
-   architectures, and Venus still passed on UTM. To be confirmed by vkinfo and the Graphite
-   test on the laptop (step 7).
+5. **Mesa.** Done: libdrm, RADV with ACO, the `vdrm` backend, the sync provider and
+   enumeration; see [the Mesa port](#the-mesa-port). vkinfo and the Graphite test passed
+   on the laptop with RADV (step 7), and Venus still passes on UTM.
 
 ## Decisions
 

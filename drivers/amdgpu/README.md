@@ -535,12 +535,13 @@ against the trace:
    build raised and decoded the fault, and the rest of the system booted without the GPU.
 7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
    native-context layer and a DesktopOS `vdrm` backend, as
-   [gpu-proposal.md](../gpu-proposal.md) describes. Written and installed on x86-64
-   ([ports/mesa](../../ports/mesa/README.md#radv)); vkinfo and the Graphite test run
-   unchanged against it, and have yet to run on the laptop.
-8. **Presentation.** Render into the firmware framebuffer, which is in the
-   carve-out, then flip by rewriting the display engine's surface address, without
-   porting amdgpu's display core. Mode changes wait for a display driver.
+   [gpu-proposal.md](../gpu-proposal.md) describes, installed on x86-64
+   ([ports/mesa](../../ports/mesa/README.md#radv)). Done: vkinfo and the Graphite test
+   passed on the laptop with commit `5fc03371`.
+8. **Presentation.** Flip the display engine to buffers in the frame buffer heap by
+   rewriting its surface address, without porting amdgpu's display core;
+   [presentation-proposal.md](../presentation-proposal.md) proposes how. Mode changes
+   wait for a display driver.
 
 Clock and power gating, video decode, RAS and GPU reset are left out; until reset
 exists, a hang needs a reboot. That includes a command processor's fault on an unmapped

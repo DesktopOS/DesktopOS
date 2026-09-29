@@ -1,0 +1,129 @@
+# Proposal: presentation on the AMD GPU
+
+**Status: proposal, 2026-09-29, awaiting review.** Step 8 of the
+[AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and
+Graphite draws through it, but the result only reaches the screen by being read back to
+the CPU. This proposal gets GPU-drawn frames to the panel without a copy, and without
+porting amdgpu's display core.
+
+## Where things are
+
+- [FirmwareFb](firmwarefb/README.md) owns the `display` class on the laptop. The
+  compositor draws with Skia on the CPU into a RAM pageset, and `Display.flush` copies
+  each damaged rectangle into the GOP framebuffer, which firmware's display engine scans
+  out. The Device Manager binds FirmwareFb only after the native drivers have had the
+  device, and once it has, no native `display` driver binds.
+- [AmdGpu](amdgpu/README.md) is a `gpu` device serving [`Gpu`](gpu.capnp) in the
+  amdgpu native-context protocol. Its `present` answers `kNoCall`. It reads the display
+  engine's viewport only to keep firmware's scanout out of its heap.
+- `Gpu.present` already exists. VirtioGpu ([gpu.md](gpu.md)) implements it as a direct blob
+  scanout, and nothing calls it yet.
+- The Mesa port builds no window-system integration (`-Dplatforms=[]`), and nothing
+  presents a Graphite surface.
+
+## What the hardware needs
+
+The Linux capture from the laptop (`~/Downloads/gpu-data/trace`, 2026-09-27) shows that a
+page flip on DCN 1.0 is a handful of register writes to HUBP 0, with the timing firmware
+set up left alone:
+
+| Register (DCE segment 2) | Written | Meaning |
+| --- | --- | --- |
+| `HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT` (0x592) | 1 | Flip interrupt enabled |
+| `HUBPREQ0_DCSURF_SURFACE_PITCH` (0x57b) | 0x77f | Pitch in pixels, less one |
+| `HUBP0_DCSURF_SURFACE_CONFIG` (0x559) | 8 | 32-bit ARGB |
+| `HUBPREQ0_DCSURF_FLIP_CONTROL` (0x58e) | 0 | Flip at vertical sync |
+| `HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH` (0x57e) | 0xf4 | Then the low word |
+| `HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS` (0x57d) | 0x7f000000 | Latches the flip |
+
+`FLIP_CONTROL` then reads bit 31, flip pending, until the next vertical sync. The flip
+interrupt reaches the IH as client 4 (DCE), source 0x4F
+(`DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT`). Once Hyprland ran, it cycled three 16 MB
+buffers in the carve-out (GPU 0xf47a000000, 0xf47b000000 and 0xf47c000000) about every
+16.7 ms, one flip per 60 Hz frame, with only these writes each time.
+
+## Proposal
+
+1. **AmdGpu becomes the laptop's display driver.** Its manifest class becomes
+   `display`, and it serves [`Display`](display.capnp), with `Gpu` reached through
+   `Display.accelerator`, as VirtioGpu's is. libgpu already falls back to the
+   accelerator of `display/0`, so RADV finds the GPU unchanged. FirmwareFb remains the
+   display wherever AmdGpu does not bind.
+2. **The display comes up before the GPU does.** `Display` depends only on the display
+   engine's registers, which firmware left running: the mode comes from the viewport and
+   pitch, and the scanout from the surface address. It answers as soon as the driver has
+   its registers, before the PSP, SMU and graphics steps, so a failure in any of those
+   leaves a working screen. Only `accelerator` waits for them.
+3. **No modesetting.** Firmware's timing, one pipe (OTG 0 and HUBP 0), one mode and one
+   format (linear 32-bit XRGB). Mode changes, EDID, hotplug and backlight wait for a
+   display driver proper.
+4. **CPU drawing keeps working as it does.** `Display.frame` stays a RAM pageset, and
+   `flush` copies the damage into the scanout firmware left, as FirmwareFb does today.
+   The compositor does not change for this.
+5. **`Gpu.present` flips.** A blob in the frame buffer heap, linear, the mode's size and
+   format, with a pitch the display engine accepts, becomes the scanout at the next
+   vertical sync. `present` answers once the flip is queued. Its completion token
+   completes on the context's progress page when the flip interrupt says the old buffer
+   is no longer being read, which is when the client may draw into it again. A later
+   `Display.flush` flips back to the CPU surface. `blank` blanks HUBP 0.
+6. **A Vulkan window-system backend.** A DesktopOS platform in Mesa's WSI
+   (`VK_KHR_surface` and `VK_KHR_swapchain`, with a private surface-creation entry point)
+   allocates each swapchain image as a scanout-capable blob, and `vkQueuePresentKHR`
+   waits for the rendering and calls `present`. Graphite, and anything else using Vulkan,
+   then presents through the standard API rather than a DesktopOS-specific export of
+   Vulkan memory.
+7. **The compositor on the GPU is a separate proposal.** Drawing the scene with
+   Graphite needs window contents as textures, which is its own design. The first
+   client of the steps above is a test program that owns the screen.
+
+## Phases
+
+Each phase is one or more laptop boots. QEMU emulates no AMD display engine, so
+FirmwareFb keeps passing there and on the `--hardware` set, and UTM covers the Mesa side
+of phase 3 only as far as Venus shares it.
+
+1. **AmdGpu serves `Display`.** Class `display`, `Gpu` through `accelerator`, the
+   mode from the registers, CPU flush into firmware's scanout, `blank` through
+   `HUBP_BLANK_EN`, and the flip interrupt enabled and counted. The suite's display
+   and compositor tests pass on the laptop with `display/0` bound to `driver.amdgpu`,
+   and RADV still runs.
+2. **Flips.** `present` for heap blobs, completion from the flip interrupt, and flush
+   flipping back. A suite check draws two buffers of different colors through the native
+   context, presents them in turn, and records the interval between completions and
+   what `FLIP_CONTROL` and the surface address read, then flushes back.
+3. **WSI.** The Mesa backend, and a small Vulkan program that clears a swapchain image
+   to a new color each frame and presents it, run by the suite and timed.
+4. **Graphite presents.** `drawing::VulkanContext` draws into swapchain images; the
+   proposal for the compositor follows from what this measures.
+
+## Questions for review
+
+1. **Ownership.** Recommended: AmdGpu's class becomes `display`, as above. The
+   alternative keeps it a `gpu` and has it publish a display child for a second driver
+   in the same process; that keeps `gpu/0` but adds a bus to a driver that has no
+   other children.
+2. **The CPU surface.** Recommended: keep flushing into firmware's scanout, which is
+   already on the screen, so phase 1 flips nothing. The alternative allocates the
+   driver's own surface from the heap and flips to it at start, which exercises the flip
+   in phase 1 but makes the first screen depend on it.
+3. **Tiling.** Recommended: linear only. DCN 1.0 also scans out GFX9's tiled layouts,
+   which render faster, but the WSI would then have to agree layouts with RADV.
+4. **Presenting without the WSI.** Recommended: the WSI. A DesktopOS entry point that
+   hands back the blob behind a `VkDeviceMemory` would be quicker to write, but every
+   Vulkan client would then need DesktopOS-specific code to present.
+
+## Risks
+
+- The flip interrupt may need routing that the trace does not show, since amdgpu's
+  display core set it up during its own initialization. If it does not arrive, polling
+  `FLIP_CONTROL` bit 31 on a timer still completes flips, less promptly.
+- The surface address is a GPU address in the frame buffer location
+  (0xf400000000 up). The display engine reads through the MMHUB's system aperture, which
+  the driver already enables, so heap blobs should need no GART mapping, as the trace's
+  buffers did not.
+- A buffer must be finished before it is flipped to. `present` has to wait for the
+  client's rendering to complete, or the screen shows it half-drawn; the WSI passes the
+  rendering's completion as a dependency.
+- Until a mode-2 GPU reset exists, a hung GPU leaves the last flipped buffer on the
+  screen with no way to recover it short of a reboot. The CPU path keeps working only if
+  the display engine is not what hung.
