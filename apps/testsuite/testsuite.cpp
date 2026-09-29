@@ -4931,20 +4931,30 @@ static int useVulkan() {
 
   desktop::base::handleClose(channel);
 
+  // 0 is a completed submission, 2 is no device, and anything else is a failure.
+  constexpr long kNoDevice = 2;
+  auto expected = accelerated ? 0 : kNoDevice;
+  failures += code != expected;
+
+  // A driver says why it failed on vkinfo's error stream, so a failure shows that output at a level
+  // the kept log of a production boot keeps.
   const auto &text = captured.captured();
   size_t start = 0;
   while (start < text.size()) {
     auto end = text.find('\n', start);
     end = (end == std::string::npos) ? text.size() : end;
-    debugf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
+    if (failures) {
+      desktop::base::logError("vkinfo | %.*s", static_cast<int>(end - start), text.data() + start);
+    } else {
+      debugf("    | %.*s\n", static_cast<int>(end - start), text.data() + start);
+    }
     start = end + 1;
   }
-
-  // 0 is a completed submission, 2 is no device, and anything else is a failure.
-  constexpr long kNoDevice = 2;
-  auto expected = accelerated ? 0 : kNoDevice;
-  debugf("  vkinfo exited with %ld, expecting %ld.\n", code, expected);
-  failures += code != expected;
+  if (failures) {
+    desktop::base::logError("vkinfo exited with %ld, expecting %ld.", code, expected);
+  } else {
+    debugf("  vkinfo exited with %ld, expecting %ld.\n", code, expected);
+  }
   return failures;
 }
 
