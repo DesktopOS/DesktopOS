@@ -450,9 +450,9 @@ static int useCommandLine() {
 
 static std::string bootOption(const char *name, const char *fallback);
 
-// With keeplog=1 the Logger keeps the kernel's log on the home volume, and logSync waits until this
-// program's own lines are in it; otherwise nothing is kept and logSync returns at once. Either way
-// the kernel's copy is only for programs granted read-log, which this is not.
+// With keeplog=<path> the Logger writes the kernel's log at that path, and logSync waits until this
+// program's own lines are in it. Without a path logSync returns at once. Either way the kernel's
+// copy is only for programs granted read-log, which this is not.
 static int useKeptLog() {
   int failures = 0;
 
@@ -475,24 +475,14 @@ static int useKeptLog() {
   desktop::base::logInfo("%s.", marker);
   desktop::base::logSync();
 
-  char home[PATH_MAX];
-  auto length = readlink("/Home", home, sizeof(home) - 1);
-  if (length <= 0) {
-    debugf("  /Home is not a link (%d).\n", errno);
-    return failures + 1;
+  auto requested = desktop::base::commandLineOption("keeplog");
+  if (!requested || requested->empty()) {
+    return failures;
   }
 
-  std::string path(home, static_cast<size_t>(length));
-  path = path.substr(0, path.rfind('/')) + "/Logs/System.log";
-  // Without keeplog there may be no file at all, or one from an earlier boot that did keep its log;
-  // either way it must not gain this line.
-  const bool keeping = bootOption("keeplog", "0") == "1";
+  const auto &path = *requested;
   auto *file = fopen(path.c_str(), "r");
   if (!file) {
-    if (!keeping && (errno == ENOENT)) {
-      return failures;
-    }
-
     debugf("  opening %s failed (%d).\n", path.c_str(), errno);
     return failures + 1;
   }
@@ -505,10 +495,8 @@ static int useKeptLog() {
   }
   fclose(file);
 
-  auto kept = text.find(marker) != std::string::npos;
-  if (kept != keeping) {
-    debugf("  %s %s the line logged before logSync.\n", path.c_str(),
-           kept ? "holds" : "does not hold");
+  if (text.find(marker) == std::string::npos) {
+    debugf("  %s does not hold the line logged before logSync.\n", path.c_str());
     ++failures;
   }
 

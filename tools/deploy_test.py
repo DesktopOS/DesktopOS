@@ -294,7 +294,7 @@ class CommandLineTest(unittest.TestCase):
 
     def test_explicit_arguments_are_written_before_ejecting(self) -> None:
         for action in ("write", "update", "system", "boot-args"):
-            for line in ("log=debug keeplog=1", ""):
+            for line in ("log=debug keeplog=/Volumes/Data/log.txt", ""):
                 with self.subTest(action=action, line=line):
                     content, events, _reads, _output = self.deploy_action(action, line)
                     # A written stick's data volume is new, so its home= comes with it rather than from the line.

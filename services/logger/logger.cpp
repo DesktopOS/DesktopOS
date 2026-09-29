@@ -110,7 +110,8 @@ public:
   }
 
   desktop::base::rpc::Handled keep(KeepContext context) override {
-    co_await keeper_.keep();
+    auto path = context.params().getPath();
+    co_await keeper_.keep(std::string(path.cStr(), path.size()));
     context.reply();
   }
 

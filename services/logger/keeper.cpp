@@ -15,9 +15,7 @@
 #include <cerrno>
 #include <cstdarg>
 #include <fcntl.h>
-#include <limits.h>
 #include <stdio.h>
-#include <sys/stat.h>
 #include <unistd.h>
 
 namespace desktop::logger {
@@ -33,11 +31,6 @@ constexpr size_t kChunk = 64 * 1024;
 // The most kept per boot. Enough for a boot at log=debug; a program logging in a loop would
 // otherwise fill the volume.
 constexpr uint64_t kFileLimit = 16ull << 20;
-
-// Beside the home directory, on the same volume: this boot's log, and the one before it.
-constexpr const char *kDirectory = "Logs";
-constexpr const char *kCurrent = "System.log";
-constexpr const char *kPrevious = "Previous.log";
 
 // This thread's own lines. Straight to the port, like the executor's, but unfiltered: the filter
 // belongs to the executor's thread, and these are warnings about the kept log itself.
@@ -64,9 +57,9 @@ void Keeper::resume(const PortPacket &packet) {
   std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
 }
 
-void Keeper::submit(uintptr_t key, bool open) {
+void Keeper::submit(uintptr_t key, std::string path, bool open) {
   pthread_mutex_lock(&lock_);
-  waiting_.push_back({key, open});
+  waiting_.push_back({key, std::move(path), open});
   pthread_mutex_unlock(&lock_);
 
   // Only keep starts the thread, and only the executor's thread submits, so this needs no lock.
@@ -108,7 +101,7 @@ void Keeper::loop() {
       for (const auto &request : answering) {
         if (request.open && !opened_) {
           opened_ = true;
-          open();
+          open(request.path);
         }
       }
 
@@ -131,31 +124,14 @@ void Keeper::loop() {
   }
 }
 
-void Keeper::open() {
-  char target[PATH_MAX];
-  auto length = readlink("/Home", target, sizeof(target) - 1);
-  if (length <= 0) {
-    note(base::LogLevel::kWarning, "There is no /Home, so the log is not kept.");
+void Keeper::open(const std::string &path) {
+  if (path.empty() || path[0] != '/') {
+    note(base::LogLevel::kWarning, "The kept log needs an absolute path; the log is not kept.");
     return;
   }
 
-  std::string home(target, static_cast<size_t>(length));
-  auto slash = home.rfind('/');
-  if ((slash == std::string::npos) || !slash) {
-    note(base::LogLevel::kWarning,
-         "/Home names %s, which has no volume above it; the log is not kept.", home.c_str());
-    return;
-  }
-
-  auto directory = home.substr(0, slash) + "/" + kDirectory;
-  if ((mkdir(directory.c_str(), 0755) != 0) && (errno != EEXIST)) {
-    note(base::LogLevel::kWarning, "Could not create %s (%d); the log is not kept.",
-         directory.c_str(), errno);
-    return;
-  }
-
-  path_ = directory + "/" + kCurrent;
-  auto previous = directory + "/" + kPrevious;
+  path_ = path;
+  auto previous = path_ + ".previous";
   if ((rename(path_.c_str(), previous.c_str()) != 0) && (errno != ENOENT)) {
     note(base::LogLevel::kWarning, "Could not move the last kept log to %s (%d).", previous.c_str(),
          errno);

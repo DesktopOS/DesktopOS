@@ -3,16 +3,18 @@
 
     tools/deploy.py list                                       what could be written to
     tools/deploy.py write     test --disk /dev/disk4           the whole image, once
-    tools/deploy.py write     test --disk /dev/disk4 --command-line "log=debug keeplog=1"
+    tools/deploy.py write     test --disk /dev/disk4 --command-line "log=debug keeplog=/Volumes/Data/log.txt"
     tools/deploy.py write     test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py update    test --disk /dev/disk4           the loader and kernel, in seconds
     tools/deploy.py update    test --disk /dev/disk4 --image build-x86_64/boot-captures/example/Desktop.usb
     tools/deploy.py system    test --disk /dev/disk4           the system volume and boot files, leaving /Home alone
     tools/deploy.py boot-args test --disk /dev/disk4 --command-line "log=debug"
     tools/deploy.py home      test --disk /dev/disk4           give the data volume a new identity and make it /Home
-    tools/deploy.py log       test --disk /dev/disk4           what the loader and the system said on the last boot
-                                                               (the system's only after a boot with keeplog=1)
-    tools/deploy.py log       test --disk /dev/disk4 --previous  the system's log from the boot before
+    tools/deploy.py log       test --disk /dev/disk4           what the loader said on the last boot
+    tools/deploy.py log       test --disk /dev/disk4 --log-path /log.txt
+                                                               also read that file on the data volume
+    tools/deploy.py log       test --disk /dev/disk4 --log-path /log.txt --previous
+                                                               read its previous copy instead
 
 The build is named as tools/run.py names it, and is required: the test and production builds
 differ in what the machine reports while booting, and a silent default risks writing the wrong
@@ -69,10 +71,6 @@ COMMAND_LINE_PATH = "EFI/BOOT/CommandLine.txt"
 # Where the EFI loader records what it found. A machine whose debug port decodes nothing has no other way to report it;
 # see kernel/machine/pc/efi/loader.cpp.
 BOOT_LOG_PATH = "EFI/BOOT/BootLog.txt"
-
-# Where the Logger keeps the system's log, on the data volume, and the previous boot's. See services/output.md.
-SYSTEM_LOG_PATH = "/Logs/System.log"
-PREVIOUS_LOG_PATH = "/Logs/Previous.log"
 
 # Files macOS leaves on a volume it mounted, removed before the stick is used to boot. The loader opens files by name
 # and never reads directories, so they are harmless but untidy.
@@ -426,8 +424,8 @@ def copy_region(source: str, source_offset: int, target: str, target_offset: int
     )
 
 
-def system_log(identifier: str, entry: dict, previous: bool) -> bytes | None:
-    """The kept log, read off the stick's data partition, or None if it has none.
+def system_log(identifier: str, entry: dict, path: str) -> bytes | None:
+    """A kept log at a path in the stick's data partition, or None if it has none.
 
     The data volume is desktopfs, which macOS cannot mount, so the partition is read whole through the raw device.
     """
@@ -449,7 +447,7 @@ def system_log(identifier: str, entry: dict, previous: bool) -> bytes | None:
         raise SystemExit("deploy: reading the data partition failed:\n" + result.stderr.decode(errors="replace"))
 
     try:
-        return Volume(result.stdout).file(PREVIOUS_LOG_PATH if previous else SYSTEM_LOG_PATH)
+        return Volume(result.stdout).file(path)
     except SystemExit:
         return None
 
@@ -468,7 +466,8 @@ def main() -> int:
     parser.add_argument("--command-line", help="the kernel command line, for write, update, system or boot-args")
     parser.add_argument("--yes", action="store_true", help="do not ask before writing")
     parser.add_argument("--no-build", action="store_true", help="use what is in the build directory as it stands")
-    parser.add_argument("--previous", action="store_true", help="for log, the system's log from the boot before")
+    parser.add_argument("--log-path", help="for log, an absolute path within the stick's data volume")
+    parser.add_argument("--previous", action="store_true", help="for log, read --log-path plus .previous")
     options = parser.parse_args()
 
     if options.image and options.action not in ("write", "update"):
@@ -476,6 +475,13 @@ def main() -> int:
 
     if options.command_line is not None and options.action not in ("write", "update", "system", "boot-args"):
         parser.error("--command-line is only supported with write, update, system or boot-args")
+
+    if options.log_path is not None and options.action != "log":
+        parser.error("--log-path is only supported with log")
+    if options.log_path is not None and not options.log_path.startswith("/"):
+        parser.error("--log-path must be an absolute path within the data volume")
+    if options.previous and options.log_path is None:
+        parser.error("--previous requires --log-path")
 
     # A build must be named rather than assumed: it selects the files to deploy and the layout used to read logs.
     if options.action != "list" and not options.mode:
@@ -596,13 +602,13 @@ def main() -> int:
                     with open(written, "rb") as log:
                         text = log.read()
 
-        kept = system_log(identifier, partition(directory, "desktopfs", "Data"), options.previous)
+        kept = None
+        if options.log_path is not None:
+            path = options.log_path + (".previous" if options.previous else "")
+            kept = system_log(identifier, partition(directory, "desktopfs", "Data"), path)
         subprocess.run(["diskutil", "eject", "/dev/" + identifier], check=False)
         if text is None and kept is None:
-            raise SystemExit(
-                "deploy: the stick holds no log; the loader writes one as the machine boots, and the Logger another"
-                " on a boot with keeplog=1."
-            )
+            raise SystemExit("deploy: the stick holds no requested log.")
 
         if text is not None:
             sys.stdout.write("== The loader's log ==\n" + text.decode("ascii", "replace") + "\n")

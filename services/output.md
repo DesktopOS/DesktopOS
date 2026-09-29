@@ -6,7 +6,7 @@ caller. Keeping service diagnostics independent of the Console avoids dependency
 cycles while the display and terminal services start.
 
 ```text
-kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=1)
+kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=<path>)
                                                                                 \--> logview stdout
 service/driver logs --> Logger -------------> debug port
 application stdout --> descriptor --> Stream --> Console window --> Compositor --> Display
@@ -60,20 +60,22 @@ position, and requires the `read-log` right, which only the Logger holds.
 that advances across reads and reports when older bytes were overwritten.
 `logview` prints the retained bytes and exits. `logview -w` prints them and then
 polls for new ones about every 100 ms. It reads the live ring regardless of
-`keeplog=1`. The ring includes kernel diagnostics and direct debug-port writes;
+`keeplog=<path>`. The ring includes kernel diagnostics and direct debug-port writes;
 Logger-filtered lines do not enter it. `logview` writes those bytes without a
 second formatting or filtering pass. A slow reader can lose bytes when the ring
 wraps; `logview` reports the gap on standard error.
 
-On a boot whose command line says `keeplog=1`, the Logger copies that text to
-`Logs/System.log` on the home volume, which on a USB stick is the data partition,
-moving the previous kept boot's file to `Logs/Previous.log`. A normal boot writes
-no log to any volume. The Loader asks for this with `Logger.keep` as soon as the
-system volume is mounted, before the drivers the volume adds and before the
-initial program, and the Logger answers once the file is chosen and holds
-everything so far, so the file starts with the kernel's first line. New text is
-stored every second, at most 16 MB per boot. A machine with no `/Home` keeps
-nothing, and removing the home volume stops keeping for the rest of the boot.
+On a boot whose command line names an absolute file path, such as
+`keeplog=/Volumes/USB/log.txt`, the Logger copies that text to the requested file.
+It moves an existing file to the same path with `.previous` appended. The parent
+directory and target volume must already be available when the Loader calls
+`Logger.keep`, after the system volume is mounted and before its additional drivers
+and the initial program start. If opening the file fails, the Logger reports a
+warning and keeps no file. Without `keeplog=`, the Loader does not request a file.
+On success, the Logger answers after opening the file and copying the bytes still
+in the kernel's ring. This includes the kernel's first line if it has not been overwritten.
+New text is stored every second, at most 16 MB per boot. Removing the target
+volume stops keeping for the rest of the boot.
 
 The file is written on a thread of its own in the Logger,
 [keeper.cpp](logger/keeper.cpp), never on the executor's. Every program's first
@@ -82,15 +84,16 @@ waiting on a write could wait on a program waiting on it. The thread answers a
 waiting request by sending a packet keyed by the suspended coroutine to the
 executor's port, as the [ACPI service's](acpi/acpi.md) worker does.
 
-`logSync` in [log.h](../user-include/base/log.h) returns once the caller's earlier
-lines are stored. It is one `Logger.sync` on the caller's channel: the Logger
-handles a channel's messages in order, so the earlier lines are written by then.
-Without `keeplog=1` the Logger answers at once. A driver about to do something that
-may stop the machine calls it first, since a hang loses up to a second otherwise.
-Power calls it before flushing volumes, so a shutdown's own lines up to that stage
-are kept.
+`logSync` in [log.h](../user-include/base/log.h) returns after the Logger attempts to
+store the caller's earlier lines. It is one `Logger.sync` on the caller's channel:
+the Logger handles a channel's messages in order, so accepted lines are stored
+by then if writing the file succeeds. Without `keeplog=<path>` the Logger answers
+at once. A driver about to do something that may stop the machine calls it first,
+since a hang can lose up to a second otherwise. Power calls it before flushing
+volumes, so a shutdown's own lines up to that stage can be kept.
 
-`tools/deploy.py log` prints the loader's log and the kept log from a USB stick;
+`tools/deploy.py log --log-path /log.txt` prints the loader's log and a kept log
+at that path within the stick's data volume;
 `tools/mkdesktopfs.py --read` extracts the file from any desktopfs image, such as
 QEMU's `Data.img`.
 

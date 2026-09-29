@@ -78,9 +78,10 @@ constexpr const char *kNamespaceService = "vfs";
 // volume, it is the only program that knows drivers can now be read from it.
 constexpr const char *kDeviceService = "devices";
 
-// The Logger, asked to keep the log on the home volume when the command line says keeplog=1. Asked
-// as soon as the volume is mounted, before the drivers it adds and before the initial program, so a
-// machine that stops during either leaves a record. See services/output.md.
+// The Logger, asked to keep the log at the path named by keeplog=. Asked as soon as the system
+// volume is mounted, before the drivers it adds and before the initial program, so a machine that
+// stops during either leaves a record when the target volume is already mounted. See
+// services/output.md.
 constexpr const char *kLoggerService = "logger";
 
 // The name of an install's libraries directory: the last component of kLibrariesDirectory, used to
@@ -154,18 +155,17 @@ Archive mapArchive() {
 
 // The command line words the loader interprets. `log` and `trace` distinguish absent from empty:
 // `trace=` means trace nothing, overriding an install whose system.boot settings trace everything.
-// `keepLog` is `keeplog=1`, which has the Logger keep the log; see services/output.md.
 struct BootRequest {
   std::optional<std::string> log;
   std::optional<std::string> trace;
-  bool keepLog = false;
+  std::optional<std::string> keepLog;
 };
 
 BootRequest parseCommandLine(std::string_view line) {
   BootRequest request;
   request.log = desktop::base::commandLineOption(line, "log");
   request.trace = desktop::base::commandLineOption(line, "trace");
-  request.keepLog = (desktop::base::commandLineOption(line, "keeplog") == "1");
+  request.keepLog = desktop::base::commandLineOption(line, "keeplog");
   return request;
 }
 
@@ -727,7 +727,7 @@ public:
   // own threshold was set before the first line it said, which is before there was a service here
   // to hold anything.
   void setLogSpecification(const std::string &requested) { logRequest_ = requested; }
-  void setKeepLog(bool keep) { keepLog_ = keep; }
+  void setKeepLog(std::optional<std::string> path) { keepLog_ = std::move(path); }
 
   // What the manifests in the boot archive declare, read once before anything runs.
   //
@@ -809,11 +809,8 @@ public:
       // loader opens its own namespace connection whenever it starts a program from the volume.
       desktop::base::Channel mounted(namespaceChannel);
 
-      // Answers once the log file is chosen and holds everything logged so far. Kept open, like the
-      // mount's own connection, for the life of the Loader. A warning rather than a failure: the
-      // system runs without a kept log.
-      // Answers once the file is chosen and holds everything logged so far. A warning rather than a
-      // failure: the system runs without a kept log.
+      // Answers after attempting to open the file and copy the retained log. A warning rather than
+      // a failure: the system runs without a kept log.
       if (keepLog_) {
         auto loggerChannel = co_await connectTo(kLoggerService, status);
         if (loggerChannel.isValid()) {
@@ -823,7 +820,9 @@ public:
           desktop::rpc::Logger::Client client(transport);
           transport.start();
 
-          auto kept = co_await client.keepRequest().send();
+          auto request = client.keepRequest();
+          request.setPath(*keepLog_);
+          auto kept = co_await request.send();
           if (!kept.ok()) {
             desktop::base::logWarning("The logger could not keep the log: %ld.",
                                       static_cast<long>(kept.status()));
@@ -2008,8 +2007,8 @@ private:
   // Empty when the command line requested no level, the usual case; the system.log settings apply.
   std::string logRequest_;
 
-  // Whether the command line asked for the log to be kept. See kLoggerService.
-  bool keepLog_ = false;
+  // The requested file, absent when the command line did not ask to keep the log.
+  std::optional<std::string> keepLog_;
 
   // Connections to the loader's own Loader interface, kept here since nothing else owns them.
   // Collected when their loops end, which happens when the process that opened them exits.

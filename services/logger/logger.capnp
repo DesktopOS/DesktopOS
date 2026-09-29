@@ -36,13 +36,13 @@ interface Logger {
   # callers can skip formatting lines that will be dropped.
   levelOf @2 (tag :Text) -> (level :Level);
 
-  # Starts keeping the kernel's copy of the debug port in Logs/System.log on the home volume, moving
-  # the previous kept boot's file to Logs/Previous.log. The Loader calls this once the system volume
-  # is mounted, and only when the boot command line says keeplog=1. Answers once the file is chosen
-  # and holds everything so far. See services/output.md.
-  keep @3 () -> ();
+  # Starts keeping the kernel's copy of the debug port at an absolute path, moving an existing file
+  # to path + ".previous". The Loader calls this once the system volume is mounted, when keeplog=
+  # names a path. Answers after attempting to open it and copy the retained bytes. See
+  # services/output.md.
+  keep @3 (path :Text) -> ();
 
-  # Answers once every line written before it on this channel is stored in the kept log, or at once
+  # Answers after attempting to store every line written before it on this channel, or at once
   # when the log is not being kept. The lines of one channel are handled in order, so this also
   # covers the caller's own earlier writes. Programs call it through logSync in <base/log.h>.
   sync @4 () -> ();
@@ -50,7 +50,7 @@ interface Logger {
   # Reads up to 16 KB of the kernel's current log ring. `position` is a byte offset since boot;
   # start is later when older bytes were overwritten. Continue at start + data.size. An empty
   # result means there are no newer bytes yet. This includes kernel diagnostics and direct debug
-  # port writes as well as lines accepted by the Logger; it is independent of keeplog=1.
+  # port writes as well as lines accepted by the Logger; it is independent of keeplog=.
   # Only the Logger holds the read-log right, so clients read through this method.
   read @5 (position :UInt64) -> (start :UInt64, data :Data);
 }

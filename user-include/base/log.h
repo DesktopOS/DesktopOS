@@ -222,10 +222,10 @@ Export void setLogThreshold(const char *specification);
 // Whether a line at this level would be kept. Worth checking before building an expensive message.
 Export bool logEnabled(LogLevel level);
 
-// Returns once every line this program logged before the call is stored durably in the kept log,
-// or at once on a boot that keeps none (without keeplog=1). For a program about to do something
-// that may stop the machine, such as a driver's first command to a device, so its lines explaining
-// what it was about to do survive. Costs a round trip to the Logger, and a flush of the log file
-// when it is kept. See services/output.md.
+// Returns after the Logger attempts to store earlier accepted lines from this program, or at once
+// on a boot that keeps none (without keeplog=<path>). For a program about to do something that may
+// stop the machine, such as a driver's first command to a device, so its lines explaining what it
+// was about to do can survive. Costs a round trip to the Logger, and a flush of the log file when
+// it is kept. See services/output.md.
 Export void logSync();
 } // namespace desktop::base
