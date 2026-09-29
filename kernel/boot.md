@@ -228,12 +228,12 @@ newer build. [`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is
 the program, and `sysinstall --help` lists its options.
 
 The disk is prepared once, from Linux when it is shared with Linux as the
-laptop's SSD is. A system slot is a GPT partition named `DesktopOS System`, at
+laptop's SSD is. A system slot is a GPT partition named `Desktop System`, at
 least as large as the system volume (64 MB today), with anything or nothing in
 it; make two:
 
 ```sh
-sudo sgdisk -n 0:0:+256M -c 0:"DesktopOS System" /dev/nvme0n1
+sudo sgdisk -n 0:0:+256M -c 0:"Desktop System" /dev/nvme0n1
 ```
 
 The EFI system partition is the disk's own, shared with whatever else it boots.

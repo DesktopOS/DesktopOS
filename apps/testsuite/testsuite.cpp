@@ -15779,7 +15779,7 @@ static desktop::base::Task installedCaller(desktop::base::Executor &executor,
   request.setName(systemSource.c_str());
   auto described = co_await request.send();
   if (!described.ok() || (described.results().getDescription().getMedium() != ::Medium::NVME) ||
-      (described.results().getDescription().getName() != "DesktopOS System")) {
+      (described.results().getDescription().getName() != "Desktop System")) {
     desktop::base::logError("/Desktop is %s, not the slot the install wrote.",
                             systemSource.c_str());
     ++failures;

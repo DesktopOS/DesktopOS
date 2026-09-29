@@ -43,14 +43,14 @@
 // system partition. Meant to be run from a network boot, whose boot partition is a RAM disk, so the
 // files the machine booted from can be copied; see kernel/disk-boot-proposal.md.
 //
-// A system slot is a GPT partition named "DesktopOS System". With two, the slot written is the one
+// A system slot is a GPT partition named "Desktop System". With two, the slot written is the one
 // the installed boot archive does not name, and the EFI system partition is changed last, so a
 // failed install leaves the installed build bootable.
 namespace {
 
 namespace fs = std::filesystem;
 
-constexpr const char *kSlotName = "DesktopOS System";
+constexpr const char *kSlotName = "Desktop System";
 constexpr const char *kEspType = "c12a7328-f81f-11d2-ba4b-00a0c93ec93b";
 constexpr const char *kSealPath = "/Desktop/System/System.seal";
 
