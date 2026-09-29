@@ -407,8 +407,10 @@ NativeContext::Object *NativeContext::object(uint32_t resourceId) {
 const base::Pageset *NativeContext::view(Object &object, MemoryCache &cache) {
   const auto &buffer = *object.buffer;
   if (buffer.heap() == Buffer::Heap::kGtt) {
-    cache = (object.flags & AMDGPU_GEM_CREATE_CPU_GTT_USWC) ? MemoryCache::kWriteCombining
-                                                            : MemoryCache::kWriteBack;
+    // Write-back even for AMDGPU_GEM_CREATE_CPU_GTT_USWC: the kernel maps RAM only write-back,
+    // since its direct map covers the same pages, and the GPU snoops every GTT page (see
+    // pageFlags), so the processor's caches stay coherent with it.
+    cache = MemoryCache::kWriteBack;
     return &buffer.pages();
   }
   if (!object.view.valid()) {

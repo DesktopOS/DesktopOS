@@ -97,9 +97,9 @@ public:
   Object *claim(uint64_t blobId, uint64_t size);
 
   // The client's view of `object`'s memory, which it maps with `cache`: frame buffer memory
-  // write-combining through a physical view, system memory through its own pages, write-back unless
-  // the client asked for write-combining (AMDGPU_GEM_CREATE_CPU_GTT_USWC). Null if there is no
-  // memory for the view.
+  // write-combining through a physical view, and system memory through its own pages, write-back
+  // even when the client asked for write-combining (AMDGPU_GEM_CREATE_CPU_GTT_USWC). Null if there
+  // is no memory for the view.
   const base::Pageset *view(Object &object, MemoryCache &cache);
 
   // Frees the resource once the GPU is done with it: its mappings go at once, then the memory once

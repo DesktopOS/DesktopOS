@@ -202,7 +202,8 @@ Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp). On binding 
       are allowed, within the context's quotas (512 MB and 1 GB). `createBlob` claims the
       buffer by its blob ID and gives it the resource ID later commands use. The client maps
       frame buffer memory write-combining through a physical view and system memory through
-      its own pages, write-back unless it asked for `AMDGPU_GEM_CREATE_CPU_GTT_USWC`.
+      its own pages, always write-back: the kernel maps RAM only write-back, and the GPU
+      snoops system memory, so `AMDGPU_GEM_CREATE_CPU_GTT_USWC` changes nothing here.
     - `BO_VA_OP` maps and unmaps buffers in the context's 48-bit space with amdgpu's checks,
       sign-extended high addresses included, and the PTE bits `gmc_v9_0_get_vm_pte` gives
       GC 9.1: the memory type the client asks for, NC by default, UC for buffers made
