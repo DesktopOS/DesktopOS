@@ -12,6 +12,7 @@
 #include <kernel/pager.h>
 #include <kernel/pageset.h>
 #include <kernel/port.h>
+#include <kernel/processor.h>
 #include <kernel/trace.h>
 #include <kernel/vmar.h>
 #include <limits>
@@ -818,9 +819,16 @@ size_t Pageset::reclaimSome(size_t wanted) {
       frame = frameOf(slots_[index]);
       writeSlot(index, kAllocated);
       purged_ = true;
+      ++revoking_;
     }
 
     revoke(index * kPageSize, frame);
+
+    {
+      Spinlock::Region lock(pagesLock_);
+      --revoking_;
+    }
+
     freePage(frame);
     ++freed;
   }
@@ -1330,8 +1338,26 @@ bool Pageset::setVolatile(bool wanted) {
   // pageset still on the list is skipped, and a volatile one not yet listed is just not swept yet.
   if (wanted) {
     reclaimableAdd(*this, true);
-  } else {
-    reclaimableRemove(*this);
+    return retained;
+  }
+
+  reclaimableRemove(*this);
+
+  // A sweep may have emptied a slot before the offer was withdrawn and not yet unmapped the page,
+  // which the program can still write through the old mapping. Such a write would be lost when the
+  // unmap lands, so the memory is not the program's again until every such unmap has. No new one
+  // can start, since reclaimSome checks the flag under the lock. Polled rather than waited on: only
+  // a withdrawal racing a sweep gets here with one outstanding, and it waits for one unmap.
+  constexpr uint64_t kRevokePoll = 100;
+  for (;;) {
+    {
+      Spinlock::Region lock(pagesLock_);
+      if (!revoking_) {
+        break;
+      }
+    }
+
+    sleep(kRevokePoll);
   }
 
   return retained;

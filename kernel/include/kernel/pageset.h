@@ -367,10 +367,8 @@ public:
   // useful than an empty one. Callers that lose part of a cache discard the rest: a purge can stop
   // partway, so after one each page reads either as it was or as zeroes.
   //
-  // Withdrawing an offer stops a sweep in progress from taking further pages. Not covered: the one
-  // page a sweep has already taken from its slot but not yet unmapped, which stays readable and
-  // writable through the old mapping until the unmap lands, and a write to it in that window is
-  // lost.
+  // Withdrawing an offer stops a sweep in progress from taking further pages, and returns only once
+  // any page the sweep had already taken is unmapped, so no write after it returns is lost.
   bool setVolatile(bool wanted);
 
   // Whether a sweep may reclaim this: pager-backed memory, or memory a program offered as volatile.
@@ -554,5 +552,9 @@ private:
   // program can tell.
   bool volatile_ = false;
   bool purged_ = false;
+
+  // Pages reclaimSome has emptied from their slots and not yet unmapped. Under pagesLock_; see
+  // setVolatile.
+  size_t revoking_ = 0;
 };
 } // namespace desktop::kernel
