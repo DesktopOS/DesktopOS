@@ -8,6 +8,7 @@
 #include "scene.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkPixmap.h"
+#include "include/core/SkRegion.h"
 #include <algorithm>
 #include <cmath>
 #include <drawing/raster.h>
@@ -352,8 +353,25 @@ std::vector<Rectangle> Scene::composite() {
       }
     }
 
+    // Only where no window is: a shown window's chrome and content cover its whole frame opaquely,
+    // so background filled under one would be drawn over.
     if (background) {
-      fill(canvas, what, background_);
+      SkRegion uncovered(
+          SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
+                            static_cast<int32_t>(what.width), static_cast<int32_t>(what.height)));
+      for (const auto &window : windows_) {
+        if (window.shown()) {
+          uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(window.frame.x),
+                                         static_cast<int32_t>(window.frame.y),
+                                         static_cast<int32_t>(window.frame.width),
+                                         static_cast<int32_t>(window.frame.height)),
+                       SkRegion::kDifference_Op);
+        }
+      }
+
+      SkPaint paint;
+      paint.setColor(drawing::opaque(background_));
+      canvas.drawRegion(uncovered, paint);
     }
 
     for (auto index = from; index < windows_.size(); ++index) {

@@ -556,6 +556,27 @@ int main() {
     check("saying the same thing twice", !scene.dirty());
   }
 
+  // At any scale the chrome and content tile the frame, since the background is not filled under a
+  // window: a pixel they missed would keep whatever the screen held before.
+  for (uint32_t scale : {90u, 150u, 180u, 240u, 300u}) {
+    Picture screen(400, 300, kNothing);
+    Scene scene;
+    scene.attach(screen.asOutput(scale), nullptr, windowIcons());
+    Rectangle frame{17, 23, 301, 233};
+    auto content = scene.frame().content(frame);
+    Picture red(content.width, content.height, kRed);
+    scene.place(1, frame, content);
+    scene.show(1, red.asBuffer(scale));
+    desktop::compositor::Chrome chrome;
+    chrome.title = "Console";
+    scene.decorate(1, chrome);
+    (void)scene.composite();
+
+    char what[96];
+    snprintf(what, sizeof(what), "at %u/120 nothing under the frame shows through", scale);
+    checkValue(what, count(screen, kNothing), 0);
+  }
+
   // An undecorated window's frame is its content, with nothing drawn around it.
   {
     Picture screen(200, 200, kNothing);
