@@ -86,10 +86,14 @@ Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the fi
 which drives Linux KMS, as the drivers' `VK_KHR_display`. It offers `display/0` when its
 GPU speaks the amdgpu native protocol: one display in its one mode (a refresh rate of
 60 Hz is assumed, since `Display.mode` reports none), one plane, `B8G8R8A8` formats and
-FIFO presentation. Swapchain images are linear frame buffer memory made through Mesa's
-DRM image path with only `DRM_FORMAT_MOD_LINEAR`, and exported by `vkGetMemoryFdKHR` as
-the descriptor libgpu gives in place of a dma-buf; `vdrm`'s `bo_export_dmabuf` makes it.
-The backend imports each through the display's GPU. A present waits on the CPU for the
+FIFO presentation. Swapchain images are frame buffer memory made through Mesa's DRM image
+path with the DRM format modifiers the display's GPU lists in its capabilities, then
+`DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on
+the laptop is the AMD driver's GFX9 `64K_S_X` tiled layout (see the
+[tiled scanout amendment](../../drivers/presentation-proposal.md#amendment-tiled-scanout)).
+Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a
+dma-buf; `vdrm`'s `bo_export_dmabuf` makes it. The backend imports each through the
+display's GPU, and each present names the image's modifier. A present waits on the CPU for the
 fence Mesa's WSI signals behind the frame's rendering, since nothing here waits for a
 buffer implicitly, then presents the image and waits until it is on the screen. So two
 images suffice, one shown and one drawn. VirtioGpu cannot share resources, so under Venus

@@ -7,12 +7,13 @@
  * swapchain images through the display's GPU. It replaces Mesa's wsi_common_display.c, which drives
  * Linux KMS; see drivers/presentation-proposal.md.
  *
- * Each swapchain image is linear frame buffer memory, allocated through Mesa's DRM image path with
- * only DRM_FORMAT_MOD_LINEAR, exported as the descriptor DesktopOS gives in place of a dma-buf, and
- * imported through the display's GPU. A present waits for the frame's rendering, since nothing
- * waits for a buffer implicitly here, then asks the GPU to show the image and waits until it is on
- * the screen. So presenting is FIFO, paced by the display, and an image is free again as soon as
- * another has replaced it. */
+ * Each swapchain image is frame buffer memory, allocated through Mesa's DRM image path with the
+ * layouts the display's GPU can present, its own and then DRM_FORMAT_MOD_LINEAR, of which the
+ * driver picks the first it renders best, exported as the descriptor DesktopOS gives in place of a
+ * dma-buf, and imported through the display's GPU. Each present names the image's layout. A present
+ * waits for the frame's rendering, since nothing waits for a buffer implicitly here, then asks the
+ * GPU to show the image and waits until it is on the screen. So presenting is FIFO, paced by the
+ * display, and an image is free again as soon as another has replaced it. */
 
 #include <stdlib.h>
 #include <string.h>
@@ -450,6 +451,7 @@ static VkResult wsi_desktop_queue_present(struct wsi_swapchain *drv_chain, uint3
       .stride = image->base.row_pitches[0],
       .offset = (uint32_t)image->base.offsets[0],
       .flags = DESKTOP_GPU_PRESENT_WAIT,
+      .modifier = image->base.drm_modifier,
   };
   uint32_t timeline = 0;
   uint64_t completion = 0;
@@ -485,9 +487,8 @@ static VkResult wsi_desktop_image_init(struct wsi_desktop_swapchain *chain,
   if (result != VK_SUCCESS)
     return result;
 
-  /* One linear plane the display engine can scan out. */
-  if ((image->base.num_planes != 1) || (image->base.dma_buf_fd < 0) ||
-      (image->base.drm_modifier != DRM_FORMAT_MOD_LINEAR)) {
+  /* One plane, in a layout the swapchain offered, which the display engine can scan out. */
+  if ((image->base.num_planes != 1) || (image->base.dma_buf_fd < 0)) {
     wsi_destroy_image(&chain->base, &image->base);
     return VK_ERROR_INITIALIZATION_FAILED;
   }
@@ -519,10 +520,17 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
   if (!chain)
     return VK_ERROR_OUT_OF_HOST_MEMORY;
 
-  /* Linear only: the display engine is given the surface as firmware left it. */
-  uint64_t linear = DRM_FORMAT_MOD_LINEAR;
-  const uint64_t *modifiers = &linear;
-  uint32_t modifier_count = 1;
+  /* The display's layouts, which render faster, then linear, which every display takes.
+   * wsi_configure_native_image copies the list. */
+  desktop_gpu_capabilities capabilities = {0};
+  desktop_gpu_get_capabilities(wsi->gpu, &capabilities);
+  uint64_t offered[8];
+  uint32_t modifier_count = 0;
+  for (size_t i = 0;
+       (i < capabilities.present_modifier_count) && (modifier_count < ARRAY_SIZE(offered) - 1); i++)
+    offered[modifier_count++] = capabilities.present_modifiers[i];
+  offered[modifier_count++] = DRM_FORMAT_MOD_LINEAR;
+  const uint64_t *modifiers = offered;
   struct wsi_drm_image_params params = {
       .base.image_type = WSI_IMAGE_TYPE_DRM,
       .same_gpu = true,

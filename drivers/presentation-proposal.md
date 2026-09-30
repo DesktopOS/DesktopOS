@@ -19,7 +19,7 @@
   it on the GPU in a median of 4.96 ms at the 200 MHz graphics clock the SMU keeps for
   that load, where filling the linear image takes three times as long as a tiled one; see the
   [drawing library](../library/drawing/README.md#presenting).
-- Tiled scanout: in progress; see the
+- Tiled scanout: written, not yet run on the laptop; see the
   [amendment](#amendment-tiled-scanout).
 
 Step 8 of the
