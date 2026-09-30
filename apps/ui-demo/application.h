@@ -13,6 +13,10 @@ namespace desktop::demo {
 
 // Owns one window on the supplied executor. Stop and drain before destruction.
 class Application {
+  // Shorter than the laptop panel's 16.64 ms refresh, so that where commits are answered at a
+  // refresh the answer, not this, sets the rate.
+  static constexpr uint64_t kShortestFrame = 16'000;
+
   static uint64_t micros() {
     uint64_t seconds = 0, nanos = 0;
     base::check(base::clockGet(kSystemCallClockMonotonic, &seconds, &nanos));
@@ -211,11 +215,17 @@ private:
         stop();
         break;
       }
+      // The answered commit paces the animation: on the GPU it comes when the frame is on the
+      // screen. On the CPU it comes once flushed, with no refresh to wait for, so a frame also
+      // lasts at least kShortestFrame from when painting began.
       if (playing_ && !dirty_) {
-        timer_ = base::Timer::create();
-        timer_.set(kSystemCallTimerAbsolute, start + 16667);
-        auto status = co_await base::Awaitable(executor, timer_.handle());
-        timer_.close();
+        auto status = SystemCallError::kSuccess;
+        if (micros() < start + kShortestFrame) {
+          timer_ = base::Timer::create();
+          timer_.set(kSystemCallTimerAbsolute, start + kShortestFrame);
+          status = co_await base::Awaitable(executor, timer_.handle());
+          timer_.close();
+        }
         if (running_ && playing_ && status == SystemCallError::kSuccess) {
           ++tick_;
           dirty_ = true;

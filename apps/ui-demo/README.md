@@ -21,8 +21,10 @@ an acquired frame and completes drawing before commit. Text uses the shared
 
 Every acquired frame is completely initialized. Animation damage covers the
 previous and current clipped object bounds; configuration/playback changes use
-full damage. A monotonic deadline 16,667 microseconds after painting began and
-awaited commit completion pace animation. Slow frames reduce the update rate.
+full damage. The animation advances one step per answered commit, which composing
+on the GPU gives at the refresh that shows the frame. Where an answer comes sooner, as
+on the CPU path, a step also lasts at least 16,000 microseconds from when painting
+began. Slow frames reduce the update rate.
 Paused mode waits for input/configuration without periodic redraws. Stop/drain/close
 preserves pending operation storage. See the
 [window frame contract](../../services/windows.md#client-frames).
