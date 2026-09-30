@@ -7,9 +7,9 @@
 - Phase 1: done. `Scene::composite` draws into a canvas the caller provides, and a window's
   `Buffer` carries an `SkImage` the backend made. The CPU path's image reads the window's
   pageset in place.
-- Phase 2: `drawing::VulkanSharedImage` and libgpu's `desktop_gpu_resource_pages` are in,
-  with the suite's shared image check. The check has run only under QEMU so far, where it
-  finds no AMD GPU. The laptop has not run it.
+- Phase 2: done. `drawing::VulkanSharedImage` and libgpu's `desktop_gpu_resource_pages`
+  make a window buffer the GPU samples in place. The suite's shared image check passes on
+  the laptop; see [Sampling shared images](#sampling-shared-images).
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -74,6 +74,19 @@ The largest of its passes, 1,036,800 pixels, was a layout change when it opened 
 That pass took 1.8 ms to draw.
 
 When the window opened, the pass covered the whole screen and took 2.9 ms to draw.
+
+## Sampling shared images
+
+The suite's shared image check on the laptop (x86_64 test build, kept log of 2026-09-30,
+graphics clock at the SMU's 200 MHz as `graphitepresent` reported in the same run). A
+1920x1080 shared image had rows of 7,680 bytes, packed, in 8,294,400 bytes of write-back
+system memory. Both patterns written through the pages were drawn exactly: the one written
+before the first draw, and the one written after Graphite had moved the image to a
+sampling layout. Drawing the image over a 1920x1080 surface, unscaled with `kSrc`, took
+the GPU a median of 1,770 us (1,733 to 1,839 over 59 frames). Drawing the same pixels from
+a texture Graphite made took 1,549 us (1,379 to 1,745). Sampling in place costs about 14%
+more than a texture in the GPU's own layout, a quarter of a millisecond for a full screen,
+and it saves copying a commit's damage. That answers question 1 for sampling in place.
 
 What this means for the backends:
 
@@ -160,8 +173,9 @@ so it can run Scene on a Graphite surface against the CPU drawing, as the
 1. **Window memory.** Recommended: shared images sampled in place (2 above). The
    alternative keeps pagesets and copies each commit's damage into GPU textures, which
    costs a copy per commit but lets the GPU sample tiled textures from its own memory.
-   Linear textures in snooped system memory may sample more slowly; phase 2 can measure it,
-   and the copy is a fallback if they do.
+   Linear textures in snooped system memory sample about 14% more slowly than Graphite's own
+   textures (see [Sampling shared images](#sampling-shared-images)), which is too little
+   to justify a copy per commit.
 2. **Blocking on the flip.** Recommended: present synchronously first and measure how long
    the executor waits and how late input is handled while something animates. If it
    matters, the choice is between a non-blocking `present` in the WSI, as Vulkan's usual
@@ -198,5 +212,6 @@ so it can run Scene on a Graphite surface against the CPU drawing, as the
 - **Shared memory export is new.** Export and import have been exercised only for frame
   buffer blobs, the WSI's and the suite's; window images would be system memory with CPU
   access, which has been mapped but never exported.
-- **The clock.** At the SMU's 200 MHz, how much sampling linear system memory costs is
-  unmeasured; phase 2 measures it.
+- **The clock.** The SMU keeps the graphics clock at 200 MHz for this load. At that clock,
+  drawing one full-screen window buffer takes the GPU about 1.8 ms, so a screen of windows
+  costs a few milliseconds a frame unless the clock rises.
