@@ -42,42 +42,37 @@ later proposal.
 ## The CPU baseline
 
 `measureComposition` in the x86_64 test build on the laptop (Ryzen with Vega 8, firmware's
-1920x1080 scanout at a scale of 240/120, kept logs of 2026-09-30). The suite's window and
+1920x1080 scanout at a scale of 240/120, kept log of 2026-09-30). The suite's window and
 the Console were each 948x1028, side by side. Medians:
 
 | Workload | Passes | Pixels | Drawing | Presenting | Answered after |
 | --- | ---: | ---: | ---: | ---: | ---: |
-| The whole window, 60 commits | 63 | 974,544 | 1,083 us | 1,085 us | 2,242 us |
-| A line of text, 60 commits | 60 | 37,920 | 71 us | 64 us | 195 us |
-| A 32-pixel square, 60 commits | 60 | 1,024 | 41 us | 47 us | 144 us |
-| The whole screen, 60 redraws | 60 | 2,073,600 | 6,304 us | 1,444 us | 7,808 us |
-| `ui-demo`, 120 frames | 100 | 13,056 | 56 us | 62 us | — |
+| The whole window, 60 commits | 61 | 974,544 | 1,074 us | 1,087 us | 2,236 us |
+| A line of text, 60 commits | 60 | 37,920 | 71 us | 65 us | 194 us |
+| A 32-pixel square, 60 commits | 60 | 1,024 | 42 us | 47 us | 145 us |
+| The whole screen, 60 redraws | 60 | 2,073,600 | 2,335 us | 1,422 us | 3,814 us |
+| `ui-demo`, 120 frames | 100 | 13,056 | 54 us | 61 us | — |
 
-A window's content is drawn at about 1.1 ns a pixel. A whole-screen redraw took 6.3 ms,
-though its two windows' content is only about 2.2 ms of that at that rate. The other
-4 ms went to the desktop background and the two frames. Under QEMU, timing added
-temporarily and then removed put that remainder in two places. The background was filled
-across the whole screen and then drawn over by the windows, at about 35 ms. Each caption's
-gradient took about 24 ms for 1268x40 pixels. The background is now filled only where no
-window is, and each caption's gradient is drawn once for its size and state and then
-copied. Under QEMU that brought the whole-screen redraw from 93 ms to 14 ms (x86_64) and
-from 110 ms to 11 ms (aarch64). The laptop has not measured it since. Presenting is not
-proportional to pixels. It took 1.4 ms for the whole screen, barely more than for half
-of it.
+A window's content is drawn at about 1.1 ns a pixel. A whole-screen redraw is little more
+than its two windows' content, about 2.2 ms at that rate. Two things drawn outside the
+content used to add 4 ms: the background filled across the whole screen before the
+windows were drawn over it, and each caption's gradient evaluated on every redraw. The
+background is now filled only where no window is. Each caption's gradient is drawn once
+for its size and state and then copied. Presenting is not proportional to pixels. It took
+1.4 ms for the whole screen, barely more than for half of it.
 
 `ui-demo` (paint mean 2.9 ms a frame at 948x488) changes little of its window each frame.
 The largest of its passes, 1,036,800 pixels, was a layout change when it opened or closed.
+That pass took 1.8 ms to draw.
 
-When the window opened, the pass covered the whole screen and took 8.6 ms to draw. Before
-`Scene::damage` dropped rectangles held by a later, larger one, that pass held twice the
-screen's pixels and took 17.7 ms.
+When the window opened, the pass covered the whole screen and took 2.9 ms to draw.
 
 What this means for the backends:
 
-- **Throughput is a reason to move only for large damage.** A whole-screen redraw takes
-  the CPU path 7.8 ms, within a 60 Hz frame. `graphitepresent`'s busier frame took the GPU
-  3.2 ms at 200 MHz. The CPU path's cost follows the damage, and small changes take tens of
-  microseconds.
+- **Throughput is not the reason to move.** A whole-screen redraw takes the CPU path
+  2.3 ms to draw and 3.8 ms until it is answered, a quarter of a 60 Hz frame.
+  `graphitepresent`'s busier frame took the GPU 3.2 ms at 200 MHz. The CPU path's cost
+  follows the damage, and small changes take tens of microseconds.
 - **A synchronous flip is the largest cost.** On the CPU path a small commit is answered in
   under 0.2 ms. On the proposed GPU path it would wait for the flip, and `vkpresent`'s
   presents took about 16.5 ms. That would make a client typing one character wait up to a
