@@ -1586,20 +1586,16 @@ int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *, struct i
 // The contended path of every mlibc lock. The uncontended path is a compare-and-exchange that never
 // gets here; a thread arriving here lost it and parks on the word.
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
-  // A null deadline waits forever. mlibc passes an absolute deadline and the kernel takes
-  // microseconds from now, so pass the difference; a deadline already passed is a zero wait rather
-  // than a wrapped value.
+  // A null time waits forever. Otherwise it is how long to wait, as with Linux's FUTEX_WAIT: every
+  // caller in mlibc converts its absolute deadline first (time_absolute_to_relative), in the clock
+  // the deadline is in. The kernel takes microseconds, rounded up so a short wait is not a zero
+  // one.
   int64_t timeout = -1;
   if (time) {
-    struct timespec now = {};
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) {
+    if (time->tv_sec < 0 || time->tv_nsec < 0) {
       return EINVAL;
     }
-
-    timeout = ((time->tv_sec - now.tv_sec) * 1000000ll) + ((time->tv_nsec - now.tv_nsec) / 1000ll);
-    if (timeout < 0) {
-      timeout = 0;
-    }
+    timeout = (static_cast<int64_t>(time->tv_sec) * 1000000ll) + ((time->tv_nsec + 999) / 1000ll);
   }
 
   auto error = desktop::base::futexWait(pointer, expected, timeout);

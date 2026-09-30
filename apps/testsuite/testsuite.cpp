@@ -14799,7 +14799,47 @@ static int useThreads() {
   }
 
   std::cout << "std::thread and std::mutex summed to " << total << ".\n";
-  return 0;
+
+  // A timed condition wait with nothing to wake it times out at its deadline, not before, in the
+  // default clock and in the monotonic one a condition can be given, as Mesa's are.
+  auto failures = 0;
+  for (auto clock : {CLOCK_REALTIME, CLOCK_MONOTONIC}) {
+    pthread_condattr_t attributes;
+    pthread_condattr_init(&attributes);
+    pthread_condattr_setclock(&attributes, clock);
+    pthread_cond_t condition;
+    pthread_cond_init(&condition, &attributes);
+    pthread_condattr_destroy(&attributes);
+    pthread_mutex_t mutex = PTHREAD_MUTEX_INITIALIZER;
+
+    constexpr long kWait = 50'000'000; // Nanoseconds.
+    struct timespec deadline = {};
+    clock_gettime(clock, &deadline);
+    deadline.tv_nsec += kWait;
+    if (deadline.tv_nsec >= 1'000'000'000) {
+      deadline.tv_nsec -= 1'000'000'000;
+      ++deadline.tv_sec;
+    }
+    auto started = std::chrono::steady_clock::now();
+    pthread_mutex_lock(&mutex);
+    auto result = pthread_cond_timedwait(&condition, &mutex, &deadline);
+    pthread_mutex_unlock(&mutex);
+    auto waited = std::chrono::duration_cast<std::chrono::microseconds>(
+                      std::chrono::steady_clock::now() - started)
+                      .count();
+    pthread_cond_destroy(&condition);
+
+    const char *name = (clock == CLOCK_MONOTONIC) ? "monotonic" : "realtime";
+    if (result != ETIMEDOUT || waited < kWait / 1000) {
+      debugf("  a %s timed wait of 50 ms returned %d after %lld us.\n", name, result,
+             static_cast<long long>(waited));
+      ++failures;
+    } else {
+      debugf("  a %s timed wait of 50 ms timed out after %lld us.\n", name,
+             static_cast<long long>(waited));
+    }
+  }
+  return failures;
 }
 
 // Exercises timers: rearming one, what a deadline delivers to a port, and that a timer fires once
