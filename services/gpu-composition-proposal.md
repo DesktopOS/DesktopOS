@@ -12,8 +12,11 @@
   the laptop; see [Sampling shared images](#sampling-shared-images).
 - Phase 3: done. The laptop composes on the GPU (see [Backends](windows.md#backends)):
   startup selection, shared buffers from `acquire`, buffer-age damage, synchronous presents
-  and the fallback. Its figures are under [The GPU backend](#the-gpu-backend). Question 2,
-  blocking on the flip, is the next decision.
+  and the fallback. Its figures are under [The GPU backend](#the-gpu-backend).
+- Question 2 is answered with a non-blocking present (see [Backends](windows.md#backends)):
+  the WSI presents from a thread of its own, the swapchain has three images, and the
+  compositor answers a pass's commits when `VK_KHR_present_wait` says its present is on the
+  screen. The laptop has not run it.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan

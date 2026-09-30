@@ -9,7 +9,10 @@
 #include "ages.h"
 #include "buffers.h"
 #include "scene.h"
+#include <coroutine>
+#include <deque>
 #include <memory>
+#include <pthread.h>
 #include <string>
 #include <vector>
 
@@ -25,10 +28,14 @@ namespace desktop::compositor {
 // The Scene drawn with Graphite into the display's swapchain images, and window buffers the GPU
 // samples in place. See services/gpu-composition-proposal.md.
 //
-// A pass is begin(), Scene::composite on the canvas it returns, then finish(), which presents and
-// returns once the image is on the screen. Each image is redrawn where it differs from the last
-// one presented, so a pass draws its own damage and whatever the image missed since it was last
-// drawn.
+// A pass is begin(), Scene::composite on the canvas it returns, then finish(), which queues the
+// image and returns its present ID without waiting for it to be shown. Each image is redrawn where
+// it differs from the last one presented, so a pass draws its own damage and whatever the image
+// missed since it was last drawn.
+//
+// A thread of this backend's waits for each present to reach the screen, and the executor learns of
+// it by awaiting shown(). That is when a pass's commits may be answered, since until then a buffer
+// they replaced may still be sampled.
 //
 // close() stops presenting and keeps everything else: buffers already made stay valid for their
 // clients, and their raster images let the CPU path draw them.
@@ -54,19 +61,41 @@ public:
   // A buffer the client maps and the GPU samples, which the CPU can also read.
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why);
 
+  // Starts the thread that waits for presents, which resumes the executor through `port` with
+  // kUser packets whose key is the waiting coroutine. See shown().
+  bool start(desktop::PortHandle port);
+
   // The next swapchain image's canvas, with what that image missed damaged in `scene`, or null if
-  // no image could be acquired. What `scene` had damaged before is what the other images will miss.
-  SkCanvas *begin(Scene &scene);
+  // none was acquired: with `busy` set when every image is shown or queued, and so one comes free
+  // when a present reaches the screen, and clear on failure. Never waits. What `scene` had damaged
+  // before is what the other images will miss.
+  SkCanvas *begin(Scene &scene, bool &busy);
 
-  // Presents the image begin() returned and returns once it is on the screen. False if it could not
-  // be presented or shown.
-  bool finish();
+  // Queues the image begin() returned to be shown, and returns its present ID, or zero if it could
+  // not be presented.
+  uint64_t finish();
 
-  // How long the GPU took to draw the image the last finish() presented, in microseconds, or zero
-  // where the device cannot time its work.
-  uint32_t lastGpuMicroseconds() const { return lastGpu_; }
+  // Resumes once a present has reached the screen since the last resume, with the highest present
+  // ID on the screen. Resumes with zero once presents will not reach it: after close(), or when a
+  // present failed, which failed() then says. One coroutine awaits this at a time.
+  struct Shown {
+    GpuBackend &backend;
+    bool await_ready() const;
+    bool await_suspend(std::coroutine_handle<> handle) const;
+    uint64_t await_resume() const;
+  };
+  Shown shown() { return Shown{*this}; }
 
-  // Stops presenting, after waiting for the GPU.
+  // Whether a present failed, which ends presenting.
+  bool failed() const;
+
+  // How long the GPU took to draw the newest frame that has finished, in microseconds, or zero
+  // where the device cannot time its work or no frame finished since the last call. Runs Graphite's
+  // callbacks, so it is called on the executor.
+  uint32_t collectGpuMicroseconds();
+
+  // Stops presenting, after waiting for the GPU and ending the waiting thread. Presents still
+  // queued are never reported as shown, and the caller answers what they carried.
   void close();
 
 private:
@@ -80,8 +109,27 @@ private:
   ImageAges ages_;
 
   uint64_t framesFinished_ = 0;
-  uint32_t lastGpu_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
+
+  // The waiting thread's state, guarded by lock_. The thread waits for the presents in waiting_ in
+  // order, raising shown_; the executor has been told of everything up to delivered_. parked_ is
+  // the coroutine awaiting shown(), resumed through port_.
+  static void *wait(void *backend);
+  void stopWaiting();
+  mutable pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
+  pthread_cond_t queued_ = PTHREAD_COND_INITIALIZER;
+  pthread_t thread_{};
+  bool started_ = false;
+  bool stopping_ = false;
+  bool failed_ = false;
+  std::deque<uint64_t> waiting_;
+  uint64_t shown_ = 0;
+  mutable uint64_t delivered_ = 0;
+  mutable std::coroutine_handle<> parked_;
+  desktop::PortHandle port_;
+
+  // Resumes the parked coroutine, with lock_ held.
+  void wakeParked() const;
 };
 } // namespace desktop::compositor

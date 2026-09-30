@@ -1137,13 +1137,19 @@ bool VulkanDisplay::waitsForPresents() const { return swapchain_->waitable; }
 
 uint64_t VulkanDisplay::lastPresent() const { return swapchain_->lastPresent; }
 
-bool VulkanDisplay::waitForPresent(uint64_t id, uint64_t timeout) const {
+VulkanDisplay::Wait VulkanDisplay::waitForPresent(uint64_t id, uint64_t timeout) const {
   auto &swapchain = *swapchain_;
   if (!swapchain.waitable || !id) {
-    return false;
+    return Wait::kFailed;
   }
-  return swapchain.waitForPresent(context_.device_->device, swapchain.swapchain, id, timeout) ==
-         VK_SUCCESS;
+  switch (swapchain.waitForPresent(context_.device_->device, swapchain.swapchain, id, timeout)) {
+  case VK_SUCCESS:
+    return Wait::kShown;
+  case VK_TIMEOUT:
+    return Wait::kTimedOut;
+  default:
+    return Wait::kFailed;
+  }
 }
 
 void VulkanDisplay::checkFinished() { context_.graphite().checkAsyncWorkCompletion(); }

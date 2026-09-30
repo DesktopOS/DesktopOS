@@ -162,10 +162,11 @@ public:
   uint64_t lastPresent() const;
 
   // Waits up to `timeout` nanoseconds (UINT64_MAX for as long as it takes) for the present with
-  // this ID, and every one before it, to be on the screen. False on timeout, on failure, or where
-  // the device cannot wait for presents. May be called from another thread while this display is
-  // otherwise in use; the DesktopOS window-system code supports it.
-  bool waitForPresent(uint64_t id, uint64_t timeout) const;
+  // this ID, and every one before it, to be on the screen. kFailed where it will never be, as after
+  // a present failed, or where the device cannot wait for presents. May be called from another
+  // thread while this display is otherwise in use; the DesktopOS window-system code supports it.
+  enum class Wait { kShown, kTimedOut, kFailed };
+  Wait waitForPresent(uint64_t id, uint64_t timeout) const;
 
   // Runs Graphite's callbacks for work the GPU has finished, which updates finishedFrames().
   void checkFinished();

@@ -121,12 +121,14 @@ public:
     }
   }
 
-  // Marks the commits whose damage the upcoming pass has taken. A commit arriving afterward belongs
-  // to the next pass; answering it with this one would tell the client its frame is on screen
-  // before it is drawn.
-  void carry() {
+  // Marks the commits whose damage pass `pass` has taken, which no earlier pass carried. A commit
+  // arriving afterward belongs to a later pass; answering it with this one would tell the client
+  // its frame is on screen before it is drawn. Passes count from 1.
+  void carry(uint64_t pass) {
     for (auto &pending : committing_) {
-      pending.carried = true;
+      if (!pending.carried) {
+        pending.carried = pass;
+      }
     }
   }
 
@@ -181,10 +183,10 @@ public:
     }
   }
 
-  // Answers those commits, now that their frames are on screen.
-  void presented() {
+  // Answers the commits carried by passes up to `pass`, now that their frames are on screen.
+  void presented(uint64_t pass) {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
-      if (!pending->carried) {
+      if (!pending->carried || (pending->carried > pass)) {
         ++pending;
         continue;
       }
@@ -371,7 +373,7 @@ public:
       co_return;
     }
 
-    Pending pending{std::move(context), {}, false};
+    Pending pending{std::move(context), {}, 0};
 
     // The replaced buffer becomes writable only after this commit completes.
     if (showing_ != 0 && showing_ != wanted && find(showing_) != nullptr) {
@@ -407,7 +409,8 @@ private:
   struct Pending {
     CommitContext context;
     std::vector<uint32_t> released;
-    bool carried = false;
+    // The pass that carried it, or zero before one has.
+    uint64_t carried = 0;
   };
 
   const Storage *find(uint32_t identifier) const {

@@ -37,19 +37,26 @@ with `Display.flush`.
 On the GPU, each window buffer is a
 [shared image](../library/drawing/README.md#shared-images). The client maps its pages and
 draws into them as before, and Graphite samples the same memory in place, so a commit
-copies nothing. The compositor also maps the pages, for the CPU path's raster image. A
-pass acquires a swapchain image, damages what that image missed since it was last drawn,
-composites the Scene into it with Graphite, and presents it. `present` returns once the
-image is on the screen, so the executor waits up to a frame, and the commits the pass
-carried are answered after that. A buffer replaced in the pass is no longer sampled by
-then, so the release rule needs no fences. Nothing is drawn while the display is dark,
-from a blank request until an unblank is answered, since presenting fails then. The damage
-waits, and the unblank wakes a pass.
+copies nothing. The compositor also maps the pages, for the CPU path's raster image.
+
+A pass acquires one of the swapchain's three images without waiting and damages what that
+image missed since it was last drawn. It composites the Scene into the image with Graphite,
+then queues the image to be shown and returns. If every image is shown or queued, the pass
+draws nothing and its damage waits. `GpuBackend`'s own thread waits for each present to
+reach the screen and resumes the executor with a port packet. The commits a pass carried
+are answered then, so a buffer replaced in the pass is no longer sampled by the time its
+client may reuse it. A pass that draws nothing answers its commits with the newest queued
+present, which may still sample a buffer they replaced, or at once if none is queued. A
+present reaching the screen frees an image, and wakes a pass that found none.
+
+Nothing is drawn while the display is dark, from a blank request until an unblank is
+answered, since presenting fails then. A blank waits until the queued presents are shown.
+The damage waits, and the unblank wakes a pass.
 
 A Vulkan failure falls back to the CPU for good. That covers an image that cannot be
-acquired or presented, a window buffer that cannot be shared, and a display that changes
-size. The swapchain is closed, and every window is shown again with its buffer's raster
-image. The Scene is attached again, so frame caches are remade for the CPU canvas and
+acquired or presented, a present that cannot be shown, a window buffer that cannot be
+shared, and a display that changes size. The swapchain is closed, what the queued presents
+carried is answered, and every window is shown again with its buffer's raster image. The Scene is attached again, so frame caches are remade for the CPU canvas and
 everything is damaged. The CPU path's first flush then shows the firmware's surface again.
 The Vulkan context and the buffers it made stay for their clients.
 

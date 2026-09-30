@@ -76,9 +76,11 @@ struct Harness {
   }
   void present() {
     (void)scene.composite(*surface->getCanvas());
-    service.carry();
-    service.presented();
+    ++pass;
+    service.carry(pass);
+    service.presented(pass);
   }
+  uint64_t pass = 0;
   void stop() {
     window.stop();
     transport.stop();

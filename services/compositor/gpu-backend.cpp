@@ -7,6 +7,7 @@
  **********************************************************/
 #include "gpu-backend.h"
 #include <base/log.h>
+#include <base/port.h>
 #include <drawing/raster.h>
 #include <drawing/vulkan.h>
 #include <gpu/native.h>
@@ -77,6 +78,7 @@ std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, st
 }
 
 GpuBackend::~GpuBackend() {
+  stopWaiting();
   display_.reset();
   context_.reset();
   if (gpu_) {
@@ -141,8 +143,15 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
   return memory;
 }
 
-SkCanvas *GpuBackend::begin(Scene &scene) {
-  auto *surface = display_ ? display_->acquire() : nullptr;
+bool GpuBackend::start(desktop::PortHandle port) {
+  port_ = port;
+  started_ = pthread_create(&thread_, nullptr, &GpuBackend::wait, this) == 0;
+  return started_;
+}
+
+SkCanvas *GpuBackend::begin(Scene &scene, bool &busy) {
+  busy = false;
+  auto *surface = display_ ? display_->acquire(false, &busy) : nullptr;
   if (!surface) {
     return nullptr;
   }
@@ -152,23 +161,154 @@ SkCanvas *GpuBackend::begin(Scene &scene) {
   return surface->getCanvas();
 }
 
-bool GpuBackend::finish() {
+uint64_t GpuBackend::finish() {
   ages_.finish();
-  auto presented =
-      display_->present() && display_->waitForPresent(display_->lastPresent(), UINT64_MAX);
+  if (!display_->present()) {
+    return 0;
+  }
 
-  // The frame has finished by the time it is on the screen; see VulkanDisplay::finishedFrames.
+  auto id = display_->lastPresent();
+  pthread_mutex_lock(&lock_);
+  waiting_.push_back(id);
+  pthread_cond_signal(&queued_);
+  pthread_mutex_unlock(&lock_);
+  return id;
+}
+
+// Waits for each queued present in turn, in slices, so close() can end it without a present to
+// wait for.
+void *GpuBackend::wait(void *argument) {
+  auto &backend = *static_cast<GpuBackend *>(argument);
+  constexpr uint64_t kSlice = 100'000'000; // Nanoseconds.
+
+  pthread_mutex_lock(&backend.lock_);
+  for (;;) {
+    while (backend.waiting_.empty() && !backend.stopping_) {
+      pthread_cond_wait(&backend.queued_, &backend.lock_);
+    }
+    if (backend.stopping_) {
+      break;
+    }
+    auto id = backend.waiting_.front();
+    pthread_mutex_unlock(&backend.lock_);
+
+    auto result = drawing::VulkanDisplay::Wait::kTimedOut;
+    for (;;) {
+      result = backend.display_->waitForPresent(id, kSlice);
+      if (result != drawing::VulkanDisplay::Wait::kTimedOut) {
+        break;
+      }
+      pthread_mutex_lock(&backend.lock_);
+      auto stopping = backend.stopping_;
+      pthread_mutex_unlock(&backend.lock_);
+      if (stopping) {
+        break;
+      }
+    }
+
+    pthread_mutex_lock(&backend.lock_);
+    if (result == drawing::VulkanDisplay::Wait::kTimedOut) {
+      break;
+    }
+    backend.waiting_.pop_front();
+    if (result == drawing::VulkanDisplay::Wait::kShown) {
+      backend.shown_ = id;
+    } else {
+      backend.failed_ = true;
+    }
+    backend.wakeParked();
+    if (backend.failed_) {
+      break;
+    }
+  }
+  pthread_mutex_unlock(&backend.lock_);
+  return nullptr;
+}
+
+void GpuBackend::wakeParked() const {
+  if (!parked_) {
+    return;
+  }
+
+  // The coroutine is resumed on the executor's thread by the stray packet handler in main().
+  desktop::PortPacket packet = {.key = reinterpret_cast<uintptr_t>(parked_.address()),
+                                .type = desktop::PortPacket::Type::kUser,
+                                .status = 0,
+                                .signal = {}};
+  if (desktop::base::portSend(port_, &packet) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Could not tell the compositor a present was shown.");
+    return;
+  }
+  parked_ = {};
+}
+
+bool GpuBackend::Shown::await_ready() const {
+  pthread_mutex_lock(&backend.lock_);
+  auto ready = (backend.shown_ > backend.delivered_) || backend.failed_ || !backend.display_;
+  pthread_mutex_unlock(&backend.lock_);
+  return ready;
+}
+
+bool GpuBackend::Shown::await_suspend(std::coroutine_handle<> handle) const {
+  pthread_mutex_lock(&backend.lock_);
+  auto ready = (backend.shown_ > backend.delivered_) || backend.failed_ || !backend.display_;
+  if (!ready) {
+    backend.parked_ = handle;
+  }
+  pthread_mutex_unlock(&backend.lock_);
+  return !ready;
+}
+
+uint64_t GpuBackend::Shown::await_resume() const {
+  pthread_mutex_lock(&backend.lock_);
+  uint64_t result = 0;
+  if (backend.display_ && !backend.failed_) {
+    result = backend.shown_;
+    backend.delivered_ = backend.shown_;
+  }
+  pthread_mutex_unlock(&backend.lock_);
+  return result;
+}
+
+bool GpuBackend::failed() const {
+  pthread_mutex_lock(&lock_);
+  auto failed = failed_;
+  pthread_mutex_unlock(&lock_);
+  return failed;
+}
+
+uint32_t GpuBackend::collectGpuMicroseconds() {
+  if (!display_) {
+    return 0;
+  }
   display_->checkFinished();
   auto finished = display_->finishedFrames();
-  lastGpu_ = finished.count > framesFinished_
-                 ? static_cast<uint32_t>(finished.lastGpuNanoseconds / 1000)
-                 : 0;
+  auto newer = finished.count > framesFinished_;
   framesFinished_ = finished.count;
-  return presented;
+  return newer ? static_cast<uint32_t>(finished.lastGpuNanoseconds / 1000) : 0;
+}
+
+void GpuBackend::stopWaiting() {
+  if (!started_) {
+    return;
+  }
+  pthread_mutex_lock(&lock_);
+  stopping_ = true;
+  pthread_cond_signal(&queued_);
+  pthread_mutex_unlock(&lock_);
+  pthread_join(thread_, nullptr);
+  started_ = false;
 }
 
 void GpuBackend::close() {
+  stopWaiting();
   display_.reset();
   ages_.clear();
+
+  // Whatever awaits shown() learns presenting ended.
+  pthread_mutex_lock(&lock_);
+  wakeParked();
+  waiting_.clear();
+  pthread_mutex_unlock(&lock_);
 }
 } // namespace desktop::compositor

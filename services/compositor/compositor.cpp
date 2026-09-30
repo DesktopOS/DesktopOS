@@ -226,7 +226,9 @@ public:
   void serve(desktop::rpc::Display::Client &display) { display_ = &display; }
 
   // Composes on the GPU from here on where it can, and says which it chose. Called once, after
-  // attach() and before any window exists. See services/gpu-composition-proposal.md.
+  // attach() and before any window exists. On the GPU, the executor must then run with main()'s
+  // stray packet handler whenever a pass may have presented, since that is how the backend reports
+  // presents reaching the screen. See services/gpu-composition-proposal.md.
   void chooseBackend();
 
   std::optional<desktop::compositor::WindowMemory> make(uint32_t width, uint32_t height,
@@ -337,8 +339,22 @@ private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
 
-  // Composites, presents the result, and answers the commits it included.
+  // Composites and presents the result. On the CPU it answers the commits the pass carried once
+  // flushed; on the GPU, once shown() says the present reached the screen.
   desktop::base::Task present();
+
+  // Keeps a pass in the record Compositor.passes reads.
+  void record(const Pass &pass);
+
+  // Answers the commits and redraws carried by passes up to `pass`.
+  void answer(uint64_t pass);
+
+  // The GPU presents up to `present` are on the screen: records their passes and answers what they
+  // carried.
+  void shown(uint64_t present);
+
+  // Awaits the GPU backend's presents reaching the screen, for as long as it presents.
+  desktop::base::Task watchPresents();
 
   // Starts the idle countdown if one is due and none is running, or moves a running one to the
   // current deadline.
@@ -357,8 +373,8 @@ private:
   // Composes on the CPU from here on, redrawing everything. `why` is logged.
   void fallBack(const std::string &why);
 
-  // The part of fallBack that leaves the screen as it is: the GPU stops presenting and every window
-  // is shown with its raster image.
+  // The part of fallBack that leaves the screen as it is: the GPU stops presenting, every window is
+  // shown with its raster image, and what the queued presents carried is answered.
   void stopGpu(const std::string &why);
 
   // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
@@ -452,9 +468,28 @@ private:
   // Compositor.redraw calls, answered like commits: those carried by a pass once it has presented.
   struct Redraw {
     desktop::rpc::Compositor::RedrawContext context;
-    bool carried = false;
+    // The pass that carried it, or zero before one has.
+    uint64_t carried = 0;
   };
   std::vector<Redraw> redrawing_;
+
+  // GPU presents not yet on the screen, oldest first: each with the pass whose commits it answers
+  // and, for a pass that drew, its record, finished when it is shown. A pass that drew nothing
+  // waits on the newest present before it.
+  struct Queued {
+    uint64_t present = 0;
+    uint64_t pass = 0;
+    uint64_t composited = 0;
+    std::optional<Pass> record;
+  };
+  std::deque<Queued> presentsQueued_;
+
+  // A GPU pass found every image shown or queued, and the next present to be shown wakes one.
+  bool awaitingImage_ = false;
+
+  // The display is to blank once the queued presents are shown, since presenting to a dark display
+  // fails.
+  bool blankWhenShown_ = false;
 
   // Blanking for want of input. The timer is armed only while watchIdle runs, and input does not
   // rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports costs
@@ -1000,6 +1035,12 @@ void Screen::chooseBackend() {
     desktop::base::logInfo("Composing on the CPU: %s.", why.c_str());
     return;
   }
+  if (!gpu_->start(executor_.port())) {
+    desktop::base::logInfo("Composing on the CPU: no thread could wait for presents.");
+    gpu_->close();
+    return;
+  }
+  executor_.spawn(watchPresents());
   desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
 }
 
@@ -1028,6 +1069,23 @@ void Screen::stopGpu(const std::string &why) {
   gpu_->close();
   for (auto &entry : windows_) {
     entry.service->reshow();
+  }
+
+  // The GPU is idle once the backend closes, so nothing it queued samples a buffer any more, and
+  // what those presents carried is answered, shown or not.
+  auto now = monotonicNow();
+  for (auto &queued : presentsQueued_) {
+    if (queued.record) {
+      queued.record->present = static_cast<uint32_t>(now - queued.composited);
+      record(*queued.record);
+    }
+  }
+  presentsQueued_.clear();
+  awaitingImage_ = false;
+  answer(UINT64_MAX);
+  if (blankWhenShown_) {
+    blankWhenShown_ = false;
+    executor_.spawn(setBlank(true));
   }
 }
 
@@ -1070,7 +1128,7 @@ void Screen::redraw(desktop::rpc::Compositor::RedrawContext context) {
 
   const auto &output = scene_.output();
   scene_.damage(Rectangle{0, 0, output.width, output.height});
-  redrawing_.push_back({std::move(context)});
+  redrawing_.push_back({std::move(context), 0});
   wake();
 }
 
@@ -1092,17 +1150,18 @@ desktop::base::Task Screen::present() {
     auto began = monotonicNow();
     std::vector<Rectangle> rectangles;
     auto gpu = onGpu();
-    if (gpu) {
-      // Nothing is drawn on the GPU while the display is dark, and an image is taken only when
-      // there is something to draw on it, since every image acquired must be presented. The damage
-      // waits, and the unblank wakes a pass.
-      if (!dark_ && scene_.dirty()) {
-        if (auto *canvas = gpu_->begin(scene_)) {
-          rectangles = scene_.composite(*canvas);
-        } else {
-          fallBack("no swapchain image could be acquired");
-          gpu = false;
-        }
+    if (gpu && !dark_ && scene_.dirty()) {
+      // Drawn only with something to draw and an image to draw it on, since every image acquired
+      // must be presented, and never while the display is dark. With every image shown or queued,
+      // the damage waits for a present to reach the screen, which wakes a pass.
+      auto busy = false;
+      if (auto *canvas = gpu_->begin(scene_, busy)) {
+        rectangles = scene_.composite(*canvas);
+      } else if (busy) {
+        awaitingImage_ = true;
+      } else {
+        fallBack("no swapchain image could be acquired");
+        gpu = false;
       }
     }
     // No surface means no mode has been set yet, and the damage waits for one.
@@ -1115,31 +1174,45 @@ desktop::base::Task Screen::present() {
     for (const auto &rectangle : rectangles) {
       pass.pixels += uint64_t{rectangle.width} * rectangle.height;
     }
-    std::vector<uint32_t> carried;
-
-    for (auto &entry : windows_) {
-      entry.service->carry();
-      carried.push_back(entry.service->identifier());
-    }
-    for (auto &redraw : redrawing_) {
-      redraw.carried = true;
-    }
-
-    // Returns once the image is on the screen, which keeps the release rule: a buffer replaced in
-    // this pass is no longer sampled once the commits it carried are answered below. A failed
-    // present leaves nothing on the screen, and the CPU path draws everything again.
     auto drew = !rectangles.empty();
-    if (gpu && drew) {
-      if (gpu_->finish()) {
-        pass.gpu = gpu_->lastGpuMicroseconds();
-      } else {
-        fallBack("presenting failed");
+
+    // A pass carries the commits whose damage it took. One on the GPU that left damage for later
+    // took none of it.
+    if (!gpu || drew || !scene_.dirty()) {
+      for (auto &entry : windows_) {
+        entry.service->carry(pass.sequence);
       }
+      for (auto &redraw : redrawing_) {
+        if (!redraw.carried) {
+          redraw.carried = pass.sequence;
+        }
+      }
+    }
+
+    if (gpu) {
+      // Queued, and answered once on the screen, which keeps the release rule: a buffer replaced
+      // in this pass may be sampled until then. A pass that presents nothing is answered with the
+      // newest present, which may still sample a buffer its commits replaced, or now if there is
+      // none. A failed present leaves nothing on the screen, and the CPU path draws everything
+      // again.
+      if (drew) {
+        if (auto id = gpu_->finish()) {
+          presentsQueued_.push_back({id, pass.sequence, composited, pass});
+        } else {
+          fallBack("presenting failed");
+        }
+      } else if (!presentsQueued_.empty()) {
+        presentsQueued_.push_back({presentsQueued_.back().present, pass.sequence, 0, {}});
+      } else {
+        answer(pass.sequence);
+      }
+      again = drew;
+      continue;
     }
 
     // A blank display shows nothing flushed, and unblanking shows the whole framebuffer, so the
     // round trips are skipped. The pixels are composited either way.
-    if (idle_.blank() || gpu) {
+    if (idle_.blank()) {
       rectangles.clear();
     }
 
@@ -1164,25 +1237,9 @@ desktop::base::Task Screen::present() {
     // Only passes that drew something, so an idle compositor's record is not displaced.
     if (pass.rectangles) {
       pass.present = static_cast<uint32_t>(monotonicNow() - composited);
-      if (passes_.size() == kPassesKept) {
-        passes_.pop_front();
-      }
-      passes_.push_back(pass);
+      record(pass);
     }
-
-    // By identifier, because a client can close its channel while a rectangle of its frame is in
-    // flight and reap() is then free to take the window away.
-    for (auto identifier : carried) {
-      if (auto *service = windowFor(identifier)) {
-        service->presented();
-      }
-    }
-    std::erase_if(redrawing_, [](Redraw &redraw) {
-      if (redraw.carried) {
-        redraw.context.reply();
-      }
-      return redraw.carried;
-    });
+    answer(pass.sequence);
 
     again = drew;
   }
@@ -1190,9 +1247,81 @@ desktop::base::Task Screen::present() {
   reap();
   presenting_ = false;
 
-  // Reaping reveals what a departed window was covering. On the GPU while the display is dark the
-  // damage waits for the unblank instead, or this would start pass after pass.
-  if (scene_.dirty() && !(onGpu() && dark_)) {
+  // Reaping reveals what a departed window was covering. On the GPU while the display is dark or
+  // every image is in use, the damage waits for the unblank or a present instead, or this would
+  // start pass after pass.
+  if (scene_.dirty() && !(onGpu() && (dark_ || awaitingImage_))) {
+    wake();
+  }
+}
+
+void Screen::record(const Pass &pass) {
+  if (passes_.size() == kPassesKept) {
+    passes_.pop_front();
+  }
+  passes_.push_back(pass);
+}
+
+void Screen::answer(uint64_t pass) {
+  // By identifier, because a client can close its channel while a rectangle of its frame is in
+  // flight and reap() is then free to take the window away.
+  for (auto &entry : windows_) {
+    entry.service->presented(pass);
+  }
+  std::erase_if(redrawing_, [pass](Redraw &redraw) {
+    auto due = redraw.carried && (redraw.carried <= pass);
+    if (due) {
+      redraw.context.reply();
+    }
+    return due;
+  });
+}
+
+void Screen::shown(uint64_t present) {
+  auto now = monotonicNow();
+  auto gpu = gpu_->collectGpuMicroseconds();
+  uint64_t upTo = 0;
+  while (!presentsQueued_.empty() && (presentsQueued_.front().present <= present)) {
+    auto &queued = presentsQueued_.front();
+    if (queued.record) {
+      queued.record->present = static_cast<uint32_t>(now - queued.composited);
+      // The GPU time Graphite reports is the newest finished frame's, which is this one's when it
+      // is the last shown.
+      if ((presentsQueued_.size() == 1) || (presentsQueued_[1].present > present)) {
+        queued.record->gpu = gpu;
+      }
+      record(*queued.record);
+    }
+    upTo = queued.pass;
+    presentsQueued_.pop_front();
+  }
+  if (upTo) {
+    answer(upTo);
+  }
+
+  // An image came free, and a blank waiting for the queue to empty can go ahead.
+  if (awaitingImage_) {
+    awaitingImage_ = false;
+    wake();
+  }
+  if (blankWhenShown_ && presentsQueued_.empty()) {
+    blankWhenShown_ = false;
+    executor_.spawn(setBlank(true));
+  }
+}
+
+desktop::base::Task Screen::watchPresents() {
+  for (;;) {
+    auto present = co_await gpu_->shown();
+    if (!present) {
+      break;
+    }
+    shown(present);
+  }
+
+  // Presents ended: close() was called, which answered what was queued, or a present failed.
+  if (onGpu() && gpu_->failed()) {
+    fallBack("a present could not be shown");
     wake();
   }
 }
@@ -1200,6 +1329,7 @@ desktop::base::Task Screen::present() {
 void Screen::touched() {
   if (idle_.touch(monotonicNow())) {
     desktop::base::logInfo("Input woke the screen.");
+    blankWhenShown_ = false;
     executor_.spawn(setBlank(false));
   }
   countDown(false);
@@ -1262,7 +1392,11 @@ desktop::base::Task Screen::watchIdle() {
     if (idle_.expire(monotonicNow())) {
       desktop::base::logInfo("No input for the idle timeout; blanking the screen.");
       dark_ = true;
-      executor_.spawn(setBlank(true));
+      if (onGpu() && !presentsQueued_.empty()) {
+        blankWhenShown_ = true;
+      } else {
+        executor_.spawn(setBlank(true));
+      }
     }
   }
 
@@ -1671,7 +1805,13 @@ int main(int, char *argv[], char *[]) {
     desktop::base::logWarning("No keyboard/0 is available; window input will remain pending.");
   }
 
-  executor.run();
+  // Every non-binding packet is the GPU backend resuming the coroutine awaiting its presents, keyed
+  // by that coroutine; see GpuBackend::shown.
+  executor.run([](const desktop::PortPacket &packet) {
+    if (packet.type == desktop::PortPacket::Type::kUser) {
+      std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
+    }
+  });
 
   desktop::base::logError("Executor returned unexpectedly.");
   return 1;
