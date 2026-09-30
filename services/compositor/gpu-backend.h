@@ -6,9 +6,9 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "ages.h"
 #include "buffers.h"
 #include "scene.h"
-#include <map>
 #include <memory>
 #include <string>
 #include <vector>
@@ -55,12 +55,16 @@ public:
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why);
 
   // The next swapchain image's canvas, with what that image missed damaged in `scene`, or null if
-  // no image could be acquired.
+  // no image could be acquired. What `scene` had damaged before is what the other images will miss.
   SkCanvas *begin(Scene &scene);
 
-  // Presents the image begin() returned, on which `drawn` was drawn, and returns once it is on the
-  // screen. False if it could not be presented.
-  bool finish(const std::vector<Rectangle> &drawn);
+  // Presents the image begin() returned and returns once it is on the screen. False if it could not
+  // be presented.
+  bool finish();
+
+  // How long the GPU took to draw the image the last finish() presented, in microseconds, or zero
+  // where the device cannot time its work.
+  uint32_t lastGpuMicroseconds() const { return lastGpu_; }
 
   // Stops presenting, after waiting for the GPU.
   void close();
@@ -72,10 +76,11 @@ private:
   std::unique_ptr<drawing::VulkanContext> context_;
   std::unique_ptr<drawing::VulkanDisplay> display_;
 
-  // For each swapchain image drawn at least once, what later passes drew elsewhere. An image not
-  // here has never been drawn and is redrawn whole.
-  std::map<SkSurface *, std::vector<Rectangle>> missed_;
-  SkSurface *current_ = nullptr;
+  // What each swapchain image missed, by its surface.
+  ImageAges ages_;
+
+  uint64_t framesFinished_ = 0;
+  uint32_t lastGpu_ = 0;
   uint32_t width_ = 0;
   uint32_t height_ = 0;
 };

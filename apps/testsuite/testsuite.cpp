@@ -9687,6 +9687,7 @@ struct RecordedPass {
   uint64_t composite = 0;
   uint64_t present = 0;
   uint64_t pixels = 0;
+  uint64_t gpu = 0;
 };
 
 // The compositor's recorded passes after `since`.
@@ -9701,7 +9702,8 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
   if (read) {
     for (auto pass : answer.results().getPasses()) {
       passes.push_back({pass.getSequence(), pass.getCompositeMicroseconds(),
-                        pass.getPresentMicroseconds(), pass.getPixels()});
+                        pass.getPresentMicroseconds(), pass.getPixels(),
+                        pass.getGpuMicroseconds()});
     }
   }
   executor.stop();
@@ -9754,16 +9756,22 @@ static int measureComposition() {
       ++failures;
       return;
     }
-    std::vector<uint64_t> composite, present, pixels;
+    std::vector<uint64_t> composite, present, pixels, gpu;
     for (const auto &pass : passes) {
       composite.push_back(pass.composite);
       present.push_back(pass.present);
       pixels.push_back(pass.pixels);
+      if (pass.gpu) {
+        gpu.push_back(pass.gpu);
+      }
     }
     desktop::base::logInfo("Composition, %s, %zu passes, min / median / max:", name, passes.size());
     desktop::base::logInfo("  drawing: %s us; presenting: %s us; pixels: %s",
                            spread(composite).c_str(), spread(present).c_str(),
                            spread(pixels).c_str());
+    if (!gpu.empty()) {
+      desktop::base::logInfo("  on the GPU, of %zu timed: %s us", gpu.size(), spread(gpu).c_str());
+    }
     if (answers) {
       desktop::base::logInfo("  %zu %s answered after: %s us", answers->size(), what,
                              spread(*answers).c_str());

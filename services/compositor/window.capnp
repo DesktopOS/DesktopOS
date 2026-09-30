@@ -123,6 +123,10 @@ struct CompositionPass {
   # The damaged rectangles drawn, and the pixels they cover.
   rectangles @3 :UInt32;
   pixels @4 :UInt64;
+
+  # For a pass on the GPU, how long the GPU took to draw it, which presenting includes. Zero on the
+  # CPU, or where the device cannot time its work.
+  gpuMicroseconds @5 :UInt32;
 }
 
 # Owns the display and decides what is on screen. See services/windows.md.

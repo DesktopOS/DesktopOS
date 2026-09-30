@@ -5,6 +5,7 @@
  *   Compositing tests
  *   Desktop Core Program
  **********************************************************/
+#include "ages.h"
 #include "installed_icons_test.h"
 #include "scene.h"
 
@@ -607,6 +608,48 @@ int main() {
     char what[96];
     snprintf(what, sizeof(what), "at %u/120 nothing under the frame shows through", scale);
     checkValue(what, count(screen, kNothing), 0);
+  }
+
+  // Two swapchain images drawn in turn: each is drawn whole the first time, and afterwards with
+  // what changed since it was last drawn, never the other's catch-up.
+  {
+    Picture screen(100, 100, kNothing);
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons());
+    desktop::compositor::ImageAges ages;
+    int first = 0;
+    int second = 0;
+    auto pass = [&](const void *image) {
+      ages.begin(image, scene);
+      auto shown = scene.composite();
+      ages.finish();
+      return shown;
+    };
+
+    auto shown = pass(&first);
+    checkValue("the first image is drawn whole", shown.size(), 1);
+    checkRectangle("all of it", shown[0], Rectangle{0, 0, 100, 100});
+
+    scene.damage(Rectangle{10, 10, 4, 4});
+    shown = pass(&second);
+    checkRectangle("so is the second", shown.at(0), Rectangle{0, 0, 100, 100});
+
+    scene.damage(Rectangle{20, 20, 4, 4});
+    shown = pass(&first);
+    checkValue("the first then catches up on one change and draws its own", shown.size(), 2);
+
+    scene.damage(Rectangle{30, 30, 4, 4});
+    shown = pass(&second);
+    checkValue("and the second does the same, without the first's catch-up", shown.size(), 2);
+    checkRectangle("the change it missed", shown.at(0), Rectangle{30, 30, 4, 4});
+    checkRectangle("its own", shown.at(1), Rectangle{20, 20, 4, 4});
+
+    shown = pass(&first);
+    checkValue("with nothing new, only what the image missed", shown.size(), 1);
+    checkRectangle("which is the last change", shown.at(0), Rectangle{30, 30, 4, 4});
+
+    shown = pass(&second);
+    checkValue("and then nothing at all", shown.size(), 0);
   }
 
   // An undecorated window's frame is its content, with nothing drawn around it.

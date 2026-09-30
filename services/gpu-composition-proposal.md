@@ -12,7 +12,10 @@
   the laptop; see [Sampling shared images](#sampling-shared-images).
 - Phase 3: the GPU backend is in (see [Backends](windows.md#backends)): startup selection,
   shared buffers from `acquire`, buffer-age damage, synchronous presents and the fallback.
-  Both QEMU suites pass on the CPU path. The laptop has not run it.
+  On the laptop (kept log of 2026-09-30) the suite passes with the compositor on the GPU. That
+  run redrew the whole screen every pass, a buffer-age bug since fixed, and each present took
+  about 32 ms, two frames. Passes now also record the GPU's drawing time, to tell the two
+  apart.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -201,7 +204,11 @@ so it can run Scene on a Graphite surface against the CPU drawing, as the
 - **Sharing the display.** A Vulkan program that takes the display, as the suite's
   `vkpresent` and `graphitepresent` do, leaves its last image showing until the compositor
   presents again, and nothing tells the compositor it lost or regained the screen. The CPU
-  path has the same gap. A display notice of who is showing would close it.
+  path has the same gap. On the GPU path the gap runs the other way too: a `Display.flush`
+  from anyone else, such as the suite's display test, flips to the firmware's surface, which
+  the compositor no longer draws. On the laptop that showed stale pixels for about a second,
+  and the switch back to a tiled image underflowed the display pipe once. A display notice of
+  who is showing would close it.
 - **The compositor loads Mesa.** RADV and Graphite add startup time (opening the display
   took 70 ms in `graphitepresent`) and memory to a process every boot runs, and window
   buffers count against its GPU context's quota (1 GB of system memory).

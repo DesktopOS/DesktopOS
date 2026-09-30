@@ -89,6 +89,9 @@ public:
 
   bool dirty() const { return !damage_.empty(); }
 
+  // What is marked for redraw, as composite() would draw it.
+  const std::vector<Rectangle> &damaged() const { return damage_; }
+
   // Draws the damage into `canvas`, whose pixels are the output's, and returns the changed
   // rectangles to send to the display. Consumes the damage.
   std::vector<Rectangle> composite(SkCanvas &canvas);

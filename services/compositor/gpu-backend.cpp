@@ -131,49 +131,31 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
 }
 
 SkCanvas *GpuBackend::begin(Scene &scene) {
-  current_ = display_ ? display_->acquire() : nullptr;
-  if (!current_) {
+  auto *surface = display_ ? display_->acquire() : nullptr;
+  if (!surface) {
     return nullptr;
   }
 
   // What this image holds is the screen as of its last pass, so it is brought up to date first.
-  const auto &output = scene.output();
-  if (auto found = missed_.find(current_); found == missed_.end()) {
-    scene.damage(Rectangle{0, 0, output.width, output.height});
-  } else {
-    for (const auto &rectangle : found->second) {
-      scene.damage(rectangle);
-    }
-    found->second.clear();
-  }
-  return current_->getCanvas();
+  ages_.begin(surface, scene);
+  return surface->getCanvas();
 }
 
-bool GpuBackend::finish(const std::vector<Rectangle> &drawn) {
-  for (auto &[surface, missed] : missed_) {
-    if (surface == current_) {
-      continue;
-    }
+bool GpuBackend::finish() {
+  ages_.finish();
+  auto presented = display_->present();
 
-    missed.insert(missed.end(), drawn.begin(), drawn.end());
-
-    // As the Scene bounds its own damage: past this many, one rectangle holding them all.
-    if (missed.size() > Scene::kMaximumDamage) {
-      auto all = missed.front();
-      for (const auto &rectangle : missed) {
-        all = all.join(rectangle);
-      }
-      missed.assign(1, all);
-    }
-  }
-  missed_.try_emplace(current_);
-  current_ = nullptr;
-  return display_->present();
+  // The frame has finished by the time present() returns; see VulkanDisplay::finishedFrames.
+  auto finished = display_->finishedFrames();
+  lastGpu_ = finished.count > framesFinished_
+                 ? static_cast<uint32_t>(finished.lastGpuNanoseconds / 1000)
+                 : 0;
+  framesFinished_ = finished.count;
+  return presented;
 }
 
 void GpuBackend::close() {
   display_.reset();
-  missed_.clear();
-  current_ = nullptr;
+  ages_.clear();
 }
 } // namespace desktop::compositor

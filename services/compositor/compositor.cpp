@@ -321,6 +321,7 @@ public:
     uint32_t present = 0;   // Microseconds.
     uint32_t rectangles = 0;
     uint64_t pixels = 0;
+    uint32_t gpu = 0; // Microseconds.
   };
 
   // The recorded passes after `since`, oldest first.
@@ -1128,8 +1129,12 @@ desktop::base::Task Screen::present() {
     // this pass is no longer sampled once the commits it carried are answered below. A failed
     // present leaves nothing on the screen, and the CPU path draws everything again.
     auto drew = !rectangles.empty();
-    if (gpu && drew && !gpu_->finish(rectangles)) {
-      fallBack("presenting failed");
+    if (gpu && drew) {
+      if (gpu_->finish()) {
+        pass.gpu = gpu_->lastGpuMicroseconds();
+      } else {
+        fallBack("presenting failed");
+      }
     }
 
     // A blank display shows nothing flushed, and unblanking shows the whole framebuffer, so the
@@ -1331,6 +1336,7 @@ public:
       entry.setPresentMicroseconds(pass.present);
       entry.setRectangles(pass.rectangles);
       entry.setPixels(pass.pixels);
+      entry.setGpuMicroseconds(pass.gpu);
     }
     context.reply();
     co_return;
