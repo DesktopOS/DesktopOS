@@ -217,6 +217,10 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       clocks (`GFX_SCLK`, `GFX_MCLK`) in MHz by asking the SMU each time, as
       `smu10_read_sensor` does, and no other sensor. The driver sends the SMU none of the
       clock-limit messages Linux sends, so the clocks are the SMU firmware's own choice.
+      Linux's automatic level leaves it that choice too, setting the graphics clock's
+      hard minimum to its lowest. On the laptop, presenting 60 frames a second held it at
+      200 MHz; only work submitted back to back raised it (see
+      [the drawing library](../../library/drawing/README.md#presenting)).
       The capset is what libdrm builds from the same answers, with the
       product name from libdrm's `amdgpu.ids`, which the image installs at
       `/Desktop/Data/libdrm/amdgpu.ids`. How the answers differ from Linux's is under

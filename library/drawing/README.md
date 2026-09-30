@@ -106,9 +106,18 @@ ms for the title bars and 4.68 ms for the window contents; the whole frame again
 5.05 ms. Clearing alone is a fixed 2.67 ms, and the parts that read what they draw over or
 sample an image (translucent shadows, anti-aliased borders, the contents) add 2 to 3 ms
 each, where opaque ones add almost nothing. The shadows alone cost more than the whole
-frame, in which the windows cover most of them. At 1200 MHz, eight render backends would
-clear 1920x1080 in well under a millisecond, so either the clocks, the linear image or
-the memory path is slowing the GPU.
+frame, in which the windows cover most of them.
+
+A run with commit 1166448d, which gave the same GPU times, explains them. The SMU held the
+graphics clock at its 200 MHz minimum through every presented part, with the data fabric
+at 933 MHz. Drawing into a surface Graphite allocates in the GPU's own tiled layout, the
+clear took 0.83 ms rather than 2.67 ms, still at 200 MHz, so the linear swapchain image
+costs about three times over for filling the screen. The whole frame there took 2.64 ms,
+but that run submitted frames back to back, and the SMU raised the graphics clock under
+the sustained load, to a median of 476 MHz and at most 914 MHz, so that time is not at a
+single clock. Presented at 60 Hz, the GPU is busy about 30% of each frame, which the SMU's
+own policy treats as too little to raise the clock for; Linux's automatic level leaves it
+the same choice.
 
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the

@@ -16,7 +16,8 @@
 - Phase 4 done: `drawing::VulkanDisplay` presents Graphite surfaces drawn into swapchain
   images. On the laptop on 2026-09-29, `graphitepresent` presented 240 compositor-shaped
   1920x1080 frames one a frame at 60 Hz, recording each in a median of 84 us and drawing
-  it on the GPU in a median of 4.96 ms; see the
+  it on the GPU in a median of 4.96 ms at the 200 MHz graphics clock the SMU keeps for
+  that load, where filling the linear image takes three times as long as a tiled one; see the
   [drawing library](../library/drawing/README.md#presenting).
 
 Step 8 of the
