@@ -115,6 +115,17 @@ public:
     co_return;
   }
 
+  // Firmware's handoff says nothing about a backlight, so there is none to set.
+  base::rpc::Handled brightness(BrightnessContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
+  base::rpc::Handled setBrightness(SetBrightnessContext context) override {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+
   void start(base::Channel provider) {
     provider_ = std::move(provider);
     server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), *this);

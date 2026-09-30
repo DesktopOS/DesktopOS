@@ -8883,6 +8883,31 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     }
   }
 
+  // The brightness, which only a display with a backlight it controls has. One that has it keeps a
+  // level it is given, and is put back to where it was. How bright the panel is is not read back.
+  auto brightness = co_await display.brightnessRequest().send();
+  if (brightness.ok()) {
+    auto was = brightness.results().getLevel();
+    debugf("  the display's brightness is %u/65535.\n", was);
+    for (uint16_t level : {static_cast<uint16_t>(was ^ 0x8000), was}) {
+      auto request = display.setBrightnessRequest();
+      request.setLevel(level);
+      auto set = co_await request.send();
+      auto read = co_await display.brightnessRequest().send();
+      if (!set.ok() || !read.ok() || (read.results().getLevel() != level)) {
+        debugf("  setting the brightness to %u said %ld, and reading it back said %ld with %u.\n",
+               level, static_cast<long>(set.status()), static_cast<long>(read.status()),
+               read.ok() ? read.results().getLevel() : 0);
+        ++failures;
+      }
+    }
+  } else if (brightness.status() != desktop::SystemCallError::kNoCall) {
+    debugf("  asking for the brightness failed with %ld, where a display without a backlight "
+           "answers kNoCall.\n",
+           static_cast<long>(brightness.status()));
+    ++failures;
+  }
+
   // Watching for a mode other than the known one. A caller that is behind is answered immediately,
   // so a console does not hang on a change it already learned about another way.
   auto behind = co_await [&] {

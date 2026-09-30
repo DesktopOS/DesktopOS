@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include "backlight.h"
 #include "registers.h"
 #include "waiters.h"
 
@@ -165,12 +166,13 @@ private:
 
 // Display for the panel firmware lit. CPU drawing goes to a RAM pageset and flush copies it into
 // the scanout, as FirmwareFb does, flipping back to it if a client's buffer is shown; blank is the
-// Presenter's. The GPU is reached through accelerator, which hands callers to `gpu`.
+// Presenter's, with the backlight switched off behind it. The GPU is reached through accelerator,
+// which hands callers to `gpu`. Without a `backlight` the brightness calls answer kNoCall.
 class DisplayService final : public rpc::Display::Service {
 public:
   // `scanout` is the CPU's write-combining view of the surface `presenter` starts showing.
   DisplayService(base::Executor &executor, Presenter &presenter, volatile uint8_t *scanout,
-                 rpc::Gpu::Service &gpu);
+                 rpc::Gpu::Service &gpu, Backlight *backlight);
 
   base::rpc::Handled mode(ModeContext context) override;
   base::rpc::Handled frame(FrameContext context) override;
@@ -179,6 +181,8 @@ public:
   base::rpc::Handled accelerator(AcceleratorContext context) override;
   base::rpc::Handled blank(BlankContext context) override;
   base::rpc::Handled showing(ShowingContext context) override;
+  base::rpc::Handled brightness(BrightnessContext context) override;
+  base::rpc::Handled setBrightness(SetBrightnessContext context) override;
 
 private:
   template <typename Context> void answer(Context &context) const;
@@ -189,6 +193,7 @@ private:
   Scanout mode_;
   volatile uint8_t *scanout_;
   rpc::Gpu::Service &gpu_;
+  Backlight *backlight_;
   base::Pageset frame_;
   base::Vmar frameMapping_;
   uint32_t *pixels_ = nullptr;

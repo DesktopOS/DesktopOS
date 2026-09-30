@@ -97,6 +97,7 @@ if arch == 'x86_64'
   program_sources += {
     'AmdGpu': files(
       'amdgpu/amdgpu.cpp',
+      'amdgpu/backlight.cpp',
       'amdgpu/compute.cpp',
       'amdgpu/context.cpp',
       'amdgpu/display.cpp',

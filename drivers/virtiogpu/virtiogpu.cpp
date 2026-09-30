@@ -1726,6 +1726,17 @@ public:
     co_return;
   }
 
+  // virtio-gpu has no backlight.
+  desktop::base::rpc::Handled brightness(BrightnessContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setBrightness(SetBrightnessContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
 private:
   void answer(WatchContext &context) {
     context.results().setWidth(device_.width);

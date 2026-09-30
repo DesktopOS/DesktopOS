@@ -59,7 +59,8 @@ fixed; `watch` answers an old generation immediately and otherwise remains pendi
 `blank` writes black over every visible scanout pixel, leaving row padding untouched,
 and later flushes copy nothing until `blank(false)` copies the whole frame back.
 Firmware keeps the display engine scanning out and the panel's backlight on, so
-blanking saves the copies but not the panel's power.
+blanking saves the copies but not the panel's power. The handoff describes no
+backlight, so `brightness` and `setBrightness` answer `kNoCall`.
 
 The compositor retains its existing renderer and presentation boundaries. A future
 GPU renderer can use its own resource and completion interfaces; the firmware
@@ -95,17 +96,13 @@ Storage and USB support on the particular machine remain separate hardware check
 
 ## Native AMD work
 
-A native driver remains necessary for runtime mode changes, connector discovery,
-EDID, hotplug, backlight control, display power management, suspend/resume, vblank
-synchronization and GPU acceleration. It needs an explicit takeover protocol to
-stop firmware-framebuffer writes before resetting or reprogramming the adapter,
-and an association between firmware scanout and PCI ownership. PciBus publishes the
-function that decodes the scanout without BARs (see
-[the driver overview](../README.md#enumeration-and-matching)), so such a driver
-would also need a way to size them once the firmware framebuffer is stopped. AMD display engine
-initialization, memory management, firmware dependencies and connector/link
-programming should be implemented against the actual APU generation and validated
-on hardware. QEMU's old ATI device should not determine that architecture.
+On the laptop the [AMD GPU driver](../amdgpu/README.md) binds before this fallback
+would, keeps firmware's mode and scanout, and adds what this driver cannot: flips at
+vertical sync, GPU acceleration, blanking the pipe, and the panel's backlight. Mode
+changes, connector discovery, EDID, hotplug and suspend/resume remain undone there too;
+see its [limitations](../amdgpu/README.md#limitations). Handing the display from this
+driver to a native one at run time is also undone, which is why the Device Manager
+binds this driver only after native drivers have had their chance.
 
 ## Validation
 

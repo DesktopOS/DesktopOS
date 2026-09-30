@@ -22,6 +22,15 @@
       "maximum": 240,
       "default": 10,
       "x-ui-unit": "min"
+    },
+    "brightness": {
+      "type": "number",
+      "title": "Brightness",
+      "description": "How bright a laptop's built-in screen is, from 0, the dimmest it stays lit at, to 100. A screen whose backlight the system cannot set ignores it.",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 100,
+      "x-ui-unit": "%"
     }
   }
 }

@@ -15,6 +15,7 @@
 #include "seat.h"
 #include "window-service.h"
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/commandline.h>
@@ -46,6 +47,7 @@
 #include <keyboard.rpc.h>
 #include <map>
 #include <memory>
+#include <optional>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
 #include <service_registry.capnp.h>
@@ -123,10 +125,20 @@ public:
     return store_ ? blankAfterOf(store_->get("blankAfter")) : kFallbackBlankAfter;
   }
 
-  // Calls `rescaled` with the new density whenever the saved scale changes, and `retimed` with the
-  // new timeout whenever the saved blanking delay does, until this is destroyed.
+  // The backlight's brightness as Display.setBrightness takes it, or none when the settings could
+  // not be read, which leaves the level firmware set.
+  std::optional<uint16_t> brightness() const {
+    if (!store_) {
+      return std::nullopt;
+    }
+    return brightnessOf(store_->get("brightness"));
+  }
+
+  // Calls `rescaled` with the new density whenever the saved scale changes, `retimed` with the new
+  // timeout whenever the saved blanking delay does, and `brightened` with the new level whenever
+  // the saved brightness does, until this is destroyed.
   void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void(uint64_t)> retimed) {
+              std::function<void(uint64_t)> retimed, std::function<void(uint16_t)> brightened) {
     if (!store_) {
       return;
     }
@@ -139,6 +151,11 @@ public:
                       [retimed = std::move(retimed)](
                           std::string_view, const desktop::settings::Value *,
                           const desktop::settings::Value *after) { retimed(blankAfterOf(after)); });
+    store_->subscribe("brightness", [brightened = std::move(brightened)](
+                                        std::string_view, const desktop::settings::Value *,
+                                        const desktop::settings::Value *after) {
+      brightened(brightnessOf(after));
+    });
 
     watcher_ = std::make_unique<desktop::settings::Watcher>(
         executor, *store_, desktop::settings::Roots{}, "system.display",
@@ -163,6 +180,18 @@ private:
     }
     return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
   }
+
+  // The schema's percentage, bounded, as a share of 65535. A value that is not a number is the
+  // schema's default, the brightest.
+  static uint16_t brightnessOf(const desktop::settings::Value *percent) {
+    if (percent == nullptr || !percent->isNumber()) {
+      return kBrightest;
+    }
+    auto share = std::clamp(percent->asNumber(), 0.0, 100.0) / 100.0;
+    return static_cast<uint16_t>(std::lround(share * kBrightest));
+  }
+
+  static constexpr uint16_t kBrightest = 0xffff;
 
   std::unique_ptr<desktop::settings::Store> store_;
 
@@ -318,6 +347,10 @@ public:
   // A new idle timeout in microseconds, counted from the last input. Zero never blanks.
   void blankAfter(uint64_t timeout);
 
+  // Asks the display for this backlight brightness, 0 to 65535. Only the latest level is sent
+  // while one is being answered. After a display refuses, brightness is left alone.
+  void brighten(uint16_t level);
+
   // The window with this identifier, or null if it is gone. Looked up rather than held across
   // waits, since a client can close its channel at any time and reaping invalidates pointers.
   WindowService *windowFor(uint32_t identifier);
@@ -378,6 +411,9 @@ private:
 
   // Asks the display to blank or unblank. After a display refuses, blanking is off.
   desktop::base::Task setBlank(bool blanked);
+
+  // Sends the brightness waiting to be sent until none is.
+  desktop::base::Task sendBrightness();
 
   // Whether passes compose on the GPU.
   bool onGpu() const { return gpu_ && gpu_->presenting(); }
@@ -516,6 +552,11 @@ private:
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
   bool blankable_ = true;
+
+  // The brightness to send next, and whether sendBrightness is running.
+  std::optional<uint16_t> brightness_;
+  bool brightening_ = false;
+  bool brightenable_ = true;
 
   // The frame state currently drawn, compared against the Seat's so a pointer report that crosses
   // no button redraws no caption.
@@ -1526,6 +1567,38 @@ desktop::base::Task Screen::setBlank(bool blanked) {
   wake();
 }
 
+void Screen::brighten(uint16_t level) {
+  if (!brightenable_ || display_ == nullptr) {
+    return;
+  }
+  brightness_ = level;
+  if (!brightening_) {
+    brightening_ = true;
+    executor_.spawn(sendBrightness());
+  }
+}
+
+desktop::base::Task Screen::sendBrightness() {
+  while (brightenable_ && brightness_) {
+    auto request = display_->setBrightnessRequest();
+    request.setLevel(*brightness_);
+    brightness_.reset();
+    auto answered = co_await request.send();
+    if (answered.ok()) {
+      continue;
+    }
+    brightenable_ = false;
+    if (answered.status() == desktop::SystemCallError::kNoCall) {
+      desktop::base::logInfo("The display has no backlight to set the brightness of.");
+    } else {
+      desktop::base::logWarning("The display could not set its brightness (%ld); brightness is "
+                                "left alone.",
+                                static_cast<long>(answered.status()));
+    }
+  }
+  brightening_ = false;
+}
+
 // The interface clients open. It only hands out windows; each window is its own channel.
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
@@ -1879,8 +1952,11 @@ int main(int, char *argv[], char *[]) {
 
   // Counted from startup, as if the boot were input.
   screen.blankAfter(displaySettings.blankAfter());
+  if (auto brightness = displaySettings.brightness()) {
+    screen.brighten(*brightness);
+  }
 
-  // A scale or blanking delay saved while this runs is applied immediately.
+  // A scale, blanking delay or brightness saved while this runs is applied immediately.
   displaySettings.follow(
       executor,
       [&screen](uint32_t scale) {
@@ -1889,7 +1965,8 @@ int main(int, char *argv[], char *[]) {
           screen.wake();
         }
       },
-      [&screen](uint64_t timeout) { screen.blankAfter(timeout); });
+      [&screen](uint64_t timeout) { screen.blankAfter(timeout); },
+      [&screen](uint16_t level) { screen.brighten(level); });
 
   // Likewise an appearance saved while this runs.
   appearanceSettings.follow(executor, [&screen, &appearanceSettings] {

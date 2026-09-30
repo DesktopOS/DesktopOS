@@ -205,11 +205,34 @@ inline constexpr Register kOtg0BlackColor{Block::kDce, 2, 0x1b63, "OTG0_OTG_BLAC
 inline constexpr Register kOtg0FrameCount{Block::kDce, 2, 0x1b4c, "OTG0_OTG_STATUS_FRAME_COUNT"};
 inline constexpr uint32_t kOtgFrameCountMask = 0x00ffffff;
 
+// The panel's backlight PWM. The active count is a 16-bit fixed-point share of the period, whose
+// integer part is the period's BITCNT bits, 16 when BITCNT is zero; the group lock holds a new
+// count back until it is released. See The backlight in the README.
+inline constexpr Register kBlPwmCntl{Block::kDce, 2, 0x2888, "BL_PWM_CNTL"};
+inline constexpr uint32_t kBlActiveCountMask = 0x0000ffff;
+inline constexpr uint32_t kBlPwmEnable = 0x80000000;
+inline constexpr Register kBlPwmPeriodCntl{Block::kDce, 2, 0x288a, "BL_PWM_PERIOD_CNTL"};
+inline constexpr uint32_t kBlPeriodMask = 0x0000ffff;
+inline constexpr unsigned kBlPeriodBitCountShift = 16;
+inline constexpr uint32_t kBlPeriodBitCountMask = 0xf;
+inline constexpr Register kBlPwmGroupLock{Block::kDce, 2, 0x288b, "BL_PWM_GRP1_REG_LOCK"};
+inline constexpr uint32_t kBlGroupLock = 0x00000001;
+inline constexpr uint32_t kBlGroupUpdatePending = 0x00000100;
+inline constexpr uint32_t kBlGroupIgnoreMasterLock = 0x80000000;
+
+// Whether the display microcontroller's firmware is running: 1 once it is, in the laptop trace.
+inline constexpr Register kDcDmcuScratch{Block::kDce, 2, 0x00f5, "DC_DMCU_SCRATCH"};
+
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
 inline constexpr Register kRccDev0Epf0Strap0{Block::kNbio, 2, 0x000f, "RCC_DEV0_EPF0_STRAP0"};
 inline constexpr uint32_t kStrapRevisionMask = 0x0f000000;
 inline constexpr unsigned kStrapRevisionShift = 24;
+
+// The scratch word the display driver and the system BIOS share (atombios.h): VRI_BRIGHT_ENABLE
+// says the driver, not the BIOS, sets the backlight.
+inline constexpr Register kBiosScratch2{Block::kNbio, 1, 0x003a, "BIOS_SCRATCH_2"};
+inline constexpr uint32_t kBiosDriverBrightness = 0x20000000;
 
 // The interrupt handler's side of the bus interface: where the IH's dummy reads go, and whether its
 // writes snoop.

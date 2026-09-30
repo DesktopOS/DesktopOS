@@ -53,7 +53,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    [display.cpp](display.cpp) describes, and answers the Device Manager; otherwise it
    declines the device, and FirmwareFb shows the screen. `Display` needs nothing the
    later steps do. Its `accelerator` waits for them, and answers `kNoCall` if they fail.
-   See [The display engine](#the-display-engine).
+   See [The display engine](#the-display-engine). If firmware left the backlight PWM
+   running, the driver takes it over and `Display` sets its brightness; see
+   [The backlight](#the-backlight).
 7. Logs both memory hubs' apertures and translation controls as firmware left them,
    then starts the PSP as amdgpu does, calling `logSync` before each step: gives it a
    4 KB kernel-mode ring and waits for its answer, then sends `SETUP_TMR` to reserve
@@ -582,6 +584,41 @@ set. Those deadlines were computed for a linear surface fetched a row at a time,
 top rows of a tiled frame ever underflow, the next step is the display mode library's
 values for this mode.
 
+### The backlight
+
+The laptop's ACPI tables give the panel `_BCL`, `_BCM` and `_BQC`, but `_BCM` only
+records the level and raises an ATIF notification on the GPU's ACPI device
+(`Notify(GFX0, 0xD0)` with the brightness in `ABRI`), leaving the GPU driver to set
+the backlight. So brightness is this driver's to set, through the display engine's
+backlight PWM.
+
+In the Linux trace, firmware left the PWM on with a period of 0xfa0 and 12 integer bits
+(`BL_PWM_PERIOD_CNTL` 0x000c0fa0) and an active count of 0xfa00, the whole period
+(`BL_PWM_CNTL` 0xc000fa00). amdgpu set the brightness through the display
+microcontroller's firmware, which the PSP loads there and does not here. Without it,
+amdgpu's `dce_panel_cntl_set_backlight` writes the count itself, and so does
+[backlight.cpp](backlight.cpp):
+
+- At bind it keeps firmware's period, reads firmware's count back as the starting level,
+  and sets `VRI_BRIGHT_ENABLE` in `BIOS_SCRATCH_2`, as `dce_panel_cntl_hw_init` does.
+  A PWM firmware left off, or with no period, means no backlight, and the brightness calls
+  answer `kNoCall`.
+- A level is a share of the period from amdgpu's default minimum, 12/255, at level 0,
+  to the whole period at 65535, linear in between. amdgpu scales ATIF's brightness curve
+  over the same range ("Using custom brightness curve" in the laptop's Linux log); this
+  driver does not read ATIF, so equal steps in level are equal steps in duty cycle,
+  which the eye sees as larger at the dim end.
+- The count is written under the PWM's group lock, set to ignore the timing generator's
+  update lock, and the driver waits up to 1 ms for the update to leave the lock. The
+  trace read the pending bit set before amdgpu wrote anything, so a pending update that
+  never clears is logged once rather than treated as a failure.
+- Blanking switches the backlight off, with a count of zero, once the timing generator
+  shows black, and unblanking switches it back on at its level once the picture is
+  back. A level set while blanked is shown on unblanking.
+
+None of this has run on the laptop yet. The brightness keys are not handled: they reach
+the panel's ACPI device as `Notify(LCD, 0x86)` and `0x87`, which nothing listens for.
+
 ## Limitations
 
 - **No GPU reset.** Clock and power gating, video decode, RAS and GPU reset are left out.
@@ -595,7 +632,7 @@ values for this mode.
   it serves is general kernel work, which the compositor's window buffers need too.
 - **No modesetting.** The display keeps firmware's timing on one pipe (OTG 0 and HUBP 0),
   in firmware's mode, with firmware's delivery deadlines. Mode changes, EDID, hotplug,
-  backlight, DCC, and splitting the screen across two pipes as amdgpu does all wait for a
+  DCC, and splitting the screen across two pipes as amdgpu does all wait for a
   display driver proper, which would compute deadlines with amdgpu's display mode
   library.
 - **Logs from hardware.** The laptop has no serial port or network driver, and a hung

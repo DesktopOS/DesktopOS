@@ -59,8 +59,8 @@ interface Display {
   # another blanked. The compositor is the only caller that blanks, when input has stopped for as
   # long as the display settings say.
   #
-  # This stops scanout, not the panel: a laptop's backlight stays on until something that can
-  # control it exists. See drivers/firmwarefb/README.md.
+  # A display with a backlight it controls switches it off while blanked and back on at its
+  # brightness after; others leave the backlight on.
   blank @5 (blanked :Bool) -> ();
 
   # What the screen shows, so a caller drawing on it learns another has taken it or given it back.
@@ -75,4 +75,16 @@ interface Display {
   # Replies at once when `since` differs from the current generation, and otherwise waits for a
   # change, as watch does.
   showing @6 (since :UInt32) -> (generation :UInt32, framebuffer :Bool, flushedHere :Bool);
+
+  # The backlight's brightness, from 0, the dimmest the panel stays lit at, to 65535, its brightest.
+  # Zero does not turn the backlight off; blank does. The steps are the device's own, not what the
+  # eye sees as even: see the driver for how a level becomes light.
+  #
+  # Like blanking, the brightness is the device's, and the last caller to set it wins. A display
+  # with no backlight it controls answers kNoCall to both.
+  brightness @7 () -> (level :UInt16);
+
+  # Sets the brightness, shown at once unless the display is blanked, when it is shown on
+  # unblanking. The compositor sets it from system.display.brightness.
+  setBrightness @8 (level :UInt16) -> ();
 }

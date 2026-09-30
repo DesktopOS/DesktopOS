@@ -310,11 +310,19 @@ second of slack.
 
 What blanking does to the hardware depends on the driver. virtio-gpu points the scanout at no
 resource, which the host shows as inactive output. The firmware framebuffer can only write black,
-so on a laptop the backlight stays on; see
-[the firmware framebuffer](../drivers/firmwarefb/README.md#native-amd-work).
+so the backlight stays on. The AMD driver blanks the pipe and switches the panel's backlight off;
+see [the backlight](../drivers/amdgpu/README.md#the-backlight).
 
 A display that refuses `blank` turns blanking off for the rest of the Compositor's run, and a
 warning says so.
+
+### Brightness
+
+The Compositor sets the display's backlight from `system.display.brightness`, a percentage, 100 by
+default, at startup and whenever the setting changes, through `Display.setBrightness` (see
+[display.capnp](../drivers/display.capnp)). 0 is the dimmest the panel stays lit at, not off. If
+the settings cannot be read, the brightness firmware set is left alone. A display with no backlight
+it controls answers `kNoCall`, and the Compositor stops asking; only the AMD driver has one.
 
 ### Cursors
 

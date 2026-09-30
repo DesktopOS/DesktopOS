@@ -371,9 +371,10 @@ base::Async<bool> Presenter::blank(bool blanked) {
 }
 
 DisplayService::DisplayService(base::Executor &executor, Presenter &presenter,
-                               volatile uint8_t *scanout, rpc::Gpu::Service &gpu)
+                               volatile uint8_t *scanout, rpc::Gpu::Service &gpu,
+                               Backlight *backlight)
     : executor_(executor), presenter_(presenter), mode_(presenter.mode()), scanout_(scanout),
-      gpu_(gpu) {
+      gpu_(gpu), backlight_(backlight) {
   frameSize_ = (size_t{mode_.width} * mode_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
   presenter_.onShown([this](const void *owner) {
     if (owner) {
@@ -477,9 +478,32 @@ base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
   co_return;
 }
 
-// The panel shows black while firmware's timing keeps running; the backlight stays on.
+// The panel shows black while firmware's timing keeps running. The backlight goes off once the
+// picture is black, and comes back on once the picture is back.
 base::rpc::Handled DisplayService::blank(BlankContext context) {
-  co_await presenter_.blank(context.params().getBlanked());
+  auto blanked = context.params().getBlanked();
+  co_await presenter_.blank(blanked);
+  if (backlight_) {
+    backlight_->light(!blanked);
+  }
+  context.reply();
+}
+
+base::rpc::Handled DisplayService::brightness(BrightnessContext context) {
+  if (!backlight_) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  context.results().setLevel(backlight_->level());
+  context.reply();
+}
+
+base::rpc::Handled DisplayService::setBrightness(SetBrightnessContext context) {
+  if (!backlight_) {
+    context.fail(SystemCallError::kNoCall);
+    co_return;
+  }
+  backlight_->set(context.params().getLevel());
   context.reply();
 }
 } // namespace desktop::amdgpu
