@@ -39,7 +39,7 @@
 // itself rather than the linear scanout image, to compare.
 //
 // Exits 0 when every frame was presented, 2 when there is no display to present to, and 1 on any
-// failure. See drivers/presentation-proposal.md.
+// failure. See ports/mesa/README.md, Presenting.
 namespace {
 using Clock = std::chrono::steady_clock;
 

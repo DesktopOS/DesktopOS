@@ -9,7 +9,7 @@
 // Runs on Linux with amdgpu bound, and prints what the kernel answers to each query RADV can make
 // through Mesa's amdgpu native-context protocol, which virglrenderer passes to the kernel unchanged
 // (amdgpu_renderer.c), and the capset virglrenderer builds for the device
-// (amdgpu_renderer_probe). drivers/amdgpu answers the same queries; see drivers/gpu-proposal.md.
+// (amdgpu_renderer_probe). drivers/amdgpu answers the same queries; see drivers/gpu.md.
 //
 //   cc -O2 -o amdgpu-linux-query amdgpu-linux-query.c \
 //      $(pkg-config --cflags --libs libdrm libdrm_amdgpu)

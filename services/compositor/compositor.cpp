@@ -228,7 +228,7 @@ public:
   // Composes on the GPU from here on where it can, and says which it chose. Called once, after
   // attach() and before any window exists. On the GPU, the executor must then run with main()'s
   // stray packet handler whenever a pass may have presented, since that is how the backend reports
-  // presents reaching the screen. See services/gpu-composition-proposal.md.
+  // presents reaching the screen. See services/windows.md, Backends.
   void chooseBackend();
 
   std::optional<desktop::compositor::WindowMemory> make(uint32_t width, uint32_t height,

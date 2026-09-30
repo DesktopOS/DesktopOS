@@ -27,8 +27,8 @@
 namespace desktop::amdgpu {
 
 // What the first pipe scans out, as firmware left it: a linear 32-bit surface at a GPU address in
-// the frame buffer. The mode, one pipe and one format stay as firmware set them; see
-// drivers/presentation-proposal.md.
+// the frame buffer. The mode, one pipe and one format stay as firmware set them; see Limitations
+// in the README.
 struct Scanout {
   uint32_t width = 0;
   uint32_t height = 0;
@@ -59,7 +59,7 @@ struct SurfaceLayout {
 // GB_ADDR_CONFIG is `gbAddrConfig`: its DRM format modifier, with the pipe and bank XOR bits
 // amdgpu_dm's add_gfx9_modifiers and Mesa's ac_get_supported_modifiers both derive, and the
 // display's ADDR_CONFIG for it, as fill_gfx9_tiling_info_from_modifier and hubp1_program_tiling
-// derive that. No DCC. See the tiled scanout amendment in drivers/presentation-proposal.md.
+// derive that. No DCC. See The display engine in the README.
 struct TiledFormat {
   uint64_t modifier = 0;
   uint32_t addrConfig = 0;
@@ -76,7 +76,7 @@ struct TiledFormat {
 // it completes when the flip interrupt arrives, which calls flipped(). A buffer the pipe has
 // flipped away from is no longer read. Blanking waits for the flip in flight, and while blanked
 // the pipe reads nothing, so a flip completes at once and is written when the pipe is unblanked.
-// See drivers/presentation-proposal.md.
+// See The display engine in the README.
 class Presenter {
 public:
   // The pipe starts showing `mode`'s surface, which is the CPU surface, in firmware's layout.

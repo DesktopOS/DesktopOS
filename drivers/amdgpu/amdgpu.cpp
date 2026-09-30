@@ -215,7 +215,7 @@ constexpr uint32_t kComputeTimeline = 2;
 // the first MEC, instead of serving clients.
 constexpr const char *kFaultCheckOption = "amdgpufault";
 
-// What each context may allocate. Fixed for now; see drivers/gpu-proposal.md.
+// What each context may allocate. Fixed for now; see Limitations in the README.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
 
 // The frame buffer memory amdgpu keeps for firmware on this chip, whatever the scanout needs
@@ -333,7 +333,7 @@ size_t alignUp(size_t value, size_t alignment) {
 
 // The GPU class interface. Callers that arrive while the driver is still bringing the GPU up wait
 // for it; if that fails, every call answers kNoCall, so a client looking for a GPU moves on to the
-// next. See drivers/gpu-proposal.md.
+// next. See drivers/gpu.md.
 class Gate : public rpc::Gpu::Service {
 public:
   explicit Gate(base::Executor &executor) : executor_(executor) {}
@@ -515,8 +515,8 @@ private:
 
   // Flips the first pipe to the surface it already shows, as amdgpu does when it first programs
   // the plane. Nothing on the screen changes, but the flip still waits for vertical sync and raises
-  // its interrupt, which presenting through Gpu will rely on; see
-  // drivers/presentation-proposal.md. True if the interrupt arrived.
+  // its interrupt, which presenting through Gpu relies on; see The display engine in the README.
+  // True if the interrupt arrived.
   base::Async<bool> checkFlip() {
     mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptEnable);
     auto high = read(kHubp0SurfaceAddressHigh);

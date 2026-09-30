@@ -5,7 +5,7 @@
 
 /* VK_KHR_display on DesktopOS: display/0, in the one mode it has, with one plane, presenting
  * swapchain images through the display's GPU. It replaces Mesa's wsi_common_display.c, which drives
- * Linux KMS; see drivers/presentation-proposal.md.
+ * Linux KMS; see ports/mesa/README.md, Presenting.
  *
  * Each swapchain image is frame buffer memory, allocated through Mesa's DRM image path with the
  * layouts the display's GPU can present, its own and then DRM_FORMAT_MOD_LINEAR, of which the

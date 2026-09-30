@@ -110,7 +110,7 @@ enum WindowRole {
 }
 
 # One composition pass: drawing the damaged rectangles, then presenting them. For measuring the
-# compositor; see services/gpu-composition-proposal.md.
+# compositor; see services/windows.md, Measuring composition.
 struct CompositionPass {
   # Counts passes from 1, so a caller asks for those after the last it saw.
   sequence @0 :UInt64;
@@ -155,7 +155,7 @@ interface Compositor {
   passes @2 (since :UInt64) -> (passes :List(CompositionPass));
 
   # Redraws the whole screen, and answers once the pass that drew it has presented it. For
-  # measuring a full-screen pass; see services/gpu-composition-proposal.md.
+  # measuring a full-screen pass; see services/windows.md, Measuring composition.
   redraw @3 () -> ();
 }
 

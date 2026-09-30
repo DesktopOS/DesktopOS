@@ -26,7 +26,7 @@ class VulkanDisplay;
 namespace desktop::compositor {
 
 // The Scene drawn with Graphite into the display's swapchain images, and window buffers the GPU
-// samples in place. See services/gpu-composition-proposal.md.
+// samples in place. See services/windows.md, Backends.
 //
 // A pass is begin(), Scene::composite on the canvas it returns, then finish(), which queues the
 // image and returns its present ID without waiting for it to be shown. Each image is redrawn where

@@ -263,8 +263,8 @@ std::vector<uint64_t> timeSampling(drawing::VulkanContext &context,
 // A window buffer the GPU samples in place: an image made by drawing::VulkanContext, exported,
 // opened again through libgpu as the compositor will, and written through the pageset libgpu gives,
 // as a client will. Graphite must draw what was written, both before its first draw and after, and
-// the time to draw it is compared with drawing the same pixels from an ordinary texture. See phase
-// 2 of services/gpu-composition-proposal.md.
+// the time to draw it is compared with drawing the same pixels from an ordinary texture. See
+// library/drawing/README.md, Shared images.
 //
 // Only a GPU speaking the AMD native protocol can share memory, so elsewhere this checks that the
 // image is refused or never reached.

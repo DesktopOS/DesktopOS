@@ -20,7 +20,7 @@
 // machine with no display it can present to and says so.
 //
 // Exits 0 when every frame was presented, 2 when there is no display to present to, and 1 on any
-// failure. See drivers/presentation-proposal.md.
+// failure. See ports/mesa/README.md, Presenting.
 namespace {
 constexpr int kNoDisplay = 2;
 constexpr uint32_t kFrames = 120;

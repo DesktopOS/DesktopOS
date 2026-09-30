@@ -75,7 +75,7 @@ private:
 
 // One client's GPU address space: its page tables, the VMID it runs in, and the buffers it has
 // allocated, each heap within a quota; and its progress page, where the driver reports its
-// submissions' completion by timeline. The proposal it implements is drivers/gpu-proposal.md.
+// submissions' completion by timeline. See drivers/gpu.md, The AMD native context.
 //
 // Nothing here waits for the GPU. Unmapping, releasing a buffer or destroying the context while
 // the GPU may still use the memory is the caller's to prevent.

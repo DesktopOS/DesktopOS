@@ -64,14 +64,14 @@ interface Display {
   blank @5 (blanked :Bool) -> ();
 
   # What the screen shows, so a caller drawing on it learns another has taken it or given it back.
-  # `framebuffer` says whether it shows the framebuffer, rather than a GPU image some process
+  # `framebuffer` says whether it shows the framebuffer, rather than a GPU image a GPU context
   # presented. `flushedHere` says whether the framebuffer was last flushed through this connection:
   # false while an image is shown, and for the framebuffer as firmware left it or as it shows again
   # when an image goes away.
   #
   # `generation` changes whenever the screen changes between the framebuffer and a GPU image,
-  # between two processes' images, or to the framebuffer flushed through another connection than
-  # last flushed it. So a caller's own flushes, and one process's successive images, change nothing.
+  # between two GPU contexts' images, or to the framebuffer flushed through another connection than
+  # last flushed it. So a caller's own flushes, and one context's successive images, change nothing.
   # Replies at once when `since` differs from the current generation, and otherwise waits for a
   # change, as watch does.
   showing @6 (since :UInt32) -> (generation :UInt32, framebuffer :Bool, flushedHere :Bool);

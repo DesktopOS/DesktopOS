@@ -149,7 +149,7 @@ inline constexpr uint32_t kViewportHeightMask = 0x3fff0000;
 inline constexpr unsigned kViewportHeightShift = 16;
 
 // The first pipe's surface: its format, layout and pitch, where it is, how it flips, and whether
-// the pipe fetches it at all. See drivers/presentation-proposal.md.
+// the pipe fetches it at all. See The display engine in the README.
 inline constexpr Register kHubp0SurfaceConfig{Block::kDce, 2, 0x0559,
                                               "HUBP0_DCSURF_SURFACE_CONFIG"};
 inline constexpr uint32_t kSurfacePixelFormatMask = 0x0000007f;

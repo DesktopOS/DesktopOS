@@ -47,7 +47,7 @@ struct Device {
 // One client's side of Mesa's amdgpu native-context protocol, as virglrenderer's amdgpu renderer
 // (amdgpu_renderer.c) serves it for a virtual machine: the client's commands, carried by
 // GpuContext.submit, run against its own GPU address space (a Context), and each command's answer
-// goes to the response memory the client maps, the blob with ID 0. See drivers/gpu-proposal.md.
+// goes to the response memory the client maps, the blob with ID 0. See drivers/gpu.md.
 //
 // Buffers a GEM_NEW makes wait, under the client's blob ID, for createBlob to claim them, which
 // gives each the resource ID later commands name it by. A command the protocol cannot carry out

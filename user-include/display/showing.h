@@ -34,7 +34,7 @@ public:
     }
   }
 
-  // The screen shows a GPU image `owner` presented, where one process's images share an owner.
+  // The screen shows a GPU image `owner` presented, where one GPU context's images share an owner.
   void imageShown(const void *owner) {
     if (framebuffer_ || (owner_ != owner)) {
       framebuffer_ = false;

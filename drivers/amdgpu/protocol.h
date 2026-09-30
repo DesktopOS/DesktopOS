@@ -13,7 +13,7 @@
 // commands carry (amdgpu_drm.h), and virtio-gpu's blob flags (virtgpu_drm.h). libdrm's amdgpu.h
 // supplies the structures the capset and the heap reports embed. The headers are included rather
 // than copied, so the driver and the client library cannot disagree on a layout. See
-// drivers/gpu-proposal.md. amdgpu_virtio_proto.h uses drm_hw.h's request header without including
+// drivers/gpu.md. amdgpu_virtio_proto.h uses drm_hw.h's request header without including
 // it, so the order matters.
 #define ENABLE_DRM_AMDGPU 1
 // clang-format off

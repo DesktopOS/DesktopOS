@@ -53,7 +53,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    [display.cpp](display.cpp) describes, and answers the Device Manager; otherwise it
    declines the device, and FirmwareFb shows the screen. `Display` needs nothing the
    later steps do. Its `accelerator` waits for them, and answers `kNoCall` if they fail.
-   See [presentation-proposal.md](../presentation-proposal.md).
+   See [The display engine](#the-display-engine).
 7. Logs both memory hubs' apertures and translation controls as firmware left them,
    then starts the PSP as amdgpu does, calling `logSync` before each step: gives it a
    4 KB kernel-mode ring and waits for its answer, then sends `SETUP_TMR` to reserve
@@ -250,7 +250,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     tile boundary. A present in a layout the pipe does not have writes the pipe's layout
     registers and the address under the timing generator's update lock, so both change at
     one vertical update, and every flip checks the pipe's underflow status, logging an
-    underflow. See the [tiled scanout amendment](../presentation-proposal.md#amendment-tiled-scanout).
+    underflow. See [The display engine](#the-display-engine).
     At bind the driver logs the pipe's registers as firmware left them. It answers once the flip is
     written; its completion is on timeline 3 and is reached when the flip interrupt says the
     blob is on the screen. One flip is in flight at a time, so a present made while another
@@ -532,75 +532,73 @@ missing powerplay object. So it is unknown whether the hardware accepts direct
 loading. The SMU's firmware (4.30.93) is part of the system firmware; the driver only
 sends it messages.
 
-## Proposed bring-up
+### Power and firmware order
 
-This section is a proposal. Each step is meant to be one hardware boot, compared
-against the trace:
+The trace shows that firmware leaves the graphics block powered, and Linux never sends
+`PowerUpGfx`. GFXOFF, which powers the block down while idle, stays off until the driver
+sends `EnableGfxOff`, which amdgpu does only after its init, and this driver never does.
+The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before starting
+it. Firmware leaves every engine halted with no firmware loaded: amdgpu's PSP ring traffic
+starts before its first SMU message, and it touches no SDMA register until the PSP has
+loaded firmware, which is why the PSP comes first here too.
 
-1. **SMU.** Done as far as it is needed now; see [Current behavior](#current-behavior).
-   The trace shows that firmware leaves the graphics block powered and that Linux
-   never sends `PowerUpGfx`. GFXOFF, which powers the block down while idle, stays
-   off until the driver sends `EnableGfxOff`, which amdgpu does only after its init.
-   The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before
-   starting it.
-2. **The PSP.** Done; see [Current behavior](#current-behavior). The trusted region
-   and ring were confirmed on the laptop with commit `2a334d57`, and the twelve images
-   with `08a55e00`, before any memory hub was programmed. This comes first because
-   firmware leaves every engine halted with no firmware loaded: in the trace amdgpu's
-   PSP ring traffic starts before its first SMU message, and it touches no SDMA register
-   until the PSP has loaded firmware. amdgpu also sets up GMC 9's system aperture and a
-   VMID 0 GART before this; the PSP needs neither, and the driver sets up the MMHUB's
-   only for SDMA.
-3. **SDMA.** Done; see [Current behavior](#current-behavior). The ring test and the
-   64 KB fill were confirmed on the laptop with commit `e79a0d47`, with the ring in
-   the MMHUB's system aperture rather than the GART amdgpu used.
-4. **Interrupts.** Done; see [Current behavior](#current-behavior). SDMA's three traps
-   each arrived as one interrupt with one entry on the laptop with commit `023bbd37`,
-   with the IH's ring in the carve-out rather than system memory.
-5. **The graphics engines.** Done; see [Current behavior](#current-behavior). The
-   graphics ring's test and three end-of-pipe interrupts were confirmed on the laptop
-   with commit `898fc6d9`, and the compute queue's three, rung through its doorbell,
-   with `932da044`.
-6. **Per-process address spaces.** A VMID per context with four-level GPUVM page
-   tables. The first half is a VMID with page tables the driver writes and a queue that
-   runs in it and faults on an unmapped page; see [Current behavior](#current-behavior).
-   Translation and fault reporting were confirmed on the laptop with commit `72c1dad6`.
-   A command processor's own fault stops its MEC until the GPU is reset, which is a
-   later step. The second half is the interface for them, which
-   [gpu-proposal.md](../gpu-proposal.md) proposes: the existing `Gpu` interface as a
-   device-neutral core, with this driver speaking Mesa's amdgpu native-context
-   protocol through it. Its phase 2 is done: the frame buffer heap, a context with its
-   own VMID and page tables, and fences into its system memory worked on the laptop with
-   commits `9b75e127` and `ebabafc4`. A fence value must go to UC memory; one written
-   to NC memory stays in the GPU's L2 until a later release (see
-   [Reference data](#reference-data)). Phase 3 is done: the kernel rings ran a context's
-   indirect buffers with their own VM flushes, and reported completions on its progress
-   page, on the laptop with commit `e923046c`. Phase 4 is done: the native-context
-   server (step 16 of [Current behavior](#current-behavior)) passed the TestSuite's
-   amdgpu test on the laptop with a build of `0791ee36`. With `amdgpufault=1` the same
-   build raised and decoded the fault, and the rest of the system booted without the GPU.
-7. **Vulkan.** RADV from the pinned Mesa with the ACO compiler, over Mesa's amdgpu
-   native-context layer and a DesktopOS `vdrm` backend, as
-   [gpu-proposal.md](../gpu-proposal.md) describes, installed on x86-64
-   ([ports/mesa](../../ports/mesa/README.md#radv)). Done: vkinfo and the Graphite test
-   passed on the laptop with commit `5fc03371`.
-8. **Presentation.** Flip the display engine to buffers in the frame buffer heap by
-   rewriting its surface address, without porting amdgpu's display core;
-   [presentation-proposal.md](../presentation-proposal.md) proposes how. Mode changes
-   wait for a display driver.
+### The display engine
 
-Clock and power gating, video decode, RAS and GPU reset are left out; until reset
-exists, a hang needs a reboot. That includes a command processor's fault on an unmapped
-page, which user command buffers can cause, so a mode2 reset through the SMU has to come
-before the GPU runs untrusted work.
+A page flip on DCN 1.0 is a handful of register writes to HUBP 0, with the timing
+firmware set up left alone. In the trace amdgpu wrote:
 
-Architectural work this needs:
+| Register (DCE segment 2) | Written | Meaning |
+| --- | --- | --- |
+| `HUBPREQ0_DCSURF_SURFACE_FLIP_INTERRUPT` (0x592) | 1 | Flip interrupt enabled |
+| `HUBPREQ0_DCSURF_SURFACE_PITCH` (0x57b) | 0x77f | Pitch in pixels, less one |
+| `HUBP0_DCSURF_SURFACE_CONFIG` (0x559) | 8 | 32-bit ARGB |
+| `HUBPREQ0_DCSURF_FLIP_CONTROL` (0x58e) | 0 | Flip at vertical sync |
+| `HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS_HIGH` (0x57e) | 0xf4 | Then the low word |
+| `HUBPREQ0_DCSURF_PRIMARY_SURFACE_ADDRESS` (0x57d) | 0x7f000000 | Latches the flip |
 
-- **A device-neutral GPU interface and system memory for buffers.** See
-  [gpu-proposal.md](../gpu-proposal.md). Scattered pagesets already stay resident at
-  known physical addresses; what they lack is accounting to the client they serve.
+`FLIP_CONTROL` then reads bit 31, flip pending, until the next vertical sync. The flip
+interrupt reaches the IH as client 4 (DCE), source 0x4F
+(`DCN_1_0__SRCID__HUBP0_FLIP_INTERRUPT`). Once Hyprland ran, it cycled three 16 MB buffers
+in the carve-out about every 16.7 ms, with only these writes each time. The display engine
+reads GPU addresses in the frame buffer location (0xf400000000 up) through the MMHUB's
+system aperture, so heap blobs need no GART mapping.
+
+The linear pitch is unexplained. amdgpu writes 0x77f, the pitch less one, for its
+1920-pixel buffers. Firmware left 0x780 for its scanout, whose rows the firmware handoff
+reports as 1920 pixels (7680 bytes), and a build that read that as the pitch less one drew
+every row a pixel to the right of the last. So linear buffers keep firmware's pitch
+register, and tiled ones follow amdgpu.
+
+Hyprland's buffers were GFX9's `64K_S_X` swizzle (`TILING_CONFIG` 0x99: mode 25, 2D) with
+`ADDR_CONFIG` 0x1402, derived from `GB_ADDR_CONFIG` (4 pipes, one shader engine, 2 render
+backends; pipe and bank XOR bits 2 and 0), with DCC through a second, display-shaped copy
+of the metadata that RADV retiles each frame. amdgpu split the screen across HUBP 0 and
+HUBP 3, each fetching a 960-pixel half, and changed a pipe's layout only inside the OTG
+master update lock. Between linear and tiled, the request size changed only in
+`SWATH_HEIGHT` (1 row to 8). This driver writes `DCHUBP_REQ_SIZE_CONFIG` 0x055d0303 for
+tiled surfaces where firmware left 0x055d0300, with firmware's delivery deadlines. Over the
+suite's tiled presents on 2026-09-30 (commit `2100e11c`), `HUBP_UNDERFLOW_STATUS` was never
+set. Those deadlines were computed for a linear surface fetched a row at a time, so if the
+top rows of a tiled frame ever underflow, the next step is the display mode library's
+values for this mode.
+
+## Limitations
+
+- **No GPU reset.** Clock and power gating, video decode, RAS and GPU reset are left out.
+  A hang needs a reboot, and so does a command processor's fault on an unmapped page,
+  which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
+  A mode2 reset through the SMU has to come before the GPU runs untrusted work.
+- **GPU memory is not charged to its client.** The driver enforces a fixed quota per
+  context (see `kContextLimits` in [amdgpu.cpp](amdgpu.cpp)). A scatter pageset's pages
+  are not an address space's private pages, so no process limit counts them and
+  out-of-memory victim selection never ranks by them. Charging a pageset to the process
+  it serves is general kernel work, which the compositor's window buffers need too.
+- **No modesetting.** The display keeps firmware's timing on one pipe (OTG 0 and HUBP 0),
+  in firmware's mode, with firmware's delivery deadlines. Mode changes, EDID, hotplug,
+  backlight, DCC, and splitting the screen across two pipes as amdgpu does all wait for a
+  display driver proper, which would compute deadlines with amdgpu's display mode
+  library.
 - **Logs from hardware.** The laptop has no serial port or network driver, and a hung
   GPU can take the screen with it. The [kept log](../../services/output.md#kept-logs)
-  survives on the stick's data volume on a boot with `keeplog=/Volumes/Data/log.txt`; each step that can
-  hang should call `logSync` first, so the lines saying what it was about to do are
-  stored.
+  survives on a boot with `keeplog=<path>`. Each step that can hang calls `logSync`
+  first, so the lines saying what it was about to do are stored.

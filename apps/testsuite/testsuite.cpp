@@ -5029,7 +5029,7 @@ static int useVulkan() {
 // Where the AMD GPU drives the display every frame must be presented, and the program exits 0;
 // anywhere else it must say there is no display to present to, and exit 2. Its output is a few
 // lines, logged either way, so the kept log of a hardware run records the frame timing. See
-// drivers/presentation-proposal.md.
+// ports/mesa/README.md, Presenting.
 static int runPresenter(const char *program) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   auto presents = gpu != nullptr;
@@ -9733,7 +9733,7 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
 // frame. Then 60 redraws of the whole screen through Compositor.redraw, and ui-demo animating 120
 // frames beside the window. Logs, for each, how long its passes took to draw and to present, and
 // how many pixels they covered, with how long each commit or redraw took to be answered. See
-// services/gpu-composition-proposal.md, phase 0.
+// services/windows.md, Measuring composition.
 //
 // Whatever else draws meanwhile, such as the cursor or another window, is in the figures too.
 static int measureComposition() {

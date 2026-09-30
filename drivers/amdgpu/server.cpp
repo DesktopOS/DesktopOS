@@ -198,7 +198,7 @@ public:
     context.reply();
   }
 
-  // Flips the display to this buffer; see drivers/presentation-proposal.md. It must be frame
+  // Flips the display to this buffer; see The display engine in the README. It must be frame
   // buffer memory holding the display's mode: its size and 32-bit pixels, either linear with
   // firmware's pitch from an offset the display engine can start at, or in the tiled layout
   // TiledFormat names, whole 64 KB blocks from a block boundary. The completion is on

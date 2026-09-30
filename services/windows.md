@@ -60,6 +60,19 @@ carried is answered, and every window is shown again with its buffer's raster im
 everything is damaged. The CPU path's first flush then shows the firmware's surface again.
 The Vulkan context and the buffers it made stay for their clients.
 
+The GPU path does not offer these, which would each be separate work:
+
+- **GPU-drawn clients.** Clients draw on the CPU into their shared images. A client drawing
+  with Graphite into its window buffer would need Vulkan import of shared memory in RADV,
+  and fences between processes.
+- **Direct scanout** of a full-screen client's buffer, **the display engine's hardware
+  cursor**, and **a render thread** that would take drawing off the executor.
+
+Its costs: the compositor loads Mesa at every boot where the AMD GPU is found (opening the
+display took about 70 ms in `graphitepresent`), and window buffers count against its GPU
+context's quota. A client that changes its buffer while it is sampled garbles only its own
+window, as on the CPU path.
+
 ### Sharing the screen
 
 Other programs can change what the screen shows: a `Display.flush` shows the framebuffer, and
@@ -342,8 +355,10 @@ See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
 ### Measuring composition
 
 The Compositor records its last 1024 composition passes that drew something: how long
-drawing the damage took, how long presenting it took (every rectangle's `Display.flush`
-in turn), and how many rectangles and pixels it covered. `Compositor.passes(since)`
+drawing the damage took (recording it, on the GPU), how long presenting it took (every
+rectangle's `Display.flush` in turn on the CPU, and until the image was on the screen on
+the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took
+to draw it. `Compositor.passes(since)`
 returns those after a sequence number. `Compositor.redraw` damages the whole screen and
 answers once the pass that drew it has presented it.
 
@@ -355,6 +370,39 @@ While `ui-demo` animates, it also times `Compositor.passes` calls that ask for n
 one after another. That is how late the compositor answers input or a commit while
 something animates.
 Anything else drawn meanwhile, such as the cursor, is counted with them.
+
+### Composition on the laptop
+
+`measureComposition` in the x86_64 test build on the HP EliteBook 745 G6 (Ryzen with Vega 8,
+1920x1080 at a scale of 240/120, the suite's window and the Console each 948x1028 side by
+side, graphics clock at the 200 MHz the SMU keeps for this load), from kept logs of
+2026-09-30: the CPU columns from a run before the GPU backend existed, and the GPU columns
+from the last run of the day. Medians:
+
+| Workload | Pixels | CPU: drawing | CPU: answered | GPU: recording | GPU: on the GPU | GPU: answered |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| The whole window | 974,544 | 1,083 us | 2,242 us | 133 us | 1,247 us | 15,838 us |
+| A line of text | 37,920 (GPU: 75,840) | 71 us | 195 us | 177 us | 237 us | 15,841 us |
+| A 32-pixel square | 1,024 (GPU: 2,048) | 41 us | 144 us | 176 us | 155 us | 15,841 us |
+| The whole screen | 2,073,600 | 2,335 us | 3,814 us | 1,058 us | 2,227 us | 16,633 us |
+
+On the GPU a line or square draws twice its pixels, once where it changed and once as the
+other swapchain image's catch-up. A whole-screen redraw costs the compositor 1.1 ms of CPU
+time on the GPU path against 3.8 ms on the CPU path. Commits on the GPU are answered once
+their frame is on the screen, about a frame. While `ui-demo` animated, the compositor
+answered calls after a median of 32 us (at most 2.7 ms).
+
+The whole-screen CPU figure is after two fixes: filling the desktop only where no window
+is, and drawing each caption's gradient once and copying it; before them it was 6.3 ms.
+The whole-screen GPU figure is with paths drawn from an atlas
+(`VulkanContext::Paths::kAtlas`). With Graphite's default multisampling, a pass that drew
+the frames' icons and the cursor rendered the whole screen multisampled and took the GPU
+20.7 ms.
+
+The suite's shared image check drew a 1920x1080 shared image, linear in write-back system
+memory, over a full-screen surface in a median of 1,770 us on the GPU, against 1,549 us for
+the same pixels from a texture Graphite made. Sampling in place costs about 14% more and
+saves copying every commit, which is why window buffers are shared images.
 
 ## Window roles
 

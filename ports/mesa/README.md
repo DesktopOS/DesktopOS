@@ -47,7 +47,7 @@ screen.
 ## RADV
 
 RADV and Mesa's `amdgpu_virtio` layer run unmodified above `vdrm`, the transport of the
-amdgpu native-context protocol; [gpu-proposal.md](../../drivers/gpu-proposal.md)
+amdgpu native-context protocol; [gpu.md](../../drivers/gpu.md#the-amd-native-context)
 describes the design.
 
 - [vdrm_desktop.c](vdrm_desktop.c) replaces vdrm's virtio-gpu and vtest backends. Commands
@@ -83,14 +83,19 @@ Graphics (RADV RAVEN)", and Graphite drew and read back its frames there (the fi
 ## Presenting
 
 [wsi_display_desktop.c](wsi_display_desktop.c) replaces Mesa's `wsi_common_display.c`,
-which drives Linux KMS, as the drivers' `VK_KHR_display`. It offers `display/0` when its
+which drives Linux KMS, as the drivers' `VK_KHR_display`. That platform, rather than one of
+DesktopOS's own, because the Khronos loader creates surfaces itself for the platforms it
+knows and routes any other instance-level function as if it took a physical device; of those
+platforms, `VK_KHR_display` is the one where a program takes a display with no window
+system. Presenting through the standard API means Graphite and other Vulkan programs need
+no DesktopOS-specific code to present. It offers `display/0` when its
 GPU speaks the amdgpu native protocol: one display in its one mode (a refresh rate of
 60 Hz is assumed, since `Display.mode` reports none), one plane, `B8G8R8A8` formats and
 FIFO presentation. Swapchain images are frame buffer memory made through Mesa's DRM image
 path with the DRM format modifiers the display's GPU lists in its capabilities, then
 `DRM_FORMAT_MOD_LINEAR`; RADV takes the first in its own order of preference, which on
-the laptop is the AMD driver's GFX9 `64K_S_X` tiled layout (see the
-[tiled scanout amendment](../../drivers/presentation-proposal.md#amendment-tiled-scanout)).
+the laptop is the AMD driver's GFX9 `64K_S_X` tiled layout (see the driver's
+[display engine notes](../../drivers/amdgpu/README.md#the-display-engine)).
 Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a
 dma-buf; `vdrm`'s `bo_export_dmabuf` makes it. The backend imports each through the
 display's GPU, and each present names the image's modifier. `vkQueuePresentKHR` queues

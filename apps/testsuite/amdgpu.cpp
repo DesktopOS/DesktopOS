@@ -492,7 +492,7 @@ int testAmdGpuNative() {
 // so completions come a frame apart; a buffer of the wrong size is refused; a green buffer in the
 // GPU's tiled layout is shown, and one whose rows are not whole tiles refused; and destroying the
 // buffers returns the screen to the CPU surface. Only where the GPU presents: elsewhere it finds
-// none and passes. See drivers/presentation-proposal.md.
+// none and passes. See drivers/amdgpu/README.md, The display engine.
 int testAmdGpuPresentation(uint32_t width, uint32_t height) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   if (!gpu) {

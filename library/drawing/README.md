@@ -162,7 +162,7 @@ own policy treats as too little to raise the clock for; Linux's automatic level 
 the same choice.
 
 With commit 2100e11c, swapchain images are in the GPU's tiled layout (see the
-[tiled scanout amendment](../../drivers/presentation-proposal.md#amendment-tiled-scanout)),
+AMD driver's [display engine notes](../../drivers/amdgpu/README.md#the-display-engine)),
 and on 2026-09-30 the same program's frame took the GPU a median of 3.23 ms (3.05 to
 3.54 ms), still at 200 MHz. Alone, clearing the screen took 0.91 ms, the gradient 1.39
 ms, and over a clear the shadows 2.10 ms, the borders 1.96 ms, the title bars 0.99 ms

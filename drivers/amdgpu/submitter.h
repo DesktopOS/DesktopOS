@@ -20,11 +20,11 @@
 namespace desktop::amdgpu {
 
 // Runs contexts' indirect buffers on one kernel ring and reports their completion on each context's
-// progress page, as drivers/gpu-proposal.md's submission step describes. A submission flushes its
-// VMID's translations first if the context's page tables changed since this ring last flushed that
-// VMID; each ring tracks this for itself, so a change is never missed by a ring whose work may run
-// before another ring's flush. Completion comes from the ring's own fence, which the ring writes to
-// the carve-out; retire() reads it when the ring's end-of-pipe interrupt arrives.
+// progress page. A submission flushes its VMID's translations first if the context's page tables
+// changed since this ring last flushed that VMID; each ring tracks this for itself, so a change is
+// never missed by a ring whose work may run before another ring's flush. Completion comes from the
+// ring's own fence, which the ring writes to the carve-out; retire() reads it when the ring's
+// end-of-pipe interrupt arrives.
 //
 // The ring holds only so much: a submission is refused with kFull until retire() has freed the
 // space it needs, and the caller waits for that.
