@@ -324,6 +324,18 @@ default, at startup and whenever the setting changes, through `Display.setBright
 the settings cannot be read, the brightness firmware set is left alone. A display with no backlight
 it controls answers `kNoCall`, and the Compositor stops asking; only the AMD driver has one.
 
+The brightness keys move the setting a step of 10, to the next multiple of 10 above or below
+([brightness.h](compositor/brightness.h), tested on the build machine). The new value applies at
+once and is written to the user's file once the keys have stopped for a second, so holding a key,
+whose repeats each step, writes the file once. They arrive two ways, and the Compositor takes both:
+
+- As `brightnessUp` and `brightnessDown` from `keyboard/0`. These are kept from windows. Like any
+  key, the press that lights a blank screen does nothing else. The virtio keyboard reports them for
+  evdev's brightness codes; the PS/2 and USB keyboards report none yet.
+- As the same events from the ACPI service's `watch` on `firmware/0`, where laptop firmware reports
+  them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
+  and light a blank screen.
+
 ### Cursors
 
 Cursors are named: the names are the icons in the Cursors set,

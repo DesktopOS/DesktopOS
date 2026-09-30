@@ -330,7 +330,8 @@ reports relative motion, and resynchronizes on the always-set bit of a packet's
 first byte.
 
 Keyboard LEDs, the keypad, function keys and Windows keys are not reported, since
-`Key` has no names for them. Hot plug, `Resend`, the five-button packet's extra
+`Key` has no names for them. The first press of each code with no key is logged at
+info, so a laptop's own keys can be identified from a log. Hot plug, `Resend`, the five-button packet's extra
 buttons and horizontal scrolling are unsupported. The virt board has no 8042 and no
 I/O space.
 

@@ -76,6 +76,11 @@ enum Key {
   delete       @67;
   pageUp       @68;
   pageDown     @69;
+
+  # Laptop keys that ask for the screen to be brighter or dimmer. The compositor acts on them
+  # rather than passing them to windows.
+  brightnessDown @70;
+  brightnessUp   @71;
 }
 
 enum KeyAction {

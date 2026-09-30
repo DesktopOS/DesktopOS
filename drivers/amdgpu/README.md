@@ -616,8 +616,8 @@ amdgpu's `dce_panel_cntl_set_backlight` writes the count itself, and so does
   shows black, and unblanking switches it back on at its level once the picture is
   back. A level set while blanked is shown on unblanking.
 
-None of this has run on the laptop yet. The brightness keys are not handled: they reach
-the panel's ACPI device as `Notify(LCD, 0x86)` and `0x87`, which nothing listens for.
+None of this has run on the laptop yet. The brightness keys are the compositor's; see
+[Brightness](../../services/windows.md#brightness).
 
 ## Limitations
 

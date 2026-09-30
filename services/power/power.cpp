@@ -216,6 +216,9 @@ private:
       case ::Event::BATTERY_CHANGED:
         report(::Power::Event::BATTERY_CHANGED);
         break;
+      case ::Event::BRIGHTNESS_UP:
+      case ::Event::BRIGHTNESS_DOWN:
+        // The compositor watches the firmware for these itself.
       case ::Event::NONE:
         break;
       }

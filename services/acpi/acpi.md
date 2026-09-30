@@ -233,6 +233,28 @@ charge, no time without a rate, no figures for an empty bay) and logs each
 reading. Whether the figures match the actual battery must be checked from the
 log.
 
+## Brightness keys
+
+[video.cpp](video.cpp) follows the ACPI video extension. Before event delivery
+starts, it finds every method named `_BCM` and watches the device holding it, a
+display output, and that output's parent, the video bus, with a notify handler.
+It then evaluates `_DOS(4)` on each bus that has `_DOS`, telling the firmware to
+notify rather than change the brightness itself, as Linux's `acpi_video` does on
+firmware answering `_OSI` for Windows 8 or later. `_DOS` runs AML, which is why
+this happens while the executor still holds the interpreter.
+
+A notification `0x86` (or `0x85`, cycle) on an output is reported through `watch`
+as `brightnessUp`, and `0x87` as `brightnessDown`. The service does not change the
+brightness; the compositor does, through the display. Every notification reaching a
+watched device is logged at info, including the bus's output switching and, on AMD
+machines, the ATIF request `0xD0` on the GPU's device.
+
+Neither QEMU machine has `_BCM`, so there nothing is watched. On the HP EliteBook
+745 G6, `_BCM`'s output is `\_SB.PCI0.BUSA.GFX0.LCD`, and its AML raises `0x86`
+and `0x87` only from the HP WMI methods `SHKF` and `GHKF`; no Embedded Controller
+query does. Whether the keys reach the firmware at all, or arrive as keyboard
+codes instead, has not been seen.
+
 ## Not implemented
 
 - Lids and thermal zones. Both would be device classes beside the battery, and

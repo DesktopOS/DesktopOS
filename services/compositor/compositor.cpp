@@ -5,6 +5,7 @@
  *   Compositor
  *   Desktop Core Program
  **********************************************************/
+#include "brightness.h"
 #include "buffers.h"
 #include "frame.h"
 #include "gpu-backend.h"
@@ -15,6 +16,8 @@
 #include "seat.h"
 #include "window-service.h"
 
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -157,6 +160,7 @@ public:
       brightened(brightnessOf(after));
     });
 
+    executor_ = &executor;
     watcher_ = std::make_unique<desktop::settings::Watcher>(
         executor, *store_, desktop::settings::Roots{}, "system.display",
         [](const desktop::settings::Diagnostic &error) {
@@ -165,7 +169,59 @@ public:
         });
   }
 
+  // A brightness key: moves the saved brightness a step up or down, which the subscription applies
+  // at once, and writes it to the user's file once the keys have stopped for a second, so holding
+  // a key writes the file once. Needs follow() first.
+  void step(bool up) {
+    if (!store_ || !executor_) {
+      return;
+    }
+    auto *current = store_->get("brightness");
+    auto percent = (current && current->isNumber()) ? current->asNumber() : 100.0;
+    auto next = desktop::compositor::steppedBrightness(percent, up);
+    if (next == percent) {
+      return;
+    }
+    desktop::settings::Diagnostic error;
+    if (!store_->set("brightness", desktop::settings::Value(next), error)) {
+      desktop::base::logWarning("The brightness could not be changed: %s.", error.format().c_str());
+      return;
+    }
+    try {
+      if (!saveTimer_.valid()) {
+        saveTimer_ = desktop::base::Timer::create();
+      }
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Could not make the settings timer (%s); the brightness is not "
+                                "saved.",
+                                thrown.what());
+      return;
+    }
+    // Arming again moves the deadline a waiting save is bound to.
+    saveTimer_.set(desktop::kSystemCallTimerRelative, kSaveDelay);
+    if (!saving_) {
+      saving_ = true;
+      executor_->spawn(saveLater());
+    }
+  }
+
 private:
+  static constexpr uint64_t kSaveDelay = 1'000'000;
+
+  desktop::base::Task saveLater() {
+    auto status = co_await desktop::base::Awaitable(*executor_, saveTimer_.handle());
+    saving_ = false;
+    if (status != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("Waiting to save the brightness failed with %ld.",
+                              static_cast<long>(status));
+      co_return;
+    }
+    desktop::settings::Diagnostic error;
+    if (!store_->save(error)) {
+      desktop::base::logWarning("The brightness could not be saved: %s.", error.format().c_str());
+    }
+  }
+
   static uint32_t scaleOf(const desktop::settings::Value *scale) {
     if (scale == nullptr || !scale->isNumber()) {
       return kFallbackScale;
@@ -194,6 +250,9 @@ private:
   static constexpr uint16_t kBrightest = 0xffff;
 
   std::unique_ptr<desktop::settings::Store> store_;
+  desktop::base::Executor *executor_ = nullptr;
+  desktop::base::Timer saveTimer_;
+  bool saving_ = false;
 
   // Declared after the store so it is destroyed first.
   std::unique_ptr<desktop::settings::Watcher> watcher_;
@@ -328,6 +387,12 @@ public:
   void pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                int32_t scrollVertical, int32_t scrollHorizontal);
   void key(uint16_t code, uint8_t action);
+
+  // Called with true for each press or repeat of a brightness-up key, and false for brightness
+  // down, which windows do not receive.
+  void onBrightnessKey(std::function<void(bool up)> pressed) {
+    brightnessKey_ = std::move(pressed);
+  }
 
   // Requests a composition pass. One pass runs at a time and repeats for anything that arrived
   // meanwhile, so calling this during a pass does nothing extra. On the GPU a pass that would draw
@@ -552,6 +617,8 @@ private:
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
   bool blankable_ = true;
+
+  std::function<void(bool)> brightnessKey_;
 
   // The brightness to send next, and whether sendBrightness is running.
   std::optional<uint16_t> brightness_;
@@ -840,6 +907,14 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 
 void Screen::key(uint16_t code, uint8_t action) {
   if (!idle_.passKey(code, action)) {
+    return;
+  }
+
+  auto up = code == static_cast<uint16_t>(::Key::BRIGHTNESS_UP);
+  if (up || (code == static_cast<uint16_t>(::Key::BRIGHTNESS_DOWN))) {
+    if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && brightnessKey_) {
+      brightnessKey_(up);
+    }
     return;
   }
 
@@ -1819,6 +1894,30 @@ desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Scree
   }
 }
 
+// Follows the firmware's events for brightness keys, which on some laptops arrive as ACPI video
+// notifications rather than key codes. Each counts as input, lighting a blank screen. Stops quietly
+// if the firmware stops answering; a machine without ACPI never starts this.
+desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &screen,
+                                  std::function<void(bool up)> pressed) {
+  uint64_t seen = 0;
+  for (;;) {
+    auto request = firmware.watchRequest();
+    request.setSeen(seen);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      desktop::base::logWarning("Watching the firmware for brightness keys stopped with %ld.",
+                                static_cast<long>(answered.status()));
+      co_return;
+    }
+    seen = answered.results().getCount();
+    auto event = answered.results().getEvent();
+    if ((event == ::Event::BRIGHTNESS_UP) || (event == ::Event::BRIGHTNESS_DOWN)) {
+      screen.touched();
+      pressed(event == ::Event::BRIGHTNESS_UP);
+    }
+  }
+}
+
 // Follows what the display shows, which another program can change: see Screen::showing. Stops
 // quietly on a display that does not offer Display.showing.
 desktop::base::Task watchShowing(desktop::rpc::Display::Client &display, Screen &screen) {
@@ -1901,6 +2000,7 @@ int main(int, char *argv[], char *[]) {
   desktop::ChannelHandle device;
   desktop::ChannelHandle pointerDevice;
   desktop::ChannelHandle keyboardDevice;
+  desktop::ChannelHandle firmwareDevice;
 
   {
     desktop::base::rpc::Client transport(executor, devices,
@@ -1912,6 +2012,8 @@ int main(int, char *argv[], char *[]) {
     executor.spawn(attachDevice(executor, registry, "pointer/0", pointerDevice));
     executor.run();
     executor.spawn(attachDevice(executor, registry, "keyboard/0", keyboardDevice));
+    executor.run();
+    executor.spawn(attachDevice(executor, registry, "firmware/0", firmwareDevice));
     executor.run();
     transport.stop();
   }
@@ -1999,6 +2101,20 @@ int main(int, char *argv[], char *[]) {
     executor.spawn(readKeyboard(*keyboardClient, screen));
   } else {
     desktop::base::logWarning("No keyboard/0 is available; window input will remain pending.");
+  }
+
+  // Brightness keys, from the keyboard or, on some laptops, the firmware, step the saved
+  // brightness. See services/windows.md.
+  auto stepBrightness = [&displaySettings](bool up) { displaySettings.step(up); };
+  screen.onBrightnessKey(stepBrightness);
+  std::unique_ptr<desktop::base::rpc::Client> firmwareTransport;
+  std::unique_ptr<desktop::rpc::Acpi::Client> firmwareClient;
+  if (firmwareDevice.isValid()) {
+    firmwareTransport = std::make_unique<desktop::base::rpc::Client>(
+        executor, firmwareDevice, desktop::rpc::Acpi::kInterfaceId);
+    firmwareClient = std::make_unique<desktop::rpc::Acpi::Client>(*firmwareTransport);
+    firmwareTransport->start();
+    executor.spawn(watchFirmware(*firmwareClient, screen, stepBrightness));
   }
 
   // Every non-binding packet is the GPU backend resuming the coroutine awaiting its presents, keyed

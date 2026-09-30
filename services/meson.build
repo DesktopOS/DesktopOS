@@ -133,9 +133,12 @@ program_schemas += {
   ],
   # vfs and filesystem are needed to open a file, which the Compositor does at startup for its caption
   # font and its settings, and again when system.appearance names another caption font.
+  # acpi and power for firmware/0, which reports some laptops' brightness keys.
   'Compositor': [
     'window',
     'display',
+    'acpi',
+    'power',
     'gpu',
     'keyboard',
     'pointer',
@@ -254,6 +257,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/tables.cpp',
       'acpi/devices.cpp',
       'acpi/battery.cpp',
+      'acpi/video.cpp',
       'acpi/worker.cpp',
       'acpi/ec.cpp',
     ),
@@ -408,3 +412,15 @@ pacing_test = executable(
   ] + first_party_warning_flags,
 )
 test('GPU pass pacing', pacing_test)
+
+# Brightness keys: where one press moves the brightness setting.
+brightness_test = executable(
+  'brightness-test',
+  files('compositor/brightness_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('brightness keys', brightness_test)

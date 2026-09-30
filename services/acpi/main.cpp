@@ -555,6 +555,9 @@ private:
   // arrivals. Enabled after the namespace walk, since a _PRW method maps events to devices, and
   // evaluating one before its device exists would use an incomplete namespace.
   void deliverEvents() {
+    // Before the threads start, since telling the firmware who sets the brightness runs AML.
+    desktop::acpi::watchBrightnessKeys(reportBrightnessKey);
+
     desktop::acpi::startEventDelivery(sci_);
 
     // Only the handler, which evaluates nothing. Finding battery devices requires evaluating _STA,
@@ -633,6 +636,14 @@ private:
   // battery, since callers reread all of them.
   static void reportPowerChange() {
     LastEvent.store(::Event::BATTERY_CHANGED, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
+  }
+
+  // Runs on a worker thread, like reportPowerChange.
+  static void reportBrightnessKey(bool up) {
+    LastEvent.store(up ? ::Event::BRIGHTNESS_UP : ::Event::BRIGHTNESS_DOWN,
+                    std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
   }

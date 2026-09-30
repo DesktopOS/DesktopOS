@@ -75,8 +75,8 @@ struct Value {
   }
 }
 
-# Event kinds: buttons and batteries so far. A lid or thermal trip would each be a namespace device
-# rather than another value here.
+# Event kinds: buttons, batteries and brightness keys so far. A lid or thermal trip would each be a
+# namespace device rather than another value here.
 enum Event {
   none @0;
   powerButton @1;
@@ -85,4 +85,9 @@ enum Event {
   # A battery or the AC adapter changed. Which one is not included: callers reread all of them, and
   # a further event during the read would make a name stale anyway.
   batteryChanged @3;
+
+  # A brightness key, reported by firmware as a notification on a display output that has _BCM
+  # (0x86 up, 0x87 down), as the ACPI video extension defines. The compositor acts on these.
+  brightnessUp @4;
+  brightnessDown @5;
 }

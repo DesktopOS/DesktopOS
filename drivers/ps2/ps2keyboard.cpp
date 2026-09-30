@@ -243,6 +243,11 @@ struct BoundDevice {
   std::array<bool, kCodeCount> down = {};
   std::array<bool, kCodeCount> extendedDown = {};
 
+  // Codes with no key that have been logged, so a laptop's own keys can be identified from the
+  // log without a line for every press.
+  std::array<bool, kCodeCount> unnamed = {};
+  std::array<bool, kCodeCount> extendedUnnamed = {};
+
   // How many bytes of a sequence remain to be dropped, and whether the last byte was 0xe0.
   unsigned skip = 0;
   bool extended = false;
@@ -290,6 +295,11 @@ void accept(BoundDevice &device, uint8_t byte) {
 
   auto key = extended ? translateExtendedCode(code) : translateCode(code);
   if (key == ::Key::UNKNOWN) {
+    auto &logged = extended ? device.extendedUnnamed[code] : device.unnamed[code];
+    if (!released && !logged) {
+      logged = true;
+      base::logInfo("No key is known for code %s%02x.", extended ? "e0 " : "", code);
+    }
     return;
   }
 

@@ -89,6 +89,14 @@ struct BatteryReading {
 // never asked about batteries evaluates none of it.
 void setPowerChangeHandler(void (*changed)());
 
+// Watches every display output with _BCM, and the video bus above it, for the ACPI video
+// extension's brightness notifications, calling `pressed` on a worker thread for each brightness
+// key, and tells each bus through _DOS that the system, not firmware, sets the brightness.
+//
+// Evaluates _DOS, so it must run while the executor thread still holds the interpreter, before
+// startEventDelivery. QEMU's machines have no _BCM, so there it finds nothing.
+void watchBrightnessKeys(void (*pressed)(bool up));
+
 // Current battery readings, and whether the machine is on mains power. Both run the interpreter, so
 // both must run on the command thread, never the executor.
 //
