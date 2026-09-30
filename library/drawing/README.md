@@ -119,6 +119,15 @@ single clock. Presented at 60 Hz, the GPU is busy about 30% of each frame, which
 own policy treats as too little to raise the clock for; Linux's automatic level leaves it
 the same choice.
 
+With commit 2100e11c, swapchain images are in the GPU's tiled layout (see the
+[tiled scanout amendment](../../drivers/presentation-proposal.md#amendment-tiled-scanout)),
+and on 2026-09-30 the same program's frame took the GPU a median of 3.23 ms (3.05 to
+3.54 ms), still at 200 MHz. Alone, clearing the screen took 0.91 ms, the gradient 1.39
+ms, and over a clear the shadows 2.10 ms, the borders 1.96 ms, the title bars 0.99 ms
+and the window contents 2.24 ms. Clearing now costs about what it does in a surface
+Graphite allocates (0.83 ms), so the linear layout's cost is gone; what remains is the
+200 MHz clock.
+
 The suite's [Graphite test](../../apps/testsuite/graphite.cpp) draws fills, an
 anti-aliased circle and stroke, a gradient and a translucent rotated rectangle with the
 CPU and with Graphite, and compares them: twice with a readback after each frame, then 20

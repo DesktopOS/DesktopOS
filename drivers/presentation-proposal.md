@@ -19,7 +19,10 @@
   it on the GPU in a median of 4.96 ms at the 200 MHz graphics clock the SMU keeps for
   that load, where filling the linear image takes three times as long as a tiled one; see the
   [drawing library](../library/drawing/README.md#presenting).
-- Tiled scanout: written, not yet run on the laptop; see the
+- Tiled scanout done: on the laptop on 2026-09-30 with commit `2100e11c`, RADV chose
+  the `64K_S_X` layout for swapchain images, the pipe showed them and the suite's tiled
+  buffer correctly, no underflow was logged in the whole suite, and `graphitepresent`'s
+  frame took the GPU a median of 3.23 ms rather than 4.96 ms, still at 200 MHz; see the
   [amendment](#amendment-tiled-scanout).
 
 Step 8 of the
@@ -208,7 +211,14 @@ Not proposed: DCC, which on Raven needs RADV's per-frame retile to a displayable
 splitting the screen across two pipes; and computing deadlines with amdgpu's display
 mode library, which modesetting would need anyway.
 
-**Risks.** Firmware's deadlines were computed for a linear surface fetched a row at a
+**Result.** Firmware left `DCHUBP_REQ_SIZE_CONFIG` at 0x055d0300; the tiled layout
+writes 0x055d0303, with `TILING_CONFIG` 0x99, `ADDR_CONFIG` 0x1402 and pitch 0x77f, the
+values amdgpu wrote for Hyprland. Firmware's deadlines held: over the suite's tiled
+presents, `vkpresent` and `graphitepresent`, `HUBP_UNDERFLOW_STATUS` was never set, and
+the screen showed no damage. The driver logs the pipe's registers as firmware left them
+at bind, for when deadlines have to be computed.
+
+**Risks, as proposed.** Firmware's deadlines were computed for a linear surface fetched a row at a
 time. With 8-row swaths the pipe needs more data sooner at the top of each frame, and if
 firmware's prefetch window is too short, the top rows underflow. The underflow check
 says whether they do; if they do, the next step is the display mode library's values
