@@ -194,6 +194,17 @@ inline constexpr uint32_t kOtgUpdateLock = 0x00000001;
 inline constexpr uint32_t kOtgUpdateLockStatus = 0x00000100;
 inline constexpr Register kOtg0GlobalControl0{Block::kDce, 2, 0x1b92, "OTG0_OTG_GLOBAL_CONTROL0"};
 
+// The first timing generator's output blank: while BLANK_DATA_EN is set it sends BLACK_COLOR in
+// place of the pipe's pixels, from the start of a frame when firmware left the blank double
+// buffered. CURRENT_BLANK_STATE says whether the blank has taken effect. FRAME_COUNT counts frames.
+inline constexpr Register kOtg0BlankControl{Block::kDce, 2, 0x1b42, "OTG0_OTG_BLANK_CONTROL"};
+inline constexpr uint32_t kOtgCurrentBlankState = 0x00000001;
+inline constexpr uint32_t kOtgBlankDataEnable = 0x00000100;
+inline constexpr uint32_t kOtgBlankDeMode = 0x00010000;
+inline constexpr Register kOtg0BlackColor{Block::kDce, 2, 0x1b63, "OTG0_OTG_BLACK_COLOR"};
+inline constexpr Register kOtg0FrameCount{Block::kDce, 2, 0x1b4c, "OTG0_OTG_STATUS_FRAME_COUNT"};
+inline constexpr uint32_t kOtgFrameCountMask = 0x00ffffff;
+
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
 inline constexpr Register kRccDev0Epf0Strap0{Block::kNbio, 2, 0x000f, "RCC_DEV0_EPF0_STRAP0"};

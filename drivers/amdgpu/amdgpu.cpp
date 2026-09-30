@@ -487,9 +487,8 @@ private:
       return false;
     }
     presenter_ = std::make_unique<Presenter>(executor_, mmio_, *scanout);
-    display_ = std::make_unique<DisplayService>(executor_, mmio_, *presenter_,
-                                                carveOut_ + (scanout->address - memory.gpu),
-                                                callers_.gate());
+    display_ = std::make_unique<DisplayService>(
+        executor_, *presenter_, carveOut_ + (scanout->address - memory.gpu), callers_.gate());
     callers_.show(*display_);
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",
                   scanout->width, scanout->height,

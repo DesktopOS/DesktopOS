@@ -73,7 +73,9 @@ struct TiledFormat {
 // What the first pipe shows: the CPU surface Display draws into, or a buffer a client presented.
 // One flip is in flight at a time. It is written, the pipe takes it at the next vertical sync, and
 // it completes when the flip interrupt arrives, which calls flipped(). A buffer the pipe has
-// flipped away from is no longer read. See drivers/presentation-proposal.md.
+// flipped away from is no longer read. Blanking waits for the flip in flight, and while blanked
+// the pipe reads nothing, so a flip completes at once and is written when the pipe is unblanked.
+// See drivers/presentation-proposal.md.
 class Presenter {
 public:
   // The pipe starts showing `mode`'s surface, which is the CPU surface, in firmware's layout.
@@ -89,9 +91,14 @@ public:
   // rows fetched 8 at a time, a 256-byte block's height. Firmware's delivery deadlines stay.
   SurfaceLayout tiled(const TiledFormat &format, uint32_t pitch) const;
 
-  // While blanked, presenting is refused; Display.blank sets it.
+  // While blanked, or on the way to it, presenting is refused.
   bool blanked() const { return blanked_; }
-  void setBlanked(bool blanked) { blanked_ = blanked; }
+
+  // Display.blank, once any flip in flight has completed, in amdgpu's order: blanking has the
+  // timing generator send black from the start of a frame, then stops the pipe fetching;
+  // unblanking restarts the fetch behind the black, lets a whole frame through, and only then
+  // lets the pipe's pixels out again. Returns once the panel shows the change. Always true.
+  base::Async<bool> blank(bool blanked);
 
   // Flips to `address` once any flip in flight has completed, and returns once it is written.
   // `done` runs when it completes. `owner` names whose buffer it is, for release(). Always true.
@@ -116,10 +123,18 @@ private:
     std::function<void()> done;
   };
 
+  struct Surface {
+    uint64_t address;
+    SurfaceLayout layout;
+  };
+
   bool holds(const void *owner, uint64_t begin, uint64_t end) const;
   base::Task watch(uint64_t generation);
+  base::Async<bool> until(std::function<bool()> reached);
+  void lock();
+  void unlock();
   void program(uint64_t address, const SurfaceLayout &layout);
-  void checkUnderflow();
+  bool underflowed();
 
   base::Executor &executor_;
   const Mmio &mmio_;
@@ -135,17 +150,21 @@ private:
   std::optional<Flip> pending_;
   uint64_t flips_ = 0;
   bool blanked_ = false;
+  // A blank or unblank is under way; flips wait for it.
+  bool changing_ = false;
+  // What was shown while blanked, which the pipe takes as it is unblanked.
+  std::optional<Surface> deferred_;
   Waiters settled_;
 };
 
 // Display for the panel firmware lit. CPU drawing goes to a RAM pageset and flush copies it into
-// the scanout, as FirmwareFb does, flipping back to it if a client's buffer is shown; blank stops
-// the pipe fetching. The GPU is reached through accelerator, which hands callers to `gpu`.
+// the scanout, as FirmwareFb does, flipping back to it if a client's buffer is shown; blank is the
+// Presenter's. The GPU is reached through accelerator, which hands callers to `gpu`.
 class DisplayService final : public rpc::Display::Service {
 public:
   // `scanout` is the CPU's write-combining view of the surface `presenter` starts showing.
-  DisplayService(base::Executor &executor, const Mmio &mmio, Presenter &presenter,
-                 volatile uint8_t *scanout, rpc::Gpu::Service &gpu);
+  DisplayService(base::Executor &executor, Presenter &presenter, volatile uint8_t *scanout,
+                 rpc::Gpu::Service &gpu);
 
   base::rpc::Handled mode(ModeContext context) override;
   base::rpc::Handled frame(FrameContext context) override;
@@ -159,7 +178,6 @@ private:
   void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
 
   base::Executor &executor_;
-  const Mmio &mmio_;
   Presenter &presenter_;
   Scanout mode_;
   volatile uint8_t *scanout_;
@@ -168,7 +186,6 @@ private:
   base::Vmar frameMapping_;
   uint32_t *pixels_ = nullptr;
   size_t frameSize_ = 0;
-  bool blanked_ = false;
   std::vector<WatchContext> watchers_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
 };

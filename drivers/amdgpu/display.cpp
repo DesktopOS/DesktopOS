@@ -23,8 +23,15 @@ constexpr size_t kPageSize = 4096;
 constexpr auto kBlankDrain = std::chrono::microseconds(200);
 
 // How long a flip may wait for its interrupt before the pipe's own state is believed instead:
-// several frames at 60 Hz.
+// several frames at 60 Hz. Blanking and unblanking wait as long for the timing generator.
 constexpr uint64_t kFlipWatchMicroseconds = 100000;
+
+// How often blanking and unblanking look at the timing generator while they wait for it.
+constexpr uint64_t kBlankPollMicroseconds = 1000;
+
+// The frames the pipe fetches behind the timing generator's black before unblanking lets them
+// out: the one it restarted in, which may have begun part way down, and a whole one.
+constexpr uint32_t kUnblankFrames = 2;
 
 // The writes are complete, and the caller may reuse its source, once they leave the processor's
 // write-combining buffers.
@@ -121,7 +128,9 @@ Presenter::Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode)
              mmio.read(kHubp0SurfacePitch), mmio.read(kHubp0RequestSizeConfig)};
   programmed_ = linear_;
   dumpHubp(mmio);
-  checkUnderflow();
+  if (underflowed()) {
+    base::logError("The first pipe underflowed before the driver started.");
+  }
 }
 
 SurfaceLayout Presenter::tiled(const TiledFormat &format, uint32_t pitch) const {
@@ -133,10 +142,9 @@ SurfaceLayout Presenter::tiled(const TiledFormat &format, uint32_t pitch) const 
   return layout;
 }
 
-// optc1_lock, then the registers hubp1_program_surface_config and hubp1_program_size write, and
-// the address, then optc1_unlock: all take effect at the vertical update after the lock is
-// released, which is also when the flip happens.
-void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
+// optc1_lock: what is written until unlock() takes effect together, at the vertical update after
+// it.
+void Presenter::lock() {
   mmio_.write(kOtg0GlobalControl0, 0);
   mmio_.write(kOtg0MasterUpdateLock, kOtgUpdateLock);
   auto deadline = std::chrono::steady_clock::now() + kUpdateLockTimeout;
@@ -146,13 +154,19 @@ void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
       break;
     }
   }
+}
+
+void Presenter::unlock() { mmio_.write(kOtg0MasterUpdateLock, 0); }
+
+// Under the update lock, the registers hubp1_program_surface_config and hubp1_program_size write,
+// and the address, so the layout changes at the vertical update the flip happens at.
+void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
   mmio_.write(kHubp0AddrConfig, layout.addrConfig);
   mmio_.write(kHubp0TilingConfig, layout.tilingConfig);
   mmio_.write(kHubp0SurfacePitch, layout.pitch);
   mmio_.write(kHubp0RequestSizeConfig, layout.requestSize);
   mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
   mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
-  mmio_.write(kOtg0MasterUpdateLock, 0);
   programmed_ = layout;
 
   if (layout.tiled() && !announcedTiled_) {
@@ -163,21 +177,17 @@ void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
   }
 }
 
-// hubp1_get_underflow_status and hubp1_clear_underflow. The status covers everything fetched since
-// it was last cleared, so it is checked as each flip completes.
-void Presenter::checkUnderflow() {
+// hubp1_get_underflow_status and hubp1_clear_underflow: whether the pipe has underflowed since
+// this was last asked, and the underflow is one to log. The status covers everything fetched
+// since it was cleared, so it is checked as each flip completes and at each step of a blank.
+bool Presenter::underflowed() {
   auto control = mmio_.read(kHubp0Cntl);
   if (!(control & kHubpUnderflowStatus)) {
-    return;
-  }
-  ++underflows_;
-  if ((underflows_ <= kUnderflowsLogged) || !(underflows_ % kUnderflowLogInterval)) {
-    base::logError("The first pipe underflowed showing GPU %llx, a %s surface; %llu underflows so "
-                   "far.",
-                   static_cast<unsigned long long>(shown_), shownTiled_ ? "tiled" : "linear",
-                   static_cast<unsigned long long>(underflows_));
+    return false;
   }
   mmio_.write(kHubp0Cntl, control | kHubpUnderflowClear);
+  ++underflows_;
+  return (underflows_ <= kUnderflowsLogged) || !(underflows_ % kUnderflowLogInterval);
 }
 
 bool Presenter::holds(const void *owner, uint64_t begin, uint64_t end) const {
@@ -190,15 +200,27 @@ bool Presenter::holds(const void *owner, uint64_t begin, uint64_t end) const {
 // low word latches the flip, as amdgpu's hubp1_program_surface_flip_and_addr does.
 base::Async<bool> Presenter::show(uint64_t address, const SurfaceLayout &layout, const void *owner,
                                   std::function<void()> done) {
-  while (pending_) {
+  while (pending_ || changing_) {
     co_await settled_.wait();
+  }
+  if (blanked_) {
+    deferred_ = Surface{address, layout};
+    shown_ = address;
+    shownTiled_ = layout.tiled();
+    shownOwner_ = owner;
+    if (done) {
+      done();
+    }
+    co_return true;
   }
   pending_ = Flip{address, layout.tiled(), owner, std::move(done)};
   if (layout == programmed_) {
     mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
     mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
   } else {
+    lock();
     program(address, layout);
+    unlock();
   }
   executor_.spawn(watch(flips_));
   co_return true;
@@ -228,7 +250,13 @@ void Presenter::flipped() {
   }
   auto flip = std::move(*pending_);
   pending_.reset();
-  checkUnderflow();
+  if (underflowed()) {
+    base::logError("The first pipe underflowed showing GPU %llx, a %s surface, or flipping from it "
+                   "to GPU %llx, a %s one; %llu underflows so far.",
+                   static_cast<unsigned long long>(shown_), shownTiled_ ? "tiled" : "linear",
+                   static_cast<unsigned long long>(flip.address), flip.tiled ? "tiled" : "linear",
+                   static_cast<unsigned long long>(underflows_));
+  }
   ++flips_;
   shown_ = flip.address;
   shownTiled_ = flip.tiled;
@@ -258,10 +286,91 @@ base::Task Presenter::watch(uint64_t generation) {
   }
 }
 
-DisplayService::DisplayService(base::Executor &executor, const Mmio &mmio, Presenter &presenter,
+// Polls until `reached`, or gives up and answers false once a flip would have.
+base::Async<bool> Presenter::until(std::function<bool()> reached) {
+  auto timer = base::Timer::create();
+  for (uint64_t waited = 0; !reached(); waited += kBlankPollMicroseconds) {
+    if (waited >= kFlipWatchMicroseconds) {
+      co_return false;
+    }
+    timer.set(kSystemCallTimerRelative, kBlankPollMicroseconds);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+  }
+  co_return true;
+}
+
+// dcn10_blank_pixel_data and hubp1_set_blank, in the order amdgpu's modesets in the laptop trace
+// use them: the timing generator's blank first, and the pipe's only behind it. Blanking the pipe
+// alone, part way down a frame and with a flip in flight, lost that flip's interrupt and
+// underflowed the pipe on the laptop. In the trace firmware left the timing generator's blank
+// double buffered, so it takes effect from the start of a frame; the wait for it covers either.
+// The flip in flight completes before anything changes.
+base::Async<bool> Presenter::blank(bool blanked) {
+  while (pending_ || changing_) {
+    co_await settled_.wait();
+  }
+  if (blanked == blanked_) {
+    co_return true;
+  }
+  changing_ = true;
+  blanked_ = blanked;
+  auto logUnderflow = [&](const char *when) {
+    if (underflowed()) {
+      base::logError("The first pipe underflowed %s, showing GPU %llx, a %s surface; %llu "
+                     "underflows so far.",
+                     when, static_cast<unsigned long long>(shown_),
+                     shownTiled_ ? "tiled" : "linear",
+                     static_cast<unsigned long long>(underflows_));
+    }
+  };
+
+  if (blanked) {
+    logUnderflow("before blanking");
+    mmio_.write(kOtg0BlackColor, 0);
+    mmio_.modify(kOtg0BlankControl, kOtgBlankDataEnable | kOtgBlankDeMode, kOtgBlankDataEnable);
+    if (!co_await until([this] { return mmio_.read(kOtg0BlankControl) & kOtgCurrentBlankState; })) {
+      base::logWarning("The timing generator did not blank its output.");
+    }
+    mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable,
+                 kHubpBlankEnable | kHubpTtuDisable);
+    auto deadline = std::chrono::steady_clock::now() + kBlankDrain;
+    while (!(mmio_.read(kHubp0Cntl) & kHubpNoOutstandingRequest) &&
+           (std::chrono::steady_clock::now() < deadline)) {
+    }
+  } else {
+    // What was shown while blanked becomes the pipe's surface at the vertical update the fetch
+    // restarts at, so it is the first thing fetched.
+    lock();
+    if (deferred_) {
+      program(deferred_->address, deferred_->layout);
+      deferred_.reset();
+    }
+    mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable, 0);
+    unlock();
+    auto start = mmio_.read(kOtg0FrameCount);
+    if (!co_await until([this, start] {
+          return ((mmio_.read(kOtg0FrameCount) - start) & kOtgFrameCountMask) >= kUnblankFrames;
+        })) {
+      base::logWarning("The timing generator's frame count did not advance.");
+    }
+    logUnderflow("restarting behind the blanked output");
+    mmio_.modify(kOtg0BlankControl, kOtgBlankDataEnable | kOtgBlankDeMode, 0);
+    if (!co_await until(
+            [this] { return !(mmio_.read(kOtg0BlankControl) & kOtgCurrentBlankState); })) {
+      base::logWarning("The timing generator did not unblank its output.");
+    }
+    logUnderflow("unblanking");
+  }
+
+  changing_ = false;
+  settled_.wake(executor_);
+  co_return true;
+}
+
+DisplayService::DisplayService(base::Executor &executor, Presenter &presenter,
                                volatile uint8_t *scanout, rpc::Gpu::Service &gpu)
-    : executor_(executor), mmio_(mmio), presenter_(presenter), mode_(presenter.mode()),
-      scanout_(scanout), gpu_(gpu) {
+    : executor_(executor), presenter_(presenter), mode_(presenter.mode()), scanout_(scanout),
+      gpu_(gpu) {
   frameSize_ = (size_t{mode_.width} * mode_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
   frame_ = base::PagesetRef::create(frameSize_);
   frame_.alloc(0, frameSize_);
@@ -352,23 +461,9 @@ base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
   co_return;
 }
 
-// hubp1_set_blank: the pipe stops fetching, and outstanding requests are given a moment to drain.
 // The panel shows black while firmware's timing keeps running; the backlight stays on.
 base::rpc::Handled DisplayService::blank(BlankContext context) {
-  auto blanked = context.params().getBlanked();
-  if (blanked != blanked_) {
-    blanked_ = blanked;
-    presenter_.setBlanked(blanked);
-    mmio_.modify(kHubp0Cntl, kHubpBlankEnable | kHubpTtuDisable,
-                 blanked ? (kHubpBlankEnable | kHubpTtuDisable) : 0);
-    if (blanked) {
-      auto deadline = std::chrono::steady_clock::now() + kBlankDrain;
-      while (!(mmio_.read(kHubp0Cntl) & kHubpNoOutstandingRequest) &&
-             (std::chrono::steady_clock::now() < deadline)) {
-      }
-    }
-  }
+  co_await presenter_.blank(context.params().getBlanked());
   context.reply();
-  co_return;
 }
 } // namespace desktop::amdgpu

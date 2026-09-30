@@ -96,7 +96,8 @@ pitch, and the driver leaves the register as firmware set it.
    vertical sync. `present` answers once the flip is queued. Its completion token
    completes on the context's progress page when the flip interrupt says the old buffer
    is no longer being read, which is when the client may draw into it again. A later
-   `Display.flush` flips back to the CPU surface. `blank` blanks HUBP 0.
+   `Display.flush` flips back to the CPU surface. `blank` blanks OTG 0's output, then
+   stops HUBP 0 fetching behind it; see `Presenter::blank` in `amdgpu/display.cpp`.
 6. **A Vulkan window-system backend.** `VK_KHR_display` in Mesa's WSI, over `Display`
    and `present`: one display, its one mode and one plane, as the laptop has. Each
    swapchain image is a scanout-capable blob, and `vkQueuePresentKHR` waits for the
@@ -116,9 +117,8 @@ FirmwareFb keeps passing there and on the `--hardware` set, and UTM covers the M
 of phase 3 only as far as Venus shares it.
 
 1. **AmdGpu serves `Display`.** Class `display`, `Gpu` through `accelerator`, the
-   mode from the registers, CPU flush into firmware's scanout, `blank` through
-   `HUBP_BLANK_EN`, and the flip interrupt enabled and counted. The suite's display
-   and compositor tests pass on the laptop with `display/0` bound to `driver.amdgpu`,
+   mode from the registers, CPU flush into firmware's scanout, `blank`, and the flip
+   interrupt enabled and counted. The suite's display and compositor tests pass on the laptop with `display/0` bound to `driver.amdgpu`,
    and RADV still runs.
 2. **Flips.** `present` for heap blobs, completion from the flip interrupt, and flush
    flipping back. A suite check draws two buffers of different colors through the native
