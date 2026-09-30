@@ -6,12 +6,14 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "include/core/SkImage.h"
 #include <cstdint>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
 #include <optional>
 #include <string>
 #include <ui/appearance.h>
+#include <vector>
 #include <window/geometry.h>
 
 namespace desktop::font {
@@ -176,6 +178,11 @@ private:
   // Colors for the Window set's roles, so the pictures follow the appearance.
   drawing::Palette palette() const;
 
+  // A caption strip's gradient, drawn once for each size and state and then copied. Null if no
+  // surface could be made for it.
+  sk_sp<SkImage> captionGradient(SkCanvas &canvas, uint32_t width, uint32_t height,
+                                 bool active) const;
+
   desktop::font::Face *title_;
   ui::Colors colors_;
   std::unique_ptr<drawing::Text> text_;
@@ -195,5 +202,16 @@ private:
   uint32_t corner_;
   uint32_t minimumWidth_;
   uint32_t minimumHeight_;
+
+  // Drawn gradients, most recently made last. A cache rather than state, so painting stays const.
+  // Rebuilding the Frame, as a change of scale or appearance does, empties it.
+  struct Gradient {
+    uint32_t width;
+    uint32_t height;
+    bool active;
+    sk_sp<SkImage> image;
+  };
+  static constexpr size_t kGradientsKept = 16;
+  mutable std::vector<Gradient> gradients_;
 };
 } // namespace desktop::compositor

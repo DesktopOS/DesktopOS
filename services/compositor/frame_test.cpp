@@ -301,6 +301,26 @@ void painting() {
         inactive.at(caption.x, caption.bottom() - 1) != kActiveLeft);
   check("an inactive border is the same border", inactive.at(0, 0) == kFlat);
 
+  // A caption's gradient is drawn once and copied afterwards, whole or in part, and the copy is
+  // what drawing it afresh gave.
+  Picture again(400, 300, kNothing);
+  auto repeated = again.asOutput(240);
+  paint(frame, repeated, whole, chrome, whole);
+  check("a caption painted again is the same", again.pixels == picture.pixels);
+
+  Picture part(400, 300, kNothing);
+  auto half = part.asOutput(240);
+  Rectangle right{caption.x + caption.width / 2, caption.y, caption.width / 2, caption.height};
+  paint(frame, half, whole, chrome, right);
+  auto same = true;
+  for (uint32_t y = 0; y < part.height; ++y) {
+    for (uint32_t x = 0; x < part.width; ++x) {
+      auto wanted = right.holds(Rectangle{x, y, 1, 1}) ? picture.at(x, y) : kNothing;
+      same &= part.at(x, y) == wanted;
+    }
+  }
+  check("part of a caption is that part of it, and nothing else", same);
+
   // Caption buttons are drawn like push buttons, with a face of their own whatever the caption.
   auto close = frame.buttonOf(whole, Part::kClose);
   auto inside = Rectangle{close.x + frame.border() / 2, close.y + close.height / 2, 1, 1};

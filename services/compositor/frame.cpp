@@ -7,6 +7,7 @@
  **********************************************************/
 #include "frame.h"
 #include "include/core/SkPathBuilder.h"
+#include "include/core/SkSurface.h"
 #include "include/effects/SkGradient.h"
 #include <font/font.h>
 #include <font/utf8.h>
@@ -373,12 +374,19 @@ void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome 
   auto to = chrome.active ? caption.activeEnd : caption.inactiveEnd;
   auto within = strip.meet(clip);
 
-  SkPaint paint;
-  const SkPoint points[] = {{strip.x + 0.5f, 0}, {strip.right() - 0.5f, 0}};
-  const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
-                              SkColor4f::FromColor(drawing::opaque(to))};
-  paint.setShader(SkShaders::LinearGradient(points, SkGradient({colors, SkTileMode::kClamp}, {})));
-  canvas.drawRect(drawing::rectangle(within), paint);
+  // Evaluating the gradient costs far more a pixel than copying it, and a caption is redrawn
+  // whenever anything above or below it changes.
+  if (auto image = captionGradient(canvas, strip.width, strip.height, chrome.active)) {
+    canvas.drawImage(image, static_cast<float>(strip.x), static_cast<float>(strip.y));
+  } else {
+    SkPaint paint;
+    const SkPoint points[] = {{strip.x + 0.5f, 0}, {strip.right() - 0.5f, 0}};
+    const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
+                                SkColor4f::FromColor(drawing::opaque(to))};
+    paint.setShader(
+        SkShaders::LinearGradient(points, SkGradient({colors, SkTileMode::kClamp}, {})));
+    canvas.drawRect(drawing::rectangle(within), paint);
+  }
 
   auto icon = iconOf(frame);
   paintIcon(canvas, icon, clip);
@@ -394,6 +402,44 @@ void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome 
   if (edge > left) {
     paintTitle(canvas, {left, strip.y, edge - left, strip.height}, chrome, clip);
   }
+}
+
+sk_sp<SkImage> Frame::captionGradient(SkCanvas &canvas, uint32_t width, uint32_t height,
+                                      bool active) const {
+  for (const auto &gradient : gradients_) {
+    if (gradient.width == width && gradient.height == height && gradient.active == active) {
+      return gradient.image;
+    }
+  }
+
+  // Made by the canvas, so the image lives where the canvas draws: in memory for a raster canvas,
+  // and on the GPU for a GPU one.
+  auto surface = canvas.makeSurface(
+      canvas.imageInfo().makeWH(static_cast<int>(width), static_cast<int>(height)));
+  if (!surface) {
+    return nullptr;
+  }
+
+  const auto &caption = colors_.caption;
+  auto from = active ? caption.activeStart : caption.inactiveStart;
+  auto to = active ? caption.activeEnd : caption.inactiveEnd;
+  SkPaint paint;
+  const SkPoint points[] = {{0.5f, 0}, {static_cast<float>(width) - 0.5f, 0}};
+  const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
+                              SkColor4f::FromColor(drawing::opaque(to))};
+  paint.setShader(SkShaders::LinearGradient(points, SkGradient({colors, SkTileMode::kClamp}, {})));
+  surface->getCanvas()->drawPaint(paint);
+
+  auto image = surface->makeImageSnapshot();
+  if (!image) {
+    return nullptr;
+  }
+
+  if (gradients_.size() == kGradientsKept) {
+    gradients_.erase(gradients_.begin());
+  }
+  gradients_.push_back({width, height, active, image});
+  return image;
 }
 
 void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,

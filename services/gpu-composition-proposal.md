@@ -53,15 +53,17 @@ the Console were each 948x1028, side by side. Medians:
 | The whole screen, 60 redraws | 60 | 2,073,600 | 6,304 us | 1,444 us | 7,808 us |
 | `ui-demo`, 120 frames | 100 | 13,056 | 56 us | 62 us | — |
 
-A window's content is drawn at about 1.1 ns a pixel. A whole-screen redraw is 6.3 ms,
+A window's content is drawn at about 1.1 ns a pixel. A whole-screen redraw took 6.3 ms,
 though its two windows' content is only about 2.2 ms of that at that rate. The other
-4 ms go to the desktop background and the two frames. Under QEMU, timing added temporarily
-and then removed put that remainder in two places. Filling the whole screen with the
-background took about 35 ms there, and that fill is then drawn over by the windows. Each
-caption's gradient took about 24 ms for 1268x40 pixels. TCG inflates Skia's
-floating-point pipelines, so how the laptop's 4 ms divides between the two is not
-measured. Presenting is not proportional to pixels. It took 1.4 ms for the whole screen,
-barely more than for half of it.
+4 ms went to the desktop background and the two frames. Under QEMU, timing added
+temporarily and then removed put that remainder in two places. The background was filled
+across the whole screen and then drawn over by the windows, at about 35 ms. Each caption's
+gradient took about 24 ms for 1268x40 pixels. The background is now filled only where no
+window is, and each caption's gradient is drawn once for its size and state and then
+copied. Under QEMU that brought the whole-screen redraw from 93 ms to 14 ms (x86_64) and
+from 110 ms to 11 ms (aarch64). The laptop has not measured it since. Presenting is not
+proportional to pixels. It took 1.4 ms for the whole screen, barely more than for half
+of it.
 
 `ui-demo` (paint mean 2.9 ms a frame at 948x488) changes little of its window each frame.
 The largest of its passes, 1,036,800 pixels, was a layout change when it opened or closed.
