@@ -301,7 +301,22 @@ public:
 
   desktop::base::Executor &executor() { return executor_; }
 
+  // One recorded composition pass. See Compositor.passes.
+  struct Pass {
+    uint64_t sequence = 0;
+    uint32_t composite = 0; // Microseconds.
+    uint32_t present = 0;   // Microseconds.
+    uint32_t rectangles = 0;
+    uint64_t pixels = 0;
+  };
+
+  // The recorded passes after `since`, oldest first.
+  std::vector<Pass> passesSince(uint64_t since) const;
+
 private:
+  // How many passes are kept for Compositor.passes.
+  static constexpr size_t kPassesKept = 1024;
+
   // Composites, presents the result, and answers the commits it included.
   desktop::base::Task present();
 
@@ -383,6 +398,10 @@ private:
   uint32_t panel_ = 0;
   uint32_t nextWindow_ = 1;
   bool presenting_ = false;
+
+  // The last kPassesKept passes, oldest first.
+  std::deque<Pass> passes_;
+  uint64_t nextPass_ = 1;
 
   // Blanking for want of input. The timer is armed only while watchIdle runs, and input does not
   // rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports costs
@@ -913,6 +932,16 @@ void Screen::wake() {
   executor_.spawn(present());
 }
 
+std::vector<Screen::Pass> Screen::passesSince(uint64_t since) const {
+  std::vector<Pass> found;
+  for (const auto &pass : passes_) {
+    if (pass.sequence > since) {
+      found.push_back(pass);
+    }
+  }
+  return found;
+}
+
 desktop::base::Task Screen::present() {
   // Repeat for anything committed while a rectangle was in flight, until a pass finds nothing
   // marked.
@@ -922,7 +951,14 @@ desktop::base::Task Screen::present() {
     // Composited and collected before anything is awaited: these commits' damage is in the
     // rectangles about to be presented, and a commit arriving during a round trip belongs to the
     // next pass.
+    auto began = monotonicNow();
     auto rectangles = scene_.composite();
+    auto composited = monotonicNow();
+    Pass pass{nextPass_++, static_cast<uint32_t>(composited - began), 0,
+              static_cast<uint32_t>(rectangles.size()), 0};
+    for (const auto &rectangle : rectangles) {
+      pass.pixels += uint64_t{rectangle.width} * rectangle.height;
+    }
     std::vector<uint32_t> carried;
 
     for (auto &entry : windows_) {
@@ -952,6 +988,15 @@ desktop::base::Task Screen::present() {
                                   static_cast<long>(shown.status()));
         scene_.damage(rectangle);
       }
+    }
+
+    // Only passes that drew something, so an idle compositor's record is not displaced.
+    if (pass.rectangles) {
+      pass.present = static_cast<uint32_t>(monotonicNow() - composited);
+      if (passes_.size() == kPassesKept) {
+        passes_.pop_front();
+      }
+      passes_.push_back(pass);
     }
 
     // By identifier, because a client can close its channel while a rectangle of its frame is in
@@ -1089,6 +1134,22 @@ public:
     auto asked = screen_.closeAllWindows();
     desktop::base::logInfo("Asked %u window(s) to close.", asked);
     context.results().setWindows(asked);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled passes(PassesContext context) override {
+    auto found = screen_.passesSince(context.params().getSince());
+    auto list = context.results().initPasses(static_cast<unsigned>(found.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      const auto &pass = found[index];
+      auto entry = list[index];
+      entry.setSequence(pass.sequence);
+      entry.setCompositeMicroseconds(pass.composite);
+      entry.setPresentMicroseconds(pass.present);
+      entry.setRectangles(pass.rectangles);
+      entry.setPixels(pass.pixels);
+    }
     context.reply();
     co_return;
   }

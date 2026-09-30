@@ -269,6 +269,16 @@ Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.
 See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
 
+### Measuring composition
+
+The Compositor records its last 1024 composition passes that drew something: how long
+drawing the damage took, how long presenting it took (every rectangle's `Display.flush`
+in turn), and how many rectangles and pixels it covered. `Compositor.passes(since)`
+returns those after a sequence number. The suite's `measureComposition` opens a window,
+commits 60 frames each of three changes (its whole content, a band one line of text tall,
+and a 32-pixel square), and logs each one's passes and how long its commits took to be
+answered. Anything else drawn meanwhile, such as the cursor, is counted with them.
+
 ## Window roles
 
 `createWindow` takes one of three roles, decided when the window is made and never

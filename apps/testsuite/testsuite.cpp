@@ -9665,6 +9665,195 @@ static int useWindows() {
   return failures;
 }
 
+// Microseconds or pixels, sorted in place, as "min / median / max".
+static std::string spread(std::vector<uint64_t> &values) {
+  if (values.empty()) {
+    return "none";
+  }
+  std::sort(values.begin(), values.end());
+  char text[96];
+  snprintf(text, sizeof(text), "%llu / %llu / %llu",
+           static_cast<unsigned long long>(values.front()),
+           static_cast<unsigned long long>(values[values.size() / 2]),
+           static_cast<unsigned long long>(values.back()));
+  return text;
+}
+
+// One of the compositor's recorded passes. See Compositor.passes.
+struct RecordedPass {
+  uint64_t sequence = 0;
+  uint64_t composite = 0;
+  uint64_t present = 0;
+  uint64_t pixels = 0;
+};
+
+// The compositor's recorded passes after `since`.
+static desktop::base::Task readPasses(desktop::base::Executor &executor,
+                                      desktop::rpc::Compositor::Client &compositor, uint64_t since,
+                                      std::vector<RecordedPass> &passes, bool &read) {
+  auto request = compositor.passesRequest();
+  request.setSince(since);
+  auto answer = co_await request.send();
+  read = answer.ok();
+  passes.clear();
+  if (read) {
+    for (auto pass : answer.results().getPasses()) {
+      passes.push_back({pass.getSequence(), pass.getCompositeMicroseconds(),
+                        pass.getPresentMicroseconds(), pass.getPixels()});
+    }
+  }
+  executor.stop();
+}
+
+// Measures the compositor's passes for three workloads a window commits, 60 frames each: its whole
+// content, a band a line of text tall, and a small square, each changed every frame. Logs, for
+// each, how long its passes took to draw and to present, and how many pixels they covered, with how
+// long the window's commits took to be answered. See services/gpu-composition-proposal.md, phase 0.
+//
+// Whatever else draws meanwhile, such as the cursor or another window, is in the figures too.
+static int measureComposition() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::ChannelHandle channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+
+  int failures = 0;
+  std::vector<RecordedPass> passes;
+  auto latest = [&]() -> std::optional<uint64_t> {
+    bool read = false;
+    executor.spawn(readPasses(executor, compositor, 0, passes, read));
+    executor.run();
+    if (!read) {
+      return std::nullopt;
+    }
+    return passes.empty() ? 0 : passes.back().sequence;
+  };
+
+  desktop::window::Window window(executor);
+  auto opened = false;
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                    bool &opened) -> desktop::base::Task {
+    opened = co_await window.open("Composition timing");
+    executor.stop();
+  }(executor, window, opened));
+  executor.run();
+  if (!opened) {
+    debugf("  the window library could not open a window.\n");
+    transport.stop();
+    desktop::base::handleClose(channel);
+    return 1;
+  }
+
+  enum class Change { kWhole, kLine, kSquare };
+  constexpr int kFrames = 60;
+  const struct {
+    const char *name;
+    Change change;
+  } workloads[] = {
+      {"the whole window", Change::kWhole},
+      {"a line of text", Change::kLine},
+      {"a small square", Change::kSquare},
+  };
+
+  for (const auto &workload : workloads) {
+    auto since = latest();
+    if (!since) {
+      debugf("  the compositor did not report its passes.\n");
+      ++failures;
+      break;
+    }
+
+    std::vector<uint64_t> commits;
+    uint32_t width = 0;
+    uint32_t height = 0;
+    auto shown = true;
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
+                      Change change, std::vector<uint64_t> &commits, uint32_t &width,
+                      uint32_t &height, bool &shown) -> desktop::base::Task {
+      using Clock = std::chrono::steady_clock;
+      for (int index = 0; index < kFrames; ++index) {
+        auto frame = co_await window.acquire();
+        if (!frame.valid()) {
+          shown = false;
+          break;
+        }
+        const auto surface = frame.surface();
+        width = surface.width;
+        height = surface.height;
+        auto color = (index % 2) ? 0x00304060u : 0x00406030u;
+        for (uint32_t y = 0; y < surface.height; ++y) {
+          std::fill_n(surface.rowAt(y), surface.width, color);
+        }
+
+        // A text line at 20 logical units, and a square of 32 pixels, each moving down the window.
+        auto scale = frame.configuration().scale;
+        auto line = std::min(surface.height, desktop::window::pixelsFor(20, scale));
+        auto side = std::min({surface.width, surface.height, 32u});
+        desktop::window::Rectangle damage{0, 0, surface.width, surface.height};
+        if (change == Change::kLine) {
+          damage = {0, (index * line) % (surface.height - line + 1), surface.width, line};
+        } else if (change == Change::kSquare) {
+          damage = {(index * side) % (surface.width - side + 1),
+                    (index * side) % (surface.height - side + 1), side, side};
+        }
+
+        auto started = Clock::now();
+        auto result = co_await window.commit(std::move(frame), &damage, 1);
+        commits.push_back(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count()));
+        if (result != desktop::window::CommitResult::kPresented) {
+          // A reconfiguration redraws the next frame in full, which the library asks for anyway.
+          shown &= result == desktop::window::CommitResult::kReconfigured;
+        }
+      }
+      executor.stop();
+    }(executor, window, workload.change, commits, width, height, shown));
+    executor.run();
+    if (!shown) {
+      debugf("  the window library could not show %s.\n", workload.name);
+      ++failures;
+      continue;
+    }
+
+    bool read = false;
+    executor.spawn(readPasses(executor, compositor, *since, passes, read));
+    executor.run();
+    if (!read) {
+      debugf("  the compositor did not report its passes.\n");
+      ++failures;
+      continue;
+    }
+    std::vector<uint64_t> composite, present, pixels;
+    for (const auto &pass : passes) {
+      composite.push_back(pass.composite);
+      present.push_back(pass.present);
+      pixels.push_back(pass.pixels);
+    }
+    desktop::base::logInfo("Composition, %s of a %ux%u window, %d frames, %zu passes, min / median "
+                           "/ max:",
+                           workload.name, width, height, kFrames, passes.size());
+    desktop::base::logInfo("  drawing: %s us; presenting: %s us; pixels: %s",
+                           spread(composite).c_str(), spread(present).c_str(),
+                           spread(pixels).c_str());
+    desktop::base::logInfo("  commit answered after: %s us", spread(commits).c_str());
+  }
+
+  window.stop();
+  executor.drain();
+  window.close();
+  transport.stop();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // The pointer device class. The compositor turns its events into a cursor (see
 // services/windows.md); this checks the device.
 static desktop::base::Task pointerCaller(desktop::base::Executor &executor,
@@ -17294,6 +17483,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useWindows", useWindows)) {
+    return result;
+  }
+
+  if (auto result = runTest("measureComposition", measureComposition)) {
     return result;
   }
 

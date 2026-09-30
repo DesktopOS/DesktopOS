@@ -109,6 +109,22 @@ enum WindowRole {
   overlay @2;
 }
 
+# One composition pass: drawing the damaged rectangles, then presenting them. For measuring the
+# compositor; see services/gpu-composition-proposal.md.
+struct CompositionPass {
+  # Counts passes from 1, so a caller asks for those after the last it saw.
+  sequence @0 :UInt64;
+
+  # Drawing the damage, and presenting it: every rectangle's Display.flush round trip in turn.
+  # Nothing is presented while the display is blanked.
+  compositeMicroseconds @1 :UInt32;
+  presentMicroseconds @2 :UInt32;
+
+  # The damaged rectangles drawn, and the pixels they cover.
+  rectangles @3 :UInt32;
+  pixels @4 :UInt64;
+}
+
 # Owns the display and decides what is on screen. See services/windows.md.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
@@ -129,6 +145,10 @@ interface Compositor {
   #
   # Provided here because window channels belong to their clients, so nothing else could send this.
   closeAll @1 () -> (windows :UInt32);
+
+  # The recent composition passes after `since`, oldest first, from a record of the last 1024.
+  # Passes older than that are gone, which a gap in the sequence shows.
+  passes @2 (since :UInt64) -> (passes :List(CompositionPass));
 }
 
 interface Window {

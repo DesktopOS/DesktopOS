@@ -1,6 +1,9 @@
 # Proposal: composition on the GPU
 
-**Status: proposal, 2026-09-30. Not yet reviewed.**
+**Status: proposal, accepted 2026-09-30 with the recommendations below.**
+- Phase 0: the compositor records its passes and the suite's `measureComposition`
+  reports them (see [Measuring composition](windows.md#measuring-composition)); not yet
+  run on the laptop.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
