@@ -71,6 +71,7 @@ struct desktop_gpu {
   uint32_t blobAlignment = 0;
   uint32_t maxTimelines = 0;
   uint64_t apertureSize = 0;
+  std::vector<uint64_t> presentModifiers;
   // Reached as a display's accelerator: the display's mode. Zero otherwise.
   uint32_t displayWidth = 0;
   uint32_t displayHeight = 0;
@@ -158,6 +159,10 @@ desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channe
     gpu.blobAlignment = capabilities.results().getBlobAlignment();
     gpu.maxTimelines = capabilities.results().getMaxTimelines();
     gpu.apertureSize = capabilities.results().getApertureSize();
+    gpu.presentModifiers.clear();
+    for (auto modifier : capabilities.results().getPresentModifiers()) {
+      gpu.presentModifiers.push_back(modifier);
+    }
     co_return true;
   }
 
@@ -454,6 +459,7 @@ desktop::base::Task presentResource(desktop_gpu_resource &resource,
   request.setStride(presentation.stride);
   request.setOffset(presentation.offset);
   request.setWait(presentation.flags & DESKTOP_GPU_PRESENT_WAIT);
+  request.setModifier(presentation.modifier);
   auto presented = co_await request.send();
   okay = presented.ok();
   if (okay) {
@@ -654,6 +660,8 @@ int desktop_gpu_get_capabilities(desktop_gpu *gpu, desktop_gpu_capabilities *cap
   capabilities->blob_alignment = gpu->blobAlignment;
   capabilities->max_timelines = gpu->maxTimelines;
   capabilities->aperture_size = gpu->apertureSize;
+  capabilities->present_modifiers = gpu->presentModifiers.data();
+  capabilities->present_modifier_count = gpu->presentModifiers.size();
   return 0;
 }
 

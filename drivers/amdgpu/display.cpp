@@ -12,6 +12,8 @@
 #include <base/timer.h>
 #include <chrono>
 #include <cstring>
+#include <drm-uapi/drm_fourcc.h>
+#include <string>
 
 namespace desktop::amdgpu {
 namespace {
@@ -27,7 +29,63 @@ constexpr uint64_t kFlipWatchMicroseconds = 100000;
 // The writes are complete, and the caller may reuse its source, once they leave the processor's
 // write-combining buffers.
 void completeWrites() { asm volatile("sfence" ::: "memory"); }
+
+// How long optc1_lock waits for the timing generator to confirm its update lock.
+constexpr auto kUpdateLockTimeout = std::chrono::microseconds(100);
+
+// TILING_CONFIG's dimension type, 2D, which firmware's linear surface and amdgpu's tiled ones set.
+constexpr uint32_t kTilingDimension2d = 0x00000080;
+
+// The rows a 64K_S_X swath covers at 32 bits a pixel, as SWATH_HEIGHT's power of two: 8, the
+// height of a 256-byte block, as amdgpu's request sizing chose for Hyprland's buffers.
+constexpr uint32_t kTiledSwathHeight = 3;
+
+// Underflows are logged each time up to this many, then once for each this many more.
+constexpr uint64_t kUnderflowsLogged = 5;
+constexpr uint64_t kUnderflowLogInterval = 600;
+
+// The first pipe's registers from its surface configuration to its deadlines, which say how
+// firmware set the pipe up.
+constexpr uint32_t kHubpDumpFirst = 0x0559;
+constexpr uint32_t kHubpDumpLast = 0x05cc;
+
+uint32_t field(uint32_t value, unsigned shift, uint32_t mask) { return (value >> shift) & mask; }
+
+void dumpHubp(const Mmio &mmio) {
+  base::logInfo("The first pipe as firmware left it, from DCE register %x:", kHubpDumpFirst);
+  std::string line;
+  for (auto offset = kHubpDumpFirst; offset <= kHubpDumpLast; ++offset) {
+    char word[12];
+    snprintf(word, sizeof(word), " %08x", mmio.read(Register{Block::kDce, 2, offset, "HUBP0"}));
+    line += word;
+    if (((offset - kHubpDumpFirst) % 8 == 7) || (offset == kHubpDumpLast)) {
+      base::logInfo("  %04x:%s", offset - ((offset - kHubpDumpFirst) % 8), line.c_str());
+      line.clear();
+    }
+  }
+}
 } // namespace
+
+TiledFormat::TiledFormat(uint32_t gbAddrConfig) {
+  auto pipes = field(gbAddrConfig, kAddrNumPipesShift, 7);
+  auto banks = field(gbAddrConfig, kAddrNumBanksShift, 7);
+  auto engines = field(gbAddrConfig, kAddrNumShaderEnginesShift, 3);
+  auto pipeXorBits = std::min(pipes + engines, 8u);
+  auto bankXorBits = std::min(banks, 8u - pipeXorBits);
+  modifier = AMD_FMT_MOD | AMD_FMT_MOD_SET(TILE, AMD_FMT_MOD_TILE_GFX9_64K_S_X) |
+             AMD_FMT_MOD_SET(TILE_VERSION, AMD_FMT_MOD_TILE_VER_GFX9) |
+             AMD_FMT_MOD_SET(PIPE_XOR_BITS, pipeXorBits) |
+             AMD_FMT_MOD_SET(BANK_XOR_BITS, bankXorBits);
+
+  // The pipes and shader engines the XOR bits imply, the banks, and the rest from the GPU. The
+  // pipe interleave is GB_ADDR_CONFIG's field as it is: hubp1_program_tiling writes the size in
+  // bytes into the two-bit field, which keeps only the zero a 256-byte interleave gives.
+  auto pipesLog2 = std::min(5u, pipeXorBits);
+  addrConfig =
+      pipesLog2 | (bankXorBits << 3) | (field(gbAddrConfig, kAddrPipeInterleaveShift, 3) << 6) |
+      ((pipeXorBits - pipesLog2) << 8) | (field(gbAddrConfig, kAddrNumRbPerSeShift, 3) << 10) |
+      (field(gbAddrConfig, kAddrMaxCompressedFragsShift, 3) << 12);
+}
 
 std::optional<Scanout> Scanout::read(const Mmio &mmio, uint64_t base, uint64_t size,
                                      const char *&reason) {
@@ -58,7 +116,69 @@ std::optional<Scanout> Scanout::read(const Mmio &mmio, uint64_t base, uint64_t s
 }
 
 Presenter::Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode)
-    : executor_(executor), mmio_(mmio), mode_(mode), shown_(mode.address) {}
+    : executor_(executor), mmio_(mmio), mode_(mode), shown_(mode.address) {
+  linear_ = {mmio.read(kHubp0AddrConfig), mmio.read(kHubp0TilingConfig),
+             mmio.read(kHubp0SurfacePitch), mmio.read(kHubp0RequestSizeConfig)};
+  programmed_ = linear_;
+  dumpHubp(mmio);
+  checkUnderflow();
+}
+
+SurfaceLayout Presenter::tiled(const TiledFormat &format, uint32_t pitch) const {
+  SurfaceLayout layout = linear_;
+  layout.addrConfig = format.addrConfig;
+  layout.tilingConfig = kSwizzle64KbSX | kTilingDimension2d;
+  layout.pitch = (linear_.pitch & ~kSurfacePitchMask) | ((pitch - 1) & kSurfacePitchMask);
+  layout.requestSize = (linear_.requestSize & ~kSwathHeightMask) | kTiledSwathHeight;
+  return layout;
+}
+
+// optc1_lock, then the registers hubp1_program_surface_config and hubp1_program_size write, and
+// the address, then optc1_unlock: all take effect at the vertical update after the lock is
+// released, which is also when the flip happens.
+void Presenter::program(uint64_t address, const SurfaceLayout &layout) {
+  mmio_.write(kOtg0GlobalControl0, 0);
+  mmio_.write(kOtg0MasterUpdateLock, kOtgUpdateLock);
+  auto deadline = std::chrono::steady_clock::now() + kUpdateLockTimeout;
+  while (!(mmio_.read(kOtg0MasterUpdateLock) & kOtgUpdateLockStatus)) {
+    if (std::chrono::steady_clock::now() >= deadline) {
+      base::logWarning("The timing generator did not confirm its update lock.");
+      break;
+    }
+  }
+  mmio_.write(kHubp0AddrConfig, layout.addrConfig);
+  mmio_.write(kHubp0TilingConfig, layout.tilingConfig);
+  mmio_.write(kHubp0SurfacePitch, layout.pitch);
+  mmio_.write(kHubp0RequestSizeConfig, layout.requestSize);
+  mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
+  mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
+  mmio_.write(kOtg0MasterUpdateLock, 0);
+  programmed_ = layout;
+
+  if (layout.tiled() && !announcedTiled_) {
+    announcedTiled_ = true;
+    base::logInfo("The first pipe scans out a tiled surface: tiling %08x, address %08x, pitch "
+                  "%08x, request size %08x.",
+                  layout.tilingConfig, layout.addrConfig, layout.pitch, layout.requestSize);
+  }
+}
+
+// hubp1_get_underflow_status and hubp1_clear_underflow. The status covers everything fetched since
+// it was last cleared, so it is checked as each flip completes.
+void Presenter::checkUnderflow() {
+  auto control = mmio_.read(kHubp0Cntl);
+  if (!(control & kHubpUnderflowStatus)) {
+    return;
+  }
+  ++underflows_;
+  if ((underflows_ <= kUnderflowsLogged) || !(underflows_ % kUnderflowLogInterval)) {
+    base::logError("The first pipe underflowed showing GPU %llx, a %s surface; %llu underflows so "
+                   "far.",
+                   static_cast<unsigned long long>(shown_), shownTiled_ ? "tiled" : "linear",
+                   static_cast<unsigned long long>(underflows_));
+  }
+  mmio_.write(kHubp0Cntl, control | kHubpUnderflowClear);
+}
 
 bool Presenter::holds(const void *owner, uint64_t begin, uint64_t end) const {
   auto within = [&](uint64_t address) { return (address >= begin) && (address < end); };
@@ -66,15 +186,20 @@ bool Presenter::holds(const void *owner, uint64_t begin, uint64_t end) const {
          (pending_ && (pending_->owner == owner) && owner && within(pending_->address));
 }
 
-// The high word first: writing the low word latches the flip, as amdgpu's
-// hubp1_program_surface_flip_and_addr does.
-base::Async<bool> Presenter::show(uint64_t address, const void *owner, std::function<void()> done) {
+// In the layout the pipe already has, the address alone: the high word first, since writing the
+// low word latches the flip, as amdgpu's hubp1_program_surface_flip_and_addr does.
+base::Async<bool> Presenter::show(uint64_t address, const SurfaceLayout &layout, const void *owner,
+                                  std::function<void()> done) {
   while (pending_) {
     co_await settled_.wait();
   }
-  pending_ = Flip{address, owner, std::move(done)};
-  mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
-  mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
+  pending_ = Flip{address, layout.tiled(), owner, std::move(done)};
+  if (layout == programmed_) {
+    mmio_.write(kHubp0SurfaceAddressHigh, static_cast<uint32_t>(address >> 32));
+    mmio_.write(kHubp0SurfaceAddress, static_cast<uint32_t>(address));
+  } else {
+    program(address, layout);
+  }
   executor_.spawn(watch(flips_));
   co_return true;
 }
@@ -83,14 +208,14 @@ base::Async<bool> Presenter::showSurface() {
   if (pending_ ? (pending_->address == mode_.address) : (shown_ == mode_.address)) {
     co_return true;
   }
-  co_return co_await show(mode_.address, nullptr, {});
+  co_return co_await show(mode_.address, linear_, nullptr, {});
 }
 
 base::Async<bool> Presenter::release(const void *owner, uint64_t begin, uint64_t end) {
   if (!holds(owner, begin, end)) {
     co_return true;
   }
-  co_await show(mode_.address, nullptr, {});
+  co_await show(mode_.address, linear_, nullptr, {});
   while (pending_ || holds(owner, begin, end)) {
     co_await settled_.wait();
   }
@@ -103,8 +228,10 @@ void Presenter::flipped() {
   }
   auto flip = std::move(*pending_);
   pending_.reset();
+  checkUnderflow();
   ++flips_;
   shown_ = flip.address;
+  shownTiled_ = flip.tiled;
   shownOwner_ = flip.owner;
   settled_.wake(executor_);
   if (flip.done) {

@@ -16,14 +16,16 @@ enum GpuProtocol {
 # device resource identifiers stay in the rendering library and driver that own them.
 interface Gpu {
   # The protocol the device speaks, its capset, and the host-visible aperture available for blob
-  # mappings.
+  # mappings. `presentModifiers` are the DRM format modifiers GpuResource.present accepts besides
+  # linear, most preferred first: layouts the display can scan out directly.
   capabilities @0 () -> (device :Text,
                          capsetVersion :UInt32,
                          capset :Data,
                          apertureSize :UInt64,
                          blobAlignment :UInt32,
                          maxTimelines :UInt32,
-                         protocol :GpuProtocol);
+                         protocol :GpuProtocol,
+                         presentModifiers :List(UInt64));
 
   # One rendering context. `timelines` includes timeline zero, which both protocols reserve for
   # work done off the GPU's rings. Context and resource channels are capabilities, not numeric
@@ -77,8 +79,10 @@ interface GpuResource {
   # blob is on the screen; whatever was shown before it is then no longer read. The blob must hold
   # finished pixels when this is called. With `wait`, it answers only once the blob is on the
   # screen, for a caller that cannot read the progress page of the context that made it.
+  # `modifier` is the blob's layout as a DRM format modifier: zero, DRM_FORMAT_MOD_LINEAR, or one
+  # of the GPU's presentModifiers.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
-              stride :UInt32, offset :UInt32, wait :Bool)
+              stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64)
           -> (completion :UInt64, timeline :UInt32);
 
   # Permanently closes the resource, for every channel to it. Closing the last channel has the same

@@ -25,6 +25,10 @@ typedef struct desktop_gpu_capabilities {
   uint32_t blob_alignment;
   uint32_t max_timelines;
   uint64_t aperture_size;
+  // The DRM format modifiers desktop_gpu_resource_present accepts besides linear, most preferred
+  // first. Valid until the GPU is closed.
+  const uint64_t *present_modifiers;
+  size_t present_modifier_count;
 } desktop_gpu_capabilities;
 
 // The first GPU speaking `protocol`, a DESKTOP_GPU_PROTOCOL_* value: each `gpu/*` device, then the
@@ -94,8 +98,9 @@ Export desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu *gpu, int d
 // of the context that made it, as with an import.
 #define DESKTOP_GPU_PRESENT_WAIT 1
 
-// One packed plane of `height` rows of `width` pixels, `stride` bytes apart, from `offset` bytes
-// into the resource, and DESKTOP_GPU_PRESENT_* flags.
+// One plane of `height` rows of `width` pixels, `stride` bytes apart, from `offset` bytes into the
+// resource, DESKTOP_GPU_PRESENT_* flags, and its layout as a DRM format modifier: zero for linear,
+// or one of the GPU's present_modifiers.
 typedef struct desktop_gpu_presentation {
   uint32_t width;
   uint32_t height;
@@ -103,6 +108,7 @@ typedef struct desktop_gpu_presentation {
   uint32_t stride;
   uint32_t offset;
   uint32_t flags;
+  uint64_t modifier;
 } desktop_gpu_presentation;
 
 // Shows the resource on the display whose GPU this is. The pixels must be finished. With

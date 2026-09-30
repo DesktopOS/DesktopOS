@@ -154,12 +154,21 @@ inline constexpr Register kHubp0SurfaceConfig{Block::kDce, 2, 0x0559,
                                               "HUBP0_DCSURF_SURFACE_CONFIG"};
 inline constexpr uint32_t kSurfacePixelFormatMask = 0x0000007f;
 inline constexpr uint32_t kSurfaceFormatArgb8888 = 8;
+inline constexpr Register kHubp0AddrConfig{Block::kDce, 2, 0x055a, "HUBP0_DCSURF_ADDR_CONFIG"};
 inline constexpr Register kHubp0TilingConfig{Block::kDce, 2, 0x055b, "HUBP0_DCSURF_TILING_CONFIG"};
 inline constexpr uint32_t kTilingSwModeMask = 0x0000001f;
+// GFX9's swizzle modes by number (AddrSwizzleMode): 25 is 64 KB blocks, standard, XOR-ed.
+inline constexpr uint32_t kSwizzle64KbSX = 25;
+inline constexpr Register kHubp0RequestSizeConfig{Block::kDce, 2, 0x0564,
+                                                  "HUBP0_DCHUBP_REQ_SIZE_CONFIG"};
+// The rows the pipe fetches at a time, as a power of two.
+inline constexpr uint32_t kSwathHeightMask = 0x00000007;
 inline constexpr Register kHubp0Cntl{Block::kDce, 2, 0x0566, "HUBP0_DCHUBP_CNTL"};
 inline constexpr uint32_t kHubpBlankEnable = 0x00000001;
 inline constexpr uint32_t kHubpNoOutstandingRequest = 0x00000002;
 inline constexpr uint32_t kHubpTtuDisable = 0x00001000;
+inline constexpr uint32_t kHubpUnderflowStatus = 0x10000000;
+inline constexpr uint32_t kHubpUnderflowClear = 0x80000000;
 inline constexpr Register kHubp0SurfacePitch{Block::kDce, 2, 0x057b,
                                              "HUBPREQ0_DCSURF_SURFACE_PITCH"};
 inline constexpr uint32_t kSurfacePitchMask = 0x00003fff;
@@ -175,6 +184,15 @@ inline constexpr Register kHubp0FlipInterrupt{Block::kDce, 2, 0x0592,
 inline constexpr uint32_t kFlipInterruptEnable = 0x00000001;
 inline constexpr uint32_t kFlipInterruptClear = 0x00000100;
 inline constexpr uint32_t kFlipOccurred = 0x00010000;
+
+// The first timing generator's update lock: while held, the double-buffered registers of the pipes
+// it drives keep their current values, and all take the new ones at the vertical update after it
+// is released. GLOBAL_CONTROL0 selects which generator the lock follows.
+inline constexpr Register kOtg0MasterUpdateLock{Block::kDce, 2, 0x1b8d,
+                                                "OTG0_OTG_MASTER_UPDATE_LOCK"};
+inline constexpr uint32_t kOtgUpdateLock = 0x00000001;
+inline constexpr uint32_t kOtgUpdateLockStatus = 0x00000100;
+inline constexpr Register kOtg0GlobalControl0{Block::kDce, 2, 0x1b92, "OTG0_OTG_GLOBAL_CONTROL0"};
 
 // NBIO 7.0 (nbio_7_0_offset.h, nbio_7_0_sh_mask.h).
 inline constexpr Register kRccConfigMemsize{Block::kNbio, 2, 0x00c3, "RCC_CONFIG_MEMSIZE"};
@@ -195,6 +213,14 @@ inline constexpr Register kGrbmStatus2{Block::kGc, 0, 0x0002, "GRBM_STATUS2"};
 inline constexpr Register kCpMeCntl{Block::kGc, 0, 0x01b6, "CP_ME_CNTL"};
 inline constexpr Register kCpMecCntl{Block::kGc, 0, 0x008d, "CP_MEC_CNTL"};
 inline constexpr Register kGbAddrConfig{Block::kGc, 0, 0x063e, "GB_ADDR_CONFIG"};
+// Its fields (gc_9_1_sh_mask.h), each the log2 of a count, which the display's ADDR_CONFIG and the
+// tiled layout's DRM format modifier are derived from.
+inline constexpr unsigned kAddrNumPipesShift = 0;
+inline constexpr unsigned kAddrPipeInterleaveShift = 3;
+inline constexpr unsigned kAddrMaxCompressedFragsShift = 6;
+inline constexpr unsigned kAddrNumBanksShift = 12;
+inline constexpr unsigned kAddrNumShaderEnginesShift = 19;
+inline constexpr unsigned kAddrNumRbPerSeShift = 26;
 inline constexpr Register kGcMcVmFbOffset{Block::kGc, 0, 0x096b, "MC_VM_FB_OFFSET"};
 inline constexpr Register kRlcCntl{Block::kGc, 1, 0x4c00, "RLC_CNTL"};
 // Which MEC queue is the kernel interface queue: its queue, pipe and micro engine in the low

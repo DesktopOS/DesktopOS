@@ -19,6 +19,8 @@
   it on the GPU in a median of 4.96 ms at the 200 MHz graphics clock the SMU keeps for
   that load, where filling the linear image takes three times as long as a tiled one; see the
   [drawing library](../library/drawing/README.md#presenting).
+- Tiled scanout: in progress; see the
+  [amendment](#amendment-tiled-scanout).
 
 Step 8 of the
 [AMD GPU bring-up](amdgpu/README.md#proposed-bring-up). RADV draws on the laptop, and
@@ -159,11 +161,67 @@ proposal is a DesktopOS equivalent of a dma-buf:
 The same descriptors are how clients' GPU buffers would later reach the compositor, so
 this is not only for the WSI.
 
+## Amendment: tiled scanout
+
+**Accepted 2026-09-29: scan out GFX9's tiled layout. The design below is the proposal's.**
+
+Linear scanout, decided [below](#decisions), costs the GPU about three times over to fill
+the screen: on the laptop at the same 200 MHz clock, clearing the 1920x1080 swapchain
+image took 2.67 ms, and a surface in the GPU's own tiled layout 0.83 ms (see the
+[drawing library](../library/drawing/README.md#presenting)).
+
+**What Linux does.** In the laptop trace, Hyprland's buffers were GFX9's `64K_S_X`
+swizzle (`TILING_CONFIG` 0x99: mode 25, 2D) with `ADDR_CONFIG` 0x1402, derived from
+`GB_ADDR_CONFIG` (4 pipes, one shader engine, 2 render backends), and DCC compression
+through a second, display-shaped copy of the metadata that RADV retiles each frame.
+amdgpu split the screen across two pipes, HUBP 0 and HUBP 3, each fetching a
+960-pixel-wide half, and changed a pipe's layout only inside the OTG master update lock,
+so every double-buffered register took effect at the same vertical update. Between
+linear and tiled, the pipe's request size changed only in `SWATH_HEIGHT` (1 row to 8);
+its delivery deadlines changed too, but for half-width pipes with DCC, so those values
+do not carry over to firmware's single full-width pipe.
+
+**Proposal.**
+
+1. **One tiled layout, without DCC.** The DRM format modifier for `64K_S_X` on GFX9,
+   with the pipe and bank XOR bits both amdgpu's display code and Mesa's `ac_surface`
+   derive from `GB_ADDR_CONFIG` (2 and 0 on the laptop), which RADV can render and
+   Linux scans out on Raven. Linear stays accepted.
+2. **The Gpu interface carries layouts.** `Gpu.capabilities` lists the modifiers
+   `GpuResource.present` accepts besides linear, most preferred first, and `present`
+   takes the buffer's modifier, zero being `DRM_FORMAT_MOD_LINEAR`. VirtioGpu lists
+   none and refuses any but linear. They belong beside `present` rather than in
+   `Display.mode`, which answers before the GPU is up and `GB_ADDR_CONFIG` is final.
+3. **The driver changes layout under the lock.** A present whose layout or pitch
+   differs from the pipe's takes the OTG master update lock, writes `ADDR_CONFIG`,
+   `TILING_CONFIG`, the pitch (in pixels less one, as amdgpu writes it for both
+   layouts), `SWATH_HEIGHT` and the address, and releases it. Flipping back to the CPU
+   surface restores firmware's values the same way. A present in the pipe's current
+   layout is the address writes alone, as now. Firmware's delivery deadlines are kept;
+   `HUBP_UNDERFLOW_STATUS` is checked as each flip completes, and an underflow is logged
+   and cleared.
+4. **The WSI offers both.** Swapchain images are created with the display's modifiers
+   and linear, RADV chooses the first it can render in its own order of preference,
+   and the chosen modifier goes with each present.
+
+Not proposed: DCC, which on Raven needs RADV's per-frame retile to a displayable copy;
+splitting the screen across two pipes; and computing deadlines with amdgpu's display
+mode library, which modesetting would need anyway.
+
+**Risks.** Firmware's deadlines were computed for a linear surface fetched a row at a
+time. With 8-row swaths the pipe needs more data sooner at the top of each frame, and if
+firmware's prefetch window is too short, the top rows underflow. The underflow check
+says whether they do; if they do, the next step is the display mode library's values
+for this one mode. The pitch semantics for linear surfaces are also still unexplained
+(firmware wrote 0x780 and amdgpu 0x77f for the same 1920-pixel rows, and both display
+correctly); tiled surfaces follow amdgpu.
+
 ## Decisions
 
 Made in review on 2026-09-29, each as recommended below: AmdGpu becomes the `display`
 driver; CPU flushes go to firmware's scanout; Vulkan presents through a Mesa WSI
-backend; and scanout accepts linear buffers only.
+backend; and scanout accepts linear buffers only, which the
+[tiled scanout amendment](#amendment-tiled-scanout) later extended.
 
 ## Questions for review
 
@@ -177,6 +235,7 @@ backend; and scanout accepts linear buffers only.
    in phase 1 but makes the first screen depend on it.
 3. **Tiling.** Recommended: linear only. DCN 1.0 also scans out GFX9's tiled layouts,
    which render faster, but the WSI would then have to agree layouts with RADV.
+   Superseded by the [tiled scanout amendment](#amendment-tiled-scanout).
 4. **Presenting without the WSI.** Recommended: the WSI. A DesktopOS entry point that
    hands back the blob behind a `VkDeviceMemory` would be quicker to write, but every
    Vulkan client would then need DesktopOS-specific code to present.

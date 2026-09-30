@@ -42,16 +42,52 @@ struct Scanout {
   size_t bytes() const { return size_t{pitch} * height * 4; }
 };
 
+// How the first pipe reads a surface: the registers that describe its layout. Changing them takes
+// the timing generator's update lock, so they change with the address at one vertical update.
+struct SurfaceLayout {
+  uint32_t addrConfig = 0;
+  uint32_t tilingConfig = 0;
+  uint32_t pitch = 0;       // SURFACE_PITCH as written.
+  uint32_t requestSize = 0; // DCHUBP_REQ_SIZE_CONFIG.
+
+  bool tiled() const { return tilingConfig & kTilingSwModeMask; }
+  bool operator==(const SurfaceLayout &) const = default;
+};
+
+// GFX9's 64K_S_X layout, the one tiled layout the first pipe takes, for a GPU whose
+// GB_ADDR_CONFIG is `gbAddrConfig`: its DRM format modifier, with the pipe and bank XOR bits
+// amdgpu_dm's add_gfx9_modifiers and Mesa's ac_get_supported_modifiers both derive, and the
+// display's ADDR_CONFIG for it, as fill_gfx9_tiling_info_from_modifier and hubp1_program_tiling
+// derive that. No DCC. See the tiled scanout amendment in drivers/presentation-proposal.md.
+struct TiledFormat {
+  uint64_t modifier = 0;
+  uint32_t addrConfig = 0;
+
+  explicit TiledFormat(uint32_t gbAddrConfig);
+
+  // 64 KB blocks of 128x128 pixels at 32 bits: a surface is whole blocks, and starts on one.
+  static constexpr uint32_t kBlockPixels = 128;
+  static constexpr uint64_t kBlockBytes = 64 * 1024;
+};
+
 // What the first pipe shows: the CPU surface Display draws into, or a buffer a client presented.
 // One flip is in flight at a time. It is written, the pipe takes it at the next vertical sync, and
 // it completes when the flip interrupt arrives, which calls flipped(). A buffer the pipe has
 // flipped away from is no longer read. See drivers/presentation-proposal.md.
 class Presenter {
 public:
-  // The pipe starts showing `mode`'s surface, which is the CPU surface.
+  // The pipe starts showing `mode`'s surface, which is the CPU surface, in firmware's layout.
   Presenter(base::Executor &executor, const Mmio &mmio, Scanout mode);
 
   const Scanout &mode() const { return mode_; }
+
+  // Firmware's layout, which the CPU surface and linear buffers of its pitch are shown in.
+  const SurfaceLayout &linear() const { return linear_; }
+
+  // `format`'s layout for a surface `pitch` pixels to a row: firmware's, with the swizzle, the
+  // tiling configuration and pitch amdgpu wrote for Hyprland's buffers in the laptop trace, and
+  // rows fetched 8 at a time, a 256-byte block's height. Firmware's delivery deadlines stay.
+  SurfaceLayout tiled(const TiledFormat &format, uint32_t pitch) const;
 
   // While blanked, presenting is refused; Display.blank sets it.
   bool blanked() const { return blanked_; }
@@ -59,7 +95,8 @@ public:
 
   // Flips to `address` once any flip in flight has completed, and returns once it is written.
   // `done` runs when it completes. `owner` names whose buffer it is, for release(). Always true.
-  base::Async<bool> show(uint64_t address, const void *owner, std::function<void()> done);
+  base::Async<bool> show(uint64_t address, const SurfaceLayout &layout, const void *owner,
+                         std::function<void()> done);
 
   // Flips back to the CPU surface unless it is shown or on its way. Always true.
   base::Async<bool> showSurface();
@@ -74,17 +111,26 @@ public:
 private:
   struct Flip {
     uint64_t address;
+    bool tiled;
     const void *owner;
     std::function<void()> done;
   };
 
   bool holds(const void *owner, uint64_t begin, uint64_t end) const;
   base::Task watch(uint64_t generation);
+  void program(uint64_t address, const SurfaceLayout &layout);
+  void checkUnderflow();
 
   base::Executor &executor_;
   const Mmio &mmio_;
   Scanout mode_;
+  SurfaceLayout linear_;
+  // What the registers hold, which the pipe reads from the next vertical update.
+  SurfaceLayout programmed_;
+  uint64_t underflows_ = 0;
+  bool announcedTiled_ = false;
   uint64_t shown_;
+  bool shownTiled_ = false;
   const void *shownOwner_ = nullptr;
   std::optional<Flip> pending_;
   uint64_t flips_ = 0;

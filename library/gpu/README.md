@@ -38,7 +38,9 @@ returns the timeline its completion is on: zero when the resource is already on 
 screen, as VirtioGpu's is, and otherwise one `desktop_gpu_completed` reports, as the
 AMD driver's flips are. With `DESKTOP_GPU_PRESENT_WAIT` it returns only once the
 resource is on the screen, for a caller that cannot read the progress page of the context
-that made it, as with an import.
+that made it, as with an import. The presentation names the resource's layout as a DRM
+format modifier: linear, which every presenting GPU takes, or one of the
+`present_modifiers` its capabilities list, as the AMD driver's GFX9 tiled layout is.
 
 Mapped resources are bounded pageset views carrying the cache mode selected by
 the driver. The library releases its virtual mapping before asking the driver to

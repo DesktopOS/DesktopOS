@@ -1069,8 +1069,9 @@ public:
     auto height = context.params().getHeight();
     auto stride = context.params().getStride();
     auto offset = context.params().getOffset();
-    if (!width || !height || (stride < width * kBytesPerPixel) || (offset > size_) ||
-        (static_cast<uint64_t>(stride) * height > size_ - offset)) {
+    // Only linear: a virtio-gpu scanout has no other layout.
+    if (context.params().getModifier() || !width || !height || (stride < width * kBytesPerPixel) ||
+        (offset > size_) || (static_cast<uint64_t>(stride) * height > size_ - offset)) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }

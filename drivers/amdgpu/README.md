@@ -244,8 +244,14 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       `CS_QUERY_FENCE_STATUS` (answered without waiting out its timeout) complete the set.
 
     A `GpuResource`'s `present` flips the display to a frame buffer blob that holds the
-    display's mode (its size, 32-bit B8G8R8X8 or B8G8R8A8, firmware's pitch, from a
-    256-byte-aligned offset) at the next vertical sync. It answers once the flip is
+    display's mode (its size, 32-bit B8G8R8X8 or B8G8R8A8) at the next vertical sync:
+    linear with firmware's pitch from a 256-byte-aligned offset, or in GFX9's `64K_S_X`
+    layout, the one DRM format modifier `capabilities` offers, in whole 64 KB tiles from a
+    tile boundary. A present in a layout the pipe does not have writes the pipe's layout
+    registers and the address under the timing generator's update lock, so both change at
+    one vertical update, and every flip checks the pipe's underflow status, logging an
+    underflow. See the [tiled scanout amendment](../presentation-proposal.md#amendment-tiled-scanout).
+    At bind the driver logs the pipe's registers as firmware left them. It answers once the flip is
     written; its completion is on timeline 3 and is reached when the flip interrupt says the
     blob is on the screen. One flip is in flight at a time, so a present made while another
     is waiting waits for it. `Display.flush` flips back to the CPU surface, and a blob, or

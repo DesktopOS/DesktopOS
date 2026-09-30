@@ -12,6 +12,7 @@
 #include <algorithm>
 #include <base/channel.h>
 #include <base/log.h>
+#include <drm-uapi/drm_fourcc.h>
 #include <exception>
 #include <gpu.capnp.h>
 
@@ -70,6 +71,8 @@ public:
 
   // What the display shows, which the context's buffers can be presented to.
   Presenter *presenter() { return server_.device_.presenter; }
+
+  const DeviceInfo &info() const { return server_.device_.info; }
 
   base::Executor &executor() { return server_.device_.executor; }
 
@@ -196,9 +199,10 @@ public:
   }
 
   // Flips the display to this buffer; see drivers/presentation-proposal.md. It must be frame
-  // buffer memory holding the display's mode: its size, 32-bit pixels with firmware's pitch, from
-  // an offset the display engine can start at. The completion is on kPresentTimeline, and is
-  // reached when the buffer is on the screen.
+  // buffer memory holding the display's mode: its size and 32-bit pixels, either linear with
+  // firmware's pitch from an offset the display engine can start at, or in the tiled layout
+  // TiledFormat names, whole 64 KB blocks from a block boundary. The completion is on
+  // kPresentTimeline, and is reached when the buffer is on the screen.
   base::rpc::Handled present(PresentContext context) override {
     auto *native = owner_.native();
     auto *presenter = owner_.presenter();
@@ -215,11 +219,29 @@ public:
       co_return;
     }
     const auto &mode = presenter->mode();
-    if ((request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
-        (request.getStride() != mode.pitch * 4) ||
+    auto stride = request.getStride();
+    auto modifier = request.getModifier();
+    TiledFormat tiled(owner_.info().facts().gbAddrConfig);
+    auto layout = presenter->linear();
+    auto alignment = kSurfaceAlignment;
+    auto bytes = uint64_t{mode.bytes()};
+    auto sized = stride == mode.pitch * 4;
+    if (modifier == tiled.modifier) {
+      auto pitch = stride / 4;
+      auto rows = (uint64_t{mode.height} + TiledFormat::kBlockPixels - 1) /
+                  TiledFormat::kBlockPixels * TiledFormat::kBlockPixels;
+      layout = presenter->tiled(tiled, pitch);
+      alignment = TiledFormat::kBlockBytes;
+      bytes = uint64_t{stride} * rows;
+      sized = !(stride % 4) && (pitch >= mode.width) && (pitch <= kSurfacePitchMask + 1) &&
+              !(pitch % TiledFormat::kBlockPixels);
+    } else if (modifier != DRM_FORMAT_MOD_LINEAR) {
+      sized = false;
+    }
+    if (!sized || (request.getWidth() != mode.width) || (request.getHeight() != mode.height) ||
         ((format != kFormatB8G8R8A8) && (format != kFormatB8G8R8X8)) ||
-        (offset % kSurfaceAlignment) || (offset > object_->buffer->size()) ||
-        (mode.bytes() > object_->buffer->size() - offset)) {
+        ((object_->buffer->gpu() + offset) % alignment) || (offset > object_->buffer->size()) ||
+        (bytes > object_->buffer->size() - offset)) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -239,7 +261,7 @@ public:
     auto &executor = owner_.executor();
     auto &vm = native->vm();
     auto sequence = vm.nextSequence(kPresentTimeline);
-    co_await presenter->show(object_->buffer->gpu() + offset, &vm,
+    co_await presenter->show(object_->buffer->gpu() + offset, layout, &vm,
                              [&vm, sequence, shown, &executor] {
                                vm.complete(kPresentTimeline, sequence);
                                shown->done = true;
@@ -404,6 +426,10 @@ base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
   context.results().setApertureSize(std::min(device_.limits.vram, device_.heap.size()));
   context.results().setBlobAlignment(kBlobAlignment);
   context.results().setMaxTimelines(kTimelines);
+  if (device_.presenter) {
+    context.results().initPresentModifiers(1).set(
+        0, TiledFormat(device_.info.facts().gbAddrConfig).modifier);
+  }
   context.reply();
   co_return;
 }

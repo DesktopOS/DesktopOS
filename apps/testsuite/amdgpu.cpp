@@ -176,12 +176,12 @@ struct Bo {
 };
 
 bool makeBuffer(Client &client, desktop_gpu_context *context, uint32_t blobId, uint32_t heap,
-                Bo &bo, uint64_t size = kBufferSize) {
+                Bo &bo, uint64_t size = kBufferSize, uint64_t alignment = 4096) {
   amdgpu_ccmd_gem_new_req request{};
   request.hdr.cmd = AMDGPU_CCMD_GEM_NEW;
   request.blob_id = blobId;
   request.r.alloc_size = size;
-  request.r.phys_alignment = 4096;
+  request.r.phys_alignment = alignment;
   request.r.preferred_heap = heap;
   request.r.flags = AMDGPU_GEM_CREATE_CPU_ACCESS_REQUIRED;
   if (!client.send(request.hdr, sizeof(request))) {
@@ -489,7 +489,8 @@ int testAmdGpuNative() {
 // Presents frame buffer memory on the display the AMD GPU drives, as a client presenting its own
 // frames would: two buffers of the display's mode, filled red and blue through their mappings,
 // shown in turn. Each presentation must complete on the timeline present names, one flip at a time,
-// so completions come a frame apart; a buffer of the wrong size is refused; and destroying the
+// so completions come a frame apart; a buffer of the wrong size is refused; a green buffer in the
+// GPU's tiled layout is shown, and one whose rows are not whole tiles refused; and destroying the
 // buffers returns the screen to the CPU surface. Only where the GPU presents: elsewhere it finds
 // none and passes. See drivers/presentation-proposal.md.
 int testAmdGpuPresentation(uint32_t width, uint32_t height) {
@@ -521,6 +522,7 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
   uint32_t stride = width * 4;
   uint64_t size = (uint64_t{stride} * height + 4095) & ~uint64_t{4095};
   Bo buffers[2];
+  Bo tiled;
   const uint32_t colors[2] = {0x00c00000, 0x000000c0};
   if (check(makeBuffer(client, context, 1, AMDGPU_GEM_DOMAIN_VRAM, buffers[0], size) &&
                 makeBuffer(client, context, 2, AMDGPU_GEM_DOMAIN_VRAM, buffers[1], size),
@@ -579,6 +581,38 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     base::logInfo("amdgpu presentation: %zu flips on timeline %u, us from each to the next:%s.",
                   intervals.size(), timeline, list.c_str());
 
+    // The tiled layout the GPU offers: 64 KB tiles of 128x128 pixels, which a solid color fills
+    // the same whatever the order of pixels within them.
+    constexpr uint32_t kTile = 128;
+    uint32_t tiledStride = (width + kTile - 1) / kTile * kTile * 4;
+    uint64_t tiledSize = uint64_t{tiledStride} * ((height + kTile - 1) / kTile * kTile);
+    if (check(capabilities.present_modifier_count > 0, "the GPU offers no tiled layout") &&
+        check(makeBuffer(client, context, 3, AMDGPU_GEM_DOMAIN_VRAM, tiled, tiledSize, 65536),
+              "GEM_NEW and createBlob did not make the tiled buffer")) {
+      auto *pixels = reinterpret_cast<volatile uint32_t *>(tiled.cpu);
+      for (uint64_t pixel = 0; pixel < tiledSize / 4; ++pixel) {
+        pixels[pixel] = 0x0000c000;
+      }
+      std::atomic_thread_fence(std::memory_order_seq_cst);
+
+      auto modifier = capabilities.present_modifiers[0];
+      desktop_gpu_presentation ragged{
+          width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, tiledStride + 4, 0, 0, modifier};
+      check(desktop_gpu_resource_present(tiled.resource, &ragged, &timeline, &completion) != 0,
+            "a tiled buffer whose rows are not whole tiles was presented");
+      desktop_gpu_presentation shown{width,       height, DESKTOP_GPU_FORMAT_B8G8R8X8,
+                                     tiledStride, 0,      DESKTOP_GPU_PRESENT_WAIT,
+                                     modifier};
+      auto start = Clock::now();
+      check(desktop_gpu_resource_present(tiled.resource, &shown, &timeline, &completion) == 0,
+            "a tiled buffer could not be presented");
+      auto waited =
+          std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+      base::logInfo("amdgpu presentation: a tiled buffer (modifier %016llx) was on the screen %lld "
+                    "us after presenting it.",
+                    static_cast<unsigned long long>(modifier), static_cast<long long>(waited));
+    }
+
     // The red buffer again, through a descriptor that stands for it, as a dma-buf does: exported,
     // imported through the GPU of the display rather than the context, and presented through the
     // import, waiting for it to be on the screen, as the Vulkan window-system code does. Closing
@@ -616,6 +650,7 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
   // Destroying a buffer on the screen puts the CPU surface back first.
   desktop_gpu_resource_destroy(buffers[0].resource);
   desktop_gpu_resource_destroy(buffers[1].resource);
+  desktop_gpu_resource_destroy(tiled.resource);
   client.stop();
   desktop_gpu_context_destroy(context);
   desktop_gpu_close(gpu);
