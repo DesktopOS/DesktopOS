@@ -665,7 +665,10 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
       (pCreateInfo->imageExtent.height != wsi->height) || !wsi_device->supports_modifiers)
     return VK_ERROR_INITIALIZATION_FAILED;
 
-  uint32_t count = MAX2(pCreateInfo->minImageCount, 2);
+  /* At least the three the surface reports as its minimum, even for an application asking for
+   * fewer, which Vulkan does not allow: with two, an acquire waits for every present to reach the
+   * screen. */
+  uint32_t count = MAX2(pCreateInfo->minImageCount, 3);
   struct wsi_desktop_swapchain *chain =
       vk_zalloc(pAllocator, sizeof(*chain) + count * sizeof(chain->images[0]), 8,
                 VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);

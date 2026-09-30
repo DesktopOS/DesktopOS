@@ -112,9 +112,12 @@ int present(VkInstance instance, VkPhysicalDevice physical, VkSurfaceKHR surface
   VkQueue queue;
   getQueue(device, family, 0, &queue);
 
+  // As few images as the surface allows.
+  VkSurfaceCapabilitiesKHR capabilities{};
+  VK_LOOKUP(instance, vkGetPhysicalDeviceSurfaceCapabilitiesKHR)(physical, surface, &capabilities);
   VkSwapchainCreateInfoKHR swapchainInfo{.sType = VK_STRUCTURE_TYPE_SWAPCHAIN_CREATE_INFO_KHR,
                                          .surface = surface,
-                                         .minImageCount = 2,
+                                         .minImageCount = std::max(capabilities.minImageCount, 2u),
                                          .imageFormat = VK_FORMAT_B8G8R8A8_UNORM,
                                          .imageColorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR,
                                          .imageExtent = extent,
