@@ -10,15 +10,10 @@
 - Phase 2: done. `drawing::VulkanSharedImage` and libgpu's `desktop_gpu_resource_pages`
   make a window buffer the GPU samples in place. The suite's shared image check passes on
   the laptop; see [Sampling shared images](#sampling-shared-images).
-- Phase 3: the GPU backend is in (see [Backends](windows.md#backends)): startup selection,
-  shared buffers from `acquire`, buffer-age damage, synchronous presents and the fallback.
-  On the laptop (kept logs of 2026-09-30) the suite passes with the compositor on the GPU.
-  With buffer-age damage working, a 32-pixel square drew 2,048 pixels in 157 us on the GPU,
-  and a line of text 75,840 pixels in 242 us. Each commit was answered after a median of
-  15.8 ms, one frame. A whole window took 1.2 ms on the GPU. A whole-screen redraw took
-  20.7 ms, so its present missed a frame and took 32.6 ms. That redraw draws the frames'
-  icons and the cursor, which are paths. The compositor now draws paths from an atlas
-  instead of multisampling; the laptop has not measured it yet.
+- Phase 3: done. The laptop composes on the GPU (see [Backends](windows.md#backends)):
+  startup selection, shared buffers from `acquire`, buffer-age damage, synchronous presents
+  and the fallback. Its figures are under [The GPU backend](#the-gpu-backend). Question 2,
+  blocking on the flip, is the next decision.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -111,6 +106,35 @@ What this means for the backends:
 - **What the GPU does buy** is compositor CPU time for large damage, linear resampling
   (question 4), and frames that change only on the flip. None of these has been measured
   on the CPU side yet.
+
+## The GPU backend
+
+`measureComposition` on the laptop with the compositor on the GPU, in the same
+configuration as [the CPU baseline](#the-cpu-baseline) (kept log of 2026-09-30, graphics
+clock at 200 MHz). "Drawing" is recording on the CPU. "Presenting" is from submitting to the
+image being on the screen, and the GPU time is the frame's own. Medians:
+
+| Workload | Pixels | Drawing | GPU | Presenting | Answered after | CPU path answered after |
+| --- | ---: | ---: | ---: | ---: | ---: | ---: |
+| The whole window | 974,544 | 124 us | 1,260 us | 15,589 us | 15,839 us | 2,236 us |
+| A line of text | 75,840 | 165 us | 242 us | 15,553 us | 15,844 us | 194 us |
+| A 32-pixel square | 2,048 | 166 us | 156 us | 15,553 us | 15,843 us | 145 us |
+| The whole screen | 2,073,600 | 1,000 us | 2,223 us | 15,529 us | 16,632 us | 3,814 us |
+| `ui-demo`, 120 frames | 13,312 | 73 us | 164 us | 5,903 us | — | — |
+
+A line or a square draws twice its own pixels, since each is drawn once where it changed
+and once as the other swapchain image's catch-up. The compositor's CPU time for a
+whole-screen redraw fell from 3.8 ms (drawing and flushing) to 1.0 ms of recording.
+That is the work taken off the CPU. The GPU drew the whole screen in 2.2 ms.
+
+Every commit now waits for the flip, about a frame, where the CPU path answered a small
+one in under 0.2 ms. A client drawing flat out runs at the display's rate; `ui-demo`'s
+commits took a mean of 5.3 ms against 0.2 ms on the CPU. That is question 2.
+
+The first whole-screen redraw on the GPU took 20.7 ms, with Graphite multisampling
+paths: a pass that drew the frames' icons and the cursor rendered the whole screen
+multisampled. Drawing paths from an atlas instead (`VulkanContext::Paths::kAtlas`)
+brought it to 2.2 ms.
 
 ## Proposal
 
