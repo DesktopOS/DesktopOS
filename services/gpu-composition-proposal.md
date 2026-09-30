@@ -1,10 +1,9 @@
 # Proposal: composition on the GPU
 
 **Status: proposal, accepted 2026-09-30 with the recommendations below.**
-- Phase 0: the compositor records its passes, and the suite's `measureComposition`
-  reports them (see [Measuring composition](windows.md#measuring-composition)). The
-  laptop's figures for a window's commits are under [The CPU baseline](#the-cpu-baseline).
-  Its full-screen redraw and `ui-demo` workloads have run only under QEMU so far.
+- Phase 0: done. The compositor records its passes, the suite's `measureComposition`
+  reports them (see [Measuring composition](windows.md#measuring-composition)), and the
+  laptop's figures are under [The CPU baseline](#the-cpu-baseline).
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -43,36 +42,39 @@ later proposal.
 ## The CPU baseline
 
 `measureComposition` in the x86_64 test build on the laptop (Ryzen with Vega 8, firmware's
-1920x1080 scanout at a scale of 240/120, the kept log of 2026-09-30). The window was
-948x1028, 47% of the screen. Medians of 60 frames each:
+1920x1080 scanout at a scale of 240/120, kept logs of 2026-09-30). The suite's window and
+the Console were each 948x1028, side by side. Medians:
 
-| Change | Pixels | Drawing | Presenting | Commit answered after |
-| --- | ---: | ---: | ---: | ---: |
-| The whole window | 974,544 | 1,081 us | 1,090 us | 2,242 us |
-| A line of text | 37,920 | 74 us | 65 us | 198 us |
-| A 32-pixel square | 1,024 | 44 us | 47 us | 146 us |
+| Workload | Passes | Pixels | Drawing | Presenting | Answered after |
+| --- | ---: | ---: | ---: | ---: | ---: |
+| The whole window, 60 commits | 63 | 974,544 | 1,083 us | 1,085 us | 2,242 us |
+| A line of text, 60 commits | 60 | 37,920 | 71 us | 64 us | 195 us |
+| A 32-pixel square, 60 commits | 60 | 1,024 | 41 us | 47 us | 144 us |
+| The whole screen, 60 redraws | 60 | 2,073,600 | 6,304 us | 1,444 us | 7,808 us |
+| `ui-demo`, 120 frames | 100 | 13,056 | 56 us | 62 us | — |
 
-Drawing and presenting each cost about 1.1 ns a pixel for a whole window, so a full-screen
-redraw should take about 2.3 ms to draw and 2.3 ms to present. That is extrapolated, not
-measured. The one full-screen pass the run recorded was the window opening. It took
-17.7 ms to draw and 4.7 ms to present, and most of that was not pixels. Its rectangles
-also held 4,147,200 pixels, twice the screen: `Scene::damage` kept rectangles that a later,
-larger one held. It now drops them. `ui-demo` animated at a mean of 4.8 ms of painting
-and 0.5 ms of committing a frame, but its passes were not recorded.
+A window's content is drawn at about 1.1 ns a pixel. A whole-screen redraw is 6.3 ms,
+though its two windows' content is only about 2.2 ms of that at that rate. The other
+4 ms go to the desktop background and the two frames. Under QEMU, timing added temporarily
+and then removed put that remainder in two places. Filling the whole screen with the
+background took about 35 ms there, and that fill is then drawn over by the windows. Each
+caption's gradient took about 24 ms for 1268x40 pixels. TCG inflates Skia's
+floating-point pipelines, so how the laptop's 4 ms divides between the two is not
+measured. Presenting is not proportional to pixels. It took 1.4 ms for the whole screen,
+barely more than for half of it.
 
-Under QEMU (TCG, 2560x1920 at 240/120, two tiled windows, 2026-09-30), redrawing the whole
-screen took a median of 93 ms (x86_64) and 110 ms (aarch64) to draw. Content from the two
-window buffers was about 3 ms of that. Timing added temporarily and then removed put the
-rest in two places. Filling the desktop background took about 32-39 ms. Each caption's
-gradient took about 24 ms for 1268x40 pixels. TCG is known to inflate Skia's
-floating-point pipelines, so these figures say where to look on the laptop, not what the
-laptop will measure.
+`ui-demo` (paint mean 2.9 ms a frame at 948x488) changes little of its window each frame.
+The largest of its passes, 1,036,800 pixels, was a layout change when it opened or closed.
+
+When the window opened, the pass covered the whole screen and took 8.6 ms to draw. Before
+`Scene::damage` dropped rectangles held by a later, larger one, that pass held twice the
+screen's pixels and took 17.7 ms.
 
 What this means for the backends:
 
-- **Throughput is not the reason to move.** For a screen's worth of change the CPU path
-  costs about the same as the 3.2 ms `graphitepresent` measured for its frame on the GPU at
-  200 MHz. The CPU path's cost follows the damage, and small changes take tens of
+- **Throughput is a reason to move only for large damage.** A whole-screen redraw takes
+  the CPU path 7.8 ms, within a 60 Hz frame. `graphitepresent`'s busier frame took the GPU
+  3.2 ms at 200 MHz. The CPU path's cost follows the damage, and small changes take tens of
   microseconds.
 - **A synchronous flip is the largest cost.** On the CPU path a small commit is answered in
   under 0.2 ms. On the proposed GPU path it would wait for the flip, and `vkpresent`'s
