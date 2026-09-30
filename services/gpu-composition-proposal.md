@@ -258,9 +258,11 @@ so it can run Scene on a Graphite surface against the CPU drawing, as the
   presents again, and nothing tells the compositor it lost or regained the screen. The CPU
   path has the same gap. On the GPU path the gap runs the other way too: a `Display.flush`
   from anyone else, such as the suite's display test, flips to the firmware's surface, which
-  the compositor no longer draws. On the laptop that showed stale pixels for about a second,
-  and the switch back to a tiled image underflowed the display pipe once. A display notice of
-  who is showing would close it.
+  the compositor no longer draws, until the compositor presents again. The garbled second
+  that went with it on the laptop was the display pipe underflowing when the test blanked it
+  mid-frame. Blanking in the timing generator's order fixed that (e18811fb), and the run of
+  2026-09-30 after it logged no underflow. A display notice of who is showing would close the
+  rest.
 - **The compositor loads Mesa.** RADV and Graphite add startup time (opening the display
   took 70 ms in `graphitepresent`) and memory to a process every boot runs, and window
   buffers count against its GPU context's quota (1 GB of system memory).
