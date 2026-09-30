@@ -93,10 +93,14 @@ the laptop is the AMD driver's GFX9 `64K_S_X` tiled layout (see the
 [tiled scanout amendment](../../drivers/presentation-proposal.md#amendment-tiled-scanout)).
 Images are exported by `vkGetMemoryFdKHR` as the descriptor libgpu gives in place of a
 dma-buf; `vdrm`'s `bo_export_dmabuf` makes it. The backend imports each through the
-display's GPU, and each present names the image's modifier. A present waits on the CPU for the
-fence Mesa's WSI signals behind the frame's rendering, since nothing here waits for a
-buffer implicitly, then presents the image and waits until it is on the screen. So two
-images suffice, one shown and one drawn. VirtioGpu cannot share resources, so under Venus
+display's GPU, and each present names the image's modifier. `vkQueuePresentKHR` queues
+the image and returns. The swapchain's present thread takes queued images in order. It waits
+on the CPU for the fence Mesa's WSI signals behind each frame's rendering, since nothing here
+waits for a buffer implicitly. Then it presents the image and waits until it is on the
+screen. An image is free again once another has replaced it on the screen, and an acquire
+waits for that, so the WSI asks for at least three images. `vkWaitForPresentKHR` waits for a
+present to reach the screen, which the present thread records, not only for its rendering.
+VirtioGpu cannot share resources, so under Venus
 the extension is offered but reports no display. RADV would otherwise open its device's
 primary node as the KMS master when `VK_KHR_display` is enabled; the port's device has no
 nodes, so the patch in [mesa-port.py](../../tools/mesa-port.py) skips that.

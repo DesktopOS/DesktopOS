@@ -267,11 +267,10 @@ void report(const char *what, std::vector<long long> &samples) {
 long long since(Clock::time_point from) {
   return std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - from).count();
 }
-// Per frame after the first: waiting for an image, recording the drawing, and presenting, which
-// runs the drawing and returns once the image is on the screen; the time from one present's return
-// to the next; and, where the device can time it, how long the drawing took on the GPU, which
-// presenting includes along with waiting for the flip. The first frame may compile pipelines, so it
-// is kept apart.
+// Per frame after the first: waiting for an image, which is where a program ahead of the display
+// waits for the flip; recording the drawing; and presenting, which runs the drawing and queues the
+// image; the time from one present's return to the next; and, where the device can time it, how
+// long the drawing took on the GPU. The first frame may compile pipelines, so it is kept apart.
 struct Run {
   std::vector<long long> acquiring, recording, presenting, intervals, drawing;
   long long first = 0;

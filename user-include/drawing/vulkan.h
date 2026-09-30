@@ -117,9 +117,11 @@ private:
 // a Graphite surface and presented in turn, first in first out at the display's rate.
 //
 // A frame is acquire(), drawing on the surface it returns, then present(). Drawing is recorded on
-// recorder(), which belongs to the display, and present() runs it. With the DesktopOS window-system
-// code, present() returns once the image is on the screen. Taking the display shows nothing else
-// until a CPU flush of the Display service flips back. See library/drawing/README.md.
+// recorder(), which belongs to the display, and present() runs it and queues the image, returning
+// without waiting for it to be shown. An acquire waits while every other image is shown or queued
+// to be. Where the device offers VK_KHR_present_wait, each present has an ID, and waitForPresent
+// says when it is on the screen. Taking the display shows nothing else until a CPU flush of the
+// Display service flips back. See library/drawing/README.md.
 //
 // An image drawn through recorder() that is not on the GPU, such as a cached raster glyph, is
 // uploaded the first time it is drawn and the upload drawn from then on, so it must not change
@@ -143,22 +145,39 @@ public:
 
   skgpu::graphite::Recorder &recorder() { return *recorder_; }
 
-  // The next image, as a surface to draw on through recorder(). Its contents are undefined. Null
-  // if no image could be acquired, or if one is already acquired and not yet presented.
-  SkSurface *acquire();
+  // The next image, as a surface to draw on through recorder(). Its contents are what was last
+  // drawn on it, or undefined for an image not drawn before. Null if no image could be acquired, or
+  // if one is already acquired and not yet presented. With `wait` false it does not wait for an
+  // image to come free, and `busy`, if given, is set when none was.
+  SkSurface *acquire(bool wait = true, bool *busy = nullptr);
 
-  // Runs everything recorded since acquire(), then presents the image. False on failure, after
-  // which the image is no longer acquired either way.
+  // Runs everything recorded since acquire(), then queues the image to be shown. False on failure,
+  // after which the image is no longer acquired either way.
   bool present();
+
+  // Whether the device can say when a present is on the screen: VK_KHR_present_wait.
+  bool waitsForPresents() const;
+
+  // The last present's ID, counted from 1, or zero where the device cannot wait for presents.
+  uint64_t lastPresent() const;
+
+  // Waits up to `timeout` nanoseconds (UINT64_MAX for as long as it takes) for the present with
+  // this ID, and every one before it, to be on the screen. False on timeout, on failure, or where
+  // the device cannot wait for presents. May be called from another thread while this display is
+  // otherwise in use; the DesktopOS window-system code supports it.
+  bool waitForPresent(uint64_t id, uint64_t timeout) const;
+
+  // Runs Graphite's callbacks for work the GPU has finished, which updates finishedFrames().
+  void checkFinished();
 
   // Whether the device can time a frame's drawing on the GPU.
   bool timesFrames() const;
 
   // The frames whose drawing has finished on the GPU, and how long the last of them took there in
   // nanoseconds: from the start of its commands to their end, not counting waits before them. The
-  // time is zero where timesFrames() is false. A frame is counted once present() or a later call
-  // learns it has finished; with the DesktopOS window-system code, that is by the time its own
-  // present() returns.
+  // time is zero where timesFrames() is false. A frame is counted once present(), checkFinished()
+  // or another call into Graphite learns it has finished, which is by the time it is on the screen
+  // if checkFinished() is called after waitForPresent().
   struct FinishedFrames {
     uint64_t count = 0;
     uint64_t lastGpuNanoseconds = 0;

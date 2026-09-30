@@ -10,15 +10,22 @@
  * Each swapchain image is frame buffer memory, allocated through Mesa's DRM image path with the
  * layouts the display's GPU can present, its own and then DRM_FORMAT_MOD_LINEAR, of which the
  * driver picks the first it renders best, exported as the descriptor DesktopOS gives in place of a
- * dma-buf, and imported through the display's GPU. Each present names the image's layout. A present
- * waits for the frame's rendering, since nothing waits for a buffer implicitly here, then asks the
- * GPU to show the image and waits until it is on the screen. So presenting is FIFO, paced by the
- * display, and an image is free again as soon as another has replaced it. */
+ * dma-buf, and imported through the display's GPU. Each present names the image's layout.
+ *
+ * vkQueuePresentKHR queues the image and returns. The swapchain's present thread takes queued
+ * images in order, waits for each frame's rendering, since nothing waits for a buffer implicitly
+ * here, then asks the GPU to show the image and waits until it is on the screen. So presenting is
+ * FIFO, paced by the display, and an image is free again once another has replaced it on the
+ * screen. An acquire waits for that. VK_KHR_present_wait waits for a present to reach the screen,
+ * not only for its rendering. */
 
 #include <stdlib.h>
 #include <string.h>
+#include <threads.h>
 
+#include "util/cnd_monotonic.h"
 #include "util/macros.h"
+#include "util/os_time.h"
 #include "util/simple_mtx.h"
 #include "vk_device.h"
 #include "vk_instance.h"
@@ -280,11 +287,12 @@ static VkResult wsi_display_surface_get_capabilities2(VkIcdSurfaceBase *surface,
   if (!wsi_display_present(wsi))
     return VK_ERROR_SURFACE_LOST_KHR;
 
-  /* Images are the display's size. Two are enough: one shown and one drawn, since a present
-   * returns once its image is on the screen. */
+  /* Images are the display's size. Three at least: one shown, one queued behind it, and one being
+   * drawn, so a program drawing flat out presents without waiting and acquires only when it is two
+   * frames ahead of the screen. */
   VkSurfaceCapabilitiesKHR *capabilities = &caps->surfaceCapabilities;
   VkExtent2D extent = {wsi->width, wsi->height};
-  capabilities->minImageCount = 2;
+  capabilities->minImageCount = 3;
   capabilities->maxImageCount = 0;
   capabilities->currentExtent = extent;
   capabilities->minImageExtent = extent;
@@ -391,13 +399,41 @@ struct wsi_desktop_image {
   desktop_gpu_resource *resource;
   /* Held by the application between acquire and present. */
   bool acquired;
+  /* Presented and not yet on the screen. */
+  bool queued;
+};
+
+/* One present waiting for the present thread. */
+struct wsi_desktop_present {
+  uint32_t image;
+  uint64_t id;
 };
 
 struct wsi_desktop_swapchain {
   struct wsi_swapchain base;
   struct wsi_display *wsi;
+
+  /* Everything below is guarded by lock, and changed is broadcast whenever an image comes free, a
+   * present reaches the screen, a present is queued, or the thread is to stop. */
+  mtx_t lock;
+  struct u_cnd_monotonic changed;
+  thrd_t thread;
+  bool started;
+  bool stopping;
+
   /* The image on the screen, or -1 before the first present. */
   int shown;
+  /* The highest present ID on the screen. */
+  uint64_t displayed;
+  /* VK_SUCCESS, or why the present thread could not show an image, which later calls return. */
+  VkResult status;
+
+  /* Queued presents, oldest at head, in a ring of image_count entries: an image is queued at most
+   * once. */
+  uint32_t head;
+  uint32_t count;
+  struct wsi_desktop_present *queue;
+
   struct wsi_desktop_image images[0];
 };
 
@@ -407,69 +443,182 @@ static struct wsi_image *wsi_desktop_get_wsi_image(struct wsi_swapchain *drv_cha
   return &chain->images[image_index].base;
 }
 
-/* Any image the application does not hold and the display is not showing. Presents return once
- * their image is on the screen, so waiting would not free one: with none now there is none until
- * the application presents or releases. */
+/* An absolute CLOCK_MONOTONIC deadline `timeout` nanoseconds from now, or none for UINT64_MAX. */
+static bool wsi_desktop_deadline(uint64_t timeout, struct timespec *deadline) {
+  if (timeout == UINT64_MAX)
+    return false;
+  uint64_t at = os_time_get_absolute_timeout(timeout);
+  deadline->tv_sec = (time_t)(at / 1000000000ull);
+  deadline->tv_nsec = (long)(at % 1000000000ull);
+  return true;
+}
+
+/* Waits on changed, with lock held, until the deadline if there is one. False on timeout. */
+static bool wsi_desktop_wait(struct wsi_desktop_swapchain *chain, bool bounded,
+                             const struct timespec *deadline) {
+  if (!bounded)
+    return u_cnd_monotonic_wait(&chain->changed, &chain->lock) == thrd_success;
+  return u_cnd_monotonic_timedwait(&chain->changed, &chain->lock, deadline) == thrd_success;
+}
+
+/* Any image the application does not hold, the present thread has not been given, and the
+ * display is not showing. Waits for one up to the timeout, since the display frees one each time
+ * a present reaches the screen. */
 static VkResult wsi_desktop_acquire_next_image(struct wsi_swapchain *drv_chain,
                                                const VkAcquireNextImageInfoKHR *info,
                                                uint32_t *image_index) {
   struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
-  for (uint32_t i = 0; i < chain->base.image_count; i++) {
-    if (!chain->images[i].acquired && ((int)i != chain->shown)) {
-      chain->images[i].acquired = true;
-      *image_index = i;
-      return VK_SUCCESS;
+  struct timespec deadline;
+  bool bounded = wsi_desktop_deadline(info->timeout, &deadline);
+
+  mtx_lock(&chain->lock);
+  for (;;) {
+    if (chain->status != VK_SUCCESS) {
+      VkResult status = chain->status;
+      mtx_unlock(&chain->lock);
+      return status;
+    }
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+      struct wsi_desktop_image *image = &chain->images[i];
+      if (!image->acquired && !image->queued && ((int)i != chain->shown)) {
+        image->acquired = true;
+        *image_index = i;
+        mtx_unlock(&chain->lock);
+        return VK_SUCCESS;
+      }
+    }
+    if (!info->timeout) {
+      mtx_unlock(&chain->lock);
+      return VK_NOT_READY;
+    }
+    if (!wsi_desktop_wait(chain, bounded, &deadline)) {
+      mtx_unlock(&chain->lock);
+      return VK_TIMEOUT;
     }
   }
-  return info->timeout ? VK_TIMEOUT : VK_NOT_READY;
 }
 
 static VkResult wsi_desktop_release_images(struct wsi_swapchain *drv_chain, uint32_t count,
                                            const uint32_t *indices) {
   struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  mtx_lock(&chain->lock);
   for (uint32_t i = 0; i < count; i++)
     chain->images[indices[i]].acquired = false;
+  u_cnd_monotonic_broadcast(&chain->changed);
+  mtx_unlock(&chain->lock);
   return VK_SUCCESS;
 }
 
 /* wsi_common_queue_present has submitted work that waits for the frame's rendering and signals
- * fences[image_index]; this waits for it on the CPU, then shows the image. */
+ * fences[image_index]. This hands the image to the present thread and returns. */
 static VkResult wsi_desktop_queue_present(struct wsi_swapchain *drv_chain, uint32_t image_index,
                                           uint64_t present_id, const VkPresentRegionKHR *damage) {
   struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  mtx_lock(&chain->lock);
+  VkResult status = chain->status;
   struct wsi_desktop_image *image = &chain->images[image_index];
-
-  VkResult result = chain->base.wsi->WaitForFences(
-      chain->base.device, 1, &chain->base.fences[image_index], VK_TRUE, UINT64_MAX);
-  if (result != VK_SUCCESS)
-    return result;
-
-  desktop_gpu_presentation presentation = {
-      .width = chain->wsi->width,
-      .height = chain->wsi->height,
-      .format = DESKTOP_GPU_FORMAT_B8G8R8A8,
-      .stride = image->base.row_pitches[0],
-      .offset = (uint32_t)image->base.offsets[0],
-      .flags = DESKTOP_GPU_PRESENT_WAIT,
-      .modifier = image->base.drm_modifier,
-  };
-  uint32_t timeline = 0;
-  uint64_t completion = 0;
   image->acquired = false;
-  if (desktop_gpu_resource_present(image->resource, &presentation, &timeline, &completion))
-    return VK_ERROR_SURFACE_LOST_KHR;
-  chain->shown = image_index;
-  return VK_SUCCESS;
+  if (status == VK_SUCCESS) {
+    image->queued = true;
+    chain->queue[(chain->head + chain->count) % chain->base.image_count] =
+        (struct wsi_desktop_present){.image = image_index, .id = present_id};
+    chain->count++;
+  }
+  u_cnd_monotonic_broadcast(&chain->changed);
+  mtx_unlock(&chain->lock);
+  return status;
 }
 
+/* Shows queued images in order, each once its rendering has finished, and returns once each is on
+ * the screen. Stops at the first failure, which every later call then reports. */
+static int wsi_desktop_present_thread(void *argument) {
+  struct wsi_desktop_swapchain *chain = argument;
+  mtx_lock(&chain->lock);
+  for (;;) {
+    while (!chain->count && !chain->stopping)
+      u_cnd_monotonic_wait(&chain->changed, &chain->lock);
+    if (!chain->count)
+      break;
+    struct wsi_desktop_present present = chain->queue[chain->head];
+    struct wsi_desktop_image *image = &chain->images[present.image];
+    mtx_unlock(&chain->lock);
+
+    VkResult result = chain->base.wsi->WaitForFences(
+        chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
+    if (result == VK_SUCCESS) {
+      desktop_gpu_presentation presentation = {
+          .width = chain->wsi->width,
+          .height = chain->wsi->height,
+          .format = DESKTOP_GPU_FORMAT_B8G8R8A8,
+          .stride = image->base.row_pitches[0],
+          .offset = (uint32_t)image->base.offsets[0],
+          .flags = DESKTOP_GPU_PRESENT_WAIT,
+          .modifier = image->base.drm_modifier,
+      };
+      uint32_t timeline = 0;
+      uint64_t completion = 0;
+      if (desktop_gpu_resource_present(image->resource, &presentation, &timeline, &completion))
+        result = VK_ERROR_SURFACE_LOST_KHR;
+    }
+
+    mtx_lock(&chain->lock);
+    chain->head = (chain->head + 1) % chain->base.image_count;
+    chain->count--;
+    image->queued = false;
+    if (result == VK_SUCCESS) {
+      chain->shown = (int)present.image;
+      if (present.id > chain->displayed)
+        chain->displayed = present.id;
+    } else if (chain->status == VK_SUCCESS) {
+      chain->status = result;
+    }
+    u_cnd_monotonic_broadcast(&chain->changed);
+  }
+  mtx_unlock(&chain->lock);
+  return 0;
+}
+
+/* Waits for the present with this ID to reach the screen, rather than for its rendering. */
 static VkResult wsi_desktop_wait_for_present(struct wsi_swapchain *drv_chain, uint64_t waitValue,
                                              uint64_t timeout) {
-  return wsi_swapchain_wait_for_present_semaphore(drv_chain, waitValue, timeout);
+  struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  struct timespec deadline;
+  bool bounded = wsi_desktop_deadline(timeout, &deadline);
+  VkResult result = VK_SUCCESS;
+
+  mtx_lock(&chain->lock);
+  while ((chain->displayed < waitValue) && (chain->status == VK_SUCCESS)) {
+    if (!timeout) {
+      result = VK_TIMEOUT;
+      break;
+    }
+    if (!wsi_desktop_wait(chain, bounded, &deadline)) {
+      result = VK_TIMEOUT;
+      break;
+    }
+  }
+  if ((result == VK_SUCCESS) && (chain->displayed < waitValue))
+    result = chain->status;
+  mtx_unlock(&chain->lock);
+  return result;
+}
+
+/* Stops the present thread once it has shown everything queued. */
+static void wsi_desktop_stop(struct wsi_desktop_swapchain *chain) {
+  if (!chain->started)
+    return;
+  mtx_lock(&chain->lock);
+  chain->stopping = true;
+  u_cnd_monotonic_broadcast(&chain->changed);
+  mtx_unlock(&chain->lock);
+  thrd_join(chain->thread, NULL);
+  chain->started = false;
 }
 
 static VkResult wsi_desktop_swapchain_destroy(struct wsi_swapchain *drv_chain,
                                               const VkAllocationCallbacks *pAllocator) {
   struct wsi_desktop_swapchain *chain = (struct wsi_desktop_swapchain *)drv_chain;
+  wsi_desktop_stop(chain);
   for (uint32_t i = 0; i < chain->base.image_count; i++) {
     /* The import's channel goes; the driver flips away from the memory before freeing it. */
     desktop_gpu_resource_destroy(chain->images[i].resource);
@@ -477,6 +626,9 @@ static VkResult wsi_desktop_swapchain_destroy(struct wsi_swapchain *drv_chain,
       wsi_destroy_image(&chain->base, &chain->images[i].base);
   }
   wsi_swapchain_finish(&chain->base);
+  u_cnd_monotonic_destroy(&chain->changed);
+  mtx_destroy(&chain->lock);
+  vk_free(pAllocator, chain->queue);
   vk_free(pAllocator, chain);
   return VK_SUCCESS;
 }
@@ -555,19 +707,36 @@ static VkResult wsi_display_surface_create_swapchain(VkIcdSurfaceBase *icd_surfa
   chain->base.image_count = count;
   chain->wsi = wsi;
   chain->shown = -1;
+  chain->status = VK_SUCCESS;
+  mtx_init(&chain->lock, mtx_plain);
+  u_cnd_monotonic_init(&chain->changed);
+  chain->queue =
+      vk_zalloc(pAllocator, count * sizeof(chain->queue[0]), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+  result = chain->queue ? VK_SUCCESS : VK_ERROR_OUT_OF_HOST_MEMORY;
 
-  for (uint32_t i = 0; i < count; i++) {
-    result = wsi_desktop_image_init(chain, &chain->images[i]);
-    if (result != VK_SUCCESS) {
-      for (uint32_t j = 0; j < i; j++) {
-        desktop_gpu_resource_destroy(chain->images[j].resource);
-        wsi_destroy_image(&chain->base, &chain->images[j].base);
-      }
-      wsi_swapchain_finish(&chain->base);
-      vk_free(pAllocator, chain);
-      return result;
-    }
+  uint32_t made = 0;
+  for (; (result == VK_SUCCESS) && (made < count); made++) {
+    result = wsi_desktop_image_init(chain, &chain->images[made]);
+    if (result != VK_SUCCESS)
+      break;
   }
+  if ((result == VK_SUCCESS) &&
+      (thrd_create(&chain->thread, wsi_desktop_present_thread, chain) != thrd_success))
+    result = VK_ERROR_INITIALIZATION_FAILED;
+
+  if (result != VK_SUCCESS) {
+    for (uint32_t j = 0; j < made; j++) {
+      desktop_gpu_resource_destroy(chain->images[j].resource);
+      wsi_destroy_image(&chain->base, &chain->images[j].base);
+    }
+    wsi_swapchain_finish(&chain->base);
+    u_cnd_monotonic_destroy(&chain->changed);
+    mtx_destroy(&chain->lock);
+    vk_free(pAllocator, chain->queue);
+    vk_free(pAllocator, chain);
+    return result;
+  }
+  chain->started = true;
 
   *swapchain_out = &chain->base;
   return VK_SUCCESS;

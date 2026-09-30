@@ -127,6 +127,14 @@ public:
   bool presentable = false;
   std::string unpresentable = "the context was made for drawing offscreen";
 
+  // Whether VK_KHR_present_id and VK_KHR_present_wait are enabled, so a display can tell when a
+  // present reaches the screen. The feature structures are chained into `features` when they are.
+  bool presentWaitable = false;
+  VkPhysicalDevicePresentIdFeaturesKHR presentIdFeatures{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_ID_FEATURES_KHR};
+  VkPhysicalDevicePresentWaitFeaturesKHR presentWaitFeatures{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_PRESENT_WAIT_FEATURES_KHR};
+
   // How VulkanSharedImage exports memory, or zero with why not.
   VkExternalMemoryHandleTypeFlagBits shareType = {};
   std::string unshareable;
@@ -300,7 +308,34 @@ bool open(VulkanDevice &device, VulkanContext::Use use, std::string &why) {
 
   device.preferred.addFeaturesToQuery(deviceAvailable.data(), deviceAvailable.size(),
                                       device.features);
+
+  // Present IDs and waiting for them, for a display, queried with Skia's features and chained after
+  // them.
+  auto waitable = display && offers(deviceAvailable, VK_KHR_PRESENT_ID_EXTENSION_NAME) &&
+                  offers(deviceAvailable, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+  if (waitable) {
+    auto *last = reinterpret_cast<VkBaseOutStructure *>(&device.features);
+    while (last->pNext) {
+      last = last->pNext;
+    }
+    device.presentIdFeatures.pNext = &device.presentWaitFeatures;
+    last->pNext = reinterpret_cast<VkBaseOutStructure *>(&device.presentIdFeatures);
+  }
   getFeatures(device.physical, &device.features);
+  if (waitable && device.presentIdFeatures.presentId && device.presentWaitFeatures.presentWait) {
+    enable(device.deviceExtensions, VK_KHR_PRESENT_ID_EXTENSION_NAME);
+    enable(device.deviceExtensions, VK_KHR_PRESENT_WAIT_EXTENSION_NAME);
+    device.presentWaitable = true;
+  } else if (waitable) {
+    // Offered but not supported: the structures leave the chain, since enabling features of an
+    // extension that is not enabled is invalid.
+    auto *link = reinterpret_cast<VkBaseOutStructure *>(&device.features);
+    while (link->pNext &&
+           link->pNext != reinterpret_cast<VkBaseOutStructure *>(&device.presentIdFeatures)) {
+      link = link->pNext;
+    }
+    link->pNext = nullptr;
+  }
   device.preferred.addFeaturesToEnable(device.deviceExtensions, device.features);
   device.choseFeatures = true;
 
@@ -710,6 +745,11 @@ struct VulkanSwapchain {
 
   // Written only by the finished callbacks, which Graphite runs on this thread.
   VulkanDisplay::FinishedFrames finished;
+
+  // Present IDs, counted from 1, where the device can wait for them; zero otherwise.
+  bool waitable = false;
+  uint64_t lastPresent = 0;
+  PFN_vkWaitForPresentKHR waitForPresent = nullptr;
   bool timed = false;
 
   VulkanDevice &device;
@@ -827,6 +867,11 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
   swapchain->createSemaphore = swapchain->deviceProc<PFN_vkCreateSemaphore>("vkCreateSemaphore");
   swapchain->destroySemaphore = swapchain->deviceProc<PFN_vkDestroySemaphore>("vkDestroySemaphore");
   swapchain->waitIdle = swapchain->deviceProc<PFN_vkDeviceWaitIdle>("vkDeviceWaitIdle");
+  if (device.presentWaitable) {
+    swapchain->waitForPresent =
+        swapchain->deviceProc<PFN_vkWaitForPresentKHR>("vkWaitForPresentKHR");
+    swapchain->waitable = swapchain->waitForPresent != nullptr;
+  }
   swapchain->timed = context.graphite().supportedGpuStats() & skgpu::GpuStatsFlags::kElapsedTime;
 
   auto extent = mode.parameters.visibleRegion;
@@ -883,7 +928,9 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
     return nullptr;
   }
 
-  auto imageCount = std::max(capabilities.minImageCount, 2u);
+  // Three where the display allows: one shown, one queued to be shown, and one being drawn, so a
+  // present never waits and an acquire waits only while two frames are ahead of the screen.
+  auto imageCount = std::max(capabilities.minImageCount, 3u);
   if (capabilities.maxImageCount) {
     imageCount = std::min(imageCount, capabilities.maxImageCount);
   }
@@ -974,8 +1021,11 @@ bool VulkanDisplay::timesFrames() const { return swapchain_->timed; }
 
 VulkanDisplay::FinishedFrames VulkanDisplay::finishedFrames() const { return swapchain_->finished; }
 
-SkSurface *VulkanDisplay::acquire() {
+SkSurface *VulkanDisplay::acquire(bool wait, bool *busy) {
   auto &swapchain = *swapchain_;
+  if (busy) {
+    *busy = false;
+  }
   if (swapchain.current >= 0) {
     return nullptr;
   }
@@ -986,9 +1036,13 @@ SkSurface *VulkanDisplay::acquire() {
   }
 
   uint32_t index = 0;
-  auto result = swapchain.acquireNextImage(context_.device_->device, swapchain.swapchain,
-                                           UINT64_MAX, swapchain.acquired, VK_NULL_HANDLE, &index);
+  auto result =
+      swapchain.acquireNextImage(context_.device_->device, swapchain.swapchain,
+                                 wait ? UINT64_MAX : 0, swapchain.acquired, VK_NULL_HANDLE, &index);
   if ((result != VK_SUCCESS) && (result != VK_SUBOPTIMAL_KHR)) {
+    if (busy) {
+      *busy = (result == VK_NOT_READY) || (result == VK_TIMEOUT);
+    }
     // Nothing was acquired, so nothing will signal the semaphore.
     swapchain.destroySemaphore(context_.device_->device, swapchain.acquired, nullptr);
     swapchain.acquired = VK_NULL_HANDLE;
@@ -1058,17 +1112,39 @@ bool VulkanDisplay::present() {
     return false;
   }
 
+  // Named, where the device can say when a present reaches the screen.
+  auto id = swapchain.lastPresent + 1;
+  VkPresentIdKHR named{
+      .sType = VK_STRUCTURE_TYPE_PRESENT_ID_KHR, .swapchainCount = 1, .pPresentIds = &id};
   VkPresentInfoKHR presentInfo{.sType = VK_STRUCTURE_TYPE_PRESENT_INFO_KHR,
+                               .pNext = swapchain.waitable ? &named : nullptr,
                                .waitSemaphoreCount = 1,
                                .pWaitSemaphores = &image.rendered,
                                .swapchainCount = 1,
                                .pSwapchains = &swapchain.swapchain,
                                .pImageIndices = &index};
   auto result = swapchain.queuePresent(device.queue, &presentInfo);
+  if (swapchain.waitable) {
+    swapchain.lastPresent = id;
+  }
 
   // Graphite learns of finished work only when asked, which is when the acquire semaphores are
   // released.
   context_.graphite().checkAsyncWorkCompletion();
   return (result == VK_SUCCESS) || (result == VK_SUBOPTIMAL_KHR);
 }
+bool VulkanDisplay::waitsForPresents() const { return swapchain_->waitable; }
+
+uint64_t VulkanDisplay::lastPresent() const { return swapchain_->lastPresent; }
+
+bool VulkanDisplay::waitForPresent(uint64_t id, uint64_t timeout) const {
+  auto &swapchain = *swapchain_;
+  if (!swapchain.waitable || !id) {
+    return false;
+  }
+  return swapchain.waitForPresent(context_.device_->device, swapchain.swapchain, id, timeout) ==
+         VK_SUCCESS;
+}
+
+void VulkanDisplay::checkFinished() { context_.graphite().checkAsyncWorkCompletion(); }
 } // namespace desktop::drawing

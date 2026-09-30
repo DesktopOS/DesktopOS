@@ -59,7 +59,7 @@ public:
   SkCanvas *begin(Scene &scene);
 
   // Presents the image begin() returned and returns once it is on the screen. False if it could not
-  // be presented.
+  // be presented or shown.
   bool finish();
 
   // How long the GPU took to draw the image the last finish() presented, in microseconds, or zero

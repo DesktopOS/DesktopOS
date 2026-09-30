@@ -56,6 +56,13 @@ std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, st
     return nullptr;
   }
 
+  // A present returns before its image is shown, and a pass answers the commits it carried only
+  // once it is: until then a buffer they replaced may still be sampled.
+  if (!backend->display_->waitsForPresents()) {
+    why = backend->context_->deviceName() + " cannot say when a present is on the screen";
+    return nullptr;
+  }
+
   auto size = backend->display_->size();
   if (static_cast<uint32_t>(size.width()) != width ||
       static_cast<uint32_t>(size.height()) != height) {
@@ -147,9 +154,11 @@ SkCanvas *GpuBackend::begin(Scene &scene) {
 
 bool GpuBackend::finish() {
   ages_.finish();
-  auto presented = display_->present();
+  auto presented =
+      display_->present() && display_->waitForPresent(display_->lastPresent(), UINT64_MAX);
 
-  // The frame has finished by the time present() returns; see VulkanDisplay::finishedFrames.
+  // The frame has finished by the time it is on the screen; see VulkanDisplay::finishedFrames.
+  display_->checkFinished();
   auto finished = display_->finishedFrames();
   lastGpu_ = finished.count > framesFinished_
                  ? static_cast<uint32_t>(finished.lastGpuNanoseconds / 1000)

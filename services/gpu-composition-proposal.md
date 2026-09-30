@@ -42,8 +42,9 @@ later proposal.
   damaged rectangle, send `Display.flush` for each, then answer the commits whose damage the
   pass took, which releases replaced buffers to their clients. On the laptop, `flush` copies
   into firmware's scanout, and flips back to it if a Vulkan program's image is showing.
-- **The GPU side** on the laptop: `drawing::VulkanDisplay` owns a swapchain of two images,
-  `present` returns once the image is on the screen, and the display's GPU is also a Vulkan
+- **The GPU side** on the laptop: `drawing::VulkanDisplay` owns a swapchain of three images.
+  `present` queues an image, `waitForPresent` says when it is on the screen, and the
+  display's GPU is also a Vulkan
   device the compositor can use ([drawing library](../library/drawing/README.md#presenting)).
   `graphitepresent`'s compositor-shaped frame, with overlapping windows and shadows this
   compositor does not draw, takes the GPU 3.23 ms at the 200 MHz clock the SMU keeps for

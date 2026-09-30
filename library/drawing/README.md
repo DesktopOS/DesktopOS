@@ -99,9 +99,12 @@ a recorder the display owns. A frame is `acquire`, drawing on the surface it ret
 signals, moving the image to `PRESENT_SRC_KHR` and signaling a semaphore per image, then
 submits and calls `vkQueuePresentKHR` on the context's one queue. A new acquire semaphore
 is made each frame and destroyed from Graphite's finished callback, as Skia's own window
-code does, so none is reused while a wait on it may be pending. With the DesktopOS WSI,
-`present` returns once the image is on the screen, so drawing the next frame does not
-overlap waiting for this one. The display must be destroyed before its context.
+code does, so none is reused while a wait on it may be pending. The display asks for three
+images. `present` queues the image and returns. `acquire` waits while every other image is
+shown or queued, and `acquire(false, &busy)` returns at once instead. Where the device
+offers `VK_KHR_present_id` and `VK_KHR_present_wait`, which a display context enables and
+RADV does, each present has an ID. `waitForPresent` then waits for that ID to be on the
+screen, from any thread. The display must be destroyed before its context.
 
 Where the device offers `timestampComputeAndGraphics`, each frame's recording is timed on
 the GPU with Graphite's elapsed-time statistic, which brackets its command buffer with
