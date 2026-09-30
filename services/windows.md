@@ -80,6 +80,10 @@ for the screen. On the CPU, though, its next flush still shows the framebuffer a
 `Display.flush` always does. AMD, VirtioGpu and FirmwareFb implement `Display.showing`
 with the shared `display::Showing` ([showing.h](../user-include/display/showing.h)).
 
+On the laptop on 2026-09-30, composing on the GPU, the desktop came back as soon as the
+suite's display test had flushed its test picture, and as soon as `vkpresent` and
+`graphitepresent` ended. That was seen on the screen; nothing logs it.
+
 On the GPU, the driver revokes a buffer's pages when the compositor frees it on `release`.
 The client library unmaps a buffer only after `release` is answered and does not touch
 it in between. A raw-protocol client that kept writing a released buffer would fault.
