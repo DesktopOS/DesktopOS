@@ -187,6 +187,7 @@ void runQuery(void *) {
   const char digits[] = "0123456789ABCDEF";
   method[2] = digits[(query >> 4) & 0xf];
   method[3] = digits[query & 0xf];
+  base::logDebug("The Embedded Controller reported %s.", method);
 
   auto status = AcpiEvaluateObject(Ec.object, method, nullptr, nullptr);
   if (ACPI_FAILURE(status) && (status != AE_NOT_FOUND)) {
@@ -195,6 +196,14 @@ void runQuery(void *) {
 }
 
 UINT32 handleGpe(ACPI_HANDLE, UINT32, void *) {
+  // The controller raises this event when its output buffer fills and when its input buffer
+  // empties, which is every step of every transaction, as well as when it has a query. Transactions
+  // here poll the status register instead, so only a query needs handling. Reading the status
+  // register has no side effects, so it is safe while another thread is mid-transaction.
+  if (!(status() & kQueryPending)) {
+    return ACPI_REENABLE_GPE;
+  }
+
   // Queued rather than run here: this is the general purpose event handler, and a transaction would
   // hold the event path for as long as the controller takes.
   queueDeferred(runQuery, nullptr);

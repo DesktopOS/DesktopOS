@@ -179,16 +179,22 @@ hardware ID rather than by the enumeration walk, which happens later.
 Transactions are serialized by a mutex, since the handler runs on whichever
 thread holds the interpreter and interleaved transactions would read each
 other's bytes. A transaction that has not finished within a second fails,
-returning an error to the calling method rather than hanging its thread. A
-general purpose event from the controller is queued rather than handled in
-place; the query byte is read under the lock, and the `_Qxx` method it names runs
-after the lock is released, since that method will likely need its own
-transaction.
+returning an error to the calling method rather than hanging its thread.
+Transactions poll the status register rather than waiting for the controller's
+general purpose event.
 
-**This code is untested.** Neither QEMU machine has an Embedded Controller, so
-the search finds nothing and the handler is never installed. It follows the
-specification and has not run on real hardware. The ECDT, which allows using a
-controller before the namespace is ready, is not read.
+The controller raises that event at every step of a transaction (output buffer
+full, input buffer empty) as well as when it has a query, so each byte AML reads
+through it produces several events. The handler acts only when the status
+register's `SCI_EVT` bit shows a query. The query is queued rather than handled
+in place; the query byte is read under the lock, and the `_Qxx` method it names
+runs after the lock is released, since that method will likely need its own
+transaction. With `log=info,Acpi=debug`, each event and each `_Qxx` is logged.
+
+Neither QEMU machine has an Embedded Controller, so there the search finds
+nothing and the handler is never installed. It has run on one AMD laptop, whose
+battery readings go through it. The ECDT, which allows using a controller before
+the namespace is ready, is not read.
 
 ## Batteries and the AC adapter
 
@@ -230,7 +236,10 @@ log.
 ## Not implemented
 
 - Lids and thermal zones. Both would be device classes beside the battery, and
-  neither QEMU machine has one.
+  neither QEMU machine has one. Some firmware expects the operating system to
+  evaluate `_TMP` when a zone is notified: on the HP EliteBook 745 G6, the
+  `CPUZ` and `BATZ` zones' `_TMP` reprograms the Embedded Controller's trip
+  window, so until something evaluates it the window stays where `_REG` left it.
 - Sleep states other than S5, which need a device quiesce and restore protocol.
 - `_PRT`. PciBus uses message-signaled interrupts, and a routed line often could
   not be represented anyway.

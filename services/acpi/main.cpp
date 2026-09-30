@@ -572,6 +572,9 @@ private:
     // Logged rather than consumed. Callers act on events through watch(); this shows that an event
     // reached ACPICA: the interrupt is delivered, the handler runs on its own thread without
     // deadlocking against the interpreter, and its queued work runs.
+    //
+    // At debug, since an Embedded Controller raises its event for every step of every transaction,
+    // not only when it has something to report: each byte AML reads through it is several events.
     AcpiInstallGlobalEventHandler(reportEvent, nullptr);
 
     // The buttons, which some firmware declares as fixed events. Fixed events are not enabled by
@@ -637,8 +640,8 @@ private:
   // Logs every fixed and general purpose event. ACPICA calls this after classifying an interrupt;
   // it is the only global event consumer.
   static void reportEvent(UINT32 type, ACPI_HANDLE, UINT32 number, void *) {
-    desktop::base::logInfo("ACPI event: %s %u.",
-                           type == ACPI_EVENT_TYPE_GPE ? "general purpose" : "fixed", number);
+    desktop::base::logDebug("ACPI event: %s %u.",
+                            type == ACPI_EVENT_TYPE_GPE ? "general purpose" : "fixed", number);
   }
 
   desktop::base::Executor &executor_;
