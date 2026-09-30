@@ -186,10 +186,17 @@ constexpr size_t kCodeCount = 0x80;
   }
 }
 
-// Codes following the 0xe0 prefix: the duplicated editing block and arrow keys, and the right-hand
-// modifiers, whose unprefixed codes are the left-hand ones.
+// Codes following the 0xe0 prefix: the duplicated editing block and arrow keys, the right-hand
+// modifiers, whose unprefixed codes are the left-hand ones, and laptop keys outside the standard
+// set.
 ::Key translateExtendedCode(uint8_t code) {
   switch (code) {
+  // The HP EliteBook 745 G6's brightness keys in its default action-key mode; with Fn they send
+  // plain F3 and F4 (0x3d and 0x3e). No standard key uses either code.
+  case 0x12:
+    return ::Key::BRIGHTNESS_DOWN;
+  case 0x17:
+    return ::Key::BRIGHTNESS_UP;
   case 0x1c:
     return ::Key::ENTER;
   case 0x1d:

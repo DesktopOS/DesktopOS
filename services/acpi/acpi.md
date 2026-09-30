@@ -252,8 +252,8 @@ machines, the ATIF request `0xD0` on the GPU's device.
 Neither QEMU machine has `_BCM`, so there nothing is watched. On the HP EliteBook
 745 G6, `_BCM`'s output is `\_SB.PCI0.BUSA.GFX0.LCD`, and its AML raises `0x86`
 and `0x87` only from the HP WMI methods `SHKF` and `GHKF`; no Embedded Controller
-query does. Whether the keys reach the firmware at all, or arrive as keyboard
-codes instead, has not been seen.
+query does. Its brightness keys arrive as keyboard codes instead; see
+[Brightness](../windows.md#brightness).
 
 ## Not implemented
 

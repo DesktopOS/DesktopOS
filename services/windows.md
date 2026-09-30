@@ -331,7 +331,8 @@ whose repeats each step, writes the file once. They arrive two ways, and the Com
 
 - As `brightnessUp` and `brightnessDown` from `keyboard/0`. These are kept from windows. Like any
   key, the press that lights a blank screen does nothing else. The virtio keyboard reports them for
-  evdev's brightness codes; the PS/2 and USB keyboards report none yet.
+  evdev's brightness codes. The PS/2 keyboard reports `e0 12` and `e0 17`, which the HP EliteBook
+745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none yet.
 - As the same events from the ACPI service's `watch` on `firmware/0`, where laptop firmware reports
   them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
   and light a blank screen.
