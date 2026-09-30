@@ -274,10 +274,14 @@ See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
 The Compositor records its last 1024 composition passes that drew something: how long
 drawing the damage took, how long presenting it took (every rectangle's `Display.flush`
 in turn), and how many rectangles and pixels it covered. `Compositor.passes(since)`
-returns those after a sequence number. The suite's `measureComposition` opens a window,
-commits 60 frames each of three changes (its whole content, a band one line of text tall,
-and a 32-pixel square), and logs each one's passes and how long its commits took to be
-answered. Anything else drawn meanwhile, such as the cursor, is counted with them.
+returns those after a sequence number. `Compositor.redraw` damages the whole screen and
+answers once the pass that drew it has presented it.
+
+The suite's `measureComposition` opens a window and commits 60 frames each of three
+changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
+redraws the whole screen 60 times and runs `ui-demo` for 120 frames beside the window. For
+each workload it logs the passes and how long each commit or redraw took to be answered.
+Anything else drawn meanwhile, such as the cursor, is counted with them.
 
 ## Window roles
 

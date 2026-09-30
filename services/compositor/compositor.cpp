@@ -313,6 +313,12 @@ public:
   // The recorded passes after `since`, oldest first.
   std::vector<Pass> passesSince(uint64_t since) const;
 
+  // Damages the whole screen, and answers `context` once a pass has presented it.
+  void redraw(desktop::rpc::Compositor::RedrawContext context);
+
+  // Drops the redraws a caller asked for, before its server is destroyed.
+  void forgetRedraws(const desktop::base::rpc::Server &caller);
+
 private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
@@ -402,6 +408,13 @@ private:
   // The last kPassesKept passes, oldest first.
   std::deque<Pass> passes_;
   uint64_t nextPass_ = 1;
+
+  // Compositor.redraw calls, answered like commits: those carried by a pass once it has presented.
+  struct Redraw {
+    desktop::rpc::Compositor::RedrawContext context;
+    bool carried = false;
+  };
+  std::vector<Redraw> redrawing_;
 
   // Blanking for want of input. The timer is armed only while watchIdle runs, and input does not
   // rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports costs
@@ -942,6 +955,25 @@ std::vector<Screen::Pass> Screen::passesSince(uint64_t since) const {
   return found;
 }
 
+void Screen::redraw(desktop::rpc::Compositor::RedrawContext context) {
+  // With no display no pass runs, and there is nothing to draw.
+  if (display_ == nullptr) {
+    context.reply();
+    return;
+  }
+
+  const auto &output = scene_.output();
+  scene_.damage(Rectangle{0, 0, output.width, output.height});
+  redrawing_.push_back({std::move(context)});
+  wake();
+}
+
+void Screen::forgetRedraws(const desktop::base::rpc::Server &caller) {
+  std::erase_if(redrawing_, [&caller](const Redraw &redraw) {
+    return redraw.context.replyTarget().server == &caller;
+  });
+}
+
 desktop::base::Task Screen::present() {
   // Repeat for anything committed while a rectangle was in flight, until a pass finds nothing
   // marked.
@@ -964,6 +996,9 @@ desktop::base::Task Screen::present() {
     for (auto &entry : windows_) {
       entry.service->carry();
       carried.push_back(entry.service->identifier());
+    }
+    for (auto &redraw : redrawing_) {
+      redraw.carried = true;
     }
 
     // A blank display shows nothing flushed, and unblanking shows the whole framebuffer, so the
@@ -1006,6 +1041,12 @@ desktop::base::Task Screen::present() {
         service->presented();
       }
     }
+    std::erase_if(redrawing_, [](Redraw &redraw) {
+      if (redraw.carried) {
+        redraw.context.reply();
+      }
+      return redraw.carried;
+    });
 
     again = !rectangles.empty();
   }
@@ -1154,6 +1195,16 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled redraw(RedrawContext context) override {
+    screen_.redraw(std::move(context));
+    co_return;
+  }
+
+  // Before a caller's server is destroyed. See Screen::forgetRedraws.
+  void forget(const desktop::rpc::Compositor::Server &caller) {
+    screen_.forgetRedraws(caller.transport());
+  }
+
 private:
   Screen &screen_;
 };
@@ -1178,6 +1229,7 @@ public:
   void reap() {
     for (auto caller = callers_.begin(); caller != callers_.end();) {
       if ((*caller)->finished()) {
+        service_.forget(**caller);
         caller = callers_.erase(caller);
       } else {
         ++caller;

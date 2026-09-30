@@ -149,6 +149,10 @@ interface Compositor {
   # The recent composition passes after `since`, oldest first, from a record of the last 1024.
   # Passes older than that are gone, which a gap in the sequence shows.
   passes @2 (since :UInt64) -> (passes :List(CompositionPass));
+
+  # Redraws the whole screen, and answers once the pass that drew it has presented it. For
+  # measuring a full-screen pass; see services/gpu-composition-proposal.md.
+  redraw @3 () -> ();
 }
 
 interface Window {

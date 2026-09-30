@@ -1,9 +1,10 @@
 # Proposal: composition on the GPU
 
 **Status: proposal, accepted 2026-09-30 with the recommendations below.**
-- Phase 0: done. The compositor records its passes, the suite's `measureComposition`
-  reports them (see [Measuring composition](windows.md#measuring-composition)), and the
-  laptop's figures are under [The CPU baseline](#the-cpu-baseline).
+- Phase 0: the compositor records its passes, and the suite's `measureComposition`
+  reports them (see [Measuring composition](windows.md#measuring-composition)). The
+  laptop's figures for a window's commits are under [The CPU baseline](#the-cpu-baseline).
+  Its full-screen redraw and `ui-demo` workloads have run only under QEMU so far.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -58,6 +59,14 @@ measured. The one full-screen pass the run recorded was the window opening. It t
 also held 4,147,200 pixels, twice the screen: `Scene::damage` kept rectangles that a later,
 larger one held. It now drops them. `ui-demo` animated at a mean of 4.8 ms of painting
 and 0.5 ms of committing a frame, but its passes were not recorded.
+
+Under QEMU (TCG, 2560x1920 at 240/120, two tiled windows, 2026-09-30), redrawing the whole
+screen took a median of 93 ms (x86_64) and 110 ms (aarch64) to draw. Content from the two
+window buffers was about 3 ms of that. Timing added temporarily and then removed put the
+rest in two places. Filling the desktop background took about 32-39 ms. Each caption's
+gradient took about 24 ms for 1268x40 pixels. TCG is known to inflate Skia's
+floating-point pipelines, so these figures say where to look on the laptop, not what the
+laptop will measure.
 
 What this means for the backends:
 

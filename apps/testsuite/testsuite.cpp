@@ -35,6 +35,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/envelope.h>
 #include <base/rpc/server.h>
+#include <base/spawn.h>
 #include <base/system/debug.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
@@ -9705,10 +9706,12 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
   executor.stop();
 }
 
-// Measures the compositor's passes for three workloads a window commits, 60 frames each: its whole
-// content, a band a line of text tall, and a small square, each changed every frame. Logs, for
-// each, how long its passes took to draw and to present, and how many pixels they covered, with how
-// long the window's commits took to be answered. See services/gpu-composition-proposal.md, phase 0.
+// Measures the compositor's passes for five workloads. Three are a window's commits, 60 frames
+// each: its whole content, a band a line of text tall, and a small square, each changed every
+// frame. Then 60 redraws of the whole screen through Compositor.redraw, and ui-demo animating 120
+// frames beside the window. Logs, for each, how long its passes took to draw and to present, and
+// how many pixels they covered, with how long each commit or redraw took to be answered. See
+// services/gpu-composition-proposal.md, phase 0.
 //
 // Whatever else draws meanwhile, such as the cursor or another window, is in the figures too.
 static int measureComposition() {
@@ -9737,6 +9740,35 @@ static int measureComposition() {
     return passes.empty() ? 0 : passes.back().sequence;
   };
 
+  // Logs the passes after `since`, and how long each of `answers`, which are `what`, took to be
+  // answered.
+  constexpr int kFrames = 60;
+  auto report = [&](const char *name, uint64_t since, std::vector<uint64_t> *answers,
+                    const char *what) {
+    bool read = false;
+    executor.spawn(readPasses(executor, compositor, since, passes, read));
+    executor.run();
+    if (!read) {
+      debugf("  the compositor did not report its passes.\n");
+      ++failures;
+      return;
+    }
+    std::vector<uint64_t> composite, present, pixels;
+    for (const auto &pass : passes) {
+      composite.push_back(pass.composite);
+      present.push_back(pass.present);
+      pixels.push_back(pass.pixels);
+    }
+    desktop::base::logInfo("Composition, %s, %zu passes, min / median / max:", name, passes.size());
+    desktop::base::logInfo("  drawing: %s us; presenting: %s us; pixels: %s",
+                           spread(composite).c_str(), spread(present).c_str(),
+                           spread(pixels).c_str());
+    if (answers) {
+      desktop::base::logInfo("  %zu %s answered after: %s us", answers->size(), what,
+                             spread(*answers).c_str());
+    }
+  };
+
   desktop::window::Window window(executor);
   auto opened = false;
   executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &window,
@@ -9753,7 +9785,6 @@ static int measureComposition() {
   }
 
   enum class Change { kWhole, kLine, kSquare };
-  constexpr int kFrames = 60;
   const struct {
     const char *name;
     Change change;
@@ -9823,27 +9854,64 @@ static int measureComposition() {
       continue;
     }
 
-    bool read = false;
-    executor.spawn(readPasses(executor, compositor, *since, passes, read));
+    char name[96];
+    snprintf(name, sizeof(name), "%s of a %ux%u window", workload.name, width, height);
+    report(name, *since, &commits, "commits");
+  }
+
+  // The whole screen, as a scale or layout change redraws it: the desktop, every frame and caption,
+  // and every window.
+  if (auto since = latest()) {
+    std::vector<uint64_t> answers;
+    auto redrawn = true;
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::Compositor::Client &compositor, std::vector<uint64_t> &answers,
+                      bool &redrawn) -> desktop::base::Task {
+      using Clock = std::chrono::steady_clock;
+      for (int index = 0; index < kFrames; ++index) {
+        auto started = Clock::now();
+        auto answer = co_await compositor.redrawRequest().send();
+        if (!answer.ok()) {
+          debugf("  redrawing the screen failed with %ld.\n", static_cast<long>(answer.status()));
+          redrawn = false;
+          break;
+        }
+        answers.push_back(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count()));
+      }
+      executor.stop();
+    }(executor, compositor, answers, redrawn));
     executor.run();
-    if (!read) {
-      debugf("  the compositor did not report its passes.\n");
+    if (redrawn) {
+      report("the whole screen", *since, &answers, "redraws");
+    } else {
       ++failures;
-      continue;
     }
-    std::vector<uint64_t> composite, present, pixels;
-    for (const auto &pass : passes) {
-      composite.push_back(pass.composite);
-      present.push_back(pass.present);
-      pixels.push_back(pass.pixels);
+  } else {
+    debugf("  the compositor did not report its passes.\n");
+    ++failures;
+  }
+
+  // ui-demo animating beside this window: everything the compositor drew while it ran, including
+  // opening and closing its window and the layout changes they caused.
+  if (auto since = latest()) {
+    const char *arguments[] = {"ui-demo", "--frames=120"};
+    desktop::base::SpawnRequest request;
+    request.name = "ui-demo";
+    request.arguments = arguments;
+    request.argumentCount = 2;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (desktop::base::spawn(request, &id) || desktop::base::waitFor(id, true, &ended, &status) ||
+        ended != id || status != 0) {
+      debugf("  ui-demo did not run to completion.\n");
+      ++failures;
+    } else {
+      report("ui-demo animating 120 frames", *since, nullptr, nullptr);
     }
-    desktop::base::logInfo("Composition, %s of a %ux%u window, %d frames, %zu passes, min / median "
-                           "/ max:",
-                           workload.name, width, height, kFrames, passes.size());
-    desktop::base::logInfo("  drawing: %s us; presenting: %s us; pixels: %s",
-                           spread(composite).c_str(), spread(present).c_str(),
-                           spread(pixels).c_str());
-    desktop::base::logInfo("  commit answered after: %s us", spread(commits).c_str());
+  } else {
+    debugf("  the compositor did not report its passes.\n");
+    ++failures;
   }
 
   window.stop();
