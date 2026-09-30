@@ -9902,7 +9902,9 @@ static int measureComposition() {
   }
 
   // ui-demo animating beside this window: everything the compositor drew while it ran, including
-  // opening and closing its window and the layout changes they caused.
+  // opening and closing its window and the layout changes they caused. Meanwhile, how long the
+  // compositor takes to answer a call that asks it for nothing, which is how late it handles input
+  // or a commit while something animates.
   if (auto since = latest()) {
     const char *arguments[] = {"ui-demo", "--frames=120"};
     desktop::base::SpawnRequest request;
@@ -9911,12 +9913,32 @@ static int measureComposition() {
     request.argumentCount = 2;
     uint64_t id = 0, ended = 0;
     int status = -1;
-    if (desktop::base::spawn(request, &id) || desktop::base::waitFor(id, true, &ended, &status) ||
-        ended != id || status != 0) {
+    std::vector<uint64_t> answers;
+    auto started = !desktop::base::spawn(request, &id);
+    while (started && !desktop::base::waitFor(id, false, &ended, &status) && !ended) {
+      executor.spawn([](desktop::base::Executor &executor,
+                        desktop::rpc::Compositor::Client &compositor,
+                        std::vector<uint64_t> &answers) -> desktop::base::Task {
+        using Clock = std::chrono::steady_clock;
+        auto asked = Clock::now();
+        auto request = compositor.passesRequest();
+        request.setSince(UINT64_MAX);
+        auto answer = co_await request.send();
+        if (answer.ok()) {
+          answers.push_back(static_cast<uint64_t>(
+              std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - asked).count()));
+        }
+        executor.stop();
+      }(executor, compositor, answers));
+      executor.run();
+    }
+    if (!started || ended != id || status != 0) {
       debugf("  ui-demo did not run to completion.\n");
       ++failures;
     } else {
       report("ui-demo animating 120 frames", *since, nullptr, nullptr);
+      desktop::base::logInfo("  %zu calls meanwhile answered after: %s us", answers.size(),
+                             spread(answers).c_str());
     }
   } else {
     debugf("  the compositor did not report its passes.\n");

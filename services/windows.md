@@ -323,6 +323,9 @@ The suite's `measureComposition` opens a window and commits 60 frames each of th
 changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
 redraws the whole screen 60 times and runs `ui-demo` for 120 frames beside the window. For
 each workload it logs the passes and how long each commit or redraw took to be answered.
+While `ui-demo` animates, it also times `Compositor.passes` calls that ask for nothing,
+one after another. That is how late the compositor answers input or a commit while
+something animates.
 Anything else drawn meanwhile, such as the cursor, is counted with them.
 
 ## Window roles
