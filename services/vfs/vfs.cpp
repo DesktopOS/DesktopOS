@@ -342,7 +342,7 @@ public:
     for (const auto &name : listed) {
       auto found = co_await recognise(name);
       if (found.format == kNoFormat) {
-        desktop::base::logWarning("%s holds no recognized file system.", name.c_str());
+        desktop::base::logInfo("%s holds no recognized file system.", name.c_str());
         continue;
       }
 
@@ -656,7 +656,7 @@ private:
   base::Async<bool> addVolume(const std::string &source) {
     auto found = co_await recognise(source);
     if (found.format == kNoFormat) {
-      desktop::base::logWarning("%s holds no recognized file system.", source.c_str());
+      desktop::base::logInfo("%s holds no recognized file system.", source.c_str());
       co_return false;
     }
 
