@@ -49,6 +49,11 @@ Memory comes from Skia's VMA-based allocator. Creation fails with a reason when 
 no loader, instance or device, which is the answer on every machine without a Venus GPU or
 the laptop's AMD GPU.
 
+`create` takes how Graphite draws anti-aliased paths. By default it multisamples, and a
+pass that draws any path then renders its whole target multisampled. `Paths::kAtlas`
+turns multisampling off, and paths are drawn into an atlas and copied from it. The
+compositor uses that for its icons and cursor.
+
 Drawing goes through a Graphite `Recorder` and `SkSurfaces::RenderTarget`. `readPixels`
 inserts the recorder's work, reads a surface back and waits for the GPU; it exists for
 tests and measurement. The context is not thread-safe.

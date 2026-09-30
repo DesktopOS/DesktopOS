@@ -29,8 +29,19 @@ public:
     kDisplay,
   };
 
+  // How Graphite draws anti-aliased paths.
+  enum class Paths {
+    // With multisampling, Graphite's default. A pass that draws a path renders its whole target
+    // multisampled.
+    kMultisampled,
+    // From an atlas the paths are drawn into, which suits a few small paths on a large target, as
+    // the compositor's icons are.
+    kAtlas,
+  };
+
   // Null when there is no Vulkan device Skia can use, with `why` saying what was missing.
-  static std::unique_ptr<VulkanContext> create(std::string &why, Use use = Use::kOffscreen);
+  static std::unique_ptr<VulkanContext> create(std::string &why, Use use = Use::kOffscreen,
+                                               Paths paths = Paths::kMultisampled);
 
   ~VulkanContext();
   VulkanContext(const VulkanContext &) = delete;

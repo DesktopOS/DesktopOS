@@ -43,7 +43,11 @@ std::unique_ptr<GpuBackend> GpuBackend::open(uint32_t width, uint32_t height, st
     return nullptr;
   }
 
-  backend->context_ = drawing::VulkanContext::create(why, drawing::VulkanContext::Use::kDisplay);
+  // Without multisampling. The compositor's paths are icons and the cursor, a few dozen pixels
+  // across, and a whole-screen redraw that drew them took the GPU 20.7 ms at 200 MHz on the laptop
+  // with it, against 1.2 ms for the windows' content alone.
+  backend->context_ = drawing::VulkanContext::create(why, drawing::VulkanContext::Use::kDisplay,
+                                                     drawing::VulkanContext::Paths::kAtlas);
   if (!backend->context_) {
     return nullptr;
   }

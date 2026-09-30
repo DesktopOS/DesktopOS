@@ -12,10 +12,13 @@
   the laptop; see [Sampling shared images](#sampling-shared-images).
 - Phase 3: the GPU backend is in (see [Backends](windows.md#backends)): startup selection,
   shared buffers from `acquire`, buffer-age damage, synchronous presents and the fallback.
-  On the laptop (kept log of 2026-09-30) the suite passes with the compositor on the GPU. That
-  run redrew the whole screen every pass, a buffer-age bug since fixed, and each present took
-  about 32 ms, two frames. Passes now also record the GPU's drawing time, to tell the two
-  apart.
+  On the laptop (kept logs of 2026-09-30) the suite passes with the compositor on the GPU.
+  With buffer-age damage working, a 32-pixel square drew 2,048 pixels in 157 us on the GPU,
+  and a line of text 75,840 pixels in 242 us. Each commit was answered after a median of
+  15.8 ms, one frame. A whole window took 1.2 ms on the GPU. A whole-screen redraw took
+  20.7 ms, so its present missed a frame and took 32.6 ms. That redraw draws the frames'
+  icons and the cursor, which are paths. The compositor now draws paths from an atlas
+  instead of multisampling; the laptop has not measured it yet.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan

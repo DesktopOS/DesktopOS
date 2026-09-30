@@ -351,7 +351,7 @@ bool open(VulkanDevice &device, VulkanContext::Use use, std::string &why) {
 }
 } // namespace
 
-std::unique_ptr<VulkanContext> VulkanContext::create(std::string &why, Use use) {
+std::unique_ptr<VulkanContext> VulkanContext::create(std::string &why, Use use, Paths paths) {
   auto device = std::make_unique<VulkanDevice>();
   if (!open(*device, use, why)) {
     return nullptr;
@@ -385,6 +385,9 @@ std::unique_ptr<VulkanContext> VulkanContext::create(std::string &why, Use use) 
   }
 
   skgpu::graphite::ContextOptions options;
+  if (paths == Paths::kAtlas) {
+    options.fInternalMultisampleCount = decltype(options.fInternalMultisampleCount)::k1;
+  }
   auto graphite = desktop::skia::makeGraphiteContext(backend, options);
   if (!graphite) {
     why = "Skia could not make a Graphite context on " + device->name;
