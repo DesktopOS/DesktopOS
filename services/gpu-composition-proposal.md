@@ -16,7 +16,7 @@
 - Question 2 is answered with a non-blocking present (see [Backends](windows.md#backends)):
   the WSI presents from a thread of its own, the swapchain has three images, and the
   compositor answers a pass's commits when `VK_KHR_present_wait` says its present is on the
-  screen. The laptop has not run it.
+  screen. See [Presenting without blocking](#presenting-without-blocking).
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -133,12 +133,29 @@ That is the work taken off the CPU. The GPU drew the whole screen in 2.2 ms.
 
 Every commit now waits for the flip, about a frame, where the CPU path answered a small
 one in under 0.2 ms. A client drawing flat out runs at the display's rate; `ui-demo`'s
-commits took a mean of 5.3 ms against 0.2 ms on the CPU. That is question 2.
+commits took a mean of 5.3 ms against 0.2 ms on the CPU. In that run the compositor
+itself was blocked while it waited, which was question 2.
 
 The first whole-screen redraw on the GPU took 20.7 ms, with Graphite multisampling
 paths: a pass that drew the frames' icons and the cursor rendered the whole screen
 multisampled. Drawing paths from an atlas instead (`VulkanContext::Paths::kAtlas`)
 brought it to 2.2 ms.
+
+## Presenting without blocking
+
+On the laptop (kept log of 2026-09-30), with presents queued and the compositor answering
+commits when they reach the screen, the suite passes. While `ui-demo` animated,
+54,548 `Compositor.passes` calls made one after another were answered after a median
+of 32 us (29 us to 2.7 ms). Before, each GPU pass kept the compositor from answering
+anything for about 15.5 ms while it waited for its flip. Commits are still answered once
+their frame is on the screen, a median of 15.8 ms, so a client that waits for each commit
+runs at the display's rate. `vkpresent` presented 120 frames a median of 16.6 ms apart.
+`graphitepresent` now waits in its acquire (median 15.8 ms) instead of in its present
+(0.56 ms), 16.6 ms apart.
+
+That run recorded no GPU time for passes. A pass that drew is followed by one that drew
+nothing and shares its present, which kept the time from being assigned. That is fixed,
+and the figures in [The GPU backend](#the-gpu-backend) stand.
 
 ## Proposal
 

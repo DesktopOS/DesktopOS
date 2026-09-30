@@ -1279,21 +1279,29 @@ void Screen::answer(uint64_t pass) {
 
 void Screen::shown(uint64_t present) {
   auto now = monotonicNow();
-  auto gpu = gpu_->collectGpuMicroseconds();
-  uint64_t upTo = 0;
+  std::vector<Queued> done;
   while (!presentsQueued_.empty() && (presentsQueued_.front().present <= present)) {
-    auto &queued = presentsQueued_.front();
+    done.push_back(std::move(presentsQueued_.front()));
+    presentsQueued_.pop_front();
+  }
+
+  // The GPU time Graphite reports is the newest finished frame's, which is the last of these to
+  // have drawn. Passes that drew nothing share its present and have no record.
+  auto gpu = gpu_->collectGpuMicroseconds();
+  for (auto entry = done.rbegin(); entry != done.rend(); ++entry) {
+    if (entry->record) {
+      entry->record->gpu = gpu;
+      break;
+    }
+  }
+
+  uint64_t upTo = 0;
+  for (auto &queued : done) {
     if (queued.record) {
       queued.record->present = static_cast<uint32_t>(now - queued.composited);
-      // The GPU time Graphite reports is the newest finished frame's, which is this one's when it
-      // is the last shown.
-      if ((presentsQueued_.size() == 1) || (presentsQueued_[1].present > present)) {
-        queued.record->gpu = gpu;
-      }
       record(*queued.record);
     }
     upTo = queued.pass;
-    presentsQueued_.pop_front();
   }
   if (upTo) {
     answer(upTo);
