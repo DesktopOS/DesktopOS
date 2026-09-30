@@ -53,6 +53,28 @@ Drawing goes through a Graphite `Recorder` and `SkSurfaces::RenderTarget`. `read
 inserts the recorder's work, reads a surface back and waits for the GPU; it exists for
 tests and measurement. The context is not thread-safe.
 
+### Shared images
+
+`VulkanContext::makeSharedImage` makes a [`drawing::VulkanSharedImage`](../../user-include/drawing/vulkan.h):
+a buffer the CPU writes and the GPU samples in place. The context enables
+`VK_KHR_external_memory_fd`, with `VK_EXT_external_memory_dma_buf` where it is offered, as
+RADV offers both. The image is linear `B8G8R8A8_UNORM` with its own dedicated allocation.
+Its memory is the first type that is host-visible, coherent and cached without being device-local,
+which on the laptop is snooped system memory. Failing that it is any host-visible type.
+`exportMemory` gives the memory as a descriptor, which on DesktopOS is the one libgpu's
+`desktop_gpu_resource_import` opens, and libgpu's `desktop_gpu_resource_pages` then gives
+the pageset behind it for another process to map. `rowBytes` is the image's row pitch.
+
+The image is wrapped for Graphite once, in `PREINITIALIZED` layout, so what was written
+before the first draw survives the first transition. Graphite then keeps the image in a
+sampling layout, and the CPU goes on writing it there. Vulkan defines host access only in
+`GENERAL` and `PREINITIALIZED`. The design relies on RADV laying out a linear image, which
+has no compression metadata, the same way in every layout. The suite's shared image check
+tests this by writing again after the first draw. Graphite owns the Vulkan image and its
+memory, and frees them from its release callback once the `SkImage` is released and nothing
+submitted still samples it. A submission sees host writes made before it. Writes made while
+one runs may or may not be seen by it.
+
 ### Presenting
 
 A context created with `VulkanContext::Use::kDisplay` also enables `VK_KHR_surface` and

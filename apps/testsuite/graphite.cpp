@@ -1,8 +1,12 @@
 #include <base/log.h>
+#include <base/pageset.h>
+#include <base/vmar.h>
 #include <cstdlib>
 #include <ctime>
 #include <drawing/vulkan.h>
+#include <gpu/native.h>
 #include <string>
+#include <unistd.h>
 #include <vector>
 
 #include "include/core/SkCanvas.h"
@@ -10,6 +14,7 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/effects/SkGradient.h"
+#include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
 #include <algorithm>
@@ -199,6 +204,219 @@ int testGraphite(bool accelerated) {
   }
   compare("20 frames queued without waiting, then read back,", microsecondsSince(start));
 
+  return failures;
+}
+
+namespace {
+// A full screen on the laptop.
+constexpr int kSharedWidth = 1920;
+constexpr int kSharedHeight = 1080;
+constexpr int kTimedFrames = 60;
+
+// Two patterns a client might write, different in every pixel.
+uint32_t firstPattern(int x, int y) {
+  return 0xff000000u | (static_cast<uint32_t>(x & 0xff) << 16) |
+         (static_cast<uint32_t>(y & 0xff) << 8) | static_cast<uint32_t>((x ^ y) & 0xff);
+}
+uint32_t secondPattern(int x, int y) { return firstPattern(x, y) ^ 0x00ffffffu; }
+
+// Draws `image` over the whole of `surface` `frames` times, unscaled and replacing what is there,
+// as the compositor draws a window buffer, waiting for each. The GPU time in microseconds of each
+// after the first; empty if a frame could not be timed.
+std::vector<uint64_t> timeSampling(drawing::VulkanContext &context,
+                                   skgpu::graphite::Recorder &recorder, SkSurface &surface,
+                                   const sk_sp<SkImage> &image, int frames) {
+  auto &graphite = context.graphite();
+  std::vector<uint64_t> times;
+  SkPaint paint;
+  paint.setBlendMode(SkBlendMode::kSrc);
+  for (int frame = 0; frame < frames; ++frame) {
+    surface.getCanvas()->drawImage(image, 0, 0, SkSamplingOptions(SkFilterMode::kNearest), &paint);
+    auto recording = recorder.snap();
+    long long elapsed = -1;
+    skgpu::graphite::InsertRecordingInfo info;
+    info.fRecording = recording.get();
+    info.fGpuStatsFlags = skgpu::GpuStatsFlags::kElapsedTime;
+    info.fFinishedContext = &elapsed;
+    info.fFinishedWithStatsProc = [](skgpu::graphite::GpuFinishedContext context,
+                                     skgpu::CallbackResult result, const skgpu::GpuStats &stats) {
+      if (result == skgpu::CallbackResult::kSuccess) {
+        *static_cast<long long *>(context) = static_cast<long long>(stats.elapsedTime / 1000);
+      }
+    };
+    if (!recording || graphite.insertRecording(info) != skgpu::graphite::InsertStatus::kSuccess) {
+      return {};
+    }
+    graphite.submit(skgpu::graphite::SyncToCpu::kYes);
+    if (elapsed < 0) {
+      return {};
+    }
+    if (frame) {
+      times.push_back(static_cast<uint64_t>(elapsed));
+    }
+  }
+  std::sort(times.begin(), times.end());
+  return times;
+}
+} // namespace
+
+// A window buffer the GPU samples in place: an image made by drawing::VulkanContext, exported,
+// opened again through libgpu as the compositor will, and written through the pageset libgpu gives,
+// as a client will. Graphite must draw what was written, both before its first draw and after, and
+// the time to draw it is compared with drawing the same pixels from an ordinary texture. See phase
+// 2 of services/gpu-composition-proposal.md.
+//
+// Only a GPU speaking the AMD native protocol can share memory, so elsewhere this checks that the
+// image is refused or never reached.
+int testSharedImage() {
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  std::string why;
+  auto context = gpu ? drawing::VulkanContext::create(why) : nullptr;
+  if (!context) {
+    if (gpu) {
+      base::logError("Shared image: no Vulkan context on the AMD GPU: %s.", why.c_str());
+      desktop_gpu_close(gpu);
+      return 1;
+    }
+    base::logInfo("Shared image: no GPU speaks the AMD native protocol.");
+    return 0;
+  }
+
+  auto failures = 0;
+  auto recorder = context->graphite().makeRecorder();
+  auto shared =
+      recorder ? context->makeSharedImage(*recorder, {kSharedWidth, kSharedHeight}, why) : nullptr;
+  if (!shared) {
+    base::logError("Shared image: none was made: %s.", recorder ? why.c_str() : "no recorder");
+    desktop_gpu_close(gpu);
+    return 1;
+  }
+
+  // What a compositor does with it: export, import through its own connection, and take the pages.
+  auto descriptor = shared->exportMemory();
+  auto *resource = descriptor >= 0 ? desktop_gpu_resource_import(gpu, descriptor) : nullptr;
+  if (descriptor >= 0) {
+    close(descriptor);
+  }
+  uint64_t handle = 0;
+  uint64_t size = 0;
+  uint32_t cache = 0;
+  if (!resource || desktop_gpu_resource_pages(resource, &handle, &size, &cache)) {
+    base::logError("Shared image: its memory could not be %s.",
+                   descriptor < 0 ? "exported" : (resource ? "given as pages" : "imported"));
+    if (resource) {
+      desktop_gpu_resource_destroy(resource);
+    }
+    desktop_gpu_close(gpu);
+    return 1;
+  }
+
+  auto rowBytes = shared->rowBytes();
+  base::logInfo("Shared image: %dx%d, %u bytes a row, %llu bytes of memory, pages of %llu "
+                "bytes mapped with cache mode %u.",
+                kSharedWidth, kSharedHeight, rowBytes,
+                static_cast<unsigned long long>(shared->memorySize()),
+                static_cast<unsigned long long>(size), cache);
+  if (size < static_cast<uint64_t>(rowBytes) * kSharedHeight ||
+      rowBytes < kSharedWidth * sizeof(uint32_t)) {
+    base::logError("Shared image: its pages are smaller than its rows.");
+    desktop_gpu_resource_destroy(resource);
+    desktop_gpu_close(gpu);
+    return 1;
+  }
+
+  // What a client does: map the pages and write.
+  desktop::base::Pageset pages{desktop::base::PagesetRef(desktop::PagesetHandle(handle), size)};
+  auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
+  auto *base = reinterpret_cast<uint8_t *>(
+      mapping.map(pages, size, desktop::MemoryPermissions::kReadWrite,
+                  static_cast<desktop::MemoryCache>(cache), 0, mapping.start()));
+  auto write = [&](uint32_t (*pattern)(int, int)) {
+    for (int y = 0; y < kSharedHeight; ++y) {
+      auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * rowBytes);
+      for (int x = 0; x < kSharedWidth; ++x) {
+        row[x] = pattern(x, y);
+      }
+    }
+  };
+
+  auto info =
+      SkImageInfo::Make(kSharedWidth, kSharedHeight, kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+  auto surface = SkSurfaces::RenderTarget(recorder.get(), info);
+  std::vector<uint32_t> read(static_cast<size_t>(kSharedWidth) * kSharedHeight);
+  SkPixmap into(info, read.data(), kSharedWidth * sizeof(uint32_t));
+  auto check = [&](const char *when, uint32_t (*pattern)(int, int)) {
+    SkPaint paint;
+    paint.setBlendMode(SkBlendMode::kSrc);
+    surface->getCanvas()->drawImage(shared->image(), 0, 0, SkSamplingOptions(), &paint);
+    if (!context->readPixels(*recorder, *surface, into)) {
+      base::logError("Shared image: reading back the drawing %s failed.", when);
+      ++failures;
+      return;
+    }
+    size_t wrong = 0;
+    int firstX = -1, firstY = -1;
+    for (int y = 0; y < kSharedHeight; ++y) {
+      for (int x = 0; x < kSharedWidth; ++x) {
+        if (read[static_cast<size_t>(y) * kSharedWidth + x] != pattern(x, y)) {
+          if (!wrong++) {
+            firstX = x;
+            firstY = y;
+          }
+        }
+      }
+    }
+    if (wrong) {
+      base::logError("Shared image: drawn %s, %zu pixels differ from what was written, first at "
+                     "%d,%d: %08x for %08x.",
+                     when, wrong, firstX, firstY,
+                     read[static_cast<size_t>(firstY) * kSharedWidth + firstX],
+                     pattern(firstX, firstY));
+      ++failures;
+    }
+  };
+
+  if (!surface) {
+    base::logError("Shared image: no render target.");
+    ++failures;
+  } else {
+    write(firstPattern);
+    check("before its first draw", firstPattern);
+    write(secondPattern);
+    check("after it", secondPattern);
+
+    // The same pixels from a texture Graphite made, in the GPU's own layout and memory.
+    SkPixmap source(info.makeAlphaType(kOpaque_SkAlphaType), base, rowBytes);
+    auto uploaded = SkImages::TextureFromImage(
+        recorder.get(), SkImages::RasterFromPixmapCopy(source), {.fMipmapped = false});
+    auto linear = timeSampling(*context, *recorder, *surface, shared->image(), kTimedFrames);
+    auto tiled = uploaded ? timeSampling(*context, *recorder, *surface, uploaded, kTimedFrames)
+                          : std::vector<uint64_t>{};
+    auto spread = [](const std::vector<uint64_t> &times) {
+      char text[64];
+      if (times.empty()) {
+        return std::string("not timed");
+      }
+      snprintf(text, sizeof(text), "%llu / %llu / %llu us",
+               static_cast<unsigned long long>(times.front()),
+               static_cast<unsigned long long>(times[times.size() / 2]),
+               static_cast<unsigned long long>(times.back()));
+      return std::string(text);
+    };
+    base::logInfo("Shared image: drawing it over a %dx%d surface on the GPU, %d frames after one, "
+                  "min / median / max:",
+                  kSharedWidth, kSharedHeight, kTimedFrames - 1);
+    base::logInfo("  sampled in place, linear in system memory: %s", spread(linear).c_str());
+    base::logInfo("  from a texture Graphite made of the same pixels: %s", spread(tiled).c_str());
+  }
+
+  // Everything that samples the image finishes before the import goes and the memory is freed.
+  surface.reset();
+  context->graphite().submit(skgpu::graphite::SyncToCpu::kYes);
+  mapping = {};
+  pages = {};
+  desktop_gpu_resource_destroy(resource);
+  desktop_gpu_close(gpu);
   return failures;
 }
 } // namespace desktop

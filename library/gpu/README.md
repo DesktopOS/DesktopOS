@@ -29,7 +29,11 @@ descriptor stands for a buffer on Linux: a channel to it from `GpuResource.share
 held as a [handle descriptor](../../services/files.md#libc-descriptors-and-concurrency).
 `desktop_gpu_resource_import` opens a resource from one, through any connection to the
 same driver; destroying the import closes only its channel. Drivers that cannot share
-resources, VirtioGpu among them, refuse the export. `desktop_gpu_open_display` opens the
+resources, VirtioGpu among them, refuse the export. `desktop_gpu_resource_pages` gives the
+pageset behind a mappable resource as a handle the caller owns, with its size and cache mode,
+without mapping it: this is how the compositor hands a client memory the GPU also samples
+(see [shared images](../drawing/README.md#shared-images)). The driver revokes the pageset
+when the resource is destroyed, so the resource has to outlive every mapping of it. `desktop_gpu_open_display` opens the
 GPU of `display/0` whatever it speaks, and `desktop_gpu_display_mode` reports that
 display's size, which is what window-system code presenting there needs.
 

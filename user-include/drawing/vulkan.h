@@ -9,6 +9,7 @@
 
 namespace desktop::drawing {
 class VulkanDevice;
+class VulkanSharedImage;
 struct VulkanSwapchain;
 
 // A Vulkan device and a Skia Graphite context drawing on it, offscreen or, through VulkanDisplay,
@@ -45,6 +46,11 @@ public:
   // readback is not a presentation path.
   bool readPixels(skgpu::graphite::Recorder &recorder, SkSurface &surface, const SkPixmap &into);
 
+  // An image another process can map and write while Graphite samples it, wrapped for `recorder`.
+  // Null, with `why`, where the device cannot export memory or sample such an image.
+  std::unique_ptr<VulkanSharedImage> makeSharedImage(skgpu::graphite::Recorder &recorder,
+                                                     SkISize size, std::string &why);
+
 private:
   friend class VulkanDisplay;
 
@@ -54,6 +60,46 @@ private:
   // Declared first so it is destroyed last: the Graphite context uses the device until it is gone.
   std::unique_ptr<VulkanDevice> device_;
   std::unique_ptr<skgpu::graphite::Context> graphite_;
+};
+
+// A buffer the CPU writes and the GPU samples in place: a linear B8G8R8A8 image in host-visible
+// memory, cached and snooped system memory where the device has it, whose memory can be exported
+// to another process. See library/drawing/README.md.
+//
+// Writes are seen by work submitted after them, since a submission makes earlier host writes
+// visible. Writes made while a submission that samples the image runs may or may not be seen by
+// it.
+class Export VulkanSharedImage {
+public:
+  SkISize size() const { return size_; }
+
+  // Bytes between rows, from the start of the memory.
+  uint32_t rowBytes() const { return rowBytes_; }
+
+  // The memory's size, which may exceed rowBytes() times the height.
+  uint64_t memorySize() const { return memorySize_; }
+
+  // A descriptor standing for the memory, which the caller closes: on DesktopOS, one libgpu's
+  // desktop_gpu_resource_import opens. -1 if it cannot be exported.
+  int exportMemory();
+
+  // The image for drawing with Graphite. The Vulkan image and its memory last until Graphite has
+  // released this and finished everything submitted that samples it.
+  const sk_sp<SkImage> &image() const { return image_; }
+
+  struct Owned;
+
+private:
+  friend class VulkanContext;
+  VulkanSharedImage() = default;
+
+  SkISize size_;
+  uint32_t rowBytes_ = 0;
+  uint64_t memorySize_ = 0;
+  sk_sp<SkImage> image_;
+
+  // The Vulkan objects, which Graphite frees once image_ is released and unused. Borrowed.
+  Owned *owned_ = nullptr;
 };
 
 // The screen, taken through VK_KHR_display: a swapchain of images the display's size, each drawn as

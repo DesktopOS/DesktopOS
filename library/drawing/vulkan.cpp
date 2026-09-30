@@ -12,6 +12,7 @@
 #include "include/gpu/MutableTextureState.h"
 #include "include/gpu/graphite/BackendTexture.h"
 #include "include/gpu/graphite/ContextOptions.h"
+#include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
 #include "include/gpu/graphite/vk/VulkanGraphiteTypes.h"
@@ -77,6 +78,10 @@ public:
   // they are not.
   bool presentable = false;
   std::string unpresentable = "the context was made for drawing offscreen";
+
+  // How VulkanSharedImage exports memory, or zero with why not.
+  VkExternalMemoryHandleTypeFlagBits shareType = {};
+  std::string unshareable;
 
   // Referred to by the backend context, so kept for the device's life: Skia reads the extensions
   // and the enabled features' pNext chain, which points into `preferred`.
@@ -251,6 +256,19 @@ bool open(VulkanDevice &device, VulkanContext::Use use, std::string &why) {
   device.preferred.addFeaturesToEnable(device.deviceExtensions, device.features);
   device.choseFeatures = true;
 
+  // Exported memory, for VulkanSharedImage. As a dma-buf where the device says so, which RADV does,
+  // since that is the handle type an image of another driver's layout is imported by.
+  if (offers(deviceAvailable, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
+    enable(device.deviceExtensions, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
+    device.shareType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
+    if (offers(deviceAvailable, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
+      enable(device.deviceExtensions, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+      device.shareType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+    }
+  } else {
+    device.unshareable = device.name + " offers no VK_KHR_external_memory_fd";
+  }
+
   if (display) {
     if (offers(deviceAvailable, VK_KHR_SWAPCHAIN_EXTENSION_NAME)) {
       enable(device.deviceExtensions, VK_KHR_SWAPCHAIN_EXTENSION_NAME);
@@ -391,6 +409,230 @@ bool VulkanContext::readPixels(skgpu::graphite::Recorder &recorder, SkSurface &s
   // Submitting with a CPU sync waits for the GPU and runs the callback.
   graphite_->submit(skgpu::graphite::SyncToCpu::kYes);
   return read.done && read.copied;
+}
+
+// What a VulkanSharedImage made, freed by Graphite's release callback once nothing it submitted
+// uses the image, or directly if wrapping it failed.
+struct VulkanSharedImage::Owned {
+  VkDevice device = VK_NULL_HANDLE;
+  PFN_vkDestroyImage destroyImage = nullptr;
+  PFN_vkFreeMemory freeMemory = nullptr;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+  VkExternalMemoryHandleTypeFlagBits shareType = {};
+  PFN_vkGetMemoryFdKHR getMemoryFd = nullptr;
+
+  ~Owned() {
+    if (image) {
+      destroyImage(device, image, nullptr);
+    }
+    if (memory) {
+      freeMemory(device, memory, nullptr);
+    }
+  }
+};
+
+std::unique_ptr<VulkanSharedImage>
+VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size,
+                               std::string &why) {
+  auto &device = *device_;
+  if (!device.shareType) {
+    why = device.unshareable;
+    return nullptr;
+  }
+  if (size.isEmpty()) {
+    why = "the image is empty";
+    return nullptr;
+  }
+
+  auto deviceProc = [&device](const char *name) {
+    return device.getDeviceProcAddr(device.device, name);
+  };
+  auto formatProperties = device.instanceProc<PFN_vkGetPhysicalDeviceFormatProperties>(
+      "vkGetPhysicalDeviceFormatProperties");
+  auto imageFormatProperties = device.instanceProc<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+      "vkGetPhysicalDeviceImageFormatProperties2");
+  auto memoryProperties = device.instanceProc<PFN_vkGetPhysicalDeviceMemoryProperties>(
+      "vkGetPhysicalDeviceMemoryProperties");
+  auto createImage = reinterpret_cast<PFN_vkCreateImage>(deviceProc("vkCreateImage"));
+  auto requirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
+      deviceProc("vkGetImageMemoryRequirements"));
+  auto allocate = reinterpret_cast<PFN_vkAllocateMemory>(deviceProc("vkAllocateMemory"));
+  auto bind = reinterpret_cast<PFN_vkBindImageMemory>(deviceProc("vkBindImageMemory"));
+  auto layoutOf =
+      reinterpret_cast<PFN_vkGetImageSubresourceLayout>(deviceProc("vkGetImageSubresourceLayout"));
+  auto getMemoryFd = reinterpret_cast<PFN_vkGetMemoryFdKHR>(deviceProc("vkGetMemoryFdKHR"));
+  if (!formatProperties || !imageFormatProperties || !memoryProperties || !createImage ||
+      !requirements || !allocate || !bind || !layoutOf || !getMemoryFd) {
+    why = "an entry point for shared images is missing";
+    return nullptr;
+  }
+
+  constexpr auto kFormat = VK_FORMAT_B8G8R8A8_UNORM;
+  constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_SAMPLED_BIT | VK_IMAGE_USAGE_TRANSFER_SRC_BIT;
+
+  VkFormatProperties format;
+  formatProperties(device.physical, kFormat, &format);
+  if (!(format.linearTilingFeatures & VK_FORMAT_FEATURE_SAMPLED_IMAGE_BIT)) {
+    why = device.name + " cannot sample a linear B8G8R8A8_UNORM image";
+    return nullptr;
+  }
+
+  // Whether this image can be exported, and whether its memory must then be its own.
+  VkPhysicalDeviceExternalImageFormatInfo externalQuery{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+      .handleType = device.shareType};
+  VkPhysicalDeviceImageFormatInfo2 query{.sType =
+                                             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+                                         .pNext = &externalQuery,
+                                         .format = kFormat,
+                                         .type = VK_IMAGE_TYPE_2D,
+                                         .tiling = VK_IMAGE_TILING_LINEAR,
+                                         .usage = kUsage};
+  VkExternalImageFormatProperties externalFound{
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+  VkImageFormatProperties2 found{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+                                 .pNext = &externalFound};
+  if (imageFormatProperties(device.physical, &query, &found) != VK_SUCCESS ||
+      !(externalFound.externalMemoryProperties.externalMemoryFeatures &
+        VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
+    why = device.name + " cannot export a linear B8G8R8A8_UNORM image";
+    return nullptr;
+  }
+  if (static_cast<uint32_t>(size.width()) > found.imageFormatProperties.maxExtent.width ||
+      static_cast<uint32_t>(size.height()) > found.imageFormatProperties.maxExtent.height) {
+    why = "the image is larger than a linear image may be";
+    return nullptr;
+  }
+
+  auto owned = std::make_unique<VulkanSharedImage::Owned>();
+  owned->device = device.device;
+  owned->destroyImage = reinterpret_cast<PFN_vkDestroyImage>(deviceProc("vkDestroyImage"));
+  owned->freeMemory = reinterpret_cast<PFN_vkFreeMemory>(deviceProc("vkFreeMemory"));
+  owned->shareType = device.shareType;
+  owned->getMemoryFd = getMemoryFd;
+
+  // Preinitialized, so the first transition keeps what the client wrote before the first draw.
+  VkExternalMemoryImageCreateInfo external{
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+      .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(device.shareType)};
+  VkImageCreateInfo imageInfo{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+      .pNext = &external,
+      .imageType = VK_IMAGE_TYPE_2D,
+      .format = kFormat,
+      .extent = {static_cast<uint32_t>(size.width()), static_cast<uint32_t>(size.height()), 1},
+      .mipLevels = 1,
+      .arrayLayers = 1,
+      .samples = VK_SAMPLE_COUNT_1_BIT,
+      .tiling = VK_IMAGE_TILING_LINEAR,
+      .usage = kUsage,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+      .initialLayout = VK_IMAGE_LAYOUT_PREINITIALIZED};
+  if (auto result = createImage(device.device, &imageInfo, nullptr, &owned->image);
+      result != VK_SUCCESS) {
+    owned->image = VK_NULL_HANDLE;
+    why = "creating a shared image failed with " + std::to_string(result);
+    return nullptr;
+  }
+
+  // System memory the processor caches, which the GPU snoops, where the device has it: a client
+  // draws into it on the CPU, and reads its own pixels back while blending.
+  VkMemoryRequirements needed;
+  requirements(device.device, owned->image, &needed);
+  VkPhysicalDeviceMemoryProperties memory;
+  memoryProperties(device.physical, &memory);
+  auto pick = [&](VkMemoryPropertyFlags wanted, VkMemoryPropertyFlags refused) -> int {
+    for (uint32_t index = 0; index < memory.memoryTypeCount; ++index) {
+      auto flags = memory.memoryTypes[index].propertyFlags;
+      if ((needed.memoryTypeBits & (1u << index)) && (flags & wanted) == wanted &&
+          !(flags & refused)) {
+        return static_cast<int>(index);
+      }
+    }
+    return -1;
+  };
+  constexpr auto kVisible =
+      VK_MEMORY_PROPERTY_HOST_VISIBLE_BIT | VK_MEMORY_PROPERTY_HOST_COHERENT_BIT;
+  auto type =
+      pick(kVisible | VK_MEMORY_PROPERTY_HOST_CACHED_BIT, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  if (type < 0) {
+    type = pick(kVisible, VK_MEMORY_PROPERTY_DEVICE_LOCAL_BIT);
+  }
+  if (type < 0) {
+    type = pick(kVisible, 0);
+  }
+  if (type < 0) {
+    why = device.name + " has no host-visible memory for a shared image";
+    return nullptr;
+  }
+
+  // Its own allocation, as exported images require on some drivers, so the memory is exactly the
+  // image's.
+  VkMemoryDedicatedAllocateInfo dedicated{.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                                          .image = owned->image};
+  VkExportMemoryAllocateInfo exported{
+      .sType = VK_STRUCTURE_TYPE_EXPORT_MEMORY_ALLOCATE_INFO,
+      .pNext = &dedicated,
+      .handleTypes = static_cast<VkExternalMemoryHandleTypeFlags>(device.shareType)};
+  VkMemoryAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                  .pNext = &exported,
+                                  .allocationSize = needed.size,
+                                  .memoryTypeIndex = static_cast<uint32_t>(type)};
+  if (auto result = allocate(device.device, &allocation, nullptr, &owned->memory);
+      result != VK_SUCCESS) {
+    owned->memory = VK_NULL_HANDLE;
+    why = "allocating a shared image's memory failed with " + std::to_string(result);
+    return nullptr;
+  }
+  if (auto result = bind(device.device, owned->image, owned->memory, 0); result != VK_SUCCESS) {
+    why = "binding a shared image's memory failed with " + std::to_string(result);
+    return nullptr;
+  }
+
+  VkImageSubresource subresource{.aspectMask = VK_IMAGE_ASPECT_COLOR_BIT};
+  VkSubresourceLayout layout;
+  layoutOf(device.device, owned->image, &subresource, &layout);
+  if (layout.offset != 0 || layout.rowPitch > UINT32_MAX) {
+    why = "the shared image's rows do not start at its memory";
+    return nullptr;
+  }
+
+  // Graphite moves the image to a sampling layout on its first draw and keeps it there. A client
+  // writes it in that layout, which Vulkan defines only for GENERAL and PREINITIALIZED; for a
+  // linear image, which has no compression metadata, RADV lays the memory out the same in every
+  // layout.
+  skgpu::graphite::VulkanTextureInfo textureInfo(
+      VK_SAMPLE_COUNT_1_BIT, skgpu::Mipmapped::kNo, 0, kFormat, VK_IMAGE_TILING_LINEAR, kUsage,
+      VK_SHARING_MODE_EXCLUSIVE, VK_IMAGE_ASPECT_COLOR_BIT, {});
+  auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
+      size, textureInfo, VK_IMAGE_LAYOUT_PREINITIALIZED, device.queueFamily, owned->image, {});
+
+  auto shared = std::unique_ptr<VulkanSharedImage>(new VulkanSharedImage());
+  shared->size_ = size;
+  shared->rowBytes_ = static_cast<uint32_t>(layout.rowPitch);
+  shared->memorySize_ = needed.size;
+  shared->owned_ = owned.get();
+
+  // Opaque: a window's buffer has no alpha, and its top byte is whatever the client left there.
+  // Graphite owns what was made from here, and calls the release callback even when wrapping fails.
+  shared->image_ = SkImages::WrapTexture(
+      &recorder, texture, kOpaque_SkAlphaType, nullptr, skgpu::Origin::kTopLeft,
+      [](void *context) { delete static_cast<VulkanSharedImage::Owned *>(context); },
+      owned.release());
+  if (!shared->image_) {
+    why = "Graphite could not sample the shared image";
+    return nullptr;
+  }
+  return shared;
+}
+
+int VulkanSharedImage::exportMemory() {
+  VkMemoryGetFdInfoKHR info{.sType = VK_STRUCTURE_TYPE_MEMORY_GET_FD_INFO_KHR,
+                            .memory = owned_->memory,
+                            .handleType = owned_->shareType};
+  int descriptor = -1;
+  return owned_->getMemoryFd(owned_->device, &info, &descriptor) == VK_SUCCESS ? descriptor : -1;
 }
 
 // The Vulkan side of a VulkanDisplay: the surface on the display's plane, the swapchain, and each

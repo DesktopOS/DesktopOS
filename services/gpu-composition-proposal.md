@@ -7,6 +7,9 @@
 - Phase 1: done. `Scene::composite` draws into a canvas the caller provides, and a window's
   `Buffer` carries an `SkImage` the backend made. The CPU path's image reads the window's
   pageset in place.
+- Phase 2: `drawing::VulkanSharedImage` and libgpu's `desktop_gpu_resource_pages` are in,
+  with the suite's shared image check. The check has run only under QEMU so far, where it
+  finds no AMD GPU. The laptop has not run it.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -187,6 +190,11 @@ so it can run Scene on a Graphite surface against the CPU drawing, as the
   buffers count against its GPU context's quota (1 GB of system memory).
 - **A client can change its buffer while it is sampled.** It garbles only its own window,
   as it can on the CPU path.
+- **A shared buffer outlives its client's mapping only if the compositor makes it.** The
+  driver revokes a resource's pageset when the resource is destroyed. A client still mapping a
+  window image the compositor freed would fault, where today it keeps its own reference to
+  the pages. The GPU backend has to free a window's images only once the client has let
+  them go or its channel has closed.
 - **Shared memory export is new.** Export and import have been exercised only for frame
   buffer blobs, the WSI's and the suite's; window images would be system memory with CPU
   access, which has been mapped but never exported.

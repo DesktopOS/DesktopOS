@@ -77,6 +77,13 @@ Export uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *reso
 Export void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size);
 Export int desktop_gpu_resource_unmap(desktop_gpu_resource *resource);
 
+// The pageset behind a mappable resource, for another process to map, as a handle the caller owns,
+// with its size in bytes and the desktop::MemoryCache mode mappings of it must use. Nothing is
+// mapped here. The pageset carries the rights to duplicate, transfer, observe, read and write. The
+// driver revokes it when the resource is destroyed. -1 for a resource that cannot be mapped.
+Export int desktop_gpu_resource_pages(desktop_gpu_resource *resource, uint64_t *pages,
+                                      uint64_t *size, uint32_t *cache);
+
 // A descriptor standing for the resource, the DesktopOS form of a dma-buf: another channel to it,
 // which the C library holds (see <base/files.h>'s wrapHandle). Whoever it reaches can do everything
 // with the resource this process can. -1 where the driver cannot share resources.

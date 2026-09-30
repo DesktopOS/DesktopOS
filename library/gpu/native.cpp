@@ -438,6 +438,21 @@ desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested,
   done.signal();
 }
 
+desktop::base::Task resourcePages(desktop_gpu_resource &resource, uint64_t &pages, uint64_t &size,
+                                  uint32_t &cache, bool &okay, Completion &done) {
+  auto mapped = co_await resource.client->mapRequest().send();
+  okay = mapped.ok();
+  if (okay) {
+    pages = static_cast<uint64_t>(mapped.handles.pages);
+    size = mapped.results().getSize();
+    cache = mapped.results().getCache();
+  } else {
+    desktop::base::logWarning("Requesting a GPU blob's pages failed with %ld.",
+                              static_cast<long>(mapped.status()));
+  }
+  done.signal();
+}
+
 desktop::base::Task unmapResource(desktop_gpu_resource &resource, bool &okay, Completion &done) {
   auto unmapped = co_await resource.client->unmapRequest().send();
   okay = unmapped.ok();
@@ -770,6 +785,18 @@ int desktop_gpu_resource_unmap(desktop_gpu_resource *resource) {
   resource->pages = {};
   bool okay = false;
   call(*resource->gpu, [&](Completion &done) { return unmapResource(*resource, okay, done); });
+  return okay ? 0 : -1;
+}
+
+int desktop_gpu_resource_pages(desktop_gpu_resource *resource, uint64_t *pages, uint64_t *size,
+                               uint32_t *cache) {
+  if (!resource || !pages || !size || !cache) {
+    return -1;
+  }
+  bool okay = false;
+  call(*resource->gpu, [&](Completion &done) {
+    return resourcePages(*resource, *pages, *size, *cache, okay, done);
+  });
   return okay ? 0 : -1;
 }
 

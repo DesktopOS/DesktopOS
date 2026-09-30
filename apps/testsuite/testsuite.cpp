@@ -134,6 +134,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testGraphite(bool accelerated);
+int testSharedImage();
 int testGpuThreads(bool accelerated);
 int testAmdGpuNative();
 int testAmdGpuPresentation(uint32_t width, uint32_t height);
@@ -17450,6 +17451,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("Graphite", [] { return desktop::testGraphite(hasVulkanDevice()); })) {
+    return result;
+  }
+
+  if (auto result = runTest("shared image", desktop::testSharedImage)) {
     return result;
   }
 
