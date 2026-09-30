@@ -427,6 +427,16 @@ int main() {
     shown = scene.composite();
     checkValue("damage already covered", shown.size(), 1);
 
+    // One that holds rectangles already marked replaces them.
+    scene.damage(Rectangle{10, 10, 10, 10});
+    scene.damage(Rectangle{40, 40, 10, 10});
+    scene.damage(Rectangle{200, 200, 10, 10});
+    scene.damage(Rectangle{0, 0, 100, 100});
+    shown = scene.composite();
+    checkValue("damage it now covers", shown.size(), 2);
+    checkRectangle("the one outside it is kept", shown[0], Rectangle{200, 200, 10, 10});
+    checkRectangle("beside the one holding the rest", shown[1], Rectangle{0, 0, 100, 100});
+
     // A rectangle entirely off screen is not damage.
     scene.damage(Rectangle{1000, 1000, 10, 10});
     check("damage off the screen", !scene.dirty());

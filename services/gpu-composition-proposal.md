@@ -1,9 +1,9 @@
 # Proposal: composition on the GPU
 
 **Status: proposal, accepted 2026-09-30 with the recommendations below.**
-- Phase 0: the compositor records its passes and the suite's `measureComposition`
-  reports them (see [Measuring composition](windows.md#measuring-composition)); not yet
-  run on the laptop.
+- Phase 0: done. The compositor records its passes, the suite's `measureComposition`
+  reports them (see [Measuring composition](windows.md#measuring-composition)), and the
+  laptop's figures are under [The CPU baseline](#the-cpu-baseline).
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -37,8 +37,42 @@ later proposal.
   compositor does not draw, takes the GPU 3.23 ms at the 200 MHz clock the SMU keeps for
   that load. The compositor's own startup probe of Venus blob mapping (`probeGpu`) is the
   only GPU code it has.
-- **Nothing measures the CPU compositor on the laptop.** The CPU numbers in windows.md are
-  TCG under QEMU.
+- **The CPU compositor on the laptop** is measured below.
+
+## The CPU baseline
+
+`measureComposition` in the x86_64 test build on the laptop (Ryzen with Vega 8, firmware's
+1920x1080 scanout at a scale of 240/120, the kept log of 2026-09-30). The window was
+948x1028, 47% of the screen. Medians of 60 frames each:
+
+| Change | Pixels | Drawing | Presenting | Commit answered after |
+| --- | ---: | ---: | ---: | ---: |
+| The whole window | 974,544 | 1,081 us | 1,090 us | 2,242 us |
+| A line of text | 37,920 | 74 us | 65 us | 198 us |
+| A 32-pixel square | 1,024 | 44 us | 47 us | 146 us |
+
+Drawing and presenting each cost about 1.1 ns a pixel for a whole window, so a full-screen
+redraw should take about 2.3 ms to draw and 2.3 ms to present. That is extrapolated, not
+measured. The one full-screen pass the run recorded was the window opening. It took
+17.7 ms to draw and 4.7 ms to present, and most of that was not pixels. Its rectangles
+also held 4,147,200 pixels, twice the screen: `Scene::damage` kept rectangles that a later,
+larger one held. It now drops them. `ui-demo` animated at a mean of 4.8 ms of painting
+and 0.5 ms of committing a frame, but its passes were not recorded.
+
+What this means for the backends:
+
+- **Throughput is not the reason to move.** For a screen's worth of change the CPU path
+  costs about the same as the 3.2 ms `graphitepresent` measured for its frame on the GPU at
+  200 MHz. The CPU path's cost follows the damage, and small changes take tens of
+  microseconds.
+- **A synchronous flip is the largest cost.** On the CPU path a small commit is answered in
+  under 0.2 ms. On the proposed GPU path it would wait for the flip, and `vkpresent`'s
+  presents took about 16.5 ms. That would make a client typing one character wait up to a
+  frame. [Question 2](#questions-for-review) needs answering before phase 3 ships, not
+  after.
+- **What the GPU does buy** is compositor CPU time for large damage, linear resampling
+  (question 4), and frames that change only on the flip. None of these has been measured
+  on the CPU side yet.
 
 ## Proposal
 

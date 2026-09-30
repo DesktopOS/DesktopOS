@@ -144,6 +144,10 @@ void Scene::damage(const Rectangle &what) {
     }
   }
 
+  // Those it holds are dropped, so no pixel is drawn and flushed twice: a window's old frame
+  // arriving after the rectangles now inside it would otherwise add to them.
+  std::erase_if(damage_, [&within](const Rectangle &existing) { return within.holds(existing); });
+
   if (damage_.size() >= kMaximumDamage) {
     auto all = within;
     for (const auto &existing : damage_) {
