@@ -13,6 +13,7 @@
 #include "include/gpu/graphite/BackendTexture.h"
 #include "include/gpu/graphite/ContextOptions.h"
 #include "include/gpu/graphite/Image.h"
+#include "include/gpu/graphite/ImageProvider.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
 #include "include/gpu/graphite/vk/VulkanGraphiteTypes.h"
@@ -23,6 +24,8 @@
 #include <algorithm>
 #include <cstring>
 #include <dlfcn.h>
+#include <list>
+#include <unordered_map>
 #include <vector>
 
 namespace desktop::drawing {
@@ -32,6 +35,51 @@ namespace {
 constexpr uint32_t kApiVersion = VK_API_VERSION_1_1;
 
 constexpr const char *kLoader = "libvulkan.so.1";
+
+// Uploads each image drawn on a recorder that is not already on the GPU, once, and draws the upload
+// from then on. Graphite drops a draw of such an image otherwise. Keyed by the image's unique ID,
+// so an image must not change once drawn: a raster image over memory that is written again is drawn
+// as it was first uploaded. The last kKept uploads are kept.
+class UploadingImageProvider final : public skgpu::graphite::ImageProvider {
+public:
+  sk_sp<SkImage> findOrCreate(skgpu::graphite::Recorder *recorder, const SkImage *image,
+                              SkImage::RequiredProperties required) override {
+    auto id = image->uniqueID();
+    if (auto found = index_.find(id); found != index_.end()) {
+      order_.splice(order_.end(), order_, found->second);
+      if (!required.fMipmapped || found->second->mipmapped) {
+        return found->second->texture;
+      }
+      order_.erase(found->second);
+      index_.erase(found);
+    }
+
+    auto texture = SkImages::TextureFromImage(recorder, image, required);
+    if (!texture) {
+      return nullptr;
+    }
+    order_.push_back({id, texture, required.fMipmapped});
+    index_[id] = std::prev(order_.end());
+    while (order_.size() > kKept) {
+      index_.erase(order_.front().id);
+      order_.pop_front();
+    }
+    return texture;
+  }
+
+private:
+  static constexpr size_t kKept = 1024;
+
+  struct Upload {
+    uint32_t id;
+    sk_sp<SkImage> texture;
+    bool mipmapped;
+  };
+
+  // Least recently drawn first.
+  std::list<Upload> order_;
+  std::unordered_map<uint32_t, std::list<Upload>::iterator> index_;
+};
 } // namespace
 
 // The Vulkan objects under a Graphite context, destroyed after it.
@@ -867,7 +915,9 @@ std::unique_ptr<VulkanDisplay> VulkanDisplay::open(VulkanContext &context, std::
   // the recorder they were made with.
   auto size = SkISize::Make(static_cast<int>(extent.width), static_cast<int>(extent.height));
   auto result = std::unique_ptr<VulkanDisplay>(new VulkanDisplay(context, size));
-  result->recorder_ = context.graphite().makeRecorder();
+  skgpu::graphite::RecorderOptions recorderOptions;
+  recorderOptions.fImageProvider = sk_make_sp<UploadingImageProvider>();
+  result->recorder_ = context.graphite().makeRecorder(recorderOptions);
   result->swapchain_ = std::move(swapchain);
   if (!result->recorder_) {
     why = "Graphite made no recorder";

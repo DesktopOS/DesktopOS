@@ -101,6 +101,13 @@ overlap waiting for this one. The display must be destroyed before its context.
 Where the device offers `timestampComputeAndGraphics`, each frame's recording is timed on
 the GPU with Graphite's elapsed-time statistic, which brackets its command buffer with
 timestamp queries; each recording is submitted on its own, as that requires.
+
+The display's recorder has an image provider. It uploads an image that is not on the
+GPU the first time it is drawn, and draws the upload afterwards. It keys uploads by
+the image's unique ID and keeps the last 1,024. Graphite drops a draw of such an image
+otherwise, which is what the compositor's cached raster glyphs are. An image drawn
+this way must not change afterwards. Changing pixels need a texture, such as a
+shared image.
 `finishedFrames` gives the count of frames finished and the last one's GPU time. The time
 starts at the command buffer's first command, so it does not include waiting on the acquire
 semaphore, which the DesktopOS WSI signals at once anyway.

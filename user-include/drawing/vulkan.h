@@ -110,6 +110,10 @@ private:
 // code, present() returns once the image is on the screen. Taking the display shows nothing else
 // until a CPU flush of the Display service flips back. See library/drawing/README.md.
 //
+// An image drawn through recorder() that is not on the GPU, such as a cached raster glyph, is
+// uploaded the first time it is drawn and the upload drawn from then on, so it must not change
+// afterwards. Draw changing pixels from a texture, such as a VulkanSharedImage.
+//
 // Not thread-safe, and must be destroyed before its context.
 class Export VulkanDisplay {
 public:
