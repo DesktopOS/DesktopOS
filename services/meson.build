@@ -396,3 +396,15 @@ idle_test = executable(
   ] + first_party_warning_flags,
 )
 test('idle blanking', idle_test)
+
+# GPU pass pacing: when a pass starts relative to the refreshes, with the clock passed in.
+pacing_test = executable(
+  'pacing-test',
+  files('compositor/pacing_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('GPU pass pacing', pacing_test)

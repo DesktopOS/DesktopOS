@@ -8,6 +8,7 @@
 #include "gpu-backend.h"
 #include <base/log.h>
 #include <base/port.h>
+#include <base/system/time.h>
 #include <drawing/raster.h>
 #include <drawing/vulkan.h>
 #include <gpu/native.h>
@@ -15,6 +16,17 @@
 
 namespace desktop::compositor {
 namespace {
+// Microseconds on the monotonic clock, as the compositor counts.
+uint64_t monotonicNow() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+      desktop::SystemCallError::kSuccess) {
+    return 0;
+  }
+  return seconds * 1'000'000 + nanoseconds / 1000;
+}
+
 // What keeps a GPU window buffer valid: the shared image, the compositor's import of its memory,
 // and the compositor's own mapping of the pages, for the raster image. Destroyed in reverse: the
 // mapping, then the import, then the image, whose memory Graphite frees once nothing submitted
@@ -213,6 +225,7 @@ void *GpuBackend::wait(void *argument) {
     backend.waiting_.pop_front();
     if (result == drawing::VulkanDisplay::Wait::kShown) {
       backend.shown_ = id;
+      backend.shownAt_ = monotonicNow();
     } else {
       backend.failed_ = true;
     }
@@ -275,6 +288,13 @@ bool GpuBackend::failed() const {
   auto failed = failed_;
   pthread_mutex_unlock(&lock_);
   return failed;
+}
+
+uint64_t GpuBackend::shownAt() const {
+  pthread_mutex_lock(&lock_);
+  auto at = shownAt_;
+  pthread_mutex_unlock(&lock_);
+  return at;
 }
 
 uint32_t GpuBackend::collectGpuMicroseconds() {

@@ -39,6 +39,17 @@ On the GPU, each window buffer is a
 draws into them as before, and Graphite samples the same memory in place, so a commit
 copies nothing. The compositor also maps the pages, for the CPU path's raster image.
 
+A pass that would draw starts only once no present is queued, and then at the time `Pacing`
+([pacing.h](compositor/pacing.h)) gives: 6 ms before the next refresh it can still make,
+predicted from when the last present reached the screen. Damage from pointer reports and
+commits during a refresh is drawn by that one pass. A pass per report or commit would queue
+a present each, and a commit behind two queued presents would be answered two or three
+refreshes later, so a client that draws a frame per answer, as `ui-demo` does, would run at
+a half or a third of the rate. When nothing has been shown for 250 ms the pass starts at
+once, and its present gives the next prediction. A pass that draws nothing, or one while the
+display is dark, never waits. The margin is fixed; a pass that misses its refresh shows as a
+present time in `Compositor.passes` about a refresh longer than the rest.
+
 A pass acquires one of the swapchain's three images without waiting and damages what that
 image missed since it was last drawn. It composites the Scene into the image with Graphite,
 then queues the image to be shown and returns. If every image is shown or queued, the pass

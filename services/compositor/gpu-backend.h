@@ -89,6 +89,11 @@ public:
   // Whether a present failed, which ends presenting.
   bool failed() const;
 
+  // When the waiting thread saw the newest present reach the screen, in microseconds on the
+  // monotonic clock, or zero before any has. The flip completes at a refresh, so this is a refresh
+  // plus the thread's latency.
+  uint64_t shownAt() const;
+
   // How long the GPU took to draw the newest frame that has finished, in microseconds, or zero
   // where the device cannot time its work or no frame finished since the last call. Runs Graphite's
   // callbacks, so it is called on the executor.
@@ -113,8 +118,8 @@ private:
   uint32_t height_ = 0;
 
   // The waiting thread's state, guarded by lock_. The thread waits for the presents in waiting_ in
-  // order, raising shown_; the executor has been told of everything up to delivered_. parked_ is
-  // the coroutine awaiting shown(), resumed through port_.
+  // order, raising shown_ and noting when in shownAt_; the executor has been told of everything up
+  // to delivered_. parked_ is the coroutine awaiting shown(), resumed through port_.
   static void *wait(void *backend);
   void stopWaiting();
   mutable pthread_mutex_t lock_ = PTHREAD_MUTEX_INITIALIZER;
@@ -125,6 +130,7 @@ private:
   bool failed_ = false;
   std::deque<uint64_t> waiting_;
   uint64_t shown_ = 0;
+  uint64_t shownAt_ = 0;
   mutable uint64_t delivered_ = 0;
   mutable std::coroutine_handle<> parked_;
   desktop::PortHandle port_;

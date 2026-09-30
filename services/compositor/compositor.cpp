@@ -10,6 +10,7 @@
 #include "gpu-backend.h"
 #include "idle.h"
 #include "layout.h"
+#include "pacing.h"
 #include "scene.h"
 #include "seat.h"
 #include "window-service.h"
@@ -300,7 +301,9 @@ public:
   void key(uint16_t code, uint8_t action);
 
   // Requests a composition pass. One pass runs at a time and repeats for anything that arrived
-  // meanwhile, so calling this during a pass does nothing extra.
+  // meanwhile, so calling this during a pass does nothing extra. On the GPU a pass that would draw
+  // waits until no present is queued and then until the Pacing says, so that one pass a refresh
+  // draws everything damaged during it.
   void wake();
 
   // The display's Display.showing changed: what the screen shows, and whether the framebuffer was
@@ -360,6 +363,10 @@ private:
 
   // Awaits the GPU backend's presents reaching the screen, for as long as it presents.
   desktop::base::Task watchPresents();
+
+  // Waits until `start` on the monotonic clock and then runs a pass, however the Pacing would
+  // place one by then.
+  desktop::base::Task paceTo(uint64_t start);
 
   // Starts the idle countdown if one is due and none is running, or moves a running one to the
   // current deadline.
@@ -491,6 +498,12 @@ private:
 
   // A GPU pass found every image shown or queued, and the next present to be shown wakes one.
   bool awaitingImage_ = false;
+
+  // When GPU passes start, from when presents were shown. While paced_, paceTo is waiting for
+  // one on paceTimer_.
+  desktop::compositor::Pacing pacing_;
+  bool paced_ = false;
+  desktop::base::Timer paceTimer_;
 
   // The display is to blank once the queued presents are shown, since presenting to a dark display
   // fails.
@@ -1092,6 +1105,7 @@ void Screen::stopGpu(const std::string &why) {
   }
   presentsQueued_.clear();
   awaitingImage_ = false;
+  pacing_.clear();
   answer(UINT64_MAX);
   if (blankWhenShown_) {
     blankWhenShown_ = false;
@@ -1115,8 +1129,50 @@ void Screen::wake() {
     return;
   }
 
+  // Drawing on the GPU waits for the queued present to be shown, which wakes this again, and then
+  // for the Pacing. A pass that draws nothing answers its commits, and one while the display is
+  // dark draws nothing, so neither waits.
+  if (onGpu() && !dark_ && scene_.dirty()) {
+    if (paced_ || !presentsQueued_.empty()) {
+      return;
+    }
+    auto now = monotonicNow();
+    auto start = pacing_.start(now);
+    if (start > now) {
+      if (!paceTimer_.valid()) {
+        try {
+          paceTimer_ = desktop::base::Timer::create();
+        } catch (const std::exception &thrown) {
+          desktop::base::logWarning("Could not make the pacing timer (%s); passes start at once.",
+                                    thrown.what());
+        }
+      }
+      if (paceTimer_.valid()) {
+        paced_ = true;
+        executor_.spawn(paceTo(start));
+        return;
+      }
+    }
+  }
+
   presenting_ = true;
   executor_.spawn(present());
+}
+
+desktop::base::Task Screen::paceTo(uint64_t start) {
+  paceTimer_.set(desktop::kSystemCallTimerAbsolute, start);
+  auto status = co_await desktop::base::Awaitable(executor_, paceTimer_.handle());
+  paced_ = false;
+  if (status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("Waiting to start a pass failed with %ld.",
+                              static_cast<long>(status));
+  }
+
+  // Not wake(), which at or after `start` would place the pass a refresh later.
+  if (!presenting_ && display_ != nullptr) {
+    presenting_ = true;
+    executor_.spawn(present());
+  }
 }
 
 std::vector<Screen::Pass> Screen::passesSince(uint64_t since) const {
@@ -1216,7 +1272,9 @@ desktop::base::Task Screen::present() {
       } else {
         answer(pass.sequence);
       }
-      again = drew;
+
+      // Nothing was awaited, so nothing arrived meanwhile, and what arrives next waits for this
+      // present to be shown.
       continue;
     }
 
@@ -1317,11 +1375,15 @@ void Screen::shown(uint64_t present) {
     answer(upTo);
   }
 
-  // An image came free, and a blank waiting for the queue to empty can go ahead.
-  if (awaitingImage_) {
-    awaitingImage_ = false;
+  // An image came free, and damage waiting for the queue to empty can be drawn, at the refresh
+  // the Pacing predicts from this one.
+  pacing_.shown(gpu_->shownAt());
+  awaitingImage_ = false;
+  if (presentsQueued_.empty()) {
     wake();
   }
+
+  // A blank waiting for the queue to empty can go ahead.
   if (blankWhenShown_ && presentsQueued_.empty()) {
     blankWhenShown_ = false;
     executor_.spawn(setBlank(true));
