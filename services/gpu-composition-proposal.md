@@ -17,6 +17,10 @@
   the WSI presents from a thread of its own, the swapchain has three images, and the
   compositor answers a pass's commits when `VK_KHR_present_wait` says its present is on the
   screen. See [Presenting without blocking](#presenting-without-blocking).
+- Question 4 is answered as recommended: on the GPU a buffer committed at another scale is
+  resampled with linear filtering, and an outdated one is still drawn unscaled. The CPU path
+  keeps the nearest pixel. No client using the window library draws at another scale, so
+  only the scene host test exercises it.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan

@@ -82,6 +82,13 @@ public:
   // buffers took seconds on the CPU path, and the client is about to replace them anyway.
   void show(uint32_t window, const Buffer &buffer);
 
+  // Whether a buffer committed at another scale than the output's is resampled with linear
+  // filtering, rather than taking the nearest pixel. Linear is smoother but costs a filter per
+  // pixel, which is free on the GPU and slow on the CPU, so the Screen turns it on only there.
+  // Every resampled window is damaged when this changes. An outdated buffer is drawn unscaled
+  // either way.
+  void setSmoothResampling(bool smooth);
+
   // Marks a screen rectangle for redraw. `damageWindow` takes a rectangle in a window's buffer
   // pixels, as a client's commit carries, and clips it to that window.
   void damage(const Rectangle &what);
@@ -177,5 +184,7 @@ private:
   int32_t cursorX_ = 0;
   int32_t cursorY_ = 0;
   bool cursorShown_ = false;
+
+  bool smoothResampling_ = false;
 };
 } // namespace desktop::compositor

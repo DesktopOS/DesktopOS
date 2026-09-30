@@ -161,6 +161,18 @@ void Scene::damage(const Rectangle &what) {
   damage_.push_back(within);
 }
 
+void Scene::setSmoothResampling(bool smooth) {
+  if (smooth == smoothResampling_) {
+    return;
+  }
+  smoothResampling_ = smooth;
+  for (const auto &window : windows_) {
+    if (window.shown() && window.resampled()) {
+      damage(window.where);
+    }
+  }
+}
+
 void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   const auto *existing = find(window);
   if (existing == nullptr || existing->where.empty()) {
@@ -182,15 +194,27 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
     return;
   }
 
+  // Linear filtering blends each screen pixel from the two nearest buffer pixels in each
+  // direction, so a changed buffer pixel also changes the screen pixels sampled up to one buffer
+  // pixel beyond it.
+  auto changed = what;
+  if (smoothResampling_) {
+    auto left = changed.x ? changed.x - 1 : 0;
+    auto top = changed.y ? changed.y - 1 : 0;
+    auto right = std::min(changed.x + changed.width + 1, buffer.width());
+    auto foot = std::min(changed.y + changed.height + 1, buffer.height());
+    changed = {left, top, right > left ? right - left : 0, foot > top ? foot - top : 0};
+  }
+
   auto scaleUp = [](uint32_t value, uint32_t from, uint32_t to, bool up) {
     auto scaled = (static_cast<uint64_t>(value) * to + (up ? from - 1 : 0)) / from;
     return static_cast<uint32_t>(scaled > to ? to : scaled);
   };
 
-  auto left = scaleUp(what.x, buffer.width(), where.width, false);
-  auto top = scaleUp(what.y, buffer.height(), where.height, false);
-  auto right = scaleUp(what.x + what.width, buffer.width(), where.width, true);
-  auto foot = scaleUp(what.y + what.height, buffer.height(), where.height, true);
+  auto left = scaleUp(changed.x, buffer.width(), where.width, false);
+  auto top = scaleUp(changed.y, buffer.height(), where.height, false);
+  auto right = scaleUp(changed.x + changed.width, buffer.width(), where.width, true);
+  auto foot = scaleUp(changed.y + changed.height, buffer.height(), where.height, true);
 
   if (left >= right || top >= foot) {
     return;
@@ -242,7 +266,10 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   SkPaint paint;
   paint.setBlendMode(SkBlendMode::kSrc);
   canvas.drawImageRect(buffer.image, drawing::rectangle(target),
-                       SkSamplingOptions(SkFilterMode::kNearest), &paint);
+                       SkSamplingOptions(smoothResampling_ && window.resampled()
+                                             ? SkFilterMode::kLinear
+                                             : SkFilterMode::kNearest),
+                       &paint);
 }
 
 float Scene::cursorFactor() const {

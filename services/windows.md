@@ -98,7 +98,11 @@ window face color where it grew, rather than resampling it; see `Scene::show` in
 [scene.h](compositor/scene.h). The same rule applies to every reconfiguration,
 including a divider drag and a display resize. A buffer committed for the current
 configuration at a scale other than the output's is still resampled to fill its
-window.
+window: with linear filtering when composing on the GPU, and with the nearest pixel on the
+CPU, where filtering is slow. With linear filtering a window's damage grows by one buffer
+pixel on each side before it is mapped to the screen, since each screen pixel then blends
+the buffer pixels on either side. The window library always commits at the configured
+scale, so only a client drawing through the raw protocol at another scale is resampled.
 
 Composition is one uninterrupted call during which the compositor answers nothing
 else. Resampling a full-screen buffer through Skia's raster path is the expensive

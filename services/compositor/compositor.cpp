@@ -1041,6 +1041,10 @@ void Screen::chooseBackend() {
     return;
   }
   executor_.spawn(watchPresents());
+
+  // A window committed at another scale is resampled with linear filtering, which costs the GPU
+  // nothing extra. The CPU path keeps the nearest pixel, since filtering there is slow.
+  scene_.setSmoothResampling(true);
   desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
 }
 
@@ -1067,6 +1071,7 @@ const sk_sp<SkImage> &Screen::drawn(const desktop::compositor::WindowMemory &mem
 void Screen::stopGpu(const std::string &why) {
   desktop::base::logWarning("Composing on the CPU from now on: %s.", why.c_str());
   gpu_->close();
+  scene_.setSmoothResampling(false);
   for (auto &entry : windows_) {
     entry.service->reshow();
   }

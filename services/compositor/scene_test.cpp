@@ -124,50 +124,82 @@ constexpr uint32_t kRed = 0x00ff0000;
 constexpr uint32_t kGreen = 0x0000ff00;
 constexpr uint32_t kBlue = 0x000000ff;
 constexpr uint32_t kNothing = 0x00777777;
+// With nearest-pixel and with linear resampling: a window's damage redraws exactly what drawing the
+// whole screen would, one changed buffer pixel at a time.
 void scaledDamage() {
-  for (uint32_t scale : {120u, 150u, 180u, 240u}) {
-    Picture incremental(97, 83, 0x00123456);
-    Picture reference(97, 83, 0x00123456);
-    Picture content(13, 9, 0x00765432);
-    TestScene partial, complete;
-    partial.attach(incremental.asOutput(scale), nullptr, windowIcons());
-    partial.setCursor(arrow());
-    complete.attach(reference.asOutput(scale), nullptr, windowIcons());
-    complete.setCursor(arrow());
-    desktop::compositor::Rectangle destination{3, 5, desktop::window::pixelsFor(21, scale),
-                                               desktop::window::pixelsFor(19, scale)};
-    for (auto *scene : {&partial, &complete}) {
-      scene->place(1, destination, destination);
-      scene->show(1, content.asBuffer(scale));
-      (void)scene->composite();
-    }
-    for (uint32_t y = 0; y < content.height; ++y) {
-      for (uint32_t x = 0; x < content.width; ++x) {
-        content.put(x, y, 0x00402080 + x * 131 + y * 73);
-        partial.damageWindow(1, {x, y, 1, 1});
-        complete.damage({0, 0, reference.width, reference.height});
-        (void)partial.composite();
-        (void)complete.composite();
-        check("scaled partial damage matches full composition",
-              incremental.pixels == reference.pixels);
+  for (auto smooth : {false, true})
+    for (uint32_t scale : {120u, 150u, 180u, 240u}) {
+      Picture incremental(97, 83, 0x00123456);
+      Picture reference(97, 83, 0x00123456);
+      Picture content(13, 9, 0x00765432);
+      TestScene partial, complete;
+      partial.attach(incremental.asOutput(scale), nullptr, windowIcons());
+      partial.setCursor(arrow());
+      partial.setSmoothResampling(smooth);
+      complete.attach(reference.asOutput(scale), nullptr, windowIcons());
+      complete.setCursor(arrow());
+      complete.setSmoothResampling(smooth);
+      desktop::compositor::Rectangle destination{3, 5, desktop::window::pixelsFor(21, scale),
+                                                 desktop::window::pixelsFor(19, scale)};
+      for (auto *scene : {&partial, &complete}) {
+        scene->place(1, destination, destination);
+        scene->show(1, content.asBuffer(scale));
+        (void)scene->composite();
+      }
+      for (uint32_t y = 0; y < content.height; ++y) {
+        for (uint32_t x = 0; x < content.width; ++x) {
+          content.put(x, y, 0x00402080 + x * 131 + y * 73);
+          partial.damageWindow(1, {x, y, 1, 1});
+          complete.damage({0, 0, reference.width, reference.height});
+          (void)partial.composite();
+          (void)complete.composite();
+          check(smooth ? "smoothly scaled partial damage matches full composition"
+                       : "scaled partial damage matches full composition",
+                incremental.pixels == reference.pixels);
+        }
+      }
+      for (uint32_t y = 0; y < incremental.height; ++y) {
+        for (uint32_t x = incremental.width; x < incremental.width + 7; ++x) {
+          check("composition preserves row padding", incremental.at(x, y) == 0x00123456);
+        }
+      }
+      for (uint32_t y = 0; y < content.height; ++y) {
+        for (uint32_t x = content.width; x < content.width + 7; ++x) {
+          check("composition leaves source padding untouched", content.at(x, y) == 0x00765432);
+        }
       }
     }
-    for (uint32_t y = 0; y < incremental.height; ++y) {
-      for (uint32_t x = incremental.width; x < incremental.width + 7; ++x) {
-        check("composition preserves row padding", incremental.at(x, y) == 0x00123456);
-      }
-    }
-    for (uint32_t y = 0; y < content.height; ++y) {
-      for (uint32_t x = content.width; x < content.width + 7; ++x) {
-        check("composition leaves source padding untouched", content.at(x, y) == 0x00765432);
-      }
-    }
-  }
 }
 } // namespace
 
+// Linear resampling blends neighboring buffer pixels, where nearest-pixel resampling copies one.
+void smoothResampling() {
+  using desktop::compositor::kUnitScale;
+  Picture stripes(4, 1, kRed);
+  stripes.put(1, 0, kBlue);
+  stripes.put(3, 0, kBlue);
+  for (auto smooth : {false, true}) {
+    Picture screen(16, 4, kNothing);
+    TestScene scene;
+    scene.attach(screen.asOutput(kUnitScale), nullptr, windowIcons());
+    scene.setSmoothResampling(smooth);
+    scene.place(1, {0, 0, 16, 4}, {0, 0, 16, 4});
+    scene.show(1, stripes.asBuffer(kUnitScale / 4));
+    (void)scene.composite();
+
+    auto blended = false;
+    for (uint32_t x = 0; x < screen.width; ++x) {
+      auto pixel = screen.at(x, 1);
+      blended |= (pixel != kRed) && (pixel != kBlue);
+    }
+    check(smooth ? "linear resampling blends neighbors" : "nearest resampling copies a pixel",
+          blended == smooth);
+  }
+}
+
 int main() {
   scaledDamage();
+  smoothResampling();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;
