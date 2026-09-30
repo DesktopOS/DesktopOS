@@ -57,8 +57,9 @@ tests and measurement. The context is not thread-safe.
 
 `VulkanContext::makeSharedImage` makes a [`drawing::VulkanSharedImage`](../../user-include/drawing/vulkan.h):
 a buffer the CPU writes and the GPU samples in place. The context enables
-`VK_KHR_external_memory_fd`, with `VK_EXT_external_memory_dma_buf` where it is offered, as
-RADV offers both. The image is linear `B8G8R8A8_UNORM` with its own dedicated allocation.
+`VK_KHR_external_memory_fd`, and the memory is exported as an opaque descriptor. RADV
+exports a dma-buf only for DRM format modifier tiling, and on DesktopOS both handle types
+give the same descriptor. The image is linear `B8G8R8A8_UNORM` with its own dedicated allocation.
 Its memory is the first type that is host-visible, coherent and cached without being device-local,
 which on the laptop is snooped system memory. Failing that it is any host-visible type.
 `exportMemory` gives the memory as a descriptor, which on DesktopOS is the one libgpu's

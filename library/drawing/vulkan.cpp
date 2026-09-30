@@ -256,15 +256,12 @@ bool open(VulkanDevice &device, VulkanContext::Use use, std::string &why) {
   device.preferred.addFeaturesToEnable(device.deviceExtensions, device.features);
   device.choseFeatures = true;
 
-  // Exported memory, for VulkanSharedImage. As a dma-buf where the device says so, which RADV does,
-  // since that is the handle type an image of another driver's layout is imported by.
+  // Exported memory, for VulkanSharedImage. As an opaque descriptor, since what imports it is
+  // libgpu rather than another driver, and RADV exports a linear image only that way: it gives a
+  // dma-buf only for DRM format modifier tiling. Both reach the same descriptor on DesktopOS.
   if (offers(deviceAvailable, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME)) {
     enable(device.deviceExtensions, VK_KHR_EXTERNAL_MEMORY_FD_EXTENSION_NAME);
     device.shareType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
-    if (offers(deviceAvailable, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME)) {
-      enable(device.deviceExtensions, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
-      device.shareType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
-    }
   } else {
     device.unshareable = device.name + " offers no VK_KHR_external_memory_fd";
   }
@@ -493,8 +490,12 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
       .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
   VkImageFormatProperties2 found{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
                                  .pNext = &externalFound};
-  if (imageFormatProperties(device.physical, &query, &found) != VK_SUCCESS ||
-      !(externalFound.externalMemoryProperties.externalMemoryFeatures &
+  if (auto result = imageFormatProperties(device.physical, &query, &found); result != VK_SUCCESS) {
+    why = device.name + " refuses a shareable linear B8G8R8A8_UNORM image, with " +
+          std::to_string(result);
+    return nullptr;
+  }
+  if (!(externalFound.externalMemoryProperties.externalMemoryFeatures &
         VK_EXTERNAL_MEMORY_FEATURE_EXPORTABLE_BIT)) {
     why = device.name + " cannot export a linear B8G8R8A8_UNORM image";
     return nullptr;
