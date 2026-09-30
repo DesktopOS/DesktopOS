@@ -1,4 +1,5 @@
 #pragma once
+#include "buffers.h"
 #include "scene.h"
 #include "seat.h"
 #include <base/log.h>
@@ -29,14 +30,7 @@ class WindowService : public desktop::rpc::Window::Service {
     uint32_t identifier = 0;
     uint32_t width = 0;
     uint32_t height = 0;
-    uint32_t stride = 0;
-    size_t extent = 0;
-
-    desktop::base::Pageset pages;
-    desktop::base::Vmar mapping;
-
-    // What the Scene draws: the mapping read in place. After the mapping, so it goes first.
-    sk_sp<SkImage> image;
+    WindowMemory memory;
   };
 
   static ::InputKind kindOf(desktop::compositor::Input kind) {
@@ -81,10 +75,13 @@ public:
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
 
-  WindowService(Scene &scene, std::function<void()> wake, uint32_t identifier, std::string title,
-                Reposition reposition = {}, Recursor recursor = {})
-      : scene_(scene), wake_(std::move(wake)), reposition_(std::move(reposition)),
-        recursor_(std::move(recursor)), identifier_(identifier), title_(std::move(title)) {}
+  // `buffers` makes this window's buffers and chooses which image of each the Scene draws. It must
+  // outlive the service.
+  WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
+                std::string title, Reposition reposition = {}, Recursor recursor = {})
+      : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
+        reposition_(std::move(reposition)), recursor_(std::move(recursor)), identifier_(identifier),
+        title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -113,6 +110,14 @@ public:
 
     for (auto &context : waiting) {
       answer(context);
+    }
+  }
+
+  // Shows the displayed buffer again with the image `buffers` now chooses, as when the Screen moves
+  // to another backend. Damages nothing: the caller redraws everything.
+  void reshow() {
+    if (const auto *buffer = find(showing_)) {
+      scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_});
     }
   }
 
@@ -281,38 +286,23 @@ public:
       co_return;
     }
 
-    if (buffers_.size() >= kMaximumBuffers) {
+    if (storage_.size() >= kMaximumBuffers) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
     }
 
-    auto stride = width * static_cast<uint32_t>(sizeof(uint32_t));
-    auto extent = static_cast<size_t>(stride) * height;
-
-    Storage buffer;
-    buffer.identifier = nextBuffer_++;
-    buffer.width = width;
-    buffer.height = height;
-    buffer.stride = stride;
-    buffer.extent = extent;
-
+    std::string why;
+    auto memory = buffers_.make(width, height, why);
     desktop::PagesetHandle copy;
 
     try {
-      buffer.pages = desktop::base::PagesetRef::create(extent);
-      buffer.pages.alloc(0, extent);
-      buffer.mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
-      auto *pixels = reinterpret_cast<uint32_t *>(
-          buffer.mapping.map(buffer.pages, extent, desktop::MemoryPermissions::kReadWrite,
-                             desktop::MemoryCache::kWriteBack, 0, buffer.mapping.start()));
-      buffer.image = desktop::drawing::borrowRaster({pixels, width, height, stride});
-      if (!buffer.image) {
-        throw std::runtime_error("no image of its pixels");
+      if (!memory) {
+        throw std::runtime_error(why);
       }
 
       // The client's handle to the same pages. It may write them but cannot shrink them, since a
       // pageset only grows, so the size returned here remains valid.
-      copy = buffer.pages
+      copy = memory->pages
                  .duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
                             desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve)
                  .release();
@@ -323,11 +313,12 @@ public:
       co_return;
     }
 
+    Storage buffer{nextBuffer_++, width, height, std::move(*memory)};
     context.results().setBuffer(buffer.identifier);
-    context.results().setSize(extent);
-    context.results().setStride(stride);
+    context.results().setSize(buffer.memory.size);
+    context.results().setStride(buffer.memory.stride);
     context.handles.pages = copy;
-    buffers_.push_back(std::move(buffer));
+    storage_.push_back(std::move(buffer));
 
     context.reply();
     co_return;
@@ -336,7 +327,7 @@ public:
   desktop::base::rpc::Handled release(ReleaseContext context) override {
     auto wanted = context.params().getBuffer();
 
-    for (auto entry = buffers_.begin(); entry != buffers_.end(); ++entry) {
+    for (auto entry = storage_.begin(); entry != storage_.end(); ++entry) {
       if (entry->identifier != wanted) {
         continue;
       }
@@ -353,7 +344,7 @@ public:
         co_return;
       }
 
-      buffers_.erase(entry);
+      storage_.erase(entry);
       context.reply();
       co_return;
     }
@@ -390,7 +381,8 @@ public:
     auto first = showing_ == 0;
     showing_ = wanted;
 
-    scene_.show(identifier_, {buffer->image, pending.context.params().getScale()});
+    showingScale_ = pending.context.params().getScale();
+    scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_});
 
     // A window's first frame is shown in full. After that, a commit reports which pixels changed,
     // and a commit that changed none is answered without drawing anything.
@@ -419,7 +411,7 @@ private:
   };
 
   const Storage *find(uint32_t identifier) const {
-    for (const auto &buffer : buffers_) {
+    for (const auto &buffer : storage_) {
       if (buffer.identifier == identifier) {
         return &buffer;
       }
@@ -468,6 +460,7 @@ private:
   }
 
   Scene &scene_;
+  Buffers &buffers_;
   std::function<void()> wake_;
   Reposition reposition_;
   Recursor recursor_;
@@ -479,9 +472,10 @@ private:
   uint32_t scale_ = kUnitScale;
   uint32_t generation_ = 0;
 
-  std::vector<Storage> buffers_;
+  std::vector<Storage> storage_;
   uint32_t nextBuffer_ = 1;
   uint32_t showing_ = 0;
+  uint32_t showingScale_ = kUnitScale;
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;

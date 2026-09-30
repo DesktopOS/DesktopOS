@@ -10,6 +10,9 @@
 - Phase 2: done. `drawing::VulkanSharedImage` and libgpu's `desktop_gpu_resource_pages`
   make a window buffer the GPU samples in place. The suite's shared image check passes on
   the laptop; see [Sampling shared images](#sampling-shared-images).
+- Phase 3: the GPU backend is in (see [Backends](windows.md#backends)): startup selection,
+  shared buffers from `acquire`, buffer-age damage, synchronous presents and the fallback.
+  Both QEMU suites pass on the CPU path. The laptop has not run it.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan

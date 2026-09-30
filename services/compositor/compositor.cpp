@@ -5,7 +5,9 @@
  *   Compositor
  *   Desktop Core Program
  **********************************************************/
+#include "buffers.h"
 #include "frame.h"
+#include "gpu-backend.h"
 #include "idle.h"
 #include "layout.h"
 #include "scene.h"
@@ -14,6 +16,7 @@
 
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -209,8 +212,9 @@ int32_t logicalPoint(int32_t pixels, uint32_t scale) {
 // The screen and everything on it.
 //
 // One per program, since there is one display. Beyond the two pure classes, it holds the
-// framebuffer, the device, and the windows as objects.
-class Screen {
+// framebuffer, the device, the GPU backend where there is one, and the windows as objects. It is
+// also what window buffers are made by, since which kind a window gets follows the backend.
+class Screen : public desktop::compositor::Buffers {
 public:
   // Both defined out of line, since a vector of windows cannot be destroyed where WindowService is
   // incomplete. The two classes refer to each other: a window commits to the screen, and the screen
@@ -220,6 +224,14 @@ public:
 
   bool attach(desktop::ChannelHandle device);
   void serve(desktop::rpc::Display::Client &display) { display_ = &display; }
+
+  // Composes on the GPU from here on where it can, and says which it chose. Called once, after
+  // attach() and before any window exists. See services/gpu-composition-proposal.md.
+  void chooseBackend();
+
+  std::optional<desktop::compositor::WindowMemory> make(uint32_t width, uint32_t height,
+                                                        std::string &why) override;
+  const sk_sp<SkImage> &drawn(const desktop::compositor::WindowMemory &memory) const override;
 
   bool valid() const { return pixels_ != nullptr; }
   uint32_t scale() const { return scale_; }
@@ -338,6 +350,16 @@ private:
   // Asks the display to blank or unblank. After a display refuses, blanking is off.
   desktop::base::Task setBlank(bool blanked);
 
+  // Whether passes compose on the GPU.
+  bool onGpu() const { return gpu_ && gpu_->presenting(); }
+
+  // Composes on the CPU from here on, redrawing everything. `why` is logged.
+  void fallBack(const std::string &why);
+
+  // The part of fallBack that leaves the screen as it is: the GPU stops presenting and every window
+  // is shown with its raster image.
+  void stopGpu(const std::string &why);
+
   // Delivers each event to the window the seat addressed. Events for a departed window are dropped.
   void deliver(std::vector<Delivery> &deliveries);
 
@@ -366,6 +388,18 @@ private:
   desktop::base::Vmar mapping_;
   uint32_t *pixels_ = nullptr;
   size_t extent_ = 0;
+
+  // Window buffers in ordinary pages, drawn on the CPU.
+  desktop::compositor::RasterBuffers rasterBuffers_;
+
+  // Composition on the GPU, where chooseBackend found it. Kept after it stops presenting, since the
+  // buffers it made stay in use. Declared before the scene and the windows, which hold its images,
+  // so it is destroyed after them.
+  std::unique_ptr<desktop::compositor::GpuBackend> gpu_;
+
+  // From asking the display to blank until an unblank is answered. A GPU pass draws nothing
+  // meanwhile, since presenting to a dark display fails.
+  bool dark_ = false;
 
   // The current mode's rows within the framebuffer, and the surface the Scene draws into over them.
   uint32_t stride_ = 0;
@@ -510,7 +544,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
 
   auto service = std::make_unique<WindowService>(
-      scene_, [this] { wake(); }, identifier, std::move(title), std::move(placer),
+      scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); });
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
@@ -891,6 +925,11 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
     return false;
   }
 
+  // The swapchain is the size the display had when the backend opened.
+  if (onGpu() && (width != gpu_->width() || height != gpu_->height())) {
+    stopGpu("the display is now " + std::to_string(width) + "x" + std::to_string(height));
+  }
+
   // Recreated with each mode, since the scale belongs to the screen and caption size follows from
   // it. Cheap: the file is already mapped, so this costs a face and an empty cache.
   title_ = openTitleFace(font_.get(), appearance_.caption.size, scale_);
@@ -947,6 +986,59 @@ bool Screen::restyle(const desktop::ui::Appearance &appearance) {
   return resize(output.width, output.height, stride_);
 }
 
+void Screen::chooseBackend() {
+  if (desktop::base::commandLineOption("composition") == "cpu") {
+    desktop::base::logInfo("Composing on the CPU, as the boot command line asks.");
+    return;
+  }
+
+  std::string why;
+  const auto &output = scene_.output();
+  gpu_ = desktop::compositor::GpuBackend::open(output.width, output.height, why);
+  if (!gpu_) {
+    desktop::base::logInfo("Composing on the CPU: %s.", why.c_str());
+    return;
+  }
+  desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
+}
+
+std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, uint32_t height,
+                                                              std::string &why) {
+  if (onGpu()) {
+    if (auto memory = gpu_->make(width, height, why)) {
+      return memory;
+    }
+
+    // A raster image drawn on the GPU would be uploaded once and never again, so a window without a
+    // shared buffer cannot be drawn there. Every window moves to the CPU instead.
+    fallBack("a " + std::to_string(width) + "x" + std::to_string(height) +
+             " window buffer could not be shared: " + why);
+    wake();
+  }
+  return rasterBuffers_.make(width, height, why);
+}
+
+const sk_sp<SkImage> &Screen::drawn(const desktop::compositor::WindowMemory &memory) const {
+  return onGpu() && memory.texture ? memory.texture : memory.raster;
+}
+
+void Screen::stopGpu(const std::string &why) {
+  desktop::base::logWarning("Composing on the CPU from now on: %s.", why.c_str());
+  gpu_->close();
+  for (auto &entry : windows_) {
+    entry.service->reshow();
+  }
+}
+
+void Screen::fallBack(const std::string &why) {
+  stopGpu(why);
+
+  // Attached again, so the frame's caches are made for the CPU canvas and everything is damaged.
+  // The CPU path's first flush shows the firmware's surface again.
+  const auto &output = scene_.output();
+  resize(output.width, output.height, stride_);
+}
+
 void Screen::wake() {
   // Set here rather than inside the pass, since a Task is queued and does not start before this
   // returns; otherwise two calls before it started would run two passes.
@@ -997,9 +1089,25 @@ desktop::base::Task Screen::present() {
     // rectangles about to be presented, and a commit arriving during a round trip belongs to the
     // next pass.
     auto began = monotonicNow();
+    std::vector<Rectangle> rectangles;
+    auto gpu = onGpu();
+    if (gpu) {
+      // Nothing is drawn on the GPU while the display is dark, and an image is taken only when
+      // there is something to draw on it, since every image acquired must be presented. The damage
+      // waits, and the unblank wakes a pass.
+      if (!dark_ && scene_.dirty()) {
+        if (auto *canvas = gpu_->begin(scene_)) {
+          rectangles = scene_.composite(*canvas);
+        } else {
+          fallBack("no swapchain image could be acquired");
+          gpu = false;
+        }
+      }
+    }
     // No surface means no mode has been set yet, and the damage waits for one.
-    auto rectangles =
-        surface_ ? scene_.composite(*surface_->getCanvas()) : std::vector<Rectangle>{};
+    if (!gpu && surface_) {
+      rectangles = scene_.composite(*surface_->getCanvas());
+    }
     auto composited = monotonicNow();
     Pass pass{nextPass_++, static_cast<uint32_t>(composited - began), 0,
               static_cast<uint32_t>(rectangles.size()), 0};
@@ -1016,9 +1124,17 @@ desktop::base::Task Screen::present() {
       redraw.carried = true;
     }
 
+    // Returns once the image is on the screen, which keeps the release rule: a buffer replaced in
+    // this pass is no longer sampled once the commits it carried are answered below. A failed
+    // present leaves nothing on the screen, and the CPU path draws everything again.
+    auto drew = !rectangles.empty();
+    if (gpu && drew && !gpu_->finish(rectangles)) {
+      fallBack("presenting failed");
+    }
+
     // A blank display shows nothing flushed, and unblanking shows the whole framebuffer, so the
     // round trips are skipped. The pixels are composited either way.
-    if (idle_.blank()) {
+    if (idle_.blank() || gpu) {
       rectangles.clear();
     }
 
@@ -1063,14 +1179,15 @@ desktop::base::Task Screen::present() {
       return redraw.carried;
     });
 
-    again = !rectangles.empty();
+    again = drew;
   }
 
   reap();
   presenting_ = false;
 
-  // Reaping reveals what a departed window was covering.
-  if (scene_.dirty()) {
+  // Reaping reveals what a departed window was covering. On the GPU while the display is dark the
+  // damage waits for the unblank instead, or this would start pass after pass.
+  if (scene_.dirty() && !(onGpu() && dark_)) {
     wake();
   }
 }
@@ -1139,6 +1256,7 @@ desktop::base::Task Screen::watchIdle() {
     // Input since arming moved the deadline later, and the loop waits for that one instead.
     if (idle_.expire(monotonicNow())) {
       desktop::base::logInfo("No input for the idle timeout; blanking the screen.");
+      dark_ = true;
       executor_.spawn(setBlank(true));
     }
   }
@@ -1152,6 +1270,13 @@ desktop::base::Task Screen::setBlank(bool blanked) {
   request.setBlanked(blanked);
   auto answered = co_await request.send();
   if (answered.ok()) {
+    // What was damaged while the display was dark is drawn now that it can be shown.
+    if (!blanked) {
+      dark_ = false;
+      if (scene_.dirty()) {
+        wake();
+      }
+    }
     co_return;
   }
 
@@ -1160,6 +1285,7 @@ desktop::base::Task Screen::setBlank(bool blanked) {
   desktop::base::logWarning("The display could not %s (%ld); idle blanking is off.",
                             blanked ? "blank" : "unblank", static_cast<long>(answered.status()));
   blankable_ = false;
+  dark_ = false;
   idle_.light();
   wake();
 }
@@ -1477,6 +1603,7 @@ int main(int, char *argv[], char *[]) {
   desktop::rpc::Display::Client display(displayTransport);
   displayTransport.start();
   screen.serve(display);
+  screen.chooseBackend();
 
   executor.spawn(probeGpu(executor));
   executor.run();

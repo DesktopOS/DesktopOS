@@ -17,11 +17,45 @@ Scene, layout, frame and seat logic can be tested on the host without a display
 service. Pixel data remains in shared memory; RPC carries configuration, buffer
 identifiers and damage rectangles.
 
-The display may also expose the [native GPU service](../drivers/gpu.md). The compositor
-currently probes that transport and continues to allocate CPU window buffers, compose with a
-raster `SkCanvas`, and flush the CPU display frame. GPU window leases and imported compositor
-images are not part of the Window interface yet. Composing with Graphite on the laptop's GPU
-is [proposed](gpu-composition-proposal.md).
+The compositor composes on the GPU where the display's GPU allows it, and on the CPU
+everywhere else; see [Backends](#backends). Clients draw on the CPU either way, and the
+Window interface is the same for both.
+
+## Backends
+
+At startup, `Screen::chooseBackend` opens a `GpuBackend`
+([gpu-backend.h](compositor/gpu-backend.h)) when a GPU speaks the AMD native protocol,
+`drawing::VulkanDisplay` can take `display/0`, and the display is the screen's size. That
+is the laptop. Anywhere else, including QEMU and UTM, and with `composition=cpu` on the boot
+command line, the compositor stays on the CPU. The log says which it chose, and why when it
+is the CPU.
+
+On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
+into a raster surface over the display's framebuffer, and each damaged rectangle is sent
+with `Display.flush`.
+
+On the GPU, each window buffer is a
+[shared image](../library/drawing/README.md#shared-images). The client maps its pages and
+draws into them as before, and Graphite samples the same memory in place, so a commit
+copies nothing. The compositor also maps the pages, for the CPU path's raster image. A
+pass acquires a swapchain image, damages what that image missed since it was last drawn,
+composites the Scene into it with Graphite, and presents it. `present` returns once the
+image is on the screen, so the executor waits up to a frame, and the commits the pass
+carried are answered after that. A buffer replaced in the pass is no longer sampled by
+then, so the release rule needs no fences. Nothing is drawn while the display is dark,
+from a blank request until an unblank is answered, since presenting fails then. The damage
+waits, and the unblank wakes a pass.
+
+A Vulkan failure falls back to the CPU for good. That covers an image that cannot be
+acquired or presented, a window buffer that cannot be shared, and a display that changes
+size. The swapchain is closed, and every window is shown again with its buffer's raster
+image. The Scene is attached again, so frame caches are remade for the CPU canvas and
+everything is damaged. The CPU path's first flush then shows the firmware's surface again.
+The Vulkan context and the buffers it made stay for their clients.
+
+On the GPU, the driver revokes a buffer's pages when the compositor frees it on `release`.
+The client library unmaps a buffer only after `release` is answered and does not touch
+it in between. A raw-protocol client that kept writing a released buffer would fault.
 
 ## Coordinates and scaling
 
@@ -126,9 +160,10 @@ coroutines with their referenced objects alive, then close it. An unsubmitted
 frame retains its mapped storage even if the window closes, but cannot be committed.
 
 Damage is clipped to buffer bounds. It describes pixels the client changed, avoiding
-an extra logical-to-pixel conversion in the receiver. The display driver provides
-no vblank event: completion follows the device flush, not a guarantee that a physical
-panel has scanned out the frame.
+an extra logical-to-pixel conversion in the receiver. On the CPU path the display driver
+provides no vblank event: completion follows the device flush, not a guarantee that a
+physical panel has scanned out the frame. On the GPU path, completion follows the flip
+to the image that holds the frame.
 
 ## Layout and decorations
 

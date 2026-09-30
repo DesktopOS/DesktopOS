@@ -1,0 +1,83 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   What window buffers are made of
+ *   Desktop Core Program
+ **********************************************************/
+#pragma once
+#include <base/pageset.h>
+#include <base/vmar.h>
+#include <cstdint>
+#include <drawing/raster.h>
+#include <memory>
+#include <optional>
+#include <string>
+
+namespace desktop::compositor {
+
+// The memory behind one window buffer: the pages its client maps and draws into, and the images
+// the Scene draws it with. See Window.acquire in window.capnp.
+struct WindowMemory {
+  // Duplicated to the client, which maps them writable. At least `stride` times the height.
+  desktop::base::Pageset pages;
+  size_t size = 0;
+  uint32_t stride = 0;
+
+  // Whatever keeps the images valid, such as the compositor's own mapping of the pages. Before the
+  // images, so it is destroyed after them, and after the pages, so it goes before them.
+  std::shared_ptr<void> keep;
+
+  // The pages read in place by the CPU, which every buffer has, and by the GPU, which only a buffer
+  // made for the GPU has.
+  sk_sp<SkImage> raster;
+  sk_sp<SkImage> texture;
+};
+
+// Makes window buffers and says which image the Scene draws each with. The Screen's is the
+// backend's; see services/windows.md.
+class Buffers {
+public:
+  virtual ~Buffers() = default;
+
+  // Memory for a `width` by `height` buffer, or nothing with `why`.
+  virtual std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why) = 0;
+
+  // The image the Scene draws a buffer with, for the canvas it composes into now.
+  virtual const sk_sp<SkImage> &drawn(const WindowMemory &memory) const = 0;
+};
+
+// Buffers in ordinary pages, which the compositor maps and draws on the CPU.
+class RasterBuffers : public Buffers {
+public:
+  std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why) override {
+    auto stride = width * static_cast<uint32_t>(sizeof(uint32_t));
+    auto size = static_cast<size_t>(stride) * height;
+
+    try {
+      WindowMemory memory;
+      memory.pages = desktop::base::PagesetRef::create(size);
+      memory.pages.alloc(0, size);
+      auto mapping = std::make_shared<desktop::base::Vmar>(
+          desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size));
+      auto *pixels = reinterpret_cast<uint32_t *>(
+          mapping->map(memory.pages, size, desktop::MemoryPermissions::kReadWrite,
+                       desktop::MemoryCache::kWriteBack, 0, mapping->start()));
+      memory.raster = desktop::drawing::borrowRaster({pixels, width, height, stride});
+      if (!memory.raster) {
+        why = "no image of its pixels";
+        return std::nullopt;
+      }
+      memory.keep = std::move(mapping);
+      memory.size = size;
+      memory.stride = stride;
+      return memory;
+    } catch (const std::exception &thrown) {
+      why = thrown.what();
+      return std::nullopt;
+    }
+  }
+
+  const sk_sp<SkImage> &drawn(const WindowMemory &memory) const override { return memory.raster; }
+};
+} // namespace desktop::compositor

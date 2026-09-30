@@ -40,9 +40,10 @@ struct Harness {
   std::vector<uint32_t> pixels = std::vector<uint32_t>(128 * 96);
   sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
+  compositor::RasterBuffers buffers;
   bool hold = false;
   Signal submitted{executor, false, {}};
-  compositor::WindowService service{scene,
+  compositor::WindowService service{scene, buffers,
                                     [this] {
                                       submitted.set();
                                       if (!hold) {

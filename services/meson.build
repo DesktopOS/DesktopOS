@@ -33,6 +33,7 @@ program_sources += {
   # tested on the build machine, like the console's line discipline.
   'Compositor': files(
     'compositor/compositor.cpp',
+    'compositor/gpu-backend.cpp',
     'compositor/scene.cpp',
     'compositor/layout.cpp',
     'compositor/seat.cpp',
