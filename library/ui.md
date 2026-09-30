@@ -147,7 +147,8 @@ return a release fence before reuse or retirement. Buffer import/export must
 specify format, planes, stride/modifiers and access rights; configuration
 generations and damage still apply. Native contexts terminate their resources when their
 channels close, and mapped aperture views are revoked before reuse. Window image sharing and
-release synchronization are not implemented. Keep GPU details out of layout and control state; avoid a synchronous
+release synchronization are not implemented; the
+[GPU composition proposal](../services/gpu-composition-proposal.md) covers the compositor's side. Keep GPU details out of layout and control state; avoid a synchronous
 readback or full-frame CPU copy as the default accelerated presentation path.
 
 The current text adapter keeps owned immutable copies of FreeType masks.

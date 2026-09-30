@@ -105,7 +105,8 @@ pitch, and the driver leaves the register as firmware set it.
    the [amendment](#amendment-phase-3) for why this platform, and how the WSI reaches the
    blob behind an image.
 7. **The compositor on the GPU is a separate proposal.** Drawing the scene with
-   Graphite needs window contents as textures, which is its own design. The first
+   Graphite needs window contents as textures, which is its own design; see
+   [composition on the GPU](../services/gpu-composition-proposal.md). The first
    client of the steps above is a test program that owns the screen.
 
 ## Phases

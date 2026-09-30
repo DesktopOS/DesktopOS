@@ -20,7 +20,8 @@ identifiers and damage rectangles.
 The display may also expose the [native GPU service](../drivers/gpu.md). The compositor
 currently probes that transport and continues to allocate CPU window buffers, compose with a
 raster `SkCanvas`, and flush the CPU display frame. GPU window leases and imported compositor
-images are not part of the Window interface yet.
+images are not part of the Window interface yet. Composing with Graphite on the laptop's GPU
+is [proposed](gpu-composition-proposal.md).
 
 ## Coordinates and scaling
 
