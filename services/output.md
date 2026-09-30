@@ -140,11 +140,14 @@ a program with no output would start the Console service and a window as it
 exited.
 
 The Loader refuses to open a service for the program that provides it, so the
-Console never becomes its own terminal; its output uses the `debugWrite`
-fallback, like any service's. This matters at exit: the C library asks whether
-standard output is a terminal before flushing it, and a service cannot answer a
-request from its own executor while that executor is blocked on the request. The
-Logger avoids logging to itself for the same reason.
+Console never becomes its own terminal. It also refuses the Console to every other
+program started as a service, so a service's output always uses the `debugWrite`
+fallback. Both prevent a service from waiting on itself. The C library asks whether
+standard output is a terminal before flushing it at exit, and a service cannot answer
+a request from its own executor while that executor is blocked on the request. The
+Console draws through the Compositor, so the Compositor writing to the Console is
+the same cycle one step removed. Skia's warnings on standard error made it happen.
+The Logger avoids logging to itself for the same reason.
 
 ## Display path
 

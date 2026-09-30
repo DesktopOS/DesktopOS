@@ -84,6 +84,10 @@ constexpr const char *kDeviceService = "devices";
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
 
+// The Stream service a program without supplied streams opens as its terminal; see
+// services/output.md.
+constexpr std::string_view kConsoleService = "console";
+
 // The name of an install's libraries directory: the last component of kLibrariesDirectory, used to
 // build namespace paths.
 constexpr std::string_view kLibrariesName = "Libraries";
@@ -1060,6 +1064,18 @@ public:
       desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
                               name.c_str());
       co_return desktop::ChannelHandle();
+    }
+
+    // Nor does any service get the Console as its terminal, for the same reason one step removed:
+    // the Console draws through the Compositor, so a Compositor writing to it waits on its own
+    // executor, as it did when Skia warned on standard error. Any service's output goes to the
+    // debugWrite fallback instead, since services the Console needs cannot all be listed here.
+    if (name == kConsoleService && requester) {
+      if (const auto *asking = sessionById(requester); asking && asking->provided) {
+        desktop::base::logDebug("%s, a service, asked for %s; it writes to the log instead.",
+                                asking->name.c_str(), name.c_str());
+        co_return desktop::ChannelHandle();
+      }
     }
 
     if (!instance) {
