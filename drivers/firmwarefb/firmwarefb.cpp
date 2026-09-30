@@ -10,6 +10,7 @@
 #include <cstring>
 #include <device.rpc.h>
 #include <display.rpc.h>
+#include <display/showing.h>
 #include <memory>
 #include <service_registry.rpc.h>
 #include <string_view>
@@ -74,7 +75,14 @@ public:
       // Completion releases the source to callers; it does not promise a vertical blank.
       completeWrites();
     }
+    showing_.flushed(context.replyTarget().server);
     context.reply();
+    co_return;
+  }
+
+  // Only ever the framebuffer, so only a flush through another connection changes it.
+  base::rpc::Handled showing(ShowingContext context) override {
+    showing_.watch(std::move(context));
     co_return;
   }
 
@@ -136,6 +144,7 @@ private:
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
   std::vector<WatchContext> watchers_;
+  display::Showing showing_;
 };
 
 class Driver final : public rpc::DriverProvider::Service, public rpc::Provider::Service {

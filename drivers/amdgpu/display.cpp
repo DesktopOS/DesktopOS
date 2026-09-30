@@ -262,6 +262,9 @@ void Presenter::flipped() {
   shownTiled_ = flip.tiled;
   shownOwner_ = flip.owner;
   settled_.wake(executor_);
+  if (onShown_) {
+    onShown_(flip.owner);
+  }
   if (flip.done) {
     flip.done();
   }
@@ -372,6 +375,13 @@ DisplayService::DisplayService(base::Executor &executor, Presenter &presenter,
     : executor_(executor), presenter_(presenter), mode_(presenter.mode()), scanout_(scanout),
       gpu_(gpu) {
   frameSize_ = (size_t{mode_.width} * mode_.height * 4 + kPageSize - 1) & ~(kPageSize - 1);
+  presenter_.onShown([this](const void *owner) {
+    if (owner) {
+      showing_.imageShown(owner);
+    } else {
+      showing_.framebufferShown();
+    }
+  });
   frame_ = base::PagesetRef::create(frameSize_);
   frame_.alloc(0, frameSize_);
   frameMapping_ = base::Vmar::reserve(kCurrentAddressSpace, frameSize_);
@@ -437,7 +447,13 @@ base::rpc::Handled DisplayService::flush(FlushContext context) {
   auto rectangle = context.params();
   copy(rectangle.getX(), rectangle.getY(), rectangle.getWidth(), rectangle.getHeight());
   co_await presenter_.showSurface();
+  showing_.flushed(context.replyTarget().server);
   context.reply();
+}
+
+base::rpc::Handled DisplayService::showing(ShowingContext context) {
+  showing_.watch(std::move(context));
+  co_return;
 }
 
 base::rpc::Handled DisplayService::watch(WatchContext context) {

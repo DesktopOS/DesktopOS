@@ -60,6 +60,26 @@ carried is answered, and every window is shown again with its buffer's raster im
 everything is damaged. The CPU path's first flush then shows the firmware's surface again.
 The Vulkan context and the buffers it made stay for their clients.
 
+### Sharing the screen
+
+Other programs can change what the screen shows: a `Display.flush` shows the framebuffer, and
+a Vulkan program presents its own images. `Display.showing` reports each change
+([display.capnp](../drivers/display.capnp)), with whether the screen shows the framebuffer
+and whether the compositor's connection flushed it last. The compositor's own flushes and
+presents change nothing it reacts to. It redraws the whole screen when the screen is not its
+picture:
+
+- On the GPU it never flushes, so the framebuffer on the screen is another program's. It
+  showed after a flush, or after another program's image went away. The redraw's present
+  takes the screen back.
+- On the CPU its picture is the framebuffer, which every Display client maps, so a flush
+  through another connection may have written over it.
+
+While another program's image is shown, the compositor leaves it alone rather than fight
+for the screen. On the CPU, though, its next flush still shows the framebuffer again, as
+`Display.flush` always does. AMD, VirtioGpu and FirmwareFb implement `Display.showing`
+with the shared `display::Showing` ([showing.h](../user-include/display/showing.h)).
+
 On the GPU, the driver revokes a buffer's pages when the compositor frees it on `release`.
 The client library unmaps a buffer only after `release` is answered and does not touch
 it in between. A raw-protocol client that kept writing a released buffer would fault.

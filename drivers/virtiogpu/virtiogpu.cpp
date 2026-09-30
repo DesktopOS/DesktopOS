@@ -29,6 +29,7 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <display/showing.h>
 #include <gpu.capnp.h>
 #include <gpu.rpc.h>
 #include <gpu/progress.h>
@@ -221,6 +222,9 @@ struct BoundDevice {
   // Whether Display.blank turned the picture off. The scanout then names no resource, and flushes
   // send nothing.
   bool blanked = false;
+
+  // What the scanout shows, for Display.showing: the framebuffer, or a blob a context presented.
+  desktop::display::Showing showing;
 
   // Present only when the PCI function negotiated the complete Venus transport. The aperture is
   // never mapped whole; each blob gets a bounded pageset for its allocated subrange.
@@ -1116,6 +1120,7 @@ public:
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
+    device_.showing.imageShown(&context_);
 
     context.results().setCompletion(token(sequence));
     context.reply();
@@ -1661,8 +1666,14 @@ public:
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
+    device_.showing.flushed(context.replyTarget().server);
 
     context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled showing(ShowingContext context) override {
+    device_.showing.watch(std::move(context));
     co_return;
   }
 

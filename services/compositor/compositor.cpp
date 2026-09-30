@@ -303,6 +303,11 @@ public:
   // meanwhile, so calling this during a pass does nothing extra.
   void wake();
 
+  // The display's Display.showing changed: what the screen shows, and whether the framebuffer was
+  // last flushed through the compositor's connection. Redraws everything when the screen is not
+  // the compositor's picture.
+  void showing(bool framebuffer, bool flushedHere);
+
   // A batch of input arrived from a device: lights a blank screen and restarts the idle countdown.
   // Called before the batch's events, which the Idle policy may then keep from windows.
   void touched();
@@ -1339,6 +1344,23 @@ desktop::base::Task Screen::watchPresents() {
   }
 }
 
+void Screen::showing(bool framebuffer, bool flushedHere) {
+  // On the GPU the compositor never flushes, so the framebuffer on the screen is another program's:
+  // it flushed, or the image it showed went away. A whole redraw presents the compositor's picture
+  // again. Another program's image showing is left alone until it goes, rather than fought over.
+  //
+  // On the CPU the framebuffer is the compositor's picture, in memory every Display client maps, so
+  // a flush through another connection may have written over it.
+  auto ours = onGpu() ? !framebuffer : (!framebuffer || flushedHere);
+  if (ours) {
+    return;
+  }
+
+  const auto &output = scene_.output();
+  scene_.damage(Rectangle{0, 0, output.width, output.height});
+  wake();
+}
+
 void Screen::touched() {
   if (idle_.touch(monotonicNow())) {
     desktop::base::logInfo("Input woke the screen.");
@@ -1662,6 +1684,27 @@ desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Scree
   }
 }
 
+// Follows what the display shows, which another program can change: see Screen::showing. Stops
+// quietly on a display that does not offer Display.showing.
+desktop::base::Task watchShowing(desktop::rpc::Display::Client &display, Screen &screen) {
+  uint32_t generation = 0;
+  for (;;) {
+    auto request = display.showingRequest();
+    request.setSince(generation);
+    auto changed = co_await request.send();
+    if (!changed.ok()) {
+      if (changed.status() != desktop::SystemCallError::kNoCall) {
+        desktop::base::logError("Watching what the display shows failed with %ld.",
+                                static_cast<long>(changed.status()));
+      }
+      co_return;
+    }
+
+    generation = changed.results().getGeneration();
+    screen.showing(changed.results().getFramebuffer(), changed.results().getFlushedHere());
+  }
+}
+
 // Follows the display's mode. A long-pending call rather than a poll: the request carries the
 // generation the screen is laid out for, and the reply arrives when the device moves to another.
 desktop::base::Task watchDisplay(desktop::rpc::Display::Client &display, Screen &screen,
@@ -1770,6 +1813,7 @@ int main(int, char *argv[], char *[]) {
   server.start();
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
+  executor.spawn(watchShowing(display, screen));
 
   // Counted from startup, as if the boot were input.
   screen.blankAfter(displaySettings.blankAfter());

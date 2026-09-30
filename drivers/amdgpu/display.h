@@ -17,6 +17,7 @@
 #include <base/vmar.h>
 #include <cstdint>
 #include <display.rpc.h>
+#include <display/showing.h>
 #include <functional>
 #include <gpu.rpc.h>
 #include <memory>
@@ -115,6 +116,10 @@ public:
   // The flip interrupt arrived: the flip in flight, if any, has completed.
   void flipped();
 
+  // Called as each flip completes with the owner of what is now shown, or null for the CPU
+  // surface.
+  void onShown(std::function<void(const void *owner)> shown) { onShown_ = std::move(shown); }
+
 private:
   struct Flip {
     uint64_t address;
@@ -155,6 +160,7 @@ private:
   // What was shown while blanked, which the pipe takes as it is unblanked.
   std::optional<Surface> deferred_;
   Waiters settled_;
+  std::function<void(const void *)> onShown_;
 };
 
 // Display for the panel firmware lit. CPU drawing goes to a RAM pageset and flush copies it into
@@ -172,6 +178,7 @@ public:
   base::rpc::Handled watch(WatchContext context) override;
   base::rpc::Handled accelerator(AcceleratorContext context) override;
   base::rpc::Handled blank(BlankContext context) override;
+  base::rpc::Handled showing(ShowingContext context) override;
 
 private:
   template <typename Context> void answer(Context &context) const;
@@ -188,5 +195,6 @@ private:
   size_t frameSize_ = 0;
   std::vector<WatchContext> watchers_;
   std::vector<std::unique_ptr<rpc::Gpu::Server>> accelerators_;
+  display::Showing showing_;
 };
 } // namespace desktop::amdgpu

@@ -8820,6 +8820,25 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
 
   debugf("  painted %ux%u and put it on the screen.\n", width, height);
 
+  // What the screen shows is answered at once for a caller that has seen nothing. Which connection
+  // flushed last is not checked: the compositor answers a flush of its screen with its own.
+  auto showing = co_await [&] {
+    auto request = display.showingRequest();
+    request.setSince(0);
+    return request.send();
+  }();
+  if (!showing.ok()) {
+    debugf("  asking what the screen shows failed with %ld.\n",
+           static_cast<long>(showing.status()));
+    ++failures;
+  } else if (!showing.results().getGeneration() ||
+             (showing.results().getFlushedHere() && !showing.results().getFramebuffer())) {
+    debugf("  the screen shows generation %u, framebuffer %d, flushed here %d.\n",
+           showing.results().getGeneration(), showing.results().getFramebuffer(),
+           showing.results().getFlushedHere());
+    ++failures;
+  }
+
   // A rectangle outside the mode is clipped rather than rejected, so a caller that rounded outward
   // need not be exact.
   auto clipped = co_await [&] {

@@ -254,15 +254,12 @@ so it can run Scene on a Graphite surface against the CPU drawing, as the
 ## Risks
 
 - **Sharing the display.** A Vulkan program that takes the display, as the suite's
-  `vkpresent` and `graphitepresent` do, leaves its last image showing until the compositor
-  presents again, and nothing tells the compositor it lost or regained the screen. The CPU
-  path has the same gap. On the GPU path the gap runs the other way too: a `Display.flush`
-  from anyone else, such as the suite's display test, flips to the firmware's surface, which
-  the compositor no longer draws, until the compositor presents again. The garbled second
-  that went with it on the laptop was the display pipe underflowing when the test blanked it
-  mid-frame. Blanking in the timing generator's order fixed that (e18811fb), and the run of
-  2026-09-30 after it logged no underflow. A display notice of who is showing would close the
-  rest.
+  `vkpresent` and `graphitepresent` do, shows its images until it stops. `Display.showing`
+  (see [Sharing the screen](windows.md#sharing-the-screen)) tells the compositor when the
+  screen shows something other than its picture, and it redraws and presents once the screen
+  is back on the framebuffer. It leaves another program's images alone while they show. The
+  garbled second on the laptop was the display pipe underflowing when the suite's display test
+  blanked it mid-frame, which blanking in the timing generator's order fixed (e18811fb).
 - **The compositor loads Mesa.** RADV and Graphite add startup time (opening the display
   took 70 ms in `graphitepresent`) and memory to a process every boot runs, and window
   buffers count against its GPU context's quota (1 GB of system memory).
