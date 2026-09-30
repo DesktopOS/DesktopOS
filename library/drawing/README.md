@@ -29,6 +29,10 @@ beyond the private image and two presentation buffers. Window frame copies and
 compositor buffer release follow the
 [presentation contract](../../services/windows.md#client-frames).
 
+`drawing::borrowRaster` in the same header makes an `SkImage` of borrowed pixels. The image
+reads them in place on every draw, so writes appear in the next draw. The storage must
+outlive every draw of the image. The compositor draws window buffers this way.
+
 The compositor wraps client images only during synchronous raster composition.
 Those image views borrow the submitted mappings; the compositor retains each
 buffer until its release boundary. A GPU path will need imported resources and

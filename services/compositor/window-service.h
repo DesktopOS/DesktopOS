@@ -6,7 +6,9 @@
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <deque>
+#include <drawing/raster.h>
 #include <functional>
+#include <stdexcept>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -32,7 +34,9 @@ class WindowService : public desktop::rpc::Window::Service {
 
     desktop::base::Pageset pages;
     desktop::base::Vmar mapping;
-    const uint32_t *pixels = nullptr;
+
+    // What the Scene draws: the mapping read in place. After the mapping, so it goes first.
+    sk_sp<SkImage> image;
   };
 
   static ::InputKind kindOf(desktop::compositor::Input kind) {
@@ -298,9 +302,13 @@ public:
       buffer.pages = desktop::base::PagesetRef::create(extent);
       buffer.pages.alloc(0, extent);
       buffer.mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
-      buffer.pixels = reinterpret_cast<const uint32_t *>(
+      auto *pixels = reinterpret_cast<uint32_t *>(
           buffer.mapping.map(buffer.pages, extent, desktop::MemoryPermissions::kReadWrite,
                              desktop::MemoryCache::kWriteBack, 0, buffer.mapping.start()));
+      buffer.image = desktop::drawing::borrowRaster({pixels, width, height, stride});
+      if (!buffer.image) {
+        throw std::runtime_error("no image of its pixels");
+      }
 
       // The client's handle to the same pages. It may write them but cannot shrink them, since a
       // pageset only grows, so the size returned here remains valid.
@@ -382,8 +390,7 @@ public:
     auto first = showing_ == 0;
     showing_ = wanted;
 
-    scene_.show(identifier_, {buffer->pixels, buffer->width, buffer->height, buffer->stride,
-                              pending.context.params().getScale()});
+    scene_.show(identifier_, {buffer->image, pending.context.params().getScale()});
 
     // A window's first frame is shown in full. After that, a commit reports which pixels changed,
     // and a commit that changed none is answered without drawing anything.

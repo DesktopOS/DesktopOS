@@ -8,11 +8,12 @@
 #include "installed_icons_test.h"
 #include "scene.h"
 
+#include <drawing/raster.h>
 #include <stdio.h>
 #include <vector>
 
-// Composition is arithmetic over memory, so no display is needed. The Scene composites into an
-// ordinary allocation and the pixels are read back.
+// Composition is arithmetic over memory, so no display is needed. The Scene composites into a
+// raster canvas over an ordinary allocation and the pixels are read back.
 namespace {
 
 using desktop::compositor::testing::arrow;
@@ -43,6 +44,14 @@ void checkRectangle(const char *what, const desktop::compositor::Rectangle &got,
   }
 }
 
+struct Picture;
+
+// A picture to compose into, at a scale.
+struct Target {
+  Picture *picture;
+  uint32_t scale;
+};
+
 // A screen and a picture, both plain vectors, since a Scene only needs memory to write and read.
 struct Picture {
   Picture(uint32_t width, uint32_t height, uint32_t color)
@@ -61,13 +70,36 @@ struct Picture {
 
   uint32_t stride() const { return (width + 7) * static_cast<uint32_t>(sizeof(uint32_t)); }
 
-  desktop::compositor::Output asOutput(uint32_t scale) {
-    return {pixels.data(), width, height, stride(), scale};
+  Target asOutput(uint32_t scale) { return {this, scale}; }
+
+  // Read in place, so changing the picture changes what the next composition draws, as a client
+  // writing its shown buffer would.
+  desktop::compositor::Buffer asBuffer(uint32_t scale) const {
+    return {desktop::drawing::borrowRaster(
+                {const_cast<uint32_t *>(pixels.data()), width, height, stride()}),
+            scale};
+  }
+};
+
+// A Scene that composes into the picture it was attached to, as the Compositor composes into its
+// framebuffer.
+class TestScene : public desktop::compositor::Scene {
+public:
+  void attach(const Target &target, desktop::font::Face *title = nullptr,
+              const desktop::drawing::Icons *window = nullptr,
+              const desktop::ui::Colors &colors = {}) {
+    auto &picture = *target.picture;
+    surface_ = desktop::drawing::wrapRaster(
+        {picture.pixels.data(), picture.width, picture.height, picture.stride()});
+    Scene::attach({picture.width, picture.height, target.scale}, title, window, colors);
   }
 
-  desktop::compositor::Buffer asBuffer(uint32_t scale) const {
-    return {pixels.data(), width, height, stride(), scale};
+  std::vector<desktop::compositor::Rectangle> composite() {
+    return Scene::composite(*surface_->getCanvas());
   }
+
+private:
+  sk_sp<SkSurface> surface_;
 };
 
 // The number of screen pixels holding a color, the cheapest way to check that something covered
@@ -96,7 +128,7 @@ void scaledDamage() {
     Picture incremental(97, 83, 0x00123456);
     Picture reference(97, 83, 0x00123456);
     Picture content(13, 9, 0x00765432);
-    desktop::compositor::Scene partial, complete;
+    TestScene partial, complete;
     partial.attach(incremental.asOutput(scale), nullptr, windowIcons());
     partial.setCursor(arrow());
     complete.attach(reference.asOutput(scale), nullptr, windowIcons());
@@ -140,7 +172,7 @@ int main() {
   using desktop::compositor::logicalFor;
   using desktop::compositor::pixelsFor;
   using desktop::compositor::Rectangle;
-  using desktop::compositor::Scene;
+  using Scene = TestScene;
 
   // Scale arithmetic, rounding up one way and down the other, so a logical size always fits the
   // pixels it came from and a window is never half a pixel short of its screen.

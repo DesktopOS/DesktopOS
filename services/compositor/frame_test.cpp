@@ -27,9 +27,9 @@ using desktop::compositor::testing::windowIcons;
 
 using desktop::compositor::Chrome;
 using desktop::compositor::Frame;
-using desktop::compositor::Output;
 using desktop::compositor::Part;
 using desktop::compositor::Rectangle;
+using desktop::drawing::Raster;
 
 int failures = 0;
 
@@ -128,8 +128,8 @@ struct Picture {
     return pixels[static_cast<size_t>(y) * width + x] & 0xffffff;
   }
 
-  Output asOutput(uint32_t scale) {
-    return {pixels.data(), width, height, width * static_cast<uint32_t>(sizeof(uint32_t)), scale};
+  Raster asRaster() {
+    return {pixels.data(), width, height, width * static_cast<uint32_t>(sizeof(uint32_t))};
   }
 };
 
@@ -254,10 +254,9 @@ void hits() {
             Part::kCaption);
 }
 
-void paint(const Frame &frame, const Output &output, const Rectangle &whole, const Chrome &chrome,
+void paint(const Frame &frame, const Raster &output, const Rectangle &whole, const Chrome &chrome,
            const Rectangle &damage) {
-  auto surface =
-      desktop::drawing::wrapRaster({output.pixels, output.width, output.height, output.stride});
+  auto surface = desktop::drawing::wrapRaster(output);
   check("frame target wraps", bool(surface));
   if (surface) {
     frame.paint(*surface->getCanvas(), whole, chrome, damage);
@@ -268,7 +267,7 @@ void painting() {
   Frame frame(240, nullptr, windowIcons());
   Picture picture(400, 300, kNothing);
   Rectangle whole{0, 0, 400, 300};
-  auto output = picture.asOutput(240);
+  auto output = picture.asRaster();
 
   Chrome chrome;
   chrome.title = "Console";
@@ -292,7 +291,7 @@ void painting() {
 
   // An unfocused window uses the other color pair, and nothing else changes.
   Picture inactive(400, 300, kNothing);
-  auto other = inactive.asOutput(240);
+  auto other = inactive.asRaster();
   Chrome quiet = chrome;
   quiet.active = false;
   paint(frame, other, whole, quiet, whole);
@@ -304,12 +303,12 @@ void painting() {
   // A caption's gradient is drawn once and copied afterwards, whole or in part, and the copy is
   // what drawing it afresh gave.
   Picture again(400, 300, kNothing);
-  auto repeated = again.asOutput(240);
+  auto repeated = again.asRaster();
   paint(frame, repeated, whole, chrome, whole);
   check("a caption painted again is the same", again.pixels == picture.pixels);
 
   Picture part(400, 300, kNothing);
-  auto half = part.asOutput(240);
+  auto half = part.asRaster();
   Rectangle right{caption.x + caption.width / 2, caption.y, caption.width / 2, caption.height};
   paint(frame, half, whole, chrome, right);
   auto same = true;
@@ -331,7 +330,7 @@ void painting() {
 
   // Hovering raises a button, and leaving lowers it again.
   Picture over(400, 300, kNothing);
-  auto raised = over.asOutput(240);
+  auto raised = over.asRaster();
   Chrome pointed = chrome;
   pointed.hovered = Part::kClose;
   paint(frame, raised, whole, pointed, whole);
@@ -343,7 +342,7 @@ void painting() {
 
   // A pressed button draws differently from an unpressed one, which is what makes a click visible.
   Picture pressed(400, 300, kNothing);
-  auto held = pressed.asOutput(240);
+  auto held = pressed.asRaster();
   Chrome down = chrome;
   down.pressed = Part::kClose;
   paint(frame, held, whole, down, whole);
@@ -381,7 +380,7 @@ uint32_t glyphInk(uint32_t scale) {
   Frame frame(scale, nullptr, windowIcons());
   Rectangle whole{0, 0, 400, 300};
   Picture picture(400, 300, kNothing);
-  auto output = picture.asOutput(scale);
+  auto output = picture.asRaster();
 
   Chrome chrome;
   chrome.active = true;
@@ -421,10 +420,10 @@ void clipping() {
   Rectangle whole{0, 0, 400, 300};
 
   Picture all(400, 300, kNothing);
-  auto everything = all.asOutput(240);
+  auto everything = all.asRaster();
 
   Picture piecemeal(400, 300, kNothing);
-  auto strips = piecemeal.asOutput(240);
+  auto strips = piecemeal.asRaster();
 
   Chrome chrome;
   chrome.title = "Console";
@@ -463,13 +462,13 @@ void titles() {
   chrome.active = true;
 
   Picture picture(400, 300, kNothing);
-  auto output = picture.asOutput(240);
+  auto output = picture.asRaster();
   paint(frame, output, whole, chrome, whole);
 
   // Caption pixels that are neither gradient end, which is how glyphs blended into it appear and
   // what a frame without a face lacks.
   Picture blank(400, 300, kNothing);
-  auto empty = blank.asOutput(240);
+  auto empty = blank.asRaster();
   Frame wordless(240, nullptr, windowIcons());
   paint(wordless, empty, whole, chrome, whole);
 
@@ -507,7 +506,7 @@ void titles() {
   // A title too long for the caption is truncated rather than overlapping the buttons. The rule is
   // checked, not the pixels: drawing stays inside the strip it was given.
   Picture crowded(400, 300, kNothing);
-  auto tight = crowded.asOutput(240);
+  auto tight = crowded.asRaster();
   Chrome overlong = chrome;
   overlong.title = "A window whose name is very much longer than the caption it has to fit inside";
   paint(frame, tight, whole, overlong, whole);
@@ -529,7 +528,7 @@ void titles() {
 
   // An empty title draws nothing.
   Picture silent(400, 300, kNothing);
-  auto quiet = silent.asOutput(240);
+  auto quiet = silent.asRaster();
   Chrome unnamed = chrome;
   unnamed.title = "";
   paint(frame, quiet, whole, unnamed, whole);

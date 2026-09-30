@@ -29,12 +29,11 @@ using desktop::window::logicalFor;
 using desktop::window::pixelsFor;
 using desktop::window::Rectangle;
 
-// Borrowed CPU compositor output. Canvas drawing is independent of this storage.
+// The screen being composed: its size in pixels and its scale. Where its pixels are is the caller's
+// concern, which hands the Scene a canvas to draw into.
 struct Output {
-  uint32_t *pixels = nullptr;
   uint32_t width = 0;
   uint32_t height = 0;
-  uint32_t stride = 0; // bytes between rows
   uint32_t scale = kUnitScale;
 };
 

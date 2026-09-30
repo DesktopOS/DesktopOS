@@ -4,6 +4,9 @@
 - Phase 0: done. The compositor records its passes, the suite's `measureComposition`
   reports them (see [Measuring composition](windows.md#measuring-composition)), and the
   laptop's figures are under [The CPU baseline](#the-cpu-baseline).
+- Phase 1: done. `Scene::composite` draws into a canvas the caller provides, and a window's
+  `Buffer` carries an `SkImage` the backend made. The CPU path's image reads the window's
+  pageset in place.
 
 The compositor draws the screen with Skia on the CPU and flushes damaged rectangles to the
 display ([windows.md](windows.md)). On the laptop the AMD driver can now show Vulkan
@@ -16,9 +19,11 @@ later proposal.
 ## Where things are
 
 - **Scene** ([scene.h](compositor/scene.h)) composites windows, chrome and the cursor
-  through an `SkCanvas`. Only two things tie it to the CPU: `composite` wraps the
-  framebuffer as a raster surface, and `draw` wraps each window's pixels as a raster image.
-  Frames, captions, glyphs, icons and the cursor are ordinary Skia drawing. Glyphs are
+  into whatever `SkCanvas` the caller passes to `composite`. It draws each window with the
+  `SkImage` in its `Buffer`. The Screen makes the canvas, as a raster surface over the
+  framebuffer. The window service makes the images, as raster images over each buffer's
+  mapping (`drawing::borrowRaster`). Frames, captions, glyphs, icons and the cursor are
+  ordinary Skia drawing. Glyphs are
   immutable `SkImage`s cached per codepoint ([text.cpp](../library/drawing/text.cpp)).
 - **Window buffers** are pagesets the compositor mints in `Window.acquire` and hands to the
   client, which maps them and draws with raster Skia. `acquire` already returns the stride

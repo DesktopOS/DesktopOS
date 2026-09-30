@@ -31,6 +31,7 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <drawing/raster.h>
 #include <exception>
 #include <font/font.h>
 #include <functional>
@@ -365,6 +366,10 @@ private:
   desktop::base::Vmar mapping_;
   uint32_t *pixels_ = nullptr;
   size_t extent_ = 0;
+
+  // The current mode's rows within the framebuffer, and the surface the Scene draws into over them.
+  uint32_t stride_ = 0;
+  sk_sp<SkSurface> surface_;
   uint32_t generation_ = 0;
   uint32_t scale_;
   desktop::ui::Appearance appearance_;
@@ -890,8 +895,16 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   // it. Cheap: the file is already mapped, so this costs a face and an empty cache.
   title_ = openTitleFace(font_.get(), appearance_.caption.size, scale_);
 
-  scene_.attach({pixels_, width, height, stride, scale_}, title_.get(), windowIcons_.get(),
-                appearance_.colors);
+  auto surface = desktop::drawing::wrapRaster({pixels_, width, height, stride});
+  if (!surface) {
+    desktop::base::logError("A %ux%u mode of stride %u cannot be drawn into.", width, height,
+                            stride);
+    return false;
+  }
+  surface_ = std::move(surface);
+  stride_ = stride;
+
+  scene_.attach({width, height, scale_}, title_.get(), windowIcons_.get(), appearance_.colors);
   seat_.attach(width, height, scale_);
   layout_.resize(desktop::compositor::logicalFor(width, scale_),
                  desktop::compositor::logicalFor(height, scale_));
@@ -907,7 +920,7 @@ bool Screen::rescale(uint32_t scale) {
 
   scale_ = scale;
   const auto &output = scene_.output();
-  return resize(output.width, output.height, output.stride);
+  return resize(output.width, output.height, stride_);
 }
 
 bool Screen::restyle(const desktop::ui::Appearance &appearance) {
@@ -931,7 +944,7 @@ bool Screen::restyle(const desktop::ui::Appearance &appearance) {
   }
 
   const auto &output = scene_.output();
-  return resize(output.width, output.height, output.stride);
+  return resize(output.width, output.height, stride_);
 }
 
 void Screen::wake() {
@@ -984,7 +997,9 @@ desktop::base::Task Screen::present() {
     // rectangles about to be presented, and a commit arriving during a round trip belongs to the
     // next pass.
     auto began = monotonicNow();
-    auto rectangles = scene_.composite();
+    // No surface means no mode has been set yet, and the damage waits for one.
+    auto rectangles =
+        surface_ ? scene_.composite(*surface_->getCanvas()) : std::vector<Rectangle>{};
     auto composited = monotonicNow();
     Pass pass{nextPass_++, static_cast<uint32_t>(composited - began), 0,
               static_cast<uint32_t>(rectangles.size()), 0};

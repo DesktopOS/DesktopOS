@@ -8,6 +8,7 @@
 #include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <cstring>
+#include <drawing/raster.h>
 #include <fcntl.h>
 #include <string>
 #include <string_view>
@@ -37,6 +38,7 @@ struct Signal {
 struct Harness {
   base::Executor executor;
   std::vector<uint32_t> pixels = std::vector<uint32_t>(128 * 96);
+  sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
   bool hold = false;
   Signal submitted{executor, false, {}};
@@ -58,7 +60,7 @@ struct Harness {
   int failures = 0;
 
   Harness() {
-    scene.attach({pixels.data(), 128, 96, 128 * 4, 120});
+    scene.attach({128, 96, 120});
     scene.place(1, {0, 0, 128, 96}, {0, 0, 128, 96});
     service.reconfigure(40, 30, 120);
     rawServer.start();
@@ -72,7 +74,7 @@ struct Harness {
     }
   }
   void present() {
-    (void)scene.composite();
+    (void)scene.composite(*surface->getCanvas());
     service.carry();
     service.presented();
   }

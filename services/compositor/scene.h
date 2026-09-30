@@ -16,25 +16,30 @@ namespace desktop::compositor {
 
 // The last frame a window committed. Kept so an uncovered window can be redrawn immediately, rather
 // than staying blank until its client responds.
+//
+// The image is the backend's: on the CPU path, a raster image read in place from the window's
+// pageset. It must stay drawable while the buffer is shown, which the window's release rule
+// ensures.
 struct Buffer {
-  const uint32_t *pixels = nullptr;
-  uint32_t width = 0;
-  uint32_t height = 0;
-  uint32_t stride = 0; // bytes between rows
+  sk_sp<SkImage> image;
   uint32_t scale = kUnitScale;
+
+  uint32_t width() const { return image ? static_cast<uint32_t>(image->width()) : 0; }
+  uint32_t height() const { return image ? static_cast<uint32_t>(image->height()) : 0; }
 };
 
 // The screen as a stack of windows, plus what needs redrawing.
 //
-// It has no channel or display and does not allocate the pixels it writes: it composites into
-// memory the caller provides, so every rule here can be tested on the build machine.
+// It has no channel or display and owns no pixels: it draws into a canvas the caller provides, with
+// window images the caller made, so every rule here can be tested on the build machine and the same
+// rules serve any canvas.
 class Scene {
 public:
   // Past this many rectangles, damage collapses to their bounding rectangle. Over-copying is
   // cheaper than an unbounded list with a flush per entry.
   static constexpr size_t kMaximumDamage = 16;
 
-  // Sets the output. Everything is damaged, since the framebuffer's existing contents are unknown.
+  // Sets the output. Everything is damaged, since what the target already holds is unknown.
   //
   // `title` is the caption face and may be null, in which case frames are drawn without text.
   // Borrowed; it must outlive this.
@@ -84,9 +89,9 @@ public:
 
   bool dirty() const { return !damage_.empty(); }
 
-  // Draws the damage and returns the changed rectangles to send to the display. Successful
-  // composition consumes the damage; invalid output leaves it pending.
-  std::vector<Rectangle> composite();
+  // Draws the damage into `canvas`, whose pixels are the output's, and returns the changed
+  // rectangles to send to the display. Consumes the damage.
+  std::vector<Rectangle> composite(SkCanvas &canvas);
 
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
   // point.
@@ -126,12 +131,12 @@ private:
 
     // Whether the buffer is stretched over `where` rather than copied pixel for pixel.
     bool resampled() const {
-      return !outdated() && (buffer.width != where.width || buffer.height != where.height);
+      return !outdated() && (buffer.width() != where.width || buffer.height() != where.height);
     }
 
     // A window with no buffer yet is not drawn and does not hide what is below, and its chrome
     // follows the same rule: no empty frame appears while waiting for the first commit.
-    bool shown() const { return buffer.pixels != nullptr && !where.empty() && !frame.empty(); }
+    bool shown() const { return buffer.image != nullptr && !where.empty() && !frame.empty(); }
   };
 
   Window *find(uint32_t window);

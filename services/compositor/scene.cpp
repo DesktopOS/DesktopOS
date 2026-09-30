@@ -7,11 +7,9 @@
  **********************************************************/
 #include "scene.h"
 #include "include/core/SkImage.h"
-#include "include/core/SkPixmap.h"
 #include "include/core/SkRegion.h"
 #include <algorithm>
 #include <cmath>
-#include <drawing/raster.h>
 
 namespace desktop::compositor {
 
@@ -175,12 +173,12 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
   // An unscaled buffer maps rectangles directly. For a resampled one, the affected screen pixels
   // are found as draw() finds them, by mapping the edges and rounding outward, so no screen pixel
   // is left stale.
-  if (buffer.pixels == nullptr || !existing->resampled()) {
+  if (buffer.image == nullptr || !existing->resampled()) {
     damage(Rectangle{where.x + what.x, where.y + what.y, what.width, what.height});
     return;
   }
 
-  if (buffer.width == 0 || buffer.height == 0) {
+  if (buffer.width() == 0 || buffer.height() == 0) {
     return;
   }
 
@@ -189,10 +187,10 @@ void Scene::damageWindow(uint32_t window, const Rectangle &what) {
     return static_cast<uint32_t>(scaled > to ? to : scaled);
   };
 
-  auto left = scaleUp(what.x, buffer.width, where.width, false);
-  auto top = scaleUp(what.y, buffer.height, where.height, false);
-  auto right = scaleUp(what.x + what.width, buffer.width, where.width, true);
-  auto foot = scaleUp(what.y + what.height, buffer.height, where.height, true);
+  auto left = scaleUp(what.x, buffer.width(), where.width, false);
+  auto top = scaleUp(what.y, buffer.height(), where.height, false);
+  auto right = scaleUp(what.x + what.width, buffer.width(), where.width, true);
+  auto foot = scaleUp(what.y + what.height, buffer.height(), where.height, true);
 
   if (left >= right || top >= foot) {
     return;
@@ -228,8 +226,8 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   // filled with the face color.
   auto target = where;
   if (!window.resampled()) {
-    target.width = buffer.width;
-    target.height = buffer.height;
+    target.width = buffer.width();
+    target.height = buffer.height();
     if (!target.holds(part)) {
       fill(canvas, part, face_);
     }
@@ -239,21 +237,12 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
     }
   }
 
-  const SkPixmap pixels(
-      SkImageInfo::Make(buffer.width, buffer.height, kBGRA_8888_SkColorType, kOpaque_SkAlphaType),
-      buffer.pixels, buffer.stride);
-  // The raster canvas consumes this borrowed image synchronously. The compositor retains the
-  // submitted buffer until composition and display complete.
-  auto image = SkImages::RasterFromPixmap(pixels, nullptr, nullptr);
-  if (!image) {
-    return;
-  }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(part));
   SkPaint paint;
   paint.setBlendMode(SkBlendMode::kSrc);
-  canvas.drawImageRect(image, drawing::rectangle(target), SkSamplingOptions(SkFilterMode::kNearest),
-                       &paint);
+  canvas.drawImageRect(buffer.image, drawing::rectangle(target),
+                       SkSamplingOptions(SkFilterMode::kNearest), &paint);
 }
 
 float Scene::cursorFactor() const {
@@ -329,14 +318,8 @@ void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
   arrow_->draw(canvas);
 }
 
-std::vector<Rectangle> Scene::composite() {
+std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
   std::vector<Rectangle> shown;
-  auto surface =
-      drawing::wrapRaster({output_.pixels, output_.width, output_.height, output_.stride});
-  if (!surface) {
-    return shown;
-  }
-  auto &canvas = *surface->getCanvas();
 
   for (const auto &what : damage_) {
     // The lowest window covering this entire rectangle hides everything below it, so drawing starts
