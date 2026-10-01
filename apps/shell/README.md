@@ -2,8 +2,8 @@
 
 Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: an app-name field and a Launch button on the left, then a
-spacer, then a local-time clock, the battery if there is one, and the power icon
-at the right edge. Nothing is positioned manually, which gives the icons hit
+spacer, then a local-time clock, the brightness icon if the display has a backlight
+the system sets, the battery if there is one, and the power icon at the right edge. Nothing is positioned manually, which gives the icons hit
 testing; a row divides leftover width among zero-width children, and the spacer is
 the only one.
 
@@ -46,6 +46,23 @@ it charges, a bolt takes the percentage's place, and once it is full on mains po
 plug does; a battery on mains power that has stopped charging short of full still shows
 its percentage. A battery whose last full charge the firmware does not report is drawn
 as an empty outline, not as a flat battery.
+
+## Brightness
+
+The brightness icon, a sun, is on the bar only when `display/0` answers
+`Display.brightness`, which only the AMD driver's panel does. Pressing it opens an
+overlay centred below it: the brightness as a percentage over a vertical slider from
+0 to 100. The slider has focus as it opens, so the arrow keys move it a step and Page
+Up and Down move it ten, the step the brightness keys take; the pointer drags it or
+moves it to a press beside the thumb, and the wheel moves it a step. Like the power
+menu, it closes when it loses focus.
+
+The slider shows `system.display.brightness` and changes it. Each move sets the
+backlight at once through the shell's own connection to the display, and the setting
+is saved once the slider has been still for half a second, after which the compositor
+applies the same level ([Brightness](../../services/windows.md#brightness)). The shell
+follows the setting, so a brightness key, which the compositor saves, moves the slider
+too, a second or so later.
 
 `Shell --smoke` opens the panel, paints the bar, opens the power menu as though the
 icon had been pressed, paints it, and exits. The test suite runs it: the bar's

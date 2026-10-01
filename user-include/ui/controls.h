@@ -68,7 +68,7 @@ struct Action {
   }
 };
 
-enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon, ComboBox };
+enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon, ComboBox, Slider };
 
 // The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
 // share the behavior (a fixed hit-tested square that hovers and activates like a button), which is
@@ -82,6 +82,9 @@ enum class Icon : uint8_t {
 
   // A ring with a gap at the top and a stem through it.
   Power,
+
+  // A sun: a disc with rays, for the screen's brightness.
+  Brightness,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for while the machine
@@ -119,6 +122,14 @@ struct Element {
 
   // A combo box's choices, in the order its list shows them. `text` holds the chosen one.
   std::vector<std::string> choices;
+
+  // A slider's value, its range, and how far an arrow key and Page Up or Down move it. The value is
+  // kept to whole steps from the minimum.
+  Binding<float> number;
+  float minimum = 0;
+  float maximum = 1;
+  float step = 1;
+  float page = 1;
 };
 Export Element row(Id id, std::vector<Element> children);
 Export Element column(Id id, std::vector<Element> children);
@@ -138,6 +149,13 @@ Export Element checkbox(Id id, std::string name, Binding<bool> value);
 // the list or from Up and Down on the closed box. See Tree for how it is operated.
 Export Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
                         Action changed = {});
+
+// A vertical trackbar: a thumb on a channel, `maximum` at the top and `minimum` at the bottom, in
+// whole steps of `step`. `changed` runs after the value changes, from any of the ways Tree lets it
+// be moved. `name` describes it but is not drawn. As tall as `Element::height`, 100 by default; the
+// thumb is centred across whatever width it is given.
+Export Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
+                      float step, float page, Action changed = {});
 
 // A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
 // room for text. An Icon without an action is drawn but not pressable: a reading rather than a
@@ -194,6 +212,23 @@ struct Export ScrollBar {
   static ScrollBar in(Rect area, float content, float offset);
 };
 
+// A slider's parts, in the same coordinates as its bounds: a 4-unit channel down its middle, 5
+// short of each end, and a 17 x 11 thumb whose centre travels between the channel's ends. The
+// thumb's top is at `top` at the maximum and `travel` units lower at the minimum.
+struct Export Trackbar {
+  static constexpr float kThumbWidth = 17;
+  static constexpr float kThumbHeight = 11;
+  static constexpr float kChannelWidth = 4;
+
+  Rect channel, thumb;
+  float top = 0, travel = 0;
+
+  static Trackbar of(const Node &slider);
+
+  // The value a thumb whose top is at `top` stands for, kept to the slider's range and steps.
+  static float valueAt(const Element &slider, const Trackbar &bar, float top);
+};
+
 // What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
 enum class ScrollPart : uint8_t { None, Up, Down, Thumb, PageUp, PageDown };
 
@@ -245,16 +280,21 @@ public:
   // instead of taking the remaining width. Laid out again on the next layout().
   void measure(std::function<float(std::string_view)> width) { measure_ = std::move(width); }
   // A key press on the focused control. Space holds a button, checkbox or icon, which the matching
-  // keyUp activates, as Windows does. Enter activates, at once, the push button entered() names;
-  // with none it is left to the caller, which is how a field without a default button can still
-  // submit. Any other key drops a Space hold.
+  // keyUp activates, as Windows does. On a slider, Up and Right move a step up and Down and Left a
+  // step down, Page Up and Page Down a page, and Home and End go to the minimum and maximum. Enter
+  // activates, at once, the push button entered() names; with none it is left to the caller, which
+  // is how a field without a default button can still submit. Any other key drops a Space hold.
   bool key(Key key, bool reverse = false, bool repeat = false);
   bool keyUp(Key key);
   bool text(std::string value);
+  // Scrolls the innermost region under the pointer by `distance` units, or moves a slider under it
+  // a step, up for a negative distance.
   bool wheel(float x, float y, float distance);
 
-  // The left button. A press focuses the control under it; a text field takes the caret there, and
-  // any other control is held. The release activates the held control only if it is over that same
+  // The left button. A press focuses the control under it; a text field takes the caret there, a
+  // slider's thumb is taken hold of, jumping to the pointer if the press was beside it, and any
+  // other control is held. A held thumb follows the pointer's motion through hover() until the
+  // release. The release activates the held control only if it is over that same
   // control, so a press dragged off a button and released elsewhere does nothing. Each returns
   // whether anything changed, as the other input methods do.
   //
@@ -336,6 +376,7 @@ public:
 
 private:
   Node *findMutable(const Id &id);
+  bool slide(Node &slider, float value);
   void revealFocus();
   bool pressBar(float x, float y);
   bool pressListBar(float x, float y);

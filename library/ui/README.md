@@ -8,7 +8,7 @@
 ## State and identity
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
-checkboxes and combo boxes using typed C++ builders. Every element has a nonempty ID unique within
+checkboxes, combo boxes and sliders using typed C++ builders. Every element has a nonempty ID unique within
 the tree. `Tree::update` rejects duplicate IDs and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
 preserving caret and scroll positions for matching IDs and roles. Focus remains
@@ -111,12 +111,24 @@ since their fill is the highlight color and a bevel's light half would be invisi
 against it, and a held checkbox fills with the face color. [The visual style](style.md)
 describes the look these controls are moving to.
 
+A slider (`ui::slider`) binds a float to a range in whole steps, maximum at the top: it
+is vertical, the one orientation so far. `Trackbar::of` gives its parts: a 4-unit
+channel down its middle and a 17 x 11 thumb centred across its width. A press on the
+thumb takes hold of it, and a press beside it moves the thumb there and takes hold of
+its middle; either way the thumb follows the pointer until the release, wherever the
+pointer goes, which the compositor's grab keeps sending. Up and Right move a step,
+Down and Left a step back, Page Up and Page Down a page, and Home and End go to the
+minimum and maximum; Space does nothing. The wheel over it moves a step. Its action
+runs after each change, however it was made. It is as tall as it declares, 100 units
+by default.
+
 ## Icons and alignment
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
 fixed cell that is hit-tested and behaves as a toolbar button. The cell is 22 units
-square, except the battery's, which is 30 wide because the battery lies on its side. Two
-glyphs exist: a battery, filled in proportion to `Element::value`, and a power symbol.
+square, except the battery's, which is 30 wide because the battery lies on its side. Three
+glyphs exist: a battery, filled in proportion to `Element::value`, a power symbol, and a
+sun for brightness.
 The battery's middle shows what `Element::supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a plug for a full battery on mains
 power. It is drawn in the fill's color over the empty part and knocked out of the filled

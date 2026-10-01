@@ -1,16 +1,18 @@
 #pragma once
 #include <base/power.h>
+#include <cmath>
 #include <ctime>
 #include <string>
 #include <ui/controls.h>
 
 namespace desktop::shell {
 
-// What the bar and the two power surfaces are made of.
+// What the bar and the surfaces it opens are made of: the power menu, the power button's dialog and
+// the brightness slider.
 //
-// One class rather than three, because the three views share the state they are drawn from: what
-// the power menu offers and what the dialog offers are the same two actions, and the battery the
-// bar draws is the reading the shell last asked for.
+// One class rather than four, because the views share the state they are drawn from: what the power
+// menu offers and what the dialog offers are the same two actions, the battery the bar draws is the
+// reading the shell last asked for, and the brightness the slider shows is the saved one.
 class Model {
 public:
   ui::State<std::string> name{""};
@@ -21,6 +23,17 @@ public:
   std::function<void()> shutdown;
   std::function<void()> restart;
   std::function<void()> dismiss;
+  std::function<void()> brightnessMenu;
+  std::function<void()> brightened;
+
+  // Whether the display has a backlight the system sets, which puts the brightness icon on the bar,
+  // and the brightness as a percentage, which the slider shows and changes.
+  bool backlight = false;
+  ui::State<float> brightness{100};
+
+  // How wide text is, once the bar has been drawn with a font, which centres the percentage over
+  // the slider. Zero before then.
+  std::function<float(std::string_view)> measure;
 
   // The power service's last reading. False until it answers, which keeps the battery off the bar
   // on a machine without one, and before the first reading.
@@ -107,6 +120,16 @@ public:
     children.push_back(ui::spacer("gap"));
     children.push_back(std::move(time));
 
+    // Absent on a display whose backlight the system cannot set.
+    if (backlight) {
+      children.push_back(
+          ui::icon("brightness", ui::Icon::Brightness, "Brightness", {lifetime.token(), [this] {
+                                                                        if (brightnessMenu) {
+                                                                          brightnessMenu();
+                                                                        }
+                                                                      }}));
+    }
+
     // Absent rather than empty on a machine with no battery.
     if (battery) {
       auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
@@ -137,6 +160,27 @@ public:
     return ui::column("dialog", std::move(children));
   }
 
+  // The surface the brightness icon opens: the percentage over a slider from 0 to 100, which the
+  // arrow keys move a step and Page Up and Down ten, the step the brightness keys take.
+  ui::Element brightnessView() {
+    auto percent = std::to_string(std::lround(brightness.get())) + "%";
+    auto width = measure ? std::ceil(measure(percent)) : 0.0f;
+    auto shown = ui::label("percent", std::move(percent));
+    shown.width = width;
+    auto slider = ui::slider("level", "Brightness", brightness.bind(), 0, 100, 1, 10,
+                             {lifetime.token(), [this] {
+                                if (brightened) {
+                                  brightened();
+                                }
+                              }});
+    slider.height = kSliderHeight;
+
+    // Spacers either side centre the percentage once it has a width.
+    return ui::column("brightness", {ui::row("reading", {ui::spacer("before"), std::move(shown),
+                                                         ui::spacer("after")}),
+                                     std::move(slider)});
+  }
+
   // Each surface's preferred size in logical units. The framework measures heights and divides
   // widths, but does not decide how large a window holding a column should be. Both are laid out
   // with kPadding on every side: 22-unit buttons and an 18-unit label, 4 apart.
@@ -145,6 +189,13 @@ public:
   static constexpr float kMenuHeight = 2 * kPadding + 2 * 22 + 4;
   static constexpr float kDialogWidth = 260;
   static constexpr float kDialogHeight = 2 * kPadding + 18 + 3 * 22 + 3 * 4;
+
+  // The brightness surface: wide enough for "100%" between the gaps either side of it, and a
+  // 131-unit slider, whose thumb then
+  // travels 120 units, below the 18-unit percentage.
+  static constexpr float kSliderHeight = 131;
+  static constexpr float kBrightnessWidth = 60;
+  static constexpr float kBrightnessHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
 
 private:
   // Each action spans the surface, as a menu's items do, rather than being as wide as its label.

@@ -6,6 +6,7 @@
   },
   "icons": {
     "battery": { "source": "controls/battery.svg", "anchors": ["level"] },
+    "brightness": { "source": "controls/brightness.svg" },
     "charging": { "source": "controls/charging.svg" },
     "check": { "source": "controls/check.svg" },
     "plug": { "source": "controls/plug.svg" },

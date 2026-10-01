@@ -139,9 +139,13 @@ describes the pipeline.
 - **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
   rather than sharing one 3-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
-- **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, combo boxes and
-  scroll regions. Radio buttons, spin boxes, trackbars, group boxes, menus, toolbars, list views and
-  status bars are still to come; a menu is currently a column of buttons in an overlay window.
+- **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, combo boxes,
+  scroll regions and vertical trackbars. Radio buttons, spin boxes, group boxes, menus, toolbars,
+  list views and status bars are still to come; a menu is currently a column of buttons in an
+  overlay window.
+- **Trackbar.** Only vertical, and without ticks, so its thumb is square-ended rather than pointed,
+  as Windows draws a trackbar with ticks on neither side. The thumb raises while the pointer is
+  anywhere on the trackbar, not only on the thumb.
 - **Combo box list.** The list is drawn inside the window, so it shows only as many rows as fit
   below the box, with a scroll bar for the rest. An overlay window would let it extend past the
   window's edge.

@@ -39,6 +39,7 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
+#include <display/brightness.h>
 #include <drawing/raster.h>
 #include <exception>
 #include <font/font.h>
@@ -237,17 +238,12 @@ private:
     return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
   }
 
-  // The schema's percentage, bounded, as a share of 65535. A value that is not a number is the
-  // schema's default, the brightest.
+  // The schema's percentage as a level. A value that is not a number is the schema's default, the
+  // brightest.
   static uint16_t brightnessOf(const desktop::settings::Value *percent) {
-    if (percent == nullptr || !percent->isNumber()) {
-      return kBrightest;
-    }
-    auto share = std::clamp(percent->asNumber(), 0.0, 100.0) / 100.0;
-    return static_cast<uint16_t>(std::lround(share * kBrightest));
+    return desktop::display::brightnessLevel((percent && percent->isNumber()) ? percent->asNumber()
+                                                                              : 100.0);
   }
-
-  static constexpr uint16_t kBrightest = 0xffff;
 
   std::unique_ptr<desktop::settings::Store> store_;
   desktop::base::Executor *executor_ = nullptr;

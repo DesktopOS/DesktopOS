@@ -75,6 +75,18 @@ Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   result.width = (glyph == Icon::Battery) ? 30 : 22;
   return result;
 }
+Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
+               float step, float page, Action changed) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::Slider;
+  result.number = std::move(value);
+  result.minimum = minimum;
+  result.maximum = std::max(minimum, maximum);
+  result.step = step > 0 ? step : 1;
+  result.page = page > 0 ? page : result.step;
+  result.action = std::move(changed);
+  return result;
+}
 Element spacer(Id id) { return label(std::move(id), {}); }
 Element labelled(Id id, Element caption, std::vector<Element> controls) {
   std::vector<Element> children{std::move(caption)};
@@ -102,6 +114,8 @@ bool enabled(const Element &e) {
   case Role::Button:
   case Role::Icon:
     return e.action.valid();
+  case Role::Slider:
+    return e.number.valid();
   default:
     return false;
   }
@@ -140,6 +154,8 @@ float heightOf(const Node &node) {
     return 22;
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;
+  case Role::Slider:
+    return node.element.height > 0 ? node.element.height : 100;
   case Role::Row: {
     float height = 0;
     for (const auto &child : node.children) {
@@ -278,6 +294,14 @@ void activate(Node &node) {
     node.element.checked.set(!node.element.checked.get());
   }
   action.invoke();
+}
+// A slider's value kept to its range and to whole steps from its minimum.
+float kept(const Element &slider, float value) {
+  if (!std::isfinite(value)) {
+    value = slider.minimum;
+  }
+  auto steps = std::round((value - slider.minimum) / slider.step);
+  return std::clamp(slider.minimum + steps * slider.step, slider.minimum, slider.maximum);
 }
 // The innermost scroll region whose bar holds a point.
 Node *barAt(Node &node, float x, float y) {
@@ -472,6 +496,28 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     return false;
   }
   auto role = node->element.role;
+  if (role == Role::Slider) {
+    auto &e = node->element;
+    auto value = e.number.get();
+    switch (key) {
+    case Key::Up:
+    case Key::Right:
+      return slide(*node, value + e.step);
+    case Key::Down:
+    case Key::Left:
+      return slide(*node, value - e.step);
+    case Key::PageUp:
+      return slide(*node, value + e.page);
+    case Key::PageDown:
+      return slide(*node, value - e.page);
+    case Key::Home:
+      return slide(*node, e.minimum);
+    case Key::End:
+      return slide(*node, e.maximum);
+    default:
+      return false;
+    }
+  }
   if (role == Role::ComboBox) {
     auto &choices = node->element.choices;
     auto found = std::find(choices.begin(), choices.end(), node->element.text.get());
@@ -628,6 +674,40 @@ ScrollBar ScrollBar::in(Rect b, float content, float offset) {
   float top = result.channel.y + std::round(travel * offset / (content - b.height));
   result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
   return result;
+}
+Trackbar Trackbar::of(const Node &slider) {
+  Trackbar result;
+  const auto &e = slider.element;
+  const auto b = slider.bounds;
+  float range = e.maximum - e.minimum;
+  float fraction = range > 0 ? (kept(e, e.number.get()) - e.minimum) / range : 0;
+  result.top = b.y;
+  result.travel = std::max(0.0f, b.height - kThumbHeight);
+  result.thumb = {b.x + std::floor((b.width - kThumbWidth) / 2),
+                  b.y + std::round((1 - fraction) * result.travel), kThumbWidth, kThumbHeight};
+  result.channel = {result.thumb.x + std::floor((kThumbWidth - kChannelWidth) / 2), b.y + 5,
+                    kChannelWidth, std::max(0.0f, b.height - 10)};
+  return result;
+}
+float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float top) {
+  if (bar.travel <= 0) {
+    return slider.minimum;
+  }
+  float fraction = std::clamp(1 - (top - bar.top) / bar.travel, 0.0f, 1.0f);
+  return kept(slider, slider.minimum + fraction * (slider.maximum - slider.minimum));
+}
+// Moves a slider to `value`, kept to its range and steps, and runs its action if that changed it.
+// The action runs last, since it may replace the tree.
+bool Tree::slide(Node &slider, float value) {
+  auto &e = slider.element;
+  auto next = kept(e, value);
+  if (next == e.number.get()) {
+    return false;
+  }
+  auto action = e.action;
+  e.number.set(next);
+  action.invoke();
+  return true;
 }
 namespace {
 // Which part of `bar` a point on it is: an arrow, the thumb, or the channel on one side of it.
@@ -890,6 +970,20 @@ bool Tree::press(float x, float y) {
   if (node->element.role == Role::ComboBox) {
     return open(*node);
   }
+  if (node->element.role == Role::Slider) {
+    // Held by the point it was taken by, or by its middle after jumping to a press beside it.
+    pressed_ = node->element.id;
+    pressedByKey_ = false;
+    hovered_ = pressed_;
+    auto bar = Trackbar::of(*node);
+    if (bar.thumb.contains(x, y)) {
+      grab_ = y - bar.thumb.y;
+    } else {
+      grab_ = Trackbar::kThumbHeight / 2;
+      slide(*node, Trackbar::valueAt(node->element, bar, y - grab_));
+    }
+    return true;
+  }
   if (node->element.role == Role::TextField) {
     node->caret = node->element.text.get().size();
     cancel();
@@ -920,8 +1014,10 @@ bool Tree::release(float x, float y) {
   }
   auto held = std::move(pressed_);
   pressed_.clear();
+  // A slider moved as it was dragged, so letting go of it does nothing more.
+  auto holding = findMutable(held);
   auto node = hit(root_, x, y, false);
-  if (node && node->element.id == held) {
+  if (node && node->element.id == held && holding->element.role != Role::Slider) {
     activate(*node);
   }
   // Hover follows the pointer again, over whatever the action left in the tree.
@@ -945,6 +1041,14 @@ bool Tree::hover(float x, float y) {
   pointerX_ = x;
   pointerY_ = y;
   bool sunkChanged = arrowSunk() != wasSunk;
+  // A held thumb follows the pointer, keeping the point it was taken by under it. The compositor
+  // keeps sending the motion while the button is down, wherever the pointer goes.
+  bool slid = false;
+  if (!pressed_.empty() && !pressedByKey_) {
+    if (auto node = findMutable(pressed_); node && node->element.role == Role::Slider) {
+      slid = slide(*node, Trackbar::valueAt(node->element, Trackbar::of(*node), y - grab_));
+    }
+  }
   // A dragged thumb follows the pointer, keeping the point it was taken by under it. An open list's
   // thumb moves its rows, a whole row at a time.
   if (scrollPart_ == ScrollPart::Thumb && !opened_.empty() && scrollHeld_ == opened_) {
@@ -1005,7 +1109,7 @@ bool Tree::hover(float x, float y) {
   if (!opened_.empty() && id != opened_) {
     id.clear();
   }
-  return exchangeHover(std::move(id)) || barChanged || listChanged || sunkChanged;
+  return exchangeHover(std::move(id)) || barChanged || listChanged || sunkChanged || slid;
 }
 bool Tree::unhover() {
   bool dropped = !pressedByKey_ && cancel();
@@ -1033,6 +1137,11 @@ bool Tree::wheel(float x, float y, float distance) {
     auto limit = static_cast<long>(combo->element.choices.size() - shown.count);
     first_ = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
     return true;
+  }
+  // Over a slider, each notch is a step: away from the user is up.
+  if (auto slider = hit(root_, x, y, false); slider && slider->element.role == Role::Slider) {
+    auto &e = slider->element;
+    return distance != 0 && slide(*slider, e.number.get() + (distance < 0 ? e.step : -e.step));
   }
   auto node = hit(root_, x, y, true);
   if (!node) {

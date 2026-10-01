@@ -20,6 +20,7 @@ struct Export Pictures {
   static Pictures installed();
 
   std::optional<drawing::Icon> battery;
+  std::optional<drawing::Icon> brightness;
   std::optional<drawing::Icon> charging;
   std::optional<drawing::Icon> check;
   std::optional<drawing::Icon> plug;

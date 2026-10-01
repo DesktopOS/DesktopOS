@@ -370,10 +370,33 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
         battery(canvas, pictures, writer.faces, b, e.value, e.supply, tint, colors);
       } else if (e.icon == Icon::Power && pictures.power) {
         picture(canvas, *pictures.power, b, palette(tint, colors));
+      } else if (e.icon == Icon::Brightness && pictures.brightness) {
+        picture(canvas, *pictures.brightness, b, palette(tint, colors));
       }
     }
     if (focused) {
       dotted(canvas, inset(b, 3), colors.text);
+    }
+    break;
+  }
+  case Role::Slider: {
+    // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule
+    // at rest that raises while the pointer is on the slider or holds it. With no ticks on either
+    // side, the thumb is square-ended, as Windows draws such a trackbar. Focus is a dotted
+    // rectangle around the thumb's column.
+    auto bar = Trackbar::of(node);
+    box(canvas, bar.channel, colors.latched);
+    sink(canvas, bar.channel, colors);
+    box(canvas, bar.thumb, colors.face);
+    if (!available) {
+      ring(canvas, bar.thumb, colors.shadow, colors.shadow);
+    } else if (pointed || tree.pressed() == e.id) {
+      raise(canvas, bar.thumb, colors);
+    } else {
+      ring(canvas, bar.thumb, colors.shadow, colors.shadow);
+    }
+    if (focused) {
+      dotted(canvas, {bar.thumb.x - 2, b.y, bar.thumb.width + 4, b.height}, colors.text);
     }
     break;
   }
@@ -392,9 +415,10 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
 } // namespace
 
 Pictures::Pictures(const drawing::Icons &set)
-    : battery(set.find(icons::controls::kBattery)), charging(set.find(icons::controls::kCharging)),
-      check(set.find(icons::controls::kCheck)), plug(set.find(icons::controls::kPlug)),
-      power(set.find(icons::controls::kPower)) {}
+    : battery(set.find(icons::controls::kBattery)),
+      brightness(set.find(icons::controls::kBrightness)),
+      charging(set.find(icons::controls::kCharging)), check(set.find(icons::controls::kCheck)),
+      plug(set.find(icons::controls::kPlug)), power(set.find(icons::controls::kPower)) {}
 
 bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
            const Colors &colors) {

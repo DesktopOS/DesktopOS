@@ -6,12 +6,18 @@
 #include <base/timer.h>
 #include <cstdio>
 #include <ctime>
+#include <device.rpc.h>
+#include <display.rpc.h>
+#include <display/brightness.h>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
 #include <loader.rpc.h>
+#include <optional>
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
+#include <settings/watcher.h>
 #include <string>
 #include <ui/input.h>
 #include <ui/paint.h>
@@ -19,6 +25,10 @@
 #include <window/window.h>
 
 namespace desktop::shell {
+
+// What an overlay below the bar holds.
+enum class Surface { Menu, Dialog, Brightness };
+
 class Application {
   struct Work {
     Application &app;
@@ -38,7 +48,9 @@ public:
       invalidate();
       executor_.spawn(launch(std::move(name)));
     };
-    model_.menu = [this] { executor_.spawn(openSurface(false)); };
+    model_.menu = [this] { executor_.spawn(openSurface(Surface::Menu)); };
+    model_.brightnessMenu = [this] { executor_.spawn(openSurface(Surface::Brightness)); };
+    model_.brightened = [this] { brightened(); };
     model_.dismiss = [this] { closeSurface(); };
     model_.shutdown = [this] { executor_.spawn(stopMachine(false)); };
     model_.restart = [this] { executor_.spawn(stopMachine(true)); };
@@ -51,6 +63,9 @@ public:
       surface_->stop();
     }
     timer_.close();
+    if (displayTransport_) {
+      displayTransport_->stop();
+    }
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
     }
@@ -86,6 +101,7 @@ public:
       co_return;
     }
     appearance_.follow(executor_, [this] { restyle(); });
+    followBrightness();
     tree_.update(model_.view());
     tree_.layout(400, kBarHeight - kRule, kBarPadding);
     tree_.key(ui::Key::Tab);
@@ -289,6 +305,12 @@ private:
       invalidate();
     }
 
+    // After the power service, since opening one after the other is what keeps the two from
+    // sharing the bootstrap channel at once; see start().
+    if (co_await reachBacklight()) {
+      invalidate();
+    }
+
     auto *power = co_await reachPower();
     uint64_t seen = 0;
     while (running_ && power) {
@@ -317,12 +339,149 @@ private:
       case ::Power::Event::POWER_BUTTON:
         // A prompt rather than an action: the button may have been pressed accidentally, and
         // stopping would lose whatever was open.
-        executor_.spawn(openSurface(true));
+        executor_.spawn(openSurface(Surface::Dialog));
         break;
 
       default:
         break;
       }
+    }
+  }
+
+  // The display, opened once to ask whether it has a backlight, and kept to preview the slider on.
+  // False on a display without one, as on QEMU, which keeps the icon off the bar.
+  base::Async<bool> reachBacklight() {
+    base::rpc::Client registryTransport(executor_, base::bootstrapChannel(),
+                                        rpc::ServiceRegistry::kInterfaceId);
+    rpc::ServiceRegistry::Client registry(registryTransport);
+    registryTransport.start();
+    auto open = registry.openRequest();
+    open.setName("devices");
+    auto opened = co_await open.send();
+    registryTransport.stop();
+    if (!opened.ok()) {
+      co_return false;
+    }
+
+    base::Channel devicesChannel{base::ChannelRef(opened.handles.service)};
+    base::rpc::Client devicesTransport(executor_, devicesChannel.handle(),
+                                       rpc::DeviceRegistry::kInterfaceId);
+    rpc::DeviceRegistry::Client devices(devicesTransport);
+    devicesTransport.start();
+    auto request = devices.openRequest();
+    request.setName("display/0");
+    auto device = co_await request.send();
+    devicesTransport.stop();
+    if (!device.ok()) {
+      co_return false;
+    }
+
+    displayChannel_ = base::Channel{base::ChannelRef(device.handles.device)};
+    displayTransport_ = std::make_unique<base::rpc::Client>(executor_, displayChannel_.handle(),
+                                                            rpc::Display::kInterfaceId);
+    displayClient_ = std::make_unique<rpc::Display::Client>(*displayTransport_);
+    displayTransport_->start();
+    auto answered = co_await displayClient_->brightnessRequest().send();
+    if (!running_ || !answered.ok()) {
+      co_return false;
+    }
+
+    // The setting is what the slider shows; without it, the level the display reports.
+    model_.backlight = true;
+    if (!displaySettings_) {
+      model_.brightness.set(std::round(answered.results().getLevel() * 100.0f / 0xffff));
+    }
+    co_return true;
+  }
+
+  // system.display, whose brightness the slider shows and saves, followed so the brightness keys,
+  // which the compositor turns into saved changes, move the slider too.
+  void followBrightness() {
+    settings::Diagnostic error;
+    displaySettings_ = settings::domain::open({}, "system.display", error);
+    if (!displaySettings_) {
+      base::logError("Could not read the display settings (%s); the brightness slider cannot save.",
+                     error.format().c_str());
+      return;
+    }
+    auto shown = [this](const settings::Value *percent) {
+      model_.brightness.set(
+          static_cast<float>((percent && percent->isNumber()) ? percent->asNumber() : 100.0));
+    };
+    shown(displaySettings_->get("brightness"));
+    displaySettings_->subscribe(
+        "brightness",
+        [this, shown](std::string_view, const settings::Value *, const settings::Value *after) {
+          shown(after);
+          if (surface_ && (surfaceKind_ == Surface::Brightness)) {
+            invalidateSurface();
+          }
+        });
+    displayWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *displaySettings_, settings::Roots{}, "system.display",
+        [](const settings::Diagnostic &failed) {
+          base::logError("The display settings were not reread: %s.", failed.format().c_str());
+        });
+  }
+
+  // The slider moved. The display shows it at once; the setting, which the compositor applies and
+  // which outlives the shell, is saved once the slider has been still for half a second, so a drag
+  // writes the file once.
+  void brightened() {
+    auto percent = model_.brightness.get();
+    previewing_ = display::brightnessLevel(percent);
+    if (!previewSending_ && displayClient_) {
+      previewSending_ = true;
+      executor_.spawn(preview());
+    }
+
+    if (!displaySettings_) {
+      return;
+    }
+    settings::Diagnostic error;
+    if (!displaySettings_->set("brightness", settings::Value(static_cast<double>(percent)),
+                               error)) {
+      base::logError("The brightness could not be changed: %s.", error.format().c_str());
+      return;
+    }
+    if (!saveTimer_.valid()) {
+      saveTimer_ = base::Timer::create();
+    }
+    // Arming again moves the deadline a waiting save is bound to.
+    saveTimer_.set(kSystemCallTimerRelative, kSaveDelay);
+    if (!saving_) {
+      saving_ = true;
+      executor_.spawn(saveBrightness());
+    }
+  }
+
+  // Sends the latest level until none is waiting, one call at a time.
+  base::Task preview() {
+    Work held(*this);
+    while (running_ && previewing_) {
+      auto request = displayClient_->setBrightnessRequest();
+      request.setLevel(*previewing_);
+      previewing_.reset();
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logError("Setting the brightness failed with %ld.",
+                       static_cast<long>(answered.status()));
+        break;
+      }
+    }
+    previewSending_ = false;
+  }
+
+  base::Task saveBrightness() {
+    Work held(*this);
+    auto outcome = co_await base::Awaitable(executor_, saveTimer_.handle());
+    saving_ = false;
+    if (outcome != SystemCallError::kSuccess) {
+      co_return;
+    }
+    settings::Diagnostic error;
+    if (!displaySettings_->save(error)) {
+      base::logError("The brightness could not be saved: %s.", error.format().c_str());
     }
   }
 
@@ -357,36 +516,49 @@ private:
     invalidate();
   }
 
-  // Opens the power menu, or the dialog the power button raises. One surface at a time: a second
-  // request replaces what is showing rather than stacking.
-  base::Task openSurface(bool dialog) {
+  // Opens the power menu, the dialog the power button raises, or the brightness slider. One surface
+  // at a time: a second request replaces what is showing rather than stacking.
+  base::Task openSurface(Surface kind) {
     Work held(*this);
     closeSurface();
     if (!running_) {
       co_return;
     }
 
-    auto width = dialog ? Model::kDialogWidth : Model::kMenuWidth;
-    auto height = dialog ? Model::kDialogHeight : Model::kMenuHeight;
+    float width = Model::kMenuWidth;
+    float height = Model::kMenuHeight;
+    const char *title = "Power menu";
+    if (kind == Surface::Dialog) {
+      width = Model::kDialogWidth;
+      height = Model::kDialogHeight;
+      title = "Power";
+    } else if (kind == Surface::Brightness) {
+      width = Model::kBrightnessWidth;
+      height = Model::kBrightnessHeight;
+      title = "Brightness";
+    }
 
     surface_ = std::make_unique<window::Window>(executor_);
-    if (!co_await surface_->open(dialog ? "Power" : "Power menu", window::Role::kOverlay)) {
+    if (!co_await surface_->open(title, window::Role::kOverlay)) {
       surface_.reset();
-      status_ = "Could not open the power menu";
+      status_ = std::string("Could not open the ") +
+                (kind == Surface::Brightness ? "brightness control" : "power menu");
       invalidate();
       co_return;
     }
 
-    // Below the icon that opened it and right-aligned to it, or centered for the dialog. The
-    // compositor clamps the requested rectangle to the screen, so neither needs the screen size.
+    // The power menu below its icon and right-aligned to it, the brightness slider below its icon
+    // and centred on it, and the dialog centred. The compositor clamps the requested rectangle to
+    // the screen, so none needs the screen size.
     int32_t x = 0;
-    int32_t y = 0;
-    if (dialog) {
+    int32_t y = static_cast<int32_t>(kBarHeight);
+    if (kind == Surface::Dialog) {
       x = static_cast<int32_t>(barWidth_ > width ? (barWidth_ - width) / 2 : 0);
       y = static_cast<int32_t>(kBarHeight + kDialogDrop);
-    } else if (const auto *node = tree_.find("power")) {
-      x = static_cast<int32_t>(node->bounds.x + node->bounds.width - width);
-      y = static_cast<int32_t>(kBarHeight);
+    } else if (const auto *node = tree_.find(kind == Surface::Menu ? "power" : "brightness")) {
+      x = static_cast<int32_t>(kind == Surface::Menu
+                                   ? node->bounds.x + node->bounds.width - width
+                                   : std::round(node->bounds.x + (node->bounds.width - width) / 2));
     }
 
     if (!co_await surface_->setGeometry(x, y, static_cast<uint32_t>(width),
@@ -395,8 +567,13 @@ private:
       co_return;
     }
 
-    surfaceDialog_ = dialog;
-    surfaceTree_.update(dialog ? model_.dialogView() : model_.menuView());
+    surfaceKind_ = kind;
+    surfaceTree_.update(surfaceView());
+
+    // The slider takes the keys at once, so the arrows move it without a click first.
+    if (kind == Surface::Brightness) {
+      surfaceTree_.key(ui::Key::Tab);
+    }
     surfaceDirty_ = true;
     executor_.spawn(surfaceRender());
     executor_.spawn(surfaceInputLoop());
@@ -424,8 +601,20 @@ private:
     }
   }
 
+  ui::Element surfaceView() {
+    switch (surfaceKind_) {
+    case Surface::Dialog:
+      return model_.dialogView();
+    case Surface::Brightness:
+      return model_.brightnessView();
+    case Surface::Menu:
+      break;
+    }
+    return model_.menuView();
+  }
+
   void invalidateSurface() {
-    surfaceTree_.update(surfaceDialog_ ? model_.dialogView() : model_.menuView());
+    surfaceTree_.update(surfaceView());
     surfaceDirty_ = true;
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
@@ -560,6 +749,7 @@ private:
     };
     tree_.measure(measure);
     surfaceTree_.measure(measure);
+    model_.measure = measure;
     return faces;
   }
   base::Task render() {
@@ -638,7 +828,7 @@ private:
         // painted. Stopping at the bar would leave the overlay path untested. See
         // apps/shell/README.md.
         if (smoke_) {
-          executor_.spawn(openSurface(false));
+          executor_.spawn(openSurface(Surface::Menu));
           continue;
         }
       }
@@ -651,6 +841,9 @@ private:
   static constexpr float kRule = 1;
   static constexpr float kBarPadding = 3;
   static constexpr float kDialogDrop = 48;
+
+  // How long the slider must be still before its brightness is saved, in microseconds.
+  static constexpr uint64_t kSaveDelay = 500000;
 
   base::Executor &executor_;
   window::Window window_;
@@ -667,13 +860,25 @@ private:
   ui::Tree surfaceTree_;
   ui::Input surfaceInput_;
   std::coroutine_handle<> surfaceWaiter_;
-  bool surfaceDialog_ = false;
+  Surface surfaceKind_ = Surface::Menu;
   bool surfaceDirty_ = true;
 
   bool powerReached_ = false;
   base::Channel powerChannel_;
   std::unique_ptr<base::rpc::Client> powerTransport_;
   std::unique_ptr<rpc::Power::Client> powerClient_;
+  // The display and its brightness: the connection the slider previews through, and the settings
+  // it saves to. The watcher is declared after the store so it is destroyed first.
+  base::Channel displayChannel_;
+  std::unique_ptr<base::rpc::Client> displayTransport_;
+  std::unique_ptr<rpc::Display::Client> displayClient_;
+  std::optional<uint16_t> previewing_;
+  bool previewSending_ = false;
+  std::unique_ptr<settings::Store> displaySettings_;
+  std::unique_ptr<settings::Watcher> displayWatcher_;
+  base::Timer saveTimer_;
+  bool saving_ = false;
+
   ui::AppearanceSettings appearance_;
   ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();

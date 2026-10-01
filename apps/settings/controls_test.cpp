@@ -413,6 +413,9 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
   check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
                 ui::Colors{}.text) > 0,
         "the power glyph marks the square it was given");
+  check(painted(ui::icon("brightness", ui::Icon::Brightness, "Brightness", {owner.token(), [] {}}),
+                ui::Colors{}.text) > 0,
+        "so does the brightness glyph");
 
   auto ink = ui::Colors{}.text;
   auto paper = ui::Colors{}.window;
@@ -1101,6 +1104,73 @@ int tests(const char *output) {
     check(pages > 0 && pages < 100 && moved.thumb.y + moved.thumb.height > bottom,
           "and back below it, pages until the thumb reaches the pointer");
     check(tree.release(bar.channel.x + 2, bottom) && !tree.repeating(), "releasing lets go");
+  }
+  {
+    // A slider from 0 to 100 in whole steps, operated by keys, pointer and wheel.
+    ui::Lifetime owner;
+    ui::State<float> value(50);
+    int changes = 0;
+    ui::Tree tree;
+    auto view = [&] {
+      auto slider = ui::slider("level", "Level", value.bind(), 0, 100, 1, 10,
+                               {owner.token(), [&] { ++changes; }});
+      slider.height = 111;
+      return ui::column("root", {std::move(slider)});
+    };
+    tree.update(view());
+    tree.layout(40, 200);
+    auto node = tree.find("level");
+    check(node && node->bounds.height == 111, "a slider is as tall as it declares");
+    auto bar = ui::Trackbar::of(*node);
+    check(bar.travel == 100 && bar.thumb.y == node->bounds.y + 50 &&
+              bar.thumb.width == ui::Trackbar::kThumbWidth,
+          "its thumb sits halfway down its travel at half its range");
+    check(bar.thumb.x + bar.thumb.width / 2 == bar.channel.x + bar.channel.width / 2 + 0.5f ||
+              bar.thumb.x + bar.thumb.width / 2 == bar.channel.x + bar.channel.width / 2 - 0.5f,
+          "and is centred on the channel to the unit");
+
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "level", "Tab reaches a slider");
+    check(tree.key(ui::Key::Up) && value.get() == 51 && changes == 1, "Up moves a step up");
+    check(tree.key(ui::Key::PageDown) && value.get() == 41, "Page Down moves a page down");
+    check(tree.key(ui::Key::End) && value.get() == 100, "End goes to the maximum");
+    check(!tree.key(ui::Key::Up) && value.get() == 100 && changes == 3,
+          "Up at the maximum changes nothing and runs nothing");
+    check(tree.key(ui::Key::Home) && value.get() == 0, "Home goes to the minimum");
+    check(!tree.key(ui::Key::Space) && tree.pressed().empty(), "Space does not hold a slider");
+
+    // A press beside the thumb jumps it there, and the drag carries on from the middle.
+    auto top = node->bounds.y;
+    check(tree.press(20, top + 5.5f) && value.get() == 100 && tree.pressed() == "level",
+          "a press at the top jumps the thumb to the maximum and holds it");
+    check(tree.hover(20, top + 5.5f + 25) && value.get() == 75, "dragging down lowers it");
+    check(tree.hover(300, top + 1000) && value.get() == 0,
+          "a drag past the end, anywhere across, stops at the minimum");
+    check(tree.release(300, top + 1000) && tree.pressed().empty() && value.get() == 0,
+          "releasing lets go without changing it");
+    tree.hover(20, top + 5.5f + 50);
+    check(value.get() == 0, "and the thumb no longer follows the pointer");
+
+    // Taking hold of the thumb itself keeps the point it was taken by under the pointer.
+    bar = ui::Trackbar::of(*tree.find("level"));
+    check(tree.press(20, bar.thumb.y + 1) && value.get() == 0,
+          "a press on the thumb moves nothing");
+    tree.hover(20, bar.thumb.y + 1 - 30);
+    check(value.get() == 30, "and a drag moves it by as far as the pointer went");
+    tree.release(20, bar.thumb.y + 1 - 30);
+
+    check(tree.wheel(20, top + 20, -40) && value.get() == 31, "the wheel away moves a step up");
+    check(tree.wheel(20, top + 20, 40) && value.get() == 30, "and toward, a step down");
+
+    value.set(33.4f);
+    tree.update(view());
+    check(tree.key(ui::Key::Up) && value.get() == 34, "a value between steps moves to whole steps");
+
+    // The value is the application's, so a changed binding moves the thumb.
+    value.set(100);
+    tree.update(view());
+    check(ui::Trackbar::of(*tree.find("level")).thumb.y == tree.find("level")->bounds.y,
+          "a thumb at the maximum is at the top");
   }
   controls();
   cursors();

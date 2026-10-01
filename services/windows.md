@@ -324,6 +324,9 @@ default, at startup and whenever the setting changes, through `Display.setBright
 the settings cannot be read, the brightness firmware set is left alone. A display with no backlight
 it controls answers `kNoCall`, and the Compositor stops asking; only the AMD driver has one.
 
+The shell's brightness slider changes the same setting; see
+[apps/shell/README.md](../apps/shell/README.md#brightness).
+
 The brightness keys move the setting a step of 10, to the next multiple of 10 above or below
 ([brightness.h](compositor/brightness.h), tested on the build machine). The new value applies at
 once and is written to the user's file once the keys have stopped for a second, so holding a key,
