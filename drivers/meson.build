@@ -17,12 +17,12 @@ program_sources += {
   'UsbKeyboard': files(
     'usbhid/usbkeyboard.cpp',
     'usbhid/interface.cpp',
-    'usbhid/report.cpp',
+    'hid/report.cpp',
   ),
   'UsbPointer': files(
     'usbhid/usbpointer.cpp',
     'usbhid/interface.cpp',
-    'usbhid/report.cpp',
+    'hid/report.cpp',
   ),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp'),
@@ -35,6 +35,8 @@ program_sources += {
   # asking what it can produce, since a keyboard and a tablet are both pci:1af4:1052; each declines
   # the other's devices.
   'VirtioPointer': files('virtiopointer/virtiopointer.cpp'),
+  # A class driver for HID devices any transport publishes; see drivers/i2c.md.
+  'HidTouchpad': files('hidtouchpad/hidtouchpad.cpp', 'hid/report.cpp', 'hid/touchpad.cpp'),
 }
 
 # The transport, the queue and the capability programming are shared libraries, libvirtio.so and
@@ -85,11 +87,11 @@ endif
 if arch == 'x86_64'
   program_sources += {
     'AmdMp2': files('amdmp2/amdmp2.cpp', 'firmware/firmware.cpp'),
-    'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'usbhid/report.cpp'),
+    'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'hid/report.cpp'),
   }
   program_schemas += {
     'AmdMp2': ['device', 'i2c', 'acpi', 'power', 'service_registry', 'logger'],
-    'I2cHid': ['device', 'i2c', 'acpi', 'power', 'service_registry', 'logger'],
+    'I2cHid': ['device', 'i2c', 'hid', 'acpi', 'power', 'service_registry', 'logger'],
   }
   program_libraries += {'AmdMp2': ['pci']}
   service_programs += ['AmdMp2', 'I2cHid']
@@ -156,9 +158,11 @@ capnp_schemas += {
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
   'gpu': 'drivers/gpu.capnp',
+  'hid': 'drivers/hid.capnp',
   'i2c': 'drivers/i2c.capnp',
   'keyboard': 'drivers/keyboard.capnp',
   'pointer': 'drivers/pointer.capnp',
+  'touchpad': 'drivers/touchpad.capnp',
   'ps2': 'drivers/ps2.capnp',
   'usb': 'drivers/usb.capnp',
 }
@@ -178,6 +182,7 @@ program_schemas += {
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
   'VirtioPointer': ['device', 'pointer', 'service_registry', 'logger'],
+  'HidTouchpad': ['device', 'hid', 'touchpad', 'service_registry', 'logger'],
 }
 
 service_programs += [
@@ -195,6 +200,7 @@ service_programs += [
   'VirtioGpu',
   'VirtioKeyboard',
   'VirtioPointer',
+  'HidTouchpad',
 ]
 
 service_manifests += files(
@@ -212,4 +218,15 @@ service_manifests += files(
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',
   'virtiopointer/virtiopointer.json',
+  'hidtouchpad/hidtouchpad.json',
 )
+
+# Report descriptors and touchpad reports are pure layout, tested on the build machine against what
+# real devices sent.
+hid_test = executable(
+  'hid-test',
+  files('hid/hid_test.cpp', 'hid/report.cpp', 'hid/touchpad.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('HID reports', hid_test)

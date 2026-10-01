@@ -5,8 +5,8 @@
  *   USB HID keyboard driver
  *   Desktop Drivers
  **********************************************************/
+#include "../hid/report.h"
 #include "interface.h"
-#include "report.h"
 
 #include <array>
 #include <base/channel.h>

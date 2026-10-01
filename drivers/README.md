@@ -218,9 +218,10 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp) and [Pointer](pointer.capnp). [USB](usb.capnp),
-[ATA](ata.capnp), [PS/2](ps2.capnp) and [I2C](i2c.capnp) are bus transports rather than classes:
-each is what one controller driver gives one device driver. Small data travels in messages; bulk transfers use pagesets.
+[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp) and
+[Touchpad](touchpad.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp)
+and [HID](hid.capnp) are transports rather than classes: each is what one driver gives the
+driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
 On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
@@ -279,8 +280,8 @@ read/write, write-protect detection and cache synchronization, with stall and re
 recovery. Requests are serialized and split into transfers of at most 64 KB.
 UAS, CBI, other published LUNs and optical media are unsupported.
 
-UsbKeyboard and UsbPointer share `usbhid/`: `report.cpp` parses report descriptors
-into input and feature fields and application collections (I2cHid uses it too), and `interface.cpp` reads the descriptor, selects report
+UsbKeyboard and UsbPointer share `usbhid/` and [hid/report.cpp](hid/report.cpp), which
+parses report descriptors for every HID driver (see [i2c.md](i2c.md#hid-devices)), and `interface.cpp` reads the descriptor, selects report
 protocol, sends Set_Idle and reads reports from the interrupt endpoint. Each driver
 binds only what it can read (keyboard-page fields for one, two axes and a button for
 the other), so both can claim the same identifiers and decline the other's devices,

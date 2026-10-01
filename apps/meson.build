@@ -208,7 +208,7 @@ program_sources += {
     '../services/console/screen.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
-  ) + console_input_source + compositor_frame_source + boot_archive_source + device_table_source + usb_hid_report_source,
+  ) + console_input_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source,
   'Hello': files('hello/hello.cpp'),
   'zsh': zsh_sources,
 }

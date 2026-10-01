@@ -6,11 +6,10 @@
  *   Desktop Drivers
  **********************************************************/
 #include "../firmware/firmware.h"
-#include "../usbhid/report.h"
+#include "../hid/report.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
-#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -18,11 +17,15 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/time.h>
 #include <base/timer.h>
 #include <cstdint>
 #include <cstdio>
+#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <hid.capnp.h>
+#include <hid.rpc.h>
 #include <i2c.capnp.h>
 #include <i2c.rpc.h>
 #include <memory>
@@ -34,9 +37,9 @@
 
 // HID over I2C, version 1.00 of Microsoft's specification: a HID device behind an I2C address, as
 // laptop touchpads, touchscreens and some keyboards are. This is the transport only. It finds the
-// device's HID descriptor, reads its report descriptor, powers and resets it and reads its input
-// reports; what the reports mean belongs to whatever drives the device's collections. See
-// drivers/i2c.md.
+// device's HID descriptor, reads its report descriptor, powers and resets it, and publishes the
+// device for the class driver of one of its collections, reading input reports into a queue that
+// driver drains. See drivers/i2c.md.
 //
 // The device's interrupt is not used yet: input is polled. A device with no report pending answers
 // a read of its input register with a length of zero.
@@ -60,22 +63,29 @@ constexpr uint8_t kOpcodeSetPower = 0x08;
 constexpr uint8_t kPowerOn = 0x00;
 constexpr uint8_t kReportFeature = 0x03;
 
-// The digitizer page's Input Mode feature (Windows Precision Touchpad): 0 reports as a mouse, 3 as
-// a touchpad with every contact.
-constexpr uint16_t kPageDigitizer = 0x0d;
-constexpr uint16_t kUsageInputMode = 0x52;
-constexpr int32_t kInputModeTouchpad = 3;
+// How often input is polled: often while the device is reporting, so no frame is overwritten before
+// it is read (the EliteBook's touchpad reports every 7.1 ms), and less often once it has been quiet
+// for a while, which costs the first frame of a touch up to the idle interval.
+constexpr uint64_t kActivePoll = 3 * 1000;
+constexpr uint64_t kIdlePoll = 20 * 1000;
+constexpr uint64_t kActiveFor = 500 * 1000;
 
-// How often input is polled, and how long a reset is given before reports are expected.
-constexpr uint64_t kPollInterval = 8 * 1000;
+// How long a reset is given before reports are expected.
 constexpr uint64_t kResetSettle = 100 * 1000;
 
 // How many failed reads in a row end polling, rather than logging one failure per interval forever.
 constexpr unsigned kFailureLimit = 16;
 
-// How many input reports are logged in full at info. Enough to move a finger, two fingers and the
-// buttons once after boot and read what the device sent; the rest go to debug.
-constexpr unsigned kReportsLogged = 200;
+// Reports held for a class driver that is not reading.
+constexpr size_t kBufferedReports = 256;
+constexpr uint32_t kReadBatch = 64;
+
+uint64_t now() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  (void)base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds);
+  return seconds * 1000000 + nanoseconds / 1000;
+}
 
 uint16_t little16(const std::vector<uint8_t> &bytes, size_t at) {
   return static_cast<uint16_t>(bytes[at] | (bytes[at + 1] << 8));
@@ -96,19 +106,6 @@ std::string hex(const uint8_t *bytes, size_t length) {
   return text;
 }
 
-// Logs a long buffer a line of 32 bytes at a time, each line prefixed with its offset.
-void logBytes(bool debug, const char *what, const std::vector<uint8_t> &bytes) {
-  for (size_t at = 0; at < bytes.size(); at += 32) {
-    auto count = bytes.size() - at < 32 ? bytes.size() - at : 32;
-    auto line = hex(bytes.data() + at, count);
-    if (debug) {
-      base::logDebug("%s +%03zx: %s", what, at, line.c_str());
-    } else {
-      base::logInfo("%s +%03zx: %s", what, at, line.c_str());
-    }
-  }
-}
-
 // The fields of the HID descriptor this driver uses.
 struct Descriptor {
   uint16_t reportDescriptorLength = 0;
@@ -123,42 +120,144 @@ struct Descriptor {
 };
 } // namespace
 
+class HidService;
+
 // One device, from its I2C transport.
 class HidDevice {
 public:
   HidDevice(base::Executor &executor, std::string name, ChannelHandle transport)
       : executor_(executor), name_(std::move(name)), channel_(base::ChannelRef(transport)),
-        transport_(executor, channel_.handle(), rpc::I2cDevice::kInterfaceId), i2c_(transport_) {
+        transport_(executor, channel_.handle(), rpc::I2cDevice::kInterfaceId), i2c_(transport_),
+        lock_(executor) {
     transport_.start();
+    auto signal = base::Channel::create();
+    readyRead_ = std::move(signal.first);
+    readyWrite_ = std::move(signal.second);
   }
 
-  base::Task run() {
+  const std::string &name() const { return name_; }
+  const Descriptor &descriptor() const { return descriptor_; }
+  const std::vector<uint8_t> &reportDescriptor() const { return reportDescriptor_; }
+  const hid::ReportMap &reports() const { return reports_; }
+
+  base::Channel &readyRead() { return readyRead_; }
+  std::deque<std::vector<uint8_t>> &queued() { return queued_; }
+  bool online() const { return online_; }
+
+  // Brings the device up. False if it is not a HID over I2C device this can drive.
+  base::Async<bool> start() {
     auto registerAddress = co_await descriptorRegister();
     if (!registerAddress) {
-      co_return;
+      co_return false;
     }
 
     if (!(co_await readDescriptor(*registerAddress)) || !(co_await readReportDescriptor())) {
-      co_return;
+      co_return false;
     }
 
     if (!(co_await command({kPowerOn, kOpcodeSetPower})) ||
         !(co_await command({0, kOpcodeReset}))) {
       base::logError("%s did not accept power-on and reset.", name_.c_str());
-      co_return;
+      co_return false;
     }
 
     (void)co_await sleep(kResetSettle);
 
     // The reset's answer is an empty report, read like any other.
     (void)co_await transfer({}, descriptor_.maximumInputLength);
+    online_ = true;
+    co_return true;
+  }
 
-    (void)co_await readFeatures();
-    (void)co_await selectTouchpadMode();
-    (void)co_await poll();
+  // Reads the input register, often while the device is reporting and less often while it is not.
+  // A report's first two bytes are its length, including themselves; zero means nothing was
+  // pending.
+  base::Task poll() {
+    unsigned failures = 0;
+    uint64_t lastReport = 0;
+    auto timer = base::Timer::create();
+
+    while (online_) {
+      auto active = now() - lastReport < kActiveFor;
+      timer.set(kSystemCallTimerRelative, active ? kActivePoll : kIdlePoll);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+
+      std::optional<std::vector<uint8_t>> bytes;
+      {
+        auto held = co_await lock_.lock();
+        bytes = co_await transfer({}, descriptor_.maximumInputLength);
+      }
+
+      if (!bytes || (bytes->size() < 2)) {
+        if (++failures == kFailureLimit) {
+          base::logError("%s stopped answering; no longer reading it.", name_.c_str());
+          online_ = false;
+          signal();
+          co_return;
+        }
+        continue;
+      }
+      failures = 0;
+
+      auto length = little16(*bytes, 0);
+      if (length <= 2) {
+        continue;
+      }
+
+      if (length > bytes->size()) {
+        base::logDebug("%s sent a report of %u bytes, longer than its maximum.", name_.c_str(),
+                       length);
+        continue;
+      }
+
+      lastReport = now();
+      if (queued_.size() == kBufferedReports) {
+        queued_.pop_front();
+      }
+      queued_.emplace_back(bytes->begin() + 2, bytes->begin() + length);
+      signal();
+    }
+  }
+
+  // GET_REPORT for a feature (7.2.2): the answer is in the data register, its length first, then
+  // the ID when the descriptor declares IDs. Returns the body.
+  base::Async<std::optional<std::vector<uint8_t>>> getFeature(uint8_t id) {
+    std::vector<uint8_t> bytes;
+    appendLittle16(bytes, descriptor_.commandRegister);
+    auto opcode = reportOpcode(kReportFeature, id, kOpcodeGetReport);
+    bytes.insert(bytes.end(), opcode.begin(), opcode.end());
+    appendLittle16(bytes, descriptor_.dataRegister);
+
+    auto header = 2u + (id ? 1u : 0u);
+    auto length = header + reports_.featureLength(id);
+
+    auto held = co_await lock_.lock();
+    auto answer = co_await transfer(std::move(bytes), static_cast<uint32_t>(length));
+    if (!answer || (answer->size() < header)) {
+      co_return std::nullopt;
+    }
+
+    co_return std::vector<uint8_t>(answer->begin() + header, answer->end());
+  }
+
+  // SET_REPORT for a feature (7.2.3): the command, then the data register, then the report with
+  // its length first.
+  base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body) {
+    std::vector<uint8_t> arguments;
+    appendLittle16(arguments, descriptor_.dataRegister);
+    appendLittle16(arguments, static_cast<uint16_t>(2 + (id ? 1 : 0) + body.size()));
+    if (id) {
+      arguments.push_back(id);
+    }
+    arguments.insert(arguments.end(), body.begin(), body.end());
+
+    auto held = co_await lock_.lock();
+    co_return co_await command(reportOpcode(kReportFeature, id, kOpcodeSetReport), arguments);
   }
 
 private:
+  void signal() { (void)base::channelWrite(readyWrite_.handle(), nullptr, 0, nullptr, 0); }
+
   // A write followed by a read, or nullopt if the transfer failed.
   base::Async<std::optional<std::vector<uint8_t>>> transfer(std::vector<uint8_t> write,
                                                             uint32_t readCount) {
@@ -194,7 +293,7 @@ private:
     return {static_cast<uint8_t>((type << 4) | 0x0f), opcode, id};
   }
 
-  // Async has no void form, so these answer whether they finished; the callers do not need to know.
+  // Async has no void form, so this answers whether the wait finished.
   base::Async<bool> sleep(uint64_t microseconds) {
     auto timer = base::Timer::create();
     timer.set(kSystemCallTimerRelative, microseconds);
@@ -239,9 +338,9 @@ private:
       co_return false;
     }
 
-    logBytes(false, "HID descriptor", *bytes);
     if ((little16(*bytes, 0) != kDescriptorLength) || (little16(*bytes, 2) != kVersion)) {
-      base::logError("%s's HID descriptor is not version 1.00.", name_.c_str());
+      base::logError("%s's HID descriptor is not version 1.00: %s.", name_.c_str(),
+                     hex(bytes->data(), bytes->size()).c_str());
       co_return false;
     }
 
@@ -272,142 +371,20 @@ private:
       co_return false;
     }
 
-    logBytes(true, "Report descriptor", *bytes);
+    // A record of what the device describes, for writing or checking a class driver for it.
+    for (size_t at = 0; at < bytes->size(); at += 32) {
+      auto count = bytes->size() - at < 32 ? bytes->size() - at : 32;
+      base::logDebug("%s report descriptor +%03zx: %s", name_.c_str(), at,
+                     hex(bytes->data() + at, count).c_str());
+    }
+
     if (!reports_.parse(bytes->data(), bytes->size())) {
       base::logError("%s's report descriptor does not parse.", name_.c_str());
       co_return false;
     }
 
-    std::string applications;
-    for (const auto &application : reports_.applications()) {
-      char text[16];
-      snprintf(text, sizeof(text), " %02x:%02x", application.usagePage, application.usage);
-      applications += text;
-    }
-
-    base::logInfo("Took %s: HID over I2C, %04x:%04x version %04x, collections%s, input %u bytes.",
-                  name_.c_str(), descriptor_.vendor, descriptor_.product, descriptor_.version,
-                  applications.c_str(), descriptor_.maximumInputLength);
+    reportDescriptor_ = std::move(*bytes);
     co_return true;
-  }
-
-  // Reads every feature report the descriptor declares and logs it, as a record of what the device
-  // says about itself: a touchpad's contact count and button type are among these.
-  base::Async<bool> readFeatures() {
-    std::vector<uint8_t> seen;
-    for (const auto &field : reports_.features()) {
-      auto id = field.reportId;
-      if (std::find(seen.begin(), seen.end(), id) != seen.end()) {
-        continue;
-      }
-      seen.push_back(id);
-
-      auto report = co_await getFeature(id);
-      if (!report) {
-        base::logInfo("%s: feature report %u does not read.", name_.c_str(), id);
-        continue;
-      }
-
-      logBytes(false, ("Feature report " + std::to_string(id)).c_str(), *report);
-    }
-
-    co_return true;
-  }
-
-  // GET_REPORT for a feature (7.2.2): the answer is in the data register, its length first.
-  base::Async<std::optional<std::vector<uint8_t>>> getFeature(uint8_t id) {
-    std::vector<uint8_t> bytes;
-    appendLittle16(bytes, descriptor_.commandRegister);
-    auto opcode = reportOpcode(kReportFeature, id, kOpcodeGetReport);
-    bytes.insert(bytes.end(), opcode.begin(), opcode.end());
-    appendLittle16(bytes, descriptor_.dataRegister);
-
-    auto length = 2 + (id ? 1 : 0) + reports_.featureLength(id);
-    co_return co_await transfer(std::move(bytes), static_cast<uint32_t>(length));
-  }
-
-  // SET_REPORT for a feature (7.2.3): the command, then the data register, then the report with its
-  // length first.
-  base::Async<bool> setFeature(uint8_t id, const std::vector<uint8_t> &body) {
-    std::vector<uint8_t> arguments;
-    appendLittle16(arguments, descriptor_.dataRegister);
-    appendLittle16(arguments, static_cast<uint16_t>(2 + (id ? 1 : 0) + body.size()));
-    if (id) {
-      arguments.push_back(id);
-    }
-    arguments.insert(arguments.end(), body.begin(), body.end());
-    co_return co_await command(reportOpcode(kReportFeature, id, kOpcodeSetReport), arguments);
-  }
-
-  // Asks a Precision Touchpad to report contacts rather than act as a mouse. A device without the
-  // Input Mode feature is left as it is.
-  base::Async<bool> selectTouchpadMode() {
-    for (const auto &field : reports_.features()) {
-      if ((field.usagePage != kPageDigitizer) || (field.usage != kUsageInputMode) ||
-          !field.variable) {
-        continue;
-      }
-
-      std::vector<uint8_t> body(reports_.featureLength(field.reportId), 0);
-      for (unsigned bit = 0; bit < field.size && bit < 32; ++bit) {
-        auto at = field.offset + bit;
-        if ((kInputModeTouchpad >> bit) & 1) {
-          body[at / 8] = static_cast<uint8_t>(body[at / 8] | (1u << (at % 8)));
-        }
-      }
-
-      if (co_await setFeature(field.reportId, body)) {
-        base::logInfo("%s reports as a touchpad (feature report %u).", name_.c_str(),
-                      field.reportId);
-      } else {
-        base::logError("%s did not accept the touchpad input mode.", name_.c_str());
-      }
-      co_return true;
-    }
-
-    co_return false;
-  }
-
-  // Reads the input register at a fixed interval. A report's first two bytes are its length,
-  // including themselves; zero means nothing was pending.
-  base::Async<bool> poll() {
-    unsigned failures = 0;
-    unsigned logged = 0;
-    auto timer = base::Timer::create();
-
-    for (;;) {
-      timer.set(kSystemCallTimerRelative, kPollInterval);
-      (void)co_await base::Awaitable(executor_, timer.handle());
-
-      auto bytes = co_await transfer({}, descriptor_.maximumInputLength);
-      if (!bytes || (bytes->size() < 2)) {
-        if (++failures == kFailureLimit) {
-          base::logError("%s stopped answering; no longer reading it.", name_.c_str());
-          co_return false;
-        }
-        continue;
-      }
-      failures = 0;
-
-      auto length = little16(*bytes, 0);
-      if (length <= 2) {
-        continue;
-      }
-
-      if (length > bytes->size()) {
-        base::logDebug("%s sent a report of %u bytes, longer than its maximum.", name_.c_str(),
-                       length);
-        continue;
-      }
-
-      auto text = hex(bytes->data() + 2, length - 2);
-      if (logged < kReportsLogged) {
-        ++logged;
-        base::logInfo("%s input: %s", name_.c_str(), text.c_str());
-      } else {
-        base::logDebug("%s input: %s", name_.c_str(), text.c_str());
-      }
-    }
   }
 
   base::Executor &executor_;
@@ -415,12 +392,113 @@ private:
   base::Channel channel_;
   base::rpc::Client transport_;
   rpc::I2cDevice::Client i2c_;
+
+  // One transfer at a time, so a feature request and a poll do not interleave their halves.
+  base::AsyncMutex lock_;
+
   Descriptor descriptor_;
-  usb_hid::ReportMap reports_;
+  std::vector<uint8_t> reportDescriptor_;
+  hid::ReportMap reports_;
+  bool online_ = false;
+
+  std::deque<std::vector<uint8_t>> queued_;
+  base::Channel readyRead_;
+  base::Channel readyWrite_;
 };
 
-// Nothing opens the device yet, as with a bus: its collections will be published as devices of
-// their own.
+// The published device, as its class driver reaches it.
+class HidService : public rpc::HidDevice::Service {
+public:
+  HidService(base::Executor &executor, HidDevice &device) : executor_(executor), device_(device) {}
+
+  base::rpc::Handled describe(DescribeContext context) override {
+    const auto &descriptor = device_.descriptor();
+    context.results().setVendor(descriptor.vendor);
+    context.results().setProduct(descriptor.product);
+    context.results().setVersion(descriptor.version);
+    const auto &bytes = device_.reportDescriptor();
+    context.results().setReportDescriptor(capnp::Data::Reader(bytes.data(), bytes.size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled read(ReadContext context) override {
+    auto wanted = context.params().getCount();
+    if (wanted > kReadBatch) {
+      wanted = kReadBatch;
+    }
+
+    auto &queued = device_.queued();
+    while (wanted && queued.empty()) {
+      if (!device_.online()) {
+        context.fail(SystemCallError::kCanceled);
+        co_return;
+      }
+
+      auto status = co_await base::Awaitable(executor_, device_.readyRead().handle());
+      if (status != SystemCallError::kSuccess) {
+        context.fail(status);
+        co_return;
+      }
+      drainSignal();
+    }
+
+    // Consume the signal for reports already present when this call began.
+    drainSignal();
+
+    auto count = wanted < queued.size() ? wanted : queued.size();
+    auto reports = context.results().initReports(static_cast<unsigned>(count));
+    for (unsigned i = 0; i < count; ++i) {
+      reports.set(i, capnp::Data::Reader(queued.front().data(), queued.front().size()));
+      queued.pop_front();
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled getFeature(GetFeatureContext context) override {
+    auto report = co_await device_.getFeature(context.params().getReportId());
+    if (!report) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.results().setReport(capnp::Data::Reader(report->data(), report->size()));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled setFeature(SetFeatureContext context) override {
+    auto body = context.params().getReport();
+    std::vector<uint8_t> bytes(body.begin(), body.end());
+    if (!(co_await device_.setFeature(context.params().getReportId(), bytes))) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  void drainSignal() {
+    for (;;) {
+      size_t bytes = 0;
+      size_t handles = 0;
+      if (base::channelRead(device_.readyRead().handle(), nullptr, &bytes, nullptr, &handles) !=
+          SystemCallError::kSuccess) {
+        return;
+      }
+    }
+  }
+
+  base::Executor &executor_;
+  HidDevice &device_;
+};
+
+// Opening the transport's own device provides nothing, as with every bus: its HID device is
+// published as a child.
 class Callers : public rpc::DeviceProvider::Service {
 public:
   base::rpc::Handled connect(ConnectContext context) override {
@@ -465,25 +543,88 @@ public:
 
     devices_.push_back(
         std::make_unique<HidDevice>(executor_, name, context.paramHandles.transport));
-    executor_.spawn(devices_.back()->run());
-    executor_.spawn(finish(std::move(told)));
+    executor_.spawn(run(*devices_.back(), description.getNode(), std::move(told)));
     co_return;
   }
 
 private:
-  // The `enumerated` every bus bind owes. Nothing is published yet.
-  base::Task finish(std::unique_ptr<base::Channel> told) {
+  // Reports `enumerated` at once, as every bus bind owes one and starting the device involves the
+  // ACPI service and several transfers; publishing afterwards starts a binding pass of its own.
+  // Then brings the device up and publishes it.
+  base::Task run(HidDevice &device, uint32_t node, std::unique_ptr<base::Channel> told) {
     base::rpc::Client transport(executor_, told->handle(), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
     transport.start();
     co_await manager.enumeratedRequest().send();
+
+    if (!(co_await device.start())) {
+      transport.stop();
+      managers_.push_back(std::move(told));
+      co_return;
+    }
+
+    // The device's identity, then its application collections, digitizers first: a touchpad's
+    // mouse collection is its compatibility mode, and its touch pad collection is what it is.
+    const auto &descriptor = device.descriptor();
+    std::vector<std::string> identifiers;
+    char text[40];
+    snprintf(text, sizeof(text), "hid:%04x:%04x", descriptor.vendor, descriptor.product);
+    identifiers.emplace_back(text);
+    std::string collections;
+    for (auto digitizers : {true, false}) {
+      for (const auto &application : device.reports().applications()) {
+        if ((application.usagePage == hid::kPageDigitizer) != digitizers) {
+          continue;
+        }
+        snprintf(text, sizeof(text), "hid-collection:%04x:%04x", application.usagePage,
+                 application.usage);
+        identifiers.emplace_back(text);
+        collections += " " + identifiers.back().substr(15);
+      }
+    }
+
+    base::logInfo("Took %s: HID over I2C, %04x:%04x version %04x, collections%s.",
+                  device.name().c_str(), descriptor.vendor, descriptor.product, descriptor.version,
+                  collections.c_str());
+
+    auto pair = base::Channel::create();
+    services_.push_back(std::make_unique<HidService>(executor_, device));
+    auto server =
+        std::make_unique<rpc::HidDevice::Server>(executor_, pair.first.handle(), *services_.back());
+    server->start();
+    servers_.push_back(std::move(server));
+    channels_.push_back(std::move(pair.first));
+
+    auto request = manager.publishRequest();
+    request.setParent(node);
+    auto childName = device.name() + "/hid";
+    request.setName(childName.c_str());
+    auto names = request.initIdentifiers(static_cast<unsigned>(identifiers.size()));
+    for (unsigned i = 0; i < identifiers.size(); ++i) {
+      names.set(i, identifiers[i].c_str());
+    }
+    request.initRegisters(0);
+    request.setInterruptNumber(0);
+    request.setInterruptFlags(0);
+    request.setMessageRequester(0xffffffffu);
+    request.handles.transport = pair.second.release();
+
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      base::logError("Publishing %s failed with %ld.", childName.c_str(),
+                     static_cast<long>(response.status()));
+    }
+
     transport.stop();
     managers_.push_back(std::move(told));
+    executor_.spawn(device.poll());
   }
 
   base::Executor &executor_;
   Callers callers_;
   std::vector<std::unique_ptr<HidDevice>> devices_;
+  std::vector<std::unique_ptr<HidService>> services_;
+  std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers_;
   std::vector<base::Channel> channels_;
   std::vector<std::unique_ptr<base::Channel>> managers_;
   std::vector<std::unique_ptr<rpc::DeviceProvider::Server>> providers_;

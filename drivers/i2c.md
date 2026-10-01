@@ -1,17 +1,22 @@
-# I2C and HID over I2C
+# I2C, HID over I2C and touchpads
 
 Laptop touchpads, touchscreens and some keyboards are HID devices on an I2C bus rather than
 on PS/2 or USB. A touchpad reached this way reports each finger, which PS/2's emulated mouse
 cannot, and that is what scrolling and other gestures need.
 
 ```text
-ACPI namespace ──i2cDevices──> AmdMp2 (bus) ──publish──> I2cHid (HID over I2C)
-                                   │                          │
-PCI 1022:15e6 (MP2 mailbox) ───────┘          I2cDevice transport
+ACPI namespace ─i2cDevices─> AmdMp2 (I2C bus) ─I2cDevice─> I2cHid (HID transport)
+                                  │                            │ HidDevice
+PCI 1022:15e6 (MP2 mailbox) ──────┘                            v
+                                              HidTouchpad (touch pad collection)
+                                                               │ Touchpad
+                                                               v
+                                                          compositor
 ```
 
-Neither QEMU machine has an I2C bus. All of this is x86-64 only, since what is on an I2C
-bus is described in the ACPI namespace.
+Neither QEMU machine has an I2C bus. The I2C drivers are x86-64 only, since what is on an
+I2C bus is described in the ACPI namespace. The HID layer above them is not tied to a bus or
+an architecture.
 
 ## Who publishes an I2C device
 
@@ -79,40 +84,69 @@ It:
 1. Asks the ACPI service for the HID descriptor's register. The register is the answer to
    the device's `_DSM` with UUID `3cdff6f7-4267-4555-ad05-b30a3d8938de`, revision 1,
    function 1, which `Acpi.deviceSpecific` evaluates.
-2. Reads the 30-byte HID descriptor, then the report descriptor it names. The report
-   descriptor is parsed by `usbhid/report.cpp`, which both transports share. It reports the
-   application collections and feature fields as well as input fields.
+2. Reads the 30-byte HID descriptor, then the report descriptor it names, and parses it.
+   The report descriptor is logged at debug, so `log=info,I2cHid=debug` records it.
 3. Sends SET_POWER (on) and RESET, waits 100 ms, and reads the input register once to take
    the reset's empty report.
-4. Reads every feature report the descriptor declares and logs it.
-5. Sets the digitizer page's Input Mode feature (usage 0x52) to 3, if the descriptor has
-   one. A Windows Precision Touchpad then reports contacts instead of mouse movement.
-6. Polls the input register every 8 ms. A report starts with its length, and zero means
-   nothing was pending.
+4. Publishes the HID device and polls its input register into a queue of 256 reports.
 
-It publishes nothing. It logs the HID descriptor, the device's identity and collections, the
-feature reports, and the first 200 input reports at info. The report descriptor and later
-input reports are logged at debug, so run with `log=info,I2cHid=debug` to see them.
+The device's interrupt is not used yet, so input is polled: every 3 ms while the device has
+reported in the last half second, and every 20 ms otherwise. The EliteBook's touchpad sends a
+frame every 7.1 ms, so a slower active rate would lose frames, and the idle rate is what the
+first frame of a touch can wait. A device with nothing pending answers a read with a length
+of zero.
+
+GET_REPORT and SET_REPORT for features go through the command and data registers. Transfers
+are serialized, since a feature request's write and read must not interleave with a poll's.
+The EliteBook's touchpad refuses GET for some features it accepts SET for, Input Mode among
+them.
+
+## HID devices
+
+A HID transport publishes the device it reaches with a [`HidDevice`](hid.capnp) transport:
+its identity and report descriptor, its input reports, and get and set feature. The
+identifiers are `hid:<vendor>:<product>`, then each application collection as
+`hid-collection:<page>:<usage>` in four hex digits apiece. Digitizer collections come first,
+since a touchpad's mouse collection is only its compatibility mode, so a class driver for
+touchpads is offered the device before one for mice. Class drivers claim collections, not
+transports.
+
+USB HID does not publish this way yet: UsbKeyboard and UsbPointer each read their own
+interface. Both transports share [report.cpp](hid/report.cpp), which parses input and
+feature fields, every collection with its parent, and each field's collection, physical
+extent and unit. It is tested on the build machine (`meson test "HID reports"`) against the
+EliteBook touchpad's descriptor and reports.
+
+## Touchpads
+
+[HidTouchpad](hidtouchpad/hidtouchpad.cpp) claims `hid-collection:000d:0005`, a Windows
+Precision Touchpad, and publishes the class `touchpad` ([touchpad.capnp](touchpad.capnp)).
+[touchpad.cpp](hid/touchpad.cpp) finds the layout: the input report carrying the touch pad
+collection's finger slots, each a logical collection with a tip switch, confidence,
+contact identifier and position, then the contact count, scan time and button. It also finds
+the Input Mode feature, which may be anywhere in the descriptor, and the contact count
+maximum and pad type.
+
+At bind the driver reads the capabilities feature, then sets Input Mode to 3 so the device
+reports contacts rather than mouse motion. A device that has no Input Mode feature is left
+as it is.
+
+It reports frames, not motion: every contact in view with its identifier, position in device
+units, whether it is touching, and whether the device judged it a finger rather than a palm.
+A contact's lift is reported once, with `touching` false. In hybrid mode, where there are
+more contacts than slots, a frame spans several reports: the first carries the total count
+and the rest a count of zero. Frames are joined, and a partial frame interrupted by a new
+count is dropped. Frame times come from the device's 16-bit scan time, which wraps every
+6.5 s at 100 µs a count. A gap longer than half a wrap is measured by arrival instead.
+
+`describe` gives the surface in device units and micrometers. The EliteBook's is 1274 × 673
+units over 106 × 56 mm, five contacts, and a clickpad: pad type 0, so the whole surface is
+the button.
 
 ## Plan (proposal)
 
 What remains for a touchpad that scrolls and has gestures. Each step can be tested on the
 laptop on its own.
-
-**HID devices as a layer of their own.** I2cHid becomes a bus that publishes the HID device it
-reaches, with a `HidDevice` transport: report descriptor, identity, input reports, and get
-and set feature. The device is published under `hid:<vendor>:<product>` and then its
-application collections as `hid-collection:<page>:<usage>`. Digitizer collections come first,
-since a touchpad's mouse collection is only its compatibility mode. Class drivers then claim
-collections rather than transports. USB HID would later publish the same way, so a USB
-touchpad needs no second driver.
-
-**A touchpad class.** A `touchpad` device class beside `pointer`. It reports frames rather
-than motion: each frame has the contacts in view (an identifier, position, whether it is
-touching, and whether the device considers it a finger rather than a palm), the button, and
-a scan time. Its description gives the surface's size in device units and in millimeters,
-the maximum number of contacts, and whether the pad is itself the button (a clickpad). A
-`HidTouchpad` class driver turns Precision Touchpad reports into frames.
 
 **Gestures in the compositor.** The compositor turns frames into pointer motion with
 acceleration based on millimeters, two-finger scrolling with momentum, tap to click, and
@@ -127,6 +161,9 @@ touchpad and a USB mouse all work at once.
 **The GPIO interrupt.** A driver for the AMD GPIO controller (`AMDI0030`) that demultiplexes
 its shared line and gives each consumer a signal for its pin, so I2cHid reads only when the
 device asserts its interrupt rather than polling.
+
+**USB HID on the HID layer.** Xhci's HID interfaces published as HID devices, so a USB
+touchpad needs no second driver and UsbPointer becomes a class driver for mouse collections.
 
 **An active-multiplexing 8042.** I8042 publishing one port per multiplexed device, so the
 pointing stick is its own pointer and the touchpad's PS/2 interface is not merged with it.

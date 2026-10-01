@@ -6,7 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
-#include "report.h"
+#include "../hid/report.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -21,6 +21,9 @@
 #include <usb.rpc.h>
 
 namespace desktop::usb_hid {
+// The report descriptor parser is shared with the other HID transports; see drivers/hid/report.h.
+using namespace desktop::hid;
+
 // The keyboard and pointer drivers share everything except report interpretation: each takes one
 // HID interface from the Device Manager, reads its report descriptor, then reads reports from its
 // interrupt endpoint until the device goes away.

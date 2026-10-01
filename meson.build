@@ -263,10 +263,9 @@ console_input_source = files('services/console/input.cpp', 'services/console/esc
 # line discipline above.
 compositor_frame_source = files('services/compositor/frame.cpp')
 
-# USB HID report descriptor parsing, compiled into TestSuite as well as the two drivers using it:
-# descriptor interpretation is arithmetic over bits, and QEMU's two devices do not exercise enough
-# of it.
-usb_hid_report_source = files('drivers/usbhid/report.cpp')
+# HID report descriptor parsing, compiled into TestSuite as well as the drivers using it: descriptor
+# interpretation is arithmetic over bits, and QEMU's two devices do not exercise enough of it.
+hid_report_source = files('drivers/hid/report.cpp')
 
 # The same arrangement for the device table, for the same reason: the kernel writes it, a program
 # reads it, and they cannot share an object.

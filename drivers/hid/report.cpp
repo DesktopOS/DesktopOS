@@ -9,7 +9,7 @@
 
 #include <algorithm>
 
-namespace desktop::usb_hid {
+namespace desktop::hid {
 namespace {
 // A report descriptor is a stream of items: a one-byte prefix giving the item type and data size,
 // followed by the data bytes.
@@ -27,6 +27,10 @@ constexpr unsigned kMainEndCollection = 12;
 constexpr unsigned kGlobalUsagePage = 0;
 constexpr unsigned kGlobalLogicalMinimum = 1;
 constexpr unsigned kGlobalLogicalMaximum = 2;
+constexpr unsigned kGlobalPhysicalMinimum = 3;
+constexpr unsigned kGlobalPhysicalMaximum = 4;
+constexpr unsigned kGlobalUnitExponent = 5;
+constexpr unsigned kGlobalUnit = 6;
 constexpr unsigned kGlobalReportSize = 7;
 constexpr unsigned kGlobalReportId = 8;
 constexpr unsigned kGlobalReportCount = 9;
@@ -48,6 +52,7 @@ constexpr unsigned kMaximumDepth = 32;
 // a device from exhausting this driver's memory with a huge descriptor.
 constexpr size_t kMaximumDescriptor = 4096;
 constexpr size_t kMaximumFields = 512;
+constexpr size_t kMaximumCollections = 256;
 constexpr unsigned kMaximumReportBits = 8 * 1024;
 constexpr unsigned kMaximumUsages = 512;
 
@@ -55,6 +60,10 @@ struct GlobalState {
   uint16_t usagePage = 0;
   int32_t logicalMinimum = 0;
   int32_t logicalMaximum = 0;
+  int32_t physicalMinimum = 0;
+  int32_t physicalMaximum = 0;
+  int8_t unitExponent = 0;
+  uint32_t unit = 0;
   unsigned reportSize = 0;
   unsigned reportCount = 0;
   uint8_t reportId = 0;
@@ -119,7 +128,7 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
   GlobalState global;
   std::vector<GlobalState> stack;
   LocalState local;
-  unsigned depth = 0;
+  std::vector<uint16_t> open;
 
   for (size_t at = 0; at < length;) {
     auto prefix = bytes[at];
@@ -165,6 +174,27 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
         // its maximum as 0xff, which read as signed would be -1.
         global.logicalMaximum =
             global.logicalMinimum < 0 ? signedItem(value, size) : static_cast<int32_t>(value);
+        break;
+      case kGlobalPhysicalMinimum:
+        global.physicalMinimum = signedItem(value, size);
+        break;
+      case kGlobalPhysicalMaximum:
+        global.physicalMaximum =
+            global.physicalMinimum < 0 ? signedItem(value, size) : static_cast<int32_t>(value);
+        break;
+      case kGlobalUnitExponent: {
+        // A four-bit signed value (0x0e is -2), though some descriptors write a full signed byte.
+        auto exponent = static_cast<int32_t>(value);
+        if (value > 0xf) {
+          exponent = signedItem(value, size);
+        } else if (value & 0x8) {
+          exponent -= 0x10;
+        }
+        global.unitExponent = static_cast<int8_t>(exponent);
+        break;
+      }
+      case kGlobalUnit:
+        global.unit = value;
         break;
       case kGlobalReportSize:
         global.reportSize = value;
@@ -224,23 +254,30 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
 
     // Every main item resets the local state, whether or not it used it.
     if (tag == kMainCollection) {
-      if (depth >= kMaximumDepth) {
+      if ((open.size() >= kMaximumDepth) || (collections_.size() >= kMaximumCollections)) {
         return false;
       }
 
-      if (!depth && ((value & 0xff) == kCollectionApplication) && !local.usages.empty()) {
-        applications_.push_back({static_cast<uint16_t>(local.usages.front() >> 16),
-                                 static_cast<uint16_t>(local.usages.front() & 0xffff)});
+      auto usage = local.usages.empty() ? 0 : local.usages.front();
+      Collection collection;
+      collection.usagePage = static_cast<uint16_t>(usage >> 16);
+      collection.usage = static_cast<uint16_t>(usage & 0xffff);
+      collection.kind = static_cast<uint8_t>(value);
+      collection.parent = open.empty() ? kNoCollection : open.back();
+
+      if (open.empty() && ((value & 0xff) == kCollectionApplication) && usage) {
+        applications_.push_back({collection.usagePage, collection.usage});
       }
 
-      ++depth;
+      open.push_back(static_cast<uint16_t>(collections_.size()));
+      collections_.push_back(collection);
       local.clear();
       continue;
     }
 
     if (tag == kMainEndCollection) {
-      if (depth) {
-        --depth;
+      if (!open.empty()) {
+        open.pop_back();
       }
       local.clear();
       continue;
@@ -274,6 +311,11 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
       field.relative = (value & kInputRelative) != 0;
       field.logicalMinimum = global.logicalMinimum;
       field.logicalMaximum = global.logicalMaximum;
+      field.physicalMinimum = global.physicalMinimum;
+      field.physicalMaximum = global.physicalMaximum;
+      field.unitExponent = global.unitExponent;
+      field.unit = global.unit;
+      field.collection = open.empty() ? kNoCollection : open.back();
       field.size = global.reportSize;
 
       if (field.variable) {
@@ -342,4 +384,4 @@ int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, uns
   }
   return static_cast<int32_t>(value);
 }
-} // namespace desktop::usb_hid
+} // namespace desktop::hid

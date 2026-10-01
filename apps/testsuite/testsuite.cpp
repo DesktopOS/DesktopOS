@@ -44,7 +44,7 @@
 #endif
 #include <base/vmar.h>
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
-#include "../../drivers/usbhid/report.h"
+#include "../../drivers/hid/report.h"
 #include "../../services/compositor/frame.h"
 #include "../../services/console/escape.h"
 #include "../../services/console/input.h"
@@ -10116,7 +10116,7 @@ static int readHidReports() {
       0x26, 0xff, 0x00, 0x05, 0x07, 0x19, 0x00, 0x29, 0x65, 0x81, 0x00, 0xc0,
   };
 
-  desktop::usb_hid::ReportMap keyboard;
+  desktop::hid::ReportMap keyboard;
   if (!keyboard.parse(kKeyboard, sizeof(kKeyboard))) {
     debugf("  a boot keyboard descriptor would not parse.\n");
     return 1;
@@ -10130,10 +10130,10 @@ static int readHidReports() {
     ++failures;
   }
 
-  const desktop::usb_hid::Field *shift = nullptr;
-  const desktop::usb_hid::Field *keys = nullptr;
+  const desktop::hid::Field *shift = nullptr;
+  const desktop::hid::Field *keys = nullptr;
   for (const auto &field : keyboard.fields()) {
-    if (field.usagePage != desktop::usb_hid::kPageKeyboard) {
+    if (field.usagePage != desktop::hid::kPageKeyboard) {
       continue;
     }
     if (field.variable && (field.usage == 0xe1)) {
@@ -10158,12 +10158,12 @@ static int readHidReports() {
 
   // Left shift held with A down, as sent for a capital A.
   static const unsigned char kTyped[] = {0x02, 0x00, 0x04, 0x00, 0x00, 0x00, 0x00, 0x00};
-  if (!desktop::usb_hid::fieldValue(*shift, kTyped, sizeof(kTyped)) ||
-      (desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0) != 4) ||
-      desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 1)) {
+  if (!desktop::hid::fieldValue(*shift, kTyped, sizeof(kTyped)) ||
+      (desktop::hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0) != 4) ||
+      desktop::hid::fieldValue(*keys, kTyped, sizeof(kTyped), 1)) {
     debugf("  shift and A read back as %ld and %ld.\n",
-           static_cast<long>(desktop::usb_hid::fieldValue(*shift, kTyped, sizeof(kTyped))),
-           static_cast<long>(desktop::usb_hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0)));
+           static_cast<long>(desktop::hid::fieldValue(*shift, kTyped, sizeof(kTyped))),
+           static_cast<long>(desktop::hid::fieldValue(*keys, kTyped, sizeof(kTyped), 0)));
     ++failures;
   }
 
@@ -10177,7 +10177,7 @@ static int readHidReports() {
       0x38, 0x15, 0x81, 0x25, 0x7f, 0x75, 0x08, 0x95, 0x01, 0x81, 0x06, 0xc0, 0xc0,
   };
 
-  desktop::usb_hid::ReportMap tablet;
+  desktop::hid::ReportMap tablet;
   if (!tablet.parse(kTablet, sizeof(kTablet))) {
     debugf("  a tablet descriptor would not parse.\n");
     return failures + 1;
@@ -10190,17 +10190,17 @@ static int readHidReports() {
     ++failures;
   }
 
-  const desktop::usb_hid::Field *x = nullptr;
-  const desktop::usb_hid::Field *wheel = nullptr;
-  const desktop::usb_hid::Field *left = nullptr;
+  const desktop::hid::Field *x = nullptr;
+  const desktop::hid::Field *wheel = nullptr;
+  const desktop::hid::Field *left = nullptr;
   for (const auto &field : tablet.fields()) {
-    if ((field.usagePage == desktop::usb_hid::kPageGenericDesktop) &&
-        (field.usage == desktop::usb_hid::kUsageX)) {
+    if ((field.usagePage == desktop::hid::kPageGenericDesktop) &&
+        (field.usage == desktop::hid::kUsageX)) {
       x = &field;
-    } else if ((field.usagePage == desktop::usb_hid::kPageGenericDesktop) &&
-               (field.usage == desktop::usb_hid::kUsageWheel)) {
+    } else if ((field.usagePage == desktop::hid::kPageGenericDesktop) &&
+               (field.usage == desktop::hid::kUsageWheel)) {
       wheel = &field;
-    } else if ((field.usagePage == desktop::usb_hid::kPageButton) && (field.usage == 1)) {
+    } else if ((field.usagePage == desktop::hid::kPageButton) && (field.usage == 1)) {
       left = &field;
     }
   }
@@ -10222,24 +10222,24 @@ static int readHidReports() {
   // A report body: the left button down, the pen two thirds across and at the far edge, and the
   // wheel two detents towards the user, which exercises a signed field.
   static const unsigned char kMoved[] = {0x01, 0x00, 0x40, 0xff, 0x7f, 0xfe};
-  auto place = desktop::usb_hid::fieldValue(*x, kMoved, sizeof(kMoved));
-  auto turned = desktop::usb_hid::fieldValue(*wheel, kMoved, sizeof(kMoved));
+  auto place = desktop::hid::fieldValue(*x, kMoved, sizeof(kMoved));
+  auto turned = desktop::hid::fieldValue(*wheel, kMoved, sizeof(kMoved));
   if ((place != 16384) || (turned != -2) ||
-      !desktop::usb_hid::fieldValue(*left, kMoved, sizeof(kMoved))) {
+      !desktop::hid::fieldValue(*left, kMoved, sizeof(kMoved))) {
     debugf("  the tablet reads back at %ld with the wheel at %ld.\n", static_cast<long>(place),
            static_cast<long>(turned));
     ++failures;
   }
 
   // A field past the end of a short report reads as nothing rather than as the bytes that follow.
-  if (desktop::usb_hid::fieldValue(*wheel, kMoved, 4)) {
+  if (desktop::hid::fieldValue(*wheel, kMoved, 4)) {
     debugf("  a field past the end of a report read as something.\n");
     ++failures;
   }
 
   // An item whose data runs past the end of the descriptor, a malformed case a device could send.
   static const unsigned char kTruncated[] = {0x05, 0x01, 0x09, 0x02, 0xa1, 0x01, 0x26, 0xff};
-  desktop::usb_hid::ReportMap truncated;
+  desktop::hid::ReportMap truncated;
   if (truncated.parse(kTruncated, sizeof(kTruncated))) {
     debugf("  a descriptor that ends mid-item parsed anyway.\n");
     ++failures;

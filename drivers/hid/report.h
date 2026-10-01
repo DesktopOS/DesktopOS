@@ -10,14 +10,15 @@
 #include <cstdint>
 #include <vector>
 
-// Shared by the USB HID drivers and I2cHid, since a report descriptor does not depend on the bus
-// that carried it.
-namespace desktop::usb_hid {
-// The usage pages and usages the two drivers look for. A HID usage is a page and a number within
+// Shared by every HID transport and class driver, since a report descriptor does not depend on the
+// bus that carried it.
+namespace desktop::hid {
+// The usage pages and usages the drivers look for. A HID usage is a page and a number within
 // it, and a control's meaning is the pair.
 constexpr uint16_t kPageGenericDesktop = 0x01;
 constexpr uint16_t kPageKeyboard = 0x07;
 constexpr uint16_t kPageButton = 0x09;
+constexpr uint16_t kPageDigitizer = 0x0d;
 constexpr uint16_t kPageConsumer = 0x0c;
 
 constexpr uint32_t kUsagePointer = 0x01;
@@ -46,17 +47,39 @@ struct Field {
   int32_t logicalMinimum = 0;
   int32_t logicalMaximum = 0;
 
+  // The physical extent the logical range covers, in `unit` scaled by ten to `unitExponent`. Zero
+  // for both when the descriptor gives none.
+  int32_t physicalMinimum = 0;
+  int32_t physicalMaximum = 0;
+  int8_t unitExponent = 0;
+  uint32_t unit = 0;
+
+  // The innermost collection the field is in, as an index into ReportMap::collections(), or
+  // kNoCollection for a field outside every collection.
+  uint16_t collection = 0xffff;
+
   // Bit offset from the start of the report body, after the report ID if any.
   unsigned offset = 0;
   unsigned size = 0;
   unsigned count = 1;
 };
 
+constexpr uint16_t kNoCollection = 0xffff;
+
 // A top-level application collection: what the device, or one part of it, is. A touchpad lists a
 // touch pad collection and usually a mouse collection beside it.
 struct Application {
   uint16_t usagePage = 0;
   uint16_t usage = 0;
+};
+
+// Any collection. The fields of one touchpad contact share a logical collection, which is how a
+// driver tells the third contact's X from the fourth's.
+struct Collection {
+  uint16_t usagePage = 0;
+  uint16_t usage = 0;
+  uint8_t kind = 0;
+  uint16_t parent = kNoCollection;
 };
 
 // What a report descriptor says the device sends and accepts.
@@ -69,6 +92,7 @@ public:
   const std::vector<Field> &features() const { return features_; }
 
   const std::vector<Application> &applications() const { return applications_; }
+  const std::vector<Collection> &collections() const { return collections_; }
 
   // Whether reports start with an ID byte. A descriptor declaring no report IDs describes one
   // report, starting at the first field.
@@ -98,6 +122,7 @@ private:
   std::vector<Field> fields_;
   std::vector<Field> features_;
   std::vector<Application> applications_;
+  std::vector<Collection> collections_;
   std::vector<ReportLength> lengths_;
   std::vector<ReportLength> featureLengths_;
   bool identified_ = false;
@@ -107,4 +132,4 @@ private:
 // allows negative values. `report` is a report body, after any ID. Zero if the report is too short
 // to contain the field, which devices may legitimately send.
 int32_t fieldValue(const Field &field, const uint8_t *report, size_t length, unsigned index = 0);
-} // namespace desktop::usb_hid
+} // namespace desktop::hid
