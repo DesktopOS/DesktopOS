@@ -218,8 +218,8 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp) and
-[Touchpad](touchpad.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp)
+[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp),
+[Touchpad](touchpad.capnp) and [GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp)
 and [HID](hid.capnp) are transports rather than classes: each is what one driver gives the
 driver of a device it found. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.

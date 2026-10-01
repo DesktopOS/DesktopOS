@@ -24,6 +24,8 @@
 #include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <gpio.capnp.h>
+#include <gpio.rpc.h>
 #include <hid.capnp.h>
 #include <hid.rpc.h>
 #include <i2c.capnp.h>
@@ -41,8 +43,9 @@
 // device for the class driver of one of its collections, reading input reports into a queue that
 // driver drains. See drivers/i2c.md.
 //
-// The device's interrupt is not used yet: input is polled. A device with no report pending answers
-// a read of its input register with a length of zero.
+// Input is read when the device asserts its interrupt, a pin of a GPIO controller, and polled where
+// it has none or the controller has no driver. A device with no report pending answers a read of
+// its input register with a length of zero.
 namespace desktop::i2c_hid {
 namespace {
 
@@ -63,12 +66,18 @@ constexpr uint8_t kOpcodeSetPower = 0x08;
 constexpr uint8_t kPowerOn = 0x00;
 constexpr uint8_t kReportFeature = 0x03;
 
-// How often input is polled: often while the device is reporting, so no frame is overwritten before
-// it is read (the EliteBook's touchpad reports every 7.1 ms), and less often once it has been quiet
-// for a while, which costs the first frame of a touch up to the idle interval.
+// Without an interrupt, how often input is polled: often while the device is reporting, so no frame
+// is overwritten before it is read (the EliteBook's touchpad reports every 7.1 ms), and less often
+// once it has been quiet for a while, which costs the first frame of a touch up to the idle
+// interval.
 constexpr uint64_t kActivePoll = 3 * 1000;
 constexpr uint64_t kIdlePoll = 20 * 1000;
 constexpr uint64_t kActiveFor = 500 * 1000;
+
+// Without polling, a read every second in case an interrupt was lost, and how long to wait for the
+// GPIO controller's driver to bind.
+constexpr uint64_t kSafetyPoll = 1000 * 1000;
+constexpr uint64_t kGpioPatience = 5000 * 1000;
 
 // How long a reset is given before reports are expected.
 constexpr uint64_t kResetSettle = 100 * 1000;
@@ -169,53 +178,16 @@ public:
     co_return true;
   }
 
-  // Reads the input register, often while the device is reporting and less often while it is not.
-  // A report's first two bytes are its length, including themselves; zero means nothing was
-  // pending.
-  base::Task poll() {
-    unsigned failures = 0;
-    uint64_t lastReport = 0;
-    auto timer = base::Timer::create();
-
-    while (online_) {
-      auto active = now() - lastReport < kActiveFor;
-      timer.set(kSystemCallTimerRelative, active ? kActivePoll : kIdlePoll);
-      (void)co_await base::Awaitable(executor_, timer.handle());
-
-      std::optional<std::vector<uint8_t>> bytes;
-      {
-        auto held = co_await lock_.lock();
-        bytes = co_await transfer({}, descriptor_.maximumInputLength);
-      }
-
-      if (!bytes || (bytes->size() < 2)) {
-        if (++failures == kFailureLimit) {
-          base::logError("%s stopped answering; no longer reading it.", name_.c_str());
-          online_ = false;
-          signal();
-          co_return;
-        }
-        continue;
-      }
-      failures = 0;
-
-      auto length = little16(*bytes, 0);
-      if (length <= 2) {
-        continue;
-      }
-
-      if (length > bytes->size()) {
-        base::logDebug("%s sent a report of %u bytes, longer than its maximum.", name_.c_str(),
-                       length);
-        continue;
-      }
-
-      lastReport = now();
-      if (queued_.size() == kBufferedReports) {
-        queued_.pop_front();
-      }
-      queued_.emplace_back(bytes->begin() + 2, bytes->begin() + length);
-      signal();
+  // Reads input as the device asks: on its interrupt, through the GPIO controller firmware connects
+  // it to, or by polling when it has none or the controller has no driver.
+  base::Task follow() {
+    if (co_await claimInterrupt()) {
+      base::logInfo("%s reports through GPIO pin %u.", name_.c_str(), interrupt_.pin);
+      executor_.spawn(safetyPoll());
+      co_await listen();
+    } else {
+      base::logInfo("%s has no interrupt to wait on; polling it.", name_.c_str());
+      co_await poll();
     }
   }
 
@@ -256,6 +228,158 @@ public:
   }
 
 private:
+  struct Interrupt {
+    bool present = false;
+    std::string controller;
+    uint16_t pin = 0;
+    bool level = false;
+    bool activeLow = false;
+  };
+
+  enum class Input { kReport, kEmpty, kFailed };
+
+  // Reads the input register once and queues what it held. A report's first two bytes are its
+  // length, including themselves; zero means nothing was pending. Too many failures in a row take
+  // the device offline rather than retrying forever.
+  base::Async<Input> readInput() {
+    std::optional<std::vector<uint8_t>> bytes;
+    {
+      auto held = co_await lock_.lock();
+      bytes = co_await transfer({}, descriptor_.maximumInputLength);
+    }
+
+    if (!bytes || (bytes->size() < 2)) {
+      if (++failures_ == kFailureLimit) {
+        base::logError("%s stopped answering; no longer reading it.", name_.c_str());
+        online_ = false;
+        signal();
+      }
+      co_return Input::kFailed;
+    }
+    failures_ = 0;
+
+    auto length = little16(*bytes, 0);
+    if (length <= 2) {
+      co_return Input::kEmpty;
+    }
+
+    if (length > bytes->size()) {
+      base::logDebug("%s sent a report of %u bytes, longer than its maximum.", name_.c_str(),
+                     length);
+      co_return Input::kEmpty;
+    }
+
+    if (queued_.size() == kBufferedReports) {
+      queued_.pop_front();
+    }
+    queued_.emplace_back(bytes->begin() + 2, bytes->begin() + length);
+    signal();
+    co_return Input::kReport;
+  }
+
+  // Claims the device's interrupt pin from the GPIO controller the firmware connects it to. False
+  // without one, which leaves polling.
+  base::Async<bool> claimInterrupt() {
+    auto described = co_await i2c_.describeRequest().send();
+    if (!described.ok() || !described.results().getInterrupt().getPresent()) {
+      co_return false;
+    }
+
+    auto connection = described.results().getInterrupt();
+    interrupt_ = {.present = true,
+                  .controller = connection.getController().cStr(),
+                  .pin = connection.getPin(),
+                  .level = connection.getLevel(),
+                  .activeLow = connection.getActiveLow()};
+
+    gpioChannel_ = co_await drivers::openByFirmwareName(executor_, "gpio", interrupt_.controller,
+                                                        kGpioPatience);
+    if (!gpioChannel_.valid()) {
+      base::logInfo("%s's interrupt is on %s, which has no driver.", name_.c_str(),
+                    interrupt_.controller.c_str());
+      co_return false;
+    }
+
+    gpioTransport_ = std::make_unique<base::rpc::Client>(executor_, gpioChannel_.handle(),
+                                                         rpc::Gpio::kInterfaceId);
+    gpio_ = std::make_unique<rpc::Gpio::Client>(*gpioTransport_);
+    gpioTransport_->start();
+
+    auto request = gpio_->claimRequest();
+    request.setPin(interrupt_.pin);
+    request.setLevel(interrupt_.level);
+    request.setActiveLow(interrupt_.activeLow);
+    auto claimed = co_await request.send();
+    if (!claimed.ok()) {
+      base::logWarning("%s could not claim GPIO pin %u: %ld.", name_.c_str(), interrupt_.pin,
+                       static_cast<long>(claimed.status()));
+      co_return false;
+    }
+
+    events_ = base::Channel(base::ChannelRef(claimed.handles.events));
+    co_return true;
+  }
+
+  // HID over I2C asserts the interrupt while a report is waiting, so each firing is one read, after
+  // which the pin is acknowledged; a device with another report keeps it asserted, and it fires
+  // again (7.4).
+  base::Async<bool> listen() {
+    while (online_) {
+      auto status = co_await base::Awaitable(executor_, events_.handle());
+      if (status != SystemCallError::kSuccess) {
+        base::logError("%s's interrupt failed with %ld.", name_.c_str(), static_cast<long>(status));
+        co_return false;
+      }
+      for (;;) {
+        size_t bytes = 0;
+        size_t handles = 0;
+        if (base::channelRead(events_.handle(), nullptr, &bytes, nullptr, &handles) !=
+            SystemCallError::kSuccess) {
+          break;
+        }
+      }
+
+      (void)co_await readInput();
+
+      auto request = gpio_->acknowledgeRequest();
+      request.setPin(interrupt_.pin);
+      auto acknowledged = co_await request.send();
+      if (!acknowledged.ok()) {
+        base::logError("%s could not acknowledge GPIO pin %u: %ld.", name_.c_str(), interrupt_.pin,
+                       static_cast<long>(acknowledged.status()));
+        co_return false;
+      }
+    }
+    co_return true;
+  }
+
+  // A read now and then while following the interrupt, so a report whose interrupt was lost is not
+  // stranded. It costs one transfer a second.
+  base::Task safetyPoll() {
+    auto timer = base::Timer::create();
+    while (online_) {
+      timer.set(kSystemCallTimerRelative, kSafetyPoll);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+      while (online_ && (co_await readInput() == Input::kReport)) {
+      }
+    }
+  }
+
+  // Polls the input register: often while the device is reporting and less often while it is not.
+  base::Async<bool> poll() {
+    uint64_t lastReport = 0;
+    auto timer = base::Timer::create();
+    while (online_) {
+      auto active = now() - lastReport < kActiveFor;
+      timer.set(kSystemCallTimerRelative, active ? kActivePoll : kIdlePoll);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+      if (co_await readInput() == Input::kReport) {
+        lastReport = now();
+      }
+    }
+    co_return true;
+  }
+
   void signal() { (void)base::channelWrite(readyWrite_.handle(), nullptr, 0, nullptr, 0); }
 
   // A write followed by a read, or nullopt if the transfer failed.
@@ -400,6 +524,13 @@ private:
   std::vector<uint8_t> reportDescriptor_;
   hid::ReportMap reports_;
   bool online_ = false;
+  unsigned failures_ = 0;
+
+  Interrupt interrupt_;
+  base::Channel gpioChannel_;
+  std::unique_ptr<base::rpc::Client> gpioTransport_;
+  std::unique_ptr<rpc::Gpio::Client> gpio_;
+  base::Channel events_;
 
   std::deque<std::vector<uint8_t>> queued_;
   base::Channel readyRead_;
@@ -617,7 +748,7 @@ private:
 
     transport.stop();
     managers_.push_back(std::move(told));
-    executor_.spawn(device.poll());
+    executor_.spawn(device.follow());
   }
 
   base::Executor &executor_;

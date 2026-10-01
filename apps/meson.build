@@ -240,7 +240,7 @@ program_schemas += {
     'window',
     'stats',
     'power',
-  ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi'] : []),
+  ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
   'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
 }
 

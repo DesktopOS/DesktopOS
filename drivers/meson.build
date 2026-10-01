@@ -82,20 +82,22 @@ endif
 
 # The I2C drivers, x86-64 only for now: what is on an I2C bus is found in the ACPI namespace, and
 # the only controller driven so far is the AMD MP2's. AmdMp2 is the bus and I2cHid the HID over I2C
-# transport above it; firmware.cpp opens the ACPI service, which both ask about their devices. See
-# drivers/i2c.md.
+# transport above it, and AmdGpio the controller whose pins carry their devices' interrupts;
+# firmware.cpp opens the ACPI service and finds other devices by firmware name. See drivers/i2c.md.
 if arch == 'x86_64'
   program_sources += {
+    'AmdGpio': files('amdgpio/amdgpio.cpp'),
     'AmdMp2': files('amdmp2/amdmp2.cpp', 'firmware/firmware.cpp'),
     'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'hid/report.cpp'),
   }
   program_schemas += {
-    'AmdMp2': ['device', 'i2c', 'acpi', 'power', 'service_registry', 'logger'],
-    'I2cHid': ['device', 'i2c', 'hid', 'acpi', 'power', 'service_registry', 'logger'],
+    'AmdGpio': ['device', 'gpio', 'service_registry', 'logger'],
+    'AmdMp2': ['device', 'i2c', 'gpio', 'acpi', 'power', 'service_registry', 'logger'],
+    'I2cHid': ['device', 'i2c', 'gpio', 'hid', 'acpi', 'power', 'service_registry', 'logger'],
   }
   program_libraries += {'AmdMp2': ['pci']}
-  service_programs += ['AmdMp2', 'I2cHid']
-  service_manifests += files('amdmp2/amdmp2.json', 'i2chid/i2chid.json')
+  service_programs += ['AmdGpio', 'AmdMp2', 'I2cHid']
+  service_manifests += files('amdgpio/amdgpio.json', 'amdmp2/amdmp2.json', 'i2chid/i2chid.json')
 endif
 
 # Where Mesa's amdgpu native-context protocol is defined: its headers, and libdrm's amdgpu.h for the
@@ -157,6 +159,7 @@ capnp_schemas += {
   'entropy': 'drivers/entropy.capnp',
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
+  'gpio': 'drivers/gpio.capnp',
   'gpu': 'drivers/gpu.capnp',
   'hid': 'drivers/hid.capnp',
   'i2c': 'drivers/i2c.capnp',

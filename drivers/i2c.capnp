@@ -1,5 +1,7 @@
 @0xd3b7a1c64e2f9058;
 
+using Gpio = import "/gpio.capnp";
+
 # One device on an I2C bus, as the controller driver provides it to a class driver.
 #
 # The channel is bound to one device: the controller fixes the address and clock from the firmware's
@@ -15,4 +17,8 @@ interface I2cDevice {
   # kTimedOut if the controller did not finish, kInvalid for a length the controller cannot
   # transfer, and kUnexpected if the device did not acknowledge.
   transfer @0 (write :Data, readCount :UInt32) -> (read :Data);
+
+  # The device's address, and its interrupt where firmware gives it one on a GPIO controller's pin.
+  # The I2C bus carries no interrupts, so a device that has one is wired to some other controller.
+  describe @1 () -> (address :UInt16, interrupt :Gpio.GpioInterrupt);
 }

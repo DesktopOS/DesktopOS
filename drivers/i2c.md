@@ -5,7 +5,7 @@ on PS/2 or USB. A touchpad reached this way reports each finger, which PS/2's em
 cannot, and that is what scrolling and other gestures need.
 
 ```text
-ACPI namespace ─i2cDevices─> AmdMp2 (I2C bus) ─I2cDevice─> I2cHid (HID transport)
+ACPI namespace ─i2cDevices─> AmdMp2 (I2C bus) ─I2cDevice─> I2cHid (HID transport) <─Gpio─ AmdGpio
                                   │                            │ HidDevice
 PCI 1022:15e6 (MP2 mailbox) ──────┘                            v
                                               HidTouchpad (touch pad collection)
@@ -38,7 +38,9 @@ between them: the MP2 sends a stop and starts a second transaction rather than a
 start. HID over I2C tolerates this, and Linux runs it the same way on this hardware.
 
 A device's `GpioInt` connection (its interrupt, as a pin of a GPIO controller) is parsed
-and returned by `i2cDevices`. Nothing uses it yet.
+and returned by `i2cDevices`. The controller driver passes it on through
+`I2cDevice.describe`, since the I2C bus carries no interrupts; see
+[GPIO interrupts](#gpio-interrupts).
 
 ## The AMD MP2
 
@@ -88,18 +90,54 @@ It:
    The report descriptor is logged at debug, so `log=info,I2cHid=debug` records it.
 3. Sends SET_POWER (on) and RESET, waits 100 ms, and reads the input register once to take
    the reset's empty report.
-4. Publishes the HID device and polls its input register into a queue of 256 reports.
+4. Publishes the HID device and reads its input register into a queue of 256 reports.
 
-The device's interrupt is not used yet, so input is polled: every 3 ms while the device has
-reported in the last half second, and every 20 ms otherwise. The EliteBook's touchpad sends a
-frame every 7.1 ms, so a slower active rate would lose frames, and the idle rate is what the
-first frame of a touch can wait. A device with nothing pending answers a read with a length
-of zero.
+A device asserts its interrupt while a report is waiting (7.4). Where `I2cDevice.describe`
+gives the device an interrupt, I2cHid finds the GPIO controller it names among the `gpio`
+devices by firmware name, waiting up to five seconds for its driver to bind, and claims the
+pin. Each time the pin fires it reads the input register once and acknowledges the pin; a
+device with another report keeps the pin asserted, so it fires again. A read every second
+besides catches a report whose interrupt was lost.
+
+Without an interrupt, or without a driver for its controller, input is polled: every 3 ms
+while the device has reported in the last half second, and every 20 ms otherwise. The
+EliteBook's touchpad sends a frame every 7.1 ms, so a slower active rate would lose frames,
+and the idle rate is what the first frame of a touch can wait. A device with nothing pending
+answers a read with a length of zero. Which of the two a device uses is logged at info.
 
 GET_REPORT and SET_REPORT for features go through the command and data registers. Transfers
 are serialized, since a feature request's write and read must not interleave with a poll's.
 The EliteBook's touchpad refuses GET for some features it accepts SET for, Input Mode among
 them.
+
+## GPIO interrupts
+
+A GPIO controller's pins carry the interrupts of devices on buses that have none, as I2C
+devices' are. Its driver publishes the class `gpio` ([gpio.capnp](gpio.capnp)): a consumer
+claims a pin as an interrupt, level-triggered or on an edge and active high or low, and is
+given a channel that receives one message each time the pin fires. A pin that fires is held
+until the consumer acknowledges it, after servicing its device, as the kernel holds a
+level-triggered line until its driver acknowledges.
+
+[AmdGpio](amdgpio/amdgpio.cpp) drives the controller in AMD's processors (`acpi:AMDI0030`):
+one 32-bit register per pin, and one interrupt line for all of them. AMD has published no
+specification, so the layout and order of operations follow Linux's `pinctrl-amd.c`. When the
+line fires, the driver reads the status registers, each bit of which covers four pins. For
+each pin pending and delivering, it holds the pin, clears its status by writing it back, and
+tells the pin's consumer. It turns off a pin that fires with no consumer, as Linux does, since
+a pin firmware left enabled would otherwise interrupt forever. It then signals end of
+interrupt to the controller, acknowledges the line, and reads the status again for a pin
+that fired meanwhile.
+
+Claiming a pin sets its trigger and polarity and waits for the controller to show the pin's
+enable bit, which it hides while a debounce timer runs; Linux waits the same way, without a
+bound, where this gives up after 100,000 reads. At startup the driver clears every pin's
+wake-from-sleep bits, as Linux does, and leaves the rest as firmware set them. It does not
+drive pins as outputs or change their functions.
+
+On the HP EliteBook 745 G6 the controller is `\_SB_.GPIO` at 0xfed81500, on interrupt 7,
+level-triggered and active low, and the touchpad is its only consumer: pin 18, level-triggered
+and active low.
 
 ## HID devices
 
@@ -152,10 +190,6 @@ laptop on its own.
 pointer motion, scrolling and clicks; see [Input devices](../services/windows.md#input-devices).
 Its settings are `system.touchpad`, apart from the mouse's, and it scrolls by fractions of a
 detent, so content moves smoothly. Still to come: pinch and three-finger swipes.
-
-**The GPIO interrupt.** A driver for the AMD GPIO controller (`AMDI0030`) that demultiplexes
-its shared line and gives each consumer a signal for its pin, so I2cHid reads only when the
-device asserts its interrupt rather than polling.
 
 **USB HID on the HID layer.** Xhci's HID interfaces published as HID devices, so a USB
 touchpad needs no second driver and UsbPointer becomes a class driver for mouse collections.

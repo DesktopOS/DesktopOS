@@ -1,0 +1,37 @@
+@0x9c4e1b7d2a5f3e86;
+
+using Rpc = import "/base/rpc/desktop.capnp";
+
+# An interrupt that arrives on a pin of a GPIO controller, as firmware describes a device's
+# connection to one (ACPI's GpioInt). The controller is named by its firmware name, which is also
+# the name it is bound under, so a driver finds it among the `gpio` class's devices.
+struct GpioInterrupt {
+  present @0 :Bool;
+
+  # The controller's absolute namespace path, such as "\\_SB_.GPIO".
+  controller @1 :Text;
+  pin @2 :UInt16;
+  level @3 :Bool;
+  activeLow @4 :Bool;
+}
+
+# A GPIO controller's pins as interrupts, for the drivers of devices wired to them. See
+# drivers/i2c.md.
+#
+# A controller has one interrupt line of its own, shared by every pin, and finds which pins fired;
+# this gives each pin's consumer a notice of its own.
+interface Gpio {
+  # Configures `pin` as an interrupt, level-triggered or on an edge, active low or high, and enables
+  # it. Each time it fires, one empty message is written to `events`.
+  #
+  # A pin that fires is masked until `acknowledge`, as a level-triggered line is in the kernel: the
+  # consumer services its device, which stops asserting the pin, and then acknowledges. A pin still
+  # asserted when it is acknowledged fires again.
+  #
+  # kExists for a pin already claimed, kOutOfBounds for one the controller does not have.
+  claim @0 (pin :UInt16, level :Bool, activeLow :Bool)
+        -> (events :UInt32 $Rpc.handle(channel));
+
+  # Unmasks a claimed pin after its device has been serviced.
+  acknowledge @1 (pin :UInt16) -> ();
+}

@@ -139,6 +139,7 @@ program_schemas += {
     'window',
     'display',
     'acpi',
+    'gpio',
     'power',
     'gpu',
     'keyboard',
@@ -227,6 +228,7 @@ program_schemas += {
   'Power': [
     'power',
     'acpi',
+    'gpio',
     'window',
     'loader',
     'vfs',
@@ -272,7 +274,7 @@ if host_machine.cpu_family() == 'x86_64'
   # target must run before either compiles.
   program_generated_headers += {'Acpi': [acpica_acenv]}
 
-  program_schemas += {'Acpi': ['acpi', 'power', 'device', 'service_registry', 'logger']}
+  program_schemas += {'Acpi': ['acpi', 'gpio', 'power', 'device', 'service_registry', 'logger']}
 
   service_programs += ['Acpi']
   service_manifests += files('acpi/acpi.json')

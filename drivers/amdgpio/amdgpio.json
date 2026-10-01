@@ -1,0 +1,7 @@
+{
+  "program": "AmdGpio",
+  "services": ["driver.amd-gpio"],
+  "devices": ["acpi:AMDI0030"],
+  "class": "gpio",
+  "dma": 0
+}

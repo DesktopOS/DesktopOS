@@ -524,11 +524,34 @@ private:
   Pending pending_;
 };
 
+// A device's interrupt, as the namespace connects it to a GPIO controller's pin.
+struct Interrupt {
+  bool present = false;
+  std::string controller;
+  uint16_t pin = 0;
+  bool level = false;
+  bool activeLow = false;
+};
+
 // One device on a bus, as its class driver reaches it.
 class DeviceService : public rpc::I2cDevice::Service {
 public:
-  DeviceService(Mp2 &mp2, unsigned bus, uint32_t speed, uint16_t address)
-      : mp2_(mp2), bus_(bus), speed_(speed), address_(address) {}
+  DeviceService(Mp2 &mp2, unsigned bus, uint32_t speed, uint16_t address, Interrupt interrupt)
+      : mp2_(mp2), bus_(bus), speed_(speed), address_(address), interrupt_(std::move(interrupt)) {}
+
+  base::rpc::Handled describe(DescribeContext context) override {
+    context.results().setAddress(address_);
+    auto interrupt = context.results().initInterrupt();
+    interrupt.setPresent(interrupt_.present);
+    if (interrupt_.present) {
+      interrupt.setController(interrupt_.controller.c_str());
+      interrupt.setPin(interrupt_.pin);
+      interrupt.setLevel(interrupt_.level);
+      interrupt.setActiveLow(interrupt_.activeLow);
+    }
+    context.reply();
+    co_return;
+  }
 
   base::rpc::Handled transfer(TransferContext context) override {
     auto written = context.params().getWrite();
@@ -566,6 +589,7 @@ private:
   unsigned bus_;
   uint32_t speed_;
   uint16_t address_;
+  Interrupt interrupt_;
 };
 
 // A bus or the mailbox has nothing to open, as with every bus.
@@ -667,6 +691,7 @@ private:
       std::string name;
       std::vector<std::string> identifiers;
       uint16_t address = 0;
+      Interrupt interrupt;
     };
     std::vector<Child> children;
   };
@@ -757,6 +782,14 @@ private:
         child.identifiers.emplace_back(identifier.cStr());
       }
       child.address = device.getAddress();
+      auto interrupt = device.getInterrupt();
+      if (interrupt.getPresent()) {
+        child.interrupt = {.present = true,
+                           .controller = interrupt.getController().cStr(),
+                           .pin = interrupt.getPin(),
+                           .level = interrupt.getLevel(),
+                           .activeLow = interrupt.getActiveLow()};
+      }
       bus.children.push_back(std::move(child));
 
       if (device.getSpeed() && (!slowest || (device.getSpeed() < slowest))) {
@@ -793,8 +826,8 @@ private:
 
     for (const auto &child : bus.children) {
       auto pair = base::Channel::create();
-      services_.push_back(
-          std::make_unique<DeviceService>(mp2_, bus.number, bus.speed, child.address));
+      services_.push_back(std::make_unique<DeviceService>(mp2_, bus.number, bus.speed,
+                                                          child.address, child.interrupt));
       auto server = std::make_unique<rpc::I2cDevice::Server>(executor_, pair.first.handle(),
                                                              *services_.back());
       server->start();

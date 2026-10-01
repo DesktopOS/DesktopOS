@@ -2,6 +2,7 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 using Power = import "/power.capnp";
+using Gpio = import "/gpio.capnp";
 
 # Firmware operations and information.
 #
@@ -91,18 +92,7 @@ struct AcpiI2cDevice {
   speed @4 :UInt32;
 
   # The device's interrupt, when it has one through a GPIO controller.
-  interrupt @5 :GpioInterrupt;
-}
-
-# An interrupt arriving on a pin of a GPIO controller (a GpioInt resource).
-struct GpioInterrupt {
-  present @0 :Bool;
-
-  # The controller's absolute namespace path.
-  controller @1 :Text;
-  pin @2 :UInt16;
-  level @3 :Bool;
-  activeLow @4 :Bool;
+  interrupt @5 :Gpio.GpioInterrupt;
 }
 
 # One namespace value: an integer, a string, a buffer, or a package of those. Other AML object kinds
