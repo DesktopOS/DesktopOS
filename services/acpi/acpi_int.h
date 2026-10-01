@@ -124,6 +124,12 @@ void watchBrightnessKeys(void (*pressed)(bool up));
 // before startEventDelivery. QEMU's machines have no _CST, so there it gives none.
 void setProcessorIdleStates();
 
+// Reads every processor's _PCT, _PSS and _PPC and gives the kernel the states, through
+// systemPerformanceStates, then watches each processor for _PPC changing (notification 0x80) and
+// applies the new limit from the worker thread the notification arrives on. Same thread rule as
+// above.
+void setProcessorPerformanceStates();
+
 // Current battery readings, and whether the machine is on mains power. Both run the interpreter, so
 // both must run on the command thread, never the executor.
 //

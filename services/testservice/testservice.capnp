@@ -45,4 +45,9 @@ interface TestService {
   # (`installed` kCanceled) when the processor already has deep states, as on hardware with _CST.
   idleStates @4 () -> (invalid :Int64, unknown :Int64, installed :Int64, entered :UInt64,
                        restored :Int64);
+
+  # Exercises systemPerformanceStates without changing any frequency: states naming a register the
+  # kernel will not write (the time stamp counter), then a processor that does not exist. QEMU has
+  # no _PSS, so nothing is ever installed here.
+  performanceStates @5 () -> (invalidRegister :Int64, unknown :Int64);
 }

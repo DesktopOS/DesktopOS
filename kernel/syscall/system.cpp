@@ -104,7 +104,12 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
         .runningProcessId = entry.runningProcessId,
         .quantumStart = std::min(entry.quantumStart, now),
         .ipiCalls = entry.block->ipiCalls.load(std::memory_order_relaxed),
+        .performanceState = entry.block->performance.reported.load(std::memory_order_relaxed),
     };
+    for (size_t state = 0; state < desktop::kMaxPerformanceStates; ++state) {
+      answer.performanceStateMicroseconds[state] =
+          entry.block->performance.busyIn[state].load(std::memory_order_relaxed);
+    }
     for (size_t state = 0; state < desktop::kMaxIdleStates; ++state) {
       answer.idleStateEntries[state] =
           entry.block->idleStateEntries[state].load(std::memory_order_relaxed);
@@ -246,6 +251,40 @@ SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
   }
 
   return setIdleStates(number, copied, count);
+}
+
+SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId,
+                                        uint32_t controlRegister,
+                                        const desktop::PerformanceState *states, size_t count,
+                                        uint32_t limit) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kProcessorPower)) {
+    return SystemCallError::kAccess;
+  }
+
+  if (count > desktop::kMaxPerformanceStates) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  desktop::PerformanceState copied[desktop::kMaxPerformanceStates] = {};
+  if (count && (!isReadable(space, states, count * sizeof(*states)) ||
+                !space.copyOut(copied, states, count * sizeof(*states)))) {
+    return SystemCallError::kAccess;
+  }
+
+  unsigned number = 0;
+  if (auto found = machineProcessorNumber(firmwareId, number); found != SystemCallError::kSuccess) {
+    return found;
+  }
+
+  return setPerformanceStates(number, controlRegister, copied, count, limit);
 }
 
 SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action) {

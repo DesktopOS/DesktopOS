@@ -18,4 +18,12 @@ extern uint64_t TscCyclesInOneMicrosecond;
 // The earliest time this processor's comparator must fire, or kNoDeadline. What the idle loop
 // measures a coming idle period against.
 uint64_t nextLocalDeadline();
+
+// Takes back a requestPreemption deadline that is no longer wanted, if it is still the one armed,
+// so the processor can sleep past it. A later or earlier deadline someone else asked for stays.
+void withdrawPreemption(uint64_t microseconds);
+
+// The frequency governor's part of the timer interrupt: judges the window if its look is due, and
+// returns when it next wants to look, or kNoDeadline. See arch/x86_64/performance.cpp.
+uint64_t performanceTimer(uint64_t now);
 } // namespace desktop::kernel

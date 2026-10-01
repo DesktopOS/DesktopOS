@@ -12,6 +12,7 @@
 #include <desktop/types.h>
 #include <kernel/heap.h>
 #include <kernel/memory.h>
+#include <kernel/performance.h>
 #include <kernel/process.h>
 #include <kernel/spinlock.h>
 #include <kernel/timer.h>
@@ -133,6 +134,9 @@ struct ProcessorControlBlock {
   // Calls another processor asked this one to run through ipiCall, such as TLB invalidations. Each
   // interrupts whatever this processor was doing, and wakes it if idle.
   std::atomic_uint_fast64_t ipiCalls;
+
+  // The frequency governor. See kernel/performance.md.
+  ProcessorPerformance performance;
 
   // ID of the process this processor is running, or kIdleProcessor when idle.
   //

@@ -163,6 +163,23 @@ struct IdleState {
   uint32_t exitLatency;
 };
 
+// The most performance states a processor can be given, and so the length of the per-state figures
+// in SystemProcessorInfo.
+inline constexpr size_t kMaxPerformanceStates = 8;
+
+// Reported for a processor that was given no performance states.
+inline constexpr uint32_t kNoPerformanceState = ~uint32_t{0};
+
+// One frequency a processor can run at, as ACPI's _PSS describes it. See systemPerformanceStates.
+struct PerformanceState {
+  // Core frequency in MHz, and typical power in mW (zero if the firmware gives none).
+  uint32_t frequency;
+  uint32_t power;
+
+  // The value written to the control register to select this state.
+  uint64_t control;
+};
+
 class Export AccessViolationException : public std::exception {
 public:
   const char *what() const throw() override;

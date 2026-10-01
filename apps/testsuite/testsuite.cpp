@@ -7907,6 +7907,25 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
          static_cast<int64_t>(desktop::SystemCallError::kNoCall));
 #endif
 
+  // Performance states, refused before anything is written.
+  auto performance = co_await testService.performanceStatesRequest().send();
+  if (!performance.ok()) {
+    desktop::base::logError("useServices turn %d: performance states RPC failed with %ld.", turn,
+                            static_cast<long>(performance.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+#ifdef __x86_64__
+  expect("performance states on the time stamp counter", performance.results().getInvalidRegister(),
+         static_cast<int64_t>(desktop::SystemCallError::kInvalid));
+  expect("performance states for no processor", performance.results().getUnknown(),
+         static_cast<int64_t>(desktop::SystemCallError::kNotFound));
+#else
+  expect("performance states", performance.results().getInvalidRegister(),
+         static_cast<int64_t>(desktop::SystemCallError::kNoCall));
+#endif
+
   executor.stop();
 }
 

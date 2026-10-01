@@ -151,6 +151,17 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled performanceStates(PerformanceStatesContext context) override {
+    const desktop::PerformanceState states[] = {{2000, 0, 0}, {1000, 0, 1}};
+    constexpr uint32_t kTimeStampCounter = 0x10;
+    context.results().setInvalidRegister(static_cast<int64_t>(
+        desktop::base::systemPerformanceStates(system_, 0, kTimeStampCounter, states, 2, 0)));
+    context.results().setUnknown(static_cast<int64_t>(desktop::base::systemPerformanceStates(
+        system_, 0xfffffff0, kTimeStampCounter, states, 2, 0)));
+    context.reply();
+    co_return;
+  }
+
 private:
   // The POST code port, which every PC has and reading which has no effect.
   static constexpr uint32_t kPostPort = 0x80;

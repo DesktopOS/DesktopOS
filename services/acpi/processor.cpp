@@ -13,6 +13,8 @@
 #include <base/system/system.h>
 #include <cstdio>
 #include <cstring>
+#include <deque>
+#include <optional>
 #include <string>
 #include <vector>
 
@@ -177,19 +179,183 @@ std::string describe(const std::vector<IdleState> &states) {
   }
   return text;
 }
-} // namespace
-
-void setProcessorIdleStates() {
+// Every processor the namespace describes, as Processor objects or ACPI0007 devices.
+std::vector<Processor> findProcessors() {
   std::vector<Processor> processors;
   AcpiWalkNamespace(ACPI_TYPE_PROCESSOR, ACPI_ROOT_OBJECT, ACPI_UINT32_MAX, takeProcessorObject,
                     nullptr, &processors, nullptr);
   char hardwareId[] = "ACPI0007";
   AcpiGetDevices(hardwareId, takeProcessorDevice, &processors, nullptr);
+  return processors;
+}
 
+// One processor's performance states as given to the kernel, kept so a change to _PPC can be
+// applied by giving them again with the new limit.
+struct Performance {
+  Processor processor;
+  uint32_t controlRegister = 0;
+  std::vector<PerformanceState> states;
+  std::string path;
+};
+
+// Kept for the life of the service, since notification handlers point into it. A deque, so adding
+// one does not move the others.
+std::deque<Performance> Performances;
+
+// _PCT's control register, if it is functional fixed hardware naming a model-specific register: the
+// only kind the kernel writes. The status register is not used.
+std::optional<uint32_t> readControlRegister(ACPI_HANDLE object) {
+  ACPI_BUFFER held = {ACPI_ALLOCATE_BUFFER, nullptr};
+  char method[] = "_PCT";
+  if (ACPI_FAILURE(AcpiEvaluateObjectTyped(object, method, nullptr, &held, ACPI_TYPE_PACKAGE))) {
+    return std::nullopt;
+  }
+
+  std::optional<uint32_t> found;
+  const auto &package = *static_cast<const ACPI_OBJECT *>(held.Pointer);
+  if (package.Package.Count >= 1) {
+    const auto &control = package.Package.Elements[0];
+    if ((control.Type == ACPI_TYPE_BUFFER) && (control.Buffer.Length >= kGenericRegisterSize) &&
+        (control.Buffer.Pointer[0] == kGenericRegisterTag) &&
+        (control.Buffer.Pointer[3] == ACPI_ADR_SPACE_FIXED_HARDWARE)) {
+      uint64_t address = 0;
+      memcpy(&address, control.Buffer.Pointer + 7, sizeof(address));
+      found = static_cast<uint32_t>(address);
+    }
+  }
+  ACPI_FREE(held.Pointer);
+  return found;
+}
+
+// _PSS: six integers per state, of which the frequency, power and control value are used.
+std::vector<PerformanceState> readPerformanceStates(ACPI_HANDLE object) {
+  std::vector<PerformanceState> states;
+  ACPI_BUFFER held = {ACPI_ALLOCATE_BUFFER, nullptr};
+  char method[] = "_PSS";
+  if (ACPI_FAILURE(AcpiEvaluateObjectTyped(object, method, nullptr, &held, ACPI_TYPE_PACKAGE))) {
+    return states;
+  }
+
+  const auto &package = *static_cast<const ACPI_OBJECT *>(held.Pointer);
+  for (unsigned index = 0; index < package.Package.Count; ++index) {
+    const auto &entry = package.Package.Elements[index];
+    if ((entry.Type != ACPI_TYPE_PACKAGE) || (entry.Package.Count < 6) ||
+        std::any_of(entry.Package.Elements, entry.Package.Elements + 6,
+                    [](const ACPI_OBJECT &field) { return field.Type != ACPI_TYPE_INTEGER; })) {
+      states.clear();
+      break;
+    }
+    states.push_back({static_cast<uint32_t>(entry.Package.Elements[0].Integer.Value),
+                      static_cast<uint32_t>(entry.Package.Elements[1].Integer.Value),
+                      entry.Package.Elements[4].Integer.Value});
+  }
+  ACPI_FREE(held.Pointer);
+
+  if (states.size() > kMaxPerformanceStates) {
+    states.resize(kMaxPerformanceStates);
+  }
+  return states;
+}
+
+// _PPC, the fastest state the platform allows now, as an index. Absent means all of them.
+uint32_t readLimit(ACPI_HANDLE object, size_t count) {
+  ACPI_OBJECT value = {};
+  ACPI_BUFFER buffer = {sizeof(value), &value};
+  char method[] = "_PPC";
+  if (ACPI_FAILURE(AcpiEvaluateObjectTyped(object, method, nullptr, &buffer, ACPI_TYPE_INTEGER))) {
+    return 0;
+  }
+  return static_cast<uint32_t>(std::min<uint64_t>(value.Integer.Value, count ? count - 1 : 0));
+}
+
+SystemCallError givePerformance(const Performance &performance, uint32_t limit) {
+  return base::systemPerformanceStates(base::systemHandle(), performance.processor.firmwareId,
+                                       performance.controlRegister, performance.states.data(),
+                                       performance.states.size(), limit);
+}
+
+// The platform changed _PPC (notification 0x80), as the HP EliteBook 745 G6's embedded controller
+// does. Runs on a worker thread, which may run the interpreter.
+constexpr UINT32 kPerformanceChanged = 0x80;
+
+void performanceNotified(ACPI_HANDLE, UINT32 value, void *context) {
+  if (value != kPerformanceChanged) {
+    return;
+  }
+
+  const auto &performance = *static_cast<const Performance *>(context);
+  auto limit = readLimit(performance.processor.object, performance.states.size());
+  auto result = givePerformance(performance, limit);
+  if (result == SystemCallError::kSuccess) {
+    base::logInfo("%s may now run at up to %u MHz.", performance.path.c_str(),
+                  performance.states[limit].frequency);
+  } else {
+    base::logWarning("Applying %s's new performance limit failed: %ld.", performance.path.c_str(),
+                     static_cast<long>(result));
+  }
+}
+} // namespace
+
+void setProcessorPerformanceStates() {
+  unsigned given = 0;
+  std::string summary;
+  uint32_t limit = 0;
+
+  for (const auto &processor : findProcessors()) {
+    auto controlRegister = readControlRegister(processor.object);
+    auto states = readPerformanceStates(processor.object);
+    if (!controlRegister || (states.size() <= 1)) {
+      continue;
+    }
+
+    auto &performance = Performances.emplace_back(
+        Performance{processor, *controlRegister, std::move(states), pathOf(processor.object)});
+    limit = readLimit(processor.object, performance.states.size());
+    auto result = givePerformance(performance, limit);
+    if (result == SystemCallError::kNotFound) {
+      // Described but not started, as with smp=.
+      Performances.pop_back();
+      continue;
+    }
+    if (result != SystemCallError::kSuccess) {
+      base::logWarning("The kernel refused %s's performance states (register %#x): %ld.",
+                       performance.path.c_str(), performance.controlRegister,
+                       static_cast<long>(result));
+      Performances.pop_back();
+      continue;
+    }
+
+    auto status = AcpiInstallNotifyHandler(processor.object, ACPI_DEVICE_NOTIFY,
+                                           performanceNotified, &performance);
+    if (ACPI_FAILURE(status)) {
+      base::logWarning("Could not watch %s for performance limits: %s", performance.path.c_str(),
+                       AcpiFormatException(status));
+    }
+
+    ++given;
+    std::string described;
+    for (const auto &state : performance.states) {
+      described += (described.empty() ? "" : ", ") + std::to_string(state.frequency);
+    }
+    described += " MHz";
+    if (summary.empty()) {
+      summary = described;
+    } else if (summary != described) {
+      summary = "differing by processor";
+    }
+  }
+
+  if (given) {
+    base::logInfo("Gave %u processor(s) performance states: %s, the fastest allowed %u MHz.", given,
+                  summary.c_str(), Performances.front().states[limit].frequency);
+  }
+}
+
+void setProcessorIdleStates() {
   auto system = base::systemHandle();
   unsigned given = 0;
   std::string summary;
-  for (const auto &processor : processors) {
+  for (const auto &processor : findProcessors()) {
     auto states = readStates(processor);
     if (states.size() <= 1) {
       continue;

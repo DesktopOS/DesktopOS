@@ -152,7 +152,14 @@ struct SystemProcessorInfo {
   // Calls other processors had this one run by interrupt (ipiCall), such as TLB invalidations,
   // since boot. Each wakes an idle processor.
   uint64_t ipiCalls;
+
+  // The performance state the processor last asked for, as an index into what
+  // systemPerformanceStates gave it (0 fastest), or kNoPerformanceState if it was given none. Per
+  // state, the microseconds it was busy there since boot.
+  uint32_t performanceState;
+  uint64_t performanceStateMicroseconds[kMaxPerformanceStates];
 };
+
 } // namespace desktop
 
 namespace desktop::base {
@@ -231,6 +238,23 @@ SystemCall SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *prev
 // running in it), and kNoCall on a machine with no firmware processor IDs.
 SystemCall SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
                                             const desktop::IdleState *states, size_t count);
+
+// Sets the frequencies processor `firmwareId` may run at, as the firmware describes them: on a PC,
+// the ACPI processor ID or UID from the MADT, _PCT's control register and _PSS's states, fastest
+// first. `limit` is _PPC: the fastest state the platform currently allows, as an index. The kernel
+// then picks a state by how busy the processor has been; see kernel/performance.md. Calling again
+// with the same states and a new limit applies the limit. A count of zero leaves the processor at
+// whatever it last asked for and stops choosing.
+//
+// Returns kAccess without SystemRights::kProcessorPower, kNotFound for a processor the kernel is
+// not running, kInvalid for a register the kernel does not write for this processor (only the
+// vendor's performance control register: AMD's P-state control MSR, Intel's IA32_PERF_CTL), a
+// control value it would not accept, states out of order or a limit past the last, and kNoCall on
+// a machine with no firmware processor IDs.
+SystemCall SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId,
+                                                   uint32_t controlRegister,
+                                                   const desktop::PerformanceState *states,
+                                                   size_t count, uint32_t limit);
 
 // Powers off or restarts the machine immediately.
 //

@@ -295,6 +295,30 @@ Neither QEMU machine has `_CST`, so there nothing is given. On the HP EliteBook
 processors: C1 by `MWAIT` hint 0 with 1 µs latency, and C2 by reading port
 `0x414` with 400 µs latency.
 
+## Processor performance states
+
+The same file then reads each processor's `_PCT`, `_PSS` and `_PPC` and passes
+them to the kernel with `systemPerformanceStates`. How the kernel uses them is in
+[kernel/performance.md](../../kernel/performance.md).
+
+- Only a `_PCT` whose control register is functional fixed hardware is used. Its
+  address is the model-specific register the kernel writes, and the kernel
+  decides whether it will.
+- From each `_PSS` entry, the frequency, power and control value are kept. A
+  `_PSS` with a malformed entry gives no states, and more than eight are cut to
+  eight.
+- An absent `_PPC` allows every state.
+
+Each processor that took its states is watched for notification `0x80`. The
+handler runs on a worker thread, reads `_PPC` again, gives the same states with
+the new limit, and logs the new fastest frequency. One info line reports what
+was given, such as `Gave 8 processor(s) performance states: 2100, 1700, 1400
+MHz, the fastest allowed 2100 MHz.`
+
+Neither QEMU machine has `_PSS`. On the HP EliteBook 745 G6, `_PCT` names AMD's
+P-state control MSR, `0xc0010062`, and `_PSS` lists 2100, 1700 and 1400 MHz with
+control values 0 to 2.
+
 ## Not implemented
 
 - Lids and thermal zones. Both would be device classes beside the battery, and

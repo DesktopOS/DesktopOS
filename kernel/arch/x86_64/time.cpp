@@ -161,6 +161,16 @@ void requestPreemption(uint64_t microseconds) {
   armLocalTimerAtTimerLevel();
 }
 
+void withdrawPreemption(uint64_t microseconds) {
+  InterruptProtection::Region protection(Irql::kTimer);
+
+  auto &deadline = currentPcb()->schedulerDeadline;
+  if (deadline.load() == microseconds) {
+    deadline.store(kNoDeadline);
+    armLocalTimerAtTimerLevel();
+  }
+}
+
 void sleep(uint64_t minTime, uint64_t maxTime) {
   auto timer = currentThread()->timer_;
   timer->set(Timer::Type::kRelative, minTime, maxTime);
@@ -193,6 +203,12 @@ void timerHandler(TrapFrame *frame) {
   auto &deadline = currentPcb()->schedulerDeadline;
   if (deadline.load() <= now) {
     deadline.store(kNoDeadline);
+  }
+
+  // The frequency governor looks again while the processor stays busy.
+  auto governor = performanceTimer(now);
+  if (governor < deadline.load()) {
+    deadline.store(governor);
   }
 
   if (currentPcb()->number == 0) {

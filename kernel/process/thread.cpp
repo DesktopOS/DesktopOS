@@ -651,6 +651,13 @@ void Thread::selectThread() {
     }
   }
 
+  // The frequency governor judges by how long the processor was busy, which changes only here.
+  auto wasIdle = !current || (current == currentPcb()->idleThread.get());
+  auto toIdle = selected == currentPcb()->idleThread.get();
+  if (wasIdle != toIdle) {
+    performanceSwitch(toIdle, now);
+  }
+
   // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted
   // partway through keeps its deadline and the remainder of its slice.
   //

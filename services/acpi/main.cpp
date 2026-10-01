@@ -703,6 +703,7 @@ private:
     // Before the threads start, since telling the firmware who sets the brightness runs AML.
     desktop::acpi::watchBrightnessKeys(reportBrightnessKey);
     desktop::acpi::setProcessorIdleStates();
+    desktop::acpi::setProcessorPerformanceStates();
 
     desktop::acpi::startEventDelivery(sci_);
 

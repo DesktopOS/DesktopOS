@@ -70,6 +70,14 @@ SystemCallError setIdleStates(unsigned, const IdleState *, size_t) {
   return SystemCallError::kNoCall;
 }
 
+// Neither board's devicetree describes operating points, so frequencies stay as firmware set them.
+SystemCallError setPerformanceStates(unsigned, uint32_t, const PerformanceState *, size_t,
+                                     uint32_t) {
+  return SystemCallError::kNoCall;
+}
+
+void performanceSwitch(bool, uint64_t) {}
+
 // Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
 // over the report. Nothing is acknowledged or waited for.
 //
