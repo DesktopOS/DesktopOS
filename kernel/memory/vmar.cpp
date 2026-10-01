@@ -361,8 +361,8 @@ size_t Vmar::compressSome(size_t wanted, uintptr_t &cursor, size_t &looked) {
 
       // One invalidation for the run, over the addresses actually taken. Since the walk skips whole
       // tables, the full stepped range could be enormous.
-      invalidateTlbRange(reinterpret_cast<void *>(taken[0]),
-                         (taken[count - 1] - taken[0]) / kPageSize + 1);
+      invalidateUserTlbRange(space_->root(), reinterpret_cast<void *>(taken[0]),
+                             (taken[count - 1] - taken[0]) / kPageSize + 1);
 
       for (size_t i = 0; i < count; ++i) {
         auto address = reinterpret_cast<void *>(taken[i]);

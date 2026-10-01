@@ -103,6 +103,11 @@ void sendIpi(uint8_t vector, uint8_t apicId = currentPcb()->apicId,
              ApicDeliveryMode mode = ApicDeliveryMode::kFixed);
 
 void sendIpiToAll(uint8_t vector);
+
+// ipiCall for only the processors in `targets`, a mask of processor numbers, which may include this
+// one. Waits for each to finish; an empty mask does nothing. For work only some processors need,
+// since every interrupt wakes a processor that may be idle in a deep state.
+void ipiCallProcessors(uint64_t targets, IpiFunction function, void *context = nullptr);
 void sendNmi();
 // Arms this processor's local timer to fire the given number of microseconds from now.
 void setApicTimer(uint64_t microseconds);

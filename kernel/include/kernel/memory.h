@@ -361,6 +361,13 @@ void invalidateTlb(void *address = nullptr);
 // Invalidates a run of addresses at once. Above a threshold it flushes everything instead.
 void invalidateTlbRange(void *address, size_t pages);
 
+// The same for user addresses in the address space whose top-level table is `root`, and only on the
+// processors that can hold its translations. On x86-64 those are the processors running it now:
+// user translations are never global, so loading another table flushes them, and a processor that
+// loads `root` later walks the updated tables. Kernel addresses must use the two above.
+void invalidateUserTlb(physaddr_t root, void *address = nullptr);
+void invalidateUserTlbRange(physaddr_t root, void *address, size_t pages);
+
 // Makes CPU writes visible outside the cache hierarchy, or discards cached copies after an
 // external writer has finished. Each architecture supplies the maintenance its coherency model
 // requires.

@@ -5,7 +5,9 @@
  *   Paging support
  *   Desktop Kernel Core Component
  **********************************************************/
+#include <arch/apic.h>
 #include <arch/pte.h>
+#include <atomic>
 #include <cstdio>
 #include <kernel/boot.h>
 #include <kernel/compress.h>
@@ -51,6 +53,10 @@ static void invalidateTlbRangeIpiWorker(void *context) {
     asm volatile("invlpg (%0)" ::"r"(addPtr(request->address, i * kPageSize)));
   }
 }
+
+// Sent by invalidateUserTlb with no address: user translations are never global, so reloading cr3
+// drops them all and keeps the kernel's.
+static void invalidateTlbUserIpiWorker(void *) { invalidateLocalTlb(); }
 
 static void invalidateTlbGlobalIpiWorker(void *context) {
   asm volatile("mov %%cr4, %%rax; andq $~0x80, %%rax; mov %%rax, %%cr4; orq $0x80, %%rax; mov "
@@ -144,6 +150,53 @@ void invalidateTlb(void *address) {
   } else {
     ipiCall(invalidateTlbGlobalIpiWorker);
   }
+}
+
+// The processors that may hold translations from `root`: those whose control block names it. A
+// processor publishes the table there before loading cr3 (see Thread::selectThread), and loading
+// cr3 is serializing. The fence orders the caller's entry update before the loads: so either a load
+// sees the processor on `root`, or that processor's cr3 load, and every walk after it, follows the
+// update.
+static uint64_t processorsUsing(physaddr_t root) {
+  std::atomic_thread_fence(std::memory_order_seq_cst);
+
+  uint64_t targets = 0;
+  for (unsigned i = 0; (i < processorCount()) && (i < 64); ++i) {
+    auto *block = pcb(static_cast<int>(i));
+    if (block && (__atomic_load_n(&block->pageDirectory, __ATOMIC_RELAXED) == root)) {
+      targets |= uint64_t{1} << i;
+    }
+  }
+  return targets;
+}
+
+void invalidateUserTlb(physaddr_t root, void *address) {
+  assert(!address || (reinterpret_cast<uintptr_t>(address) < kUserAddressLimit));
+
+  if (processorCount() == 0) {
+    invalidateLocalTlb();
+    return;
+  }
+
+  if (address) {
+    ipiCallProcessors(processorsUsing(root), invalidateTlbAddressIpiWorker, address);
+  } else {
+    ipiCallProcessors(processorsUsing(root), invalidateTlbUserIpiWorker);
+  }
+}
+
+void invalidateUserTlbRange(physaddr_t root, void *address, size_t pages) {
+  if (!pages) {
+    return;
+  }
+
+  if ((pages > kTlbFlushThreshold) || (processorCount() == 0)) {
+    invalidateUserTlb(root);
+    return;
+  }
+
+  InvalidateRangeRequest request{address, pages};
+  ipiCallProcessors(processorsUsing(root), invalidateTlbRangeIpiWorker, &request);
 }
 
 void invalidateTlbRange(void *address, size_t pages) {
@@ -271,9 +324,9 @@ void remapCopiedUserPage(physaddr_t root, void *address, physaddr_t physical,
 
   pte->update(Pte(Pte::Type::kPhysical, physical, permissions, cache).user(true).copied(true));
 
-  // Unlike a new mapping, this replaces one that may be cached on any processor, including ones
-  // that recently left this address space.
-  invalidateTlb(address);
+  // Unlike a new mapping, this replaces one that may be cached on a processor running this address
+  // space.
+  invalidateUserTlb(root, address);
 }
 
 // A copy-on-write mapping only allows writes to pages already copied from its pageset. The record
@@ -322,7 +375,7 @@ void protectUserPages(physaddr_t root, void *address, size_t size, MemoryPermiss
     pte->update(Pte(Pte::Type::kPhysical, physical, applied, cache).user(true).copied(copied));
   }
 
-  invalidateTlbRange(reinterpret_cast<void *>(start), (end - start) / kPageSize);
+  invalidateUserTlbRange(root, reinterpret_cast<void *>(start), (end - start) / kPageSize);
 }
 
 PageTableChange allocateUserPages(physaddr_t root, void *address, size_t size,
@@ -367,8 +420,9 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
   auto start = reinterpret_cast<uintptr_t>(pageAlign(address));
   auto end = alignUp(reinterpret_cast<uintptr_t>(address) + size, kPageSize);
 
-  // Each address costs an IPI that busy-waits for every processor, so above a threshold one full
-  // flush is cheaper than one per page. protectPages makes the same trade.
+  // Each address costs an IPI that busy-waits for every processor running this address space, so
+  // above a threshold one full flush is cheaper than one per page. protectPages makes the same
+  // trade.
   bool batched = ((end - start) / kPageSize) > kTlbFlushThreshold;
 
   // Free a page only after invalidating it. The free list is shared, so a page freed while a stale
@@ -413,7 +467,7 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
         pending.push_back(physical);
       }
     } else {
-      invalidateTlb(page);
+      invalidateUserTlb(root, page);
 
       if (owned) {
         freePage(physical);
@@ -422,7 +476,7 @@ static PageRelease releaseUserPages(physaddr_t root, void *address, size_t size,
   }
 
   if (batched) {
-    invalidateTlb();
+    invalidateUserTlb(root);
 
     for (auto physical : pending) {
       freePage(physical);
@@ -460,7 +514,7 @@ bool unmapUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   }
 
   pte->update(Pte(Pte::Type::kInvalid));
-  invalidateTlb(address);
+  invalidateUserTlb(root, address);
   return true;
 }
 
@@ -480,7 +534,7 @@ bool protectUserPageIf(physaddr_t root, void *address, physaddr_t physical) {
   }
 
   pte->update(Pte(*pte).readOnly());
-  invalidateTlb(address);
+  invalidateUserTlb(root, address);
   return true;
 }
 
@@ -780,8 +834,10 @@ void reservePte(void *address) {
   pte->update(Pte(Pte::Type::kReserved));
 }
 
+// The memory clobber keeps the store publishing the table in the control block ahead of the load;
+// processorsUsing relies on that order.
 void switchPageTables(physaddr_t address) {
-  asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax");
+  asm volatile("mov %0, %%rax; mov %%rax, %%cr3" ::"r"(address) : "rax", "memory");
 }
 
 physaddr_t currentPageDirectory() {

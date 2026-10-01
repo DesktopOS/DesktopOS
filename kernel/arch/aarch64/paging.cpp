@@ -141,6 +141,13 @@ void invalidateTlbRange(void *address, size_t pages) {
                    : "memory");
 }
 
+// TLBI broadcasts in hardware and costs every processor nothing to receive, so user addresses need
+// no narrower path.
+void invalidateUserTlb(physaddr_t, void *address) { invalidateTlb(address); }
+void invalidateUserTlbRange(physaddr_t, void *address, size_t pages) {
+  invalidateTlbRange(address, pages);
+}
+
 // Invalidates a list of addresses that need not be consecutive. As above, the saving is the
 // barriers: each tlbi is a single broadcast instruction, but each dsb waits for every processor in
 // the domain.

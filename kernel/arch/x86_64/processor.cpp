@@ -284,9 +284,22 @@ ProcessorControlBlock *pcb(int number) {
   }
 }
 
-void ipiCall(IpiFunction function, void *context) {
-  // When only one processor is active, call the IPI routine directly.
-  if (NumProcessors <= 1) {
+// Every started processor, as a mask of processor numbers.
+static uint64_t allProcessors() {
+  return (NumProcessors >= 64) ? ~uint64_t{0} : ((uint64_t{1} << NumProcessors) - 1);
+}
+
+// Runs `function` on each processor in `targets`, a mask of processor numbers, and waits for all of
+// them. Every processor is sent the interrupt with the all-processors shorthand; a subset is sent
+// one at a time.
+static void ipiCallOn(uint64_t targets, IpiFunction function, void *context) {
+  auto self = uint64_t{1} << currentPcb()->number;
+  if (!targets) {
+    return;
+  }
+
+  // Only this processor: call the routine directly, at the level the interrupt would run at.
+  if (targets == self) {
     InterruptProtection::Region ipr(Irql::kIpi);
     (*function)(context);
     return;
@@ -303,14 +316,21 @@ void ipiCall(IpiFunction function, void *context) {
   // context.
   auto requester = uint_fast64_t{1} << currentPcb()->number;
 
-  for (uint_fast32_t i = 0; i < NumProcessors; ++i) {
+  auto everyone = targets == allProcessors();
+  for (auto remaining = targets; remaining; remaining &= remaining - 1) {
     ++currentPcb()->ipiOutstandingProcessors;
 
     // Inform the target processor that this processor is requesting an IPI.
-    pcb(i)->ipiRequesters.fetch_or(requester, std::memory_order_release);
+    pcb(__builtin_ctzll(remaining))->ipiRequesters.fetch_or(requester, std::memory_order_release);
   }
 
-  sendIpiToAll(kIpiVector);
+  if (everyone) {
+    sendIpiToAll(kIpiVector);
+  } else {
+    for (auto remaining = targets; remaining; remaining &= remaining - 1) {
+      sendIpi(kIpiVector, pcb(__builtin_ctzll(remaining))->apicId);
+    }
+  }
 
 #ifdef DBG
   // Poll the clock because this wait blocks dispatch-level timers.
@@ -355,6 +375,12 @@ void ipiCall(IpiFunction function, void *context) {
   currentPcb()->ipiFunction = nullptr;
 }
 
+void ipiCall(IpiFunction function, void *context) { ipiCallOn(allProcessors(), function, context); }
+
+void ipiCallProcessors(uint64_t targets, IpiFunction function, void *context) {
+  ipiCallOn(targets & allProcessors(), function, context);
+}
+
 void ipiHandler(TrapFrame *frame) {
   // The requester set is taken all at once rather than rechecked each iteration: it only grows, so
   // a request arriving during the loop is in this batch or the next. Two requesters can coalesce
@@ -371,6 +397,7 @@ void ipiHandler(TrapFrame *frame) {
 
       // Call the function, then tell the requesting processor it is done.
       (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
+      currentPcb()->ipiCalls.fetch_add(1, std::memory_order_relaxed);
       --pcb(i)->ipiOutstandingProcessors;
     }
   }
@@ -406,7 +433,7 @@ ProcessorControlBlock::ProcessorControlBlock(unsigned number)
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
       pageDirectory(0), previousThread(nullptr), quantumStart(0), schedulerDeadline(kNoDeadline),
       sliceExpiredDpc(sliceExpired), idleMicroseconds(0), idleStates{}, idleStateCount(0),
-      shortIdleHistory(0), idleStateEntries{}, idleStateMicroseconds{},
+      shortIdleHistory(0), idleStateEntries{}, idleStateMicroseconds{}, ipiCalls(0),
       runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0), tss(nullptr), ioPortRanges{},
       ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr), number(number), apicId(0) {}
 } // namespace desktop::kernel
