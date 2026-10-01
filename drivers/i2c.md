@@ -150,8 +150,8 @@ laptop on its own.
 
 **Gestures in the compositor.** The compositor reads every touchpad and turns its frames into
 pointer motion, scrolling and clicks; see [Input devices](../services/windows.md#input-devices).
-Still to come: pinch and three-finger swipes, settings for scrolling direction and tapping, and
-smooth scrolling, which needs the window protocol to carry scroll distance in pixels rather than
+Its settings are `system.touchpad`, apart from the mouse's. Still to come: pinch and
+three-finger swipes, and smooth scrolling, which needs the window protocol to carry scroll distance in pixels rather than
 only wheel detents.
 
 **The GPIO interrupt.** A driver for the AMD GPIO controller (`AMDI0030`) that demultiplexes

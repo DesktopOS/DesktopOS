@@ -279,6 +279,26 @@ void testScale() {
   }
   assert(std::abs(run.total.dx - 80) <= 1);
 }
+
+// The speed setting multiplies the motion, and configure applies a change from the next frame.
+void testSpeed() {
+  GestureSettings slow;
+  slow.speed = 0.5;
+  Run run(slow);
+  for (int step = 0; step <= 70; ++step) {
+    run.feed({finger(1, 20 + step * 0.143, 30)});
+  }
+  assert(std::abs(run.total.dx - 20) <= 1);
+
+  GestureSettings fast;
+  fast.speed = 2.0;
+  run.gestures.configure(fast);
+  run.total = {};
+  for (int step = 0; step <= 70; ++step) {
+    run.feed({finger(1, 30 + step * 0.143, 30)});
+  }
+  assert(std::abs(run.total.dx - 80) <= 1);
+}
 } // namespace
 
 int main() {
@@ -295,5 +315,6 @@ int main() {
   testRestingThumb();
   testPalm();
   testScale();
+  testSpeed();
   return 0;
 }

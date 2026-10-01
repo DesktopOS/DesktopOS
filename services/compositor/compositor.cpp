@@ -250,6 +250,104 @@ private:
   std::unique_ptr<desktop::settings::Watcher> watcher_;
 };
 
+// How mice and touchpads behave: system.mouse and system.touchpad, two domains so the two kinds of
+// device are set separately. Read at startup and followed while the compositor runs; the readers
+// ask for the current values with every batch of reports, so a change applies from the next one.
+class InputSettings {
+public:
+  struct Mouse {
+    double speed = 1.0;
+    bool naturalScrolling = false;
+  };
+
+  struct Touchpad {
+    double speed = 1.0;
+    bool tapToClick = true;
+    bool naturalScrolling = true;
+  };
+
+  InputSettings() {
+    mouseStore_ = open("system.mouse");
+    touchpadStore_ = open("system.touchpad");
+    read();
+  }
+
+  const Mouse &mouse() const { return mouse_; }
+  const Touchpad &touchpad() const { return touchpad_; }
+
+  void follow(desktop::base::Executor &executor) {
+    if (mouseStore_) {
+      mouseStore_->subscribe("", [this](std::string_view, const desktop::settings::Value *,
+                                        const desktop::settings::Value *) { read(); });
+      mouseWatcher_ = watch(executor, *mouseStore_, "system.mouse");
+    }
+    if (touchpadStore_) {
+      touchpadStore_->subscribe("", [this](std::string_view, const desktop::settings::Value *,
+                                           const desktop::settings::Value *) { read(); });
+      touchpadWatcher_ = watch(executor, *touchpadStore_, "system.touchpad");
+    }
+  }
+
+private:
+  static std::unique_ptr<desktop::settings::Store> open(const char *domain) {
+    desktop::settings::Diagnostic error;
+    auto store = desktop::settings::domain::open({}, domain, error);
+    if (!store) {
+      desktop::base::logError("Could not read %s (%s); using its defaults.", domain,
+                              error.format().c_str());
+    } else if (!error.message.empty()) {
+      desktop::base::logError("%s was not usable (%s); using its defaults.", domain,
+                              error.format().c_str());
+    }
+    return store;
+  }
+
+  static std::unique_ptr<desktop::settings::Watcher>
+  watch(desktop::base::Executor &executor, desktop::settings::Store &store, const char *domain) {
+    return std::make_unique<desktop::settings::Watcher>(
+        executor, store, desktop::settings::Roots{}, domain,
+        [domain](const desktop::settings::Diagnostic &error) {
+          desktop::base::logError("%s was not applied: %s.", domain, error.format().c_str());
+        });
+  }
+
+  // A value that is absent or of the wrong kind is the default the struct declares, which matches
+  // the schema's.
+  static void number(const desktop::settings::Store *store, const char *key, double &into) {
+    auto *value = store ? store->get(key) : nullptr;
+    if (value && value->isNumber() && std::isfinite(value->asNumber())) {
+      into = value->asNumber();
+    }
+  }
+
+  static void flag(const desktop::settings::Store *store, const char *key, bool &into) {
+    auto *value = store ? store->get(key) : nullptr;
+    if (value && value->isBoolean()) {
+      into = value->asBoolean();
+    }
+  }
+
+  void read() {
+    mouse_ = {};
+    number(mouseStore_.get(), "speed", mouse_.speed);
+    flag(mouseStore_.get(), "naturalScrolling", mouse_.naturalScrolling);
+
+    touchpad_ = {};
+    number(touchpadStore_.get(), "speed", touchpad_.speed);
+    flag(touchpadStore_.get(), "tapToClick", touchpad_.tapToClick);
+    flag(touchpadStore_.get(), "naturalScrolling", touchpad_.naturalScrolling);
+  }
+
+  Mouse mouse_;
+  Touchpad touchpad_;
+  std::unique_ptr<desktop::settings::Store> mouseStore_;
+  std::unique_ptr<desktop::settings::Store> touchpadStore_;
+
+  // Declared after the stores so they are destroyed first.
+  std::unique_ptr<desktop::settings::Watcher> mouseWatcher_;
+  std::unique_ptr<desktop::settings::Watcher> touchpadWatcher_;
+};
+
 // The height the panel's surface is given, in logical units, and taken from the tiled area: the
 // shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
@@ -1966,7 +2064,7 @@ desktop::base::Task probeGpu(desktop::base::Executor &executor) {
 // Follows one pointer and moves the cursor. Its axes are given to the Seat before each batch, since
 // the Seat scales absolute positions by the axes of whichever device reported them.
 desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client &pointer,
-                                Screen &screen) {
+                                Screen &screen, const InputSettings &settings) {
   auto axes = co_await pointer.axesRequest().send();
   if (!axes.ok()) {
     desktop::base::logError("Reading %s's axes failed with %ld.", name.c_str(),
@@ -1979,6 +2077,8 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
   auto height = axes.results().getHeight();
   desktop::base::logInfo("%s is %s in %ux%u.", name.c_str(), absolute ? "absolute" : "relative",
                          width, height);
+  double remainderX = 0;
+  double remainderY = 0;
 
   for (;;) {
     auto request = pointer.readRequest();
@@ -1993,11 +2093,27 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
 
     screen.touched();
     screen.axes(absolute, width, height);
+    const auto &mouse = settings.mouse();
+    auto direction = mouse.naturalScrolling ? -1 : 1;
     for (auto event : received.results().getEvents()) {
-      screen.pointer(static_cast<uint8_t>(event.getMotion()), event.getX(), event.getY(),
+      auto x = event.getX();
+      auto y = event.getY();
+
+      // Speed scales distance moved, so only relative motion; the fraction left over is carried
+      // into the next report so a slow speed still moves.
+      if (event.getMotion() == ::Motion::RELATIVE) {
+        remainderX += x * mouse.speed;
+        remainderY += y * mouse.speed;
+        x = static_cast<int32_t>(remainderX);
+        y = static_cast<int32_t>(remainderY);
+        remainderX -= x;
+        remainderY -= y;
+      }
+
+      screen.pointer(static_cast<uint8_t>(event.getMotion()), x, y,
                      static_cast<uint16_t>(event.getButton()),
-                     static_cast<uint8_t>(event.getAction()), event.getScrollVertical(),
-                     event.getScrollHorizontal());
+                     static_cast<uint8_t>(event.getAction()), direction * event.getScrollVertical(),
+                     direction * event.getScrollHorizontal());
     }
   }
 }
@@ -2036,7 +2152,8 @@ desktop::base::Task coast(std::shared_ptr<desktop::compositor::Gestures> gesture
 
 // Follows one touchpad: its frames become cursor motion, scrolling and clicks through Gestures.
 desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Client &touchpad,
-                                 desktop::base::Executor &executor, Screen &screen) {
+                                 desktop::base::Executor &executor, Screen &screen,
+                                 const InputSettings &settings) {
   auto described = co_await touchpad.describeRequest().send();
   if (!described.ok()) {
     desktop::base::logError("Describing %s failed with %ld.", name.c_str(),
@@ -2054,9 +2171,16 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
                          surface.height, surface.widthMicrometers, surface.heightMicrometers,
                          surface.clickpad ? ", a clickpad" : "");
 
-  desktop::compositor::GestureSettings settings;
-  settings.scale = screen.scale() / 120.0;
-  auto gestures = std::make_shared<desktop::compositor::Gestures>(surface, settings);
+  auto current = [&settings, &screen] {
+    const auto &chosen = settings.touchpad();
+    desktop::compositor::GestureSettings gesture;
+    gesture.scale = screen.scale() / 120.0;
+    gesture.speed = chosen.speed;
+    gesture.tapToClick = chosen.tapToClick;
+    gesture.naturalScrolling = chosen.naturalScrolling;
+    return gesture;
+  };
+  auto gestures = std::make_shared<desktop::compositor::Gestures>(surface, current());
   auto coasting = std::make_shared<bool>(false);
 
   for (;;) {
@@ -2071,7 +2195,7 @@ desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Clien
     }
 
     screen.touched();
-    gestures->rescale(screen.scale() / 120.0);
+    gestures->configure(current());
     for (auto frame : received.results().getFrames()) {
       desktop::compositor::TouchFrame touch;
       touch.time = frame.getTime();
@@ -2123,8 +2247,9 @@ desktop::base::Task readKeyboard(std::string name, desktop::rpc::Keyboard::Clien
 // or a touchpad whose driver is on the system volume and binds after the compositor starts.
 class InputDevices {
 public:
-  InputDevices(desktop::base::Executor &executor, desktop::ChannelHandle devices, Screen &screen)
-      : executor_(executor), screen_(screen),
+  InputDevices(desktop::base::Executor &executor, desktop::ChannelHandle devices, Screen &screen,
+               const InputSettings &settings)
+      : executor_(executor), screen_(screen), settings_(settings),
         transport_(executor, devices, desktop::rpc::DeviceRegistry::kInterfaceId),
         registry_(transport_) {
     transport_.start();
@@ -2187,13 +2312,13 @@ private:
           executor_, opened.handles.device, desktop::rpc::Pointer::kInterfaceId);
       attached->pointer = std::make_unique<desktop::rpc::Pointer::Client>(*attached->transport);
       attached->transport->start();
-      executor_.spawn(readPointer(name, *attached->pointer, screen_));
+      executor_.spawn(readPointer(name, *attached->pointer, screen_, settings_));
     } else if (deviceClass == "touchpad") {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
           executor_, opened.handles.device, desktop::rpc::Touchpad::kInterfaceId);
       attached->touchpad = std::make_unique<desktop::rpc::Touchpad::Client>(*attached->transport);
       attached->transport->start();
-      executor_.spawn(readTouchpad(name, *attached->touchpad, executor_, screen_));
+      executor_.spawn(readTouchpad(name, *attached->touchpad, executor_, screen_, settings_));
     } else {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
           executor_, opened.handles.device, desktop::rpc::Keyboard::kInterfaceId);
@@ -2208,6 +2333,7 @@ private:
 
   desktop::base::Executor &executor_;
   Screen &screen_;
+  const InputSettings &settings_;
   desktop::base::rpc::Client transport_;
   desktop::rpc::DeviceRegistry::Client registry_;
   std::vector<std::string> seen_;
@@ -2394,7 +2520,9 @@ int main(int, char *argv[], char *[]) {
 
   // None is required: a screen with nothing to type at is still a screen, and devices that arrive
   // later are followed as they do.
-  InputDevices input(executor, devices, screen);
+  InputSettings inputSettings;
+  inputSettings.follow(executor);
+  InputDevices input(executor, devices, screen, inputSettings);
   input.follow();
 
   // Brightness keys, from the keyboard or, on some laptops, the firmware, step the brightness.

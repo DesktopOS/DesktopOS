@@ -1,0 +1,30 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Touchpad",
+  "description": "How the compositor reads touchpads: what finger movement, taps and two-finger scrolling do. Mice and pointing sticks have their own settings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "speed": {
+      "type": "number",
+      "title": "Pointer speed",
+      "description": "How far the pointer moves for a given finger movement. 1.0 is the default; 2.0 moves it twice as far. Acceleration still applies, so a quick stroke goes further than a slow one.",
+      "minimum": 0.25,
+      "maximum": 4.0,
+      "default": 1.0,
+      "x-ui-unit": "x"
+    },
+    "tapToClick": {
+      "type": "boolean",
+      "title": "Tap to click",
+      "description": "A quick tap clicks without pressing the touchpad down: one finger for the left button, two for the right, three for the middle.",
+      "default": true
+    },
+    "naturalScrolling": {
+      "type": "boolean",
+      "title": "Natural scrolling",
+      "description": "Content follows your fingers when scrolling with two, as on a touchscreen. Off scrolls the way a mouse wheel turned in the same direction would.",
+      "default": true
+    }
+  }
+}

@@ -303,21 +303,40 @@ A touchpad reports contacts, not motion ([touchpad.capnp](../drivers/touchpad.ca
 windows see a touchpad as a mouse with a wheel. It is tested on the build machine. What it does:
 
 - One finger moves the pointer, measured in millimeters of finger travel: four logical pixels a
-  millimeter while slow, rising with speed to sixteen, times the screen's scale.
-- Two fingers scroll, a wheel detent every 3 mm in either direction. Content follows the fingers
-  (natural scrolling). Fingers that leave the surface still moving at 40 mm/s or more keep it
+  millimeter while slow, rising with speed to sixteen, times the speed setting and the screen's
+  scale.
+- Two fingers scroll, a wheel detent every 3 mm in either direction. With natural scrolling the
+  content follows the fingers; without it they turn the wheel. Fingers that leave the surface still moving at 40 mm/s or more keep it
   scrolling, slowing over about a third of a second, until it stops or a finger lands.
 - Pressing a clickpad is a left click with one finger on the surface, a right click with two and a
   middle click with three. The release is the button that was pressed. While the button is held,
   the finger that moves drags.
-- A tap, every finger up within 180 ms having moved at most 1.5 mm, clicks the same way: one finger
-  left, two right, three middle.
+- With tap to click, a tap, every finger up within 180 ms having moved at most 1.5 mm, clicks the
+  same way: one finger left, two right, three middle.
 - A contact the device marks as not a finger is ignored until it lifts. On a clickpad, a contact
   that lands in the bottom 8 mm is a resting thumb until it travels 2 mm, so it neither turns
   pointing into scrolling nor a left click into a right one.
 
-Natural scrolling and tap to click are fixed on for now; they belong in settings. Windows receive
-whole detents, so slow scrolling moves in steps of one detent.
+Windows receive whole detents, so slow scrolling moves in steps of one detent.
+
+### Mouse and touchpad settings
+
+Mice and touchpads are set separately, in two domains whose schemas are beside the compositor:
+[mouse.json](compositor/mouse.json) is `system.mouse` and [touchpad.json](compositor/touchpad.json)
+is `system.touchpad`. A pointing stick reports as a mouse, so it follows `system.mouse`.
+
+| Key | Default | Meaning |
+|---|---|---|
+| `system.mouse.speed` | 1.0 | Multiplies relative motion; one pixel per count at 1.0 |
+| `system.mouse.naturalScrolling` | false | Reverses the wheel |
+| `system.touchpad.speed` | 1.0 | Multiplies the touchpad's motion, after acceleration |
+| `system.touchpad.tapToClick` | true | Taps click |
+| `system.touchpad.naturalScrolling` | true | Two-finger scrolling moves content with the fingers |
+
+Mouse speed leaves absolute pointers alone, and the fraction of a pixel it leaves is carried into
+the next report, so a slow speed still moves. The Compositor follows both domains with a settings
+watcher and reads the current values with each batch of reports, so a change made in the Settings
+window or with `Settings set` applies from the next report.
 
 ### Blanking when idle
 

@@ -1,0 +1,24 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Mouse",
+  "description": "How the compositor reads mice and pointing sticks. Touchpads have their own settings.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "speed": {
+      "type": "number",
+      "title": "Pointer speed",
+      "description": "How far the pointer moves for a given movement of the mouse or stick. 1.0 moves it one pixel per count the device reports. Tablets and other devices that report a position are not affected.",
+      "minimum": 0.25,
+      "maximum": 4.0,
+      "default": 1.0,
+      "x-ui-unit": "x"
+    },
+    "naturalScrolling": {
+      "type": "boolean",
+      "title": "Natural scrolling",
+      "description": "Reverses the wheel, so content moves the way the wheel's top edge does, as with natural scrolling on a touchpad.",
+      "default": false
+    }
+  }
+}

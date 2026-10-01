@@ -247,8 +247,8 @@ void Gestures::move(double dx, double dy, uint64_t time, GestureOutput &output) 
     }
   }
 
-  remainderX_ += dx * gain * settings_.scale;
-  remainderY_ += dy * gain * settings_.scale;
+  remainderX_ += dx * gain * settings_.speed * settings_.scale;
+  remainderY_ += dy * gain * settings_.speed * settings_.scale;
   auto x = static_cast<int32_t>(remainderX_);
   auto y = static_cast<int32_t>(remainderY_);
   remainderX_ -= x;

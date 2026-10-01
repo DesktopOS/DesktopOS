@@ -60,6 +60,9 @@ struct GestureSettings {
   // share of the screen at every scale.
   double scale = 1.0;
 
+  // A multiplier on pointer motion, system.touchpad.speed.
+  double speed = 1.0;
+
   // Whether a quick touch without movement clicks.
   bool tapToClick = true;
 
@@ -74,8 +77,8 @@ public:
 
   GestureOutput frame(const TouchFrame &frame);
 
-  // The screen's scale changed; see GestureSettings::scale.
-  void rescale(double scale) { settings_.scale = scale; }
+  // The settings or the screen's scale changed. Applies from the next frame.
+  void configure(const GestureSettings &settings) { settings_ = settings; }
 
   // Scrolling that continues after a two-finger flick, slowing to a stop. While `coasting()`, the
   // caller calls `coast` with its own clock every frame or so; a new touch ends it.
