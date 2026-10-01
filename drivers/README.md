@@ -423,6 +423,18 @@ a transfer arriving when all are busy waits for one. `Block.flush` sends Flush w
 the controller reports a volatile write cache, and succeeds at once when it has
 none.
 
+A controller that supports Autonomous Power State Transitions is given a table
+for them after its queues exist, so an idle drive drops to its non-operational
+power states without the driver asking. The choice follows Linux's defaults:
+the deepest non-operational state whose entry and exit latencies total at most
+15 ms is entered after 100 ms idle, and the deepest totalling at most 100 ms
+after a further 2 s. A state whose exit alone takes longer than 100 ms is never
+used. The driver reads the feature back, and the "Took" log line names the
+states in use. A controller that refuses keeps running in its operational state.
+QEMU's controller does not support the feature, so only hardware exercises it.
+The shutdown described below resets the controller, and the table is not given
+again to one brought back during the stopping window.
+
 A watchdog gives up on a command after five to six seconds. A slot whose command
 timed out stays reserved until the controller completes it, since the controller
 may still be writing to its buffer. Nothing aborts or resets a controller that

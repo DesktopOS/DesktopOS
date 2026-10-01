@@ -8,6 +8,7 @@
 #include <pci/pci.h>
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <base/async.h>
 #include <base/channel.h>
@@ -127,6 +128,7 @@ constexpr uint8_t kCreateSubmissionQueue = 0x01;
 constexpr uint8_t kCreateCompletionQueue = 0x05;
 constexpr uint8_t kIdentify = 0x06;
 constexpr uint8_t kSetFeatures = 0x09;
+constexpr uint8_t kGetFeatures = 0x0a;
 constexpr uint8_t kFlush = 0x00;
 constexpr uint8_t kWrite = 0x01;
 constexpr uint8_t kRead = 0x02;
@@ -135,6 +137,25 @@ constexpr uint32_t kIdentifyNamespace = 0x00;
 constexpr uint32_t kIdentifyController = 0x01;
 constexpr uint32_t kIdentifyActiveNamespaces = 0x02;
 constexpr uint32_t kFeatureQueueCount = 0x07;
+constexpr uint32_t kFeatureAutonomousPowerStates = 0x0c;
+
+// Identify Controller fields for power states: the number of states less one, whether autonomous
+// transitions are supported, and the first of 32 descriptors (5.17.2.1, figure 276).
+constexpr size_t kIdentifyPowerStates = 263;
+constexpr size_t kIdentifyAutonomousSupport = 265;
+constexpr size_t kIdentifyPowerStateDescriptors = 2048;
+constexpr size_t kPowerStateDescriptorSize = 32;
+constexpr size_t kPowerStateLimit = 32;
+constexpr uint8_t kPowerStateNonOperational = 1u << 1;
+
+// How autonomous transitions are chosen, as Linux's defaults choose them: a non-operational state
+// whose entry and exit together take at most kQuickStateLatency is entered after kQuickIdle; one
+// taking at most kSlowStateLatency after kSlowIdle. One of each at most, the deepest qualifying,
+// and none whose exit alone exceeds kSlowStateLatency. Latencies in µs, idle times in ms.
+constexpr uint32_t kQuickStateLatency = 15 * 1000;
+constexpr uint32_t kSlowStateLatency = 100 * 1000;
+constexpr uint32_t kQuickIdle = 100;
+constexpr uint32_t kSlowIdle = 2000;
 
 // The one I/O queue pair's identifier, and the interrupt vector its completions raise, which is the
 // admin queue's too: the driver programs one message.
@@ -277,6 +298,62 @@ private:
   uint8_t *base_ = nullptr;
 };
 
+// The Autonomous Power State Transition feature's data: for each power state, the state to move to
+// after the drive has been idle in it for a time (5.27.1.6). A zero entry never moves.
+struct PowerStatePlan {
+  std::array<uint64_t, kPowerStateLimit> table{};
+
+  // The states chosen, for the log, such as "PS3 after 100 ms, PS4 after 2000 ms".
+  std::string summary;
+};
+
+// Plans transitions from an Identify Controller structure, or returns false if the controller does
+// not support them or has no state worth entering.
+bool planPowerStates(const uint8_t *identify, PowerStatePlan &plan) {
+  if (!(identify[kIdentifyAutonomousSupport] & 1)) {
+    return false;
+  }
+
+  // Deepest first, so each state's entry names the shallowest chosen state below it.
+  uint64_t target = 0;
+  unsigned chosen = 0;
+  for (int state = identify[kIdentifyPowerStates]; state >= 0; --state) {
+    plan.table[state] = target;
+
+    const auto *descriptor =
+        identify + kIdentifyPowerStateDescriptors + state * kPowerStateDescriptorSize;
+    if (!(descriptor[3] & kPowerStateNonOperational)) {
+      continue;
+    }
+
+    uint32_t entry = 0;
+    uint32_t exit = 0;
+    memcpy(&entry, descriptor + 4, sizeof(entry));
+    memcpy(&exit, descriptor + 8, sizeof(exit));
+    if (exit > kSlowStateLatency) {
+      continue;
+    }
+
+    auto latency = uint64_t{entry} + exit;
+    uint32_t idle = 0;
+    if ((latency <= kQuickStateLatency) && !(chosen & 1)) {
+      idle = kQuickIdle;
+      chosen |= 1 | 2;
+    } else if ((latency <= kSlowStateLatency) && !(chosen & 2)) {
+      idle = kSlowIdle;
+      chosen |= 2;
+    } else {
+      continue;
+    }
+
+    target = (uint64_t{idle} << 8) | (static_cast<uint64_t>(state) << 3);
+    plan.summary = "PS" + std::to_string(state) + " after " + std::to_string(idle) + " ms" +
+                   (plan.summary.empty() ? "" : ", ") + plan.summary;
+  }
+
+  return target != 0;
+}
+
 // An ASCII field of an identify structure, padded with spaces, as text.
 std::string identifyText(const uint8_t *at, size_t length) {
   std::string text(reinterpret_cast<const char *>(at), length);
@@ -392,10 +469,11 @@ public:
         std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), devices_);
     providerServer_->start();
 
-    base::logInfo("Took %s: NVMe %u.%u %s, namespace %u of %llu blocks of %u bytes%s.",
+    base::logInfo("Took %s: NVMe %u.%u %s, namespace %u of %llu blocks of %u bytes%s%s%s.",
                   name_.c_str(), version_ >> 16, (version_ >> 8) & 0xff, model_.c_str(),
                   namespaceId_, static_cast<unsigned long long>(capacity_), blockSize_,
-                  volatileCache_ ? ", write cache" : "");
+                  volatileCache_ ? ", write cache" : "", autonomousPowerStates_ ? ", idle to " : "",
+                  autonomousPowerStates_ ? powerStates_.summary.c_str() : "");
 
     context.handles.provider = pair.second.release();
     context.reply();
@@ -595,6 +673,7 @@ private:
     }
 
     model_ = identifyText(identify + 24, 40);
+    autonomousPowerStates_ = planPowerStates(identify, powerStates_);
     maximumTransfer_ = identify[77] ? (kPageSize << identify[77]) : 0;
     volatileCache_ = identify[525] & 1;
 
@@ -649,6 +728,10 @@ private:
       co_return false;
     }
 
+    if (autonomousPowerStates_) {
+      autonomousPowerStates_ = co_await enableAutonomousPowerStates();
+    }
+
     auto slots =
         std::min<size_t>({kMaxSlots, queueSize_ - 1u, (kDmaPoolSize - kPayloadOffset) / kSlotSize});
     slots_.resize(slots);
@@ -691,6 +774,35 @@ private:
     write32(registers_, kConfiguration,
             kConfigurationEnable | kConfigurationSubmissionEntry | kConfigurationCompletionEntry);
     co_return co_await waitReady(true, reason);
+  }
+
+  // Lets the drive drop to the planned low-power states on its own when idle. Not required to run,
+  // so a refusal is logged and the drive stays in its operational state. Returns whether the drive
+  // is using them.
+  base::Async<bool> enableAutonomousPowerStates() {
+    auto *buffer = pool_ + kIdentifyOffset;
+    memcpy(buffer, powerStates_.table.data(), sizeof(powerStates_.table));
+
+    Command command{};
+    command.dword0 = kSetFeatures;
+    command.dword10 = kFeatureAutonomousPowerStates;
+    command.dword11 = 1;
+    const char *reason = nullptr;
+    if (!co_await admin(command, "enable autonomous power states", reason)) {
+      base::logInfo("%s declined autonomous power states.", name_.c_str());
+      co_return false;
+    }
+
+    // Read back, since a controller may accept the command and keep its own setting.
+    command = {};
+    command.dword0 = kGetFeatures;
+    command.dword10 = kFeatureAutonomousPowerStates;
+    if (!co_await admin(command, "read autonomous power states", reason) ||
+        !(adminPending_.result & 1)) {
+      base::logInfo("%s did not keep autonomous power states enabled.", name_.c_str());
+      co_return false;
+    }
+    co_return true;
   }
 
   // Asks for one I/O queue pair and creates it, physically contiguous, completions on vector 0.
@@ -1233,6 +1345,10 @@ private:
   bool announced_ = false;
   uint64_t commands_ = 0;
   std::string model_;
+
+  // The transitions planned from Identify Controller, and whether the controller is using them.
+  PowerStatePlan powerStates_;
+  bool autonomousPowerStates_ = false;
   uint32_t namespaceId_ = 0;
   uint64_t capacity_ = 0;
   uint32_t blockSize_ = 0;
