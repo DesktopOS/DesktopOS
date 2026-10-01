@@ -8,6 +8,7 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <cerrno>
 #include <cstdio>
@@ -47,8 +48,7 @@ bool writeAll(const unsigned char *data, size_t length) {
 }
 
 desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &result) {
-  auto bootstrap = desktop::base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
+  if (!desktop::base::bootstrapChannel().isValid()) {
     fprintf(stderr, "logview: no service registry is available.\n");
     result = 1;
     executor.stop();
@@ -57,21 +57,13 @@ desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &res
 
   desktop::ChannelHandle found;
   {
-    desktop::base::rpc::Client transport(executor, bootstrap,
-                                         desktop::rpc::ServiceRegistry::kInterfaceId);
-    desktop::rpc::ServiceRegistry::Client registry(transport);
-    transport.start();
-
-    auto request = registry.openRequest();
-    request.setName("logger");
-    auto opened = co_await request.send();
+    auto opened = co_await desktop::base::openService(executor, "logger");
     if (opened.ok()) {
       found = opened.handles.service;
     } else {
       fprintf(stderr, "logview: opening Logger failed (%ld).\n",
               static_cast<long>(opened.status()));
     }
-    transport.stop();
   }
 
   if (!found.isValid()) {

@@ -7,6 +7,7 @@
 #include <base/files.h>
 #include <base/handle.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/timer.h>
@@ -347,20 +348,12 @@ public:
   base::Task run() {
     takeForeground();
 
-    auto bootstrap = base::bootstrapChannel();
-    if (!bootstrap.isValid()) {
+    if (!base::bootstrapChannel().isValid()) {
       failAll(127);
       co_return;
     }
 
-    base::rpc::Client registryTransport(executor_, bootstrap, rpc::ServiceRegistry::kInterfaceId);
-    rpc::ServiceRegistry::Client registry(registryTransport);
-    registryTransport.start();
-
-    auto open = registry.openRequest();
-    open.setName("loader");
-    auto opened = co_await open.send();
-    registryTransport.stop();
+    auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       failAll(127);
       co_return;

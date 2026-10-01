@@ -15,9 +15,7 @@
 namespace desktop::drivers {
 // For drivers whose device's description is partly elsewhere than what the Device Manager passes:
 // in the ACPI namespace, or in another device the firmware connects it to. Each opens the device
-// registry through the bootstrap channel, one call at a time, since two clients on one channel
-// would take each other's replies. A process has one executor, and the first one passed is the one
-// the calls are serialized on.
+// registry for itself.
 
 // A channel speaking Acpi (services/acpi/acpi.capnp), opened as `firmware/0`, or an invalid channel
 // on a machine without ACPI or a process without a bootstrap channel.

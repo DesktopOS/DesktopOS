@@ -11,6 +11,7 @@
 #include <base/files.h>
 #include <base/handle.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/spawn.h>
@@ -176,22 +177,7 @@ std::map<uint64_t, Child> &children() {
 // Sends the launch request, a single message once the streams are ready.
 base::Task launch(base::Executor &executor, const SpawnRequest &request,
                   const ChannelHandle streams[3], ProcessHandle &process, int &error) {
-  auto bootstrap = base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
-    error = ENOSYS;
-    executor.stop();
-    co_return;
-  }
-
-  base::rpc::Client registryTransport(executor, bootstrap,
-                                      ::desktop::rpc::ServiceRegistry::kInterfaceId);
-  ::desktop::rpc::ServiceRegistry::Client registry(registryTransport);
-  registryTransport.start();
-
-  auto open = registry.openRequest();
-  open.setName("loader");
-  auto opened = co_await open.send();
-  registryTransport.stop();
+  auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
     error = ENOSYS;
     executor.stop();

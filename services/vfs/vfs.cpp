@@ -17,6 +17,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
@@ -295,9 +296,9 @@ private:
 
 class Namespace : public rpc::Vfs::Service {
 public:
-  Namespace(base::Executor &executor, ChannelHandle bootstrap)
+  Namespace(base::Executor &executor, ChannelHandle registry)
       : executor_(executor),
-        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -1212,7 +1213,8 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::vfs::Namespace tree(executor, bootstrap);
+  auto registryChannel = desktop::base::connectRegistry();
+  desktop::vfs::Namespace tree(executor, registryChannel.handle());
 
   try {
     // Assemble first, then serve, on the one executor, as every service below this one does. The

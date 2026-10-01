@@ -8,6 +8,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/futex.h>
 #include <base/vmar.h>
@@ -177,24 +178,15 @@ desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channe
 // the accelerator of `display/0`.
 desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnly, bool &okay,
                             Completion &done) {
-  auto bootstrap = desktop::base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
+  if (!desktop::base::bootstrapChannel().isValid()) {
     done.signal();
     co_return;
   }
 
-  desktop::base::rpc::Client registryTransport(gpu.executor, bootstrap,
-                                               desktop::rpc::ServiceRegistry::kInterfaceId);
-  desktop::rpc::ServiceRegistry::Client registry(registryTransport);
-  registryTransport.start();
-
-  auto openDevices = registry.openRequest();
-  openDevices.setName("devices");
-  auto devices = co_await openDevices.send();
+  auto devices = co_await desktop::base::openService(gpu.executor, "devices");
   if (!devices.ok()) {
     desktop::base::logWarning("Opening the device registry for GPU access failed with %ld.",
                               static_cast<long>(devices.status()));
-    registryTransport.stop();
     done.signal();
     co_return;
   }
@@ -253,7 +245,6 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
   }
 
   devicesTransport.stop();
-  registryTransport.stop();
   done.signal();
 }
 

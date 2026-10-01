@@ -663,20 +663,27 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
 class LoaderService;
 
-// One program's view of the service registry.
+// One program's view of the service registry, on its bootstrap channel or on a channel it passed to
+// connect.
 //
 // Each registry channel belongs to exactly one process (the loader kept the other end when creating
-// it), so this is where calls become attributable. The work is done by LoaderService; this adds
-// which session asked, which the message itself cannot say.
+// it, and a connected one arrived over a channel that already belonged to it), so this is where
+// calls become attributable. The work is done by LoaderService; this adds which session asked,
+// which the message itself cannot say.
 class SessionRegistry final : public desktop::rpc::ServiceRegistry::Service {
 public:
-  SessionRegistry(LoaderService &loader, uint64_t session) : loader_(loader), session_(session) {}
+  SessionRegistry(LoaderService &loader, uint64_t session, bool bootstrap)
+      : loader_(loader), session_(session), bootstrap_(bootstrap) {}
 
   desktop::base::rpc::Handled open(OpenContext context) override;
+  desktop::base::rpc::Handled connect(ConnectContext context) override;
 
 private:
   LoaderService &loader_;
   const uint64_t session_;
+
+  // The bootstrap channel only connects; see service_registry.capnp.
+  const bool bootstrap_;
 };
 
 // One program's view of the Loader interface.
@@ -968,7 +975,7 @@ public:
 
       // The program can now make registry requests. Starting the server after the process is fine,
       // since the channel queues whatever arrives before it is read.
-      session->registry = std::make_unique<SessionRegistry>(*this, session->id);
+      session->registry = std::make_unique<SessionRegistry>(*this, session->id, true);
       session->server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
           executor_, session->channel.handle(), *session->registry);
       session->server->start();
@@ -993,6 +1000,21 @@ public:
       desktop::base::logError("Starting %s failed: %s.", name, thrown.what());
       return nullptr;
     }
+  }
+
+  // Serves the registry for `session` on a channel the program passed to connect. Kept apart from
+  // the session, since the program closes it as soon as its open is answered, and it ends with the
+  // process in no particular order relative to the session.
+  void connectRegistry(uint64_t session, desktop::ChannelHandle channel) {
+    sweep();
+
+    Registry registry;
+    registry.channel = desktop::base::Channel{desktop::base::ChannelRef(channel)};
+    registry.service = std::make_unique<SessionRegistry>(*this, session, false);
+    registry.server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
+        executor_, registry.channel.handle(), *registry.service);
+    registry.server->start();
+    registries_.push_back(std::move(registry));
   }
 
   desktop::base::rpc::Handled openService(uint64_t session,
@@ -1989,6 +2011,9 @@ private:
     std::erase_if(local_,
                   [](const Connection &connection) { return connection.server->finished(); });
 
+    std::erase_if(registries_,
+                  [](const Registry &registry) { return registry.server->finished(); });
+
     std::erase_if(sessions_, [](const std::unique_ptr<Session> &session) {
       if (!session->ended || !session->server->finished()) {
         return false;
@@ -2012,6 +2037,13 @@ private:
     desktop::base::Channel channel;
     std::unique_ptr<ConnectionLoader> service;
     std::unique_ptr<desktop::rpc::Loader::Server> server;
+  };
+
+  // One registry connection from connect, laid out like Connection for the same reasons.
+  struct Registry {
+    desktop::base::Channel channel;
+    std::unique_ptr<SessionRegistry> service;
+    std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
   };
 
   desktop::base::Executor &executor_;
@@ -2040,12 +2072,23 @@ private:
   // Connections to the loader's own Loader interface, kept here since nothing else owns them.
   // Collected when their loops end, which happens when the process that opened them exits.
   std::vector<Connection> local_;
+  std::vector<Registry> registries_;
 };
 
 // Defined out of line because each forwards to the loader with a session attached. None is a
 // coroutine; the functions they hand the context to are.
 desktop::base::rpc::Handled SessionRegistry::open(OpenContext context) {
+  if (bootstrap_) {
+    context.fail(SystemCallError::kAccess);
+    return {};
+  }
+
   return loader_.openService(session_, std::move(context));
+}
+
+desktop::base::rpc::Handled SessionRegistry::connect(ConnectContext context) {
+  loader_.connectRegistry(session_, context.paramHandles.registry);
+  co_return;
 }
 
 desktop::base::rpc::Handled ConnectionLoader::launch(LaunchContext context) {

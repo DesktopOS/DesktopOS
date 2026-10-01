@@ -11,6 +11,7 @@
 #include <base/module.h>
 #include <base/objects.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/tls.h>
 #include <dlfcn.h>
@@ -420,22 +421,7 @@ struct Placed {
 // hold a connection for every process that ever called dlopen. The cost is one extra round trip per
 // dlopen.
 Async<ChannelHandle> reachLoader(Executor &executor, SystemCallError &status) {
-  auto bootstrap = bootstrapChannel();
-  if (!bootstrap.isValid()) {
-    status = SystemCallError::kNoCall;
-    co_return ChannelHandle();
-  }
-
-  rpc::Client transport(executor, bootstrap, ::desktop::rpc::ServiceRegistry::kInterfaceId);
-  ::desktop::rpc::ServiceRegistry::Client registry(transport);
-  transport.start();
-
-  auto request = registry.openRequest();
-  request.setName("loader");
-
-  auto opened = co_await request.send();
-  transport.stop();
-
+  auto opened = co_await openService(executor, "loader");
   if (!opened.ok()) {
     status = opened.status();
     co_return ChannelHandle();

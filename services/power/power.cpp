@@ -12,6 +12,7 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/system.h>
 #include <base/system/system.h>
 #include <base/timer.h>
@@ -104,9 +105,9 @@ public:
 
 class PowerImplementation : public rpc::Power::Service {
 public:
-  PowerImplementation(base::Executor &executor, ChannelHandle bootstrap)
+  PowerImplementation(base::Executor &executor, ChannelHandle registry)
       : executor_(executor),
-        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
     Executor = &executor;
@@ -623,8 +624,10 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
+  auto registryChannel = desktop::base::connectRegistry();
+
   try {
-    desktop::power::PowerImplementation service(executor, bootstrap);
+    desktop::power::PowerImplementation service(executor, registryChannel.handle());
     desktop::power::ProviderImplementation provided(executor, service);
     desktop::rpc::Provider::Server server(executor, provider, provided);
     server.start();

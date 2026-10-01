@@ -2,6 +2,7 @@
 #include <algorithm>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/timer.h>
 #include <cstdio>
@@ -105,12 +106,6 @@ public:
     executor_.spawn(input());
     executor_.spawn(configure());
     executor_.spawn(clock());
-
-    // Opened here rather than after the first frame, although starting the power service would be
-    // better deferred until the desktop is drawn. Every service open builds an RPC client on the
-    // single bootstrap channel, and two reading it at once take each other's replies, so this must
-    // happen while nothing else is opening anything. The window above is already open, and the
-    // power menu cannot be requested until the bar is drawn.
     executor_.spawn(power());
   }
 
@@ -135,14 +130,7 @@ private:
   };
   base::Task launch(std::string name) {
     Work held(*this);
-    base::rpc::Client registryTransport(executor_, base::bootstrapChannel(),
-                                        rpc::ServiceRegistry::kInterfaceId);
-    rpc::ServiceRegistry::Client registry(registryTransport);
-    registryTransport.start();
-    auto open = registry.openRequest();
-    open.setName("loader");
-    auto opened = co_await open.send();
-    registryTransport.stop();
+    auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
       status_ = "Loader unavailable";
       invalidate();
@@ -237,15 +225,7 @@ private:
 
     powerReached_ = true;
 
-    base::rpc::Client registryTransport(executor_, base::bootstrapChannel(),
-                                        rpc::ServiceRegistry::kInterfaceId);
-    rpc::ServiceRegistry::Client registry(registryTransport);
-    registryTransport.start();
-
-    auto open = registry.openRequest();
-    open.setName("power");
-    auto opened = co_await open.send();
-    registryTransport.stop();
+    auto opened = co_await base::openService(executor_, "power");
 
     if (!opened.ok()) {
       base::logError("Could not reach the power service (%ld).",
@@ -301,8 +281,6 @@ private:
       invalidate();
     }
 
-    // After the power service, since opening one after the other is what keeps the two from
-    // sharing the bootstrap channel at once; see start().
     if (co_await reachCompositor()) {
       executor_.spawn(followBrightness());
     }
@@ -347,14 +325,7 @@ private:
   // The compositor, which owns the brightness, opened once. The window library keeps its own
   // connection to itself.
   base::Async<bool> reachCompositor() {
-    base::rpc::Client registryTransport(executor_, base::bootstrapChannel(),
-                                        rpc::ServiceRegistry::kInterfaceId);
-    rpc::ServiceRegistry::Client registry(registryTransport);
-    registryTransport.start();
-    auto open = registry.openRequest();
-    open.setName("windows");
-    auto opened = co_await open.send();
-    registryTransport.stop();
+    auto opened = co_await base::openService(executor_, "windows");
     if (!opened.ok()) {
       base::logError("Could not reach the compositor for the brightness (%ld).",
                      static_cast<long>(opened.status()));

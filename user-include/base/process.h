@@ -61,6 +61,9 @@ inline constexpr uintptr_t kAuxStandardError = 0x1006;
 //
 // The first process gets an invalid handle: the kernel starts it with system authority but no
 // channel, so it builds its communication from the reserved handles instead.
+//
+// Never read: it only accepts ServiceRegistry.connect, which does not reply. Use
+// <base/registry.h>, which connects a private channel for each caller.
 Export ChannelHandle bootstrapChannel();
 
 // The channel a service answers on, or an invalid handle for a program that is not a service.

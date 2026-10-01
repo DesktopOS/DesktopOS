@@ -4,12 +4,23 @@ using Rpc = import "/base/rpc/desktop.capnp";
 
 # What every process is created holding, and so the whole of what it may reach. A process given no
 # channel can ask for nothing; a process given this can ask for what its manifests declared.
+#
+# The channel a process is created holding, its bootstrap channel, only accepts `connect`, which
+# never replies, so nothing in the process reads it. Everything else is asked on a channel from
+# `connect`. A channel end has one queue, and two readers in one process (a coroutine waiting on an
+# open while a library opens the Logger on another executor, say) would each take the other's
+# replies. `base::openService` and `base::connectRegistry` in <base/registry.h> do this.
 interface ServiceRegistry {
-  # Each caller gets its own channel rather than sharing one the service has: a channel end is one
-  # endpoint, and two callers sharing it would read each other's replies. It also lets a service
-  # tell callers apart: the kernel attests only which channel a message arrived on, so the channel
-  # is the caller's identity.
+  # Each caller gets its own channel rather than sharing one the service has, for the same reason as
+  # above. It also lets a service tell callers apart: the kernel attests only which channel a
+  # message arrived on, so the channel is the caller's identity.
+  #
+  # Refused on the bootstrap channel with kAccess.
   open @0 (name :Text) -> (service :UInt32 $Rpc.handle(channel));
+
+  # Serves this interface on `registry` too, for the same program. The caller keeps the other end
+  # and reads its replies there; closing it ends the connection.
+  connect @1 (registry :UInt32 $Rpc.handle(channel)) -> () $Rpc.oneWay;
 }
 
 # Called by the Loader when someone opens one of a service's names.

@@ -16,6 +16,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
@@ -474,14 +475,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
                              int argc, char **argv, char **envp, desktop::base::Process &child,
                              int &result, const bool &stopping) {
   using namespace desktop;
-  base::rpc::Client registryTransport(executor, base::bootstrapChannel(),
-                                      rpc::ServiceRegistry::kInterfaceId);
-  rpc::ServiceRegistry::Client registry(registryTransport);
-  registryTransport.start();
-  auto open = registry.openRequest();
-  open.setName("loader");
-  auto opened = co_await open.send();
-  registryTransport.stop();
+  auto opened = co_await base::openService(executor, "loader");
   if (stopping) {
     if (opened.ok()) {
       desktop::base::handleClose(opened.handles.service);

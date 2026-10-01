@@ -16,6 +16,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system.h>
@@ -1409,7 +1410,8 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  Manager manager(executor, system, bootstrap);
+  auto registryChannel = desktop::base::connectRegistry();
+  Manager manager(executor, system, registryChannel.handle());
 
   try {
     auto archive = mapRead(desktop::base::PagesetRef::bootArchive());

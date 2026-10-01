@@ -1,0 +1,78 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Service registry connections
+ *   Desktop C++ Base Library
+ **********************************************************/
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/rpc/message.h>
+#include <capnp/message.h>
+#include <exception>
+#include <service_registry.capnp.h>
+
+namespace desktop::base {
+
+Channel connectRegistry() {
+  auto bootstrap = bootstrapChannel();
+  if (!bootstrap.isValid()) {
+    return {};
+  }
+
+  ChannelPair pair;
+  try {
+    pair = Channel::create();
+  } catch (const std::exception &) {
+    return {};
+  }
+
+  capnp::MallocMessageBuilder builder;
+  ::desktop::rpc::ServiceRegistry::ConnectParamsHandles carried;
+  carried.registry = pair.second.handle();
+
+  Handle handles[::desktop::rpc::ServiceRegistry::ConnectParamsHandles::kCount];
+  size_t count = 0;
+  carried.put(builder.initRoot<::ServiceRegistry::ConnectParams>(), handles, count);
+
+  rpc::MessageHeader header = {};
+  header.magic = rpc::kMagic;
+  header.interfaceId = ::desktop::rpc::ServiceRegistry::kInterfaceId;
+  header.ordinal = static_cast<uint16_t>(::desktop::rpc::ServiceRegistry::Method::kConnect);
+  header.kind = rpc::MessageKind::kOneWay;
+  header.flags = rpc::MessageFlags::kNone;
+
+  // The far end moves only if the write succeeds; otherwise it is still this process's to close.
+  if (rpc::send(bootstrap, header, builder, handles, count) != SystemCallError::kSuccess) {
+    return {};
+  }
+
+  pair.second.release();
+  return std::move(pair.first);
+}
+
+Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &executor,
+                                                                 const char *name) {
+  using ::desktop::rpc::ServiceRegistry;
+
+  auto channel = connectRegistry();
+  if (!channel.valid()) {
+    co_return ServiceRegistry::makeOpenResponse(
+        rpc::Client::Result(rpc::Message(), SystemCallError::kNoCall));
+  }
+
+  // Declared after the channel, so the client is destroyed first and its reader sees the channel
+  // close rather than outliving it.
+  rpc::Client transport(executor, channel.handle(), ServiceRegistry::kInterfaceId);
+  ServiceRegistry::Client registry(transport);
+  transport.start();
+
+  auto request = registry.openRequest();
+  request.setName(name);
+
+  auto opened = co_await request.send();
+  transport.stop();
+  co_return opened;
+}
+} // namespace desktop::base

@@ -10,6 +10,7 @@
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/process.h>
@@ -119,9 +120,9 @@ uint64_t uncharged(const Processors &processors, uint64_t id) {
 
 class StatsImplementation : public rpc::Stats::Service {
 public:
-  StatsImplementation(base::Executor &executor, ChannelHandle bootstrap)
+  StatsImplementation(base::Executor &executor, ChannelHandle registry)
       : executor_(executor),
-        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -529,8 +530,10 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
+  auto registryChannel = desktop::base::connectRegistry();
+
   try {
-    desktop::stats::StatsImplementation service(executor, bootstrap);
+    desktop::stats::StatsImplementation service(executor, registryChannel.handle());
     desktop::stats::ProviderImplementation provided(executor, service);
     desktop::rpc::Provider::Server server(executor, provider, provided);
     server.start();

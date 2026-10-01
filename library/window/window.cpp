@@ -10,6 +10,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/vmar.h>
 #include <exception>
@@ -103,28 +104,14 @@ base::Async<bool> Window::open(const char *title, Role role) {
     co_return false;
   }
   stopped_ = false;
-  auto bootstrap = base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
+  if (!base::bootstrapChannel().isValid()) {
     base::logWarning("No bootstrap channel; cannot reach the compositor.");
     co_return false;
   }
 
   desktop::ChannelHandle compositor;
-
-  {
-    base::rpc::Client transport(executor_, bootstrap, desktop::rpc::ServiceRegistry::kInterfaceId);
-    desktop::rpc::ServiceRegistry::Client registry(transport);
-    transport.start();
-
-    auto request = registry.openRequest();
-    request.setName("windows");
-
-    auto opened = co_await request.send();
-    if (opened.ok()) {
-      compositor = opened.handles.service;
-    }
-
-    transport.stop();
+  if (auto opened = co_await base::openService(executor_, "windows"); opened.ok()) {
+    compositor = opened.handles.service;
   }
 
   if (!compositor.isValid()) {

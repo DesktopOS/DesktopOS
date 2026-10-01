@@ -8,6 +8,7 @@
 #include "firmware.h"
 
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/time.h>
 #include <base/timer.h>
@@ -21,11 +22,6 @@ namespace {
 // How often a device not yet bound is looked for again.
 constexpr uint64_t kRetryInterval = 250 * 1000;
 
-base::AsyncMutex &bootstrapLock(base::Executor &executor) {
-  static base::AsyncMutex lock(executor);
-  return lock;
-}
-
 uint64_t now() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
@@ -33,21 +29,9 @@ uint64_t now() {
   return seconds * 1000000 + nanoseconds / 1000;
 }
 
-// The device registry, opened through the bootstrap channel. The caller holds the lock.
+// The device registry.
 base::Async<base::Channel> openRegistry(base::Executor &executor) {
-  auto bootstrap = base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
-    co_return base::Channel();
-  }
-
-  base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
-  rpc::ServiceRegistry::Client registry(transport);
-  transport.start();
-
-  auto request = registry.openRequest();
-  request.setName("devices");
-  auto opened = co_await request.send();
-  transport.stop();
+  auto opened = co_await base::openService(executor, "devices");
   if (!opened.ok()) {
     co_return base::Channel();
   }
@@ -67,7 +51,6 @@ base::Async<base::Channel> open(rpc::DeviceRegistry::Client &registry, const std
 } // namespace
 
 base::Async<base::Channel> openFirmware(base::Executor &executor) {
-  auto held = co_await bootstrapLock(executor).lock();
   auto devices = co_await openRegistry(executor);
   if (!devices.valid()) {
     co_return base::Channel();
@@ -83,11 +66,7 @@ base::Async<base::Channel> openFirmware(base::Executor &executor) {
 
 base::Async<base::Channel> openByFirmwareName(base::Executor &executor, std::string deviceClass,
                                               std::string firmwareName, uint64_t patience) {
-  base::Channel devices;
-  {
-    auto held = co_await bootstrapLock(executor).lock();
-    devices = co_await openRegistry(executor);
-  }
+  auto devices = co_await openRegistry(executor);
   if (!devices.valid()) {
     co_return base::Channel();
   }

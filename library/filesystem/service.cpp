@@ -12,6 +12,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
@@ -46,10 +47,9 @@ namespace {
 
 class Mounter : public rpc::FileSystem::Service {
 public:
-  Mounter(base::Executor &executor, ChannelHandle bootstrap,
-          const std::function<std::unique_ptr<Format>()> &make)
-      : executor_(executor),
-        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
+  Mounter(base::Executor &executor, const std::function<std::unique_ptr<Format>()> &make)
+      : executor_(executor), registryChannel_(base::connectRegistry()),
+        registryTransport_(executor, registryChannel_.handle(), rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_), make_(make) {
     registryTransport_.start();
   }
@@ -309,6 +309,9 @@ private:
   }
 
   base::Executor &executor_;
+
+  // Declared before the client reading it, so it is closed after the client is gone.
+  base::Channel registryChannel_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::function<std::unique_ptr<Format>()> make_;
@@ -356,7 +359,7 @@ int serve(const char *what, const std::function<std::unique_ptr<Format>()> &make
     return 1;
   }
 
-  Mounter mounter(executor, bootstrap, make);
+  Mounter mounter(executor, make);
 
   try {
     // Reaching the partition layer first and answering afterwards, on the one executor, as the

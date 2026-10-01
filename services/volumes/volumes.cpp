@@ -13,6 +13,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
@@ -336,9 +337,9 @@ private:
 
 class Registry : public rpc::VolumeRegistry::Service {
 public:
-  Registry(base::Executor &executor, ChannelHandle bootstrap)
+  Registry(base::Executor &executor, ChannelHandle registry)
       : executor_(executor),
-        registryTransport_(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -916,7 +917,8 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::volumes::Registry registry(executor, bootstrap);
+  auto registryChannel = desktop::base::connectRegistry();
+  desktop::volumes::Registry registry(executor, registryChannel.handle());
 
   try {
     // Read the tables first, then serve, on the one executor, as the Device Manager enumerates

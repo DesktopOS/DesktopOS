@@ -30,6 +30,7 @@ base_cpp_library = static_library(
     'spawn.cpp',
     'stats.cpp',
     'power.cpp',
+    'registry.cpp',
     'vfs.cpp',
   ),
   # The interface headers include the generated calls.h, so it must be generated first.

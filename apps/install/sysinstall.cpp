@@ -13,6 +13,7 @@
 #include <base/handle.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/vmar.h>
 #include <block.capnp.h>
@@ -197,14 +198,14 @@ public:
   explicit Services(desktop::base::Executor &executor) : executor_(executor) {}
 
   desktop::base::Async<bool> connect() {
-    auto bootstrap = desktop::base::bootstrapChannel();
-    if (!bootstrap.isValid()) {
+    registryChannel_ = desktop::base::connectRegistry();
+    if (!registryChannel_.valid()) {
       fprintf(stderr, "sysinstall: started without a channel to the services.\n");
       co_return false;
     }
 
     registryTransport_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, bootstrap, desktop::rpc::ServiceRegistry::kInterfaceId);
+        executor_, registryChannel_.handle(), desktop::rpc::ServiceRegistry::kInterfaceId);
     registry_ = std::make_unique<desktop::rpc::ServiceRegistry::Client>(*registryTransport_);
     registryTransport_->start();
 
@@ -245,6 +246,7 @@ private:
   }
 
   desktop::base::Executor &executor_;
+  desktop::base::Channel registryChannel_;
   std::unique_ptr<desktop::base::rpc::Client> registryTransport_;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Client> registry_;
   desktop::base::Channel volumesChannel_;

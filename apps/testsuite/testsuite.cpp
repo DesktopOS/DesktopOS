@@ -32,6 +32,7 @@
 #include <base/vfs.h>
 // For the declaration of main. A program cannot simply define one; see the comment there.
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/envelope.h>
 #include <base/rpc/server.h>
@@ -4468,8 +4469,8 @@ static desktop::base::Task openClient(desktop::base::Executor &executor,
 }
 
 static desktop::SystemCallError openService(const char *name, desktop::ChannelHandle &channel) {
-  auto bootstrap = desktop::base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
+  auto registry = desktop::base::connectRegistry();
+  if (!registry.valid()) {
     debugf("This process was created holding no channel, so there is nothing to ask.\n");
     return desktop::SystemCallError::kNotFound;
   }
@@ -4480,7 +4481,7 @@ static desktop::SystemCallError openService(const char *name, desktop::ChannelHa
   }
 
   auto status = desktop::SystemCallError::kSuccess;
-  desktop::base::rpc::Client transport(executor, bootstrap,
+  desktop::base::rpc::Client transport(executor, registry.handle(),
                                        desktop::rpc::ServiceRegistry::kInterfaceId);
   desktop::rpc::ServiceRegistry::Client serviceRegistry(transport);
 
@@ -8277,6 +8278,149 @@ static int useServices() {
 
   if (status == desktop::SystemCallError::kSuccess) {
     debugf("  it should not have succeeded.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
+// Two opens in flight in one process at once, on different executors, as when a coroutine waits on
+// an open while a library opens the Logger synchronously on its own executor. Each opener has a
+// registry channel of its own, so each must be answered with what it asked for. See
+// services/loader/service_registry.capnp.
+//
+// The first open is the Loader, which the Loader answers itself, and the second needs the Virtual
+// File System's connect, so on one shared channel the second opener would read the first's reply.
+static int useRegistryChannels() {
+  debugf("Opening services on registry channels of their own:\n");
+
+  int failures = 0;
+
+  // The bootstrap channel connects and nothing else, so it must refuse an open.
+  {
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      return 1;
+    }
+
+    desktop::base::rpc::Client transport(executor, desktop::base::bootstrapChannel(),
+                                         desktop::rpc::ServiceRegistry::kInterfaceId);
+    desktop::rpc::ServiceRegistry::Client registry(transport);
+    transport.start();
+
+    auto status = desktop::SystemCallError::kSuccess;
+    executor.spawn([](desktop::base::Executor &executor,
+                      desktop::rpc::ServiceRegistry::Client &registry,
+                      desktop::SystemCallError &status) -> desktop::base::Task {
+      auto request = registry.openRequest();
+      request.setName("loader");
+      auto opened = co_await request.send();
+      status = opened.status();
+      if (opened.ok()) {
+        desktop::base::handleClose(opened.handles.service);
+      }
+      executor.stop();
+    }(executor, registry, status));
+    executor.run();
+    transport.stop();
+    executor.drain();
+
+    debugf("  opening on the bootstrap channel answered %ld.\n", static_cast<long>(status));
+    if (status != desktop::SystemCallError::kAccess) {
+      desktop::base::logError("The bootstrap channel answered an open with %ld, not kAccess.",
+                              static_cast<long>(status));
+      ++failures;
+    }
+  }
+
+  desktop::base::Executor first;
+  desktop::base::Executor second;
+  if (!first.valid() || !second.valid()) {
+    return failures + 1;
+  }
+
+  auto open = [](desktop::base::Executor &executor, const char *name, desktop::ChannelHandle &found,
+                 desktop::SystemCallError &status) -> desktop::base::Task {
+    auto opened = co_await desktop::base::openService(executor, name);
+    status = opened.status();
+    if (opened.ok()) {
+      found = opened.handles.service;
+    }
+    executor.stop();
+  };
+
+  // Runs until the open waits for its reply, which leaves it in flight. The Loader answers this
+  // itself and may have already, in which case the open finished inside drain(), which ignores
+  // its stop(), so running the executor again would wait for nothing.
+  desktop::ChannelHandle loaderHandle;
+  auto loaderStatus = desktop::SystemCallError::kCanceled;
+  first.spawn(open(first, "loader", loaderHandle, loaderStatus));
+  first.drain();
+
+  desktop::ChannelHandle namespaceHandle;
+  auto namespaceStatus = desktop::SystemCallError::kCanceled;
+  second.spawn(open(second, "vfs", namespaceHandle, namespaceStatus));
+  second.run();
+
+  if (loaderStatus == desktop::SystemCallError::kCanceled) {
+    first.run();
+  }
+
+  debugf("  the Loader opened with %ld and the namespace with %ld.\n",
+         static_cast<long>(loaderStatus), static_cast<long>(namespaceStatus));
+  if (!loaderHandle.isValid() || !namespaceHandle.isValid()) {
+    desktop::base::logError("An open with another in flight failed.");
+    return failures + 1;
+  }
+
+  desktop::base::Channel loaderChannel{desktop::base::ChannelRef(loaderHandle)};
+  desktop::base::Channel namespaceChannel{desktop::base::ChannelRef(namespaceHandle)};
+
+  // Each channel answers its own interface. A channel to anything else would drop the call.
+  auto namespaceAnswered = desktop::SystemCallError::kCanceled;
+  {
+    desktop::base::rpc::Client transport(second, namespaceChannel.handle(),
+                                         desktop::rpc::Vfs::kInterfaceId);
+    desktop::rpc::Vfs::Client vfs(transport);
+    transport.start();
+    second.spawn([](desktop::base::Executor &executor, desktop::rpc::Vfs::Client &vfs,
+                    desktop::SystemCallError &status) -> desktop::base::Task {
+      auto got = co_await vfs.rootRequest().send();
+      status = got.status();
+      if (got.ok()) {
+        desktop::base::handleClose(got.handles.root);
+      }
+      executor.stop();
+    }(second, vfs, namespaceAnswered));
+    second.run();
+    transport.stop();
+    second.drain();
+  }
+
+  auto loaderAnswered = desktop::SystemCallError::kCanceled;
+  {
+    desktop::base::rpc::Client transport(first, loaderChannel.handle(),
+                                         desktop::rpc::Loader::kInterfaceId);
+    desktop::rpc::Loader::Client loader(transport);
+    transport.start();
+    first.spawn([](desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+                   desktop::SystemCallError &status) -> desktop::base::Task {
+      // Nothing was opened at base zero, so the Loader refuses it.
+      auto request = loader.closeObjectRequest();
+      request.setBase(0);
+      status = (co_await request.send()).status();
+      executor.stop();
+    }(first, loader, loaderAnswered));
+    first.run();
+    transport.stop();
+    first.drain();
+  }
+
+  debugf("  the namespace answered root with %ld and the Loader closeObject with %ld.\n",
+         static_cast<long>(namespaceAnswered), static_cast<long>(loaderAnswered));
+  if (namespaceAnswered != desktop::SystemCallError::kSuccess ||
+      loaderAnswered != desktop::SystemCallError::kNotFound) {
+    desktop::base::logError("A service opened with another in flight was not the one asked for.");
     ++failures;
   }
 
@@ -17636,6 +17780,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useServices", useServices)) {
+    return result;
+  }
+
+  if (auto result = runTest("useRegistryChannels", useRegistryChannels)) {
     return result;
   }
 

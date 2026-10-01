@@ -28,6 +28,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/system/time.h>
@@ -1992,22 +1993,12 @@ private:
   std::vector<std::unique_ptr<desktop::rpc::Compositor::Server>> callers_;
 };
 
-desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle bootstrap,
-                                desktop::ChannelHandle &found) {
-  desktop::base::rpc::Client transport(executor, bootstrap,
-                                       desktop::rpc::ServiceRegistry::kInterfaceId);
-  desktop::rpc::ServiceRegistry::Client registry(transport);
-  transport.start();
-
-  auto request = registry.openRequest();
-  request.setName("devices");
-
-  auto opened = co_await request.send();
+desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle &found) {
+  auto opened = co_await desktop::base::openService(executor, "devices");
   if (opened.ok()) {
     found = opened.handles.service;
   }
 
-  transport.stop();
   executor.stop();
 }
 
@@ -2423,8 +2414,7 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  auto bootstrap = desktop::base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
+  if (!desktop::base::bootstrapChannel().isValid()) {
     desktop::base::logWarning("No bootstrap channel; cannot reach the display.");
     return 1;
   }
@@ -2436,7 +2426,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   desktop::ChannelHandle devices;
-  executor.spawn(openDevices(executor, bootstrap, devices));
+  executor.spawn(openDevices(executor, devices));
   executor.run();
 
   if (!devices.isValid()) {

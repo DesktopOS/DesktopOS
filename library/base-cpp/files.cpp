@@ -17,6 +17,7 @@
 #include <base/handle.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/signal.h>
 #include <base/stats.h>
@@ -510,20 +511,12 @@ std::mutex &tableLock() {
 }
 
 // Finds the namespace's channel, the only non-file message this library sends.
-base::Task reachNamespace(base::Executor &executor, ChannelHandle bootstrap, ChannelHandle &found) {
-  base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
-  rpc::ServiceRegistry::Client registry(transport);
-  transport.start();
-
-  auto request = registry.openRequest();
-  request.setName("vfs");
-
-  auto opened = co_await request.send();
+base::Task reachNamespace(base::Executor &executor, ChannelHandle &found) {
+  auto opened = co_await base::openService(executor, "vfs");
   if (opened.ok()) {
     found = opened.handles.service;
   }
 
-  transport.stop();
   executor.stop();
 }
 
@@ -545,13 +538,12 @@ bool Files::reach() {
 
   reached_ = true;
 
-  auto bootstrap = base::bootstrapChannel();
-  if (!bootstrap.isValid() || !executor_.valid()) {
+  if (!base::bootstrapChannel().isValid() || !executor_.valid()) {
     return false;
   }
 
   ChannelHandle service;
-  executor_.spawn(reachNamespace(executor_, bootstrap, service));
+  executor_.spawn(reachNamespace(executor_, service));
   executor_.run();
 
   if (!service.isValid()) {
@@ -590,21 +582,12 @@ SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
 }
 
 // Finds the console's channel, needed before it can be written to.
-base::Task reachConsoleService(base::Executor &executor, ChannelHandle bootstrap,
-                               ChannelHandle &found) {
-  base::rpc::Client transport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
-  rpc::ServiceRegistry::Client registry(transport);
-  transport.start();
-
-  auto request = registry.openRequest();
-  request.setName("console");
-
-  auto opened = co_await request.send();
+base::Task reachConsoleService(base::Executor &executor, ChannelHandle &found) {
+  auto opened = co_await base::openService(executor, "console");
   if (opened.ok()) {
     found = opened.handles.service;
   }
 
-  transport.stop();
   executor.stop();
 }
 
@@ -1809,13 +1792,12 @@ bool Files::reachConsole() {
 
   consoleReached_ = true;
 
-  auto bootstrap = base::bootstrapChannel();
-  if (!bootstrap.isValid()) {
+  if (!base::bootstrapChannel().isValid()) {
     return false;
   }
 
   ChannelHandle service;
-  executor_.spawn(reachConsoleService(executor_, bootstrap, service));
+  executor_.spawn(reachConsoleService(executor_, service));
   executor_.run();
 
   if (!service.isValid()) {

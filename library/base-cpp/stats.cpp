@@ -10,6 +10,7 @@
 #include <base/handle.h>
 #include <base/log.h>
 #include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/stats.h>
 #include <memory>
@@ -53,15 +54,8 @@ Lifecycle lifecycleOf(::ProcessInfo::Lifecycle state) {
   return Lifecycle::kExited;
 }
 
-base::Task reachService(base::Executor &executor, ChannelHandle bootstrap, ChannelHandle &found) {
-  base::rpc::Client registryTransport(executor, bootstrap, rpc::ServiceRegistry::kInterfaceId);
-  rpc::ServiceRegistry::Client registry(registryTransport);
-  registryTransport.start();
-
-  auto request = registry.openRequest();
-  request.setName("stats");
-
-  auto opened = co_await request.send();
+base::Task reachService(base::Executor &executor, ChannelHandle &found) {
+  auto opened = co_await base::openService(executor, "stats");
   if (opened.ok()) {
     found = opened.handles.service;
   } else {
@@ -69,7 +63,6 @@ base::Task reachService(base::Executor &executor, ChannelHandle bootstrap, Chann
                    static_cast<long>(opened.status()));
   }
 
-  registryTransport.stop();
   executor.stop();
 }
 
@@ -378,14 +371,13 @@ public:
     }
     reached_ = true;
 
-    auto bootstrap = base::bootstrapChannel();
-    if (!bootstrap.isValid() || !executor_.valid()) {
+    if (!base::bootstrapChannel().isValid() || !executor_.valid()) {
       base::logError("No service registry; cannot reach the statistics service.");
       return nullptr;
     }
 
     ChannelHandle found;
-    executor_.spawn(reachService(executor_, bootstrap, found));
+    executor_.spawn(reachService(executor_, found));
     executor_.run();
     if (!found.isValid()) {
       return nullptr;
