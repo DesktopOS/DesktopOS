@@ -104,14 +104,25 @@ machine draws, in watts, so a power change can be compared before and after.
 Plain `battery` shows each battery's reading once. Source:
 [apps/power/battery.cpp](../apps/power/battery.cpp).
 
-A sample reports two figures, both taken from the fuel gauge through `_BST`:
+A sample reports three figures, all taken from the fuel gauge through `_BST`:
 
 - **Mean rate**: the average of the present rate at each reading. The gauge
   keeps its own average behind that figure, so it trails a change by however
-  long that average spans.
+  long that average spans. Readings whose rate the firmware reports as unknown
+  are left out, and the tool prints `unknown` for them.
 - **Energy used**: the drop in remaining capacity over the whole sample, divided
-  by its length. It counts what was actually used, but the gauge reports
-  capacity in coarse steps, so it means little over less than several minutes.
+  by its length. It counts what was actually used, but capacity changes in
+  coarse steps, and the sample starts and ends partway through one.
+- **Between steps**: the drop from the first change in remaining capacity to the
+  last, divided by the time between them. It counts only whole steps, so once a
+  sample has seen several steps it is the most accurate of the three. Its error
+  is about one reading interval at each end.
+
+On the HP EliteBook 745 G6, the firmware never reports a rate while
+discharging: its `_BST` (`EC0.BTST` in the DSDT) computes one and then replaces
+it with "unknown". In the one ten-minute sample taken on it (2026-10-01, idle at
+the shell), remaining capacity changed in steps of 619 to 759 mWh, about every
+190 s at roughly 12.5 W, so sample for ten minutes or more to see several.
 
 Figures in mAh are converted with `_BST`'s present voltage. A battery that
 reports neither mWh nor a voltage cannot be measured. With the AC adapter

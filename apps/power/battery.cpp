@@ -15,10 +15,11 @@
 
 // Shows each battery's charge, and with --sample measures the machine's draw over a period.
 //
-// A sample reports two figures. The mean of the firmware's present rate follows changes quickly but
-// is whatever average the fuel gauge keeps. The drop in remaining energy over the whole period is
-// the gauge's own count of what was used, but its resolution is coarse, so it needs minutes to mean
-// anything. See services/power.md.
+// A sample reports up to three figures. The mean of the firmware's present rate follows changes
+// quickly but is whatever average the fuel gauge keeps, and some firmware never reports it while
+// discharging. The drop in remaining energy over the whole period is the gauge's own count of what
+// was used, but the gauge reports in coarse steps, so the drop between the first and last step seen
+// is more accurate once there are several. See services/power.md.
 namespace {
 using desktop::power::Battery;
 
@@ -103,35 +104,55 @@ void show(const desktop::power::Status &status) {
   }
 }
 
-// The machine's total draw and remaining energy across installed batteries, or nothing if either
-// cannot be stated in watts.
+// The machine's total draw and remaining energy across installed batteries. The rate is absent if
+// any battery that is charging or discharging reports its rate as unknown, as some firmware always
+// does while discharging.
 struct Totals {
-  double rate = 0;
+  std::optional<double> rate;
   double remaining = 0;
 };
 
+// Nothing if no installed battery can state its remaining energy in mWh.
 std::optional<Totals> total(const desktop::power::Status &status) {
   Totals totals;
+  double rate = 0;
+  bool rateKnown = true;
   bool any = false;
   for (const auto &battery : status.batteries) {
     if (!battery.installed) {
       continue;
     }
-    auto rate = milliwatts(battery, battery.rate);
     auto remaining = milliwatts(battery, battery.remaining);
-    if (!rate || !remaining) {
+    if (!remaining) {
       return std::nullopt;
     }
-    // Charging is not draw. The rate's sign comes from the state bits, not the figure.
-    totals.rate += battery.charging ? -*rate : *rate;
     totals.remaining += *remaining;
     any = true;
+
+    // Zero is how an unknown rate arrives; it is only a real zero for a battery doing neither.
+    auto moving = battery.charging || battery.discharging;
+    auto batteryRate = milliwatts(battery, battery.rate);
+    if (!batteryRate || (moving && !battery.rate)) {
+      rateKnown = false;
+      continue;
+    }
+    // Charging is not draw. The rate's sign comes from the state bits, not the figure.
+    rate += battery.charging ? -*batteryRate : *batteryRate;
   }
   if (!any) {
     return std::nullopt;
   }
+  if (rateKnown) {
+    totals.rate = rate;
+  }
   return totals;
 }
+
+// When the remaining energy changed, and to what.
+struct Change {
+  double at = 0;
+  double remaining = 0;
+};
 
 int sample(double duration, double every) {
   desktop::power::Status status;
@@ -146,7 +167,7 @@ int sample(double duration, double every) {
 
   auto first = total(status);
   if (!first) {
-    fprintf(stderr, "battery: no battery reports its figures in watts.\n");
+    fprintf(stderr, "battery: no battery reports its remaining energy in mWh.\n");
     return 1;
   }
 
@@ -154,13 +175,21 @@ int sample(double duration, double every) {
   auto start = now();
   auto elapsed = 0.0;
   double rates = 0;
+  int rated = 0;
   int readings = 0;
   auto last = *first;
+  std::optional<Change> firstChange;
+  std::optional<Change> lastChange;
 
   while (true) {
-    printf("%8.0f %8.2f %8.0f mWh\n", elapsed, last.rate / 1000, last.remaining);
+    if (last.rate) {
+      printf("%8.0f %8.2f %8.0f mWh\n", elapsed, *last.rate / 1000, last.remaining);
+      rates += *last.rate;
+      ++rated;
+    } else {
+      printf("%8.0f %8s %8.0f mWh\n", elapsed, "unknown", last.remaining);
+    }
     fflush(stdout);
-    rates += last.rate;
     ++readings;
 
     if (elapsed + every > duration) {
@@ -179,13 +208,34 @@ int sample(double duration, double every) {
       fprintf(stderr, "battery: a battery stopped reporting its figures.\n");
       return 1;
     }
+    if (reading->remaining != last.remaining) {
+      lastChange = Change{elapsed, reading->remaining};
+      if (!firstChange) {
+        firstChange = lastChange;
+      }
+    }
     last = *reading;
   }
 
-  printf("mean rate     %.2f W over %d readings\n", rates / readings / 1000, readings);
+  if (rated) {
+    printf("mean rate     %.2f W over %d of %d readings\n", rates / rated / 1000, rated, readings);
+  } else {
+    printf("mean rate     unknown: the firmware reports no rate\n");
+  }
+
   if (elapsed > 0) {
     auto used = first->remaining - last.remaining;
     printf("energy used   %.0f mWh in %.0f s: %.2f W\n", used, elapsed, used / elapsed * 3.6);
+  }
+
+  // The gauge reports in steps, so the span above starts and ends partway through one. Between the
+  // first and last step it counts whole steps, which is the better figure once there are several.
+  if (firstChange && (lastChange->at > firstChange->at)) {
+    auto used = firstChange->remaining - lastChange->remaining;
+    auto span = lastChange->at - firstChange->at;
+    printf("between steps %.0f mWh in %.0f s: %.2f W\n", used, span, used / span * 3.6);
+  } else {
+    printf("between steps fewer than two steps; sample for longer\n");
   }
   return 0;
 }
