@@ -111,12 +111,18 @@ base::Task readProcessorsFrom(base::Executor &executor, rpc::Stats::Client &stat
 
   upMicroseconds = answer.results().getUpMicroseconds();
   for (auto entry : answer.results().getProcessors()) {
-    into.push_back({
+    auto &processor = into.emplace_back(Processor{
         .number = entry.getNumber(),
         .idleMicroseconds = entry.getIdleMicroseconds(),
         .runningProcessId = entry.getRunningProcessId(),
         .idle = entry.getIdle(),
     });
+    for (auto entered : entry.getIdleStateEntries()) {
+      processor.idleStateEntries.push_back(entered);
+    }
+    for (auto spent : entry.getIdleStateMicroseconds()) {
+      processor.idleStateMicroseconds.push_back(spent);
+    }
   }
 
   ok = true;

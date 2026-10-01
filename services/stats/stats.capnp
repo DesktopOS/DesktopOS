@@ -129,6 +129,12 @@ struct ProcessorInfo {
   # thread; `idle` distinguishes that from a processor running nothing.
   runningProcessId @2 :UInt64;
   idle @3 :Bool;
+
+  # Per idle state the kernel was given, in its order (state 0 first): times entered, and
+  # microseconds spent there, which is zero for halting since halts are not timed. Only as many as
+  # the processor has used. See kernel/idle.md.
+  idleStateEntries @4 :List(UInt64);
+  idleStateMicroseconds @5 :List(UInt64);
 }
 
 # One mount, as services/vfs/vfs.capnp reports it. Redefined rather than shared, so callers need not

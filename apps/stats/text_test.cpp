@@ -53,7 +53,12 @@ Snapshot sample() {
   from.upMicroseconds = 10000000;
   from.processors = {
       {.number = 0, .idleMicroseconds = 4000000, .runningProcessId = 3, .idle = false},
-      {.number = 1, .idleMicroseconds = 10000000, .runningProcessId = 0, .idle = true},
+      {.number = 1,
+       .idleMicroseconds = 10000000,
+       .runningProcessId = 0,
+       .idle = true,
+       .idleStateEntries = {40, 7},
+       .idleStateMicroseconds = {0, 9000000}},
   };
   from.mounts = {
       {.target = "/Desktop",
@@ -236,6 +241,13 @@ void checkNames() {
   check("the other processor", text::namedValue(from, "cpu.0.busy", value), true);
   check("its busy time", value, "6000000");
 
+  // Idle states appear only as far as the processor used them.
+  check("a deep idle state", text::namedValue(from, "cpu.1.state1.time", value), true);
+  check("its time", value, "9000000");
+  check("an idle state never used", text::namedValue(from, "cpu.1.state2.entries", value), false);
+  check("idle states on a processor without any",
+        text::namedValue(from, "cpu.0.state0.entries", value), false);
+
   check("a process name", text::namedValue(from, "process.1.name", value), true);
   check("process name value", value, "Vfs");
   check("pages become bytes", text::namedValue(from, "process.1.resident", value), true);
@@ -296,7 +308,8 @@ void checkEnumeration() {
   size_t underProcessor = 0;
   text::eachNamedValue(from, "cpu",
                        [&](const std::string &, const std::string &) { ++underProcessor; });
-  check("both processors are enumerated", underProcessor == 2 * 4, true);
+  // Four names each, and processor 1's two idle states add two more each.
+  check("both processors are enumerated", underProcessor == 2 * 4 + 2 * 2, true);
 
   // "process" must not match "processors", a component under "machine": a substring match would get
   // this wrong.

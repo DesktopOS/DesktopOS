@@ -174,6 +174,19 @@ constexpr NamedProcessor kProcessorNames[] = {
      [](const Processor &of, uint64_t) { return decimal(of.idle ? 0 : of.runningProcessId); }},
 };
 
+// A processor's idle-state figures, as many as it used: stateN.entries and stateN.time.
+std::vector<std::pair<std::string, std::string>> idleStateValues(const Processor &of) {
+  std::vector<std::pair<std::string, std::string>> values;
+  for (size_t state = 0; state < of.idleStateEntries.size(); ++state) {
+    auto prefix = "state" + decimal(state) + ".";
+    values.emplace_back(prefix + "entries", decimal(of.idleStateEntries[state]));
+    values.emplace_back(
+        prefix + "time",
+        decimal(of.idleStateMicroseconds.size() > state ? of.idleStateMicroseconds[state] : 0));
+  }
+  return values;
+}
+
 struct NamedProcess {
   const char *name;
   std::string (*read)(const Process &of, uint64_t pageSize);
@@ -464,6 +477,13 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
       }
     }
 
+    for (const auto &[name, value] : idleStateValues(from.processors[index])) {
+      if (rest == name) {
+        into = value;
+        return true;
+      }
+    }
+
     return false;
   }
 
@@ -541,6 +561,13 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       auto name = "cpu." + decimal(index) + "." + named.name;
       if (underPrefix(name, prefix)) {
         to(name, named.read(from.processors[index], from.upMicroseconds));
+      }
+    }
+
+    for (const auto &[state, value] : idleStateValues(from.processors[index])) {
+      auto name = "cpu." + decimal(index) + "." + state;
+      if (underPrefix(name, prefix)) {
+        to(name, value);
       }
     }
   }

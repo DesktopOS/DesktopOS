@@ -171,6 +171,19 @@ public:
       // exactly when it is largest.
       listed[index].setIdleMicroseconds(entry.idleMicroseconds +
                                         (idle ? inFlight(read, index) : 0));
+
+      unsigned used = 0;
+      for (unsigned state = 0; state < desktop::kMaxIdleStates; ++state) {
+        if (entry.idleStateEntries[state]) {
+          used = state + 1;
+        }
+      }
+      auto entered = listed[index].initIdleStateEntries(used);
+      auto spent = listed[index].initIdleStateMicroseconds(used);
+      for (unsigned state = 0; state < used; ++state) {
+        entered.set(state, entry.idleStateEntries[state]);
+        spent.set(state, entry.idleStateMicroseconds[state]);
+      }
     }
 
     context.reply();

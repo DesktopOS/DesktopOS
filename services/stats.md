@@ -30,6 +30,12 @@ The elapsed part is the uptime less the quantum start, and `systemProcessorInfo`
 reads the uptime after the per-processor counters and clamps them to it, so
 neither that subtraction nor uptime less idle time can underflow.
 
+Each processor also reports, per idle state, how often it entered the state and
+the microseconds it spent there, as `sysctl cpu.N.stateK.entries` and
+`cpu.N.stateK.time`. Only states the processor has used are listed. Time in a
+state is not clamped to the uptime, and halts are not timed. See
+[kernel/idle.md](../kernel/idle.md#seeing-what-happened).
+
 Listings are cursor-based, not atomic snapshots. A process alive throughout a walk
 appears once, in ascending identity order. Process and thread identities share a
 counter and therefore have gaps. `threadList` acquires a process reference before

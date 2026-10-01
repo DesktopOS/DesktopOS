@@ -55,6 +55,11 @@ struct Processor {
   // The process whose thread is running; only meaningful when not idle.
   uint64_t runningProcessId = 0;
   bool idle = true;
+
+  // Per idle state used, state 0 first: times entered, and microseconds there (zero for halts,
+  // which are not timed). See kernel/idle.md.
+  std::vector<uint64_t> idleStateEntries;
+  std::vector<uint64_t> idleStateMicroseconds;
 };
 
 struct Process {
