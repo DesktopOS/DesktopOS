@@ -56,6 +56,18 @@ public:
   // and ME, submits the clear state as gfx_v9_0_cp_gfx_start does, then unhalts the MECs.
   void startRing();
 
+  // Moves the ring from writing CP_RB0_WPTR to ringing `doorbell`, the dword at `index` in the
+  // doorbell BAR, as gfx_v9_0_cp_gfx_resume sets it up when amdgpu uses one: the write pointer goes
+  // to the memory the CP polls, and the doorbell wakes a CP the RLC has power-gated, which a
+  // register write does not. Required before the RLC can gate the CP. Run while the ring is idle.
+  void useDoorbell(volatile uint8_t *doorbell, uint32_t index);
+
+  // The CP's context busy and empty signals, by which the RLC sees the engine idle, then
+  // gfx_v9_0_update_gfx_clock_gating as amdgpu runs it in late init on this laptop: medium-grain
+  // and coarse-grain clock gating and light sleep, in RLC safe mode. Run after useDoorbell, once
+  // the engine has done its checks. False if the RLC is not running or did not enter safe mode.
+  bool enableClockGating();
+
   // gfx_v9_0_ring_test_ring: a SET_UCONFIG_REG packet writing SCRATCH_REG0. True if the value lands
   // in time.
   bool testRing();
@@ -88,6 +100,7 @@ private:
 
   const Mmio &mmio_;
   Memory memory_;
+  volatile uint8_t *doorbell_ = nullptr;
   // In dwords, from the ring's start; it only grows, and wraps when used as an index.
   uint64_t wptr_ = 0;
   uint32_t fenceValue_ = 0;

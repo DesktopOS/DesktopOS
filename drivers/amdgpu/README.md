@@ -256,7 +256,10 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     At bind the driver logs the pipe's registers as firmware left them. It answers once the flip is
     written; its completion is on timeline 3 and is reached when the flip interrupt says the
     blob is on the screen. One flip is in flight at a time, so a present made while another
-    is waiting waits for it. `Display.flush` flips back to the CPU surface, and a blob, or
+    is waiting waits for it. `Display.flush` copies the rectangle from the framebuffer
+    callers draw into to the surface the pipe scans out, and unblanking copies all of it,
+    since a caller need not flush while the screen is dark. `Display.flush` flips back to
+    the CPU surface, and a blob, or
     everything of a context's, leaves the screen before its memory is freed. A flip whose
     interrupt has not come after 100 ms completes once `FLIP_CONTROL` says it is done, with
     a warning. See [display.cpp](display.cpp). On the laptop with commit `d8e15c18`, six
@@ -270,21 +273,35 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     command. A context whose work never completes, as after a CPC fault, holds its memory
     and VMID until a reboot.
 
-Once it serves clients, the driver lets the SMU power the graphics engine off while
-it is idle (GFXOFF), as amdgpu does after its init ([gfxoff.cpp](gfxoff.cpp)).
+Once it serves clients, the driver turns on graphics clock gating as amdgpu's late
+init does on this laptop (`Graphics::enableClockGating` in [gfx.cpp](gfx.cpp)). In
+RLC safe mode it clears the medium-grain gating overrides, turns on the CP's memory
+light sleep and 3D light sleep, sets the CP's idle poll count to `0x00900100`, and
+turns on coarse-grain gating and light sleep (`RLC_CGCG_CGLS_CTRL` `0x363f`). The
+RLC's power-gating setup also sets `RLC_PG_CNTL`'s clock slowdown on power-up and
+power-down (`0x00060000`), as amdgpu did right after the power-gating delays. Once
+the CP runs, its context busy and empty signals are on (`CP_INT_CNTL_RING0`
+`0x003c0000`), as amdgpu turns them on for an APU: they are how the RLC sees the
+engine idle.
+
+Then it lets the SMU power the graphics engine off while it is idle (GFXOFF), as
+amdgpu does after its init ([gfxoff.cpp](gfxoff.cpp)).
 `AllowGfxOff` (`0x07`) permits it. While it is permitted, no graphics-core register
 may be touched, so `Mmio` checks every access. Before one to a graphics-core register,
 it sends `DisallowGfxOff` (`0x08`) and waits for `PWR_MISC_CNTL_STATUS` to report the
-engine on, as `smu10_disable_gfx_off` does. That covers every path, including the
-graphics ring's write pointer, CPU-side translation flushes on the graphics hub,
-fault handling and diagnostics. The driver permits it again once no graphics-core
-register has been touched for 100 ms, amdgpu's delay. Work on the compute queues
-arrives by doorbell, which wakes the engine in hardware. 50 ms after the first
-`AllowGfxOff`, the driver logs whether the engine went off. `gfxoff=0` on the boot
-command line keeps the engine powered. The graphics ring still writes its write
-pointer register rather than ringing a doorbell, so each submission after an idle
-stretch costs one SMU round trip, and continuous drawing on that ring keeps the
-engine on.
+engine on, as `smu10_disable_gfx_off` does. That covers every path, including
+CPU-side translation flushes on the graphics hub, fault handling and diagnostics.
+The driver permits it again once no graphics-core register has been touched for
+100 ms, amdgpu's delay. Submissions arrive by doorbell, which wakes the engine in
+hardware: before turning on the CP's idle signals, the driver switches the graphics
+ring from its write pointer register to its doorbell (`Graphics::useDoorbell`,
+offset `0x458` as amdgpu uses), since the RLC gates the CP once it sees it idle and a
+gated CP misses register writes. The driver logs whether
+the engine was off 50 ms after the first `AllowGfxOff`. Later it logs the first
+time a wake finds the engine had been off. If 50 wakes in a row find it on, it logs
+that GFXOFF has not been seen to switch the engine off. `gfxoff=0` on the boot
+command line keeps the engine powered, and skips the clock gating and the doorbell
+switch too.
 
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
 while one is outstanding, so an idle GPU does not wake the driver.
@@ -642,8 +659,8 @@ None of this has run on the laptop yet. The brightness keys are the compositor's
 
 ## Limitations
 
-- **No GPU reset.** Clock gating, SDMA power gating, video decode, RAS and GPU reset are
-  left out; the graphics engine's own power gating and GFXOFF are not.
+- **No GPU reset.** Clock gating outside the graphics engine (memory hubs, ATHUB, HDP,
+  NBIO, SDMA), SDMA power gating, video decode, RAS and GPU reset are left out.
   A hang needs a reboot, and so does a command processor's fault on an unmapped page,
   which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
   A mode2 reset through the SMU has to come before the GPU runs untrusted work.

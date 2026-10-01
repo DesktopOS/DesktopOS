@@ -350,6 +350,9 @@ inline constexpr Register kGcRlcSerdesCuMasterBusy{Block::kGc, 1, 0x4c61,
 inline constexpr Register kGcRlcSerdesNoncuMasterBusy{Block::kGc, 1, 0x4c62,
                                                       "RLC_SERDES_NONCU_MASTER_BUSY"};
 inline constexpr Register kGcRlcCgcgCglsCtrl{Block::kGc, 1, 0x4c49, "RLC_CGCG_CGLS_CTRL"};
+inline constexpr Register kGcRlcCgcgCglsCtrl3d{Block::kGc, 1, 0x4cc5, "RLC_CGCG_CGLS_CTRL_3D"};
+inline constexpr Register kGcRlcCgttMgcgOverride{Block::kGc, 1, 0x4c48, "RLC_CGTT_MGCG_OVERRIDE"};
+inline constexpr Register kGcCpMemSlpCntl{Block::kGc, 0, 0x1079, "CP_MEM_SLP_CNTL"};
 inline constexpr Register kGcRlcCsibAddrHi{Block::kGc, 1, 0x4ca3, "RLC_CSIB_ADDR_HI"};
 inline constexpr Register kGcRlcCsibAddrLo{Block::kGc, 1, 0x4ca2, "RLC_CSIB_ADDR_LO"};
 inline constexpr Register kGcRlcCsibLength{Block::kGc, 1, 0x4ca4, "RLC_CSIB_LENGTH"};

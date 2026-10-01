@@ -120,6 +120,33 @@ constexpr uint32_t kRlcPgDelay = 0x10 | (0x10 << 8) | (0x10 << 16) | (0x40u << 2
 constexpr uint32_t kRlcPgDelay2Serdes = 0x4 << 8;
 constexpr uint32_t kRlcPgDelay3Cgcg = 0xff;
 constexpr uint32_t kRlcAutoPgThreshold = 0x55f0 << 3;
+
+// RLC_PG_CNTL's SMU_CLK_SLOWDOWN_ON_PU_ENABLE and _ON_PD_ENABLE: the RLC and SMU slow the clock
+// around powering the graphics engine up and down. amdgpu sets both on this laptop right after the
+// power-gating delays (trace line 10753).
+constexpr uint32_t kRlcPgSmuClockSlowdown = 0x00060000;
+
+// RLC_SAFE_MODE: CMD asks the RLC to enter or leave safe mode, MESSAGE says which (1 enter), and
+// CMD reads back zero once the RLC has done it.
+constexpr uint32_t kRlcSafeModeCommand = 0x00000001;
+constexpr uint32_t kRlcSafeModeEnter = 0x00000002;
+
+// gfx_v9_0_update_gfx_clock_gating's values on this laptop (trace lines 14958-14975): medium-grain
+// gating's overrides cleared in two steps, the CP's memory light sleep, 3D light sleep with the
+// idle threshold amdgpu uses, the CP's idle poll count for coarse-grain gating, and coarse-grain
+// gating and light sleep with a 0x36 idle threshold.
+constexpr uint32_t kMgcgOverrideFirst = 0x00000065;
+constexpr uint32_t kMgcgOverrideRlc = 0x00000080;
+constexpr uint32_t kMgcgOverrideCgcg = 0x00000018;
+constexpr uint32_t kCpMemLightSleep = 0x00000001;
+constexpr uint32_t kCgcg3d = 0x0000003e;
+constexpr uint32_t kCpWptrPollForCgcg = 0x00900100;
+constexpr uint32_t kCgcg = 0x0000363f;
+
+// CP_RB_DOORBELL_CONTROL's offset field, the same bits as the range registers': the doorbell's
+// byte offset in the doorbell BAR. The upper bound amdgpu writes is the field's whole mask (trace
+// line 10596).
+constexpr uint32_t kCpRbDoorbellOffsetMask = kCpRbDoorbellRangeUpperMask;
 constexpr uint32_t kRlcLbThrConfig1 = 0x0000007f;
 constexpr uint32_t kRlcLbThrConfig2 = 0x0333a5a7;
 constexpr uint32_t kRlcLbThrConfig3 = 0x00000077;
@@ -258,6 +285,7 @@ bool Graphics::startRlc(std::span<const std::span<const uint8_t>> jumpTables) {
   mmio_.modify(kGcRlcPgDelay2, kRlcPgDelay2SerdesMask, kRlcPgDelay2Serdes);
   mmio_.modify(kGcRlcPgDelay3, kRlcPgDelay3CgcgMask, kRlcPgDelay3Cgcg);
   mmio_.modify(kGcRlcAutoPgCtrl, kRlcAutoPgThresholdMask, kRlcAutoPgThreshold);
+  mmio_.modify(kGcRlcPgCntl, 0, kRlcPgSmuClockSlowdown);
   // pwr_10_0_gfxip_control_over_cgpg, which writes only a change.
   auto power = mmio_.read(kPwrMiscCntlStatus);
   if (!(power & kPwrGfxRlcCgpgEnable)) {
@@ -363,11 +391,65 @@ void Graphics::commit() {
   while (wptr_ % kRingAlignment) {
     emit(kNop);
   }
-  publish();
 
-  // gfx_v9_0_ring_set_wptr_gfx without a doorbell: the pointer in dwords.
+  // gfx_v9_0_ring_set_wptr_gfx: the pointer in dwords, in the memory the CP polls and through the
+  // doorbell, which wakes a CP the RLC has power-gated; or, before useDoorbell, in the register.
+  if (doorbell_) {
+    write32(memory_.writeback.cpu + kWptrPollOffset, static_cast<uint32_t>(wptr_));
+    write32(memory_.writeback.cpu + kWptrPollOffset + 4, static_cast<uint32_t>(wptr_ >> 32));
+    publish();
+    *reinterpret_cast<volatile uint64_t *>(doorbell_) = wptr_;
+    return;
+  }
+
+  publish();
   mmio_.write(kGcCpRb0Wptr, static_cast<uint32_t>(wptr_));
   mmio_.write(kGcCpRb0WptrHi, static_cast<uint32_t>(wptr_ >> 32));
+}
+
+void Graphics::useDoorbell(volatile uint8_t *doorbell, uint32_t index) {
+  // The poll memory first, so the CP never reads a pointer behind the one it already has.
+  write32(memory_.writeback.cpu + kWptrPollOffset, static_cast<uint32_t>(wptr_));
+  write32(memory_.writeback.cpu + kWptrPollOffset + 4, static_cast<uint32_t>(wptr_ >> 32));
+  publish();
+
+  auto offset = (index * 4) & kCpRbDoorbellOffsetMask;
+  mmio_.modify(kGcCpRbDoorbellControl, kCpRbDoorbellOffsetMask | kCpRbDoorbellEnable,
+               offset | kCpRbDoorbellEnable);
+  mmio_.write(kGcCpRbDoorbellRangeLower, offset);
+  mmio_.write(kGcCpRbDoorbellRangeUpper, kCpRbDoorbellOffsetMask);
+  doorbell_ = doorbell;
+}
+
+bool Graphics::enableClockGating() {
+  if (!(mmio_.read(kRlcCntl) & kRlcEnable)) {
+    return false;
+  }
+
+  // gfx_v9_0_enable_gui_idle_interrupt, which amdgpu runs on an APU once the CP is going (trace
+  // line 10996): the context busy and empty signals, by which the RLC knows the engine is idle and
+  // may gate the CP and power the engine off. startRlc clears them while the RLC is stopped. Not
+  // before useDoorbell: a gated CP misses a write pointer moved by register, which stopped the
+  // bring-up checks on the laptop when these came on with the other interrupts.
+  mmio_.modify(kGcCpIntCntlRing0, 0, kCpIntGuiIdleMask);
+
+  // amdgpu_gfx_rlc_enter_safe_mode: the RLC stops changing gating state while it is reprogrammed.
+  mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand | kRlcSafeModeEnter);
+  if (!poll(mmio_, kGcRlcSafeMode, kRlcSafeModeCommand, 0)) {
+    return false;
+  }
+
+  mmio_.modify(kGcRlcCgttMgcgOverride, kMgcgOverrideFirst, 0);
+  mmio_.modify(kGcCpMemSlpCntl, 0, kCpMemLightSleep);
+  mmio_.modify(kGcRlcCgttMgcgOverride, kMgcgOverrideRlc, 0);
+  mmio_.write(kGcRlcCgcgCglsCtrl3d, kCgcg3d);
+  mmio_.write(kGcCpRbWptrPollCntl, kCpWptrPollForCgcg);
+  mmio_.modify(kGcRlcCgttMgcgOverride, kMgcgOverrideCgcg, 0);
+  mmio_.write(kGcRlcCgcgCglsCtrl, kCgcg);
+
+  // amdgpu_gfx_rlc_exit_safe_mode, which does not wait.
+  mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
+  return true;
 }
 
 bool Graphics::testRing() {

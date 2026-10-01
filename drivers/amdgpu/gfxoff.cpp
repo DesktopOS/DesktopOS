@@ -27,6 +27,9 @@ constexpr auto kWakeTimeout = std::chrono::milliseconds(100);
 // After allowing it the first time, how long to wait before checking the engine went off.
 constexpr uint64_t kFirstCheck = 50000;
 
+// Wakes after which an engine never found off is reported.
+constexpr uint64_t kWakesBeforeReport = 50;
+
 uint64_t now() {
   return static_cast<uint64_t>(std::chrono::duration_cast<std::chrono::microseconds>(
                                    std::chrono::steady_clock::now().time_since_epoch())
@@ -63,8 +66,10 @@ bool GfxOff::start() {
       self.seenOff_ = true;
       base::logInfo("The graphics engine is powered off while idle (GFXOFF).");
     } else if (self.allowed_) {
-      base::logInfo("The graphics engine was still on %llu ms after GFXOFF was allowed.",
-                    static_cast<unsigned long long>(kFirstCheck / 1000));
+      base::logInfo("The graphics engine was still on %llu ms after GFXOFF was allowed "
+                    "(PWR_MISC_CNTL_STATUS %08x).",
+                    static_cast<unsigned long long>(kFirstCheck / 1000),
+                    self.mmio_.read(kPwrMiscCntlStatus));
     }
   }(*this));
   return true;
@@ -80,9 +85,21 @@ void GfxOff::awaken() {
     return;
   }
 
+  // Whether it had gone off, which is the only way to tell GFXOFF works once the engine is in use.
+  if (!engineOn() && !seenOff_) {
+    seenOff_ = true;
+    base::logInfo("The graphics engine had powered off while idle (GFXOFF) and was woken for a "
+                  "register access.");
+  }
+
   // Disallowed first, so the engine cannot switch off between the check and the access.
   allowed_ = false;
   ++wakes_;
+  if ((wakes_ == kWakesBeforeReport) && !seenOff_) {
+    base::logInfo("The graphics engine was on every one of %llu times it was woken; GFXOFF is "
+                  "allowed but has not been seen to switch it off.",
+                  static_cast<unsigned long long>(wakes_));
+  }
   Smu smu(mmio_);
   auto answer = smu.send(smu10::kDisallowGfxOff);
   if (!answer.ok()) {

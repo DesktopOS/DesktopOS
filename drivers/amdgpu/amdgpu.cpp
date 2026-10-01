@@ -146,6 +146,10 @@ constexpr uint32_t kComputePipe = 0;
 constexpr uint32_t kComputeQueue = 0;
 constexpr uint32_t kComputeDoorbellIndex = 3 * 2;
 
+// The graphics ring's doorbell, in dwords: AMDGPU_DOORBELL64_GFX_RING0 (0x8b) doubled, as amdgpu
+// sets it on Vega 10 and Raven (trace: CP_RB_DOORBELL_CONTROL 0x40000458).
+constexpr uint32_t kGraphicsDoorbellIndex = 0x8b * 2;
+
 // The translation check: a second queue on the same pipe, in VMID 1, with the next doorbell
 // (AMDGPU_DOORBELL64_MEC_RING1), its page tables from a pool of their own, and its memory mapped at
 // an ordinary address in VMID 1, with an unmapped page in the same page table to fault on.
@@ -2069,6 +2073,17 @@ private:
     // Last, since the checks above touch the engine's registers throughout, and from here every
     // access goes through the guard.
     if (base::commandLineOption(kGfxOffOption) != "0") {
+      // The RLC gates the CP once it sees it idle, after which only a doorbell reaches it.
+      gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
+
+      // amdgpu's late init turns clock gating on before it lets the engine power off.
+      if (gfx_->enableClockGating()) {
+        base::logInfo("Graphics clock gating is on: RLC_CGCG_CGLS_CTRL %08x, "
+                      "RLC_CGTT_MGCG_OVERRIDE %08x, RLC_PG_CNTL %08x.",
+                      read(kGcRlcCgcgCglsCtrl), read(kGcRlcCgttMgcgOverride), read(kGcRlcPgCntl));
+      } else {
+        base::logWarning("The RLC did not take graphics clock gating.");
+      }
       gfxOff_.emplace(executor_, mmio_);
       if (gfxOff_->start()) {
         mmio_.guardGraphics(&*gfxOff_);

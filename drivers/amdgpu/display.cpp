@@ -482,6 +482,13 @@ base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
 // picture is black, and comes back on once the picture is back.
 base::rpc::Handled DisplayService::blank(BlankContext context) {
   auto blanked = context.params().getBlanked();
+
+  // Unblanking shows the whole framebuffer as it is (see Display.blank), but the scanout holds only
+  // what was flushed, and a caller need not flush while the screen is dark. Without this, whatever
+  // changed meanwhile stayed stale on the laptop until drawn over.
+  if (!blanked) {
+    copy(0, 0, mode_.width, mode_.height);
+  }
   co_await presenter_.blank(blanked);
   if (backlight_) {
     backlight_->light(!blanked);
