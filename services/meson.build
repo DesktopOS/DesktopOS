@@ -38,6 +38,7 @@ program_sources += {
     'compositor/layout.cpp',
     'compositor/seat.cpp',
     'compositor/idle.cpp',
+    'compositor/gestures.cpp',
   ) + compositor_frame_source,
   # One program per format, each in its own directory like every service, since the file systems a
   # program reads are declared in its manifest and probed. Reading, caching and paging are shared in
@@ -142,6 +143,7 @@ program_schemas += {
     'gpu',
     'keyboard',
     'pointer',
+    'touchpad',
     'device',
     'service_registry',
     'logger',
@@ -400,6 +402,18 @@ idle_test = executable(
   ] + first_party_warning_flags,
 )
 test('idle blanking', idle_test)
+
+# Touchpad gestures: what fingers do to the pointer, from frames with their times passed in.
+gestures_test = executable(
+  'gestures-test',
+  files('compositor/gestures_test.cpp', 'compositor/gestures.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('touchpad gestures', gestures_test)
 
 # GPU pass pacing: when a pass starts relative to the refreshes, with the clock passed in.
 pacing_test = executable(

@@ -8,6 +8,7 @@
 #include "brightness.h"
 #include "buffers.h"
 #include "frame.h"
+#include "gestures.h"
 #include "gpu-backend.h"
 #include "idle.h"
 #include "layout.h"
@@ -59,6 +60,8 @@
 #include <settings/watcher.h>
 #include <string>
 #include <string_view>
+#include <touchpad.capnp.h>
+#include <touchpad.rpc.h>
 #include <ui/appearance.h>
 #include <utility>
 #include <vector>
@@ -1960,19 +1963,22 @@ desktop::base::Task probeGpu(desktop::base::Executor &executor) {
   co_return;
 }
 
-// Follows the pointer device and moves the cursor.
-desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &screen) {
+// Follows one pointer and moves the cursor. Its axes are given to the Seat before each batch, since
+// the Seat scales absolute positions by the axes of whichever device reported them.
+desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client &pointer,
+                                Screen &screen) {
   auto axes = co_await pointer.axesRequest().send();
   if (!axes.ok()) {
-    desktop::base::logError("Reading pointer/0's axes failed with %ld.",
+    desktop::base::logError("Reading %s's axes failed with %ld.", name.c_str(),
                             static_cast<long>(axes.status()));
     co_return;
   }
 
-  screen.axes(axes.results().getAbsolute(), axes.results().getWidth(), axes.results().getHeight());
-  desktop::base::logInfo("pointer/0 is %s in %ux%u.",
-                         axes.results().getAbsolute() ? "absolute" : "relative",
-                         axes.results().getWidth(), axes.results().getHeight());
+  auto absolute = axes.results().getAbsolute();
+  auto width = axes.results().getWidth();
+  auto height = axes.results().getHeight();
+  desktop::base::logInfo("%s is %s in %ux%u.", name.c_str(), absolute ? "absolute" : "relative",
+                         width, height);
 
   for (;;) {
     auto request = pointer.readRequest();
@@ -1980,12 +1986,13 @@ desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &
 
     auto received = co_await request.send();
     if (!received.ok()) {
-      desktop::base::logError("Reading pointer/0 failed with %ld.",
-                              static_cast<long>(received.status()));
+      desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
+                                static_cast<long>(received.status()));
       co_return;
     }
 
     screen.touched();
+    screen.axes(absolute, width, height);
     for (auto event : received.results().getEvents()) {
       screen.pointer(static_cast<uint8_t>(event.getMotion()), event.getX(), event.getY(),
                      static_cast<uint16_t>(event.getButton()),
@@ -1995,17 +2002,113 @@ desktop::base::Task readPointer(desktop::rpc::Pointer::Client &pointer, Screen &
   }
 }
 
-// Follows the keyboard, whose input goes to the focused window. There is one keyboard, and the
-// compositor decides who receives it.
-desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Screen &screen) {
+// Gives the Seat what a touchpad's fingers did, as the pointer reports a mouse would have made.
+void applyGesture(const desktop::compositor::GestureOutput &output, Screen &screen) {
+  if (output.dx || output.dy || output.scrollVertical || output.scrollHorizontal) {
+    auto motion = (output.dx || output.dy) ? ::Motion::RELATIVE : ::Motion::NONE;
+    screen.pointer(static_cast<uint8_t>(motion), output.dx, output.dy, 0, 0, output.scrollVertical,
+                   output.scrollHorizontal);
+  }
+  for (const auto &[button, action] : output.buttons) {
+    screen.pointer(static_cast<uint8_t>(::Motion::NONE), 0, 0, button, action, 0, 0);
+  }
+}
+
+// How often coasting scrolls, about once a refresh.
+constexpr uint64_t kCoastInterval = 16 * 1000;
+
+// Keeps scrolling after a flick until it slows to a stop or a finger lands, which the reader sees
+// and which ends the coasting the next time this looks.
+desktop::base::Task coast(std::shared_ptr<desktop::compositor::Gestures> gestures,
+                          std::shared_ptr<bool> running, desktop::base::Executor &executor,
+                          Screen &screen) {
+  auto timer = desktop::base::Timer::create();
+  while (gestures->coasting()) {
+    timer.set(desktop::kSystemCallTimerRelative, kCoastInterval);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    auto output = gestures->coast(monotonicNow());
+    if (!output.empty()) {
+      applyGesture(output, screen);
+    }
+  }
+  *running = false;
+}
+
+// Follows one touchpad: its frames become cursor motion, scrolling and clicks through Gestures.
+desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Client &touchpad,
+                                 desktop::base::Executor &executor, Screen &screen) {
+  auto described = co_await touchpad.describeRequest().send();
+  if (!described.ok()) {
+    desktop::base::logError("Describing %s failed with %ld.", name.c_str(),
+                            static_cast<long>(described.status()));
+    co_return;
+  }
+
+  desktop::compositor::TouchSurface surface;
+  surface.width = described.results().getWidth();
+  surface.height = described.results().getHeight();
+  surface.widthMicrometers = described.results().getWidthMicrometers();
+  surface.heightMicrometers = described.results().getHeightMicrometers();
+  surface.clickpad = described.results().getClickpad();
+  desktop::base::logInfo("%s is a touchpad of %ux%u over %ux%u um%s.", name.c_str(), surface.width,
+                         surface.height, surface.widthMicrometers, surface.heightMicrometers,
+                         surface.clickpad ? ", a clickpad" : "");
+
+  desktop::compositor::GestureSettings settings;
+  settings.scale = screen.scale() / 120.0;
+  auto gestures = std::make_shared<desktop::compositor::Gestures>(surface, settings);
+  auto coasting = std::make_shared<bool>(false);
+
+  for (;;) {
+    auto request = touchpad.readRequest();
+    request.setCount(64);
+
+    auto received = co_await request.send();
+    if (!received.ok()) {
+      desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
+                                static_cast<long>(received.status()));
+      co_return;
+    }
+
+    screen.touched();
+    gestures->rescale(screen.scale() / 120.0);
+    for (auto frame : received.results().getFrames()) {
+      desktop::compositor::TouchFrame touch;
+      touch.time = frame.getTime();
+      touch.button = frame.getButton();
+      for (auto contact : frame.getContacts()) {
+        touch.contacts.push_back({.identifier = contact.getIdentifier(),
+                                  .x = contact.getX(),
+                                  .y = contact.getY(),
+                                  .touching = contact.getTouching(),
+                                  .finger = contact.getFinger()});
+      }
+
+      auto output = gestures->frame(touch);
+      if (!output.empty()) {
+        applyGesture(output, screen);
+      }
+    }
+
+    if (gestures->coasting() && !*coasting) {
+      *coasting = true;
+      executor.spawn(coast(gestures, coasting, executor, screen));
+    }
+  }
+}
+
+// Follows one keyboard, whose input goes to the focused window. Every keyboard types into the same
+// place: the compositor decides who receives input, not which device it came from.
+desktop::base::Task readKeyboard(std::string name, desktop::rpc::Keyboard::Client &keyboard,
+                                 Screen &screen) {
   for (;;) {
     auto request = keyboard.readRequest();
     request.setCount(64);
 
     auto received = co_await request.send();
     if (!received.ok()) {
-      desktop::base::logError("Reading keyboard/0 failed with %ld.",
-                              static_cast<long>(received.status()));
+      desktop::base::logWarning("Reading %s stopped with %ld.", name.c_str(),
+                                static_cast<long>(received.status()));
       co_return;
     }
 
@@ -2015,6 +2118,101 @@ desktop::base::Task readKeyboard(desktop::rpc::Keyboard::Client &keyboard, Scree
     }
   }
 }
+
+// Every pointer, touchpad and keyboard, including ones that arrive later: a USB mouse plugged in,
+// or a touchpad whose driver is on the system volume and binds after the compositor starts.
+class InputDevices {
+public:
+  InputDevices(desktop::base::Executor &executor, desktop::ChannelHandle devices, Screen &screen)
+      : executor_(executor), screen_(screen),
+        transport_(executor, devices, desktop::rpc::DeviceRegistry::kInterfaceId),
+        registry_(transport_) {
+    transport_.start();
+  }
+
+  void follow() {
+    executor_.spawn(followClass("pointer"));
+    executor_.spawn(followClass("touchpad"));
+    executor_.spawn(followClass("keyboard"));
+  }
+
+private:
+  // One opened device: its channel's client and the typed client over it, kept for the life of the
+  // program.
+  struct Attached {
+    std::unique_ptr<desktop::base::rpc::Client> transport;
+    std::unique_ptr<desktop::rpc::Pointer::Client> pointer;
+    std::unique_ptr<desktop::rpc::Touchpad::Client> touchpad;
+    std::unique_ptr<desktop::rpc::Keyboard::Client> keyboard;
+  };
+
+  desktop::base::Task followClass(std::string deviceClass) {
+    uint64_t generation = 0;
+    for (;;) {
+      auto request = registry_.watchRequest();
+      request.setClass(deviceClass.c_str());
+      request.setGeneration(generation);
+      auto changed = co_await request.send();
+      if (!changed.ok()) {
+        desktop::base::logError("Watching for %s devices failed with %ld.", deviceClass.c_str(),
+                                static_cast<long>(changed.status()));
+        co_return;
+      }
+
+      generation = changed.results().getGeneration();
+      for (auto listed : changed.results().getDevices()) {
+        std::string name = listed.cStr();
+        if (std::find(seen_.begin(), seen_.end(), name) != seen_.end()) {
+          continue;
+        }
+        seen_.push_back(name);
+        co_await attach(name, deviceClass);
+      }
+    }
+  }
+
+  desktop::base::Async<bool> attach(std::string name, std::string deviceClass) {
+    auto request = registry_.openRequest();
+    request.setName(name.c_str());
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      desktop::base::logWarning("Opening %s failed with %ld.", name.c_str(),
+                                static_cast<long>(opened.status()));
+      co_return false;
+    }
+
+    auto attached = std::make_unique<Attached>();
+    if (deviceClass == "pointer") {
+      attached->transport = std::make_unique<desktop::base::rpc::Client>(
+          executor_, opened.handles.device, desktop::rpc::Pointer::kInterfaceId);
+      attached->pointer = std::make_unique<desktop::rpc::Pointer::Client>(*attached->transport);
+      attached->transport->start();
+      executor_.spawn(readPointer(name, *attached->pointer, screen_));
+    } else if (deviceClass == "touchpad") {
+      attached->transport = std::make_unique<desktop::base::rpc::Client>(
+          executor_, opened.handles.device, desktop::rpc::Touchpad::kInterfaceId);
+      attached->touchpad = std::make_unique<desktop::rpc::Touchpad::Client>(*attached->transport);
+      attached->transport->start();
+      executor_.spawn(readTouchpad(name, *attached->touchpad, executor_, screen_));
+    } else {
+      attached->transport = std::make_unique<desktop::base::rpc::Client>(
+          executor_, opened.handles.device, desktop::rpc::Keyboard::kInterfaceId);
+      attached->keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*attached->transport);
+      attached->transport->start();
+      executor_.spawn(readKeyboard(name, *attached->keyboard, screen_));
+    }
+
+    attached_.push_back(std::move(attached));
+    co_return true;
+  }
+
+  desktop::base::Executor &executor_;
+  Screen &screen_;
+  desktop::base::rpc::Client transport_;
+  desktop::rpc::DeviceRegistry::Client registry_;
+  std::vector<std::string> seen_;
+  std::vector<std::unique_ptr<Attached>> attached_;
+};
 
 // Follows the firmware's events for brightness keys, which on some laptops arrive as ACPI video
 // notifications rather than key codes. Each counts as input, lighting a blank screen. Stops quietly
@@ -2120,8 +2318,6 @@ int main(int, char *argv[], char *[]) {
   }
 
   desktop::ChannelHandle device;
-  desktop::ChannelHandle pointerDevice;
-  desktop::ChannelHandle keyboardDevice;
   desktop::ChannelHandle firmwareDevice;
 
   {
@@ -2130,10 +2326,6 @@ int main(int, char *argv[], char *[]) {
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
     executor.spawn(attachDevice(executor, registry, "display/0", device));
-    executor.run();
-    executor.spawn(attachDevice(executor, registry, "pointer/0", pointerDevice));
-    executor.run();
-    executor.spawn(attachDevice(executor, registry, "keyboard/0", keyboardDevice));
     executor.run();
     executor.spawn(attachDevice(executor, registry, "firmware/0", firmwareDevice));
     executor.run();
@@ -2200,31 +2392,10 @@ int main(int, char *argv[], char *[]) {
     }
   });
 
-  // Both optional: a screen with nothing to type at is still a screen. Devices that appear later
-  // are not attached, so there is no retry loop.
-  std::unique_ptr<desktop::base::rpc::Client> pointerTransport;
-  std::unique_ptr<desktop::rpc::Pointer::Client> pointerClient;
-  if (pointerDevice.isValid()) {
-    pointerTransport = std::make_unique<desktop::base::rpc::Client>(
-        executor, pointerDevice, desktop::rpc::Pointer::kInterfaceId);
-    pointerClient = std::make_unique<desktop::rpc::Pointer::Client>(*pointerTransport);
-    pointerTransport->start();
-    executor.spawn(readPointer(*pointerClient, screen));
-  } else {
-    desktop::base::logWarning("No pointer/0 is available; there is no cursor.");
-  }
-
-  std::unique_ptr<desktop::base::rpc::Client> keyboardTransport;
-  std::unique_ptr<desktop::rpc::Keyboard::Client> keyboardClient;
-  if (keyboardDevice.isValid()) {
-    keyboardTransport = std::make_unique<desktop::base::rpc::Client>(
-        executor, keyboardDevice, desktop::rpc::Keyboard::kInterfaceId);
-    keyboardClient = std::make_unique<desktop::rpc::Keyboard::Client>(*keyboardTransport);
-    keyboardTransport->start();
-    executor.spawn(readKeyboard(*keyboardClient, screen));
-  } else {
-    desktop::base::logWarning("No keyboard/0 is available; window input will remain pending.");
-  }
+  // None is required: a screen with nothing to type at is still a screen, and devices that arrive
+  // later are followed as they do.
+  InputDevices input(executor, devices, screen);
+  input.follow();
 
   // Brightness keys, from the keyboard or, on some laptops, the firmware, step the brightness.
   // See services/windows.md.

@@ -148,15 +148,11 @@ the button.
 What remains for a touchpad that scrolls and has gestures. Each step can be tested on the
 laptop on its own.
 
-**Gestures in the compositor.** The compositor turns frames into pointer motion with
-acceleration based on millimeters, two-finger scrolling with momentum, tap to click, and
-later pinch and swipe. Interpretation that lives in the compositor can follow settings and
-can be tested with recorded frames on the build machine. Smooth scrolling needs the window
-protocol to carry scroll distance in pixels, not only wheel detents.
-
-**Every input device.** The compositor opens only `pointer/0` and `keyboard/0`. It needs to
-watch each input class and read every device, with axes per device, so the stick, the
-touchpad and a USB mouse all work at once.
+**Gestures in the compositor.** The compositor reads every touchpad and turns its frames into
+pointer motion, scrolling and clicks; see [Input devices](../services/windows.md#input-devices).
+Still to come: pinch and three-finger swipes, settings for scrolling direction and tapping, and
+smooth scrolling, which needs the window protocol to carry scroll distance in pixels rather than
+only wheel detents.
 
 **The GPIO interrupt.** A driver for the AMD GPIO controller (`AMDI0030`) that demultiplexes
 its shared line and gives each consumer a signal for its pin, so I2cHid reads only when the

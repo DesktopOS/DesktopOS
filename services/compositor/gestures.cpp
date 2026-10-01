@@ -1,0 +1,300 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Touchpad gestures
+ *   Desktop Compositor
+ **********************************************************/
+#include "gestures.h"
+
+#include <algorithm>
+#include <cmath>
+
+namespace desktop::compositor {
+namespace {
+// pointer.capnp's Button and ButtonAction.
+constexpr uint16_t kLeft = 1;
+constexpr uint16_t kRight = 2;
+constexpr uint16_t kMiddle = 3;
+constexpr uint8_t kRelease = 0;
+constexpr uint8_t kPress = 1;
+
+// For a surface that gives no physical size. The Precision Touchpad specification requires one, so
+// this is a guess at a typical resolution rather than a measured value.
+constexpr double kFallbackMillimetersPerUnit = 0.025;
+
+// Pointer acceleration, in logical pixels per millimeter of finger travel: a constant gain while
+// the finger moves slowly, for precision, rising with speed so a quick stroke crosses the screen.
+// Chosen by feel on the HP EliteBook 745 G6, whose surface is 106 mm wide.
+constexpr double kSlowGain = 4.0;
+constexpr double kFastGain = 16.0;
+constexpr double kSlowSpeed = 25.0;    // mm/s at and below which the gain is kSlowGain
+constexpr double kGainPerSpeed = 0.06; // gain added per mm/s above kSlowSpeed
+
+// A frame interval longer than this means the finger rested, so its speed is not measured.
+constexpr uint64_t kLongestInterval = 50 * 1000;
+
+// Finger travel per wheel detent while scrolling with two fingers.
+constexpr double kDetentMillimeters = 3.0;
+
+// A thumb resting along the bottom edge of a clickpad, ready to press it, is not a finger: counting
+// it would turn pointing into scrolling and every click into a right click. A contact landing this
+// close to the bottom is taken for one until it travels far enough to be a finger after all.
+constexpr double kThumbZone = 8.0;
+constexpr double kThumbTravel = 2.0;
+
+// A tap: every finger down and up within this time, moving no more than this far.
+constexpr uint64_t kTapTime = 180 * 1000;
+constexpr double kTapTravel = 1.5;
+
+// Coasting after a two-finger flick: the speed it needs, the window it is measured over, how
+// quickly it decays, and the speed at which it stops.
+constexpr double kFlickSpeed = 40.0;
+constexpr uint64_t kFlickWindow = 80 * 1000;
+constexpr double kCoastTimeConstant = 0.35;
+constexpr double kCoastStopSpeed = 4.0;
+} // namespace
+
+Gestures::Gestures(const TouchSurface &surface, const GestureSettings &settings)
+    : surface_(surface), settings_(settings) {
+  millimetersPerUnitX_ = (surface.width && surface.widthMicrometers)
+                             ? surface.widthMicrometers / 1000.0 / surface.width
+                             : kFallbackMillimetersPerUnit;
+  millimetersPerUnitY_ = (surface.height && surface.heightMicrometers)
+                             ? surface.heightMicrometers / 1000.0 / surface.height
+                             : kFallbackMillimetersPerUnit;
+}
+
+double Gestures::millimetersX(int32_t x) const { return x * millimetersPerUnitX_; }
+double Gestures::millimetersY(int32_t y) const { return y * millimetersPerUnitY_; }
+
+uint16_t Gestures::buttonFor(unsigned fingers) const {
+  // On a clickpad the surface is the only button, so the number of fingers on it says which button
+  // a press means. A pad with buttons of its own has only the left one here.
+  if (!surface_.clickpad || fingers <= 1) {
+    return kLeft;
+  }
+  return fingers == 2 ? kRight : kMiddle;
+}
+
+GestureOutput Gestures::frame(const TouchFrame &frame) {
+  GestureOutput output;
+
+  // Each finger's movement since the last frame, for fingers in both.
+  struct Moved {
+    double dx;
+    double dy;
+  };
+  std::vector<Moved> moved;
+
+  std::vector<uint32_t> present;
+  for (const auto &contact : frame.contacts) {
+    auto x = millimetersX(contact.x);
+    auto y = millimetersY(contact.y);
+    auto found = std::find_if(tracked_.begin(), tracked_.end(), [&](const Tracked &tracked) {
+      return tracked.identifier == contact.identifier;
+    });
+
+    if (!contact.touching) {
+      if (found != tracked_.end()) {
+        tracked_.erase(found);
+      }
+      continue;
+    }
+
+    present.push_back(contact.identifier);
+    if (found == tracked_.end()) {
+      auto height = millimetersY(static_cast<int32_t>(surface_.height));
+      auto thumb = surface_.clickpad && surface_.height && (y > height - kThumbZone);
+      tracked_.push_back({contact.identifier, x, y, x, y, !contact.finger, thumb});
+      continue;
+    }
+
+    // A contact judged a palm once is ignored until it lifts, since the judgement can flicker.
+    found->palm = found->palm || !contact.finger;
+    if (found->thumb && (std::hypot(x - found->startX, y - found->startY) > kThumbTravel)) {
+      found->thumb = false;
+    }
+    if (!found->palm && !found->thumb) {
+      moved.push_back({x - found->x, y - found->y});
+    }
+    found->x = x;
+    found->y = y;
+  }
+
+  // A contact the device stopped reporting without a lift has gone too.
+  std::erase_if(tracked_, [&](const Tracked &tracked) {
+    return std::find(present.begin(), present.end(), tracked.identifier) == present.end();
+  });
+
+  unsigned fingers = 0;
+  for (const auto &tracked : tracked_) {
+    if (!tracked.palm && !tracked.thumb) {
+      ++fingers;
+      farthest_ =
+          std::max(farthest_, std::hypot(tracked.x - tracked.startX, tracked.y - tracked.startY));
+    }
+  }
+
+  if (fingers) {
+    coasting_ = false;
+    if (!touching_) {
+      touching_ = true;
+      touchStart_ = frame.time;
+      mostFingers_ = 0;
+      farthest_ = 0;
+      clicked_ = false;
+      scrolled_ = false;
+      scrollHistory_.clear();
+      scrollRemainderX_ = 0;
+      scrollRemainderY_ = 0;
+    }
+    mostFingers_ = std::max(mostFingers_, fingers);
+  }
+
+  // Motion is read only between frames with the same fingers down, since a finger landing or
+  // lifting moves the contacts' centre without anything having moved.
+  if (fingers && (fingers == lastFingers_) && !moved.empty()) {
+    if (buttonDown_) {
+      // Dragging with the button held: on a clickpad one finger presses and another moves, so the
+      // finger that moved most is the one dragging.
+      auto most = *std::max_element(moved.begin(), moved.end(), [](const Moved &a, const Moved &b) {
+        return std::hypot(a.dx, a.dy) < std::hypot(b.dx, b.dy);
+      });
+      move(most.dx, most.dy, frame.time, output);
+    } else if (fingers == 1) {
+      // After scrolling, the finger left behind as the other lifts does not move the pointer.
+      if (!scrolled_) {
+        move(moved.front().dx, moved.front().dy, frame.time, output);
+      }
+    } else if (fingers == 2) {
+      double dx = 0;
+      double dy = 0;
+      for (const auto &one : moved) {
+        dx += one.dx;
+        dy += one.dy;
+      }
+      dx /= static_cast<double>(moved.size());
+      dy /= static_cast<double>(moved.size());
+      scrolled_ = true;
+      scrollHistory_.push_back({frame.time, dx, dy});
+      std::erase_if(scrollHistory_,
+                    [&](const Sample &sample) { return frame.time - sample.time > kFlickWindow; });
+      scroll(dx, dy, output);
+    }
+  }
+
+  // Two fingers becoming fewer ends a scroll; one moving fast enough keeps going.
+  if ((lastFingers_ == 2) && (fingers < 2) && scrolled_ && !buttonDown_ &&
+      (scrollHistory_.size() >= 2)) {
+    auto span = (scrollHistory_.back().time - scrollHistory_.front().time) / 1e6;
+    if (span > 0) {
+      double dx = 0;
+      double dy = 0;
+      for (size_t i = 1; i < scrollHistory_.size(); ++i) {
+        dx += scrollHistory_[i].dx;
+        dy += scrollHistory_[i].dy;
+      }
+      if (std::hypot(dx, dy) / span >= kFlickSpeed) {
+        coasting_ = true;
+        lastCoast_ = 0;
+        coastX_ = dx / span;
+        coastY_ = dy / span;
+      }
+    }
+    scrollHistory_.clear();
+  }
+
+  if (frame.button != buttonDown_) {
+    if (frame.button) {
+      pressed_ = buttonFor(fingers);
+      output.buttons.emplace_back(pressed_, kPress);
+      clicked_ = true;
+    } else {
+      output.buttons.emplace_back(pressed_, kRelease);
+    }
+    buttonDown_ = frame.button;
+  }
+
+  if (!fingers && touching_) {
+    endTouch(frame.time, output);
+  }
+
+  lastFingers_ = fingers;
+  lastTime_ = frame.time;
+  return output;
+}
+
+void Gestures::endTouch(uint64_t time, GestureOutput &output) {
+  touching_ = false;
+  if (!settings_.tapToClick || clicked_ || scrolled_ || buttonDown_ || !mostFingers_ ||
+      (time - touchStart_ > kTapTime) || (farthest_ > kTapTravel)) {
+    return;
+  }
+
+  auto button = buttonFor(mostFingers_);
+  output.buttons.emplace_back(button, kPress);
+  output.buttons.emplace_back(button, kRelease);
+}
+
+void Gestures::move(double dx, double dy, uint64_t time, GestureOutput &output) {
+  auto gain = kSlowGain;
+  auto interval = time - lastTime_;
+  if (lastTime_ && interval && (interval <= kLongestInterval)) {
+    auto speed = std::hypot(dx, dy) / (interval / 1e6);
+    if (speed > kSlowSpeed) {
+      gain = std::min(kFastGain, kSlowGain + (speed - kSlowSpeed) * kGainPerSpeed);
+    }
+  }
+
+  remainderX_ += dx * gain * settings_.scale;
+  remainderY_ += dy * gain * settings_.scale;
+  auto x = static_cast<int32_t>(remainderX_);
+  auto y = static_cast<int32_t>(remainderY_);
+  remainderX_ -= x;
+  remainderY_ -= y;
+  output.dx += x;
+  output.dy += y;
+}
+
+void Gestures::scroll(double dx, double dy, GestureOutput &output) {
+  // Detents are positive away from the user and to the right, the way a wheel turns. Fingers moving
+  // toward the user (dy positive) move content down with them, which shows what is above: scrolling
+  // up, away. Without natural scrolling they turn the wheel instead, the other way.
+  auto direction = settings_.naturalScrolling ? 1.0 : -1.0;
+  scrollRemainderY_ += direction * dy / kDetentMillimeters;
+  scrollRemainderX_ += -direction * dx / kDetentMillimeters;
+  auto vertical = static_cast<int32_t>(scrollRemainderY_);
+  auto horizontal = static_cast<int32_t>(scrollRemainderX_);
+  scrollRemainderY_ -= vertical;
+  scrollRemainderX_ -= horizontal;
+  output.scrollVertical += vertical;
+  output.scrollHorizontal += horizontal;
+}
+
+GestureOutput Gestures::coast(uint64_t now) {
+  GestureOutput output;
+  if (!coasting_) {
+    return output;
+  }
+
+  if (!lastCoast_ || (now <= lastCoast_)) {
+    lastCoast_ = now;
+    return output;
+  }
+
+  // Speed decays exponentially; the distance covered over the interval is its integral.
+  auto interval = (now - lastCoast_) / 1e6;
+  lastCoast_ = now;
+  auto decay = std::exp(-interval / kCoastTimeConstant);
+  auto travel = kCoastTimeConstant * (1 - decay);
+  scroll(coastX_ * travel, coastY_ * travel, output);
+  coastX_ *= decay;
+  coastY_ *= decay;
+
+  if (std::hypot(coastX_, coastY_) < kCoastStopSpeed) {
+    coasting_ = false;
+  }
+  return output;
+}
+} // namespace desktop::compositor

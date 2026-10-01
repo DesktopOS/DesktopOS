@@ -290,6 +290,35 @@ and the caption icon come from the Window [icon set](../icons/README.md). The po
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
+### Input devices
+
+The Compositor reads every device of the classes `pointer`, `touchpad` and `keyboard`, following
+each with `DeviceRegistry.watch`, so a device bound after it starts is read once it appears: a USB
+mouse plugged in, or a touchpad whose drivers are on the system volume. All of them move the one
+cursor and type into the focused window. An absolute pointer's axes are handed to the Seat before
+each batch it reports, since the Seat scales a position by the range of the device that reported it.
+
+A touchpad reports contacts, not motion ([touchpad.capnp](../drivers/touchpad.capnp)), and
+[gestures.h](compositor/gestures.h) turns them into the pointer reports a mouse would have made, so
+windows see a touchpad as a mouse with a wheel. It is tested on the build machine. What it does:
+
+- One finger moves the pointer, measured in millimeters of finger travel: four logical pixels a
+  millimeter while slow, rising with speed to sixteen, times the screen's scale.
+- Two fingers scroll, a wheel detent every 3 mm in either direction. Content follows the fingers
+  (natural scrolling). Fingers that leave the surface still moving at 40 mm/s or more keep it
+  scrolling, slowing over about a third of a second, until it stops or a finger lands.
+- Pressing a clickpad is a left click with one finger on the surface, a right click with two and a
+  middle click with three. The release is the button that was pressed. While the button is held,
+  the finger that moves drags.
+- A tap, every finger up within 180 ms having moved at most 1.5 mm, clicks the same way: one finger
+  left, two right, three middle.
+- A contact the device marks as not a finger is ignored until it lifts. On a clickpad, a contact
+  that lands in the bottom 8 mm is a resting thumb until it travels 2 mm, so it neither turns
+  pointing into scrolling nor a left click into a right one.
+
+Natural scrolling and tap to click are fixed on for now; they belong in settings. Windows receive
+whole detents, so slow scrolling moves in steps of one detent.
+
 ### Blanking when idle
 
 The Compositor turns the picture off with `Display.blank` (see
@@ -341,7 +370,7 @@ The brightness keys move it a step of 10, to the next multiple of 10 above or be
 ([brightness.h](compositor/brightness.h), tested on the build machine). They arrive two ways, and
 the Compositor takes both:
 
-- As `brightnessUp` and `brightnessDown` from `keyboard/0`. These are kept from windows. Like any
+- As `brightnessUp` and `brightnessDown` from a keyboard. These are kept from windows. Like any
   key, the press that lights a blank screen does nothing else. The virtio keyboard reports them for
   evdev's brightness codes. The PS/2 keyboard reports `e0 12` and `e0 17`, which the HP EliteBook
   745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none yet.
