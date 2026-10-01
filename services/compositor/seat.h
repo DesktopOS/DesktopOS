@@ -47,6 +47,8 @@ struct Event {
   // The ordinal of the KeyAction or ButtonAction. Not a flag, since keys have three actions
   // including autorepeat, which a line editor treats differently from a press.
   uint8_t action = 0;
+
+  // In 120ths of a wheel detent, as window.capnp delivers them.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
 };

@@ -2094,7 +2094,8 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
     screen.touched();
     screen.axes(absolute, width, height);
     const auto &mouse = settings.mouse();
-    auto direction = mouse.naturalScrolling ? -1 : 1;
+    // Devices report whole detents and windows receive 120ths of one; see window.capnp.
+    auto direction = (mouse.naturalScrolling ? -1 : 1) * desktop::compositor::kScrollDetent;
     for (auto event : received.results().getEvents()) {
       auto x = event.getX();
       auto y = event.getY();

@@ -8,6 +8,9 @@
 #include <vector>
 
 namespace desktop::ui {
+// How far one wheel detent scrolls, in logical units: three lines of text, as Windows scrolls.
+inline constexpr float kWheelDetent = 40;
+
 // State, bindings and callbacks belong to one UI thread.
 template <typename T> class Binding {
 public:
@@ -287,8 +290,11 @@ public:
   bool key(Key key, bool reverse = false, bool repeat = false);
   bool keyUp(Key key);
   bool text(std::string value);
-  // Scrolls the innermost region under the pointer by `distance` units, or moves a slider under it
-  // a step, up for a negative distance.
+  // Scrolls the innermost region under the pointer by `distance` units, up for a negative distance.
+  // A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region moves by
+  // exactly. What moves in steps adds them up first: an open list a row for each row's height, and
+  // a slider a step for each detent. Distance left over is kept for the next call on the same
+  // control and dropped when the pointer reaches another.
   bool wheel(float x, float y, float distance);
 
   // The left button. A press focuses the control under it; a text field takes the caret there, a
@@ -397,6 +403,8 @@ private:
   Id opened_;
   size_t highlight_ = 0;
   size_t first_ = 0; // the first choice the open list shows
+  Id wheeled_;       // the list or slider the wheel last stepped, and the distance not yet stepped
+  float wheelCarried_ = 0;
   Id scrollPointed_;
   Id scrollHeld_;
   ScrollPart scrollPart_ = ScrollPart::None;

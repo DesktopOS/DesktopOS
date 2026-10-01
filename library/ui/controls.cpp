@@ -1130,19 +1130,35 @@ bool Tree::exchangeHover(Id id) {
   return true;
 }
 bool Tree::wheel(float x, float y, float distance) {
+  // Adds the distance to what the same control was given before, and returns how many whole steps
+  // of `step` units that makes, keeping the rest.
+  auto steps = [this, distance](const Id &target, float step) {
+    if (wheeled_ != target) {
+      wheeled_ = target;
+      wheelCarried_ = 0;
+    }
+    wheelCarried_ += distance;
+    auto whole = static_cast<long>(wheelCarried_ / step);
+    wheelCarried_ -= static_cast<float>(whole) * step;
+    return whole;
+  };
+
   // Over an open list, the wheel scrolls its rows.
   if (auto shown = dropDown(); shown.shown && shown.list.contains(x, y)) {
     auto combo = find(opened_);
-    auto rows = static_cast<long>(std::lround(distance / DropDown::kRow));
+    auto rows = steps(opened_, DropDown::kRow);
     auto limit = static_cast<long>(combo->element.choices.size() - shown.count);
     first_ = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
-    return true;
+    return rows != 0;
   }
-  // Over a slider, each notch is a step: away from the user is up.
+  // Over a slider, each detent is a step: away from the user is up.
   if (auto slider = hit(root_, x, y, false); slider && slider->element.role == Role::Slider) {
     auto &e = slider->element;
-    return distance != 0 && slide(*slider, e.number.get() + (distance < 0 ? e.step : -e.step));
+    auto moved = steps(slider->element.id, kWheelDetent);
+    return moved != 0 && slide(*slider, e.number.get() - static_cast<float>(moved) * e.step);
   }
+  wheeled_ = {};
+  wheelCarried_ = 0;
   auto node = hit(root_, x, y, true);
   if (!node) {
     return false;

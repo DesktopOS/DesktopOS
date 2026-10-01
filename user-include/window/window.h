@@ -65,6 +65,7 @@ struct Event {
   uint8_t keyAction = 0;
   uint16_t button = 0;
   uint8_t buttonAction = 0;
+  // In 120ths of a wheel detent; see window.capnp's InputEvent.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
 };

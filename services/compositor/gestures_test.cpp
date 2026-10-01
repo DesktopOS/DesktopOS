@@ -123,7 +123,8 @@ void testNotTaps() {
 }
 
 // Two fingers moving toward the user scroll up with natural scrolling, a detent every 3 mm, and
-// move nothing.
+// move nothing. Scrolling is in 120ths of a detent, so 9.45 mm is three detents and a sixth, give
+// or take the device's units, which are about a twelfth of a millimeter.
 void testScroll() {
   Run run;
   for (int step = 0; step <= 63; ++step) {
@@ -131,7 +132,7 @@ void testScroll() {
   }
   run.feed({finger(1, 40, 19.45, false), finger(2, 60, 19.45, false)});
 
-  assert(run.total.scrollVertical == 3);
+  assert(std::abs(run.total.scrollVertical - 378) <= 6);
   assert(!run.total.scrollHorizontal);
   assert(!run.total.dx && !run.total.dy);
   assert(run.total.buttons.empty());
@@ -143,7 +144,18 @@ void testScroll() {
   for (int step = 0; step <= 63; ++step) {
     wheel.feed({finger(1, 40, 10 + step * 0.15), finger(2, 60, 10 + step * 0.15)});
   }
-  assert(wheel.total.scrollVertical == -3);
+  assert(std::abs(wheel.total.scrollVertical + 378) <= 6);
+}
+
+// Scrolling is reported every frame the fingers move, not held back until a whole detent: a
+// movement of a fifth of a millimeter scrolls about eight 120ths.
+void testSmoothScroll() {
+  Run run;
+  run.feed({finger(1, 40, 10), finger(2, 60, 10)});
+  run.feed({finger(1, 40, 10), finger(2, 60, 10)});
+  auto before = run.total.scrollVertical;
+  run.feed({finger(1, 40, 10.2), finger(2, 60, 10.2)});
+  assert(run.total.scrollVertical - before >= 7);
 }
 
 // Lifting two fingers one at a time after scrolling does not move the pointer with the last.
@@ -308,6 +320,7 @@ int main() {
   testTwoFingerTap();
   testNotTaps();
   testScroll();
+  testSmoothScroll();
   testScrollLiftsOneByOne();
   testCoasting();
   testClicks();

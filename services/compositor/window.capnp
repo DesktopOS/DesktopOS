@@ -84,7 +84,12 @@ struct InputEvent {
   button @5 :Pointers.Button;
   buttonAction @6 :Pointers.ButtonAction;
 
-  # For `scroll`, in detents: positive is away from the user and to the right.
+  # For `scroll`, in 120ths of a wheel detent: positive is away from the user and to the right.
+  #
+  # A notch of a wheel is 120. A touchpad reports the fraction its fingers moved, frame by frame,
+  # so a client that moves content by the distance scrolls smoothly, and one that acts in steps
+  # (a list a row at a time) adds them up to 120 before it does. The unit is Windows' WHEEL_DELTA
+  # and Wayland's value120.
   scrollVertical @7 :Int32;
   scrollHorizontal @8 :Int32;
 }

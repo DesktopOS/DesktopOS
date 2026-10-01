@@ -84,7 +84,11 @@ input closes it. A box with no choices cannot be focused, and a button-sized nat
 width (its widest choice plus its inset, drop button and ring, at least 72) applies once
 the tree has a text measure. Up/Down and Page Up/Down scroll the
 nearest enclosing region. Wheel input targets the innermost region under the
-pointer.
+pointer, which moves by the distance scrolled: `kWheelDetent`, 40 units, for a
+wheel's notch, and the fraction a touchpad's fingers moved for each of its frames.
+An open list moves a row for each row's height and a slider a step for each detent,
+adding up the fractions until they make one; what is left over carries to the next
+scroll over the same control.
 
 A pointer press focuses the control under it. A text field takes the caret, placed at
 the end. Any other control is held: `Tree::release` activates it only if the pointer
@@ -118,7 +122,7 @@ thumb takes hold of it, and a press beside it moves the thumb there and takes ho
 its middle; either way the thumb follows the pointer until the release, wherever the
 pointer goes, which the compositor's grab keeps sending. Up and Right move a step,
 Down and Left a step back, Page Up and Page Down a page, and Home and End go to the
-minimum and maximum; Space does nothing. The wheel over it moves a step. Its action
+minimum and maximum; Space does nothing. The wheel over it moves a step a detent. Its action
 runs after each change, however it was made. It is as tall as it declares, 100 units
 by default.
 

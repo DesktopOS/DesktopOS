@@ -261,7 +261,7 @@ void Gestures::scroll(double dx, double dy, GestureOutput &output) {
   // Detents are positive away from the user and to the right, the way a wheel turns. Fingers moving
   // toward the user (dy positive) move content down with them, which shows what is above: scrolling
   // up, away. Without natural scrolling they turn the wheel instead, the other way.
-  auto direction = settings_.naturalScrolling ? 1.0 : -1.0;
+  auto direction = (settings_.naturalScrolling ? 1.0 : -1.0) * kScrollDetent;
   scrollRemainderY_ += direction * dy / kDetentMillimeters;
   scrollRemainderX_ += -direction * dx / kDetentMillimeters;
   auto vertical = static_cast<int32_t>(scrollRemainderY_);

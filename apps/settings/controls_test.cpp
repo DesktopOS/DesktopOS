@@ -1162,6 +1162,15 @@ int tests(const char *output) {
     check(tree.wheel(20, top + 20, -40) && value.get() == 31, "the wheel away moves a step up");
     check(tree.wheel(20, top + 20, 40) && value.get() == 30, "and toward, a step down");
 
+    // A touchpad scrolls by fractions of a detent, which add up to a step.
+    check(!tree.wheel(20, top + 20, -15) && !tree.wheel(20, top + 20, -15) && value.get() == 30,
+          "fractions of a detent move nothing yet");
+    check(tree.wheel(20, top + 20, -15) && value.get() == 31, "until they make a whole one");
+    check(!tree.wheel(20, top + 20, 10) && value.get() == 31,
+          "and what is left counts toward the next");
+    tree.wheel(20, top + 20, 35);
+    check(value.get() == 30, "in either direction");
+
     value.set(33.4f);
     tree.update(view());
     check(tree.key(ui::Key::Up) && value.get() == 34, "a value between steps moves to whole steps");

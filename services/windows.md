@@ -305,8 +305,9 @@ windows see a touchpad as a mouse with a wheel. It is tested on the build machin
 - One finger moves the pointer, measured in millimeters of finger travel: four logical pixels a
   millimeter while slow, rising with speed to sixteen, times the speed setting and the screen's
   scale.
-- Two fingers scroll, a wheel detent every 3 mm in either direction. With natural scrolling the
-  content follows the fingers; without it they turn the wheel. Fingers that leave the surface still moving at 40 mm/s or more keep it
+- Two fingers scroll, a wheel detent every 3 mm in either direction, reported each frame as the
+  fraction of a detent the fingers moved. With natural scrolling the content follows the fingers;
+  without it they turn the wheel. Fingers that leave the surface still moving at 40 mm/s or more keep it
   scrolling, slowing over about a third of a second, until it stops or a finger lands.
 - Pressing a clickpad is a left click with one finger on the surface, a right click with two and a
   middle click with three. The release is the button that was pressed. While the button is held,
@@ -317,7 +318,11 @@ windows see a touchpad as a mouse with a wheel. It is tested on the build machin
   that lands in the bottom 8 mm is a resting thumb until it travels 2 mm, so it neither turns
   pointing into scrolling nor a left click into a right one.
 
-Windows receive whole detents, so slow scrolling moves in steps of one detent.
+Windows receive scrolling in 120ths of a detent ([window.capnp](compositor/window.capnp)'s
+`InputEvent`): a mouse wheel's notch is 120, and a touchpad sends what its fingers moved, so
+content scrolls smoothly. The native controls move a scroll region by that distance and step
+lists and sliders once a whole row or detent has added up; see
+[library/ui/README.md](../library/ui/README.md).
 
 ### Mouse and touchpad settings
 

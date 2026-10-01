@@ -16,6 +16,10 @@
 // its own, so recorded frames can drive it on the build machine. See drivers/i2c.md.
 namespace desktop::compositor {
 
+// One wheel detent in the units scrolling is reported in: windows receive 120ths of a detent, so a
+// touchpad can scroll by less than one. See window.capnp's InputEvent.
+constexpr int32_t kScrollDetent = 120;
+
 // A touchpad's surface, as Touchpad.describe gives it.
 struct TouchSurface {
   uint32_t width = 0;
@@ -41,8 +45,9 @@ struct TouchFrame {
 };
 
 // What one frame, or one step of coasting, does to the pointer. Motion is in output pixels and
-// scrolling in wheel detents, positive away from the user and to the right, as pointer.capnp has
-// them. Buttons are pointer.capnp's Button and ButtonAction values, in order, after the motion.
+// scrolling in 120ths of a wheel detent (kScrollDetent), positive away from the user and to the
+// right, as window.capnp has them. Buttons are pointer.capnp's Button and ButtonAction values, in
+// order, after the motion.
 struct GestureOutput {
   int32_t dx = 0;
   int32_t dy = 0;
@@ -118,7 +123,7 @@ private:
   unsigned lastFingers_ = 0;
   uint64_t lastTime_ = 0;
 
-  // Fractions of a pixel and of a detent not yet reported.
+  // Fractions of a pixel and of a 120th of a detent not yet reported.
   double remainderX_ = 0;
   double remainderY_ = 0;
   double scrollRemainderX_ = 0;

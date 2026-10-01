@@ -37,8 +37,9 @@ bool Input::accept(Tree &tree, const window::Event &event) {
       return tree.release(event.x, event.y);
     }
   }
+  // Scrolling arrives in 120ths of a detent; see window.capnp.
   if (event.kind == window::Input::kScroll) {
-    return tree.wheel(event.x, event.y, -float(event.scrollVertical) * 40);
+    return tree.wheel(event.x, event.y, -float(event.scrollVertical) * kWheelDetent / 120);
   }
   if (event.kind != window::Input::kKey) {
     return false;
