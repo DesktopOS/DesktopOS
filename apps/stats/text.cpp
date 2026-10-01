@@ -172,6 +172,7 @@ constexpr NamedProcessor kProcessorNames[] = {
     {"busy", [](const Processor &of, uint64_t up) { return decimal(busyMicroseconds(of, up)); }},
     {"running",
      [](const Processor &of, uint64_t) { return decimal(of.idle ? 0 : of.runningProcessId); }},
+    {"ipis", [](const Processor &of, uint64_t) { return decimal(of.ipiCalls); }},
 };
 
 // A processor's idle-state figures, as many as it used: stateN.entries and stateN.time.

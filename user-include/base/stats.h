@@ -60,6 +60,9 @@ struct Processor {
   // which are not timed). See kernel/idle.md.
   std::vector<uint64_t> idleStateEntries;
   std::vector<uint64_t> idleStateMicroseconds;
+
+  // Calls other processors had this one run by interrupt, such as TLB invalidations.
+  uint64_t ipiCalls = 0;
 };
 
 struct Process {

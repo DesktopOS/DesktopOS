@@ -130,6 +130,10 @@ struct ProcessorControlBlock {
   std::atomic_uint_fast64_t idleStateEntries[kMaxIdleStates];
   std::atomic_uint_fast64_t idleStateMicroseconds[kMaxIdleStates];
 
+  // Calls another processor asked this one to run through ipiCall, such as TLB invalidations. Each
+  // interrupts whatever this processor was doing, and wakes it if idle.
+  std::atomic_uint_fast64_t ipiCalls;
+
   // ID of the process this processor is running, or kIdleProcessor when idle.
   //
   // An ID rather than a pointer, because readers look at other processors' control blocks, where

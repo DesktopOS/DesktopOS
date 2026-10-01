@@ -33,7 +33,9 @@ neither that subtraction nor uptime less idle time can underflow.
 Each processor also reports, per idle state, how often it entered the state and
 the microseconds it spent there, as `sysctl cpu.N.stateK.entries` and
 `cpu.N.stateK.time`. Only states the processor has used are listed. Time in a
-state is not clamped to the uptime, and halts are not timed. See
+state is not clamped to the uptime, and halts are not timed. `cpu.N.ipis` counts
+the calls other processors had it run by interrupt, such as TLB invalidations,
+each of which wakes an idle processor. See
 [kernel/idle.md](../kernel/idle.md#seeing-what-happened).
 
 Listings are cursor-based, not atomic snapshots. A process alive throughout a walk

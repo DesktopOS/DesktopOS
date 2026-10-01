@@ -172,6 +172,8 @@ public:
       listed[index].setIdleMicroseconds(entry.idleMicroseconds +
                                         (idle ? inFlight(read, index) : 0));
 
+      listed[index].setIpiCalls(entry.ipiCalls);
+
       unsigned used = 0;
       for (unsigned state = 0; state < desktop::kMaxIdleStates; ++state) {
         if (entry.idleStateEntries[state]) {

@@ -148,6 +148,10 @@ struct SystemProcessorInfo {
   // states does not reset them.
   uint64_t idleStateEntries[kMaxIdleStates];
   uint64_t idleStateMicroseconds[kMaxIdleStates];
+
+  // Calls other processors had this one run by interrupt (ipiCall), such as TLB invalidations,
+  // since boot. Each wakes an idle processor.
+  uint64_t ipiCalls;
 };
 } // namespace desktop
 

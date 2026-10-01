@@ -103,6 +103,7 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
         .idleMicroseconds = std::min(entry.idleMicroseconds, now),
         .runningProcessId = entry.runningProcessId,
         .quantumStart = std::min(entry.quantumStart, now),
+        .ipiCalls = entry.block->ipiCalls.load(std::memory_order_relaxed),
     };
     for (size_t state = 0; state < desktop::kMaxIdleStates; ++state) {
       answer.idleStateEntries[state] =

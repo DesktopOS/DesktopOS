@@ -116,6 +116,7 @@ base::Task readProcessorsFrom(base::Executor &executor, rpc::Stats::Client &stat
         .idleMicroseconds = entry.getIdleMicroseconds(),
         .runningProcessId = entry.getRunningProcessId(),
         .idle = entry.getIdle(),
+        .ipiCalls = entry.getIpiCalls(),
     });
     for (auto entered : entry.getIdleStateEntries()) {
       processor.idleStateEntries.push_back(entered);

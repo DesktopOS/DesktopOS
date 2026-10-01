@@ -234,6 +234,7 @@ void runInterprocessorCalls() {
       auto i = __builtin_ctzl(requesters);
 
       (*pcb(i)->ipiFunction)(pcb(i)->ipiContext);
+      currentPcb()->ipiCalls.fetch_add(1, std::memory_order_relaxed);
       --pcb(i)->ipiOutstandingProcessors;
     }
   }
@@ -261,7 +262,7 @@ ProcessorControlBlock::ProcessorControlBlock(unsigned number)
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
       pageDirectory(0), previousThread(nullptr), quantumStart(0), schedulerDeadline(kNoDeadline),
       sliceExpiredDpc(sliceExpired), idleMicroseconds(0), idleStates{}, idleStateCount(0),
-      shortIdleHistory(0), idleStateEntries{}, idleStateMicroseconds{},
+      shortIdleHistory(0), idleStateEntries{}, idleStateMicroseconds{}, ipiCalls(0),
       runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0), tss(nullptr), ioPortRanges{},
       ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr), number(number), apicId(0) {}
 } // namespace desktop::kernel

@@ -135,6 +135,10 @@ struct ProcessorInfo {
   # the processor has used. See kernel/idle.md.
   idleStateEntries @4 :List(UInt64);
   idleStateMicroseconds @5 :List(UInt64);
+
+  # Calls other processors had this one run by interrupt, such as TLB invalidations, since boot.
+  # Each wakes an idle processor.
+  ipiCalls @6 :UInt64;
 }
 
 # One mount, as services/vfs/vfs.capnp reports it. Redefined rather than shared, so callers need not

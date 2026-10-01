@@ -77,6 +77,13 @@ states. It is for asking whether a fault needs deep states.
 state was entered and the microseconds spent in it. Halts are counted but not
 timed. The figures are totals since boot.
 
+It also reports how many calls other processors had each one run by interrupt
+(`ipiCall`). Those wake an idle processor whatever the governor predicted, and
+in bursts they fill its short-period history. Kernel-address TLB invalidations
+still reach every processor; user-address ones reach only the processors running
+that address space (see `invalidateUserTlb` in
+[include/kernel/memory.h](include/kernel/memory.h)).
+
 ## Limitations
 
 - C3 states are not used. ACPI C3 requires bus-master arbitration or a cache
