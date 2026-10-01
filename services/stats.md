@@ -36,7 +36,10 @@ the microseconds it spent there, as `sysctl cpu.N.stateK.entries` and
 state is not clamped to the uptime, and halts are not timed. `cpu.N.ipis` counts
 the calls other processors had it run by interrupt, such as TLB invalidations,
 each of which wakes an idle processor. See
-[kernel/idle.md](../kernel/idle.md#seeing-what-happened).
+[kernel/idle.md](../kernel/idle.md#seeing-what-happened). A processor given
+performance states also reports `cpu.N.pstate`, the state it last asked for (0
+fastest), and `cpu.N.pstateK.time`, the microseconds it was busy at each; see
+[kernel/performance.md](../kernel/performance.md#seeing-what-happened).
 
 Listings are cursor-based, not atomic snapshots. A process alive throughout a walk
 appears once, in ascending identity order. Process and thread identities share a

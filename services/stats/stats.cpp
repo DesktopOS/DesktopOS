@@ -174,6 +174,18 @@ public:
                                         (idle ? inFlight(read, index) : 0));
 
       listed[index].setIpiCalls(entry.ipiCalls);
+      listed[index].setPerformanceState(entry.performanceState);
+
+      unsigned performed = 0;
+      for (unsigned state = 0; state < desktop::kMaxPerformanceStates; ++state) {
+        if (entry.performanceStateMicroseconds[state]) {
+          performed = state + 1;
+        }
+      }
+      auto busyIn = listed[index].initPerformanceStateMicroseconds(performed);
+      for (unsigned state = 0; state < performed; ++state) {
+        busyIn.set(state, entry.performanceStateMicroseconds[state]);
+      }
 
       unsigned used = 0;
       for (unsigned state = 0; state < desktop::kMaxIdleStates; ++state) {

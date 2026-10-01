@@ -117,6 +117,10 @@ base::Task readProcessorsFrom(base::Executor &executor, rpc::Stats::Client &stat
     for (auto spent : entry.getIdleStateMicroseconds()) {
       processor.idleStateMicroseconds.push_back(spent);
     }
+    processor.performanceState = entry.getPerformanceState();
+    for (auto spent : entry.getPerformanceStateMicroseconds()) {
+      processor.performanceStateMicroseconds.push_back(spent);
+    }
   }
 
   ok = true;

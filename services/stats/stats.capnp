@@ -139,6 +139,12 @@ struct ProcessorInfo {
   # Calls other processors had this one run by interrupt, such as TLB invalidations, since boot.
   # Each wakes an idle processor.
   ipiCalls @6 :UInt64;
+
+  # The performance state last asked for, as an index (0 fastest), or 0xffffffff if the processor
+  # was given none; and per state, the microseconds it was busy there, as far as the last state it
+  # used. See kernel/performance.md.
+  performanceState @7 :UInt32;
+  performanceStateMicroseconds @8 :List(UInt64);
 }
 
 # One mount, as services/vfs/vfs.capnp reports it. Redefined rather than shared, so callers need not

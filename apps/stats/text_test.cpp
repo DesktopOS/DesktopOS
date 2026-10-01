@@ -52,7 +52,12 @@ Snapshot sample() {
   };
   from.upMicroseconds = 10000000;
   from.processors = {
-      {.number = 0, .idleMicroseconds = 4000000, .runningProcessId = 3, .idle = false},
+      {.number = 0,
+       .idleMicroseconds = 4000000,
+       .runningProcessId = 3,
+       .idle = false,
+       .performanceState = 1,
+       .performanceStateMicroseconds = {5000000, 1000000}},
       {.number = 1,
        .idleMicroseconds = 10000000,
        .runningProcessId = 0,
@@ -247,6 +252,12 @@ void checkNames() {
   check("an idle state never used", text::namedValue(from, "cpu.1.state2.entries", value), false);
   check("idle states on a processor without any",
         text::namedValue(from, "cpu.0.state0.entries", value), false);
+  check("a performance state", text::namedValue(from, "cpu.0.pstate", value), true);
+  check("its index", value, "1");
+  check("time at a performance state", text::namedValue(from, "cpu.0.pstate1.time", value), true);
+  check("that time", value, "1000000");
+  check("performance states on a processor without any",
+        text::namedValue(from, "cpu.1.pstate", value), false);
 
   check("a process name", text::namedValue(from, "process.1.name", value), true);
   check("process name value", value, "Vfs");
@@ -308,8 +319,9 @@ void checkEnumeration() {
   size_t underProcessor = 0;
   text::eachNamedValue(from, "cpu",
                        [&](const std::string &, const std::string &) { ++underProcessor; });
-  // Five names each, and processor 1's two idle states add two more each.
-  check("both processors are enumerated", underProcessor == 2 * 5 + 2 * 2, true);
+  // Five names each, processor 1's two idle states add two more each, and processor 0's performance
+  // states add its current state and a time for each of two.
+  check("both processors are enumerated", underProcessor == 2 * 5 + 2 * 2 + 3, true);
 
   // "process" must not match "processors", a component under "machine": a substring match would get
   // this wrong.

@@ -175,9 +175,17 @@ constexpr NamedProcessor kProcessorNames[] = {
     {"ipis", [](const Processor &of, uint64_t) { return decimal(of.ipiCalls); }},
 };
 
-// A processor's idle-state figures, as many as it used: stateN.entries and stateN.time.
-std::vector<std::pair<std::string, std::string>> idleStateValues(const Processor &of) {
+// A processor's idle-state figures, as many as it used: stateN.entries and stateN.time; then, if it
+// was given performance states, pstate and pstateN.time.
+std::vector<std::pair<std::string, std::string>> powerStateValues(const Processor &of) {
   std::vector<std::pair<std::string, std::string>> values;
+  if (of.performanceState != 0xffffffff) {
+    values.emplace_back("pstate", decimal(of.performanceState));
+    for (size_t state = 0; state < of.performanceStateMicroseconds.size(); ++state) {
+      values.emplace_back("pstate" + decimal(state) + ".time",
+                          decimal(of.performanceStateMicroseconds[state]));
+    }
+  }
   for (size_t state = 0; state < of.idleStateEntries.size(); ++state) {
     auto prefix = "state" + decimal(state) + ".";
     values.emplace_back(prefix + "entries", decimal(of.idleStateEntries[state]));
@@ -478,7 +486,7 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
       }
     }
 
-    for (const auto &[name, value] : idleStateValues(from.processors[index])) {
+    for (const auto &[name, value] : powerStateValues(from.processors[index])) {
       if (rest == name) {
         into = value;
         return true;
@@ -565,7 +573,7 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       }
     }
 
-    for (const auto &[state, value] : idleStateValues(from.processors[index])) {
+    for (const auto &[state, value] : powerStateValues(from.processors[index])) {
       auto name = "cpu." + decimal(index) + "." + state;
       if (underPrefix(name, prefix)) {
         to(name, value);

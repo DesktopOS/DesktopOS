@@ -63,6 +63,11 @@ struct Processor {
 
   // Calls other processors had this one run by interrupt, such as TLB invalidations.
   uint64_t ipiCalls = 0;
+
+  // The performance state last asked for (0 fastest), or kNoPerformanceState; and busy microseconds
+  // per state, as far as the last state used. See kernel/performance.md.
+  uint32_t performanceState = 0xffffffff;
+  std::vector<uint64_t> performanceStateMicroseconds;
 };
 
 struct Process {
