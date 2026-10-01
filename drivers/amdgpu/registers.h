@@ -86,18 +86,26 @@ inline size_t byteOffset(const IpBases &bases, const Register &reg) {
 // The register BAR, mapped, with the chip's base table to place registers in it. Accesses outside
 // the BAR read zero and write nothing, since the table and the BAR's size come from different
 // places.
+class GfxOff;
+
 class Mmio {
 public:
   Mmio() = default;
   Mmio(volatile uint8_t *base, size_t size, const IpBases &bases)
       : base_(base), size_(size), bases_(&bases) {}
 
+  // From here on, every graphics-core register access first makes sure the engine is on. See
+  // gfxoff.h.
+  void guardGraphics(GfxOff *gfxOff) { gfxOff_ = gfxOff; }
+
   uint32_t read(const Register &reg) const {
+    awaken(reg);
     auto at = byteOffset(*bases_, reg);
     return (at + 4 <= size_) ? *reinterpret_cast<const volatile uint32_t *>(base_ + at) : 0;
   }
 
   void write(const Register &reg, uint32_t value) const {
+    awaken(reg);
     auto at = byteOffset(*bases_, reg);
     if (at + 4 <= size_) {
       *reinterpret_cast<volatile uint32_t *>(base_ + at) = value;
@@ -118,9 +126,19 @@ public:
   }
 
 private:
+  void awaken(const Register &reg) const {
+    if (gfxOff_ && (reg.block == Block::kGc)) {
+      awakenGraphics();
+    }
+  }
+
+  // Defined in gfxoff.cpp, which knows GfxOff.
+  void awakenGraphics() const;
+
   volatile uint8_t *base_ = nullptr;
   size_t size_ = 0;
   const IpBases *bases_ = nullptr;
+  GfxOff *gfxOff_ = nullptr;
 };
 
 // One of amdgpu's golden settings: the bits of a register to replace, and their values.
@@ -507,6 +525,12 @@ inline constexpr uint32_t kDoorbellApertureEnable = 0x00000001;
 inline constexpr Register kPwrMiscCntlStatus{Block::kPwr, 0, 0x0183, "PWR_MISC_CNTL_STATUS"};
 inline constexpr uint32_t kPwrGfxRlcCgpgEnable = 0x00000001;
 
+// And whether the graphics engine is powered: PWR_GFXOFF_STATUS reads 2 when it is on, as
+// smu10_is_gfx_on checks.
+inline constexpr uint32_t kPwrGfxOffStatusMask = 0x00000006;
+inline constexpr unsigned kPwrGfxOffStatusShift = 1;
+inline constexpr uint32_t kPwrGfxOffStatusOn = 2;
+
 // The graphics hub's side of the memory controller, reported to show what firmware left it set to.
 // Aperture addresses are in 256 KB units.
 inline constexpr Register kGcSystemApertureLow{Block::kGc, 0, 0x0985,
@@ -785,6 +809,8 @@ inline constexpr uint16_t kGetGfxclkFrequency = 0x2a;
 inline constexpr uint16_t kGetFclkFrequency = 0x2b;
 inline constexpr uint16_t kGetMinGfxclkFrequency = 0x2c;
 inline constexpr uint16_t kGetMaxGfxclkFrequency = 0x2d;
+inline constexpr uint16_t kAllowGfxOff = 0x07;
+inline constexpr uint16_t kDisallowGfxOff = 0x08;
 inline constexpr uint16_t kPowerUpSdma = 0x0e;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
 

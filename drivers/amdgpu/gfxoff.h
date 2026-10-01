@@ -1,0 +1,57 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   AMD GPU graphics power-off
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "registers.h"
+
+#include <base/async.h>
+#include <base/executor.h>
+#include <cstdint>
+
+namespace desktop::amdgpu {
+
+// GFXOFF: the SMU switching the whole graphics engine off while it is idle, as amdgpu's
+// amdgpu_gfx_off_ctrl does through smu10_gfx_off_control. See drivers/amdgpu/README.md.
+//
+// While it is allowed, the engine's registers must not be touched, since one may be off. Mmio calls
+// awaken() before every graphics-core access: that disallows it and waits for the engine to report
+// itself on, so every path in the driver is covered without knowing which registers it uses. Once
+// no graphics-core register has been touched for kIdle, it is allowed again. Work submitted
+// through a doorbell wakes the engine in hardware and needs none of this.
+//
+// One executor thread runs the whole driver, so nothing here is locked.
+class GfxOff {
+public:
+  GfxOff(base::Executor &executor, const Mmio &mmio) : executor_(executor), mmio_(mmio) {}
+
+  // Allows it for the first time, once bring-up has stopped touching the engine. Returns false if
+  // the SMU refused, in which case it stays disallowed and awaken() does nothing.
+  bool start();
+
+  // Before a graphics-core register access. Cheap when the engine is already being kept on.
+  void awaken();
+
+  // How often the engine was woken for a register access, and whether it has been seen off.
+  uint64_t wakes() const { return wakes_; }
+  bool seenOff() const { return seenOff_; }
+
+private:
+  // Allows it again once kIdle has passed with no graphics-core access. One runs at a time.
+  base::Task allowWhenIdle();
+
+  bool engineOn() const;
+
+  base::Executor &executor_;
+  const Mmio &mmio_;
+  bool started_ = false;
+  bool allowed_ = false;
+  bool waiting_ = false;
+  bool seenOff_ = false;
+  uint64_t lastAccess_ = 0;
+  uint64_t wakes_ = 0;
+};
+} // namespace desktop::amdgpu

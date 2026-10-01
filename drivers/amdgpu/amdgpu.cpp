@@ -10,6 +10,7 @@
 #include "display.h"
 #include "firmware.h"
 #include "gfx.h"
+#include "gfxoff.h"
 #include "heap.h"
 #include "hub.h"
 #include "ih.h"
@@ -214,6 +215,9 @@ constexpr uint32_t kComputeTimeline = 2;
 // The boot option that has the driver end its checks with a write to an unmapped page, which stops
 // the first MEC, instead of serving clients.
 constexpr const char *kFaultCheckOption = "amdgpufault";
+
+// The boot option that keeps the graphics engine powered while idle: gfxoff=0. See gfxoff.h.
+constexpr const char *kGfxOffOption = "gfxoff";
 
 // What each context may allocate. Fixed for now; see Limitations in the README.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
@@ -1690,9 +1694,11 @@ private:
   // Logs a ring's state once for each client submission that has been pending longer than
   // kOverdueSubmission, then retires what the ring has finished. Anything that retires then had its
   // fence written without an end-of-pipe interrupt reaching the pump.
+  // Reports a submission that has waited too long. Runs while either ring has one pending, and
+  // ends when neither does; the next submission starts it again.
   base::Task watchSubmissions() {
     auto timer = base::Timer::create();
-    for (;;) {
+    while (gfxSubmitter_->pending() || computeSubmitter_->pending()) {
       timer.set(kSystemCallTimerRelative, kOverdueCheckMicroseconds);
       (void)co_await base::Awaitable(executor_, timer.handle());
       reportOverdue("graphics ring", *gfxSubmitter_, endOfPipes_,
@@ -1700,6 +1706,7 @@ private:
       reportOverdue("compute queue", *computeSubmitter_, computeEndOfPipes_,
                     [this] { reportCompute(*compute_); });
     }
+    watchingSubmissions_ = false;
   }
 
   void reportOverdue(const char *ring, Submitter &submitter, const Counted &endOfPipes,
@@ -2058,8 +2065,29 @@ private:
                           {},
                           presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
+
+    // Last, since the checks above touch the engine's registers throughout, and from here every
+    // access goes through the guard.
+    if (base::commandLineOption(kGfxOffOption) != "0") {
+      gfxOff_.emplace(executor_, mmio_);
+      if (gfxOff_->start()) {
+        mmio_.guardGraphics(&*gfxOff_);
+      } else {
+        gfxOff_.reset();
+      }
+    }
+
+    // Watched only while something is outstanding, so an idle GPU does not wake the driver.
+    for (auto *submitter : {&*gfxSubmitter_, &*computeSubmitter_}) {
+      submitter->onSubmit([this] {
+        if (!watchingSubmissions_) {
+          watchingSubmissions_ = true;
+          executor_.spawn(watchSubmissions());
+        }
+      });
+    }
+
     callers_.gate().open(server_.get());
-    executor_.spawn(watchSubmissions());
     return true;
   }
 
@@ -2124,6 +2152,8 @@ private:
   volatile uint8_t *registers_ = nullptr;
   size_t registerSize_ = 0;
   Mmio mmio_;
+  std::optional<GfxOff> gfxOff_;
+  bool watchingSubmissions_ = false;
   // By linux-firmware's name for each file, less the chip prefix: "sdma", "rlc" and so on.
   std::vector<std::pair<std::string, Firmware>> firmware_;
   base::Pageset carveOutPages_;

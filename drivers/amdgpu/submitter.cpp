@@ -50,6 +50,9 @@ Submitter::Submitted Submitter::submit(Context &context, uint32_t timeline,
   auto fence = ring_.submit(submission);
   pending_.push_back({fence, &context, timeline, sequence, ring_.writePointer(), std::move(retired),
                       std::chrono::steady_clock::now()});
+  if (submitted_) {
+    submitted_();
+  }
   return {.sequence = sequence, .flushed = submission.flush.has_value()};
 }
 

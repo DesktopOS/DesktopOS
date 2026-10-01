@@ -56,6 +56,9 @@ public:
   Submitted submit(Context &context, uint32_t timeline, std::span<const IndirectBuffer> buffers,
                    std::function<void()> retired = {});
 
+  // Called after each accepted submission, such as to start watching for one that never completes.
+  void onSubmit(std::function<void()> submitted) { submitted_ = std::move(submitted); }
+
   // Publishes every submission whose fence the ring has written. The context of each still waiting
   // must outlive it.
   void retire();
@@ -97,5 +100,6 @@ private:
   // Where the CP has certainly read up to: the end of the last retired submission.
   uint64_t retiredPointer_;
   std::optional<uint32_t> reported_;
+  std::function<void()> submitted_;
 };
 } // namespace desktop::amdgpu

@@ -125,6 +125,7 @@ if arch == 'x86_64'
       'amdgpu/display.cpp',
       'amdgpu/firmware.cpp',
       'amdgpu/gfx.cpp',
+      'amdgpu/gfxoff.cpp',
       'amdgpu/heap.cpp',
       'amdgpu/hub.cpp',
       'amdgpu/ih.cpp',

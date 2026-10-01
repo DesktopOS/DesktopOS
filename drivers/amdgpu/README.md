@@ -270,6 +270,25 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     command. A context whose work never completes, as after a CPC fault, holds its memory
     and VMID until a reboot.
 
+Once it serves clients, the driver lets the SMU power the graphics engine off while
+it is idle (GFXOFF), as amdgpu does after its init ([gfxoff.cpp](gfxoff.cpp)).
+`AllowGfxOff` (`0x07`) permits it. While it is permitted, no graphics-core register
+may be touched, so `Mmio` checks every access. Before one to a graphics-core register,
+it sends `DisallowGfxOff` (`0x08`) and waits for `PWR_MISC_CNTL_STATUS` to report the
+engine on, as `smu10_disable_gfx_off` does. That covers every path, including the
+graphics ring's write pointer, CPU-side translation flushes on the graphics hub,
+fault handling and diagnostics. The driver permits it again once no graphics-core
+register has been touched for 100 ms, amdgpu's delay. Work on the compute queues
+arrives by doorbell, which wakes the engine in hardware. 50 ms after the first
+`AllowGfxOff`, the driver logs whether the engine went off. `gfxoff=0` on the boot
+command line keeps the engine powered. The graphics ring still writes its write
+pointer register rather than ringing a doorbell, so each submission after an idle
+stretch costs one SMU round trip, and continuous drawing on that ring keeps the
+engine on.
+
+The check for a submission that has waited too long (1 s, every 250 ms) runs only
+while one is outstanding, so an idle GPU does not wake the driver.
+
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
 first compute queue's ring, writeback page and end-of-pipe buffer, both compute queues'
@@ -538,7 +557,9 @@ sends it messages.
 
 The trace shows that firmware leaves the graphics block powered, and Linux never sends
 `PowerUpGfx`. GFXOFF, which powers the block down while idle, stays off until the driver
-sends `EnableGfxOff`, which amdgpu does only after its init, and this driver never does.
+sends `AllowGfxOff` (`0x07`). amdgpu does so about 100 ms after its init has gone idle,
+and sends `DisallowGfxOff` (`0x08`) around its own register accesses. This driver does
+the same once it serves clients.
 The one power message SDMA needs is `PowerUpSdma`, which amdgpu sends just before starting
 it. Firmware leaves every engine halted with no firmware loaded: amdgpu's PSP ring traffic
 starts before its first SMU message, and it touches no SDMA register until the PSP has
@@ -621,7 +642,8 @@ None of this has run on the laptop yet. The brightness keys are the compositor's
 
 ## Limitations
 
-- **No GPU reset.** Clock and power gating, video decode, RAS and GPU reset are left out.
+- **No GPU reset.** Clock gating, SDMA power gating, video decode, RAS and GPU reset are
+  left out; the graphics engine's own power gating and GFXOFF are not.
   A hang needs a reboot, and so does a command processor's fault on an unmapped page,
   which a user command buffer can cause: it stops the MEC or ME until the GPU is reset.
   A mode2 reset through the SMU has to come before the GPU runs untrusted work.
