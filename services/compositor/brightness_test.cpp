@@ -2,11 +2,12 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Brightness key tests
+ *   Brightness tests
  *   Desktop Core Program
  **********************************************************/
 #include "brightness.h"
 
+#include <math.h>
 #include <stdio.h>
 
 namespace {
@@ -33,5 +34,18 @@ int main() {
   check("near the bottom reaches it", 5, false, 0);
   check("a value a hair under a step counts as on it", 29.9999999, false, 20);
   check("a value a hair over a step counts as on it", 30.0000001, true, 40);
+
+  auto level = [](const char *what, double percent, uint16_t expected) {
+    auto got = desktop::compositor::brightnessLevel(percent);
+    if (got != expected) {
+      printf("%s: %g%% gave level %u, not %u\n", what, percent, got, expected);
+      ++failures;
+    }
+  };
+  level("the brightest is the top level", 100, 0xffff);
+  level("the dimmest is level 0", 0, 0);
+  level("above the range is the brightest", 150, 0xffff);
+  level("below the range is the dimmest", -5, 0);
+  level("not a number is the brightest", NAN, 0xffff);
   return failures ? 1 : 0;
 }

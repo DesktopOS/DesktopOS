@@ -2,12 +2,13 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Brightness keys
+ *   Brightness
  *   Desktop Core Program
  **********************************************************/
 #pragma once
 #include <algorithm>
 #include <cmath>
+#include <cstdint>
 
 namespace desktop::compositor {
 
@@ -23,5 +24,15 @@ inline double steppedBrightness(double percent, bool up) {
   auto steps = percent / kBrightnessStep;
   auto next = up ? std::floor(steps + kSlack) + 1 : std::ceil(steps - kSlack) - 1;
   return std::clamp(next * kBrightnessStep, 0.0, 100.0);
+}
+
+// A brightness percentage as Display.setBrightness's level: a share of 65535, bounded. A value that
+// is not a number is the brightest.
+inline uint16_t brightnessLevel(double percent) {
+  if (!std::isfinite(percent)) {
+    percent = 100;
+  }
+  auto share = std::clamp(percent, 0.0, 100.0) / 100.0;
+  return static_cast<uint16_t>(std::lround(share * 0xffff));
 }
 } // namespace desktop::compositor

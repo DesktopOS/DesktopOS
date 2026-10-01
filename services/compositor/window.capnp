@@ -157,6 +157,22 @@ interface Compositor {
   # Redraws the whole screen, and answers once the pass that drew it has presented it. For
   # measuring a full-screen pass; see services/windows.md, Measuring composition.
   redraw @3 () -> ();
+
+  # The display's brightness as a percentage, 0 to 100, the dimmest the panel stays lit at to its
+  # brightest. The compositor owns it: it applies system.display.brightness, steps it for the
+  # brightness keys, and is the only program that saves it.
+  #
+  # Answers at once when `since` differs from the current generation, and otherwise waits for a
+  # change, as Display.watch does, so passing back the generation answered last follows the
+  # brightness. Generations start at 1, so 0 reads the current one. kNoCall when the display has
+  # no backlight the compositor can set; the first call after startup can wait for the compositor
+  # to learn which.
+  brightness @4 (since :UInt32) -> (percent :Float64, generation :UInt32);
+
+  # Sets the brightness, shown at once and saved to system.display.brightness a second after the
+  # last change. Out-of-range values are clamped. kNoCall like brightness, and kInvalid for a
+  # value that is not a number.
+  setBrightness @5 (percent :Float64) -> ();
 }
 
 interface Window {

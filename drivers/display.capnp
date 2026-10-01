@@ -85,6 +85,7 @@ interface Display {
   brightness @7 () -> (level :UInt16);
 
   # Sets the brightness, shown at once unless the display is blanked, when it is shown on
-  # unblanking. The compositor sets it from system.display.brightness.
+  # unblanking. The compositor owns the brightness and is what sets it; other programs go through
+  # Compositor.setBrightness, so the setting and the panel agree. See services/windows.md.
   setBrightness @8 (level :UInt16) -> ();
 }

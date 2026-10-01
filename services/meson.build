@@ -423,4 +423,4 @@ brightness_test = executable(
     '-I' + meson.current_source_dir() / 'compositor',
   ] + first_party_warning_flags,
 )
-test('brightness keys', brightness_test)
+test('brightness', brightness_test)

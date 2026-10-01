@@ -12,7 +12,7 @@ namespace desktop::shell {
 //
 // One class rather than four, because the views share the state they are drawn from: what the power
 // menu offers and what the dialog offers are the same two actions, the battery the bar draws is the
-// reading the shell last asked for, and the brightness the slider shows is the saved one.
+// reading the shell last asked for, and the brightness the slider shows is the compositor's.
 class Model {
 public:
   ui::State<std::string> name{""};

@@ -318,24 +318,33 @@ warning says so.
 
 ### Brightness
 
-The Compositor sets the display's backlight from `system.display.brightness`, a percentage, 100 by
-default, at startup and whenever the setting changes, through `Display.setBrightness` (see
-[display.capnp](../drivers/display.capnp)). 0 is the dimmest the panel stays lit at, not off. If
-the settings cannot be read, the brightness firmware set is left alone. A display with no backlight
-it controls answers `kNoCall`, and the Compositor stops asking; only the AMD driver has one.
+The Compositor owns the display's brightness, a percentage from 0, the dimmest the panel stays lit
+at, to 100. It is the only program that sets the backlight, through `Display.setBrightness` (see
+[display.capnp](../drivers/display.capnp)), and the only one that saves
+`system.display.brightness`, 100 by default. Other programs read, follow and set it through
+`Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp);
+the shell's slider is one ([apps/shell/README.md](../apps/shell/README.md#brightness)).
 
-The shell's brightness slider changes the same setting; see
-[apps/shell/README.md](../apps/shell/README.md#brightness).
+At startup the Compositor applies the saved brightness and asks the display for its own, which says
+whether it has a backlight. A display without one answers `kNoCall`, as does `Compositor.brightness`
+from then on; only the AMD driver has one. If the settings cannot be read, the brightness is the
+level firmware left. `Compositor.brightness` waits for that first answer.
 
-The brightness keys move the setting a step of 10, to the next multiple of 10 above or below
-([brightness.h](compositor/brightness.h), tested on the build machine). The new value applies at
-once and is written to the user's file once the keys have stopped for a second, so holding a key,
-whose repeats each step, writes the file once. They arrive two ways, and the Compositor takes both:
+A change from a brightness key or `Compositor.setBrightness` applies at once, answers the callers
+following it, and is written to the user's file once changes have stopped for a second, so holding
+a key or dragging the slider writes the file once. A brightness saved by another program, such as
+the Settings app or `Settings set`, reaches the Compositor through its settings watcher and applies
+the same way. One such save made in the second before the Compositor writes its own can lose
+whichever of the two the watcher reread last.
+
+The brightness keys move it a step of 10, to the next multiple of 10 above or below
+([brightness.h](compositor/brightness.h), tested on the build machine). They arrive two ways, and
+the Compositor takes both:
 
 - As `brightnessUp` and `brightnessDown` from `keyboard/0`. These are kept from windows. Like any
   key, the press that lights a blank screen does nothing else. The virtio keyboard reports them for
   evdev's brightness codes. The PS/2 keyboard reports `e0 12` and `e0 17`, which the HP EliteBook
-745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none yet.
+  745 G6 sends for its brightness keys unless Fn is held; the USB keyboard reports none yet.
 - As the same events from the ACPI service's `watch` on `firmware/0`, where laptop firmware reports
   them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
   and light a blank screen.

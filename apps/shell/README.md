@@ -49,20 +49,22 @@ as an empty outline, not as a flat battery.
 
 ## Brightness
 
-The brightness icon, a sun, is on the bar only when `display/0` answers
-`Display.brightness`, which only the AMD driver's panel does. Pressing it opens an
-overlay centred below it: the brightness as a percentage over a vertical slider from
-0 to 100. The slider has focus as it opens, so the arrow keys move it a step and Page
-Up and Down move it ten, the step the brightness keys take; the pointer drags it or
-moves it to a press beside the thumb, and the wheel moves it a step. Like the power
-menu, it closes when it loses focus.
+The brightness icon, a sun, is on the bar only when the compositor answers
+`Compositor.brightness`, which it does for a display with a backlight; only the AMD
+driver's panel has one. Pressing it opens an overlay centred below it: the brightness
+as a percentage over a vertical slider from 0 to 100. The slider has focus as it opens,
+so the arrow keys move it a step and Page Up and Down move it ten, the step the
+brightness keys take; the pointer drags it or moves it to a press beside the thumb, and
+the wheel moves it a step. Like the power menu, it closes when it loses focus.
 
-The slider shows `system.display.brightness` and changes it. Each move sets the
-backlight at once through the shell's own connection to the display, and the setting
-is saved once the slider has been still for half a second, after which the compositor
-applies the same level ([Brightness](../../services/windows.md#brightness)). The shell
-follows the setting, so a brightness key, which the compositor saves, moves the slider
-too, a second or so later.
+The compositor owns the brightness
+([Brightness](../../services/windows.md#brightness)). Each move of the slider is sent
+with `Compositor.setBrightness`, which shows it at once and saves it. The shell follows
+`Compositor.brightness`, so a brightness key or the Settings app moves the slider as
+soon as the compositor applies the change. While its own moves are still being sent the
+shell ignores what it hears, since those answers are behind the slider; a change the
+compositor makes after the last move is answered after that move's reply, so it still
+reaches the slider.
 
 `Shell --smoke` opens the panel, paints the bar, opens the power menu as though the
 icon had been pressed, paints it, and exits. The test suite runs it: the bar's

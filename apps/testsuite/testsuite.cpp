@@ -9226,6 +9226,65 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// The brightness the compositor owns. A display without a backlight, as under QEMU, refuses both
+// calls with kNoCall. One with a backlight follows a change through the generation, refuses a
+// value that is not a number, and is put back where it was. How bright the panel is is not read.
+static desktop::base::Task brightnessCaller(desktop::base::Executor &executor,
+                                            desktop::rpc::Compositor::Client &compositor,
+                                            int &failures) {
+  auto set = [&](double percent) {
+    auto request = compositor.setBrightnessRequest();
+    request.setPercent(percent);
+    return request.send();
+  };
+  auto read = [&](uint32_t since) {
+    auto request = compositor.brightnessRequest();
+    request.setSince(since);
+    return request.send();
+  };
+
+  auto first = co_await read(0);
+  if (!first.ok()) {
+    auto refused = co_await set(50);
+    if ((first.status() != desktop::SystemCallError::kNoCall) ||
+        (refused.status() != desktop::SystemCallError::kNoCall)) {
+      debugf("  asking for the brightness failed with %ld and setting it with %ld, where a "
+             "display without a backlight answers kNoCall to both.\n",
+             static_cast<long>(first.status()), static_cast<long>(refused.status()));
+      ++failures;
+    }
+    executor.stop();
+    co_return;
+  }
+
+  auto was = first.results().getPercent();
+  auto generation = first.results().getGeneration();
+  debugf("  the brightness is %g%%.\n", was);
+  auto target = (was >= 50) ? was - 25 : was + 25;
+  auto changed = co_await set(target);
+  auto followed = co_await read(generation);
+  if (!changed.ok() || !followed.ok() || (followed.results().getPercent() != target) ||
+      (followed.results().getGeneration() == generation)) {
+    debugf("  setting the brightness to %g%% said %ld, and following it said %ld with %g%%.\n",
+           target, static_cast<long>(changed.status()), static_cast<long>(followed.status()),
+           followed.ok() ? followed.results().getPercent() : 0.0);
+    ++failures;
+  }
+
+  auto invalid = co_await set(NAN);
+  if (invalid.status() != desktop::SystemCallError::kInvalid) {
+    debugf("  setting the brightness to NaN said %ld, not kInvalid.\n",
+           static_cast<long>(invalid.status()));
+    ++failures;
+  }
+
+  if (auto restored = co_await set(was); !restored.ok()) {
+    debugf("  putting the brightness back said %ld.\n", static_cast<long>(restored.status()));
+    ++failures;
+  }
+  executor.stop();
+}
+
 // Makes a window and stops the executor, which is how a caller that is not a coroutine gets one.
 static desktop::base::Task makeWindow(desktop::base::Executor &executor,
                                       desktop::rpc::Compositor::Client &compositor,
@@ -9537,6 +9596,8 @@ static int useWindows() {
     desktop::rpc::Compositor::Client compositor(transport);
     transport.start();
     executor.spawn(windowCaller(executor, compositor, displayWidth, displayHeight, failures));
+    executor.run();
+    executor.spawn(brightnessCaller(executor, compositor, failures));
     executor.run();
     transport.stop();
   }

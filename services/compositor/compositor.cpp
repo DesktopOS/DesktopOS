@@ -39,7 +39,6 @@
 #include <device.rpc.h>
 #include <display.capnp.h>
 #include <display.rpc.h>
-#include <display/brightness.h>
 #include <drawing/raster.h>
 #include <exception>
 #include <font/font.h>
@@ -129,9 +128,9 @@ public:
     return store_ ? blankAfterOf(store_->get("blankAfter")) : kFallbackBlankAfter;
   }
 
-  // The backlight's brightness as Display.setBrightness takes it, or none when the settings could
-  // not be read, which leaves the level firmware set.
-  std::optional<uint16_t> brightness() const {
+  // The brightness as a percentage, or none when the settings could not be read, which leaves the
+  // level firmware set.
+  std::optional<double> brightness() const {
     if (!store_) {
       return std::nullopt;
     }
@@ -139,10 +138,10 @@ public:
   }
 
   // Calls `rescaled` with the new density whenever the saved scale changes, `retimed` with the new
-  // timeout whenever the saved blanking delay does, and `brightened` with the new level whenever
-  // the saved brightness does, until this is destroyed.
+  // timeout whenever the saved blanking delay does, and `brightened` with the new percentage
+  // whenever the saved brightness does, until this is destroyed.
   void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void(uint64_t)> retimed, std::function<void(uint16_t)> brightened) {
+              std::function<void(uint64_t)> retimed, std::function<void(double)> brightened) {
     if (!store_) {
       return;
     }
@@ -170,21 +169,15 @@ public:
         });
   }
 
-  // A brightness key: moves the saved brightness a step up or down, which the subscription applies
-  // at once, and writes it to the user's file once the keys have stopped for a second, so holding
-  // a key writes the file once. Needs follow() first.
-  void step(bool up) {
+  // Keeps the brightness, a percentage, in the settings, and writes it to the user's file once it
+  // has stopped changing for a second, so holding a brightness key or dragging a slider writes the
+  // file once. The compositor is the only program that saves it; see Compositor.brightness.
+  void keep(double percent) {
     if (!store_ || !executor_) {
       return;
     }
-    auto *current = store_->get("brightness");
-    auto percent = (current && current->isNumber()) ? current->asNumber() : 100.0;
-    auto next = desktop::compositor::steppedBrightness(percent, up);
-    if (next == percent) {
-      return;
-    }
     desktop::settings::Diagnostic error;
-    if (!store_->set("brightness", desktop::settings::Value(next), error)) {
+    if (!store_->set("brightness", desktop::settings::Value(percent), error)) {
       desktop::base::logWarning("The brightness could not be changed: %s.", error.format().c_str());
       return;
     }
@@ -238,11 +231,11 @@ private:
     return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
   }
 
-  // The schema's percentage as a level. A value that is not a number is the schema's default, the
-  // brightest.
-  static uint16_t brightnessOf(const desktop::settings::Value *percent) {
-    return desktop::display::brightnessLevel((percent && percent->isNumber()) ? percent->asNumber()
-                                                                              : 100.0);
+  // The schema's percentage. A value that is not a number is the schema's default, the brightest.
+  static double brightnessOf(const desktop::settings::Value *percent) {
+    return (percent && percent->isNumber() && std::isfinite(percent->asNumber()))
+               ? percent->asNumber()
+               : 100.0;
   }
 
   std::unique_ptr<desktop::settings::Store> store_;
@@ -408,9 +401,25 @@ public:
   // A new idle timeout in microseconds, counted from the last input. Zero never blanks.
   void blankAfter(uint64_t timeout);
 
-  // Asks the display for this backlight brightness, 0 to 65535. Only the latest level is sent
-  // while one is being answered. After a display refuses, brightness is left alone.
-  void brighten(uint16_t level);
+  // Asks the display what brightness it has, which says whether it has a backlight. Until it
+  // answers, Compositor.brightness waits. Called once, after serve().
+  void probeBacklight();
+
+  // Sets the brightness, a percentage, clamped to 0 to 100: sends it to the display and answers
+  // the callers following it. Only the latest level is sent while one is being answered. After a
+  // display refuses, brightness is left alone. See Compositor.brightness.
+  void brighten(double percent);
+
+  // The brightness, or none when the display has no backlight or has not yet said whether it has.
+  std::optional<double> brightness() const {
+    return (backlight_ == Backlight::kPresent) ? brightnessPercent_ : std::nullopt;
+  }
+
+  // Answers `context` with the brightness once its generation differs from the one asked about.
+  void brightness(desktop::rpc::Compositor::BrightnessContext context);
+
+  // Fails Compositor.setBrightness as Compositor.brightness would, or returns false to go ahead.
+  bool refuseBrightness(desktop::rpc::Compositor::SetBrightnessContext &context);
 
   // The window with this identifier, or null if it is gone. Looked up rather than held across
   // waits, since a client can close its channel at any time and reaping invalidates pointers.
@@ -434,8 +443,8 @@ public:
   // Damages the whole screen, and answers `context` once a pass has presented it.
   void redraw(desktop::rpc::Compositor::RedrawContext context);
 
-  // Drops the redraws a caller asked for, before its server is destroyed.
-  void forgetRedraws(const desktop::base::rpc::Server &caller);
+  // Drops the redraws and brightness waits a caller asked for, before its server is destroyed.
+  void forget(const desktop::base::rpc::Server &caller);
 
 private:
   // How many passes are kept for Compositor.passes.
@@ -473,8 +482,12 @@ private:
   // Asks the display to blank or unblank. After a display refuses, blanking is off.
   desktop::base::Task setBlank(bool blanked);
 
-  // Sends the brightness waiting to be sent until none is.
+  // Asks the display for its brightness, then sends the brightness waiting to be sent until none
+  // is.
   desktop::base::Task sendBrightness();
+
+  // Answers the brightness waits that are behind, or fails them all once there is no backlight.
+  void answerBrightness();
 
   // Whether passes compose on the GPU.
   bool onGpu() const { return gpu_ && gpu_->presenting(); }
@@ -616,10 +629,25 @@ private:
 
   std::function<void(bool)> brightnessKey_;
 
-  // The brightness to send next, and whether sendBrightness is running.
+  // Whether the display has a backlight, which is unknown until it answers the probe.
+  enum class Backlight { kUnknown, kPresent, kAbsent };
+  Backlight backlight_ = Backlight::kUnknown;
+
+  // The brightness as a percentage, none until the settings or the display give one, and its
+  // generation, counted from 1.
+  std::optional<double> brightnessPercent_;
+  uint32_t brightnessGeneration_ = 1;
+
+  // The level to send next, and whether sendBrightness is running.
   std::optional<uint16_t> brightness_;
   bool brightening_ = false;
-  bool brightenable_ = true;
+
+  // Compositor.brightness calls waiting for a change, or for the display to answer the probe.
+  struct BrightnessWait {
+    desktop::rpc::Compositor::BrightnessContext context;
+    uint32_t since = 0;
+  };
+  std::vector<BrightnessWait> brightnessWaits_;
 
   // The frame state currently drawn, compared against the Seat's so a pointer report that crosses
   // no button redraws no caption.
@@ -1310,9 +1338,12 @@ void Screen::redraw(desktop::rpc::Compositor::RedrawContext context) {
   wake();
 }
 
-void Screen::forgetRedraws(const desktop::base::rpc::Server &caller) {
+void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(redrawing_, [&caller](const Redraw &redraw) {
     return redraw.context.replyTarget().server == &caller;
+  });
+  std::erase_if(brightnessWaits_, [&caller](const BrightnessWait &wait) {
+    return wait.context.replyTarget().server == &caller;
   });
 }
 
@@ -1638,19 +1669,98 @@ desktop::base::Task Screen::setBlank(bool blanked) {
   wake();
 }
 
-void Screen::brighten(uint16_t level) {
-  if (!brightenable_ || display_ == nullptr) {
+void Screen::probeBacklight() {
+  if (display_ == nullptr) {
+    backlight_ = Backlight::kAbsent;
     return;
   }
-  brightness_ = level;
-  if (!brightening_) {
-    brightening_ = true;
-    executor_.spawn(sendBrightness());
+  brightening_ = true;
+  executor_.spawn(sendBrightness());
+}
+
+void Screen::brighten(double percent) {
+  if (backlight_ == Backlight::kAbsent) {
+    return;
+  }
+  percent = std::clamp(percent, 0.0, 100.0);
+  if (brightnessPercent_ == percent) {
+    return;
+  }
+  brightnessPercent_ = percent;
+  ++brightnessGeneration_;
+  brightness_ = desktop::compositor::brightnessLevel(percent);
+
+  // Before the probe has answered, its task sends this once it has.
+  if (backlight_ == Backlight::kPresent) {
+    answerBrightness();
+    if (!brightening_) {
+      brightening_ = true;
+      executor_.spawn(sendBrightness());
+    }
   }
 }
 
+void Screen::brightness(desktop::rpc::Compositor::BrightnessContext context) {
+  auto since = context.params().getSince();
+  brightnessWaits_.push_back({std::move(context), since});
+  answerBrightness();
+}
+
+bool Screen::refuseBrightness(desktop::rpc::Compositor::SetBrightnessContext &context) {
+  if (backlight_ != Backlight::kPresent) {
+    context.fail(desktop::SystemCallError::kNoCall);
+    return true;
+  }
+  if (!std::isfinite(context.params().getPercent())) {
+    context.fail(desktop::SystemCallError::kInvalid);
+    return true;
+  }
+  return false;
+}
+
+void Screen::answerBrightness() {
+  if (backlight_ == Backlight::kUnknown) {
+    return;
+  }
+  std::erase_if(brightnessWaits_, [this](BrightnessWait &wait) {
+    if (backlight_ == Backlight::kAbsent) {
+      wait.context.fail(desktop::SystemCallError::kNoCall);
+      return true;
+    }
+    if (wait.since == brightnessGeneration_) {
+      return false;
+    }
+    wait.context.results().setPercent(*brightnessPercent_);
+    wait.context.results().setGeneration(brightnessGeneration_);
+    wait.context.reply();
+    return true;
+  });
+}
+
 desktop::base::Task Screen::sendBrightness() {
-  while (brightenable_ && brightness_) {
+  if (backlight_ == Backlight::kUnknown) {
+    auto answered = co_await display_->brightnessRequest().send();
+    if (answered.ok()) {
+      backlight_ = Backlight::kPresent;
+      // Without a saved brightness, the one firmware left.
+      if (!brightnessPercent_) {
+        brightnessPercent_ = answered.results().getLevel() * 100.0 / 0xffff;
+      }
+    } else {
+      backlight_ = Backlight::kAbsent;
+      brightness_.reset();
+      if (answered.status() == desktop::SystemCallError::kNoCall) {
+        desktop::base::logInfo("The display has no backlight to set the brightness of.");
+      } else {
+        desktop::base::logWarning("Asking the display for its brightness failed with %ld; "
+                                  "brightness is left alone.",
+                                  static_cast<long>(answered.status()));
+      }
+    }
+    answerBrightness();
+  }
+
+  while ((backlight_ == Backlight::kPresent) && brightness_) {
     auto request = display_->setBrightnessRequest();
     request.setLevel(*brightness_);
     brightness_.reset();
@@ -1658,14 +1768,12 @@ desktop::base::Task Screen::sendBrightness() {
     if (answered.ok()) {
       continue;
     }
-    brightenable_ = false;
-    if (answered.status() == desktop::SystemCallError::kNoCall) {
-      desktop::base::logInfo("The display has no backlight to set the brightness of.");
-    } else {
-      desktop::base::logWarning("The display could not set its brightness (%ld); brightness is "
-                                "left alone.",
-                                static_cast<long>(answered.status()));
-    }
+    // The display answered the probe, so this is a failure rather than a missing backlight.
+    desktop::base::logWarning("The display could not set its brightness (%ld); brightness is left "
+                              "alone.",
+                              static_cast<long>(answered.status()));
+    backlight_ = Backlight::kAbsent;
+    answerBrightness();
   }
   brightening_ = false;
 }
@@ -1673,7 +1781,8 @@ desktop::base::Task Screen::sendBrightness() {
 // The interface clients open. It only hands out windows; each window is its own channel.
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
-  explicit CompositorService(Screen &screen) : screen_(screen) {}
+  CompositorService(Screen &screen, DisplaySettings &settings)
+      : screen_(screen), settings_(settings) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
@@ -1722,13 +1831,30 @@ public:
     co_return;
   }
 
-  // Before a caller's server is destroyed. See Screen::forgetRedraws.
+  desktop::base::rpc::Handled brightness(BrightnessContext context) override {
+    screen_.brightness(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setBrightness(SetBrightnessContext context) override {
+    if (screen_.refuseBrightness(context)) {
+      co_return;
+    }
+    auto percent = std::clamp(context.params().getPercent(), 0.0, 100.0);
+    screen_.brighten(percent);
+    settings_.keep(percent);
+    context.reply();
+    co_return;
+  }
+
+  // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
-    screen_.forgetRedraws(caller.transport());
+    screen_.forget(caller.transport());
   }
 
 private:
   Screen &screen_;
+  DisplaySettings &settings_;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
@@ -2040,7 +2166,7 @@ int main(int, char *argv[], char *[]) {
   desktop::base::logInfo("%s is composing a %ux%u logical screen at a scale of %u/120.", argv[0],
                          screen.layout().width(), screen.layout().height(), screen.scale());
 
-  CompositorService compositor(screen);
+  CompositorService compositor(screen, displaySettings);
   ProviderImplementation answering(executor, compositor);
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
@@ -2053,6 +2179,7 @@ int main(int, char *argv[], char *[]) {
   if (auto brightness = displaySettings.brightness()) {
     screen.brighten(*brightness);
   }
+  screen.probeBacklight();
 
   // A scale, blanking delay or brightness saved while this runs is applied immediately.
   displaySettings.follow(
@@ -2064,7 +2191,7 @@ int main(int, char *argv[], char *[]) {
         }
       },
       [&screen](uint64_t timeout) { screen.blankAfter(timeout); },
-      [&screen](uint16_t level) { screen.brighten(level); });
+      [&screen](double percent) { screen.brighten(percent); });
 
   // Likewise an appearance saved while this runs.
   appearanceSettings.follow(executor, [&screen, &appearanceSettings] {
@@ -2099,9 +2226,19 @@ int main(int, char *argv[], char *[]) {
     desktop::base::logWarning("No keyboard/0 is available; window input will remain pending.");
   }
 
-  // Brightness keys, from the keyboard or, on some laptops, the firmware, step the saved
-  // brightness. See services/windows.md.
-  auto stepBrightness = [&displaySettings](bool up) { displaySettings.step(up); };
+  // Brightness keys, from the keyboard or, on some laptops, the firmware, step the brightness.
+  // See services/windows.md.
+  auto stepBrightness = [&screen, &displaySettings](bool up) {
+    auto current = screen.brightness();
+    if (!current) {
+      return;
+    }
+    auto next = desktop::compositor::steppedBrightness(*current, up);
+    if (next != *current) {
+      screen.brighten(next);
+      displaySettings.keep(next);
+    }
+  };
   screen.onBrightnessKey(stepBrightness);
   std::unique_ptr<desktop::base::rpc::Client> firmwareTransport;
   std::unique_ptr<desktop::rpc::Acpi::Client> firmwareClient;

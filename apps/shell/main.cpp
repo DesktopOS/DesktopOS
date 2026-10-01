@@ -6,9 +6,6 @@
 #include <base/timer.h>
 #include <cstdio>
 #include <ctime>
-#include <device.rpc.h>
-#include <display.rpc.h>
-#include <display/brightness.h>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
 #include <loader.rpc.h>
@@ -16,12 +13,11 @@
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
-#include <settings/registry.h>
-#include <settings/watcher.h>
 #include <string>
 #include <ui/input.h>
 #include <ui/paint.h>
 #include <utility>
+#include <window.rpc.h>
 #include <window/window.h>
 
 namespace desktop::shell {
@@ -63,8 +59,9 @@ public:
       surface_->stop();
     }
     timer_.close();
-    if (displayTransport_) {
-      displayTransport_->stop();
+    // Like the power service's below: Compositor.brightness waits for a change.
+    if (compositorTransport_) {
+      compositorTransport_->stop();
     }
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
@@ -101,7 +98,6 @@ public:
       co_return;
     }
     appearance_.follow(executor_, [this] { restyle(); });
-    followBrightness();
     tree_.update(model_.view());
     tree_.layout(400, kBarHeight - kRule, kBarPadding);
     tree_.key(ui::Key::Tab);
@@ -307,8 +303,8 @@ private:
 
     // After the power service, since opening one after the other is what keeps the two from
     // sharing the bootstrap channel at once; see start().
-    if (co_await reachBacklight()) {
-      invalidate();
+    if (co_await reachCompositor()) {
+      executor_.spawn(followBrightness());
     }
 
     auto *power = co_await reachPower();
@@ -348,141 +344,100 @@ private:
     }
   }
 
-  // The display, opened once to ask whether it has a backlight, and kept to preview the slider on.
-  // False on a display without one, as on QEMU, which keeps the icon off the bar.
-  base::Async<bool> reachBacklight() {
+  // The compositor, which owns the brightness, opened once. The window library keeps its own
+  // connection to itself.
+  base::Async<bool> reachCompositor() {
     base::rpc::Client registryTransport(executor_, base::bootstrapChannel(),
                                         rpc::ServiceRegistry::kInterfaceId);
     rpc::ServiceRegistry::Client registry(registryTransport);
     registryTransport.start();
     auto open = registry.openRequest();
-    open.setName("devices");
+    open.setName("windows");
     auto opened = co_await open.send();
     registryTransport.stop();
     if (!opened.ok()) {
+      base::logError("Could not reach the compositor for the brightness (%ld).",
+                     static_cast<long>(opened.status()));
       co_return false;
     }
 
-    base::Channel devicesChannel{base::ChannelRef(opened.handles.service)};
-    base::rpc::Client devicesTransport(executor_, devicesChannel.handle(),
-                                       rpc::DeviceRegistry::kInterfaceId);
-    rpc::DeviceRegistry::Client devices(devicesTransport);
-    devicesTransport.start();
-    auto request = devices.openRequest();
-    request.setName("display/0");
-    auto device = co_await request.send();
-    devicesTransport.stop();
-    if (!device.ok()) {
-      co_return false;
-    }
-
-    displayChannel_ = base::Channel{base::ChannelRef(device.handles.device)};
-    displayTransport_ = std::make_unique<base::rpc::Client>(executor_, displayChannel_.handle(),
-                                                            rpc::Display::kInterfaceId);
-    displayClient_ = std::make_unique<rpc::Display::Client>(*displayTransport_);
-    displayTransport_->start();
-    auto answered = co_await displayClient_->brightnessRequest().send();
-    if (!running_ || !answered.ok()) {
-      co_return false;
-    }
-
-    // The setting is what the slider shows; without it, the level the display reports.
-    model_.backlight = true;
-    if (!displaySettings_) {
-      model_.brightness.set(std::round(answered.results().getLevel() * 100.0f / 0xffff));
-    }
+    compositorChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    compositorTransport_ = std::make_unique<base::rpc::Client>(
+        executor_, compositorChannel_.handle(), rpc::Compositor::kInterfaceId);
+    compositorClient_ = std::make_unique<rpc::Compositor::Client>(*compositorTransport_);
+    compositorTransport_->start();
     co_return true;
   }
 
-  // system.display, whose brightness the slider shows and saves, followed so the brightness keys,
-  // which the compositor turns into saved changes, move the slider too.
-  void followBrightness() {
-    settings::Diagnostic error;
-    displaySettings_ = settings::domain::open({}, "system.display", error);
-    if (!displaySettings_) {
-      base::logError("Could not read the display settings (%s); the brightness slider cannot save.",
-                     error.format().c_str());
-      return;
-    }
-    auto shown = [this](const settings::Value *percent) {
-      model_.brightness.set(
-          static_cast<float>((percent && percent->isNumber()) ? percent->asNumber() : 100.0));
-    };
-    shown(displaySettings_->get("brightness"));
-    displaySettings_->subscribe(
-        "brightness",
-        [this, shown](std::string_view, const settings::Value *, const settings::Value *after) {
-          shown(after);
-          if (surface_ && (surfaceKind_ == Surface::Brightness)) {
-            invalidateSurface();
-          }
-        });
-    displayWatcher_ = std::make_unique<settings::Watcher>(
-        executor_, *displaySettings_, settings::Roots{}, "system.display",
-        [](const settings::Diagnostic &failed) {
-          base::logError("The display settings were not reread: %s.", failed.format().c_str());
-        });
-  }
-
-  // The slider moved. The display shows it at once; the setting, which the compositor applies and
-  // which outlives the shell, is saved once the slider has been still for half a second, so a drag
-  // writes the file once.
-  void brightened() {
-    auto percent = model_.brightness.get();
-    previewing_ = display::brightnessLevel(percent);
-    if (!previewSending_ && displayClient_) {
-      previewSending_ = true;
-      executor_.spawn(preview());
-    }
-
-    if (!displaySettings_) {
-      return;
-    }
-    settings::Diagnostic error;
-    if (!displaySettings_->set("brightness", settings::Value(static_cast<double>(percent)),
-                               error)) {
-      base::logError("The brightness could not be changed: %s.", error.format().c_str());
-      return;
-    }
-    if (!saveTimer_.valid()) {
-      saveTimer_ = base::Timer::create();
-    }
-    // Arming again moves the deadline a waiting save is bound to.
-    saveTimer_.set(kSystemCallTimerRelative, kSaveDelay);
-    if (!saving_) {
-      saving_ = true;
-      executor_.spawn(saveBrightness());
-    }
-  }
-
-  // Sends the latest level until none is waiting, one call at a time.
-  base::Task preview() {
+  // Follows the compositor's brightness, which puts the icon on the bar and moves the slider when
+  // a brightness key or the Settings app changes it. Ends on a display without a backlight, as on
+  // QEMU, which keeps the icon off the bar.
+  base::Task followBrightness() {
     Work held(*this);
-    while (running_ && previewing_) {
-      auto request = displayClient_->setBrightnessRequest();
-      request.setLevel(*previewing_);
-      previewing_.reset();
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->brightnessRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        if (answered.status() != SystemCallError::kNoCall) {
+          base::logError("Following the brightness failed with %ld.",
+                         static_cast<long>(answered.status()));
+        }
+        if (std::exchange(model_.backlight, false)) {
+          invalidate();
+        }
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+
+      // While the slider's own moves are being sent, the compositor is answering ones the slider
+      // has already passed. A change it makes after the last of them is answered after that one's
+      // reply, when sending has stopped, so it is not lost.
+      if (sendingBrightness_) {
+        continue;
+      }
+      model_.brightness.set(static_cast<float>(answered.results().getPercent()));
+      if (!std::exchange(model_.backlight, true)) {
+        invalidate();
+      }
+      if (surface_ && (surfaceKind_ == Surface::Brightness)) {
+        invalidateSurface();
+      }
+    }
+  }
+
+  // The slider moved. The compositor shows it at once and saves it.
+  void brightened() {
+    if (!compositorClient_) {
+      return;
+    }
+    unsentBrightness_ = model_.brightness.get();
+    if (!sendingBrightness_) {
+      sendingBrightness_ = true;
+      executor_.spawn(sendBrightness());
+    }
+  }
+
+  // Sends the latest brightness until none is waiting, one call at a time.
+  base::Task sendBrightness() {
+    Work held(*this);
+    while (running_ && unsentBrightness_) {
+      auto request = compositorClient_->setBrightnessRequest();
+      request.setPercent(*unsentBrightness_);
+      unsentBrightness_.reset();
       auto answered = co_await request.send();
       if (!answered.ok()) {
         base::logError("Setting the brightness failed with %ld.",
                        static_cast<long>(answered.status()));
+        unsentBrightness_.reset();
         break;
       }
     }
-    previewSending_ = false;
-  }
-
-  base::Task saveBrightness() {
-    Work held(*this);
-    auto outcome = co_await base::Awaitable(executor_, saveTimer_.handle());
-    saving_ = false;
-    if (outcome != SystemCallError::kSuccess) {
-      co_return;
-    }
-    settings::Diagnostic error;
-    if (!displaySettings_->save(error)) {
-      base::logError("The brightness could not be saved: %s.", error.format().c_str());
-    }
+    sendingBrightness_ = false;
   }
 
   base::Task stopMachine(bool restarting) {
@@ -842,9 +797,6 @@ private:
   static constexpr float kBarPadding = 3;
   static constexpr float kDialogDrop = 48;
 
-  // How long the slider must be still before its brightness is saved, in microseconds.
-  static constexpr uint64_t kSaveDelay = 500000;
-
   base::Executor &executor_;
   window::Window window_;
   char **environment_;
@@ -867,17 +819,12 @@ private:
   base::Channel powerChannel_;
   std::unique_ptr<base::rpc::Client> powerTransport_;
   std::unique_ptr<rpc::Power::Client> powerClient_;
-  // The display and its brightness: the connection the slider previews through, and the settings
-  // it saves to. The watcher is declared after the store so it is destroyed first.
-  base::Channel displayChannel_;
-  std::unique_ptr<base::rpc::Client> displayTransport_;
-  std::unique_ptr<rpc::Display::Client> displayClient_;
-  std::optional<uint16_t> previewing_;
-  bool previewSending_ = false;
-  std::unique_ptr<settings::Store> displaySettings_;
-  std::unique_ptr<settings::Watcher> displayWatcher_;
-  base::Timer saveTimer_;
-  bool saving_ = false;
+  // The compositor, for the brightness, and the slider's latest value while it is being sent.
+  base::Channel compositorChannel_;
+  std::unique_ptr<base::rpc::Client> compositorTransport_;
+  std::unique_ptr<rpc::Compositor::Client> compositorClient_;
+  std::optional<double> unsentBrightness_;
+  bool sendingBrightness_ = false;
 
   ui::AppearanceSettings appearance_;
   ui::Fonts fonts_;
