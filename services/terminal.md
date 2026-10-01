@@ -97,10 +97,16 @@ and readers are told the window changed. Shrinking keeps the cursor visible by s
 needed. Growing adds blank cells. Lines are not reflowed; narrowing truncates their
 ends. The final row and column extend their background into leftover pixel strips.
 
-Changed row runs become damage rectangles in a window commit. Drawing during an
-outstanding commit marks rows for another pass. Rows are cleared from the dirty set
-before sending, so later updates are not lost when the reply arrives. Failed commits
-restore dirty state for retry.
+Writing changes only the cells. A write is answered once its bytes are parsed, not when
+they reach the display: the compositor answers a commit when its frame is on screen, so
+a program printing line by line would otherwise print one line per display refresh.
+Each write queues one presentation, shared by any writes that arrive before it runs.
+
+Presenting paints the rows whose cells changed. Rows that scrolled keep their pixels,
+moved once per frame however many lines went by. Changed row runs then become damage
+rectangles in a window commit. Drawing during an outstanding commit marks rows for
+another pass. Rows are cleared from the dirty set before sending, so later updates are
+not lost when the reply arrives. Failed commits restore dirty state for retry.
 
 The system has one Console. There is no pty layer, scrollback, alternate screen,
 mouse reporting or wrapped-line reflow. zsh supplies persistent history and basic

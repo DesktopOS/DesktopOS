@@ -7,8 +7,11 @@
 #include <window/window.h>
 
 namespace desktop::console {
-// Renders the terminal grid into a private image using the configured font and scale.
-// The final row and column also paint and damage the unused strips beyond the grid.
+// Keeps the terminal grid as cells and paints them into a private image using the configured font
+// and scale. Writing only changes cells; the image catches up once per frame, in flush(), so output
+// arriving faster than the display refreshes costs one paint of the rows it changed rather than one
+// per character or scrolled line. The final row and column also paint and damage the unused strips
+// beyond the grid.
 class Screen : public desktop::console::Surface {
   // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
   // drivers/display.capnp says.
@@ -34,7 +37,7 @@ public:
   // lays the screen out again for the new cell size, as resize() does.
   bool restyle(const desktop::ui::Font &font);
 
-  // Draws one character and moves the cursor. Nothing reaches the display until flush().
+  // Stores one character and moves the cursor. Nothing is painted until flush().
   void put(char character) override;
 
   void moveBy(int columns, int rows) override;
@@ -47,8 +50,8 @@ public:
   void resetForeground() override;
   void resetBackground() override;
 
-  // Copies the private image into an acquired frame and commits pending damage.
-  // Changes made during the round trip remain pending for the next frame.
+  // Paints changed rows into the private image, copies it into an acquired frame and commits the
+  // damage. Changes made during the round trip remain pending for the next frame.
   desktop::base::Async<bool> flush();
 
   // Presents the screen with the cursor where writing left it, and does nothing if nothing was
@@ -61,7 +64,7 @@ public:
   // the one case where a move is all there is to show.
   desktop::base::Async<bool> showCursor();
 
-  bool valid() const { return surface_ && text_ && text_->valid() && !failed_; }
+  bool valid() const { return surface_ && text_ && text_->valid(); }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
   uint32_t width() const { return width_; }
@@ -84,15 +87,13 @@ private:
     return cells_[static_cast<size_t>(row) * columns_ + column];
   }
 
-  void fill(uint32_t top, uint32_t height, uint32_t color);
+  // Paints one row of cells, and the cursor if it is on that row. Every glyph goes through here,
+  // so a repaint after a resize uses the same code as the original drawing.
+  void paint(uint32_t row);
 
-  // Marks rows to send to the display. dirty() does the same and also notes that drawing, not just
-  // a cursor move, changed them.
-  void mark(uint32_t top, uint32_t height);
-
-  // Draws one cell of the buffer. Every glyph goes through here, so a repaint after a resize uses
-  // the same code as the original drawing.
-  void paint(uint32_t column, uint32_t row);
+  // Brings the image up to date with the cells: moves the pixels of rows scrolled since the last
+  // paint, then paints every stale row.
+  void render();
 
   // Blanks cells [from, to) of one row; every erase is built from this.
   void blank(uint32_t row, uint32_t from, uint32_t to);
@@ -103,12 +104,14 @@ private:
   void draw(char character);
   void newline();
   void scroll();
-  void dirty(uint32_t top, uint32_t height);
 
-  // Draws the cursor by inverting the cell under it. It is shown while input is awaited and removed
-  // before anything else is drawn, so nothing needs to track it: it is never visible while the
-  // screen changes.
-  void invert(uint32_t column, uint32_t row);
+  // Marks a row for painting and presentation. dirty() also notes that drawing, not just a cursor
+  // move, changed it.
+  void mark(uint32_t row);
+  void dirty(uint32_t row);
+
+  // The cursor is an inverted cell, painted with its row. It is shown while input is awaited and
+  // lifted before anything else changes, so it is never visible while the screen changes.
   void lift();
   void place();
 
@@ -120,7 +123,6 @@ private:
   desktop::window::Window *window_ = nullptr;
   std::vector<uint32_t> image_;
   sk_sp<SkSurface> surface_;
-  bool failed_ = false;
   uint8_t *pixels_ = nullptr;
   uint32_t imageGeneration_ = 0;
 
@@ -157,6 +159,14 @@ private:
   // most of the screen whenever a full-screen editor moves its cursor, since it redraws the cursor
   // line and the status line at the bottom.
   std::vector<bool> dirtyRows_;
+
+  // Rows whose pixels do not match their cells, one flag each. They move with the cells when the
+  // screen scrolls, since the pixels of the rows that stay are moved rather than painted again.
+  std::vector<bool> staleRows_;
+
+  // Lines scrolled since the image was last painted, at most rows_. The pixels move once per frame
+  // however many lines went by.
+  uint32_t scrolled_ = 0;
 
   // A glyph in the last column defers its line break until the next glyph arrives. See put().
   bool pending_ = false;

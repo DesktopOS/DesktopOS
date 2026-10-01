@@ -1,15 +1,8 @@
 #include "screen.h"
-#include "include/core/SkImage.h"
 #include <base/log.h>
 #include <cstring>
 
 namespace desktop::console {
-void Screen::fill(uint32_t top, uint32_t height, uint32_t color) {
-  SkPaint paint;
-  paint.setColor(drawing::opaque(color));
-  surface_->getCanvas()->drawRect(SkRect::MakeXYWH(0, top, width_, height), paint);
-}
-
 void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   to = (to > columns_) ? columns_ : to;
   if (from >= to) {
@@ -19,104 +12,112 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   for (auto column = from; column < to; ++column) {
     cellAt(column, row) = {' ', foreground_, background_};
   }
-
-  auto top = row * cellHeight();
-  auto left = from * cellWidth();
-
-  // Out to the edge when this reaches the last column, because the last cell owns the strip beyond
-  // it. Anything else leaves a stripe of whatever the background used to be.
-  auto right = (to == columns_) ? width_ : to * cellWidth();
-
-  SkPaint paint;
-  paint.setColor(drawing::opaque(background_));
-  surface_->getCanvas()->drawRect(SkRect::MakeXYWH(left, top, right - left, cellHeight()), paint);
-
-  dirty(top, cellHeight());
+  dirty(row);
 }
 
 void Screen::blankRows(uint32_t row, uint32_t count) {
   auto last = row + count;
   last = (last > rows_) ? rows_ : last;
-  if (row >= last) {
-    return;
+
+  for (; row < last; ++row) {
+    for (uint32_t column = 0; column < columns_; ++column) {
+      cellAt(column, row) = {' ', foreground_, background_};
+    }
+    dirty(row);
+  }
+}
+
+void Screen::paint(uint32_t row) {
+  auto &canvas = *surface_->getCanvas();
+  auto top = static_cast<float>(row * cellHeight());
+
+  // The last row owns the strip below it and the last column the strip beside it, so the strips
+  // take the background of the cells next to them.
+  auto bottom = static_cast<float>((row + 1 == rows_) ? height_ : (row + 1) * cellHeight());
+
+  // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
+  SkPaint paint;
+  for (uint32_t column = 0; column < columns_;) {
+    auto color = cellAt(column, row).background;
+    auto first = column;
+    while ((column < columns_) && (cellAt(column, row).background == color)) {
+      ++column;
+    }
+    auto right = (column == columns_) ? width_ : column * cellWidth();
+    paint.setColor(drawing::opaque(color));
+    canvas.drawRect(SkRect::MakeLTRB(first * cellWidth(), top, right, bottom), paint);
   }
 
-  for (auto cleared = row; cleared < last; ++cleared) {
-    for (uint32_t column = 0; column < columns_; ++column) {
-      cellAt(column, cleared) = {' ', foreground_, background_};
+  for (uint32_t column = 0; column < columns_; ++column) {
+    const auto &cell = cellAt(column, row);
+    if (cell.character == ' ') {
+      continue;
+    }
+
+    // The terminal parser supplies Latin-1 bytes. Glyph overhang stays inside its cell.
+    auto left = column * cellWidth();
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()));
+    text_->draw(canvas, static_cast<char32_t>(static_cast<unsigned char>(cell.character)), left,
+                top + cell_.baseline, drawing::opaque(cell.foreground));
+  }
+
+  if (cursorShown_ && (cursorY_ == row)) {
+    SkPaint inverse;
+    inverse.setColor(SK_ColorWHITE);
+    inverse.setBlendMode(SkBlendMode::kDifference);
+    canvas.drawRect(SkRect::MakeXYWH(cursorX_ * cellWidth(), top, cellWidth(), cellHeight()),
+                    inverse);
+  }
+}
+
+void Screen::render() {
+  // The rows that stay on screen keep their pixels, moved up in one copy however many lines went
+  // by. Their stale flags moved with their cells. Scrolling a whole screen or more leaves every row
+  // stale, with nothing worth moving.
+  if (scrolled_) {
+    if (scrolled_ < rows_) {
+      surface_->notifyContentWillChange(SkSurface::kRetain_ContentChangeMode);
+      auto shift = static_cast<size_t>(scrolled_) * cellHeight() * stride_;
+      auto kept = static_cast<size_t>(rows_ - scrolled_) * cellHeight() * stride_;
+      std::memmove(pixels_, pixels_ + shift, kept);
+    }
+    scrolled_ = 0;
+  }
+
+  for (uint32_t row = 0; row < rows_; ++row) {
+    if (staleRows_[row]) {
+      staleRows_[row] = false;
+      paint(row);
     }
   }
-
-  auto top = row * cellHeight();
-  auto bottom = (last == rows_) ? height_ : last * cellHeight();
-  fill(top, bottom - top, background_);
-  dirty(top, bottom - top);
 }
 
-void Screen::paint(uint32_t column, uint32_t row) {
-  const auto &cell = cellAt(column, row);
-  auto left = column * cellWidth();
-  auto top = row * cellHeight();
-
-  auto &canvas = *surface_->getCanvas();
-  SkAutoCanvasRestore restore(&canvas, true);
-  auto bounds = SkRect::MakeXYWH(left, top, cellWidth(), cellHeight());
-  canvas.clipRect(bounds);
-  SkPaint paint;
-  paint.setColor(drawing::opaque(cell.background));
-  canvas.drawRect(bounds, paint);
-  // The terminal parser supplies Latin-1 bytes. Glyph overhang stays inside its cell.
-  text_->draw(canvas, static_cast<char32_t>(static_cast<unsigned char>(cell.character)), left,
-              top + cell_.baseline, drawing::opaque(cell.foreground));
+void Screen::mark(uint32_t row) {
+  staleRows_[row] = true;
+  dirtyRows_[row] = true;
 }
 
-void Screen::dirty(uint32_t top, uint32_t height) {
-  mark(top, height);
+void Screen::dirty(uint32_t row) {
+  mark(row);
   drawn_ = true;
-}
-
-void Screen::mark(uint32_t top, uint32_t height) {
-  auto bottom = top + height;
-  bottom = (bottom > height_) ? height_ : bottom;
-
-  if (top >= bottom) {
-    return;
-  }
-
-  auto last = (bottom + cellHeight() - 1) / cellHeight();
-  last = (last > rows_) ? rows_ : last;
-
-  for (auto row = top / cellHeight(); row < last; ++row) {
-    dirtyRows_[row] = true;
-  }
 }
 
 void Screen::draw(char character) {
   cellAt(x_, y_) = {character, foreground_, background_};
-  paint(x_, y_);
-  dirty(y_ * cellHeight(), cellHeight());
+  dirty(y_);
 }
 
 void Screen::scroll() {
-  auto snapshot = surface_->makeImageSnapshot();
-  if (!snapshot) {
-    failed_ = true;
-    return;
-  }
-  {
-    auto &canvas = *surface_->getCanvas();
-    SkAutoCanvasRestore restore(&canvas, true);
-    canvas.clipRect(SkRect::MakeWH(width_, (rows_ - 1) * cellHeight()));
-    SkPaint paint;
-    paint.setBlendMode(SkBlendMode::kSrc);
-    canvas.drawImage(snapshot, 0, -static_cast<float>(cellHeight()), SkSamplingOptions(), &paint);
-  }
-
   __builtin_memmove(cells_.data(), cells_.data() + columns_,
                     static_cast<size_t>(columns_) * (rows_ - 1) * sizeof(Cell));
+  staleRows_.erase(staleRows_.begin());
+  staleRows_.push_back(false);
+  scrolled_ = (scrolled_ < rows_) ? scrolled_ + 1 : rows_;
 
+  // Every row moved on screen, whether or not it needs painting.
+  dirtyRows_.assign(rows_, true);
   blankRows(rows_ - 1, 1);
-  dirty(0, rows_ * cellHeight());
 }
 
 void Screen::newline() {
@@ -256,25 +257,13 @@ void Screen::resetForeground() { foreground_ = kDefaultForeground; }
 
 void Screen::resetBackground() { background_ = kDefaultBackground; }
 
-void Screen::invert(uint32_t column, uint32_t row) {
-  auto left = column * cellWidth();
-  auto top = row * cellHeight();
-
-  SkPaint paint;
-  paint.setColor(SK_ColorWHITE);
-  paint.setBlendMode(SkBlendMode::kDifference);
-  surface_->getCanvas()->drawRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()), paint);
-
-  mark(top, cellHeight());
-}
-
 void Screen::lift() {
   if (!cursorShown_) {
     return;
   }
 
   cursorShown_ = false;
-  invert(cursorX_, cursorY_);
+  mark(cursorY_);
 }
 
 void Screen::place() {
@@ -286,7 +275,7 @@ void Screen::place() {
   cursorShown_ = true;
   cursorX_ = x_;
   cursorY_ = y_;
-  invert(cursorX_, cursorY_);
+  mark(cursorY_);
 }
 
 desktop::base::Async<bool> Screen::flush() {
@@ -321,7 +310,8 @@ desktop::base::Async<bool> Screen::flush() {
       }
       place();
     }
-    // Acquisition can suspend. Capture pixels and dirty rows together afterwards.
+    // Acquisition can suspend. Paint, then capture pixels and dirty rows together afterwards.
+    render();
     const auto surface = frame.surface();
     for (uint32_t y = 0; y < height_; ++y) {
       std::memcpy(surface.rowAt(y), rowAt(y), static_cast<size_t>(width_) * 4);
@@ -487,7 +477,6 @@ bool Screen::resize() {
   if (!surface_) {
     return false;
   }
-  failed_ = false;
   pixels_ = reinterpret_cast<uint8_t *>(image_.data());
   imageGeneration_ = configuration.generation;
   width_ = width;
@@ -501,19 +490,15 @@ bool Screen::resize() {
   x_ = (x_ >= columns_) ? columns_ - 1 : x_;
   y_ = (y_ >= rows_) ? rows_ - 1 : y_;
 
-  // The cursor was inverted into pixels about to be repainted, and a pending line break referred to
-  // a line that no longer has that width.
+  // The cursor's position may no longer exist, and a pending line break referred to a line that no
+  // longer has that width.
   cursorShown_ = false;
   pending_ = false;
 
+  // A new image holds nothing yet, so every row is painted at the next flush.
+  staleRows_.assign(rows_, true);
   dirtyRows_.assign(rows_, true);
-  fill(0, height_, background_);
-  for (uint32_t row = 0; row < rows_; ++row) {
-    for (uint32_t column = 0; column < columns_; ++column) {
-      paint(column, row);
-    }
-  }
-
+  scrolled_ = 0;
   drawn_ = true;
   return true;
 }

@@ -314,6 +314,20 @@ base::Task consoleTests(Harness &test) {
     test.check(screen.resize(), "rebuild scrolled Console from cells");
     test.check(co_await screen.show(), "present rebuilt Console");
     test.check(test.pixels == scrolled, "Skia scrolling matches complete cell redraw");
+
+    // Scrolling moves the pixels of rows painted in an earlier frame rather than painting them
+    // again, with the cursor lifted from the row it was on.
+    screen.moveTo(screen.rows() - 1, 1);
+    for (char line : {'1', '2', '3'}) {
+      screen.put('\n');
+      screen.setBackground({0x20, 0x40, 0x60});
+      screen.put(line);
+      screen.resetBackground();
+    }
+    test.check(co_await screen.showCursor(), "present lines scrolled over painted ones");
+    auto moved = test.pixels;
+    test.check(screen.resize() && co_await screen.showCursor(), "rebuild moved Console from cells");
+    test.check(test.pixels == moved, "moved rows match complete cell redraw");
   }
   test.executor.stop();
 }

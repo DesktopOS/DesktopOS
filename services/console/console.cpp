@@ -67,14 +67,12 @@ public:
     // next. See services/terminal.md.
     escape_.write(reinterpret_cast<const char *>(data.begin()), data.size());
 
-    // One flush for the whole write rather than one per character, so a line of text is a single
-    // round trip to the device. A device failure has already been reported, and the bytes were
-    // written, so the caller is told they were. show() also places the cursor after any drawing, so
-    // no second message is needed.
-    (void)co_await screen_.show();
-
+    // Answered once the bytes are in the grid, not once they reach the display. The compositor
+    // answers a commit when its frame is on screen, so waiting for it would hold every write for a
+    // display refresh, and a program printing line by line would print a line per refresh.
     context.results().setWritten(data.size());
     context.reply();
+    present();
     co_return;
   }
 
@@ -236,6 +234,22 @@ public:
   }
 
 private:
+  // Queues one presentation for whatever writes leave on the screen. Writes arriving before it runs
+  // share it, and those arriving while its frame is in flight are carried by the next frame of the
+  // same flush; see Screen::flush. show() also places the cursor after any drawing.
+  void present() {
+    if (presentQueued_) {
+      return;
+    }
+    presentQueued_ = true;
+    executor_.spawn(presentation());
+  }
+
+  desktop::base::Task presentation() {
+    presentQueued_ = false;
+    (void)co_await screen_.show();
+  }
+
   // The cursor is shown where input is expected, which is when a read is waiting unanswered.
   // Showing it at every flush would leave it wherever a write stopped: programs draw a frame in
   // several writes (vi sends the home sequence in its own write), and the cursor would sit at each
@@ -324,6 +338,7 @@ private:
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
   bool interruptPending_ = false;
+  bool presentQueued_ = false;
   std::unique_ptr<ForegroundConnection> foreground_;
   std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;
   const desktop::base::rpc::Server *foregroundOwner_ = nullptr;
