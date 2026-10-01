@@ -171,6 +171,9 @@ bool readState(ACPI_HANDLE object, BatteryReading &reading) {
   auto remaining = static_cast<uint32_t>(integerAt(package, 2));
   reading.remaining = (remaining == kUnknown) ? 0 : remaining;
 
+  auto voltage = static_cast<uint32_t>(integerAt(package, 3));
+  reading.voltage = (voltage == kUnknown) ? 0 : voltage;
+
   ACPI_FREE(held.Pointer);
   return true;
 }

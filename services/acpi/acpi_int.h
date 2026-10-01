@@ -89,6 +89,7 @@ struct BatteryReading {
   uint32_t designCapacity = 0;
   uint32_t rate = 0;
   uint32_t seconds = 0;
+  uint32_t voltage = 0;
 
   // 255 means the firmware did not report the last full charge, which is not an empty battery and
   // must not be drawn as one.

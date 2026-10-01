@@ -268,6 +268,7 @@ public:
       entry.setPercent(reading.percent);
       entry.setRate(reading.rate);
       entry.setSeconds(reading.seconds);
+      entry.setVoltage(reading.voltage);
       entry.setModel(reading.model.c_str());
       entry.setSerial(reading.serial.c_str());
     }

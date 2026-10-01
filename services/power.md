@@ -97,6 +97,31 @@ QEMU (see [acpi/acpi.md](acpi/acpi.md) for how the suite checks it on hardware
 that has one). A percentage of 255 means the firmware did not report the last
 full charge, and **must be shown as no reading, not as empty**.
 
+### Measuring power draw
+
+On battery, `battery --sample SECONDS [--every SECONDS]` measures what the
+machine draws, in watts, so a power change can be compared before and after.
+Plain `battery` shows each battery's reading once. Source:
+[apps/power/battery.cpp](../apps/power/battery.cpp).
+
+A sample reports two figures, both taken from the fuel gauge through `_BST`:
+
+- **Mean rate**: the average of the present rate at each reading. The gauge
+  keeps its own average behind that figure, so it trails a change by however
+  long that average spans.
+- **Energy used**: the drop in remaining capacity over the whole sample, divided
+  by its length. It counts what was actually used, but the gauge reports
+  capacity in coarse steps, so it means little over less than several minutes.
+
+Figures in mAh are converted with `_BST`'s present voltage. A battery that
+reports neither mWh nor a voltage cannot be measured. With the AC adapter
+online, the batteries are not supplying the machine and the figures do not
+measure draw; the tool says so.
+
+The tool's own wakeups, one every `--every` seconds, are part of what it
+measures. For comparing idle draw, let the machine settle, keep the screen and
+brightness the same between runs, and sample for ten minutes or more.
+
 The firmware is only watched while something is waiting in `watch`, and watching
 starts on the first such call rather than at startup. Contacting other services
 before this one has accepted its first connection deadlocks with the Loader,

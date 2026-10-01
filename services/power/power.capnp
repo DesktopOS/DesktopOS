@@ -93,4 +93,8 @@ struct Battery {
 
   model @12 :Text;
   serial @13 :Text;
+
+  # Present voltage in mV, or zero when the firmware reports it as unknown. Needed to turn mAh figures
+  # into energy: mA times mV is µW.
+  voltage @14 :UInt32;
 }

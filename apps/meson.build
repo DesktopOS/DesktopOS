@@ -294,6 +294,11 @@ program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
 app_programs += ['shutdown']
 
+# Battery readings, and the average draw over a period for measuring power changes.
+program_sources += {'battery': files('power/battery.cpp')}
+program_schemas += {'battery': ['power', 'service_registry', 'console', 'logger']}
+app_programs += ['battery']
+
 # Copies the running build onto a disk it can boot from. Named sysinstall because toybox provides
 # install. It reads the seal from a boot archive, hence the archive reader.
 program_sources += {'sysinstall': files('install/sysinstall.cpp') + boot_archive_source}
