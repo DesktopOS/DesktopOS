@@ -56,7 +56,12 @@ its description and the mailbox, and that publication starts a binding pass of i
 The data registers are shared by both buses, so one command is outstanding at a time. A
 command is answered through a per-bus event register and the function's interrupt. A command
 with no answer after 250 ms, Linux's limit, fails with `kTimedOut`. Before it fails, the
-event registers are read once more, which also covers a message that never arrived.
+event registers are read once more, which also covers a message that never arrived. A bus
+whose enable is refused is logged and published anyway, as Linux does.
+
+At startup only the event registers are cleared. Writing a command register sends a command
+(zero is a read of nothing from address zero), and its answer arriving later is taken for the
+answer to whatever was sent next.
 
 On the HP EliteBook 745 G6, `\_SB_.I2CA` (bus 0) holds the Synaptics touchpad
 `\_SB_.I2CA.TPAD` (`SYNA308D`, compatible `PNP0C50`) at address 0x2c and 400 kHz. Its

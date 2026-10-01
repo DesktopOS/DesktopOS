@@ -67,8 +67,7 @@ constexpr size_t kDataBytes = 32;
 constexpr size_t kEventBus0 = 0x10684;
 constexpr size_t kEventBus1 = 0x10688;
 constexpr size_t kInterruptEnable = 0x10690;
-constexpr size_t kInterruptStatus = 0x10694;
-constexpr size_t kMailboxEnd = 0x10698;
+constexpr size_t kMailboxEnd = 0x10694;
 
 // A command register's fields.
 constexpr uint32_t kCommandRead = 0;
@@ -260,10 +259,8 @@ public:
     bufferAddress_ = description.getDmaAddress();
 
     // Stale events from firmware or an earlier driver would be taken for answers to commands this
-    // driver sends.
-    for (auto at = kCommandBus0; at < kData + kDataBytes; at += 4) {
-      write(at, 0);
-    }
+    // driver sends. Only the event registers are cleared: writing a command register sends a
+    // command, and zero is a read of nothing from address zero, whose answer arrives later.
     write(kEventBus0, 0);
     write(kEventBus1, 0);
 
@@ -428,8 +425,10 @@ private:
         continue;
       }
 
+      // Linux's order, and its register: the enable register, not the status one, is what it
+      // clears after taking an event.
       write(at, 0);
-      write(kInterruptStatus, 0);
+      write(kInterruptEnable, 0);
       found = true;
 
       if (pending_.active && (pending_.bus == bus)) {
@@ -442,8 +441,8 @@ private:
       }
     }
 
-    if (!found && readRegister(kInterruptStatus)) {
-      write(kInterruptStatus, 0);
+    if (!found && readRegister(kInterruptEnable)) {
+      write(kInterruptEnable, 0);
     }
 
     return found;
@@ -780,9 +779,10 @@ private:
     }
     bus.started = true;
 
-    if (!(co_await mp2_.enable(bus.number, bus.speed))) {
-      co_return;
-    }
+    // Published even if the enable is refused, as Linux registers the adapter after logging the
+    // failure: a bus the firmware already enabled works regardless, and a transfer on one that does
+    // not fails with a reason of its own.
+    (void)co_await mp2_.enable(bus.number, bus.speed);
 
     base::logInfo("Took %s: MP2 I2C bus %u, %zu device(s).", bus.name.c_str(), bus.number,
                   bus.children.size());
