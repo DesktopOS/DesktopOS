@@ -29,6 +29,7 @@
 #include <exception>
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
+#include <map>
 #include <memory>
 #include <optional>
 #include <service_registry.capnp.h>
@@ -140,6 +141,12 @@ struct Pending {
   std::vector<size_t> tried;
   bool taken = false;
   bool removed = false;
+
+  // Whether its bus was asked to power it down for having no driver, and whether it did. Asked
+  // once, after the rescan, since before then a driver on the installed volume may still take it.
+  // See idleUnbound.
+  bool idleAsked = false;
+  bool idled = false;
 
   bool wasOffered(size_t driver) const {
     for (auto which : tried) {
@@ -489,6 +496,13 @@ public:
 
             if (device.wasOffered(which)) {
               continue;
+            }
+
+            // Its bus powered it down for having no driver; a driver installed since gets it as
+            // the bus found it.
+            if (queue_[at].idled) {
+              queue_[at].idled = false;
+              co_await askBus(device, false);
             }
 
             device.tried.push_back(which);
@@ -1035,8 +1049,12 @@ public:
                            static_cast<unsigned long long>(bound_.size()),
                            static_cast<unsigned long long>(queue_.size()));
 
+    rescanned_ = true;
     context.results().setBound(static_cast<unsigned>(bound_.size()));
     context.reply();
+
+    // After the reply, so the Loader does not wait on buses settling devices it does not use.
+    (void)co_await idleUnbound();
     co_return;
   }
 
@@ -1103,7 +1121,78 @@ private:
   desktop::base::Task bindPublished() {
     (void)co_await bindPass(false);
     bindScheduled_ = false;
+    if (rescanned_) {
+      (void)co_await idleUnbound();
+    }
     co_return;
+  }
+
+  // Asks a published device's bus to power it down (`idle`) or back up. Returns whether the bus
+  // did; a bus that does not, or a device the kernel's table described, answers false.
+  desktop::base::Async<bool> askBus(const Pending &device, bool idle) {
+    auto busId = publishedBy_.find(device.publisher);
+    if (!device.publisher || (busId == publishedBy_.end())) {
+      co_return false;
+    }
+
+    auto bus = std::find_if(bound_.begin(), bound_.end(), [&](const auto &bound) {
+      return bound->active && bound->connect && (bound->deviceId == busId->second);
+    });
+    if (bus == bound_.end()) {
+      co_return false;
+    }
+
+    desktop::base::logDebug("Asking %s to %s %s.", (*bus)->name.c_str(), idle ? "idle" : "wake",
+                            device.name.c_str());
+    auto &provider = *(*bus)->connect;
+    auto status = desktop::SystemCallError::kSuccess;
+    if (idle) {
+      auto request = provider.idleChildRequest();
+      request.setDeviceId(device.id);
+      auto response = co_await request.send();
+      status = response.status();
+    } else {
+      auto request = provider.wakeChildRequest();
+      request.setDeviceId(device.id);
+      auto response = co_await request.send();
+      status = response.status();
+    }
+
+    if ((status != desktop::SystemCallError::kSuccess) &&
+        (status != desktop::SystemCallError::kNotFound)) {
+      desktop::base::logWarning("%s %s failed with %ld.", idle ? "Idling" : "Waking",
+                                device.name.c_str(), static_cast<long>(status));
+    }
+    co_return status == desktop::SystemCallError::kSuccess;
+  }
+
+  // Asks the bus of every device still without a driver to power it down, and returns how many it
+  // did. Only after the rescan, when every installed driver has been offered every device; a device
+  // published later is asked once its pass is done.
+  desktop::base::Async<size_t> idleUnbound() {
+    auto held = co_await bindingLock_.lock();
+    std::string idled;
+    size_t count = 0;
+
+    // Indexed and reread, since the awaits below let buses publish.
+    for (size_t at = 0; at < queue_.size(); ++at) {
+      if (queue_[at].taken || queue_[at].removed || queue_[at].idleAsked) {
+        continue;
+      }
+
+      queue_[at].idleAsked = true;
+      auto device = queue_[at];
+      if (co_await askBus(device, true)) {
+        queue_[at].idled = true;
+        idled += (count++ ? ", " : " ") + device.name;
+      }
+    }
+
+    if (count) {
+      desktop::base::logInfo("Powered down %llu device(s) with no driver:%s.",
+                             static_cast<unsigned long long>(count), idled.c_str());
+    }
+    co_return count;
   }
 
   desktop::base::Async<bool> detachBound(Bound &device) {
@@ -1158,10 +1247,18 @@ private:
   std::unordered_map<std::string, uint64_t> nextClassIndex_;
   uint64_t nextDeviceId_ = 1;
   uint64_t nextPublisherId_ = 1;
+
+  // The device each publisher ID was handed out for: the bus its children's idleChild and wakeChild
+  // go to.
+  std::map<uint64_t, uint64_t> publishedBy_;
   uint64_t generation_ = 1;
   std::vector<desktop::base::Channel> membershipWaiters_;
   bool bootComplete_ = false;
   bool bindScheduled_ = false;
+
+  // Whether the rescan has offered every device to the installed volume's drivers, after which a
+  // device with no driver is idled. See idleUnbound.
+  bool rescanned_ = false;
 
   // Buses bound in this pass that have not yet reported enumeration complete, and the ends whose
   // closing wakes a pass waiting for the last of them.
@@ -1252,6 +1349,9 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
 
   auto conversation = std::make_unique<Conversation>();
   auto publisher = bus ? nextPublisherId_++ : 0;
+  if (publisher) {
+    publishedBy_[publisher] = device.id;
+  }
   conversation->device = std::make_unique<DeviceChannel>(*this, device, bus, publisher);
   conversation->server = std::make_unique<desktop::rpc::DeviceManager::Server>(
       executor_, pair.first.handle(), *conversation->device);

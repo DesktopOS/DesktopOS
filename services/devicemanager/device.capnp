@@ -211,6 +211,16 @@ interface DeviceProvider {
   # its device unusable brings it back on the next request. A driver with nothing to do need not
   # implement this; the default kNotFound means exactly that.
   prepareToStop @2 () -> ();
+
+  # For a bus: one of its children has no driver, though every installed driver was offered it. Put
+  # it in the lowest power state the bus can bring it back from, if the bus knows that is safe for
+  # that kind of device, and reply once it is there. kNotFound leaves it as it is, which is also the
+  # default for a bus that does nothing. The manager asks at most once per child.
+  idleChild @3 (deviceId :UInt64) -> ();
+
+  # For a bus: bring a child idleChild powered down back to how it was, before the manager offers
+  # it to a driver that was installed later.
+  wakeChild @4 (deviceId :UInt64) -> ();
 }
 
 # The device directory, which the rest of the system uses.

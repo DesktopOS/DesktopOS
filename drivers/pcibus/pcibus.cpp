@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #include <algorithm>
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -15,10 +16,12 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <desktop/device_table.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <map>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -42,12 +45,35 @@ constexpr unsigned kDevicesPerBus = 32;
 constexpr size_t kVendorId = 0x00;
 constexpr size_t kDeviceId = 0x02;
 constexpr size_t kCommand = 0x04;
+constexpr size_t kStatus = 0x06;
 constexpr size_t kClassCode = 0x09;
 constexpr size_t kHeaderType = 0x0e;
 constexpr size_t kBaseAddress = 0x10;
 constexpr size_t kSubsystemVendor = 0x2c;
 constexpr size_t kSubsystemId = 0x2e;
 constexpr size_t kSecondaryBus = 0x19;
+constexpr size_t kCapabilities = 0x34;
+
+// The standard header, saved before a function is powered down and written back if powering it up
+// reset it.
+constexpr size_t kHeaderSize = 0x40;
+
+// The capability list, and the power management capability's control and status register (PCI Bus
+// Power Management Interface 1.2, 3.2.4): the power state in bits 0-1, and whether returning to D0
+// preserves configuration (No_Soft_Reset) in bit 3. Bit 15, PME_Status, clears when written as one,
+// so it is written as zero.
+constexpr uint16_t kStatusCapabilities = 1 << 4;
+constexpr uint8_t kCapabilityPowerManagement = 0x01;
+constexpr size_t kPowerControl = 4;
+constexpr uint16_t kPowerStateMask = 3;
+constexpr uint16_t kPowerStateD0 = 0;
+constexpr uint16_t kPowerStateD3Hot = 3;
+constexpr uint16_t kNoSoftReset = 1 << 3;
+constexpr uint16_t kPmeStatus = 1 << 15;
+
+// The wait the specification requires after moving a function into or out of D3hot before
+// accessing it (3.2.4, table 9), in microseconds.
+constexpr uint64_t kD3HotDelay = 10000;
 
 constexpr uint16_t kNoVendor = 0xffff;
 constexpr uint16_t kCommandMemory = 1 << 1;
@@ -147,17 +173,26 @@ std::string hex(uint64_t value, int digits) {
 }
 } // namespace
 
+class PciBus;
+
 // A bus has nothing to say to callers but must accept them, since every bound device is reachable
-// by its manager-assigned name. The functions on a PCI bus are each devices of their own.
+// by its manager-assigned name. The functions on a PCI bus are each devices of their own. The
+// manager also asks it to power down functions no driver took; see PciBus::idle.
 class Callers : public desktop::rpc::DeviceProvider::Service {
 public:
+  explicit Callers(PciBus &bus) : bus_(bus) {}
+
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     held_.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
     context.reply();
     co_return;
   }
 
+  desktop::base::rpc::Handled idleChild(IdleChildContext context) override;
+  desktop::base::rpc::Handled wakeChild(WakeChildContext context) override;
+
 private:
+  PciBus &bus_;
   std::vector<desktop::base::Channel> held_;
 };
 
@@ -168,7 +203,86 @@ private:
 // the I/O port mechanism), so an unpublished function can never be given to a driver.
 class PciBus : public desktop::rpc::DriverProvider::Service {
 public:
-  explicit PciBus(desktop::base::Executor &executor) : executor_(executor) {}
+  explicit PciBus(desktop::base::Executor &executor) : executor_(executor), callers_(*this) {}
+
+  // Powers down a published function no driver took: saves its header and moves it to D3hot. Only
+  // functions of classes that are peripherals with nothing else depending on them, and only through
+  // the power management capability. Anything else answers kNotFound and is left as it is.
+  //
+  // Bridges, host and system functions, storage, displays and the platform's own controllers (an
+  // ISA bridge reaches the embedded controller, an SMBus controller and a security processor may
+  // serve firmware) are never touched. A function in D3hot still answers configuration cycles, so
+  // wake can bring it back.
+  desktop::base::Async<desktop::SystemCallError> idle(uint64_t deviceId) {
+    auto found = children_.find(deviceId);
+    if ((found == children_.end()) || !idleable(found->second.located.function)) {
+      co_return desktop::SystemCallError::kNotFound;
+    }
+
+    auto &child = found->second;
+    auto space = child.located.space;
+    auto capability = powerCapability(space);
+    if (!capability) {
+      desktop::base::logDebug("%s has no driver, but no power management capability either.",
+                              child.name.c_str());
+      co_return desktop::SystemCallError::kNotFound;
+    }
+
+    if (child.idle) {
+      co_return desktop::SystemCallError::kSuccess;
+    }
+
+    for (size_t offset = 0; offset < kHeaderSize; offset += 4) {
+      child.header[offset / 4] = Configuration::read32(space, offset);
+    }
+
+    auto control = Configuration::read16(space, capability + kPowerControl);
+    Configuration::write16(space, capability + kPowerControl,
+                           (control & ~(kPowerStateMask | kPmeStatus)) | kPowerStateD3Hot);
+    co_await pause(kD3HotDelay);
+
+    auto now = Configuration::read16(space, capability + kPowerControl) & kPowerStateMask;
+    if (now != kPowerStateD3Hot) {
+      desktop::base::logWarning("%s stayed in D%u when asked for D3hot.", child.name.c_str(),
+                                static_cast<unsigned>(now));
+      co_return desktop::SystemCallError::kNotFound;
+    }
+
+    child.idle = true;
+    desktop::base::logDebug("%s is in D3hot.", child.name.c_str());
+    co_return desktop::SystemCallError::kSuccess;
+  }
+
+  // Returns a function idle powered down to D0, and its header if returning reset it.
+  desktop::base::Async<desktop::SystemCallError> wake(uint64_t deviceId) {
+    auto found = children_.find(deviceId);
+    if ((found == children_.end()) || !found->second.idle) {
+      co_return desktop::SystemCallError::kNotFound;
+    }
+
+    auto &child = found->second;
+    auto space = child.located.space;
+    auto capability = powerCapability(space);
+    auto control = Configuration::read16(space, capability + kPowerControl);
+    Configuration::write16(space, capability + kPowerControl,
+                           (control & ~(kPowerStateMask | kPmeStatus)) | kPowerStateD0);
+    co_await pause(kD3HotDelay);
+    child.idle = false;
+
+    // Without No_Soft_Reset, D3hot to D0 resets the function. The command register goes last, so
+    // the function decodes nothing until its base addresses are back.
+    if (!(control & kNoSoftReset)) {
+      for (size_t index = kHeaderSize / 4; index-- > 2;) {
+        if (Configuration::read32(space, index * 4) != child.header[index]) {
+          Configuration::write32(space, index * 4, child.header[index]);
+        }
+      }
+      Configuration::write16(space, kCommand, static_cast<uint16_t>(child.header[1]));
+    }
+
+    desktop::base::logDebug("%s is back in D0.", child.name.c_str());
+    co_return desktop::SystemCallError::kSuccess;
+  }
 
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
@@ -271,6 +385,7 @@ private:
         continue;
       }
 
+      children_[response.results().getDeviceId()] = {located[i], name};
       ++published_;
     }
 
@@ -683,6 +798,56 @@ private:
     return name;
   }
 
+  // A published function, by the manager's ID for it.
+  struct Child {
+    Located located;
+    std::string name;
+    bool idle = false;
+    uint32_t header[kHeaderSize / 4] = {};
+  };
+
+  // Network, multimedia, communication, wireless, and USB and IPMI controllers: the classes whose
+  // functions only a driver of their own uses. On the HP EliteBook 745 G6 these are the Realtek
+  // Ethernet and its four companion functions, the Intel Wi-Fi card, the second USB controller and
+  // the audio functions. Every other class is left alone; see idle.
+  static bool idleable(const Function &function) {
+    switch (function.classCode) {
+    case 0x02: // network
+    case 0x04: // multimedia
+    case 0x07: // communication
+    case 0x0d: // wireless
+      return true;
+    case 0x0c: // serial bus: USB and IPMI only
+      return (function.subclass == 0x03) || (function.subclass == 0x07);
+    default:
+      return false;
+    }
+  }
+
+  // The offset of a function's power management capability, or zero.
+  static size_t powerCapability(volatile uint8_t *space) {
+    if (!(Configuration::read16(space, kStatus) & kStatusCapabilities)) {
+      return 0;
+    }
+
+    // Bounded, since a malformed list could loop: 48 is the most that fit after the header.
+    auto at = Configuration::read8(space, kCapabilities) & ~3u;
+    for (unsigned steps = 0; at && (steps < 48); ++steps) {
+      if (Configuration::read8(space, at) == kCapabilityPowerManagement) {
+        return at;
+      }
+      at = Configuration::read8(space, at + 1) & ~3u;
+    }
+    return 0;
+  }
+
+  desktop::base::Async<bool> pause(uint64_t microseconds) {
+    auto timer = desktop::base::Timer::create();
+    timer.set(desktop::kSystemCallTimerRelative, microseconds);
+    (void)co_await desktop::base::Awaitable(executor_, timer.handle());
+    co_return true;
+  }
+
   desktop::base::Executor &executor_;
   desktop::base::Pageset registers_;
   desktop::base::Pageset dma_;
@@ -700,7 +865,28 @@ private:
   std::vector<ResourceWindow> windows_;
   uint32_t node_ = 0;
   size_t published_ = 0;
+  std::map<uint64_t, Child> children_;
 };
+
+desktop::base::rpc::Handled Callers::idleChild(IdleChildContext context) {
+  auto result = co_await bus_.idle(context.params().getDeviceId());
+  if (result != desktop::SystemCallError::kSuccess) {
+    context.fail(result);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
+
+desktop::base::rpc::Handled Callers::wakeChild(WakeChildContext context) {
+  auto result = co_await bus_.wake(context.params().getDeviceId());
+  if (result != desktop::SystemCallError::kSuccess) {
+    context.fail(result);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
 
 // Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public desktop::rpc::Provider::Service {

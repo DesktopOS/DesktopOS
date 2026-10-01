@@ -78,6 +78,38 @@ the top of the 32-bit space while it is probed. `claimedFunctions` and
 reading BARs only and size the rest; this is how the [AMD GPU driver](amdgpu/README.md)
 reaches its register BAR.
 
+### Devices with no driver
+
+After the rescan, when every installed driver has been offered every device, the
+manager asks each still-unbound device's bus to power it down (`idleChild` in
+[device.capnp](../services/devicemanager/device.capnp)). A device published later
+is asked once the pass that offered it is done. Before offering a powered-down
+device to a driver installed later, the manager asks its bus to bring it back
+(`wakeChild`). One info line lists what was powered down. Buses other than PciBus
+answer `kNotFound` and leave their children as they are.
+
+PciBus powers down only network (02), multimedia (04), communication (07) and
+wireless (0d) functions, and USB (0c:03) and IPMI (0c:07) controllers: classes
+whose functions only a driver of their own uses. Bridges, host and system
+functions, storage, displays, and the platform's own controllers are never
+touched. An ISA bridge reaches the embedded controller, and an SMBus controller or
+security processor may serve firmware. A function without the power management
+capability is left in D0. PciBus saves the function's 64-byte header, writes D3hot
+to the capability's control register, waits the 10 ms the specification requires,
+and checks the state took. Waking writes D0, waits again, and restores the saved
+header, command register last, unless the function reports No_Soft_Reset.
+
+On the HP EliteBook 745 G6 these are the Realtek Ethernet and its four companion
+functions, the Intel Wi-Fi card, the audio functions and the second USB
+controller. A link whose functions are all in D3hot can enter L1, which is where
+most of the saving is expected. That has not been measured.
+
+Every x86-64 test run powers down QEMU's driverless network function, in both
+device sets. On aarch64 that function has no power management capability and
+stays in D0. The suite never runs the wake path, since no driver is installed
+after the rescan. It was exercised once by idling, waking and idling the x86-64
+function in one temporary build (2026-10-01).
+
 ## Authority and binding
 
 The kernel gives the Loader a System handle with all rights. The Loader grants
@@ -402,8 +434,10 @@ with an OVMF-initialized standard VGA adapter, driven through the
 [firmware framebuffer](firmwarefb/README.md). AArch64 retains virtio-gpu. This tests
 the UEFI display handoff without relying on a QEMU-specific display driver.
 
-There is no PCI rescan, general power management, legacy USB- or IDE-controller support
-or automatic driver restart/rebind policy.
+There is no PCI rescan, legacy USB- or IDE-controller support or automatic driver
+restart/rebind policy. Power management is limited to powering down functions with no
+driver (see [Devices with no driver](#devices-with-no-driver)) and the per-driver
+work described below.
 
 ## NVMe
 
