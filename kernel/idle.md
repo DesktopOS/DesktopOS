@@ -67,6 +67,17 @@ A deeper state is used only when both of these hold:
 The deepest state meeting both is chosen. Otherwise the processor uses the
 first state.
 
+When only the history rules out a deep state, and the next timer is far away,
+the processor also asks to be woken after twice that state's target residency
+(at least 1 ms) and chooses again. A burst of short periods is often followed by
+a long quiet stretch. Without this wake, the processor would spend the whole
+stretch in the first state, because nothing would make it choose again until the
+next burst. On the HP EliteBook 745 G6, kernel-address TLB invalidations arrived
+in bursts about every 10 s, and four idle processors spent 98% of a 38-minute
+run in C1 that way. Each promotion wake records a long period, so a few of them
+clear the history. Linux keeps its scheduler tick running in this situation for
+the same reason.
+
 `idledepth=N` on the [boot command line](../library/commandline.md) limits every
 processor to the first `N + 1` states, so `idledepth=0` keeps them out of deep
 states. It is for asking whether a fault needs deep states.

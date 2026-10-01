@@ -30,6 +30,17 @@ constexpr uint64_t kResidencyFactor = 2;
 // state's residency before deep states are avoided.
 constexpr int kShortPeriodLimit = 4;
 
+// When recent short periods keep a processor shallow although its next timer is far, it is woken
+// after this many times the deep state's residency to choose again. Each such wake is a long period
+// in the history, so a burst of short ones costs a few of these before the processor goes deep,
+// rather than the whole quiet stretch that follows the burst. Linux keeps its tick for the same
+// reason.
+//
+// At least kMinimumPromotion apart, so a state with a tiny latency cannot turn this into an
+// interrupt every few microseconds.
+constexpr uint64_t kPromotionFactor = 2;
+constexpr uint64_t kMinimumPromotion = 1000;
+
 struct CpuidRegisters {
   uint32_t eax, ebx, ecx, edx;
 };
@@ -60,26 +71,35 @@ uint64_t residency(const IdleState &state) {
   return uint64_t{state.exitLatency} * kResidencyFactor;
 }
 
-// The deepest state worth entering now. Called with interrupts disabled.
-unsigned chooseState(ProcessorControlBlock &pcb, uint64_t now) {
-  if (pcb.idleStateCount <= 1) {
-    return 0;
-  }
+// The deepest state worth entering now, and if the history alone ruled out a deeper one, when to
+// wake and choose again (otherwise zero). Called with interrupts disabled.
+struct Choice {
+  unsigned state = 0;
+  uint64_t promoteAt = 0;
+};
 
-  if (std::popcount(pcb.shortIdleHistory) > kShortPeriodLimit) {
-    return 0;
+Choice chooseState(ProcessorControlBlock &pcb, uint64_t now) {
+  if (pcb.idleStateCount <= 1) {
+    return {};
   }
 
   auto deadline = nextLocalDeadline();
   auto available =
       (deadline == kNoDeadline) ? kNoDeadline : ((deadline > now) ? deadline - now : 0);
 
-  for (auto state = pcb.idleStateCount - 1; state > 0; --state) {
-    if (available >= residency(pcb.idleStates[state])) {
-      return state;
-    }
+  auto state = pcb.idleStateCount - 1;
+  while ((state > 0) && (available < residency(pcb.idleStates[state]))) {
+    --state;
   }
-  return 0;
+  if (!state) {
+    return {};
+  }
+
+  if (std::popcount(pcb.shortIdleHistory) > kShortPeriodLimit) {
+    auto wait = std::max(residency(pcb.idleStates[state]) * kPromotionFactor, kMinimumPromotion);
+    return {0, (available > wait) ? now + wait : 0};
+  }
+  return {state, 0};
 }
 
 // Records a measured period, for the next choice and for systemProcessorInfo.
@@ -171,8 +191,14 @@ void idleForever() {
     }
 
     auto started = getMonotonicTicks();
-    auto state = chooseState(pcb, started);
+    auto choice = chooseState(pcb, started);
+    auto state = choice.state;
     const auto &chosen = pcb.idleStates[state];
+
+    // Only lowers the deadline; if a thread runs first, the early interrupt only reschedules.
+    if (choice.promoteAt) {
+      requestPreemption(choice.promoteAt);
+    }
 
     switch (chosen.entry) {
     case IdleEntry::kHalt:
