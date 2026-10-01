@@ -2,13 +2,16 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Stopping the PC
+ *   Stopping the PC, and naming its processors
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/port.h>
 #include <cstdint>
+#include <kernel/idle.h>
+#include <kernel/kernel.h>
 #include <kernel/power.h>
 #include <kernel/processor.h>
+#include <machine/firmware_tables.h>
 
 namespace desktop::kernel {
 namespace {
@@ -37,6 +40,32 @@ void waitBriefly() {
   }
 }
 } // namespace
+
+SystemCallError machineProcessorNumber(uint32_t firmwareId, unsigned &number) {
+  uint64_t apicId = 0;
+  auto found = false;
+  for (const auto &entry : boot::firmware::madtEntries()) {
+    if ((entry.kind == boot::firmware::MadtEntry::Kind::kProcessor) &&
+        (entry.processor.processorId == firmwareId) && entry.processor.enabled) {
+      apicId = entry.processor.apicId;
+      found = true;
+      break;
+    }
+  }
+  if (!found) {
+    return SystemCallError::kNotFound;
+  }
+
+  for (unsigned index = 0; index < NumProcessors; ++index) {
+    if (pcb(static_cast<int>(index))->apicId == apicId) {
+      number = index;
+      return SystemCallError::kSuccess;
+    }
+  }
+
+  // Described by the firmware but not started, as with smp=.
+  return SystemCallError::kNotFound;
+}
 
 void machinePowerOff() {
   // Nothing to do here: powering off a PC evaluates \_S5_ from the DSDT, which needs the AML

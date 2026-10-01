@@ -14,4 +14,8 @@
 namespace desktop::kernel {
 extern uint64_t RealtimeClockOffset;
 extern uint64_t TscCyclesInOneMicrosecond;
+
+// The earliest time this processor's comparator must fire, or kNoDeadline. What the idle loop
+// measures a coming idle period against.
+uint64_t nextLocalDeadline();
 } // namespace desktop::kernel

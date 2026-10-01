@@ -264,6 +264,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/video.cpp',
       'acpi/worker.cpp',
       'acpi/ec.cpp',
+      'acpi/processor.cpp',
     ),
   }
   program_upstream_sources += {'Acpi': acpica_sources}

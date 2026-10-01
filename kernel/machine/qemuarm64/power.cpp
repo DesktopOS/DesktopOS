@@ -2,10 +2,11 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Stopping the virt board
+ *   Stopping the virt board, and naming its processors
  *   Desktop Kernel Core Component
  **********************************************************/
 #include <arch/boot.h>
+#include <kernel/idle.h>
 #include <kernel/power.h>
 
 namespace desktop::kernel {
@@ -16,6 +17,9 @@ namespace {
 constexpr uint32_t kPsciSystemOff = 0x84000008;
 constexpr uint32_t kPsciSystemReset = 0x84000009;
 } // namespace
+
+// The devicetree numbers processors by MPIDR, and no service passes idle states for them.
+SystemCallError machineProcessorNumber(uint32_t, unsigned &) { return SystemCallError::kNoCall; }
 
 void machinePowerOff() { boot::psciCall(kPsciSystemOff, 0, 0, 0); }
 

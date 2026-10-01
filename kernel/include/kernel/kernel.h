@@ -115,6 +115,21 @@ struct ProcessorControlBlock {
   // was busy.
   std::atomic_uint_fast64_t idleMicroseconds;
 
+  // The states this processor may idle in, shallowest first, and how many; zero means halting. Only
+  // this processor writes them, in an IPI, and only its idle loop reads them with interrupts off,
+  // so a reader never sees a table half replaced. See kernel/idle.md.
+  IdleState idleStates[kMaxIdleStates];
+  unsigned idleStateCount;
+
+  // One bit per recent measured idle period, newest lowest, set if it was shorter than the
+  // shallowest deep state's target residency. Mostly set means interrupts keep cutting idle short,
+  // so a deep state would cost more to leave than it saves.
+  uint8_t shortIdleHistory;
+
+  // What systemProcessorInfo reports per state; see SystemProcessorInfo.
+  std::atomic_uint_fast64_t idleStateEntries[kMaxIdleStates];
+  std::atomic_uint_fast64_t idleStateMicroseconds[kMaxIdleStates];
+
   // ID of the process this processor is running, or kIdleProcessor when idle.
   //
   // An ID rather than a pointer, because readers look at other processors' control blocks, where

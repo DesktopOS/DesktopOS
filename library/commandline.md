@@ -9,6 +9,7 @@ the log and trace settings to child environments.
 | `log=info,Vfs=debug` | `DESKTOP_LOG` | Default level and comma-separated `tag=level` overrides |
 | `trace=loader,rpc` | `DESKTOP_TRACE` | Comma-separated trace categories, or `all` |
 | `smp=1` | none | How many processors to start. Absent starts every one the firmware describes |
+| `idledepth=0` | none | The deepest idle state a processor may use, counting from 0; see [kernel/idle.md](../kernel/idle.md#choosing-a-state) |
 | `keepconsole=1` | none | Keep drawing kernel output after a display driver takes the screen |
 | `home=desktopfs:<uuid>` | none | The volume `/Home` links into, in place of the build's `homeVolume`; `home=none` means no `/Home`. See [storage.md](../services/storage.md#the-system-and-home-volumes) |
 | `keeplog=/Volumes/USB/log.txt` | none | Keep the log at this absolute path; see [kept logs](../services/output.md#kept-logs) |

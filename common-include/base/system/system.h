@@ -141,6 +141,13 @@ struct SystemProcessorInfo {
   // quantum that started during the call, or was timed by a processor whose clock runs slightly
   // ahead, is reported as starting at the uptime, giving zero elapsed time.
   uint64_t quantumStart;
+
+  // Per idle state given by systemIdleStates, in the order given: how often the processor entered
+  // it, and the microseconds it spent there. Time in a kHalt state is not measured, so is zero. A
+  // processor never given states counts its halts as state 0. Totals since boot; replacing the
+  // states does not reset them.
+  uint64_t idleStateEntries[kMaxIdleStates];
+  uint64_t idleStateMicroseconds[kMaxIdleStates];
 };
 } // namespace desktop
 
@@ -204,6 +211,22 @@ SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size
 // Test builds only. Production kernels return kNoCall; the call exists in both so later call
 // numbers do not shift.
 SystemCall SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous);
+
+// Sets the states processor `firmwareId` may enter when it has nothing to run, as the firmware
+// describes them: on a PC, the ACPI processor ID or UID from the MADT, and _CST's states.
+//
+// `states` are ordered shallowest first, with exit latencies that do not decrease. The first is the
+// one the processor uses when it cannot predict a long enough idle period, and must be kHalt or
+// kMwait. The kernel chooses a deeper state when the processor's next timer is at least twice that
+// state's exit latency away and its recent idle periods were mostly that long; see
+// kernel/idle.md. A count of zero returns the processor to halting.
+//
+// Returns kAccess without SystemRights::kProcessorPower, kNotFound for a processor the kernel is
+// not running, kInvalid for a malformed table or an entry kind this processor cannot use (MWAIT
+// without interrupt break events, or a state past the first without a local timer that keeps
+// running in it), and kNoCall on a machine with no firmware processor IDs.
+SystemCall SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
+                                            const desktop::IdleState *states, size_t count);
 
 // Powers off or restarts the machine immediately.
 //

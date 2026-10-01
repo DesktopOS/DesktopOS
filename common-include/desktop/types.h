@@ -135,6 +135,34 @@ enum class MemoryPressure {
 // clauses compare typeinfo by address, so a program with its own copy would match nothing. No cost
 // to the kernel, which is one image.
 
+// How a processor enters an idle state. See systemIdleStates.
+enum class IdleEntry : uint32_t {
+  // HLT on x86-64. Ends at the next interrupt; the time spent is not measured.
+  kHalt = 0,
+
+  // MONITOR and MWAIT on x86-64, with `address` as the MWAIT hint and interrupts as break events.
+  kMwait = 1,
+
+  // A byte read from I/O port `address`, which the chipset turns into the state: ACPI's SystemIO
+  // entries in _CST.
+  kIoRead = 2,
+};
+
+// The most idle states a processor can be given, and so the length of the per-state figures in
+// SystemProcessorInfo.
+inline constexpr size_t kMaxIdleStates = 4;
+
+// One state a processor may idle in. See systemIdleStates.
+struct IdleState {
+  IdleEntry entry;
+
+  // The MWAIT hint or I/O port, as `entry` says.
+  uint32_t address;
+
+  // Worst-case microseconds from a wakeup to the processor running again, as _CST states it.
+  uint32_t exitLatency;
+};
+
 class Export AccessViolationException : public std::exception {
 public:
   const char *what() const throw() override;

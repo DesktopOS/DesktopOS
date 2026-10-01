@@ -13,6 +13,7 @@ kernel_cpp_sources += files(
   'context.cpp',
   'descriptor.cpp',
   'exception.cpp',
+  'idle.cpp',
   'init.cpp',
   'interrupt.cpp',
   'paging.cpp',

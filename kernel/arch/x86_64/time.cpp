@@ -78,7 +78,7 @@ void processTimers(void *context) {
 // The earliest time this processor must be interrupted: its own scheduling deadline, plus the
 // machine's timer queue on the boot processor. processTimers services one global queue on one
 // processor, so other processors do not arm for it.
-static uint64_t localDeadline() {
+uint64_t nextLocalDeadline() {
   auto deadline = uint64_t{currentPcb()->schedulerDeadline.load()};
 
   if (currentPcb()->number == 0) {
@@ -97,7 +97,7 @@ static uint64_t localDeadline() {
 static void armLocalTimerAtTimerLevel() {
   assert(getIrql() >= Irql::kTimer);
 
-  auto deadline = localDeadline();
+  auto deadline = nextLocalDeadline();
 
   if (deadline == kNoDeadline) {
     stopApicTimer();

@@ -13,6 +13,7 @@
 
 #include <kernel/commandline.h>
 #include <kernel/compress.h>
+#include <kernel/idle.h>
 #include <kernel/power.h>
 #include <kernel/pressure.h>
 #include <kernel/processor.h>
@@ -57,7 +58,15 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
     return SystemCallError::kAccess;
   }
 
-  desktop::SystemProcessorInfo staged[desktop::kMaxProcessorInfoCount];
+  // The fields the uptime bounds, staged so it can be read after them. The per-state figures are
+  // read while copying out instead, keeping the kernel stack buffer small.
+  struct Staged {
+    ProcessorControlBlock *block;
+    uint64_t idleMicroseconds;
+    uint64_t runningProcessId;
+    uint64_t quantumStart;
+  };
+  Staged staged[desktop::kMaxProcessorInfoCount];
   size_t written = 0;
   for (unsigned number = 0; (number < processorCount()) && (written < count); ++number) {
     auto *block = pcb(number);
@@ -68,7 +77,7 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
     // Relaxed loads with no lock, so the process ID and quantum start below are not read together;
     // an answer can pair a new process with an old start. See SystemProcessorInfo.
     staged[written] = {
-        .number = block->number,
+        .block = block,
         .idleMicroseconds = block->idleMicroseconds.load(std::memory_order_relaxed),
         .runningProcessId = block->runningProcessId.load(std::memory_order_relaxed),
         .quantumStart = block->quantumStart.load(std::memory_order_relaxed),
@@ -88,11 +97,22 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
   // the microsecond. A start later than the uptime is reported as the uptime, so the difference is
   // zero rather than huge.
   for (size_t index = 0; index < written; ++index) {
-    staged[index].quantumStart = std::min(staged[index].quantumStart, now);
-    staged[index].idleMicroseconds = std::min(staged[index].idleMicroseconds, now);
+    const auto &entry = staged[index];
+    desktop::SystemProcessorInfo answer = {
+        .number = entry.block->number,
+        .idleMicroseconds = std::min(entry.idleMicroseconds, now),
+        .runningProcessId = entry.runningProcessId,
+        .quantumStart = std::min(entry.quantumStart, now),
+    };
+    for (size_t state = 0; state < desktop::kMaxIdleStates; ++state) {
+      answer.idleStateEntries[state] =
+          entry.block->idleStateEntries[state].load(std::memory_order_relaxed);
+      answer.idleStateMicroseconds[state] =
+          entry.block->idleStateMicroseconds[state].load(std::memory_order_relaxed);
+    }
+    space.copyIn(entries + index, &answer, sizeof(answer));
   }
 
-  space.copyIn(entries, staged, written * sizeof(*staged));
   space.copyIn(upMicroseconds, &now, sizeof(now));
   space.copyIn(reported, &written, sizeof(written));
   return SystemCallError::kSuccess;
@@ -193,6 +213,38 @@ SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous) {
   (void)previous;
   return SystemCallError::kNoCall;
 #endif
+}
+
+SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
+                                 const desktop::IdleState *states, size_t count) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kProcessorPower)) {
+    return SystemCallError::kAccess;
+  }
+
+  if (count > desktop::kMaxIdleStates) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &space = caller.addressSpace();
+  desktop::IdleState copied[desktop::kMaxIdleStates] = {};
+  if (count && (!isReadable(space, states, count * sizeof(*states)) ||
+                !space.copyOut(copied, states, count * sizeof(*states)))) {
+    return SystemCallError::kAccess;
+  }
+
+  unsigned number = 0;
+  if (auto found = machineProcessorNumber(firmwareId, number); found != SystemCallError::kSuccess) {
+    return found;
+  }
+
+  return setIdleStates(number, copied, count);
 }
 
 SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action) {

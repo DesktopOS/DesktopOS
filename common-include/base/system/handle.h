@@ -397,8 +397,13 @@ enum class SystemRights : uint64_t {
   // log lines. See debugLogRead.
   kReadLog = 1ull << 10,
 
+  // Telling the kernel how processors may idle, from the firmware's description of them. See
+  // systemIdleStates.
+  kProcessorPower = 1ull << 11,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
-      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff | kReadLog
+      kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff |
+      kReadLog | kProcessorPower
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

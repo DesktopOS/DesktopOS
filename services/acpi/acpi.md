@@ -39,7 +39,8 @@ creates both and passes them through `bind`, as for any device, so the service
 declares no `interrupts` right: its line arrives with the binding.
 
 The service declares `physical-memory`, for the tables and the SystemMemory
-regions AML names, and `io-ports`.
+regions AML names, `io-ports`, and `processor-power`, for giving the kernel each
+processor's idle states.
 
 ## Enumeration
 
@@ -264,6 +265,35 @@ Neither QEMU machine has `_BCM`, so there nothing is watched. On the HP EliteBoo
 and `0x87` only from the HP WMI methods `SHKF` and `GHKF`; no Embedded Controller
 query does. Its brightness keys arrive as keyboard codes instead; see
 [Brightness](../windows.md#brightness).
+
+## Processor idle states
+
+[processor.cpp](processor.cpp) finds the processors, both `Processor` objects
+(named by their processor ID) and `ACPI0007` devices (named by `_UID`). It reads
+each one's `_CST` and passes the states to the kernel with `systemIdleStates`.
+It runs once, before event delivery starts, while this thread still holds the
+interpreter. How the kernel uses the states is in
+[kernel/idle.md](../../kernel/idle.md).
+
+Each `_CST` entry's register says how to enter the state:
+
+- Functional fixed hardware with class 2 is `MWAIT` with the address as its hint,
+  and class 1 is `HLT`.
+- SystemIO, for C2, is a byte read from that port.
+- Any other C1 is `HLT`.
+
+C3 entries, and C2 in any other address space, are skipped and logged at debug.
+States are ordered by exit latency. A table that would start with a port read
+gets `HLT` in front. A processor whose `_CST` gives only one state is left
+halting. If the kernel refuses a table because the processor cannot use `MWAIT`
+as it needs, the service retries with those states as `HLT`. One info line
+reports what was given, such as `Gave 8 processor(s) idle states: mwait 0, 1 us;
+port read 0x414, 400 us.`
+
+Neither QEMU machine has `_CST`, so there nothing is given. On the HP EliteBook
+745 G6, `_CST` is in the SSDT `AMD CPU`, static and the same for all eight
+processors: C1 by `MWAIT` hint 0 with 1 µs latency, and C2 by reading port
+`0x414` with 400 µs latency.
 
 ## Not implemented
 

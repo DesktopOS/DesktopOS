@@ -68,6 +68,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "processor-power") {
+    right = desktop::SystemRights::kProcessorPower;
+    return true;
+  }
+
   return false;
 }
 } // namespace

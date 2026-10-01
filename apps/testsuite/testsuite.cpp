@@ -7848,7 +7848,8 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   auto authorityResults = authority.results();
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
-      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
+      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
+      desktop::SystemRights::kProcessorPower;
   auto expect = [&](const char *check, int64_t actual, int64_t expected) {
     if (actual != expected) {
       desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,
@@ -7873,6 +7874,37 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   expect("I/O port grant", authorityResults.getIoPorts(), static_cast<int64_t>(kExpectedIoPorts));
   expect("invalid I/O port range", authorityResults.getIoPortsInvalid(),
          static_cast<int64_t>(desktop::SystemCallError::kInvalid));
+
+  // Idle states, given to processor 0 and taken back. aarch64 has no firmware processor IDs.
+  auto idle = co_await testService.idleStatesRequest().send();
+  if (!idle.ok()) {
+    desktop::base::logError("useServices turn %d: idle states RPC failed with %ld.", turn,
+                            static_cast<long>(idle.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+  auto idleResults = idle.results();
+#ifdef __x86_64__
+  expect("idle states starting with a port read", idleResults.getInvalid(),
+         static_cast<int64_t>(desktop::SystemCallError::kInvalid));
+  expect("idle states for no processor", idleResults.getUnknown(),
+         static_cast<int64_t>(desktop::SystemCallError::kNotFound));
+  if (idleResults.getInstalled() != static_cast<int64_t>(desktop::SystemCallError::kCanceled)) {
+    expect("idle states", idleResults.getInstalled(),
+           static_cast<int64_t>(desktop::SystemCallError::kSuccess));
+    expect("idle states restored", idleResults.getRestored(),
+           static_cast<int64_t>(desktop::SystemCallError::kSuccess));
+    if (!idleResults.getEntered()) {
+      desktop::base::logError("useServices turn %d: processor 0 never entered its deep state.",
+                              turn);
+      ++failures;
+    }
+  }
+#else
+  expect("idle states", idleResults.getInvalid(),
+         static_cast<int64_t>(desktop::SystemCallError::kNoCall));
+#endif
 
   executor.stop();
 }

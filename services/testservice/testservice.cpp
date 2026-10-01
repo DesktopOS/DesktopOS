@@ -14,6 +14,8 @@
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
+#include <base/system/system.h>
+#include <ctime>
 #include <exception>
 #include <memory>
 #include <service_registry.rpc.h>
@@ -88,7 +90,8 @@ public:
     desktop::SystemHandle duplicateHandle;
     constexpr auto kGranted =
         desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
-        desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
+        desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
+        desktop::SystemRights::kProcessorPower;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -115,7 +118,60 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled idleStates(IdleStatesContext context) override {
+    auto results = context.results();
+
+    const desktop::IdleState portFirst[] = {{desktop::IdleEntry::kIoRead, kPostPort, 1}};
+    results.setInvalid(
+        static_cast<int64_t>(desktop::base::systemIdleStates(system_, 0, portFirst, 1)));
+
+    const desktop::IdleState halt[] = {{desktop::IdleEntry::kHalt, 0, 0}};
+    results.setUnknown(
+        static_cast<int64_t>(desktop::base::systemIdleStates(system_, 0xfffffff0, halt, 1)));
+
+    if (deepEntries() != 0) {
+      results.setInstalled(static_cast<int64_t>(desktop::SystemCallError::kCanceled));
+      context.reply();
+      co_return;
+    }
+
+    const desktop::IdleState table[] = {{desktop::IdleEntry::kHalt, 0, 0},
+                                        {desktop::IdleEntry::kIoRead, kPostPort, 1}};
+    auto installed = desktop::base::systemIdleStates(system_, 0, table, 2);
+    results.setInstalled(static_cast<int64_t>(installed));
+    if (installed == desktop::SystemCallError::kSuccess) {
+      timespec pause = {0, 100 * 1000 * 1000};
+      nanosleep(&pause, nullptr);
+      results.setEntered(deepEntries());
+      results.setRestored(
+          static_cast<int64_t>(desktop::base::systemIdleStates(system_, 0, nullptr, 0)));
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
+  // The POST code port, which every PC has and reading which has no effect.
+  static constexpr uint32_t kPostPort = 0x80;
+
+  // How often processor 0 has entered an idle state past the first.
+  static uint64_t deepEntries() {
+    desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount] = {};
+    uint64_t up = 0;
+    size_t reported = 0;
+    if ((desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount, &up,
+                                            &reported) != desktop::SystemCallError::kSuccess) ||
+        !reported) {
+      return 0;
+    }
+    uint64_t entries = 0;
+    for (size_t state = 1; state < desktop::kMaxIdleStates; ++state) {
+      entries += processors[0].idleStateEntries[state];
+    }
+    return entries;
+  }
+
   desktop::SystemHandle system_;
 };
 
@@ -169,7 +225,8 @@ int main(int, char *argv[], char *[]) {
 
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
-      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts;
+      desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
+      desktop::SystemRights::kProcessorPower;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

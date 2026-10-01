@@ -13,10 +13,11 @@ namespace desktop::kernel {
 
 // The boot command line: whitespace-separated words chosen at boot rather than build time.
 //
-// The kernel interprets one word, `smp=`, since the processor count is decided before any program
-// runs. Everything else is stored and passed on: the line arrives in memory that is unmapped long
-// before any program runs (a file on the boot volume on the PC, /chosen/bootargs on a devicetree),
-// and user space reads it through systemCommandLine. See library/commandline.md.
+// The kernel interprets two words: `smp=`, since the processor count is decided before any program
+// runs, and `idledepth=`, since the idle loop is the kernel's. Everything else is stored and passed
+// on: the line arrives in memory that is unmapped long before any program runs (a file on the boot
+// volume on the PC, /chosen/bootargs on a devicetree), and user space reads it through
+// systemCommandLine. See library/commandline.md.
 //
 // Never null; empty if the machine was booted without one.
 const char *commandLine();

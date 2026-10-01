@@ -37,4 +37,12 @@ interface TestService {
   # issuing port I/O; ioPortsInvalid requests a range past the end of the I/O space.
   authority @3 () -> (rights :UInt64, contiguous :Int64, physical :Int64, duplicate :Int64,
                       interruptInvalid :Int64, ioPorts :Int64, ioPortsInvalid :Int64);
+
+  # Exercises systemIdleStates on firmware processor 0: a table whose first state is a port read
+  # (refused), a processor that does not exist, then a real table whose deep state reads port 0x80,
+  # which ends at once, so the idle loop enters it without stopping anything. `entered` is how often
+  # it did over 100 ms; `restored` is the result of returning the processor to halting. Skipped
+  # (`installed` kCanceled) when the processor already has deep states, as on hardware with _CST.
+  idleStates @4 () -> (invalid :Int64, unknown :Int64, installed :Int64, entered :UInt64,
+                       restored :Int64);
 }

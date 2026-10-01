@@ -119,6 +119,11 @@ void setPowerChangeHandler(void (*changed)());
 // startEventDelivery. QEMU's machines have no _BCM, so there it finds nothing.
 void watchBrightnessKeys(void (*pressed)(bool up));
 
+// Reads every processor's _CST and gives the kernel the states it can use, through
+// systemIdleStates. Runs the interpreter, so it must run while the executor thread still holds it,
+// before startEventDelivery. QEMU's machines have no _CST, so there it gives none.
+void setProcessorIdleStates();
+
 // Current battery readings, and whether the machine is on mains power. Both run the interpreter, so
 // both must run on the command thread, never the executor.
 //

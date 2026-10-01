@@ -10,6 +10,7 @@
 #include <arch/gic.h>
 #include <cstdio>
 #include <kernel/debug.h>
+#include <kernel/idle.h>
 #include <kernel/kernel.h>
 #include <kernel/process.h>
 #include <kernel/processor.h>
@@ -57,9 +58,16 @@ void completeWrites() { asm volatile("dsb sy" ::: "memory"); }
 
 void idleForever() {
   for (;;) {
+    currentPcb()->idleStateEntries[0].fetch_add(1, std::memory_order_relaxed);
     asm volatile("msr daifclr, #2\n"
                  "wfi");
   }
+}
+
+// Nothing describes deeper states on the boards here: PSCI's CPU_SUSPEND would need the
+// devicetree's idle-states, which neither has. Every processor waits in WFI.
+SystemCallError setIdleStates(unsigned, const IdleState *, size_t) {
+  return SystemCallError::kNoCall;
 }
 
 // Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
@@ -252,7 +260,8 @@ ProcessorControlBlock::ProcessorControlBlock(unsigned number)
     : self(this), currentProcess(nullptr), currentThread(nullptr), dpcLock(Irql::kHigh),
       ipiContext(nullptr), ipiFunction(nullptr), ipiOutstandingProcessors(0), ipiRequesters(0),
       pageDirectory(0), previousThread(nullptr), quantumStart(0), schedulerDeadline(kNoDeadline),
-      sliceExpiredDpc(sliceExpired), idleMicroseconds(0), runningProcessId(desktop::kIdleProcessor),
-      pageMagazineCount(0), tss(nullptr), ioPortRanges{}, ioPortRangeCount(0), kernelStack(nullptr),
-      userStack(nullptr), number(number), apicId(0) {}
+      sliceExpiredDpc(sliceExpired), idleMicroseconds(0), idleStates{}, idleStateCount(0),
+      shortIdleHistory(0), idleStateEntries{}, idleStateMicroseconds{},
+      runningProcessId(desktop::kIdleProcessor), pageMagazineCount(0), tss(nullptr), ioPortRanges{},
+      ioPortRangeCount(0), kernelStack(nullptr), userStack(nullptr), number(number), apicId(0) {}
 } // namespace desktop::kernel
