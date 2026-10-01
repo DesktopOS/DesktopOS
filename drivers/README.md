@@ -435,7 +435,8 @@ QEMU's controller does not support the feature, so only hardware exercises it.
 The shutdown described below resets the controller, and the table is not given
 again to one brought back during the stopping window.
 
-A watchdog gives up on a command after five to six seconds. A slot whose command
+A watchdog gives up on a command after five seconds. It runs only while a command
+is outstanding, so an idle drive does not wake the driver. A slot whose command
 timed out stays reserved until the controller completes it, since the controller
 may still be writing to its buffer. Nothing aborts or resets a controller that
 stops answering.

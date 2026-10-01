@@ -80,10 +80,8 @@ static_assert(kQueueSize * kSubmissionEntrySize <= kPageSize);
 static_assert(kAdminQueueSize * kSubmissionEntrySize <= kPageSize);
 
 // How long a command may take before the controller is considered unresponsive: the five seconds
-// the AHCI and xHCI drivers allow. One watchdog looks at every outstanding command this often,
-// rather than a timer per command, so a command takes up to a second longer to be given up on.
+// the AHCI and xHCI drivers allow.
 constexpr uint64_t kCommandTimeout = 5ull * 1000 * 1000;
-constexpr uint64_t kWatchdogPeriod = 1000 * 1000;
 
 // How often a wait for the controller's ready bit looks again.
 constexpr uint64_t kReadyPoll = 1000;
@@ -662,7 +660,6 @@ private:
 
     // Completions arrive by interrupt from here on, admin ones included.
     executor_.spawn(pump());
-    executor_.spawn(watchdog());
 
     const auto *identify = pool_ + kIdentifyOffset;
     Command command{};
@@ -1008,6 +1005,7 @@ private:
     // Identify writes its answer through PRP1; the other admin commands here ignore it.
     command.prp1 = command.prp1 ? command.prp1 : poolAddress_ + kIdentifyOffset;
     submit(adminSubmission_, command);
+    watch();
 
     co_await PendingAwaiter(adminPending_, stopped_);
 
@@ -1039,6 +1037,7 @@ private:
     command.dword0 |= static_cast<uint32_t>(index) << 16;
     ++commands_;
     submit(submission_, command);
+    watch();
 
     co_await PendingAwaiter(pending, stopped_);
     if (stoppingUntil_) {
@@ -1186,16 +1185,46 @@ private:
     }
   }
 
-  // Gives up on every command past its deadline, waking its issuer.
+  // Starts the watchdog if it is not running. Called after issuing a command, so an idle controller
+  // has no timer waking the driver.
+  void watch() {
+    if (!watching_) {
+      watching_ = true;
+      executor_.spawn(watchdog());
+    }
+  }
+
+  // Gives up on every command past its deadline, waking its issuer, and ends once no command is
+  // waited on. It sleeps until the earliest deadline, and every command issued while it sleeps has
+  // a later one, so one timer serves them all.
   base::Task watchdog() {
     auto timer = base::Timer::create();
     while (!stopped_) {
-      timer.set(kSystemCallTimerRelative, kWatchdogPeriod);
-      (void)co_await base::Awaitable(executor_, timer.handle());
+      auto earliest = ~uint64_t{0};
+      auto live = [](const Pending &pending) {
+        return pending.issued && !pending.done && !pending.abandoned;
+      };
+      if (live(adminPending_)) {
+        earliest = adminPending_.deadline;
+      }
+      for (const auto &slot : slots_) {
+        if (live(slot.pending)) {
+          earliest = std::min(earliest, slot.pending.deadline);
+        }
+      }
+      if (earliest == ~uint64_t{0}) {
+        break;
+      }
 
       auto at = now();
+      if (earliest > at) {
+        timer.set(kSystemCallTimerRelative, earliest - at);
+        (void)co_await base::Awaitable(executor_, timer.handle());
+        at = now();
+      }
+
       auto expire = [&](Pending &pending) {
-        if (pending.issued && !pending.done && !pending.abandoned && (at >= pending.deadline)) {
+        if (live(pending) && (at >= pending.deadline)) {
           pending.timedOut = true;
           complete(pending);
         }
@@ -1206,6 +1235,8 @@ private:
         expire(slot.pending);
       }
     }
+
+    watching_ = false;
   }
 
   // Takes every entry the controller has posted, then tells it how far it was read.
@@ -1342,6 +1373,9 @@ private:
   // task is waiting for the controller to go idle, which counts commands to know.
   uint64_t stoppingUntil_ = 0;
   bool renotifying_ = false;
+
+  // Whether the watchdog task is running; see watch().
+  bool watching_ = false;
   bool announced_ = false;
   uint64_t commands_ = 0;
   std::string model_;
