@@ -208,7 +208,9 @@ int sample(double duration, double every) {
       fprintf(stderr, "battery: a battery stopped reporting its figures.\n");
       return 1;
     }
-    if (reading->remaining != last.remaining) {
+    // Only drops are steps. The gauge also makes small upward corrections, which mark no step
+    // boundary; one 17 mWh rise on the HP laptop moved the start of the span by 140 s.
+    if (reading->remaining < last.remaining) {
       lastChange = Change{elapsed, reading->remaining};
       if (!firstChange) {
         firstChange = lastChange;

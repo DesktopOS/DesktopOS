@@ -113,16 +113,20 @@ A sample reports three figures, all taken from the fuel gauge through `_BST`:
 - **Energy used**: the drop in remaining capacity over the whole sample, divided
   by its length. It counts what was actually used, but capacity changes in
   coarse steps, and the sample starts and ends partway through one.
-- **Between steps**: the drop from the first change in remaining capacity to the
+- **Between steps**: the drop from the first fall in remaining capacity to the
   last, divided by the time between them. It counts only whole steps, so once a
   sample has seen several steps it is the most accurate of the three. Its error
-  is about one reading interval at each end.
+  is about one reading interval at each end. Rises, which the gauge makes as
+  small corrections, are not counted as steps.
 
 On the HP EliteBook 745 G6, the firmware never reports a rate while
 discharging: its `_BST` (`EC0.BTST` in the DSDT) computes one and then replaces
-it with "unknown". In the one ten-minute sample taken on it (2026-10-01, idle at
-the shell), remaining capacity changed in steps of 619 to 759 mWh, about every
-190 s at roughly 12.5 W, so sample for ten minutes or more to see several.
+it with "unknown". Its steps are uneven: in three ten-minute samples taken on it
+idle at the shell (2026-10-01), single steps ranged from 427 to 908 mWh, and the
+draw computed from one step to the next ranged from 12.7 to 16.1 W within one
+sample. Ten minutes gives three or four steps, which cannot tell apart two
+configurations within about 15% of each other; sample for thirty minutes or
+more to compare.
 
 Figures in mAh are converted with `_BST`'s present voltage. A battery that
 reports neither mWh nor a voltage cannot be measured. With the AC adapter
@@ -131,7 +135,7 @@ measure draw; the tool says so.
 
 The tool's own wakeups, one every `--every` seconds, are part of what it
 measures. For comparing idle draw, let the machine settle, keep the screen and
-brightness the same between runs, and sample for ten minutes or more.
+brightness the same between runs, and sample for thirty minutes or more.
 
 The firmware is only watched while something is waiting in `watch`, and watching
 starts on the first such call rather than at startup. Contacting other services
