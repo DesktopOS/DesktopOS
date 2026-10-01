@@ -65,6 +65,12 @@ An `IRQ` resource descriptor names an ISA interrupt and an `ExtendedIrq`
 descriptor names a global system interrupt. They match only where the MADT
 publishes no override, so the service applies the overrides itself.
 
+A device whose `_CRS` holds an `I2cSerialBus` connection is not published. It has
+no registers, only an address on another device's bus, and its driver needs a
+transport from that controller's driver, which asks `i2cDevices` and publishes it.
+The connection and any `GpioInt` interrupt are reported with the controller's path
+resolved to an absolute one. See [drivers/i2c.md](../../drivers/i2c.md).
+
 ## The operating system layer
 
 [acpi_os.cpp](acpi_os.cpp) differs from a kernel implementation in four
@@ -146,6 +152,10 @@ refused rather than truncated, since a partial buffer read as complete is worse
 than an error. A value that names an object rather than holding one (a reference,
 processor or power resource) is returned as `other` with its type, so one unusual
 element does not fail its package.
+
+`deviceSpecific` evaluates a device's `_DSM` with a UUID, revision and function
+and no package argument, which is how HID over I2C finds its descriptor. It
+takes the UUID as text and converts it to the byte order `ToUUID` produces.
 
 `powerOff` and `reset` never reply, since the caller is gone before a reply could
 be written. `watch` replies when an event has occurred that the caller has not

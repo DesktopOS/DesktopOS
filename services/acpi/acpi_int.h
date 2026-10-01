@@ -37,11 +37,32 @@ struct Device {
     uint32_t count;
   };
 
+  // An I2cSerialBus connection. The device is reached through the controller at `controller`, an
+  // absolute namespace path, rather than through registers of its own.
+  struct I2c {
+    std::string controller;
+    uint16_t address;
+    uint32_t speed;
+    bool tenBit;
+    bool present;
+  };
+
+  // A GpioInt connection: the device's interrupt is a pin of the GPIO controller at `controller`.
+  // `flags` uses kInterruptLevel and kInterruptActiveLow.
+  struct GpioInterrupt {
+    std::string controller;
+    uint16_t pin;
+    uint32_t flags;
+    bool present;
+  };
+
   std::string name;
   std::vector<std::string> identifiers;
   std::vector<Register> registers;
   Interrupt interrupt = {};
   std::vector<Port> ports;
+  I2c i2c = {};
+  GpioInterrupt gpioInterrupt = {};
   uint16_t pciSegment = 0;
   uint8_t pciStartBus = 0;
 };
@@ -114,6 +135,11 @@ void installEmbeddedController();
 // Every namespace device with an identifier. Must run after AcpiInitializeObjects, since _STA has
 // not run until then and an earlier walk would report devices the firmware says are absent.
 std::vector<Device> namespaceDevices();
+
+// The devices whose I2cSerialBus connection names the controller at `controller`, an absolute path
+// as describeDevice gives one. Runs the interpreter, so it must run on the command thread once
+// event delivery has started.
+std::vector<Device> i2cDevices(const std::string &controller);
 
 struct ConfigurationWindow {
   uint64_t address = 0;

@@ -8,18 +8,31 @@
 #include "acpi_int.h"
 #include "acpica.h"
 #include <base/log.h>
+#include <cstring>
 #include <limits>
 #include <string>
 
 namespace desktop::acpi {
 namespace {
 
+// The resource source a connection descriptor names, as written in the AML: often relative, and
+// with segments not padded to four characters. describeDevice resolves it.
+std::string resourceSource(const ACPI_RESOURCE_SOURCE &source) {
+  if (!source.StringPtr || !source.StringLength) {
+    return {};
+  }
+
+  // StringLength counts the terminator.
+  return std::string(source.StringPtr, strnlen(source.StringPtr, source.StringLength));
+}
+
 // One resource from a device's _CRS.
 //
-// Only memory windows, I/O port ranges and interrupts, which can be granted to a driver; other
-// resources are dropped rather than published as if they could be. Ports are included because
-// ioPortsGrant can grant them (see common-include/base/system/ioport.h), and legacy PC devices such
-// as the PS/2 controller are reachable no other way.
+// Memory windows, I/O port ranges and interrupts, which can be granted to a driver, and the I2C and
+// GPIO interrupt connections, which say which other device's driver reaches this one. Other
+// resources are dropped rather than published as if they could be granted. Ports are included
+// because ioPortsGrant can grant them (see common-include/base/system/ioport.h), and legacy PC
+// devices such as the PS/2 controller are reachable no other way.
 ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
   auto &device = *static_cast<Device *>(context);
 
@@ -138,11 +151,73 @@ ACPI_STATUS readResource(ACPI_RESOURCE *resource, void *context) {
 
     break;
 
+  // Only the first I2C connection is kept. A device with several (a sensor hub reaching two
+  // buses, say) is not one this tree has a driver for.
+  case ACPI_RESOURCE_TYPE_SERIAL_BUS: {
+    const auto &serial = resource->Data.I2cSerialBus;
+    if ((serial.Type != ACPI_RESOURCE_SERIAL_TYPE_I2C) || device.i2c.present) {
+      break;
+    }
+
+    device.i2c = {.controller = resourceSource(serial.ResourceSource),
+                  .address = serial.SlaveAddress,
+                  .speed = serial.ConnectionSpeed,
+                  .tenBit = serial.AccessMode == ACPI_I2C_10BIT_MODE,
+                  .present = true};
+    break;
+  }
+
+  // A GpioInt names a pin list; a device's interrupt is its first pin. GpioIo, a pin the driver
+  // drives or reads, is not an interrupt and is dropped.
+  case ACPI_RESOURCE_TYPE_GPIO: {
+    const auto &gpio = resource->Data.Gpio;
+    if ((gpio.ConnectionType != ACPI_RESOURCE_GPIO_TYPE_INT) || !gpio.PinTableLength ||
+        !gpio.PinTable || device.gpioInterrupt.present) {
+      break;
+    }
+
+    uint32_t flags = 0;
+    if (gpio.Triggering == ACPI_LEVEL_SENSITIVE) {
+      flags |= kInterruptLevel;
+    }
+
+    if (gpio.Polarity == ACPI_ACTIVE_LOW) {
+      flags |= kInterruptActiveLow;
+    }
+
+    device.gpioInterrupt = {.controller = resourceSource(gpio.ResourceSource),
+                            .pin = gpio.PinTable[0],
+                            .flags = flags,
+                            .present = true};
+    break;
+  }
+
   default:
     break;
   }
 
   return AE_OK;
+}
+
+// The absolute path of the device a connection names, resolved from `scope`, the device holding
+// the connection. Unchanged if it does not resolve, so the log shows what the firmware wrote.
+std::string absolutePath(ACPI_HANDLE scope, const std::string &path) {
+  if (path.empty()) {
+    return path;
+  }
+
+  ACPI_HANDLE target = nullptr;
+  if (ACPI_FAILURE(AcpiGetHandle(scope, ACPI_STRING(path.c_str()), &target))) {
+    return path;
+  }
+
+  char resolved[128] = {};
+  ACPI_BUFFER buffer = {sizeof(resolved), resolved};
+  if (ACPI_FAILURE(AcpiGetName(target, ACPI_FULL_PATHNAME, &buffer))) {
+    return path;
+  }
+
+  return resolved;
 }
 
 // One namespace device.
@@ -211,6 +286,11 @@ Device describeDevice(void *handle) {
   char crs[] = METHOD_NAME__CRS;
   AcpiWalkResources(object, crs, readResource, &device);
 
+  // In the form device names take, so a controller's name can be compared with the path its
+  // children's connections give.
+  device.i2c.controller = absolutePath(object, device.i2c.controller);
+  device.gpioInterrupt.controller = absolutePath(object, device.gpioInterrupt.controller);
+
   // A PCI host bridge's first register window is its configuration space, matching the virt board's
   // devicetree, which lists it first in the bridge's reg. _CRS describes what the bridge forwards,
   // not how it is programmed, so the window comes from the MCFG and is placed ahead of the _CRS
@@ -253,5 +333,16 @@ std::vector<Device> namespaceDevices() {
   }
 
   return found;
+}
+
+std::vector<Device> i2cDevices(const std::string &controller) {
+  std::vector<Device> connected;
+  for (auto &device : namespaceDevices()) {
+    if (device.i2c.present && (device.i2c.controller == controller)) {
+      connected.push_back(std::move(device));
+    }
+  }
+
+  return connected;
 }
 } // namespace desktop::acpi

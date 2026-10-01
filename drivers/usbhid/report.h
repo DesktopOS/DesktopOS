@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   USB HID report descriptors
+ *   HID report descriptors
  *   Desktop Drivers
  **********************************************************/
 #pragma once
@@ -10,6 +10,8 @@
 #include <cstdint>
 #include <vector>
 
+// Shared by the USB HID drivers and I2cHid, since a report descriptor does not depend on the bus
+// that carried it.
 namespace desktop::usb_hid {
 // The usage pages and usages the two drivers look for. A HID usage is a page and a number within
 // it, and a control's meaning is the pair.
@@ -50,10 +52,23 @@ struct Field {
   unsigned count = 1;
 };
 
-// What a report descriptor says the device sends.
+// A top-level application collection: what the device, or one part of it, is. A touchpad lists a
+// touch pad collection and usually a mouse collection beside it.
+struct Application {
+  uint16_t usagePage = 0;
+  uint16_t usage = 0;
+};
+
+// What a report descriptor says the device sends and accepts.
 class ReportMap {
 public:
   const std::vector<Field> &fields() const { return fields_; }
+
+  // Feature report fields, which the host reads and writes rather than the device sending them. A
+  // field's offset is within its feature report's body, after any ID.
+  const std::vector<Field> &features() const { return features_; }
+
+  const std::vector<Application> &applications() const { return applications_; }
 
   // Whether reports start with an ID byte. A descriptor declaring no report IDs describes one
   // report, starting at the first field.
@@ -63,9 +78,12 @@ public:
   // describe.
   size_t length(uint8_t reportId) const;
 
-  // Parses a report descriptor's input items. Output and feature items are skipped, since nothing
-  // here writes to the device. False if the descriptor is malformed or larger than this driver
-  // supports.
+  // Bytes in a feature report's body, excluding the ID. Zero for an ID with no feature fields.
+  size_t featureLength(uint8_t reportId) const;
+
+  // Parses a report descriptor's input and feature items and its application collections. Output
+  // items are skipped, since nothing here sends output reports. False if the descriptor is
+  // malformed or larger than this driver supports.
   bool parse(const uint8_t *bytes, size_t length);
 
 private:
@@ -74,10 +92,14 @@ private:
     unsigned bits;
   };
 
-  unsigned &bitsOf(uint8_t reportId);
+  static unsigned &bitsOf(std::vector<ReportLength> &lengths, uint8_t reportId);
+  static size_t lengthOf(const std::vector<ReportLength> &lengths, uint8_t reportId);
 
   std::vector<Field> fields_;
+  std::vector<Field> features_;
+  std::vector<Application> applications_;
   std::vector<ReportLength> lengths_;
+  std::vector<ReportLength> featureLengths_;
   bool identified_ = false;
 };
 

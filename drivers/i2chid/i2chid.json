@@ -1,0 +1,8 @@
+{
+  "program": "I2cHid",
+  "services": ["driver.i2c-hid"],
+  "devices": ["acpi:PNP0C50"],
+  "class": "bus",
+  "bus": true,
+  "dma": 0
+}

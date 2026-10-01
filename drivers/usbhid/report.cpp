@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   USB HID report descriptors
+ *   HID report descriptors
  *   Desktop Drivers
  **********************************************************/
 #include "report.h"
@@ -20,6 +20,7 @@ constexpr unsigned kTypeGlobal = 1;
 constexpr unsigned kTypeLocal = 2;
 
 constexpr unsigned kMainInput = 8;
+constexpr unsigned kMainFeature = 11;
 constexpr unsigned kMainCollection = 10;
 constexpr unsigned kMainEndCollection = 12;
 
@@ -39,6 +40,9 @@ constexpr unsigned kLocalUsageMaximum = 2;
 constexpr uint32_t kInputConstant = 1 << 0;
 constexpr uint32_t kInputVariable = 1 << 1;
 constexpr uint32_t kInputRelative = 1 << 2;
+
+constexpr uint32_t kCollectionApplication = 1;
+constexpr unsigned kMaximumDepth = 32;
 
 // Limits on what one descriptor may describe. Both are far beyond any keyboard or mouse; they keep
 // a device from exhausting this driver's memory with a huge descriptor.
@@ -82,23 +86,29 @@ int32_t signedItem(uint32_t value, unsigned bytes) {
 }
 } // namespace
 
-unsigned &ReportMap::bitsOf(uint8_t reportId) {
-  for (auto &length : lengths_) {
+unsigned &ReportMap::bitsOf(std::vector<ReportLength> &lengths, uint8_t reportId) {
+  for (auto &length : lengths) {
     if (length.id == reportId) {
       return length.bits;
     }
   }
-  lengths_.push_back({reportId, 0});
-  return lengths_.back().bits;
+  lengths.push_back({reportId, 0});
+  return lengths.back().bits;
 }
 
-size_t ReportMap::length(uint8_t reportId) const {
-  for (const auto &length : lengths_) {
+size_t ReportMap::lengthOf(const std::vector<ReportLength> &lengths, uint8_t reportId) {
+  for (const auto &length : lengths) {
     if (length.id == reportId) {
       return (length.bits + 7) / 8;
     }
   }
   return 0;
+}
+
+size_t ReportMap::length(uint8_t reportId) const { return lengthOf(lengths_, reportId); }
+
+size_t ReportMap::featureLength(uint8_t reportId) const {
+  return lengthOf(featureLengths_, reportId);
 }
 
 bool ReportMap::parse(const uint8_t *bytes, size_t length) {
@@ -109,6 +119,7 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
   GlobalState global;
   std::vector<GlobalState> stack;
   LocalState local;
+  unsigned depth = 0;
 
   for (size_t at = 0; at < length;) {
     auto prefix = bytes[at];
@@ -212,24 +223,45 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
     }
 
     // Every main item resets the local state, whether or not it used it.
-    if ((tag == kMainCollection) || (tag == kMainEndCollection)) {
+    if (tag == kMainCollection) {
+      if (depth >= kMaximumDepth) {
+        return false;
+      }
+
+      if (!depth && ((value & 0xff) == kCollectionApplication) && !local.usages.empty()) {
+        applications_.push_back({static_cast<uint16_t>(local.usages.front() >> 16),
+                                 static_cast<uint16_t>(local.usages.front() & 0xffff)});
+      }
+
+      ++depth;
       local.clear();
       continue;
     }
 
-    if (tag != kMainInput) {
-      // Output and feature items belong to their own reports, so they do not advance the offset
-      // here, but they still reset the local state.
+    if (tag == kMainEndCollection) {
+      if (depth) {
+        --depth;
+      }
       local.clear();
       continue;
     }
+
+    if ((tag != kMainInput) && (tag != kMainFeature)) {
+      // Output items belong to their own reports, so they do not advance any offset here, but they
+      // still reset the local state.
+      local.clear();
+      continue;
+    }
+
+    auto feature = tag == kMainFeature;
+    auto &fields = feature ? features_ : fields_;
 
     if (!global.reportSize || !global.reportCount || (global.reportSize > 32)) {
       local.clear();
       continue;
     }
 
-    auto &bits = bitsOf(global.reportId);
+    auto &bits = bitsOf(feature ? featureLengths_ : lengths_, global.reportId);
     auto span = global.reportSize * global.reportCount;
     if ((span > kMaximumReportBits) || (bits > kMaximumReportBits - span)) {
       return false;
@@ -248,7 +280,7 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
         // One control per slot. Where the descriptor lists fewer usages than slots, the last one
         // covers the rest, as the specification requires.
         for (unsigned i = 0; i < global.reportCount; ++i) {
-          if (fields_.size() >= kMaximumFields) {
+          if (fields.size() >= kMaximumFields) {
             return false;
           }
           uint32_t usage = 0;
@@ -265,16 +297,16 @@ bool ReportMap::parse(const uint8_t *bytes, size_t length) {
           one.usage = usage & 0xffff;
           one.offset = bits + i * global.reportSize;
           one.count = 1;
-          fields_.push_back(one);
+          fields.push_back(one);
         }
-      } else if (fields_.size() < kMaximumFields) {
+      } else if (fields.size() < kMaximumFields) {
         // An array: each slot holds the usage of something active.
         field.usagePage = static_cast<uint16_t>(local.usageMinimum >> 16);
         field.usageMinimum = local.usageMinimum & 0xffff;
         field.usageMaximum = local.usageMaximum & 0xffff;
         field.offset = bits;
         field.count = global.reportCount;
-        fields_.push_back(field);
+        fields.push_back(field);
       } else {
         return false;
       }

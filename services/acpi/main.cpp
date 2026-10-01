@@ -22,6 +22,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <coroutine>
+#include <cstring>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
@@ -285,6 +286,71 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled i2cDevices(I2cDevicesContext context) override {
+    Connections work = {.controller = context.params().getController().cStr()};
+    co_await OnAcpiThread(port_, runI2cDevices, &work);
+
+    auto listed = context.results().initDevices(static_cast<unsigned>(work.devices.size()));
+    for (unsigned index = 0; index < work.devices.size(); ++index) {
+      const auto &device = work.devices[index];
+      auto entry = listed[index];
+
+      entry.setName(device.name.c_str());
+      auto identifiers = entry.initIdentifiers(static_cast<unsigned>(device.identifiers.size()));
+      for (unsigned i = 0; i < device.identifiers.size(); ++i) {
+        identifiers.set(i, device.identifiers[i].c_str());
+      }
+
+      entry.setAddress(device.i2c.address);
+      entry.setTenBitAddress(device.i2c.tenBit);
+      entry.setSpeed(device.i2c.speed);
+
+      auto interrupt = entry.initInterrupt();
+      interrupt.setPresent(device.gpioInterrupt.present);
+      if (device.gpioInterrupt.present) {
+        interrupt.setController(device.gpioInterrupt.controller.c_str());
+        interrupt.setPin(device.gpioInterrupt.pin);
+        interrupt.setLevel((device.gpioInterrupt.flags & desktop::acpi::kInterruptLevel) != 0);
+        interrupt.setActiveLow((device.gpioInterrupt.flags & desktop::acpi::kInterruptActiveLow) !=
+                               0);
+      }
+    }
+
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled deviceSpecific(DeviceSpecificContext context) override {
+    Evaluation work = {.path = context.params().getDevice().cStr()};
+    if (!parseUuid(context.params().getUuid().cStr(), work.uuid)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    work.revision = context.params().getRevision();
+    work.function = context.params().getFunction();
+    co_await OnAcpiThread(port_, runDeviceSpecific, &work);
+
+    if (ACPI_FAILURE(work.status)) {
+      desktop::base::logDebug("%s._DSM does not evaluate: %s", work.path.c_str(),
+                              AcpiFormatException(work.status));
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto encoded = encodeValue(*static_cast<const ACPI_OBJECT *>(work.answer.Pointer),
+                               context.results().getResult(), 0);
+    ACPI_FREE(work.answer.Pointer);
+
+    if (!encoded) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled watch(WatchContext context) override {
     co_await UntilEvent(context.params().getSeen());
 
@@ -305,7 +371,52 @@ private:
     // so it cannot be a stack buffer.
     ACPI_BUFFER answer = {ACPI_ALLOCATE_BUFFER, nullptr};
     ACPI_STATUS status = AE_OK;
+
+    // A _DSM's arguments, unused by evaluate.
+    uint8_t uuid[16] = {};
+    uint64_t revision = 0;
+    uint64_t function = 0;
   };
+
+  struct Connections {
+    std::string controller;
+    std::vector<desktop::acpi::Device> devices;
+  };
+
+  // The textual UUID in the byte order ToUUID gives: the first three groups little-endian, the last
+  // two as written.
+  static bool parseUuid(const char *text, uint8_t (&bytes)[16]) {
+    // Where each byte's two digits start in "xxxxxxxx-xxxx-xxxx-xxxx-xxxxxxxxxxxx".
+    static constexpr uint8_t kOffsets[16] = {6,  4,  2,  0,  11, 9,  16, 14,
+                                             19, 21, 24, 26, 28, 30, 32, 34};
+    if (strlen(text) != 36) {
+      return false;
+    }
+
+    auto digit = [](char c) -> int {
+      if ((c >= '0') && (c <= '9')) {
+        return c - '0';
+      }
+      if ((c >= 'a') && (c <= 'f')) {
+        return c - 'a' + 10;
+      }
+      if ((c >= 'A') && (c <= 'F')) {
+        return c - 'A' + 10;
+      }
+      return -1;
+    };
+
+    for (unsigned i = 0; i < 16; ++i) {
+      auto high = digit(text[kOffsets[i]]);
+      auto low = digit(text[kOffsets[i] + 1]);
+      if ((high < 0) || (low < 0)) {
+        return false;
+      }
+      bytes[i] = static_cast<uint8_t>((high << 4) | low);
+    }
+
+    return (text[8] == '-') && (text[13] == '-') && (text[18] == '-') && (text[23] == '-');
+  }
 
   struct Sleep {
     UINT8 state;
@@ -328,6 +439,32 @@ private:
 
     // An object that produced nothing (a method with no return value) succeeds with nothing to
     // return, which this call cannot express.
+    if (ACPI_SUCCESS(work.status) && !work.answer.Pointer) {
+      work.status = AE_NULL_OBJECT;
+    }
+  }
+
+  static void runI2cDevices(void *state) {
+    auto &work = *static_cast<Connections *>(state);
+    work.devices = desktop::acpi::i2cDevices(work.controller);
+  }
+
+  static void runDeviceSpecific(void *state) {
+    auto &work = *static_cast<Evaluation *>(state);
+
+    ACPI_OBJECT arguments[4] = {};
+    arguments[0].Buffer.Type = ACPI_TYPE_BUFFER;
+    arguments[0].Buffer.Length = sizeof(work.uuid);
+    arguments[0].Buffer.Pointer = work.uuid;
+    arguments[1].Integer.Type = ACPI_TYPE_INTEGER;
+    arguments[1].Integer.Value = work.revision;
+    arguments[2].Integer.Type = ACPI_TYPE_INTEGER;
+    arguments[2].Integer.Value = work.function;
+    arguments[3].Package.Type = ACPI_TYPE_PACKAGE;
+    ACPI_OBJECT_LIST list = {.Count = 4, .Pointer = arguments};
+
+    auto path = work.path + "._DSM";
+    work.status = AcpiEvaluateObject(nullptr, ACPI_STRING(path.c_str()), &list, &work.answer);
     if (ACPI_SUCCESS(work.status) && !work.answer.Pointer) {
       work.status = AE_NULL_OBJECT;
     }
@@ -491,6 +628,13 @@ private:
     size_t published = 0;
 
     for (const auto &device : desktop::acpi::namespaceDevices()) {
+      // A device on an I2C bus has no registers of its own, only an address on its controller's
+      // bus, so a driver needs a transport from that controller's driver. That driver publishes it,
+      // after asking i2cDevices; see drivers/i2c.md.
+      if (device.i2c.present) {
+        continue;
+      }
+
       auto request = devices_->publishRequest();
       request.setParent(node_);
       request.setName(capnp::Text::Reader(device.name.data(), device.name.size()));

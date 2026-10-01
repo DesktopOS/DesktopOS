@@ -56,6 +56,53 @@ interface Acpi {
   # `present` is false with no `ACPI0003` device, and then `online` means nothing: a machine that
   # cannot report whether it is plugged in is not necessarily unplugged.
   acAdapter @5 () -> (present :Bool, online :Bool);
+
+  # The devices whose I2cSerialBus connection names the controller at `controller`, the absolute
+  # path a bound device's name gives, such as "\\_SB_.I2CA".
+  #
+  # The service does not publish these itself: a device on an I2C bus has no registers, only an
+  # address, and its driver needs a transport only the controller's driver can provide. So that
+  # driver asks here and publishes them. See drivers/i2c.md. An empty list is a valid answer.
+  i2cDevices @6 (controller :Text) -> (devices :List(AcpiI2cDevice));
+
+  # Evaluates the _DSM (device-specific method) of the device at `device` with the given UUID,
+  # revision and function, and no further arguments, returning its result.
+  #
+  # `uuid` is the textual form, "3cdff6f7-4267-4555-ad05-b30a3d8938de", converted to the byte order
+  # AML's ToUUID produces. kInvalid for a malformed UUID, an absent method, or a method that returns
+  # nothing.
+  deviceSpecific @7 (device :Text, uuid :Text, revision :UInt64, function :UInt64)
+      -> (result :Value);
+}
+
+# One device on an I2C bus, from its _CRS.
+struct AcpiI2cDevice {
+  # The device's absolute namespace path, which also names it to the Device Manager.
+  name @0 :Text;
+
+  # "acpi:" and its _HID, then each _CID, as for published devices.
+  identifiers @1 :List(Text);
+
+  # Its address on the bus, and whether that address is ten bits rather than seven.
+  address @2 :UInt16;
+  tenBitAddress @3 :Bool;
+
+  # The fastest clock the device accepts, in hertz.
+  speed @4 :UInt32;
+
+  # The device's interrupt, when it has one through a GPIO controller.
+  interrupt @5 :GpioInterrupt;
+}
+
+# An interrupt arriving on a pin of a GPIO controller (a GpioInt resource).
+struct GpioInterrupt {
+  present @0 :Bool;
+
+  # The controller's absolute namespace path.
+  controller @1 :Text;
+  pin @2 :UInt16;
+  level @3 :Bool;
+  activeLow @4 :Bool;
 }
 
 # One namespace value: an integer, a string, a buffer, or a package of those. Other AML object kinds

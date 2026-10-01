@@ -15,8 +15,9 @@ applications -> DeviceRegistry.open("block/0") -> DeviceProvider -> Block
 On the PC the kernel's table holds the firmware scanout, the ACPI service, and
 any disks the boot loader placed in memory; everything with an `acpi:` identifier
 is published by the ACPI service, which owns the namespace and the interpreter in
-user space. See
-[services/acpi/acpi.md](../services/acpi/acpi.md).
+user space, except devices on an I2C bus, which their controller's driver
+publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
+[i2c.md](i2c.md).
 
 ## Enumeration and matching
 
@@ -217,9 +218,9 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp) and [Pointer](pointer.capnp). [USB](usb.capnp)
-and [ATA](ata.capnp) are bus transports rather than classes: each is what one controller driver
-gives one device driver. Small data travels in messages; bulk transfers use pagesets.
+[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp) and [Pointer](pointer.capnp). [USB](usb.capnp),
+[ATA](ata.capnp), [PS/2](ps2.capnp) and [I2C](i2c.capnp) are bus transports rather than classes:
+each is what one controller driver gives one device driver. Small data travels in messages; bulk transfers use pagesets.
 `Block.flush` supplies the durability barrier required by filesystem commits.
 
 On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
@@ -278,8 +279,8 @@ read/write, write-protect detection and cache synchronization, with stall and re
 recovery. Requests are serialized and split into transfers of at most 64 KB.
 UAS, CBI, other published LUNs and optical media are unsupported.
 
-UsbKeyboard and UsbPointer share `usbhid/`: `report.cpp` parses input report
-descriptors into fields, and `interface.cpp` reads the descriptor, selects report
+UsbKeyboard and UsbPointer share `usbhid/`: `report.cpp` parses report descriptors
+into input and feature fields and application collections (I2cHid uses it too), and `interface.cpp` reads the descriptor, selects report
 protocol, sends Set_Idle and reads reports from the interrupt endpoint. Each driver
 binds only what it can read (keyboard-page fields for one, two axes and a button for
 the other), so both can claim the same identifiers and decline the other's devices,

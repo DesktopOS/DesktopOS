@@ -1,0 +1,8 @@
+{
+  "program": "AmdMp2",
+  "services": ["driver.amd-mp2"],
+  "devices": ["pci:1022:15e6", "acpi:AMDI0011"],
+  "class": "bus",
+  "bus": true,
+  "dma": 4096
+}

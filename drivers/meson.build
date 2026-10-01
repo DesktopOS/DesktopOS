@@ -78,6 +78,24 @@ if ps2_drivers
   )
 endif
 
+# The I2C drivers, x86-64 only for now: what is on an I2C bus is found in the ACPI namespace, and
+# the only controller driven so far is the AMD MP2's. AmdMp2 is the bus and I2cHid the HID over I2C
+# transport above it; firmware.cpp opens the ACPI service, which both ask about their devices. See
+# drivers/i2c.md.
+if arch == 'x86_64'
+  program_sources += {
+    'AmdMp2': files('amdmp2/amdmp2.cpp', 'firmware/firmware.cpp'),
+    'I2cHid': files('i2chid/i2chid.cpp', 'firmware/firmware.cpp', 'usbhid/report.cpp'),
+  }
+  program_schemas += {
+    'AmdMp2': ['device', 'i2c', 'acpi', 'power', 'service_registry', 'logger'],
+    'I2cHid': ['device', 'i2c', 'acpi', 'power', 'service_registry', 'logger'],
+  }
+  program_libraries += {'AmdMp2': ['pci']}
+  service_programs += ['AmdMp2', 'I2cHid']
+  service_manifests += files('amdmp2/amdmp2.json', 'i2chid/i2chid.json')
+endif
+
 # Where Mesa's amdgpu native-context protocol is defined: its headers, and libdrm's amdgpu.h for the
 # structures they embed. The AMD GPU driver serves the protocol and TestSuite speaks it; see
 # drivers/amdgpu/protocol.h. amdgpu/include holds the one header drm.h expects that mlibc names
@@ -138,6 +156,7 @@ capnp_schemas += {
   'block': 'drivers/block.capnp',
   'display': 'drivers/display.capnp',
   'gpu': 'drivers/gpu.capnp',
+  'i2c': 'drivers/i2c.capnp',
   'keyboard': 'drivers/keyboard.capnp',
   'pointer': 'drivers/pointer.capnp',
   'ps2': 'drivers/ps2.capnp',
