@@ -689,9 +689,11 @@ doom_overlays = custom_target(
     doom_source_root / 'i_system.c',
     doom_source_root / 'm_config.c',
     doom_source_root / 'd_iwad.c',
+    doom_source_root / 'i_input.c',
+    doom_source_root / 'i_video.c',
   ),
   depend_files: files('../tools/doom-port.py'),
-  output: ['doom-i_system.c', 'doom-m_config.c', 'doom-d_iwad.c'],
+  output: ['doom-i_system.c', 'doom-m_config.c', 'doom-d_iwad.c', 'doom-i_input.c', 'doom-i_video.c'],
   command: [doom_port_tool, doom_source_root, '@OUTPUT@'],
 )
 doom_flags = [

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <array>
 #include <base/executor.h>
 #include <base/log.h>
@@ -137,6 +138,33 @@ public:
   bool quitting() const { return quitting_; }
   int result() const { return result_; }
 
+  void capture(bool enabled) {
+    if (enabled != mouseWanted_) {
+      mouseWanted_ = enabled;
+      retryCapture_ = true;
+    }
+    if (!quitting_ && retryCapture_ && (!enabled || focused_)) {
+      retryCapture_ = false;
+      pump(setCapture(enabled));
+    }
+  }
+
+  int mouse(int *buttons, int *dx, int *dy) {
+    MouseEvent event;
+    if (!mouse_.empty()) {
+      event = mouse_.front();
+      mouse_.pop_front();
+      deliveredButtons_ = event.buttons;
+    } else {
+      event.buttons = captured_ ? mouseButtons_ : 0;
+      deliveredButtons_ = event.buttons;
+    }
+    *buttons = event.buttons;
+    *dx = event.dx;
+    *dy = -event.dy; // Doom's forward axis points up.
+    return 1;
+  }
+
   int key(int *pressed, unsigned char *key) {
     if (keys_.empty()) {
       return 0;
@@ -166,6 +194,24 @@ private:
     unsigned char key;
     bool pressed;
   };
+  struct MouseEvent {
+    int buttons = 0;
+    int dx = 0;
+    int dy = 0;
+  };
+
+  void clearMouse() {
+    mouse_.clear();
+    mouseButtons_ = 0;
+    if (deliveredButtons_) {
+      mouse_.push_back({});
+    }
+  }
+
+  base::Task setCapture(bool enabled) {
+    (void)co_await window_.setRelativePointer(enabled);
+    complete();
+  }
 
   void pump(base::Task task) {
     completed_ = false;
@@ -244,6 +290,45 @@ private:
         if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
             event.kind == window::Input::kFocused) {
           releaseKeys();
+          clearMouse();
+          if (event.kind == window::Input::kFocused) {
+            focused_ = true;
+            retryCapture_ = true;
+          } else if (event.kind == window::Input::kUnfocused) {
+            focused_ = false;
+          }
+        } else if (event.kind == window::Input::kCaptureChanged) {
+          captured_ = event.captured;
+          clearMouse();
+        } else if (event.kind == window::Input::kRelativeMotion && captured_) {
+          // Bound a sample before Doom multiplies it by sensitivity and turn speed.
+          // Adjacent motion shares a sample; button transitions keep their own place.
+          if (mouse_.empty() || mouse_.back().buttons != mouseButtons_) {
+            mouse_.push_back({mouseButtons_});
+          }
+          mouse_.back().dx = static_cast<int>(
+              std::clamp<int64_t>(int64_t{mouse_.back().dx} + event.dx, -32767, 32767));
+          mouse_.back().dy = static_cast<int>(
+              std::clamp<int64_t>(int64_t{mouse_.back().dy} + event.dy, -32767, 32767));
+        } else if (event.kind == window::Input::kButton) {
+          if (!captured_) {
+            if (event.button == 1 && event.buttonAction == 1) {
+              retryCapture_ = true;
+            }
+          } else if (event.button >= 1 && event.button <= 3) {
+            // Driver: left/right/middle. Doom: left/right/middle bits 0/1/2.
+            auto bit = 1 << (event.button - 1);
+            if (event.buttonAction == 1) {
+              mouseButtons_ |= bit;
+            } else {
+              mouseButtons_ &= ~bit;
+            }
+            if (mouse_.size() >= 64) {
+              clearMouse();
+            } else {
+              mouse_.push_back({mouseButtons_});
+            }
+          }
         } else if (event.kind == window::Input::kKey && event.key < physical_.size() &&
                    event.keyAction != static_cast<uint8_t>(KeyAction::REPEAT)) {
           const auto key = translate(static_cast<Key>(event.key));
@@ -352,6 +437,13 @@ private:
   window::Window window_{executor_};
   base::Timer timer_;
   std::deque<KeyEvent> keys_;
+  std::deque<MouseEvent> mouse_;
+  int mouseButtons_ = 0;
+  int deliveredButtons_ = 0;
+  bool focused_ = false;
+  bool captured_ = false;
+  bool mouseWanted_ = false;
+  bool retryCapture_ = false;
   std::array<bool, 256> physical_{};
   std::array<unsigned, 256> held_{};
   std::array<bool, 256> delivered_{};
@@ -375,7 +467,9 @@ int run(int argc, char **argv) {
                 "WAD search: current directory, DOOMWADDIR, $HOME/Doom (default /Home/Doom).\n"
                 "Arrows move/turn; Ctrl fires; Space uses; Shift runs; Alt strafes;\n"
                 "comma/period strafe sideways; Escape opens the menu; Tab opens the map.\n"
-                "Configuration and saves: $HOME/Doom. Sound and mouse input are unavailable.");
+                "Mouse: move to turn, left fires, right strafes, middle moves forward.\n"
+                "Super+Escape releases mouse capture; click the game to capture again.\n"
+                "Configuration and saves: $HOME/Doom. Sound is unavailable.");
       return 0;
     }
     if (std::strncmp(argv[i], "--frames=", 9) == 0) {
@@ -422,6 +516,10 @@ extern "C" void DG_SleepMs(uint32_t ms) { desktop::doom::application->sleep(ms);
 extern "C" uint32_t DG_GetTicksMs() { return desktop::doom::application->ticks(); }
 extern "C" int DG_GetKey(int *pressed, unsigned char *key) {
   return desktop::doom::application->key(pressed, key);
+}
+extern "C" void DG_SetMouseCapture(int enabled) { desktop::doom::application->capture(enabled); }
+extern "C" int DG_GetMouse(int *buttons, int *dx, int *dy) {
+  return desktop::doom::application->mouse(buttons, dx, dy);
 }
 // The current window API sets its caption at creation; Doom uses the fixed native title.
 extern "C" void DG_SetWindowTitle(const char *) {}

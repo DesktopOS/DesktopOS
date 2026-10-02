@@ -1,7 +1,7 @@
 # Doom
 
 DesktopOS builds [DoomGeneric](../../external/doomgeneric) as `/Desktop/Apps/Doom` on
-aarch64 and x86_64. It uses native windows, keyboard events, monotonic timing and
+aarch64 and x86_64. It uses native windows, keyboard and mouse events, monotonic timing and
 libc file operations. The engine renders in software at 320×200; Skia scales its
 image to a centered 4:3 rectangle with nearest-neighbor sampling and black bars.
 
@@ -52,7 +52,28 @@ remain the engine's configuration values. Native repeats are ignored because the
 engine tracks held keys and handles menu repetition. Focus changes and input
 overflow release held keys; losing focus does not automatically pause the game.
 
-Sound effects, music, mouse gameplay and multiplayer are unavailable. The current
+Mouse capture follows Doom's gameplay callback: active levels capture; menus, pause
+and demos release. Move to turn (vertical motion moves forward/backward); left fires,
+right strafes and middle moves forward by default. Bindings and the menu's mouse
+sensitivity use the engine's configuration values. `-nomouse` or `use_mouse 0` disables
+capture. Mouse samples retain button transitions and sum adjacent movement; the adapter
+consumes one sample per input poll and bounds each axis to ±32767 counts. Its bounded
+sample backlog clears buttons on overflow. Capture/focus changes clear pending samples.
+**Super+Escape** releases the pointer; click in the game to capture again. Losing focus
+does not pause Doom. The [OS capture contract](../../services/windows.md#relative-pointer-capture)
+describes revocation and device limitations.
+
+For unbounded turning in QEMU, launch with:
+
+```sh
+tools/run.py production aarch64 --relative-pointer
+```
+
+Capture the host pointer in the viewer too. The default absolute tablet supplies no
+captured movement. The [SPICE viewer](../../tools/utm/README.md) captures on click and
+releases with Control+Option+G; Super+Escape releases the guest capture independently.
+
+Sound effects, music and multiplayer are unavailable. The current
 keyboard protocol does not supply function keys or Pause, so their original Doom
 shortcuts cannot be used. Save/load remain available through the menu. The caption
 is always `Doom`; the window API has no title-update operation. `-gfxmode` accepts
@@ -71,7 +92,7 @@ retries presentation with a new frame under the [window contract](../../services
 
 [doom-port.py](../../tools/doom-port.py) selects the C sources from upstream's
 Makefile and generates local overlays for normal exit, console/Logger errors,
-writable configuration/save paths and IWAD discovery. The pinned submodule is
+writable configuration/save paths, IWAD discovery and native mouse polling/capture. The pinned submodule is
 unmodified. Sound and multiplayer backends are not enabled. Upstream carries its
 [GNU GPL license](../../external/doomgeneric/LICENSE); game data is separate.
 
@@ -98,4 +119,9 @@ aarch64 QEMU smoke check used the shareware WAD in a temporary home volume,
 discovered it automatically, entered a level, saved through keyboard menu input,
 then reopened that save in a second launch. Both launches exited with status 0;
 configuration and the save file were present afterwards. This does not establish
-hardware behavior or compatibility with other WADs.
+hardware behavior or compatibility with other WADs. A separate aarch64 production
+smoke with a virtio relative mouse, CPU drawing at 2560×1920 and the same WAD checked
+turning, firing, menu release, Super+Escape, click recapture and tab focus changes,
+then quit through the menu with status 0. It used QMP input on a temporary home
+volume, equivalent to the relative device selected by `--relative-pointer`.
+The macOS SPICE viewer compiled; its host capture interaction remains for manual use.

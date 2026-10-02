@@ -7,7 +7,7 @@ import argparse
 import pathlib
 import re
 
-OVERLAYS = ("i_system", "m_config", "d_iwad")
+OVERLAYS = ("i_system", "m_config", "d_iwad", "i_input", "i_video")
 
 
 def replace_once(source: str, old: str, new: str) -> str:
@@ -18,7 +18,40 @@ def replace_once(source: str, old: str, new: str) -> str:
 
 def overlay(root: pathlib.Path, name: str) -> str:
     source = (root / f"{name}.c").read_text()
-    if name == "i_system":
+    if name == "i_input":
+        source = '#include "desktop.h"\n' + source
+        start = source.index("                /*\n            case SDL_MOUSEMOTION:")
+        end = source.index("\n}", start)
+        source = (
+            source[:start]
+            + """    if (DG_GetMouse(&event.data1, &event.data2, &event.data3))
+    {
+        event.type = ev_mouse;
+        D_PostEvent(&event);
+    }
+"""
+            + source[end:]
+        )
+    elif name == "i_video":
+        source = '#include "desktop.h"\n#include "m_config.h"\n' + source
+        source = replace_once(source, "int usemouse = 0;", "int usemouse = 1;\nstatic grabmouse_callback_t grabMouse;")
+        source = replace_once(
+            source,
+            "\tI_GetEvent();",
+            '    DG_SetMouseCapture(usemouse && !M_ParmExists("-nomouse") && grabMouse && grabMouse());\n'
+            "\tI_GetEvent();",
+        )
+        source = replace_once(
+            source,
+            "void I_SetGrabMouseCallback (grabmouse_callback_t func)\n{\n}",
+            "void I_SetGrabMouseCallback (grabmouse_callback_t func)\n{\n    grabMouse = func;\n}",
+        )
+        source = replace_once(
+            source,
+            "void I_BindVideoVariables (void)\n{\n}",
+            'void I_BindVideoVariables (void)\n{\n    M_BindVariable("use_mouse", &usemouse);\n}',
+        )
+    elif name == "i_system":
         source = replace_once(source, '#include "doomtype.h"', '#include "doomtype.h"\n#include "desktop.h"')
         source = replace_once(source, "#if ORIGCODE\n    SDL_Quit();\n\n    exit(0);\n#endif", "    exit(0);")
         start = source.index(
@@ -66,7 +99,7 @@ char *M_GetSaveGameDir(char *iwadname)
             source,
             "    AddIWADDir (FILES_DIR);",
             """    const char *home = getenv("HOME");
-    const char *directory = getenv("DOOMWADDIR");
+    char *directory = getenv("DOOMWADDIR");
     AddIWADDir(".");
     if (directory && *directory)
         AddIWADDir(directory);
@@ -92,7 +125,7 @@ def main() -> None:
                 print(args.root / f"{name}.c")
     else:
         if len(args.outputs) != len(OVERLAYS):
-            parser.error("expected output paths for i_system, m_config and d_iwad")
+            parser.error("expected one output path per source overlay")
         for name, output in zip(OVERLAYS, args.outputs, strict=True):
             output.write_text(overlay(args.root, name))
 
