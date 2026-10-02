@@ -9,11 +9,13 @@ suite also creates windows.
 |---|---|
 | `Scene` | Combine window buffers into damaged output regions |
 | `Layout` | Tile the screen and move the dividers between windows |
+| `Floating` | Place the windows out of the tree, above it |
+| `Workspaces` | Hold a layout and floating layer per workspace, one shown |
 | `Frame` | Draw borders, captions and buttons |
 | `Seat` | Track pointer state, grabs and input focus |
 | Compositor service | Serve clients and coordinate display flushes |
 
-Scene, layout, frame and seat logic can be tested on the host without a display
+Scene, layout, floating, workspace, frame and seat logic can be tested on the host without a display
 service. Pixel data remains in shared memory; RPC carries configuration, buffer
 identifiers and damage rectangles.
 
@@ -409,11 +411,61 @@ caption only moves it. An overlay has no dialogs. A dialog outlives a parent tha
 closes first, and is then an ordinary floating window. The suite's `useDialogs`
 checks the sizes, the focus and the refusals.
 
+### Workspaces
+
+A workspace is a named task context with its own tree of stacks, its own floating windows and
+its own focus ([workspaces.h](compositor/workspaces.h), tested on the build machine). One is
+shown at a time; the panel and overlays belong to none and are always shown. The compositor
+starts with one, named "Workspace 1", and keeps them in memory only: they do not survive a
+restart.
+
+Every window with a frame is in exactly one workspace. A new window opens in the one shown,
+and a dialog in its parent's, so a window in a hidden workspace can open one there without
+being seen. The panel's dialogs, such as the power prompt, move to each workspace as it is
+shown, since they are modal to the panel. A window in a hidden workspace is treated like a tab
+waiting behind another: it is not drawn, the pointer cannot reach it, and its commits are
+answered at most about once a second. Every workspace is laid out for the screen, so showing
+one is immediate.
+
+Showing a workspace focuses the window focused there when it was left, or else its top
+floating window, or else its newest stack's window. Leaving a workspace ends a drag in
+progress and any relative pointer capture.
+
+| Keys | Action |
+|---|---|
+| Super+1 to Super+9 | Show that workspace, counting from the first |
+| Super+Shift+1 to Super+Shift+9 | Send the focused window to that workspace |
+| Super+Ctrl+Left or Right | Show the workspace before or after the one shown |
+| Super+Ctrl+Shift+Left or Right | Take the focused window to the workspace before or after, and show it |
+| Super+Ctrl+D | Make a workspace after the last and show it |
+| Super+Ctrl+Delete | Delete the workspace shown |
+
+The number after the last workspace's makes a new one, so Super+Shift with it sends a window
+to a fresh workspace; numbers past that do nothing. Previous and next stop at the ends.
+
+A window sent elsewhere goes with its dialogs, or with the window it is a dialog of. A tiled
+one becomes the last tab of the stack focused in that workspace, or of its largest stack, and
+a floating one floats where it was. It becomes the window that workspace focuses when shown.
+Where it left, focus goes to the tab its stack now shows, or as if the workspace had just been
+shown. The panel's dialogs are not sent.
+
+Deleting a workspace gives its windows to the one before it, or after it for the first, in the
+same way, and shows that one if the deleted one was shown; the window focused stays shown.
+The last workspace cannot be deleted.
+
+New workspaces are named "Workspace" and the lowest number no other's name has, and can be
+renamed. Names are 1 to 64 bytes, need not be unique, and there are at most 32 workspaces.
+Programs list, follow, show, make, rename and delete them with the `Compositor` calls in
+[window.capnp](compositor/window.capnp), naming each by an identifier that, unlike its
+position, stays the same for its life. The shell's workspace menu is one
+([apps/shell/README.md](../apps/shell/README.md#workspaces)). The suite's `useWorkspaces`
+checks the calls, their refusals and focus following the workspace shown.
+
 ## Input and current limits
 
 Keyboard focus is click-to-focus: a press anywhere on a window, chrome included,
-makes it the window being typed at, and it keeps that until another window is pressed
-or it goes away. A new window is given focus when it is created, and a tab when it
+makes it the window being typed at, and it keeps that until another window is pressed,
+it goes away, or its workspace is hidden. A new window is given focus when it is created, and a tab when it
 is shown. When the focused window closes, focus goes to the tab its stack shows next,
 or to the newest remaining window if the stack went with it. Rearranging the layout
 does not change it. Pointer focus follows hit testing and grabs.

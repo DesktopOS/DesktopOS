@@ -18,13 +18,15 @@
 #include <ui/input.h>
 #include <ui/paint.h>
 #include <utility>
+#include <vector>
 #include <window.rpc.h>
 #include <window/window.h>
 
 namespace desktop::shell {
 
-// What an overlay below the bar holds.
-enum class Surface { Menu, Dialog, Brightness };
+// What a surface the bar opens holds: the power menu, the power button's dialog, the brightness
+// slider, the workspace menu, or its rename dialog.
+enum class Surface { Menu, Dialog, Brightness, Workspaces, Rename };
 
 class Application {
   struct Work {
@@ -51,6 +53,29 @@ public:
     model_.dismiss = [this] { closeSurface(); };
     model_.shutdown = [this] { executor_.spawn(stopMachine(false)); };
     model_.restart = [this] { executor_.spawn(stopMachine(true)); };
+    model_.workspaceMenu = [this] { executor_.spawn(openSurface(Surface::Workspaces)); };
+    model_.showWorkspace = [this](uint32_t identifier) {
+      closeSurface();
+      executor_.spawn(changeWorkspace(Change::kShow, identifier));
+    };
+    model_.newWorkspace = [this] {
+      closeSurface();
+      executor_.spawn(changeWorkspace(Change::kCreate, 0));
+    };
+    model_.deleteWorkspace = [this] {
+      closeSurface();
+      executor_.spawn(changeWorkspace(Change::kDelete, model_.shownWorkspace));
+    };
+    model_.renameWorkspace = [this] {
+      model_.draft.set(model_.shownName());
+      executor_.spawn(openSurface(Surface::Rename));
+    };
+    model_.renamed = [this] {
+      closeSurface();
+      if (!model_.draft.get().empty()) {
+        executor_.spawn(changeWorkspace(Change::kRename, model_.shownWorkspace));
+      }
+    };
   }
   void stop() {
     running_ = false;
@@ -67,6 +92,7 @@ public:
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
     }
+    releasedSurface();
 
     // Otherwise the coroutine parked in Power.watch is never answered -- that call does not return
     // until there has been an event -- and the Work it holds keeps the executor running for ever.
@@ -283,6 +309,7 @@ private:
 
     if (co_await reachCompositor()) {
       executor_.spawn(followBrightness());
+      executor_.spawn(followWorkspaces());
     }
 
     auto *power = co_await reachPower();
@@ -411,6 +438,80 @@ private:
     sendingBrightness_ = false;
   }
 
+  // Follows the compositor's workspaces, which puts the shown one's name on the bar and keeps the
+  // menu's list current.
+  base::Task followWorkspaces() {
+    Work held(*this);
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = compositorClient_->workspacesRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following the workspaces failed with %ld.",
+                       static_cast<long>(answered.status()));
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      model_.workspaces.clear();
+      for (auto workspace : answered.results().getWorkspaces()) {
+        model_.workspaces.push_back({workspace.getIdentifier(), workspace.getName().cStr()});
+      }
+      model_.shownWorkspace = answered.results().getShown();
+      invalidate();
+      if (surface_ && (surfaceKind_ == Surface::Workspaces)) {
+        invalidateSurface();
+      }
+    }
+  }
+
+  enum class Change { kShow, kCreate, kRename, kDelete };
+
+  // Asks the compositor to change the workspaces. What changed comes back through
+  // followWorkspaces, so only a failure is handled here.
+  base::Task changeWorkspace(Change change, uint32_t identifier) {
+    Work held(*this);
+    if (!compositorClient_) {
+      co_return;
+    }
+    long error = 0;
+    switch (change) {
+    case Change::kShow: {
+      auto request = compositorClient_->showWorkspaceRequest();
+      request.setWorkspace(identifier);
+      error = static_cast<long>((co_await request.send()).status());
+      break;
+    }
+    case Change::kCreate: {
+      auto request = compositorClient_->createWorkspaceRequest();
+      request.setName("");
+      error = static_cast<long>((co_await request.send()).status());
+      break;
+    }
+    case Change::kRename: {
+      auto request = compositorClient_->renameWorkspaceRequest();
+      request.setWorkspace(identifier);
+      request.setName(model_.draft.get().c_str());
+      error = static_cast<long>((co_await request.send()).status());
+      break;
+    }
+    case Change::kDelete: {
+      auto request = compositorClient_->deleteWorkspaceRequest();
+      request.setWorkspace(identifier);
+      error = static_cast<long>((co_await request.send()).status());
+      break;
+    }
+    }
+    if (running_ && error != static_cast<long>(SystemCallError::kSuccess)) {
+      base::logError("Changing the workspaces failed with %ld.", error);
+      status_ = "Could not change the workspaces";
+      invalidate();
+    }
+  }
+
   base::Task stopMachine(bool restarting) {
     Work held(*this);
     closeSurface();
@@ -442,11 +543,18 @@ private:
     invalidate();
   }
 
-  // Opens the power menu, the dialog the power button raises, or the brightness slider. One surface
-  // at a time: a second request replaces what is showing rather than stacking.
+  // Opens the power menu, the dialog the power button raises, the brightness slider, the workspace
+  // menu or the rename dialog. One surface at a time: a second request replaces what is showing
+  // rather than stacking.
   base::Task openSurface(Surface kind) {
     Work held(*this);
+
+    // The surface showing is released by its own loops once they see it stop, and destroying it
+    // before then would leave them a dangling window.
     closeSurface();
+    while (surface_ && running_) {
+      co_await SurfaceReleased{*this};
+    }
     if (!running_) {
       co_return;
     }
@@ -462,47 +570,63 @@ private:
       width = Model::kBrightnessWidth;
       height = Model::kBrightnessHeight;
       title = "Brightness";
+    } else if (kind == Surface::Workspaces) {
+      width = Model::kWorkspacesWidth;
+      height = Model::workspacesHeight(model_.workspaces.size());
+      title = "Workspaces";
+    } else if (kind == Surface::Rename) {
+      width = Model::kRenameWidth;
+      height = Model::kRenameHeight;
+      title = "Rename Workspace";
     }
 
-    // The dialog is the panel's, which the compositor centers over the screen and frames; the menu
-    // and the slider are overlays the shell places and edges itself.
+    // The dialogs are the panel's, which the compositor centers over the screen and frames; the
+    // menus and the slider are overlays the shell places and edges itself.
+    auto dialog = kind == Surface::Dialog || kind == Surface::Rename;
     surface_ = std::make_unique<window::Window>(executor_);
-    auto opened = kind == Surface::Dialog ? co_await window_.openDialog(*surface_, title)
-                                          : co_await surface_->open(title, window::Role::kOverlay);
+    auto opened = dialog ? co_await window_.openDialog(*surface_, title)
+                         : co_await surface_->open(title, window::Role::kOverlay);
     if (!opened) {
       surface_.reset();
-      status_ = std::string("Could not open the ") +
-                (kind == Surface::Brightness ? "brightness control" : "power menu");
+      status_ = std::string("Could not open the ") + title;
       invalidate();
       co_return;
     }
 
-    // The power menu below its icon and right-aligned to it, and the brightness slider below its
-    // icon and centered on it. The compositor clamps the requested rectangle to the screen, so
-    // neither needs the screen size.
+    // The power menu below its icon and right-aligned to it, the brightness slider below its icon
+    // and centered on it, and the workspace menu below its button and left-aligned to it. The
+    // compositor clamps the requested rectangle to the screen, so none needs the screen size.
     int32_t x = 0;
     int32_t y = static_cast<int32_t>(kBarHeight);
-    if (const auto *node = tree_.find(kind == Surface::Menu ? "power" : "brightness")) {
-      x = static_cast<int32_t>(kind == Surface::Menu
-                                   ? node->bounds.x + node->bounds.width - width
+    const char *anchor = kind == Surface::Menu         ? "power"
+                         : kind == Surface::Workspaces ? "workspace"
+                                                       : "brightness";
+    if (const auto *node = tree_.find(anchor)) {
+      x = static_cast<int32_t>(kind == Surface::Menu ? node->bounds.x + node->bounds.width - width
+                               : kind == Surface::Workspaces
+                                   ? node->bounds.x
                                    : std::round(node->bounds.x + (node->bounds.width - width) / 2));
     }
 
-    auto sized = kind == Surface::Dialog
-                     ? co_await surface_->setSize(static_cast<uint32_t>(width),
-                                                  static_cast<uint32_t>(height))
-                     : co_await surface_->setGeometry(x, y, static_cast<uint32_t>(width),
-                                                      static_cast<uint32_t>(height));
+    auto sized = dialog ? co_await surface_->setSize(static_cast<uint32_t>(width),
+                                                     static_cast<uint32_t>(height))
+                        : co_await surface_->setGeometry(x, y, static_cast<uint32_t>(width),
+                                                         static_cast<uint32_t>(height));
     if (!sized) {
-      closeSurface();
+      // No loop has started to release it.
+      surface_->stop();
+      surface_->close();
+      surface_.reset();
+      releasedSurface();
       co_return;
     }
 
     surfaceKind_ = kind;
     surfaceTree_.update(surfaceView());
 
-    // The slider takes the keys at once, so the arrows move it without a click first.
-    if (kind == Surface::Brightness) {
+    // The slider and the name field take the keys at once, so the arrows move the one and typing
+    // goes into the other without a click first.
+    if (kind == Surface::Brightness || kind == Surface::Rename) {
       surfaceTree_.key(ui::Key::Tab);
     }
     surfaceDirty_ = true;
@@ -538,6 +662,10 @@ private:
       return model_.dialogView();
     case Surface::Brightness:
       return model_.brightnessView();
+    case Surface::Workspaces:
+      return model_.workspacesView();
+    case Surface::Rename:
+      return model_.renameView();
     case Surface::Menu:
       break;
     }
@@ -551,6 +679,20 @@ private:
       executor_.ready(std::exchange(surfaceWaiter_, {}));
     }
   }
+
+  // Wakes the openSurface calls waiting for the surface showing to go.
+  void releasedSurface() {
+    for (auto waiter : std::exchange(releaseWaiters_, {})) {
+      executor_.ready(waiter);
+    }
+  }
+
+  struct SurfaceReleased {
+    Application &app;
+    bool await_ready() const { return !app.surface_ || !app.running_; }
+    void await_suspend(std::coroutine_handle<> handle) { app.releaseWaiters_.push_back(handle); }
+    void await_resume() const {}
+  };
 
   struct SurfaceChanged {
     Application &app;
@@ -570,11 +712,11 @@ private:
 
       for (const auto &event : events) {
         // Losing focus dismisses a menu or the slider. A press elsewhere focuses that window, which
-        // the compositor decides and reports here. The dialog stays until it is answered or its
+        // the compositor decides and reports here. A dialog stays until it is answered or its
         // close button pressed, which is Cancel.
-        auto dismissed =
-            event.kind == window::Input::kClose ||
-            (event.kind == window::Input::kUnfocused && surfaceKind_ != Surface::Dialog);
+        auto dismissed = event.kind == window::Input::kClose ||
+                         (event.kind == window::Input::kUnfocused &&
+                          surfaceKind_ != Surface::Dialog && surfaceKind_ != Surface::Rename);
         if (dismissed) {
           closeSurface();
           co_return;
@@ -629,8 +771,8 @@ private:
         }
 
         // An overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
-        // would be an unbounded patch of the panel's color. The dialog has a frame.
-        if (surfaceKind_ != Surface::Dialog) {
+        // would be an unbounded patch of the panel's color. The dialogs have frames.
+        if (surfaceKind_ != Surface::Dialog && surfaceKind_ != Surface::Rename) {
           SkPaint outline;
           outline.setColor(drawing::opaque(colors.shadow));
           outline.setStyle(SkPaint::kStroke_Style);
@@ -667,6 +809,7 @@ private:
     if (surface_.get() == surface) {
       surface_->close();
       surface_.reset();
+      releasedSurface();
     }
   }
 
@@ -739,8 +882,10 @@ private:
         edge.setColor(drawing::opaque(colors.shadow));
         canvas.drawRect(
             SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale), edge);
-        if (!status_.empty() && configuration.width > 500) {
-          label(status_, 320, 19);
+        // After the Launch button, which the workspace name before the field moves along.
+        if (const auto *launch = tree_.find("launch");
+            launch && !status_.empty() && configuration.width > 500) {
+          label(status_, static_cast<int>(launch->bounds.x + launch->bounds.width) + 8, 19);
         }
       }
       window::Rectangle damage{0, 0, surface.width, surface.height};
@@ -786,12 +931,14 @@ private:
   std::coroutine_handle<> waiter_;
   base::Timer timer_;
 
-  // The menu or dialog, when one is showing. One at a time, both overlays: surfaces above the tiled
-  // windows that take no space. See services/windows.md.
+  // The menu, slider or dialog, when one is showing. One at a time: the menus and the slider are
+  // overlays, surfaces above the tiled windows that take no space, and the dialogs are the
+  // panel's. See services/windows.md.
   std::unique_ptr<window::Window> surface_;
   ui::Tree surfaceTree_;
   ui::Input surfaceInput_;
   std::coroutine_handle<> surfaceWaiter_;
+  std::vector<std::coroutine_handle<>> releaseWaiters_;
   Surface surfaceKind_ = Surface::Menu;
   bool surfaceDirty_ = true;
 

@@ -142,6 +142,14 @@ struct CompositionPass {
   gpuMicroseconds @5 :UInt32;
 }
 
+# A workspace as Compositor.workspaces lists it.
+struct WorkspaceInfo {
+  # Stays with the workspace for its life, unlike its position, which changes as others are made
+  # and deleted. Every other workspace call names one by this.
+  identifier @0 :UInt32;
+  name @1 :Text;
+}
+
 # Owns the display and decides what is on screen. See services/windows.md.
 interface Compositor {
   # Creates a window: one program's rectangle of the screen. It exists from this call and becomes
@@ -186,6 +194,28 @@ interface Compositor {
   # last change. Out-of-range values are clamped. kNoCall like brightness, and kInvalid for a
   # value that is not a number.
   setBrightness @5 (percent :Float64) -> ();
+
+  # The workspaces in order, and the identifier of the one shown. Answers at once when `since`
+  # differs from the current generation, and otherwise waits for a change to the names, the order
+  # or which is shown, as brightness does. Generations start at 1, so 0 reads the current list.
+  # Windows moving between workspaces are not changes. See services/windows.md, Workspaces.
+  workspaces @6 (since :UInt32)
+      -> (workspaces :List(WorkspaceInfo), shown :UInt32, generation :UInt32);
+
+  # Shows a workspace. kNotFound for an identifier no workspace has.
+  showWorkspace @7 (workspace :UInt32) -> ();
+
+  # Makes a workspace after the last and shows it. An empty name means "Workspace" and the lowest
+  # number no other workspace's name has. kInvalid for a name over 64 bytes, and kNoMemory once
+  # there are 32 workspaces.
+  createWorkspace @8 (name :Text) -> (workspace :UInt32);
+
+  # kNotFound for an unknown workspace, and kInvalid for an empty name or one over 64 bytes.
+  renameWorkspace @9 (workspace :UInt32, name :Text) -> ();
+
+  # Deletes a workspace. Its windows join the workspace before it, or after it for the first, and
+  # that one is shown if it was. kNotFound for an unknown workspace, and kInvalid for the only one.
+  deleteWorkspace @10 (workspace :UInt32) -> ();
 }
 
 interface Window {

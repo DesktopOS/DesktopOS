@@ -568,6 +568,20 @@ uint32_t Layout::remove(uint32_t window) {
 
 bool Layout::holds(uint32_t window) const { return root_ != nullptr && contains(*root_, window); }
 
+std::vector<uint32_t> Layout::windows() const {
+  std::vector<uint32_t> windows;
+  if (root_ == nullptr) {
+    return windows;
+  }
+
+  std::vector<const Node *> leaves;
+  collect(*root_, leaves);
+  for (const auto *leaf : leaves) {
+    windows.insert(windows.end(), leaf->windows.begin(), leaf->windows.end());
+  }
+  return windows;
+}
+
 std::vector<uint32_t> Layout::order() const {
   std::vector<uint32_t> order;
   if (root_ == nullptr) {

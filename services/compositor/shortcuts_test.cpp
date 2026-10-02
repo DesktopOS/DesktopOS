@@ -12,6 +12,7 @@
 namespace {
 
 using desktop::compositor::Command;
+using desktop::compositor::Modifier;
 using desktop::compositor::Shortcuts;
 
 constexpr uint16_t kLeftSuper = 72;
@@ -19,6 +20,8 @@ constexpr uint16_t kRightSuper = 73;
 constexpr uint16_t kA = 1;
 constexpr uint16_t kShift = 52;
 constexpr uint16_t kRightShift = 53;
+constexpr uint16_t kControl = 55;
+constexpr uint16_t kTwo = 29;
 constexpr uint16_t kLeft = 62;
 constexpr uint16_t kPageDown = 69;
 
@@ -47,9 +50,12 @@ void command(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t acti
 }
 
 Shortcuts make() {
-  Shortcuts shortcuts({kLeftSuper, kRightSuper}, {kShift, kRightShift});
-  shortcuts.bind(kPageDown, false, Command::kNextTab);
-  shortcuts.bind(kLeft, true, Command::kMoveLeft);
+  Shortcuts shortcuts({kLeftSuper, kRightSuper}, {kShift, kRightShift}, {kControl});
+  shortcuts.bind(kPageDown, Modifier::kNone, Command::kNextTab);
+  shortcuts.bind(kLeft, Modifier::kShift, Command::kMoveLeft);
+  shortcuts.bind(kLeft, Modifier::kControl, Command::kPreviousWorkspace);
+  shortcuts.bind(kLeft, Modifier::kShift | Modifier::kControl, Command::kCarryToPreviousWorkspace);
+  shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
   return shortcuts;
 }
 } // namespace
@@ -119,6 +125,25 @@ int main() {
     expect("Shift held first reaches windows", shortcuts, kShift, kPress, true);
     shortcuts.take(kLeftSuper, kPress);
     command("and still counts", shortcuts, kLeft, kPress, Command::kMoveLeft);
+  }
+  {
+    auto shortcuts = make();
+    shortcuts.take(kLeftSuper, kPress);
+    auto two = shortcuts.take(kTwo, kPress);
+    if (two.pass || two.command != Command::kShowWorkspace || two.argument != 1) {
+      printf("a bound key should give the argument it was bound with\n");
+      ++failures;
+    }
+    expect("Control under Super is kept", shortcuts, kControl, kPress, false);
+    command("a key bound with Control needs it", shortcuts, kLeft, kPress,
+            Command::kPreviousWorkspace);
+    shortcuts.take(kLeft, kRelease);
+    shortcuts.take(kShift, kPress);
+    command("and with Shift too, both", shortcuts, kLeft, kPress,
+            Command::kCarryToPreviousWorkspace);
+    shortcuts.take(kLeft, kRelease);
+    shortcuts.take(kControl, kRelease);
+    command("Shift alone gives Shift's", shortcuts, kLeft, kPress, Command::kMoveLeft);
   }
   return failures ? 1 : 0;
 }

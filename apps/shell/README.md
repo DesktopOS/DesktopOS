@@ -1,8 +1,8 @@
 # Desktop shell
 
 Production boots `Shell` with the environment configured in the root Meson file.
-The top bar is one row: an app-name field and a Launch button on the left, then a
-spacer, then a local-time clock, the brightness icon if the display has a backlight
+The top bar is one row: the shown workspace's name, an app-name field and a Launch
+button on the left, then a spacer, then a local-time clock, the brightness icon if the display has a backlight
 the system sets, the battery if there is one, and the power icon at the right edge. Nothing is positioned manually, which gives the icons hit
 testing; a row divides leftover width among zero-width children, and the spacer is
 the only one.
@@ -49,6 +49,23 @@ it charges, a bolt takes the percentage's place, and once it is full on mains po
 plug does; a battery on mains power that has stopped charging short of full still shows
 its percentage. A battery whose last full charge the firmware does not report is drawn
 as an empty outline, not as a flat battery.
+
+## Workspaces
+
+The first control on the bar is a button showing the name of the
+[workspace](../../services/windows.md#workspaces) shown, once the compositor has answered
+`Compositor.workspaces`, which the shell follows so the name changes with Super shortcuts too.
+Pressing it opens a menu below it: every workspace, the one shown marked with a bullet, then
+New Workspace, Rename… and Delete Workspace, which is disabled while there is only one.
+Choosing a workspace shows it, New Workspace makes one with a default name and shows it, and
+Delete Workspace deletes the one shown, its windows joining the workspace before it. Like the
+power menu, it is an overlay and closes when it loses focus.
+
+Rename… opens a dialog of the panel with the shown workspace's name in a field that has focus,
+and Rename, the default button, so Enter renames; it is disabled while the field is empty.
+Cancel and the close button leave the name alone. The shell asks the compositor for each
+change and shows what `Compositor.workspaces` then reports, so a refusal leaves the bar as it
+was, with a message beside the field.
 
 ## Brightness
 

@@ -18,6 +18,7 @@
 #include "seat.h"
 #include "shortcuts.h"
 #include "window-service.h"
+#include "workspaces.h"
 
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -354,27 +355,45 @@ private:
 // The window management shortcuts: Super with Page Down or Page Up steps through a stack's tabs,
 // Super with an arrow focuses the stack on that side, Super with Shift and an arrow moves a window
 // that way, Super+F enters and leaves focus mode, and Super+Space floats a window or puts it back.
-// See services/windows.md.
+// Super with a digit shows a workspace and with Shift sends a window there; with Control the arrows
+// go between workspaces. See services/windows.md.
 desktop::compositor::Shortcuts makeShortcuts() {
   using desktop::compositor::Command;
+  using desktop::compositor::Modifier;
   auto code = [](::Key key) { return static_cast<uint16_t>(key); };
 
   desktop::compositor::Shortcuts shortcuts({code(::Key::LEFT_SUPER), code(::Key::RIGHT_SUPER)},
-                                           {code(::Key::LEFT_SHIFT), code(::Key::RIGHT_SHIFT)});
-  shortcuts.bind(code(::Key::PAGE_DOWN), false, Command::kNextTab);
-  shortcuts.bind(code(::Key::PAGE_UP), false, Command::kPreviousTab);
-  shortcuts.bind(code(::Key::LEFT), true, Command::kMoveLeft);
-  shortcuts.bind(code(::Key::RIGHT), true, Command::kMoveRight);
-  shortcuts.bind(code(::Key::UP), true, Command::kMoveUp);
-  shortcuts.bind(code(::Key::DOWN), true, Command::kMoveDown);
-  shortcuts.bind(code(::Key::LEFT), false, Command::kFocusLeft);
-  shortcuts.bind(code(::Key::RIGHT), false, Command::kFocusRight);
-  shortcuts.bind(code(::Key::UP), false, Command::kFocusUp);
-  shortcuts.bind(code(::Key::DOWN), false, Command::kFocusDown);
-  shortcuts.bind(code(::Key::F), false, Command::kFocusMode);
-  shortcuts.bind(code(::Key::SPACE), false, Command::kFloat);
-  shortcuts.bind(code(::Key::ESCAPE), false, Command::kReleasePointer);
-  shortcuts.bind(code(::Key::ESCAPE), true, Command::kReleasePointer);
+                                           {code(::Key::LEFT_SHIFT), code(::Key::RIGHT_SHIFT)},
+                                           {code(::Key::LEFT_CONTROL), code(::Key::RIGHT_CONTROL)});
+  shortcuts.bind(code(::Key::PAGE_DOWN), Modifier::kNone, Command::kNextTab);
+  shortcuts.bind(code(::Key::PAGE_UP), Modifier::kNone, Command::kPreviousTab);
+  shortcuts.bind(code(::Key::LEFT), Modifier::kShift, Command::kMoveLeft);
+  shortcuts.bind(code(::Key::RIGHT), Modifier::kShift, Command::kMoveRight);
+  shortcuts.bind(code(::Key::UP), Modifier::kShift, Command::kMoveUp);
+  shortcuts.bind(code(::Key::DOWN), Modifier::kShift, Command::kMoveDown);
+  shortcuts.bind(code(::Key::LEFT), Modifier::kNone, Command::kFocusLeft);
+  shortcuts.bind(code(::Key::RIGHT), Modifier::kNone, Command::kFocusRight);
+  shortcuts.bind(code(::Key::UP), Modifier::kNone, Command::kFocusUp);
+  shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
+  shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFocusMode);
+  shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kFloat);
+  shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleasePointer);
+  shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleasePointer);
+
+  // The digits are consecutive in the Key enum, 1 to 9 for the first nine workspaces.
+  for (uint32_t position = 0; position < 9; ++position) {
+    auto digit = static_cast<uint16_t>(code(::Key::DIGIT1) + position);
+    shortcuts.bind(digit, Modifier::kNone, Command::kShowWorkspace, position);
+    shortcuts.bind(digit, Modifier::kShift, Command::kSendToWorkspace, position);
+  }
+  shortcuts.bind(code(::Key::LEFT), Modifier::kControl, Command::kPreviousWorkspace);
+  shortcuts.bind(code(::Key::RIGHT), Modifier::kControl, Command::kNextWorkspace);
+  shortcuts.bind(code(::Key::LEFT), Modifier::kShift | Modifier::kControl,
+                 Command::kCarryToPreviousWorkspace);
+  shortcuts.bind(code(::Key::RIGHT), Modifier::kShift | Modifier::kControl,
+                 Command::kCarryToNextWorkspace);
+  shortcuts.bind(code(::Key::D), Modifier::kControl, Command::kNewWorkspace);
+  shortcuts.bind(code(::Key::DELETE), Modifier::kControl, Command::kDeleteWorkspace);
   return shortcuts;
 }
 
@@ -494,7 +513,34 @@ public:
   bool relativePointerCaptured() const { return seat_.relativeOwner() != 0; }
 
   Scene &scene() { return scene_; }
-  Layout &layout() { return layout_; }
+
+  // The shown workspace's tree and floating layer. Only its windows are on screen, so these are
+  // what pointer gestures and most shortcuts act on.
+  Layout &layout() { return workspaces_.shown().layout; }
+  desktop::compositor::Floating &floating() { return workspaces_.shown().floating; }
+
+  const desktop::compositor::Workspaces &workspaces() const { return workspaces_; }
+
+  // Shows the workspace at a position and focuses what had focus there when it was left. The
+  // panel's dialogs come along, since they are modal to the panel, which every workspace shows.
+  // False for a position with no workspace.
+  bool showWorkspace(size_t position);
+
+  // Moves a window to the workspace at a position, with the window it is a dialog of and every
+  // dialog of that, and shows that workspace if `follow`. False for the panel's dialogs, a window
+  // in no workspace, or one already there.
+  bool sendWindow(uint32_t window, size_t position, bool follow);
+
+  // Makes a workspace after the last, without showing it, and returns its position: count() when
+  // the name is too long or there are already as many as there may be.
+  size_t createWorkspace(std::string_view name);
+  bool renameWorkspace(size_t position, std::string_view name);
+
+  // Deletes a workspace, giving its windows to the one before it. False for the only one.
+  bool deleteWorkspace(size_t position);
+
+  // Answers `context` with the workspaces once their generation differs from the one asked about.
+  void workspaces(desktop::rpc::Compositor::WorkspacesContext context);
 
   Rectangle hold(int32_t x, int32_t y, uint32_t width, uint32_t height) const;
 
@@ -529,8 +575,8 @@ public:
   // window no longer shown passes focus to `successor`; see Seat::place.
   void arrange(uint32_t successor = 0);
 
-  // Carries out a window management shortcut.
-  void command(desktop::compositor::Command command);
+  // Carries out a window management shortcut, with the argument it was bound with.
+  void command(desktop::compositor::Command command, uint32_t argument = 0);
 
   // A rectangle in the logical units of the area below the panel, as output pixels.
   Rectangle onScreen(const Rectangle &area) const;
@@ -698,7 +744,7 @@ private:
     // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
 
-    // While it is a hidden tab, the earliest a pass may carry its next commit.
+    // While it is hidden, the earliest a pass may carry its next commit.
     uint64_t hiddenDue = 0;
 
     // The frame size it floats at, in logical units, or zero for half the screen's.
@@ -710,7 +756,8 @@ private:
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
-  // kHiddenInterval for a hidden tab, with a wakeup armed for one held back.
+  // kHiddenInterval for one hidden, as a tab behind another or in a workspace not shown, with a
+  // wakeup armed for one held back.
   bool carries(Entry &entry, uint64_t now);
   desktop::base::Task wakeHidden(uint64_t due);
 
@@ -773,10 +820,10 @@ private:
   const Overlay *overlayFor(uint32_t identifier) const;
 
   Scene scene_;
-  Layout layout_;
 
-  // Windows out of the tree, placed by hand above it. See services/windows.md.
-  desktop::compositor::Floating floating_;
+  // Every window with a frame, in the tree or floating in one of these, and which is shown. See
+  // services/windows.md, Workspaces.
+  desktop::compositor::Workspaces workspaces_;
   Seat seat_;
   std::vector<Entry> windows_;
   std::vector<Overlay> overlays_;
@@ -858,6 +905,23 @@ private:
     uint32_t since = 0;
   };
   std::vector<BrightnessWait> brightnessWaits_;
+
+  // Compositor.workspaces calls waiting for a change.
+  struct WorkspacesWait {
+    desktop::rpc::Compositor::WorkspacesContext context;
+    uint32_t since = 0;
+  };
+  std::vector<WorkspacesWait> workspacesWaits_;
+
+  // Answers the workspace waits that are behind.
+  void answerWorkspaces();
+
+  // The window to focus in a workspace being shown: the one focused when it was left if it is still
+  // there, else the floating window on top, else the newest stack's. Zero for an empty workspace.
+  uint32_t focusIn(desktop::compositor::Workspace &workspace);
+
+  // The window a window is a dialog of, and so on up, or the window itself if it is not a dialog.
+  uint32_t rootOf(uint32_t window);
 
   // The frame state currently drawn, compared against the Seat's so a pointer report that crosses
   // no button redraws no caption.
@@ -979,17 +1043,18 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   if (parent) {
     // A dialog starts at a small size centered over its parent, which setSize changes once its
     // client has measured its content. A dialog of the panel is centered over the screen.
+    // It joins its parent's workspace, shown or not; the panel's joins the one shown.
     windows_.back().parent = parent;
-    Rectangle over{0, 0, layout_.width(), layout_.height()};
-    if (layout_.holds(parent)) {
-      over = layout_.areaOf(parent);
-    } else if (floating_.holds(parent)) {
-      over = floating_.areaOf(parent);
+    Rectangle over{0, 0, layout().width(), layout().height()};
+    auto *home = &workspaces_.shown();
+    if (auto *holding = workspaces_.holding(parent)) {
+      home = holding;
+      over = holding->areaOf(parent);
     }
     auto width = std::min(kDialogStartWidth, over.width);
     auto height = std::min(kDialogStartHeight, over.height);
-    floating_.add(identifier, {over.x + (over.width - width) / 2,
-                               over.y + (over.height - height) / 2, width, height});
+    home->floating.add(identifier, {over.x + (over.width - width) / 2,
+                                    over.y + (over.height - height) / 2, width, height});
   } else if (panel) {
     panel_ = identifier;
   } else if (overlay) {
@@ -998,8 +1063,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // first frame needs somewhere to go.
     overlays_.push_back(Overlay{identifier, {0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
-    // A tab of the stack being typed at, so opening a window moves nothing else.
-    layout_.add(identifier, seat_.focus());
+    // A tab of the stack being typed at, so opening a window moves nothing else. Always in the
+    // workspace shown, which is where it is being typed.
+    layout().add(identifier, seat_.focus());
   }
   arrange(identifier);
 
@@ -1026,13 +1092,11 @@ void Screen::reap() {
     std::erase_if(overlays_,
                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
 
-    // Harmless for an overlay or the panel, which the layout never holds; removing an absent entry
-    // is a no-op. A tab that closed leaves its stack showing another, which takes focus if it
-    // had it.
-    if (auto shown = layout_.remove(identifier)) {
+    // Harmless for an overlay or the panel, which no workspace holds. A tab that closed leaves its
+    // stack showing another, which takes focus if it had it.
+    if (auto shown = workspaces_.forget(identifier)) {
       successor = shown;
     }
-    floating_.remove(identifier);
     scene_.forget(identifier);
     entry = windows_.erase(entry);
   }
@@ -1129,7 +1193,7 @@ void Screen::recursor() {
   } else if (desktop::compositor::resizes(part)) {
     // Every edge of a floating window moves; a tiled window's only where it is a divider.
     name = desktop::compositor::cursorFor(
-        floating_.holds(seat_.under()) ? part : layout_.reach(seat_.under(), part));
+        floating().holds(seat_.under()) ? part : layout().reach(seat_.under(), part));
   } else {
     name = desktop::compositor::cursorFor(part);
   }
@@ -1189,16 +1253,16 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   if (gesture.dragged) {
     auto x = logicalPoint(gesture.x, scale_);
     auto y = logicalPoint(gesture.y, scale_) - (panel_ ? static_cast<int32_t>(kPanelHeight) : 0);
-    if (floating_.holds(gesture.window)) {
-      floating_.stretch(gesture.window, gesture.grip, x, y);
+    if (floating().holds(gesture.window)) {
+      floating().stretch(gesture.window, gesture.grip, x, y);
     } else {
-      layout_.divide(gesture.window, gesture.grip, x, y);
+      layout().divide(gesture.window, gesture.grip, x, y);
     }
     arrange();
   }
 
   // Pressing a floating window brings it to the top.
-  if (floating_.raise(seat_.focus())) {
+  if (floating().raise(seat_.focus())) {
     arrange();
   }
 
@@ -1209,14 +1273,14 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     auto reserved = panel_ ? static_cast<int32_t>(kPanelHeight) : 0;
     auto x = logicalPoint(gesture.x, scale_);
     auto y = logicalPoint(gesture.y, scale_) - reserved;
-    auto drop = layout_.dropAt(gesture.window, x, y);
-    auto floating = floating_.holds(gesture.window);
+    auto drop = layout().dropAt(gesture.window, x, y);
+    auto floating = this->floating().holds(gesture.window);
 
     Rectangle hint;
     if (floating) {
       if (gesture.moving) {
-        floating_.move(gesture.window, logicalPoint(gesture.left, scale_),
-                       logicalPoint(gesture.top, scale_) - reserved);
+        this->floating().move(gesture.window, logicalPoint(gesture.left, scale_),
+                              logicalPoint(gesture.top, scale_) - reserved);
         arrange();
       }
       if (drop.into && !isDialog(gesture.window)) {
@@ -1246,8 +1310,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       if (confirmed && onGpu()) {
         // The granted destination can differ from the preview when the tree is rearranged or a
         // floating rectangle is clamped. Confirm the actual placement, without keeping an image.
-        auto area = floating_.holds(gesture.window) ? floating_.areaOf(gesture.window)
-                                                    : layout_.areaOf(gesture.window);
+        auto area = workspaces_.shown().areaOf(gesture.window);
         scene_.confirmDrop(onScreen(area), monotonicNow());
       }
     }
@@ -1256,7 +1319,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 
   // The pressed tab already has focus; showing it is what remains.
   if (gesture.selected) {
-    layout_.select(gesture.selected);
+    layout().select(gesture.selected);
     arrange(gesture.selected);
   }
 
@@ -1286,7 +1349,7 @@ void Screen::key(uint16_t code, uint8_t action) {
 
   auto shortcut = shortcuts_.take(code, action);
   if (!shortcut.pass) {
-    command(shortcut.command);
+    command(shortcut.command, shortcut.argument);
     return;
   }
 
@@ -1295,7 +1358,7 @@ void Screen::key(uint16_t code, uint8_t action) {
   deliver(deliveries);
 }
 
-void Screen::command(desktop::compositor::Command command) {
+void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   using desktop::compositor::Command;
   using desktop::compositor::Side;
 
@@ -1329,12 +1392,12 @@ void Screen::command(desktop::compositor::Command command) {
 
   case Command::kNextTab:
   case Command::kPreviousTab: {
-    auto next = layout_.neighbor(focused, command == Command::kNextTab);
+    auto next = layout().neighbor(focused, command == Command::kNextTab);
     if (next == 0 || next == focused) {
       return;
     }
 
-    layout_.select(next);
+    layout().select(next);
     arrange(next);
     focus(next);
     return;
@@ -1345,7 +1408,7 @@ void Screen::command(desktop::compositor::Command command) {
   case Command::kMoveUp:
   case Command::kMoveDown:
     // The window keeps focus: it is shown wherever it went.
-    if (layout_.move(focused, sideOf(command))) {
+    if (layout().move(focused, sideOf(command))) {
       arrange(focused);
     }
     return;
@@ -1355,13 +1418,13 @@ void Screen::command(desktop::compositor::Command command) {
   case Command::kFocusUp:
   case Command::kFocusDown: {
     // The stack across may be one focus mode hides, so focusing it leaves the mode.
-    auto across = layout_.adjacent(focused, sideOf(command));
+    auto across = layout().adjacent(focused, sideOf(command));
     if (across == 0) {
       return;
     }
 
-    if (layout_.zoomed()) {
-      layout_.zoom(0);
+    if (layout().zoomed()) {
+      layout().zoom(0);
       arrange();
     }
     focus(across);
@@ -1369,7 +1432,7 @@ void Screen::command(desktop::compositor::Command command) {
   }
 
   case Command::kFocusMode:
-    layout_.zoom(layout_.zoomed() ? 0 : focused);
+    layout().zoom(layout().zoomed() ? 0 : focused);
     arrange(focused);
     return;
 
@@ -1379,22 +1442,226 @@ void Screen::command(desktop::compositor::Command command) {
     if (const auto *entry = entryFor(focused); entry && entry->parent) {
       return;
     }
-    if (floating_.holds(focused)) {
-      auto area = floating_.areaOf(focused);
+    if (floating().holds(focused)) {
+      auto area = floating().areaOf(focused);
       desktop::compositor::Drop drop;
-      drop.beside = layout_.at(static_cast<int32_t>(area.x + area.width / 2),
-                               static_cast<int32_t>(area.y + area.height / 2));
+      drop.beside = layout().at(static_cast<int32_t>(area.x + area.width / 2),
+                                static_cast<int32_t>(area.y + area.height / 2));
       drop.into = true;
       toTiled(focused, drop);
-    } else if (layout_.holds(focused)) {
-      auto area = layout_.areaOf(focused);
+    } else if (layout().holds(focused)) {
+      auto area = layout().areaOf(focused);
       auto around = floatAround(focused, static_cast<int32_t>(area.x + area.width / 2), 0);
       around.y = area.y + (area.height > around.height ? (area.height - around.height) / 2 : 0);
       toFloating(focused, around);
     }
     return;
   }
+
+  // The position after the last makes a workspace, so a window can be sent to a new one.
+  case Command::kShowWorkspace:
+    if (argument == workspaces_.count()) {
+      createWorkspace({});
+    }
+    showWorkspace(argument);
+    return;
+
+  case Command::kSendToWorkspace:
+    if (!workspaces_.holding(focused) || rootOf(focused) == panel_) {
+      return;
+    }
+    if (argument == workspaces_.count()) {
+      createWorkspace({});
+    }
+    sendWindow(focused, argument, false);
+    return;
+
+  case Command::kPreviousWorkspace:
+  case Command::kNextWorkspace:
+  case Command::kCarryToPreviousWorkspace:
+  case Command::kCarryToNextWorkspace: {
+    auto forward = command == Command::kNextWorkspace || command == Command::kCarryToNextWorkspace;
+    auto position = workspaces_.position();
+    if (forward ? position + 1 >= workspaces_.count() : position == 0) {
+      return;
+    }
+    position = forward ? position + 1 : position - 1;
+    if (command == Command::kPreviousWorkspace || command == Command::kNextWorkspace) {
+      showWorkspace(position);
+    } else if (!sendWindow(focused, position, true)) {
+      showWorkspace(position);
+    }
+    return;
   }
+
+  case Command::kNewWorkspace:
+    showWorkspace(createWorkspace({}));
+    return;
+
+  case Command::kDeleteWorkspace:
+    deleteWorkspace(workspaces_.position());
+    return;
+  }
+}
+
+uint32_t Screen::rootOf(uint32_t window) {
+  // Bounded by the number of windows, so a cycle, which createWindow cannot make, cannot hang it.
+  for (size_t steps = 0; steps < windows_.size(); ++steps) {
+    const auto *entry = entryFor(window);
+    if (entry == nullptr || entry->parent == 0 || entryFor(entry->parent) == nullptr) {
+      break;
+    }
+    window = entry->parent;
+  }
+  return window;
+}
+
+uint32_t Screen::focusIn(desktop::compositor::Workspace &workspace) {
+  if (workspace.holds(workspace.focus)) {
+    return workspace.focus;
+  }
+  if (auto floating = workspace.floating.order(); !floating.empty()) {
+    return floating.back();
+  }
+  auto stacks = workspace.layout.order();
+  return stacks.empty() ? 0 : stacks.back();
+}
+
+bool Screen::showWorkspace(size_t position) {
+  if (position >= workspaces_.count()) {
+    return false;
+  }
+  if (position == workspaces_.position()) {
+    return true;
+  }
+
+  if (auto &leaving = workspaces_.shown(); leaving.holds(seat_.focus())) {
+    leaving.focus = seat_.focus();
+  }
+  workspaces_.show(position);
+  auto &shown = workspaces_.shown();
+
+  // The panel's dialogs follow, without taking the focus the workspace had.
+  auto remembered = shown.focus;
+  for (const auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    if (entry.parent && panel_ && rootOf(identifier) == panel_ && !shown.holds(identifier)) {
+      uint32_t successor = 0;
+      workspaces_.send(identifier, position, successor);
+    }
+  }
+  shown.focus = remembered;
+
+  // A drag in progress ends, since its window is no longer on screen; see Seat::place.
+  scene_.hint({}, 0);
+  auto next = focusIn(shown);
+  arrange(next);
+  if (next) {
+    focus(next);
+  }
+  answerWorkspaces();
+  wake();
+  return true;
+}
+
+bool Screen::sendWindow(uint32_t window, size_t position, bool follow) {
+  auto root = rootOf(window);
+  const auto *from = workspaces_.holding(root);
+  if (from == nullptr || position >= workspaces_.count() || from == &workspaces_.all()[position]) {
+    return false;
+  }
+
+  // The root first, so it is the one placed beside the focus there, then its dialogs.
+  uint32_t successor = 0;
+  workspaces_.send(root, position, successor);
+  for (const auto &entry : windows_) {
+    auto identifier = entry.service->identifier();
+    if (identifier != root && rootOf(identifier) == root) {
+      uint32_t ignored = 0;
+      workspaces_.send(identifier, position, ignored);
+    }
+  }
+  workspaces_.at(position).focus = root;
+
+  if (follow) {
+    showWorkspace(position);
+    return true;
+  }
+
+  // What the window left behind takes focus: the tab its stack now shows, or else what the
+  // workspace would focus if it were shown again.
+  if (!successor || !workspaces_.visible(successor)) {
+    successor = focusIn(workspaces_.shown());
+  }
+  arrange(successor);
+  if (successor) {
+    focus(successor);
+  }
+  wake();
+  return true;
+}
+
+size_t Screen::createWorkspace(std::string_view name) {
+  auto position = workspaces_.create(name);
+  if (position < workspaces_.count()) {
+    answerWorkspaces();
+  }
+  return position;
+}
+
+bool Screen::renameWorkspace(size_t position, std::string_view name) {
+  if (!workspaces_.rename(position, name)) {
+    return false;
+  }
+  answerWorkspaces();
+  return true;
+}
+
+bool Screen::deleteWorkspace(size_t position) {
+  auto focused = seat_.focus();
+  if (!workspaces_.erase(position)) {
+    return false;
+  }
+
+  // The windows that came over join the stack focused there as tabs. The one being typed at, if it
+  // came, stays shown rather than hiding behind the newest of them.
+  if (layout().holds(focused)) {
+    layout().select(focused);
+  }
+  auto next = workspaces_.visible(focused) ? focused : focusIn(workspaces_.shown());
+  arrange(next);
+  if (next) {
+    focus(next);
+  }
+  answerWorkspaces();
+  wake();
+  return true;
+}
+
+void Screen::workspaces(desktop::rpc::Compositor::WorkspacesContext context) {
+  auto since = context.params().getSince();
+  workspacesWaits_.push_back({std::move(context), since});
+  answerWorkspaces();
+}
+
+void Screen::answerWorkspaces() {
+  auto generation = workspaces_.generation();
+  std::erase_if(workspacesWaits_, [this, generation](WorkspacesWait &wait) {
+    if (wait.since == generation) {
+      return false;
+    }
+    auto results = wait.context.results();
+    const auto &all = workspaces_.all();
+    auto list = results.initWorkspaces(static_cast<unsigned>(all.size()));
+    for (unsigned index = 0; index < list.size(); ++index) {
+      list[index].setIdentifier(all[index].identifier);
+      list[index].setName(all[index].name.c_str());
+    }
+    results.setShown(workspaces_.shown().identifier);
+    results.setGeneration(generation);
+    wait.context.reply();
+    return true;
+  });
 }
 
 uint32_t Screen::dialogOf(uint32_t window) {
@@ -1418,7 +1685,8 @@ void Screen::focus(uint32_t window) {
   if (auto dialog = dialogOf(window)) {
     window = dialog;
   }
-  if (floating_.raise(window)) {
+  if (auto *workspace = workspaces_.holding(window);
+      workspace && workspace->floating.raise(window)) {
     arrange();
   }
 
@@ -1440,20 +1708,23 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
   constexpr auto kBorder = Frame::kRing * Frame::kRings;
   auto frameWidth = std::max(width + 2 * kBorder, Frame::kMinimumWidth);
   auto frameHeight = std::max(height + 2 * kBorder + Frame::kCaptionHeight, Frame::kMinimumHeight);
-  frameWidth = std::min(frameWidth, std::max(layout_.width(), Frame::kMinimumWidth));
-  frameHeight = std::min(frameHeight, std::max(layout_.height(), Frame::kMinimumHeight));
+  frameWidth = std::min(frameWidth, std::max(layout().width(), Frame::kMinimumWidth));
+  frameHeight = std::min(frameHeight, std::max(layout().height(), Frame::kMinimumHeight));
   entry->preferredWidth = frameWidth;
   entry->preferredHeight = frameHeight;
 
-  if (floating_.holds(window)) {
-    auto area = floating_.areaOf(window);
+  // In whichever workspace holds it, shown or not.
+  auto *workspace = workspaces_.holding(window);
+  if (workspace && workspace->floating.holds(window)) {
+    auto &floating = workspace->floating;
+    auto area = floating.areaOf(window);
     auto middleX = static_cast<int64_t>(area.x) + area.width / 2;
     auto middleY = static_cast<int64_t>(area.y) + area.height / 2;
-    floating_.reshape(window,
-                      {static_cast<uint32_t>(std::max<int64_t>(0, middleX - frameWidth / 2)),
-                       static_cast<uint32_t>(std::max<int64_t>(0, middleY - frameHeight / 2)),
-                       frameWidth, frameHeight});
-    auto granted = floating_.areaOf(window);
+    floating.reshape(window,
+                     {static_cast<uint32_t>(std::max<int64_t>(0, middleX - frameWidth / 2)),
+                      static_cast<uint32_t>(std::max<int64_t>(0, middleY - frameHeight / 2)),
+                      frameWidth, frameHeight});
+    auto granted = floating.areaOf(window);
     frameWidth = granted.width;
     frameHeight = granted.height;
     arrange();
@@ -1472,8 +1743,8 @@ Rectangle Screen::onScreen(const Rectangle &area) const {
 }
 
 Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
-  auto width = std::max(layout_.width() / 2, desktop::compositor::Frame::kMinimumWidth);
-  auto height = std::max(layout_.height() / 2, desktop::compositor::Frame::kMinimumHeight);
+  auto width = std::max(layout().width() / 2, desktop::compositor::Frame::kMinimumWidth);
+  auto height = std::max(layout().height() / 2, desktop::compositor::Frame::kMinimumHeight);
   if (const auto *entry = entryFor(window); entry && entry->preferredWidth) {
     width = entry->preferredWidth;
     height = entry->preferredHeight;
@@ -1485,16 +1756,16 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
 }
 
 void Screen::toFloating(uint32_t window, const Rectangle &area) {
-  layout_.remove(window);
-  floating_.add(window, area);
+  layout().remove(window);
+  floating().add(window, area);
   arrange(window);
   focus(window);
 }
 
 void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
-  floating_.remove(window);
-  if (!layout_.drop(window, drop)) {
-    layout_.add(window, drop.beside);
+  floating().remove(window);
+  if (!layout().drop(window, drop)) {
+    layout().add(window, drop.beside);
   }
   arrange(window);
   focus(window);
@@ -1505,8 +1776,7 @@ void Screen::arrange(uint32_t successor) {
   auto width = desktop::compositor::logicalFor(scene_.output().width, scale_);
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
   auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
-  layout_.resize(width, height - reserved);
-  floating_.resize(width, height - reserved);
+  workspaces_.resize(width, height - reserved);
 
   // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized
   // display.
@@ -1517,8 +1787,9 @@ void Screen::arrange(uint32_t successor) {
 
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
-    auto tiled = layout_.holds(identifier);
-    auto area = tiled ? layout_.areaOf(identifier) : floating_.areaOf(identifier);
+    auto *workspace = workspaces_.holding(identifier);
+    auto tiled = workspace && workspace->layout.holds(identifier);
+    auto area = workspace ? workspace->areaOf(identifier) : Rectangle{};
     area.y += reserved;
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
@@ -1544,9 +1815,9 @@ void Screen::arrange(uint32_t successor) {
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
                                desktop::compositor::logicalFor(content.height, scale_), scale_);
 
-    // A tab not shown is in neither the scene nor the seat: it is not drawn, and the pointer cannot
-    // reach it.
-    if (tiled && !layout_.shown(identifier)) {
+    // A tab not shown, or a window in a workspace not shown, is in neither the scene nor the seat:
+    // it is not drawn, and the pointer cannot reach it.
+    if (workspace && !workspaces_.visible(identifier)) {
       scene_.place(identifier, {}, {});
       continue;
     }
@@ -1557,7 +1828,7 @@ void Screen::arrange(uint32_t successor) {
                                                             : Scene::Surface::kFlat;
     scene_.place(identifier, frame, content, surface,
                  surface == Scene::Surface::kDialog ? entry.parent : 0);
-    auto tabs = tiled ? layout_.tabs(identifier) : std::vector<uint32_t>{};
+    auto tabs = tiled ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
     }
@@ -1574,7 +1845,7 @@ void Screen::arrange(uint32_t successor) {
       std::rotate(found, found + 1, placements.end());
     }
   };
-  for (auto window : floating_.order()) {
+  for (auto window : floating().order()) {
     toTop(window);
   }
 
@@ -1611,7 +1882,9 @@ void Screen::redecorate() {
     chrome.tab = identifier == drawn_.window ? drawn_.tab : 0;
 
     // A stack's caption names every window in it.
-    if (auto tabs = layout_.tabs(identifier); tabs.size() > 1) {
+    const auto *workspace = workspaces_.holding(identifier);
+    if (auto tabs = workspace ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
+        tabs.size() > 1) {
       for (uint32_t index = 0; index < tabs.size(); ++index) {
         const auto *other = entryFor(tabs[index]);
         chrome.tabs.push_back(other ? other->service->title() : std::string());
@@ -1730,8 +2003,6 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
 
   scene_.attach({width, height, scale_}, title_.get(), windowIcons_.get(), appearance_.colors);
   seat_.attach(width, height, scale_);
-  layout_.resize(desktop::compositor::logicalFor(width, scale_),
-                 desktop::compositor::logicalFor(height, scale_));
   arrange();
 
   return true;
@@ -1938,6 +2209,9 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
   std::erase_if(brightnessWaits_, [&caller](const BrightnessWait &wait) {
     return wait.context.replyTarget().server == &caller;
   });
+  std::erase_if(workspacesWaits_, [&caller](const WorkspacesWait &wait) {
+    return wait.context.replyTarget().server == &caller;
+  });
 }
 
 desktop::base::Task Screen::present() {
@@ -2066,7 +2340,8 @@ desktop::base::Task Screen::present() {
 
 bool Screen::carries(Entry &entry, uint64_t now) {
   auto identifier = entry.service->identifier();
-  if (!layout_.holds(identifier) || layout_.shown(identifier) || !entry.service->waiting()) {
+  if (!workspaces_.holding(identifier) || workspaces_.visible(identifier) ||
+      !entry.service->waiting()) {
     return true;
   }
 
@@ -2526,12 +2801,75 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled workspaces(WorkspacesContext context) override {
+    screen_.workspaces(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled showWorkspace(ShowWorkspaceContext context) override {
+    if (!screen_.showWorkspace(position(context.params().getWorkspace()))) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled createWorkspace(CreateWorkspaceContext context) override {
+    auto name = std::string_view(context.params().getName().cStr());
+    if (name.size() > desktop::compositor::Workspaces::kMaximumName) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    auto made = screen_.createWorkspace(name);
+    if (made >= screen_.workspaces().count()) {
+      context.fail(desktop::SystemCallError::kNoMemory);
+      co_return;
+    }
+    screen_.showWorkspace(made);
+    context.results().setWorkspace(screen_.workspaces().all()[made].identifier);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled renameWorkspace(RenameWorkspaceContext context) override {
+    auto found = position(context.params().getWorkspace());
+    auto name = std::string_view(context.params().getName().cStr());
+    if (found >= screen_.workspaces().count()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!screen_.renameWorkspace(found, name)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled deleteWorkspace(DeleteWorkspaceContext context) override {
+    auto found = position(context.params().getWorkspace());
+    if (found >= screen_.workspaces().count()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    if (!screen_.deleteWorkspace(found)) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
   }
 
 private:
+  // The position of the workspace an identifier names, or the count when none does.
+  size_t position(uint32_t identifier) const { return screen_.workspaces().find(identifier); }
+
   Screen &screen_;
   DisplaySettings &settings_;
 };

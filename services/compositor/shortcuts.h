@@ -38,29 +38,57 @@ enum class Command {
 
   // Float the focused window, or put a floating one back in the tree.
   kFloat,
+
+  // End relative pointer capture.
   kReleasePointer,
+
+  // Show the workspace at a position, or send the focused window there, counted from zero; the
+  // position after the last makes a new workspace. See Shortcut::argument.
+  kShowWorkspace,
+  kSendToWorkspace,
+
+  // Show the workspace before or after the one shown, or take the focused window there and show it.
+  kPreviousWorkspace,
+  kNextWorkspace,
+  kCarryToPreviousWorkspace,
+  kCarryToNextWorkspace,
+
+  // Make a workspace after the last and show it, or delete the one shown.
+  kNewWorkspace,
+  kDeleteWorkspace,
 };
 
-// What one key event does: whether windows see it, and the command it gives, if any.
+// What one key event does: whether windows see it, and the command it gives, if any, with the
+// argument it was bound with.
 struct Shortcut {
   bool pass = true;
   Command command = Command::kNone;
+  uint32_t argument = 0;
+};
+
+// The modifiers a binding needs besides Super, combined with |. A binding matches only with exactly
+// these held, so one with Shift does not answer while Control is held too.
+struct Modifier {
+  static constexpr uint8_t kNone = 0;
+  static constexpr uint8_t kShift = 1;
+  static constexpr uint8_t kControl = 2;
 };
 
 // Decides which keys are the compositor's, the Super keys and every key pressed while one is held,
 // and what they ask for.
 //
 // Pure policy, like Idle: key codes are the Key ordinals from drivers/keyboard.capnp, and the
-// caller names which of them are Super and Shift, so this is tested on the build machine without
-// the schema.
+// caller names which of them are Super, Shift and Control, so this is tested on the build machine
+// without the schema.
 class Shortcuts {
 public:
-  Shortcuts(std::vector<uint16_t> super, std::vector<uint16_t> shift)
-      : super_(std::move(super)), shift_(std::move(shift)) {}
+  Shortcuts(std::vector<uint16_t> super, std::vector<uint16_t> shift,
+            std::vector<uint16_t> control = {})
+      : super_(std::move(super)), shift_(std::move(shift)), control_(std::move(control)) {}
 
-  // Makes Super with `code`, and Shift if `shifted`, give `command`.
-  void bind(uint16_t code, bool shifted, Command command) {
-    bindings_.push_back({code, shifted, command});
+  // Makes Super with `code` and exactly `modifiers` give `command`, with `argument`.
+  void bind(uint16_t code, uint8_t modifiers, Command command, uint32_t argument = 0) {
+    bindings_.push_back({code, modifiers, command, argument});
   }
 
   // One key event. `action` is the KeyAction ordinal: release (0), press (1) or repeat (2).
@@ -68,16 +96,11 @@ public:
   // A key pressed while Super is held is kept with its repeats and release, even if Super comes up
   // first, so no window sees half of a keystroke. A key held since before Super went down was seen
   // by its window and is released to it normally. A press or repeat of a bound key gives its
-  // command; Shift counts whether or not a window saw it go down.
+  // command; Shift and Control count whether or not a window saw them go down.
   Shortcut take(uint16_t code, uint8_t action) {
     auto release = action == 0;
-    if (std::ranges::contains(shift_, code)) {
-      if (release) {
-        std::erase(shifts_, code);
-      } else if (!std::ranges::contains(shifts_, code)) {
-        shifts_.push_back(code);
-      }
-    }
+    track(shift_, shifts_, code, release);
+    track(control_, controls_, code, release);
 
     if (std::ranges::contains(super_, code)) {
       if (release) {
@@ -93,12 +116,12 @@ public:
         std::erase(taken_, code);
         return {false};
       }
-      return {false, commandFor(code)};
+      return bound(code);
     }
 
     if ((action == 1) && !down_.empty()) {
       taken_.push_back(code);
-      return {false, commandFor(code)};
+      return bound(code);
     }
 
     return {};
@@ -110,27 +133,46 @@ public:
 private:
   struct Binding {
     uint16_t code;
-    bool shifted;
+    uint8_t modifiers;
     Command command;
+    uint32_t argument;
   };
 
-  Command commandFor(uint16_t code) const {
-    auto shifted = !shifts_.empty();
+  // Keeps `held` to the keys of `kind` that are down.
+  static void track(const std::vector<uint16_t> &kind, std::vector<uint16_t> &held, uint16_t code,
+                    bool release) {
+    if (!std::ranges::contains(kind, code)) {
+      return;
+    }
+    if (release) {
+      std::erase(held, code);
+    } else if (!std::ranges::contains(held, code)) {
+      held.push_back(code);
+    }
+  }
+
+  // A kept key's command, for the modifiers held now.
+  Shortcut bound(uint16_t code) const {
+    uint8_t modifiers = (shifts_.empty() ? Modifier::kNone : Modifier::kShift) |
+                        (controls_.empty() ? Modifier::kNone : Modifier::kControl);
     for (const auto &binding : bindings_) {
-      if (binding.code == code && binding.shifted == shifted) {
-        return binding.command;
+      if (binding.code == code && binding.modifiers == modifiers) {
+        return {false, binding.command, binding.argument};
       }
     }
-    return Command::kNone;
+    return {false};
   }
 
   std::vector<uint16_t> super_;
   std::vector<uint16_t> shift_;
+  std::vector<uint16_t> control_;
   std::vector<Binding> bindings_;
 
-  // The Super and Shift keys held, and the keys pressed while Super was, until they are released.
+  // The Super, Shift and Control keys held, and the keys pressed while Super was, until they are
+  // released.
   std::vector<uint16_t> down_;
   std::vector<uint16_t> shifts_;
+  std::vector<uint16_t> controls_;
   std::vector<uint16_t> taken_;
 };
 } // namespace desktop::compositor

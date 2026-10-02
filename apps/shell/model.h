@@ -4,11 +4,12 @@
 #include <ctime>
 #include <string>
 #include <ui/controls.h>
+#include <vector>
 
 namespace desktop::shell {
 
-// What the bar and the surfaces it opens are made of: the power menu, the power button's dialog and
-// the brightness slider.
+// What the bar and the surfaces it opens are made of: the power menu, the power button's dialog,
+// the brightness slider, and the workspace menu with its rename dialog.
 //
 // One class rather than four, because the views share the state they are drawn from: what the power
 // menu offers and what the dialog offers are the same two actions, the battery the bar draws is the
@@ -25,6 +26,24 @@ public:
   std::function<void()> dismiss;
   std::function<void()> brightnessMenu;
   std::function<void()> brightened;
+  std::function<void()> workspaceMenu;
+  std::function<void(uint32_t)> showWorkspace;
+  std::function<void()> newWorkspace;
+  std::function<void()> renameWorkspace;
+  std::function<void()> renamed;
+  std::function<void()> deleteWorkspace;
+
+  // The compositor's workspaces in order, and the identifier of the one shown. Empty until it
+  // answers, which keeps the workspace button off the bar.
+  struct Workspace {
+    uint32_t identifier = 0;
+    std::string name;
+  };
+  std::vector<Workspace> workspaces;
+  uint32_t shownWorkspace = 0;
+
+  // The name being typed in the rename dialog.
+  ui::State<std::string> draft{""};
 
   // Whether the display has a backlight the system sets, which puts the brightness icon on the bar,
   // and the brightness as a percentage, which the slider shows and changes.
@@ -88,6 +107,16 @@ public:
     return name;
   }
 
+  // The shown workspace's name, or empty before the compositor has said.
+  std::string shownName() const {
+    for (const auto &workspace : workspaces) {
+      if (workspace.identifier == shownWorkspace) {
+        return workspace.name;
+      }
+    }
+    return {};
+  }
+
   static std::string clockNow() {
     auto now = std::time(nullptr);
     char text[32] = "--:--";
@@ -112,6 +141,15 @@ public:
     time.width = 48;
 
     std::vector<ui::Element> children;
+
+    // The workspace shown, first on the bar, as wide as its name. It opens the workspace menu.
+    if (!workspaces.empty()) {
+      children.push_back(ui::button("workspace", shownName(), {lifetime.token(), [this] {
+                                                                 if (workspaceMenu) {
+                                                                   workspaceMenu();
+                                                                 }
+                                                               }}));
+    }
     children.push_back(std::move(field));
     children.push_back(std::move(launcher));
 
@@ -181,6 +219,65 @@ public:
                                      std::move(slider)});
   }
 
+  // The menu the workspace button opens: every workspace, the one shown marked with a bullet, then
+  // the actions on the one shown. Choosing a workspace shows it.
+  ui::Element workspacesView() {
+    std::vector<ui::Element> children;
+    for (const auto &workspace : workspaces) {
+      auto shown = workspace.identifier == shownWorkspace;
+      children.push_back(ui::button("workspace-" + std::to_string(workspace.identifier),
+                                    (shown ? "\u2022 " : "") + workspace.name,
+                                    {lifetime.token(), [this, identifier = workspace.identifier] {
+                                       if (showWorkspace) {
+                                         showWorkspace(identifier);
+                                       }
+                                     }}));
+    }
+    children.push_back(ui::button("new", "New Workspace", {lifetime.token(), [this] {
+                                                             if (newWorkspace) {
+                                                               newWorkspace();
+                                                             }
+                                                           }}));
+    children.push_back(ui::button("rename", "Rename\u2026", {lifetime.token(), [this] {
+                                                               if (renameWorkspace) {
+                                                                 renameWorkspace();
+                                                               }
+                                                             }}));
+    // The last workspace cannot be deleted, since every window must be in one.
+    children.push_back(ui::button("delete", "Delete Workspace",
+                                  {lifetime.token(),
+                                   [this] {
+                                     if (deleteWorkspace) {
+                                       deleteWorkspace();
+                                     }
+                                   }},
+                                  workspaces.size() > 1));
+    for (auto &child : children) {
+      child.width = kWorkspacesWidth - 2 * kPadding;
+    }
+    return ui::column("workspaces", std::move(children));
+  }
+
+  // The dialog Rename opens: the name, and Rename, the default, so Enter in the field renames.
+  ui::Element renameView() {
+    auto renaming = ui::defaultButton("confirm", "Rename",
+                                      {lifetime.token(),
+                                       [this] {
+                                         if (renamed) {
+                                           renamed();
+                                         }
+                                       }},
+                                      !draft.get().empty());
+    auto cancel = ui::button("cancel", "Cancel", {lifetime.token(), [this] {
+                                                    if (dismiss) {
+                                                      dismiss();
+                                                    }
+                                                  }});
+    return ui::column("rename", {ui::field("name", "Workspace name", draft.bind(), true),
+                                 ui::row("buttons", {ui::spacer("before"), std::move(renaming),
+                                                     std::move(cancel)})});
+  }
+
   // Each surface's preferred size in logical units. The framework measures heights and divides
   // widths, but does not decide how large a window holding a column should be. Each is laid out
   // with kPadding on every side: 22-unit buttons and the brightness surface's 18-unit label, 4
@@ -197,6 +294,17 @@ public:
   static constexpr float kSliderHeight = 131;
   static constexpr float kBrightnessWidth = 60;
   static constexpr float kBrightnessHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
+
+  // The workspace menu: a 22-unit button per workspace and three for the actions, 4 apart.
+  static constexpr float kWorkspacesWidth = 180;
+  static float workspacesHeight(size_t count) {
+    auto buttons = static_cast<float>(count + 3);
+    return 2 * kPadding + buttons * 22 + (buttons - 1) * 4;
+  }
+
+  // The rename dialog: the field over a row of buttons.
+  static constexpr float kRenameWidth = 260;
+  static constexpr float kRenameHeight = 2 * kPadding + 22 + 4 + 22;
 
 private:
   // Each action spans the surface, as a menu's items do, rather than being as wide as its label.

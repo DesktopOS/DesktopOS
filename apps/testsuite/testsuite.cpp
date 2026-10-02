@@ -10124,6 +10124,176 @@ static int useDialogs() {
   return failures;
 }
 
+// Workspaces: made, renamed, shown and deleted through the Compositor interface, with focus leaving
+// a window whose workspace is hidden and coming back with it, and the refusals. Leaves the
+// workspaces as it found them. See services/windows.md, Workspaces.
+static int useWorkspaces() {
+  debugf("Using workspaces:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::ChannelHandle channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+  desktop::window::Window window(executor);
+  desktop::window::Window other(executor);
+
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
+                    desktop::window::Window &window, desktop::window::Window &other,
+                    int &failures) -> desktop::base::Task {
+    using desktop::SystemCallError;
+    auto fail = [&failures](const char *what) {
+      debugf("  %s\n", what);
+      ++failures;
+    };
+    struct Listed {
+      std::vector<std::pair<uint32_t, std::string>> workspaces;
+      uint32_t shown = 0;
+      uint32_t generation = 0;
+    };
+    auto list = [&compositor](uint32_t since) -> desktop::base::Async<std::optional<Listed>> {
+      auto request = compositor.workspacesRequest();
+      request.setSince(since);
+      auto answer = co_await request.send();
+      if (!answer.ok()) {
+        co_return std::nullopt;
+      }
+      Listed listed;
+      for (auto workspace : answer.results().getWorkspaces()) {
+        listed.workspaces.emplace_back(workspace.getIdentifier(), workspace.getName().cStr());
+      }
+      listed.shown = answer.results().getShown();
+      listed.generation = answer.results().getGeneration();
+      co_return listed;
+    };
+    auto show = [&compositor](uint32_t workspace) {
+      auto request = compositor.showWorkspaceRequest();
+      request.setWorkspace(workspace);
+      return request.send();
+    };
+    auto rename = [&compositor](uint32_t workspace, const char *name) {
+      auto request = compositor.renameWorkspaceRequest();
+      request.setWorkspace(workspace);
+      request.setName(name);
+      return request.send();
+    };
+    auto erase = [&compositor](uint32_t workspace) {
+      auto request = compositor.deleteWorkspaceRequest();
+      request.setWorkspace(workspace);
+      return request.send();
+    };
+    // Reads input until an event of `kind` arrives, giving up after a few batches without one.
+    auto await = [](desktop::window::Window &window,
+                    desktop::window::Input kind) -> desktop::base::Async<bool> {
+      std::vector<desktop::window::Event> events;
+      for (int batch = 0; batch < 8; ++batch) {
+        events.clear();
+        if (!co_await window.input(events)) {
+          co_return false;
+        }
+        for (const auto &event : events) {
+          if (event.kind == kind) {
+            co_return true;
+          }
+        }
+      }
+      co_return false;
+    };
+
+    auto before = co_await list(0);
+    if (!before || before->workspaces.empty()) {
+      fail("the compositor listed no workspaces.");
+      executor.stop();
+      co_return;
+    }
+    auto home = before->shown;
+
+    if (!co_await window.open("Workspace window") ||
+        !co_await await(window, desktop::window::Input::kFocused)) {
+      fail("the window did not open with focus.");
+      executor.stop();
+      co_return;
+    }
+
+    // A new workspace is shown, which takes focus from a window it does not hold.
+    auto request = compositor.createWorkspaceRequest();
+    request.setName("");
+    auto created = co_await request.send();
+    if (!created.ok()) {
+      fail("making a workspace failed.");
+      executor.stop();
+      co_return;
+    }
+    auto made = created.results().getWorkspace();
+    auto after = co_await list(before->generation);
+    if (!after || after->shown != made ||
+        after->workspaces.size() != before->workspaces.size() + 1 ||
+        !after->workspaces.back().second.starts_with("Workspace ")) {
+      fail("a new workspace was not listed last, with a default name, and shown.");
+    }
+    if (!co_await await(window, desktop::window::Input::kUnfocused)) {
+      fail("a window in a workspace no longer shown kept focus.");
+    }
+
+    // A window opened now is in the new workspace; deleting it gives the window to the first,
+    // where it waits behind the one focused there.
+    if (!co_await other.open("Second workspace window")) {
+      fail("the second window did not open.");
+    }
+
+    if (auto renamed = co_await rename(made, "Suite"); !renamed.ok()) {
+      fail("renaming the workspace failed.");
+    } else if (auto named = co_await list(0);
+               !named || named->workspaces.back().second != "Suite") {
+      fail("the workspace was not listed with its new name.");
+    }
+    if ((co_await rename(made, "")).status() != SystemCallError::kInvalid) {
+      fail("an empty name was not refused with kInvalid.");
+    }
+    if ((co_await rename(0, "Nowhere")).status() != SystemCallError::kNotFound ||
+        (co_await show(0)).status() != SystemCallError::kNotFound ||
+        (co_await erase(0)).status() != SystemCallError::kNotFound) {
+      fail("a workspace that does not exist was not refused with kNotFound.");
+    }
+
+    // Showing the first again gives focus back to the window it had.
+    if (!(co_await show(home)).ok() || !co_await await(window, desktop::window::Input::kFocused)) {
+      fail("showing the first workspace again did not focus its window.");
+    }
+
+    if (!(co_await erase(made)).ok()) {
+      fail("deleting the workspace failed.");
+    }
+    auto last = co_await list(0);
+    if (!last || last->workspaces != before->workspaces || last->shown != home) {
+      fail("deleting the workspace did not leave the list as it was.");
+    }
+    if (last && last->workspaces.size() == 1 &&
+        (co_await erase(home)).status() != SystemCallError::kInvalid) {
+      fail("the only workspace was not refused with kInvalid.");
+    }
+    executor.stop();
+  }(executor, compositor, window, other, failures));
+  executor.run();
+
+  other.stop();
+  window.stop();
+  transport.stop();
+  executor.drain();
+  other.close();
+  window.close();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // A tab hidden behind another has its commits answered at most about once a second, so an
 // animation no one can see costs little, while the tab shown is answered as before. See
 // services/windows.md.
@@ -18169,6 +18339,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useDialogs", useDialogs)) {
+    return result;
+  }
+
+  if (auto result = runTest("useWorkspaces", useWorkspaces)) {
     return result;
   }
 

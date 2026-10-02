@@ -1,9 +1,9 @@
 # Workspaces (proposal)
 
 This is a proposal for where window management goes next. What the compositor does today,
-including the stacks of tabbed windows this model starts from and the Super-key shortcuts, is
-described in [windows.md](windows.md#layout-and-decorations); this document says what it should
-become and the order to build the rest in. Each phase moves into windows.md as it lands, and this
+including stacks of tabbed windows, floating windows, workspaces and the Super-key shortcuts,
+is described in [windows.md](windows.md#layout-and-decorations); this document says what it
+should become and the order to build the rest in. Each phase moves into windows.md as it lands, and this
 document shrinks to what is still ahead.
 
 The aim is that the computer manages window geometry and the person manages intent: windows
@@ -68,13 +68,7 @@ where, and a stack may be given a name.
 
 ## Phases
 
-### 1. Workspaces
-
-Several workspaces, each with its own tree, floating layer and focus, kept in memory. The panel
-shows the current workspace's name with a menu to switch, create, rename and delete, and Super
-shortcuts switch workspaces and send a window to another.
-
-### 2. Identity and persistence
+### 1. Identity and persistence
 
 The compositor learns each window's application from the Loader. Every workspace's tree, ratios,
 stacks, floating geometry and placement memory are saved under `/Home` and restored at boot, with
@@ -85,7 +79,7 @@ remembered for its next window.
 ### Later
 
 - A fixed-size hint beside `Window.setSize`, so a window that cannot be resized floats by default.
-
+- Dragging a window to the panel's workspace button, or between workspaces in an overview.
 - The panel's launch field grows into a palette over applications, files, workspaces and commands.
 - Drawers: a Super shortcut summons and dismisses a tool, such as a terminal, over the workspace.
 - Launching a workspace's applications when it is first activated, then full session restore

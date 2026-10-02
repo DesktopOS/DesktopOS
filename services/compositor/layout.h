@@ -156,6 +156,10 @@ public:
   // Stacks do not overlap, so the order does not affect visibility.
   std::vector<uint32_t> order() const;
 
+  // Every window held, stack by stack in tree order and in tab order within each, focus mode or
+  // not.
+  std::vector<uint32_t> windows() const;
+
 private:
   struct Node {
     // A leaf is a stack: its windows in tab order, and the one shown. It has no children. A split
