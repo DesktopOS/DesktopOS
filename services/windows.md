@@ -433,7 +433,8 @@ no cursors supplied by clients as pixels.
 Current limits include one output, opaque window buffers, CPU rendering, no direct
 scanout, no hardware cursor, no client-supplied cursor pictures, no subsurfaces and no
 minimize action. Windows cannot be moved between tiles, and there is no way
-to choose where a new one lands. Multiple terminal sessions also need a
+to choose where a new one lands; [workspaces.md](workspaces.md) proposes what
+replaces this. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
 ## Validation

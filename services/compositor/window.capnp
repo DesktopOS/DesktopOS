@@ -104,7 +104,7 @@ enum WindowRole {
   tiled @0;
 
   # The single undecorated desktop surface above the tiled area, claimed by the first client to
-  # request one. Its height starts at 36 logical units. See apps/shell/README.md.
+  # request one. It reserves 29 logical units. See apps/shell/README.md.
   panel @1;
 
   # A client-positioned surface above everything else, with no frame: a menu or a dialog.
