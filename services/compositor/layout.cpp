@@ -212,7 +212,7 @@ void Layout::add(uint32_t window, uint32_t beside) {
 
   auto *stack = stackOf(beside);
   if (stack == nullptr) {
-    stack = largest();
+    stack = zoom_ ? stackOf(zoom_) : largest();
   }
 
   stack->windows.push_back(window);
@@ -224,6 +224,8 @@ bool Layout::split(uint32_t window, Side side) {
   if (stack == nullptr || stack->windows.size() < 2) {
     return false;
   }
+
+  zoom_ = 0;
 
   // What stays behind is the stack minus this window, showing what it would after a close.
   auto staying = std::make_unique<Node>();
@@ -265,7 +267,8 @@ void Layout::select(uint32_t window) {
 
 bool Layout::shown(uint32_t window) const {
   const auto *stack = stackOf(window);
-  return stack != nullptr && stack->selected == window;
+  return stack != nullptr && stack->selected == window &&
+         (zoom_ == 0 || std::ranges::contains(stack->windows, zoom_));
 }
 
 std::vector<uint32_t> Layout::tabs(uint32_t window) const {
@@ -275,6 +278,96 @@ std::vector<uint32_t> Layout::tabs(uint32_t window) const {
 
 uint32_t Layout::selected(uint32_t window) const {
   const auto *stack = stackOf(window);
+  return stack ? stack->selected : 0;
+}
+
+void Layout::stacks(const Node &node, const Rectangle &area,
+                    std::vector<std::pair<const Node *, Rectangle>> &into) const {
+  if (node.leaf()) {
+    into.push_back({&node, area});
+    return;
+  }
+
+  Rectangle first;
+  Rectangle second;
+  halve(node, area, first, second);
+  stacks(*node.first, first, into);
+  stacks(*node.second, second, into);
+}
+
+uint32_t Layout::adjacent(uint32_t window, Side side) const {
+  Rectangle area;
+  const auto *from = locate(window, area, nullptr);
+  if (from == nullptr) {
+    return 0;
+  }
+
+  std::vector<std::pair<const Node *, Rectangle>> all;
+  stacks(*root_, {0, 0, width_, height_}, all);
+
+  // A stack across the edge begins where this one ends, or ends where it begins, and shares some of
+  // the edge's length.
+  auto horizontal = side == Side::kLeft || side == Side::kRight;
+  const Node *best = nullptr;
+  uint32_t bestShare = 0;
+  for (const auto &[node, other] : all) {
+    bool across = false;
+    switch (side) {
+    case Side::kLeft:
+      across = other.right() == area.x;
+      break;
+    case Side::kRight:
+      across = other.x == area.right();
+      break;
+    case Side::kTop:
+      across = other.bottom() == area.y;
+      break;
+    case Side::kBottom:
+      across = other.y == area.bottom();
+      break;
+    }
+    if (!across || node == from) {
+      continue;
+    }
+
+    auto start = horizontal ? std::max(area.y, other.y) : std::max(area.x, other.x);
+    auto end = horizontal ? std::min(area.bottom(), other.bottom())
+                          : std::min(area.right(), other.right());
+    if (end > start && end - start > bestShare) {
+      best = node;
+      bestShare = end - start;
+    }
+  }
+
+  return best ? best->selected : 0;
+}
+
+bool Layout::move(uint32_t window, Side side) {
+  auto *stack = stackOf(window);
+  if (stack == nullptr) {
+    return false;
+  }
+
+  if (stack->windows.size() > 1) {
+    return split(window, side);
+  }
+
+  // Found before focus mode ends, since its areas are the tree's either way.
+  auto beside = adjacent(window, side);
+  if (beside == 0) {
+    return false;
+  }
+
+  zoom_ = 0;
+  remove(window);
+  add(window, beside);
+  return true;
+}
+
+void Layout::zoom(uint32_t window) { zoom_ = stackOf(window) ? window : 0; }
+
+uint32_t Layout::zoomed() const {
+  const auto *stack = stackOf(zoom_);
   return stack ? stack->selected : 0;
 }
 
@@ -294,6 +387,17 @@ uint32_t Layout::remove(uint32_t window) {
   auto *stack = stackOf(window);
   if (stack == nullptr) {
     return 0;
+  }
+
+  // Focus mode follows its stack to another of its windows, and ends with the stack.
+  if (std::ranges::contains(stack->windows, zoom_)) {
+    zoom_ = 0;
+    for (auto other : stack->windows) {
+      if (other != window) {
+        zoom_ = other;
+        break;
+      }
+    }
   }
 
   if (stack->windows.size() > 1) {
@@ -356,13 +460,22 @@ std::vector<uint32_t> Layout::order() const {
 
   order.reserve(leaves.size());
   for (const auto *leaf : leaves) {
-    order.push_back(leaf->selected);
+    if (zoom_ == 0 || std::ranges::contains(leaf->windows, zoom_)) {
+      order.push_back(leaf->selected);
+    }
   }
 
   return order;
 }
 
 Rectangle Layout::areaOf(uint32_t window) const {
+  if (zoom_ != 0 && width_ != 0 && height_ != 0) {
+    if (const auto *stack = stackOf(window);
+        stack && std::ranges::contains(stack->windows, zoom_)) {
+      return {0, 0, width_, height_};
+    }
+  }
+
   Rectangle area;
   return locate(window, area, nullptr) != nullptr ? area : Rectangle{};
 }
@@ -399,7 +512,8 @@ bool Layout::divides(const std::vector<Step> &path, Split split, bool side) {
 }
 
 Part Layout::reach(uint32_t window, Part grip) const {
-  if (!resizes(grip)) {
+  // In focus mode the stack shown has the screen to itself, so none of its edges is a divider.
+  if (!resizes(grip) || zoom_ != 0) {
     return Part::kNone;
   }
 
@@ -425,7 +539,7 @@ Part Layout::reach(uint32_t window, Part grip) const {
 }
 
 void Layout::divide(uint32_t window, Part grip, int32_t x, int32_t y) {
-  if (!resizes(grip)) {
+  if (!resizes(grip) || zoom_ != 0) {
     return;
   }
 

@@ -20,11 +20,21 @@ enum class Command {
   kNextTab,
   kPreviousTab,
 
-  // Move the focused window out of its stack into a new one on that side.
+  // Move the focused window one step toward a side: out of a stack it shares, or into the stack
+  // across from one it has alone. See Layout::move.
   kMoveLeft,
   kMoveRight,
   kMoveUp,
   kMoveDown,
+
+  // Focus the window shown in the stack across a side of the focused one.
+  kFocusLeft,
+  kFocusRight,
+  kFocusUp,
+  kFocusDown,
+
+  // Enter or leave focus mode, where the focused stack has the whole screen.
+  kFocusMode,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any.

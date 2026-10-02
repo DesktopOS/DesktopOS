@@ -351,7 +351,8 @@ private:
 };
 
 // The window management shortcuts: Super with Page Down or Page Up steps through a stack's tabs,
-// and Super with Shift and an arrow moves a window out of its stack. See services/windows.md.
+// Super with an arrow focuses the stack on that side, Super with Shift and an arrow moves a window
+// that way, and Super+F enters and leaves focus mode. See services/windows.md.
 desktop::compositor::Shortcuts makeShortcuts() {
   using desktop::compositor::Command;
   auto code = [](::Key key) { return static_cast<uint16_t>(key); };
@@ -364,6 +365,11 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::RIGHT), true, Command::kMoveRight);
   shortcuts.bind(code(::Key::UP), true, Command::kMoveUp);
   shortcuts.bind(code(::Key::DOWN), true, Command::kMoveDown);
+  shortcuts.bind(code(::Key::LEFT), false, Command::kFocusLeft);
+  shortcuts.bind(code(::Key::RIGHT), false, Command::kFocusRight);
+  shortcuts.bind(code(::Key::UP), false, Command::kFocusUp);
+  shortcuts.bind(code(::Key::DOWN), false, Command::kFocusDown);
+  shortcuts.bind(code(::Key::F), false, Command::kFocusMode);
   return shortcuts;
 }
 
@@ -1096,6 +1102,22 @@ void Screen::command(desktop::compositor::Command command) {
   using desktop::compositor::Command;
   using desktop::compositor::Side;
 
+  auto sideOf = [](Command command) {
+    switch (command) {
+    case Command::kMoveLeft:
+    case Command::kFocusLeft:
+      return Side::kLeft;
+    case Command::kMoveRight:
+    case Command::kFocusRight:
+      return Side::kRight;
+    case Command::kMoveUp:
+    case Command::kFocusUp:
+      return Side::kTop;
+    default:
+      return Side::kBottom;
+    }
+  };
+
   auto focus = seat_.focus();
   switch (command) {
   case Command::kNone:
@@ -1120,18 +1142,38 @@ void Screen::command(desktop::compositor::Command command) {
   case Command::kMoveLeft:
   case Command::kMoveRight:
   case Command::kMoveUp:
-  case Command::kMoveDown: {
-    auto side = command == Command::kMoveLeft    ? Side::kLeft
-                : command == Command::kMoveRight ? Side::kRight
-                : command == Command::kMoveUp    ? Side::kTop
-                                                 : Side::kBottom;
-
-    // The window keeps focus: it is shown in its new stack.
-    if (layout_.split(focus, side)) {
-      arrange();
+  case Command::kMoveDown:
+    // The window keeps focus: it is shown wherever it went.
+    if (layout_.move(focus, sideOf(command))) {
+      arrange(focus);
     }
     return;
+
+  case Command::kFocusLeft:
+  case Command::kFocusRight:
+  case Command::kFocusUp:
+  case Command::kFocusDown: {
+    // The stack across may be one focus mode hides, so focusing it leaves the mode.
+    auto across = layout_.adjacent(focus, sideOf(command));
+    if (across == 0) {
+      return;
+    }
+
+    if (layout_.zoomed()) {
+      layout_.zoom(0);
+      arrange();
+    }
+    std::vector<Delivery> deliveries;
+    seat_.focusOn(across, deliveries);
+    deliver(deliveries);
+    redecorate();
+    return;
   }
+
+  case Command::kFocusMode:
+    layout_.zoom(layout_.zoomed() ? 0 : focus);
+    arrange(focus);
+    return;
   }
 }
 

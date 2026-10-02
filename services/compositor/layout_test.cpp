@@ -235,6 +235,101 @@ int main() {
     covers("after splits", layout, 1280, 960);
   }
 
+  // The stack across each side of another, which Super and an arrow focuses: of several along an
+  // edge, the one sharing most of it.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    thirds(layout);
+    layout.divide(2, Part::kBottom, 0, 300);
+
+    check("right of the left half", layout.adjacent(1, Side::kRight), 3u);
+    check("left of the top right", layout.adjacent(2, Side::kLeft), 1u);
+    check("below the top right", layout.adjacent(2, Side::kBottom), 3u);
+    check("above the bottom right", layout.adjacent(3, Side::kTop), 2u);
+    check("a screen edge has nothing across it", layout.adjacent(1, Side::kLeft), 0u);
+    check("nor does the top", layout.adjacent(2, Side::kTop), 0u);
+    check("a window not held has nothing", layout.adjacent(9, Side::kRight), 0u);
+
+    // A hidden tab answers for its stack, and the answer is the window shown across.
+    layout.add(5, 3);
+    layout.select(3);
+    check("a stack is named by the window it shows", layout.adjacent(1, Side::kRight), 3u);
+    check("from any of its tabs", layout.adjacent(5, Side::kLeft), 1u);
+
+    Layout empty;
+    empty.add(1);
+    check("a screen with no size has no sides", empty.adjacent(1, Side::kRight), 0u);
+  }
+
+  // Moving a window: out of a stack it shares, then into the stack across from one it has alone.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    layout.add(1);
+    layout.add(2, 1);
+    check("a window sharing its stack moves out", layout.move(2, Side::kRight), true);
+    check("into a new stack on that side", layout.areaOf(2), Rectangle{640, 0, 640, 960});
+
+    check("a window alone moves across", layout.move(2, Side::kLeft), true);
+    check("into the stack there", layout.tabs(1), std::vector<uint32_t>{1, 2});
+    check("shown", layout.shown(2), true);
+    check("and its own stack is gone", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
+    covers("after a move across", layout, 1280, 960);
+
+    layout.remove(2);
+    check("a window alone with nothing across stays", layout.move(1, Side::kLeft), false);
+    check("where it was", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
+    check("and a window not held goes nowhere", layout.move(9, Side::kLeft), false);
+  }
+
+  // Focus mode gives one stack the screen and hides the rest, without changing the tree.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    thirds(layout);
+    layout.add(5, 2);
+
+    layout.zoom(5);
+    check("the stack in focus mode has the screen", layout.areaOf(2), Rectangle{0, 0, 1280, 960});
+    check("for every tab in it", layout.areaOf(5), Rectangle{0, 0, 1280, 960});
+    check("and it is named by the window it shows", layout.zoomed(), 5u);
+    check("the others are hidden", layout.shown(1), false);
+    check("keeping their areas", layout.areaOf(1), Rectangle{0, 0, 640, 960});
+    check("only it is on screen", layout.order(), std::vector<uint32_t>{5});
+    check("its edges are no dividers", layout.reach(5, Part::kLeft) == Part::kNone, true);
+    layout.divide(5, Part::kLeft, 100, 0);
+    check("and do not move", layout.areaOf(1), Rectangle{0, 0, 640, 960});
+
+    layout.add(6);
+    check("a window opened beside nothing joins it", layout.tabs(2),
+          std::vector<uint32_t>{2, 5, 6});
+
+    layout.zoom(0);
+    check("leaving restores the arrangement", layout.areaOf(5), Rectangle{640, 0, 640, 480});
+    check("and shows the rest", layout.order(), std::vector<uint32_t>{1, 6, 3});
+
+    layout.zoom(1);
+    layout.remove(1);
+    check("its last window closing leaves it", layout.zoomed(), 0u);
+    check("showing everything left", layout.order(), std::vector<uint32_t>{6, 3});
+
+    layout.zoom(3);
+    layout.zoom(9);
+    check("a window not held leaves it", layout.zoomed(), 0u);
+
+    layout.zoom(6);
+    layout.split(6, Side::kRight);
+    check("a split leaves it", layout.zoomed(), 0u);
+
+    layout.zoom(6);
+    layout.remove(6);
+    check("a window closing leaves it with its stack", layout.zoomed(), 0u);
+    layout.zoom(2);
+    layout.remove(2);
+    check("which shows another of its windows", layout.zoomed(), 5u);
+  }
+
   // A window opened beside nothing the layout holds, such as an overlay, joins the largest stack,
   // the newest of equals.
   {

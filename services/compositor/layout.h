@@ -9,6 +9,7 @@
 #include "scene.h"
 #include <cstdint>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace desktop::compositor {
@@ -71,7 +72,8 @@ public:
   // Makes a window the one its stack shows. Does nothing for a window the layout does not hold.
   void select(uint32_t window);
 
-  // Whether a window is the one its stack shows. False for a window the layout does not hold.
+  // Whether a window is on screen: the one its stack shows, in a stack not hidden by focus mode.
+  // False for a window the layout does not hold.
   bool shown(uint32_t window) const;
 
   // The windows in a window's stack, in tab order, and which of them is shown. Empty, and zero, for
@@ -82,6 +84,26 @@ public:
   // The tab after a window's in its stack, or before it, wrapping around. The window itself if it
   // is alone, and zero if it is not held.
   uint32_t neighbor(uint32_t window, bool forward) const;
+
+  // The window shown by the stack across one side of a window's: of the stacks along that edge, the
+  // one sharing most of it, the first along it of equals. Zero for a screen edge, a window not
+  // held, or a screen with no size.
+  uint32_t adjacent(uint32_t window, Side side) const;
+
+  // Moves a window one step toward a side. A window sharing its stack moves out into a new stack on
+  // that side, as split() does; one alone moves into the stack across that side as its last tab,
+  // shown, and its own stack's area returns to the node it was split from. False, changing nothing,
+  // where there is nowhere to go.
+  bool move(uint32_t window, Side side);
+
+  // Focus mode: the stack holding `window` has the whole screen, and every other stack is hidden
+  // with its area unchanged beneath it, so leaving restores the arrangement exactly. Zero leaves.
+  // While it lasts, a window opened beside nothing held joins that stack, its last window closing
+  // leaves the mode, and split() and move() leave it before they act.
+  void zoom(uint32_t window);
+
+  // The window the stack in focus mode shows, or zero outside it.
+  uint32_t zoomed() const;
 
   // Moves the divider forming one of a window's edges, in logical units. `grip` is the edge or
   // corner a drag grabbed and says which of `x` and `y` applies; a corner moves one divider in each
@@ -95,13 +117,13 @@ public:
   // resize cursor.
   Part reach(uint32_t window, Part grip) const;
 
-  // A window's area, which is its stack's whether it is shown or not. Empty for an unknown window,
-  // and for every window while the screen has no size, so callers can use it to check whether a
-  // window is placed.
+  // A window's area, which is its stack's whether it is shown or not, and the whole screen for the
+  // stack in focus mode. Empty for an unknown window, and for every window while the screen has no
+  // size, so callers can use it to check whether a window is placed.
   Rectangle areaOf(uint32_t window) const;
 
-  // The window each stack shows, oldest stack first. Stacks do not overlap, so the order does not
-  // affect visibility.
+  // The window each stack shows, oldest stack first; only the one in focus mode while it lasts.
+  // Stacks do not overlap, so the order does not affect visibility.
   std::vector<uint32_t> order() const;
 
 private:
@@ -136,6 +158,10 @@ private:
 
   // The leaf holding a window, whether or not the screen has a size. Null for an unknown window.
   Node *stackOf(uint32_t window) const;
+
+  // Every stack with its area, in tree order: left before right, top before bottom.
+  void stacks(const Node &node, const Rectangle &area,
+              std::vector<std::pair<const Node *, Rectangle>> &into) const;
 
   // The areas of a split's two children. Exact: the second gets whatever the first leaves, so no
   // row or column is lost.
@@ -183,5 +209,9 @@ private:
   std::unique_ptr<Node> root_;
 
   uint32_t arrivals_ = 0;
+
+  // A window of the stack in focus mode, or zero. A window rather than a node, since split() turns
+  // a leaf into a split in place.
+  uint32_t zoom_ = 0;
 };
 } // namespace desktop::compositor

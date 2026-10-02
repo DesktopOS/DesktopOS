@@ -57,7 +57,7 @@ where, and a stack may be given a name.
 - **Window management stays in the compositor process.** A separate window manager would add a
   round trip to every frame of a drag. The model is host-testable classes beside `Scene`, `Layout`
   and `Seat`, not more of `compositor.cpp`.
-- **The Windows key (Super) is the modifier for window management**, as it already is for tabs.
+- **The Windows key (Super) is the modifier for window management**, as it already is for stacks.
 - **Layouts are saved in a file under `/Home`, not in the settings store**, which is key-value TOML
   and suits preferences rather than a tree of state. One small document is read once at start and
   rewritten whole, so a structured text file (JSON or TOML) written to a temporary name and renamed
@@ -71,11 +71,7 @@ where, and a stack may be given a name.
 ### 1. Rearranging
 
 Dragging a caption or tab shows drop targets drawn by the compositor: beside, above or below a
-stack, or into it as a tab. Super with an arrow moves focus to the stack on that side. Super, Shift
-and an arrow, which today only moves a window out of a stack it shares, also moves a window alone
-in its stack into the neighbor on that side. Focus mode draws one stack over the whole work area
-without changing the tree, and leaving it restores the arrangement exactly. Hidden tabs that
-animate are throttled rather than answered at once.
+stack, or into it as a tab. Hidden tabs that animate are throttled rather than answered at once.
 
 ### 2. Floating and dialogs
 

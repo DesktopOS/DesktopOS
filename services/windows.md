@@ -252,12 +252,25 @@ hidden window that animates is not throttled.
 | Keys | Action |
 |---|---|
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
-| Super+Shift+Left, Right, Up or Down | Move the focused window out of its stack, to that side |
+| Super+Left, Right, Up or Down | Focus the stack across that side of the focused one |
+| Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
+| Super+F | Enter or leave focus mode |
+
+The stack across a side is, of those along that edge, the one sharing most of it. A
+window moved while it shares its stack moves out into a new stack on that side; one
+alone in its stack moves into the stack across that side as its last tab, and its
+own stack's area returns to the stack it was split from. Moving it again carries it
+on.
+
+Focus mode gives the focused stack the whole area below the panel and hides the
+others, without changing the tree, so leaving it restores the arrangement exactly.
+Its edges are not dividers while it lasts. A window opened from the panel joins it.
+Moving a window or focusing another stack leaves the mode, as does closing the
+stack's last window.
 
 Pressing a tab shows its window and focuses it; tabs are selected on the press, as
 they are elsewhere, while close buttons act on release. Each tab has its own close
-button, which closes that tab's window whether or not it is shown. Moving a window
-alone in its stack does nothing yet.
+button, which closes that tab's window whether or not it is shown.
 
 Each split stores its divider as a fraction of what it divides, so an arrangement
 survives a display of a different size. Dragging a frame edge or corner moves the
@@ -457,8 +470,8 @@ no cursors supplied by clients as pixels.
 
 Current limits include one output, opaque window buffers, clients drawing on the CPU,
 no direct scanout, no hardware cursor, no client-supplied cursor pictures and no
-subsurfaces. Windows cannot be dragged between stacks or floated, and a window alone
-in its stack cannot be moved; [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
+subsurfaces. Windows cannot be dragged between stacks or floated;
+[workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
 ## Validation
