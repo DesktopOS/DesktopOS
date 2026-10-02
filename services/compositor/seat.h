@@ -32,9 +32,11 @@ enum class Input {
 
   // Queued input was lost; clear held keys, buttons and transient interaction.
   kReset,
+  kRelativeMotion,
+  kCaptureChanged,
 };
 
-// One input event, in the coordinates of the window receiving it.
+// Pointer positions are local logical units; relative motion is in device counts.
 //
 // `code` is the ordinal of the device class's Key or Button, carried as a number so this file needs
 // neither enum. The compositor converts it back when sending.
@@ -51,6 +53,10 @@ struct Event {
   // In 120ths of a wheel detent, as window.capnp delivers them.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
+  // Used by kRelativeMotion and kCaptureChanged respectively; see services/windows.md.
+  int32_t dx = 0;
+  int32_t dy = 0;
+  bool captured = false;
 };
 
 struct Delivery {
@@ -190,6 +196,13 @@ public:
   // windows no one has clicked yet.
   void focusOn(uint32_t window, std::vector<Delivery> &into);
 
+  // Exclusive relative input for a placed, focused window without a modal dialog. Transitions
+  // are delivered on the input queue; cursor position stays frozen during ownership.
+  bool setRelativePointer(uint32_t window, bool enabled, std::vector<Delivery> &into);
+  // Emergency release blocks recapture until a content click or a focus change.
+  void releasePointer(std::vector<Delivery> &into);
+  uint32_t relativeOwner() const { return relativeOwner_; }
+
   // The cursor position in output pixels.
   int32_t x() const { return x_; }
   int32_t y() const { return y_; }
@@ -254,6 +267,10 @@ private:
 
   std::vector<Placement> windows_;
   uint32_t focus_ = 0;
+  uint32_t relativeOwner_ = 0;
+  uint32_t blockedCapture_ = 0;
+  uint32_t buttons_ = 0;
+  uint32_t suppressedButtons_ = 0;
   uint32_t over_ = 0;
   Pointing pointing_;
 

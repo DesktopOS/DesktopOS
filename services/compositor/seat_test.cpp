@@ -57,6 +57,10 @@ const char *nameOf(Input kind) {
     return "reset";
   case Input::kClose:
     return "close";
+  case Input::kRelativeMotion:
+    return "relativeMotion";
+  case Input::kCaptureChanged:
+    return "captureChanged";
   }
 
   return "?";

@@ -188,6 +188,11 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
     return;
   }
 
+  if (relativeOwner_) {
+    setRelativePointer(relativeOwner_, false, into);
+  }
+  blockedCapture_ = 0;
+
   if (focus_) {
     Event event;
     event.kind = Input::kUnfocused;
@@ -205,6 +210,12 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
 
 void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor) {
   windows_ = std::move(windows);
+  if (relativeOwner_) {
+    auto *owner = placementOf(relativeOwner_);
+    if (!owner || owner->modal) {
+      setRelativePointer(relativeOwner_, false, into);
+    }
+  }
 
   // Keyboard focus stays put. Re-laying out windows (one arriving or leaving, a divider moving) is
   // not a user choosing another window, so focus changes only if its window has gone. Then it moves
@@ -228,9 +239,54 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
   // Pointer focus follows the pointer. A window that moved out from under a stationary pointer
   // counts as a leave. A grab holds focus in place: a dragged window moves out from under the
   // pointer every frame, and that is not leaving it.
-  if (placed_ && !grabbed_) {
+  if (placed_ && !grabbed_ && !relativeOwner_) {
     repoint();
     enter(insideOf(x_, y_), into);
+  }
+}
+
+bool Seat::setRelativePointer(uint32_t window, bool enabled, std::vector<Delivery> &into) {
+  if (!enabled) {
+    if (relativeOwner_ != window) {
+      return true;
+    }
+    relativeOwner_ = 0;
+    suppressedButtons_ |= buttons_;
+    Event event;
+    event.kind = Input::kCaptureChanged;
+    into.push_back({window, event});
+    if (placed_) {
+      repoint();
+      enter(insideOf(x_, y_), into);
+    }
+    return true;
+  }
+  auto *owner = placementOf(window);
+  if (!owner || owner->modal || focus_ != window || blockedCapture_ == window ||
+      (grabbed_ && (grabbed_ != window || grab_ != Part::kContent))) {
+    return false;
+  }
+  if (relativeOwner_ == window) {
+    return true;
+  }
+  suppressedButtons_ |= buttons_;
+  grabbed_ = 0;
+  grab_ = Part::kNone;
+  dragging_ = false;
+  leave(into);
+  pointing_ = {};
+  relativeOwner_ = window;
+  Event event;
+  event.kind = Input::kCaptureChanged;
+  event.captured = true;
+  into.push_back({window, event});
+  return true;
+}
+
+void Seat::releasePointer(std::vector<Delivery> &into) {
+  if (relativeOwner_) {
+    blockedCapture_ = relativeOwner_;
+    setRelativePointer(relativeOwner_, false, into);
   }
 }
 
@@ -238,6 +294,44 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
                       int32_t scrollVertical, int32_t scrollHorizontal,
                       std::vector<Delivery> &into) {
   Gesture gesture;
+  if (button && button < 32) {
+    auto bit = uint32_t{1} << button;
+    if (action == kPress) {
+      buttons_ |= bit;
+    } else {
+      buttons_ &= ~bit;
+    }
+    if (suppressedButtons_ & bit) {
+      if (action == kRelease) {
+        suppressedButtons_ &= ~bit;
+      }
+      button = 0;
+    }
+  }
+  if (relativeOwner_) {
+    Event event;
+    if (motion == kMotionRelative && (x || y)) {
+      event.kind = Input::kRelativeMotion;
+      event.dx = x;
+      event.dy = y;
+      into.push_back({relativeOwner_, event});
+    }
+    if (button) {
+      event = {};
+      event.kind = Input::kButton;
+      event.code = button;
+      event.action = action;
+      into.push_back({relativeOwner_, event});
+    }
+    if (scrollVertical || scrollHorizontal) {
+      event = {};
+      event.kind = Input::kScroll;
+      event.scrollVertical = scrollVertical;
+      event.scrollHorizontal = scrollHorizontal;
+      into.push_back({relativeOwner_, event});
+    }
+    return gesture;
+  }
   auto was = x_;
   auto wasY = y_;
 
@@ -259,6 +353,9 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // A button or wheel event before the pointer has reported a position. There is nowhere to send
     // it, since the position determines the window.
     return gesture;
+  }
+  if (button == kLeftButton && action == kPress && insideOf(x_, y_) == blockedCapture_) {
+    blockedCapture_ = 0;
   }
 
   // A button held on a frame is a drag, and the pointer belongs to that frame until release,

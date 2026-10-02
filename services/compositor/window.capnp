@@ -55,8 +55,10 @@ enum InputKind {
   close     @8;
 
   # Queued input was lost. Clear held keys/buttons and transient interaction.
-  # The next event restores the current window focus state.
+  # The next events restore the current window focus and pointer capture states.
   reset     @9;
+  relativeMotion @10;
+  captureChanged @11;
 }
 
 # One input event.
@@ -92,6 +94,11 @@ struct InputEvent {
   # and Wayland's value120.
   scrollVertical @7 :Int32;
   scrollHorizontal @8 :Int32;
+  # Relative device counts, positive right/down. No cursor speed, bounds or output scale.
+  dx @9 :Int32;
+  dy @10 :Int32;
+  # For captureChanged; clear held buttons and pending relative motion on either transition.
+  captured @11 :Bool;
 }
 
 # The kind of window, which determines its placement and decoration.
@@ -266,4 +273,9 @@ interface Window {
   #
   # kNoCall for the panel and overlays, which have no frame, and kInvalid for a zero size.
   setSize @8 (width :UInt32, height :UInt32) -> (width :UInt32, height :UInt32);
+
+  # Requests exclusive relative pointer input. See services/windows.md for eligibility,
+  # revocation, queue ordering and device limitations. kNoCall for panel/overlay; kNotReady
+  # if capture cannot be granted. Releasing is idempotent. State arrives through input.
+  setRelativePointer @9 (enabled :Bool) -> ();
 }

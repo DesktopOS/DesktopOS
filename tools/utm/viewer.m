@@ -31,6 +31,11 @@ static const uint16_t keys[128] = {
 @property CSMetalRenderer *renderer;
 @property CSInputButton buttons;
 @property NSMutableSet<NSNumber *> *heldModifiers;
+@property NSMutableSet<NSNumber *> *releasedModifiers;
+@property BOOL pointerCaptured;
+@property BOOL releaseShortcut;
+@property NSPoint savedPointer;
+@property CGPoint relativeRemainder;
 - (void)fit;
 - (void)releaseInput;
 @end
@@ -54,10 +59,21 @@ static const uint16_t keys[128] = {
   }
 }
 - (void)keyDown:(NSEvent *)event {
+  if (event.keyCode == 5 &&
+      (event.modifierFlags & (NSEventModifierFlagControl | NSEventModifierFlagOption)) ==
+      (NSEventModifierFlagControl | NSEventModifierFlagOption)) {
+    self.releaseShortcut = YES;
+    [self releaseInput];
+    return;
+  }
   if (event.keyCode < 128 && keys[event.keyCode])
     [self.input sendKey:kCSInputKeyPress code:keys[event.keyCode]];
 }
 - (void)keyUp:(NSEvent *)event {
+  if (event.keyCode == 5 && self.releaseShortcut) {
+    self.releaseShortcut = NO;
+    return;
+  }
   if (event.keyCode < 128 && keys[event.keyCode])
     [self.input sendKey:kCSInputKeyRelease code:keys[event.keyCode]];
 }
@@ -65,18 +81,44 @@ static const uint16_t keys[128] = {
   if (!self.heldModifiers) self.heldModifiers = [NSMutableSet set];
   if (event.keyCode >= 128 || !keys[event.keyCode]) return;
   NSNumber *key = @(event.keyCode);
+  if ([self.releasedModifiers containsObject:key]) {
+    [self.releasedModifiers removeObject:key];
+    return;
+  }
   BOOL held = [self.heldModifiers containsObject:key];
   if (held) [self.heldModifiers removeObject:key]; else [self.heldModifiers addObject:key];
   [self.input sendKey:held ? kCSInputKeyRelease : kCSInputKeyPress code:keys[event.keyCode]];
 }
 - (void)releaseInput {
+  if (self.pointerCaptured) {
+    CGAssociateMouseAndMouseCursorPosition(true);
+    CGWarpMouseCursorPosition(self.savedPointer);
+    [NSCursor unhide];
+    self.pointerCaptured = NO;
+    self.relativeRemainder = CGPointZero;
+    self.window.title = @"DesktopOS";
+  }
   [self.input releaseKeys];
+  if (!self.releasedModifiers) self.releasedModifiers = [NSMutableSet set];
+  [self.releasedModifiers unionSet:self.heldModifiers ?: [NSSet set]];
   [self.heldModifiers removeAllObjects];
   for (CSInputButton button = 1; button <= kCSInputButtonRight; button <<= 1)
     if (self.buttons & button) [self.input sendMouseButton:button mask:0 pressed:NO];
   self.buttons = 0;
 }
 - (void)mouseMoved:(NSEvent *)event {
+  if (self.pointerCaptured && !self.input.serverModeCursor) [self releaseInput];
+  if (self.input.serverModeCursor) {
+    if (!self.pointerCaptured) return;
+    CGPoint remainder = self.relativeRemainder;
+    remainder.x += event.deltaX;
+    remainder.y += event.deltaY;
+    CGPoint delta = CGPointMake(trunc(remainder.x), trunc(remainder.y));
+    self.relativeRemainder = CGPointMake(remainder.x - delta.x, remainder.y - delta.y);
+    if (delta.x || delta.y)
+      [self.input sendMouseMotion:self.buttons relativePoint:delta forMonitorID:self.display.monitorID];
+    return;
+  }
   CGSize size = self.display.displaySize;
   if (!size.width || !size.height) return;
   NSPoint point = [self convertPoint:event.locationInWindow fromView:nil];
@@ -91,6 +133,18 @@ static const uint16_t keys[128] = {
 - (void)rightMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)otherMouseDragged:(NSEvent *)event { [self mouseMoved:event]; }
 - (void)button:(NSEvent *)event pressed:(BOOL)pressed {
+  if (self.input.serverModeCursor && !self.pointerCaptured) {
+    if (!pressed) return;
+    CGEventRef pointer = CGEventCreate(NULL);
+    if (!pointer) return;
+    self.savedPointer = CGEventGetLocation(pointer);
+    CFRelease(pointer);
+    if (CGAssociateMouseAndMouseCursorPosition(false) != kCGErrorSuccess) return;
+    [NSCursor hide];
+    self.pointerCaptured = YES;
+    self.window.title = @"DesktopOS — Control+Option+G releases mouse";
+    return; // The click activates host capture; it does not press a guest button.
+  }
   [self mouseMoved:event];
   CSInputButton button = event.buttonNumber == 0 ? kCSInputButtonLeft :
       event.buttonNumber == 1 ? kCSInputButtonRight : kCSInputButtonMiddle;
@@ -114,6 +168,7 @@ static const uint16_t keys[128] = {
 @property DesktopView *view;
 @property CSConnection *connection;
 @property NSString *socket;
+@property BOOL relativePointer;
 @end
 
 @implementation DesktopViewer
@@ -160,7 +215,10 @@ static const uint16_t keys[128] = {
   dispatch_async(dispatch_get_main_queue(), ^{ [NSApp terminate:nil]; });
 }
 - (void)spiceInputAvailable:(CSConnection *)connection input:(CSInput *)input {
-  dispatch_async(dispatch_get_main_queue(), ^{ self.view.input = input; [input requestMouseMode:NO]; });
+  dispatch_async(dispatch_get_main_queue(), ^{
+    self.view.input = input;
+    [input requestMouseMode:self.relativePointer];
+  });
 }
 - (void)spiceInputUnavailable:(CSConnection *)connection input:(CSInput *)input {
   dispatch_async(dispatch_get_main_queue(), ^{ [self.view releaseInput]; self.view.input = nil; });
@@ -191,11 +249,15 @@ static const uint16_t keys[128] = {
 @end
 
 int main(int argc, char **argv) {
-  if (argc != 2) { fprintf(stderr, "usage: DesktopViewer spice-socket\n"); return 2; }
+  if (argc < 2 || argc > 3 || (argc == 3 && strcmp(argv[2], "--relative-pointer"))) {
+    fprintf(stderr, "usage: DesktopViewer spice-socket [--relative-pointer]\n");
+    return 2;
+  }
   @autoreleasepool {
     NSApplication *application = NSApplication.sharedApplication;
     DesktopViewer *delegate = [DesktopViewer new];
     delegate.socket = [NSString stringWithUTF8String:argv[1]];
+    delegate.relativePointer = argc == 3;
     application.delegate = delegate;
     [application setActivationPolicy:NSApplicationActivationPolicyRegular];
     [application run];

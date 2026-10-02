@@ -366,6 +366,16 @@ base::Async<bool> Window::reconfigured() {
   co_return co_await configure(configuration_.generation);
 }
 
+base::Async<bool> Window::setRelativePointer(bool enabled) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.setRelativePointerRequest();
+  request.setEnabled(enabled);
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 namespace {
 
 Input kindOf(::InputKind kind) {
@@ -390,6 +400,10 @@ Input kindOf(::InputKind kind) {
     return Input::kUnfocused;
   case ::InputKind::CLOSE:
     return Input::kClose;
+  case ::InputKind::RELATIVE_MOTION:
+    return Input::kRelativeMotion;
+  case ::InputKind::CAPTURE_CHANGED:
+    return Input::kCaptureChanged;
   }
 
   return Input::kMotion;
@@ -426,6 +440,9 @@ base::Async<bool> Window::input(std::vector<Event> &into) {
     carried.buttonAction = static_cast<uint8_t>(event.getButtonAction());
     carried.scrollVertical = event.getScrollVertical();
     carried.scrollHorizontal = event.getScrollHorizontal();
+    carried.dx = event.getDx();
+    carried.dy = event.getDy();
+    carried.captured = event.getCaptured();
     into.push_back(carried);
   }
 

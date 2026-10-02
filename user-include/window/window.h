@@ -50,9 +50,11 @@ enum class Input {
 
   // Queued input was lost; clear held keys, buttons and transient interaction.
   kReset,
+  kRelativeMotion,
+  kCaptureChanged,
 };
 
-// One event, in this window's logical units.
+// Pointer positions are in this window's logical units; relative motion is in device counts.
 //
 // `key` and `button` are the ordinals of the enums in drivers/keyboard.capnp and
 // drivers/pointer.capnp, as numbers for the reason above. Programs with those schemas can cast them
@@ -68,6 +70,11 @@ struct Event {
   // In 120ths of a wheel detent; see window.capnp's InputEvent.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
+  // kRelativeMotion: positive right/down, unaffected by desktop mouse speed or output scale.
+  int32_t dx = 0;
+  int32_t dy = 0;
+  // kCaptureChanged: clear held buttons and pending relative motion on either transition.
+  bool captured = false;
 };
 
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a
@@ -170,6 +177,9 @@ public:
   // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if
   // the compositor has no cursor by that name, leaving the previous one.
   base::Async<bool> setCursor(std::string_view name);
+  // Requests relative pointer capture. Observe kCaptureChanged on input for its lifetime.
+  // False on refusal; see services/windows.md for capture policy and motion units.
+  base::Async<bool> setRelativePointer(bool enabled);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   bool valid() const;

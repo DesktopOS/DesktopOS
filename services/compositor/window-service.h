@@ -55,6 +55,10 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::RESET;
     case desktop::compositor::Input::kClose:
       return ::InputKind::CLOSE;
+    case desktop::compositor::Input::kRelativeMotion:
+      return ::InputKind::RELATIVE_MOTION;
+    case desktop::compositor::Input::kCaptureChanged:
+      return ::InputKind::CAPTURE_CHANGED;
     }
 
     return ::InputKind::MOTION;
@@ -78,6 +82,7 @@ public:
   // Asks for a floating content size in logical units, changed to what is granted; false for a
   // window with no frame.
   using Resize = std::function<bool(uint32_t &, uint32_t &)>;
+  using Capture = std::function<bool(bool)>;
 
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
@@ -87,11 +92,11 @@ public:
   // outlive the service.
   WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
                 std::string title, Reposition reposition = {}, Recursor recursor = {},
-                Dialog dialog = {}, Resize resize = {})
+                Dialog dialog = {}, Resize resize = {}, Capture capture = {})
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
-        dialog_(std::move(dialog)), resize_(std::move(resize)), identifier_(identifier),
-        title_(std::move(title)) {}
+        dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
+        identifier_(identifier), title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -165,6 +170,19 @@ public:
 
   // Queues one event, and completes a read waiting for one.
   void post(const desktop::compositor::Event &event) {
+    if (event.kind == desktop::compositor::Input::kCaptureChanged) {
+      captured_ = event.captured;
+    }
+    if (event.kind == desktop::compositor::Input::kRelativeMotion && !input_.empty() &&
+        input_.back().kind == event.kind) {
+      auto dx = int64_t{input_.back().dx} + event.dx;
+      auto dy = int64_t{input_.back().dy} + event.dy;
+      if (dx >= INT32_MIN && dx <= INT32_MAX && dy >= INT32_MIN && dy <= INT32_MAX) {
+        input_.back().dx = static_cast<int32_t>(dx);
+        input_.back().dy = static_cast<int32_t>(dy);
+        return;
+      }
+    }
     if (event.kind == desktop::compositor::Input::kFocused) {
       focused_ = true;
     }
@@ -178,6 +196,9 @@ public:
       input_.push_back(recovery);
       recovery.kind =
           focused_ ? desktop::compositor::Input::kFocused : desktop::compositor::Input::kUnfocused;
+      input_.push_back(recovery);
+      recovery.kind = desktop::compositor::Input::kCaptureChanged;
+      recovery.captured = captured_;
       input_.push_back(recovery);
       if (closing_ && event.kind != desktop::compositor::Input::kClose) {
         recovery.kind = desktop::compositor::Input::kClose;
@@ -292,6 +313,17 @@ public:
     }
 
     context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setRelativePointer(SetRelativePointerContext context) override {
+    if (!capture_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+    } else if (!capture_(context.params().getEnabled())) {
+      context.fail(desktop::SystemCallError::kNotReady);
+    } else {
+      context.reply();
+    }
     co_return;
   }
 
@@ -491,6 +523,9 @@ private:
       built.setY(event.y);
       built.setScrollVertical(event.scrollVertical);
       built.setScrollHorizontal(event.scrollHorizontal);
+      built.setDx(event.dx);
+      built.setDy(event.dy);
+      built.setCaptured(event.captured);
 
       // Converts the seat's numeric codes back to the device classes' enums; the kind says which
       // one `code` holds.
@@ -523,6 +558,7 @@ private:
   Recursor recursor_;
   Dialog dialog_;
   Resize resize_;
+  Capture capture_;
   uint32_t identifier_;
   std::string title_;
 
@@ -543,5 +579,6 @@ private:
   std::vector<InputContext> reading_;
   bool closing_ = false;
   bool focused_ = false;
+  bool captured_ = false;
 };
 } // namespace desktop::compositor

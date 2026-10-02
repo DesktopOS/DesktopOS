@@ -373,6 +373,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::DOWN), false, Command::kFocusDown);
   shortcuts.bind(code(::Key::F), false, Command::kFocusMode);
   shortcuts.bind(code(::Key::SPACE), false, Command::kFloat);
+  shortcuts.bind(code(::Key::ESCAPE), false, Command::kReleasePointer);
+  shortcuts.bind(code(::Key::ESCAPE), true, Command::kReleasePointer);
   return shortcuts;
 }
 
@@ -488,6 +490,8 @@ public:
   // Sets a window's content cursor by name, as in Window.setCursor. False if the Cursors set lacks
   // the name. Empty means the arrow.
   bool chooseCursor(uint32_t identifier, std::string_view name);
+  bool capturePointer(uint32_t identifier, bool enabled);
+  bool relativePointerCaptured() const { return seat_.relativeOwner() != 0; }
 
   Scene &scene() { return scene_; }
   Layout &layout() { return layout_; }
@@ -931,6 +935,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   // are made in the menu.
   WindowService::Dialog dialog;
   WindowService::Resize resize;
+  WindowService::Capture capture;
   if (!overlay) {
     dialog = [this, identifier](std::string title, desktop::SystemCallError &error) {
       reap();
@@ -939,6 +944,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     };
   }
   if (!overlay && !panel) {
+    capture = [this, identifier](bool enabled) { return capturePointer(identifier, enabled); };
     resize = [this, identifier](uint32_t &width, uint32_t &height) {
       return resizeFloating(identifier, width, height);
     };
@@ -947,7 +953,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto service = std::make_unique<WindowService>(
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
-      std::move(dialog), std::move(resize));
+      std::move(dialog), std::move(resize), std::move(capture));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 
@@ -1027,6 +1033,7 @@ void Screen::reap() {
 }
 
 uint32_t Screen::closeAllWindows() {
+  command(desktop::compositor::Command::kReleasePointer);
   uint32_t asked = 0;
   for (auto &entry : windows_) {
     // Including the panel: it is a client like any other, and a stop that left it running would
@@ -1039,6 +1046,9 @@ uint32_t Screen::closeAllWindows() {
 }
 
 void Screen::closeWindow(uint32_t identifier) {
+  if (seat_.relativeOwner() == identifier) {
+    command(desktop::compositor::Command::kReleasePointer);
+  }
   auto *service = windowFor(identifier);
   if (service == nullptr) {
     return;
@@ -1087,7 +1097,20 @@ bool Screen::chooseCursor(uint32_t identifier, std::string_view name) {
   return true;
 }
 
+bool Screen::capturePointer(uint32_t identifier, bool enabled) {
+  std::vector<Delivery> deliveries;
+  auto accepted = seat_.setRelativePointer(identifier, enabled, deliveries);
+  deliver(deliveries);
+  recursor();
+  return accepted;
+}
+
 void Screen::recursor() {
+  // Capture transitions also change chrome hover without moving the desktop pointer.
+  if (drawn_ != seat_.pointing()) {
+    drawn_ = seat_.pointing();
+    redecorate();
+  }
   auto part = seat_.part();
 
   std::string_view name = desktop::icons::cursors::kArrow;
@@ -1103,6 +1126,9 @@ void Screen::recursor() {
     name = desktop::compositor::cursorFor(part);
   }
 
+  if (seat_.relativeOwner()) {
+    name = {};
+  }
   if (name == shown_) {
     return;
   }
@@ -1231,7 +1257,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   }
 
   recursor();
-  if (seat_.placed()) {
+  if (seat_.placed() && !seat_.relativeOwner()) {
     scene_.placeCursor(seat_.x(), seat_.y());
     wake();
   }
@@ -1283,6 +1309,13 @@ void Screen::command(desktop::compositor::Command command) {
 
   auto focused = seat_.focus();
   switch (command) {
+  case Command::kReleasePointer: {
+    std::vector<Delivery> deliveries;
+    seat_.releasePointer(deliveries);
+    deliver(deliveries);
+    recursor();
+    return;
+  }
   case Command::kNone:
     return;
 
@@ -1384,6 +1417,7 @@ void Screen::focus(uint32_t window) {
   std::vector<Delivery> deliveries;
   seat_.focusOn(window, deliveries);
   deliver(deliveries);
+  recursor();
   redecorate();
 }
 
@@ -2229,6 +2263,7 @@ desktop::base::Task Screen::watchIdle() {
 
     // Input since arming moved the deadline later, and the loop waits for that one instead.
     if (idle_.expire(monotonicNow())) {
+      command(desktop::compositor::Command::kReleasePointer);
       desktop::base::logInfo("No input for the idle timeout; blanking the screen.");
       dark_ = true;
       if (onGpu() && !presentsQueued_.empty()) {
@@ -2590,7 +2625,9 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
 
       // Speed scales distance moved, so only relative motion; the fraction left over is carried
       // into the next report so a slow speed still moves.
-      if (event.getMotion() == ::Motion::RELATIVE) {
+      if (screen.relativePointerCaptured()) {
+        remainderX = remainderY = 0;
+      } else if (event.getMotion() == ::Motion::RELATIVE) {
         remainderX += x * mouse.speed;
         remainderY += y * mouse.speed;
         x = static_cast<int32_t>(remainderX);

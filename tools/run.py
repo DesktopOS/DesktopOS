@@ -6,6 +6,7 @@ Read QEMU arguments from the build's qemu-command.txt.
 build boots at log=info so that the line saying it came up is kept.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
+--relative-pointer replaces a tablet with a relative mouse for pointer-capturing games.
 --usb adds an unattached drive and monitor support for manual hotplug.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
@@ -732,6 +733,11 @@ def main() -> int:
     )
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
     parser.add_argument(
+        "--relative-pointer",
+        action="store_true",
+        help="replace the emulated tablet with a relative mouse, for games that capture the pointer",
+    )
+    parser.add_argument(
         "--graphics",
         choices=("auto", "cpu", "vulkan"),
         default="auto",
@@ -870,6 +876,17 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
+    if arguments.relative_pointer:
+        for index in range(1, len(command)):
+            if command[index - 1] == "-device":
+                device, separator, properties = command[index].partition(",")
+                replacement = {
+                    "virtio-tablet-pci": "virtio-mouse-pci",
+                    "virtio-tablet-device": "virtio-mouse-device",
+                    "usb-tablet": "usb-mouse",
+                }.get(device)
+                if replacement:
+                    command[index] = replacement + separator + properties
     if arguments.install:
         install_disk = make_install_disk(directory)
         command = command[: command.index("-m")] + install_drive(install_disk, False) + command[command.index("-m") :]
@@ -920,7 +937,7 @@ def main() -> int:
                 command = runtime.command(command, os.path.join(private, "spice.sock"))
                 environment = runtime.environment()
             if runtime and not arguments.headless:
-                result = interactive_utm(command, directory, runtime, private, environment)
+                result = interactive_utm(command, directory, runtime, private, environment, arguments.relative_pointer)
             else:
                 result = run_qemu(command, directory, arguments, environment)
 
@@ -985,7 +1002,12 @@ def select_runtime(directory: str, arguments) -> Runtime | None:
 
 
 def interactive_utm(
-    command: list[str], directory: str, runtime: Runtime, private: str, environment: dict[str, str]
+    command: list[str],
+    directory: str,
+    runtime: Runtime,
+    private: str,
+    environment: dict[str, str],
+    relative_pointer: bool = False,
 ) -> int:
     process = subprocess.Popen(command, cwd=directory, env=environment, start_new_session=True)
     viewer = None
@@ -998,9 +1020,10 @@ def interactive_utm(
             if time.monotonic() >= deadline:
                 raise RuntimeError("QEMU did not create its SPICE socket")
             time.sleep(0.05)
-        viewer = subprocess.Popen(
-            [str(runtime.viewer / "Contents/MacOS/DesktopViewer"), socket_path], env=environment, start_new_session=True
-        )
+        viewer_command = [str(runtime.viewer / "Contents/MacOS/DesktopViewer"), socket_path]
+        if relative_pointer:
+            viewer_command.append("--relative-pointer")
+        viewer = subprocess.Popen(viewer_command, env=environment, start_new_session=True)
         while viewer.poll() is None and process.poll() is None:
             time.sleep(0.05)
         return process.returncode if process.returncode is not None else viewer.returncode

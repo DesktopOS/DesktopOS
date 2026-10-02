@@ -11,6 +11,17 @@ memory aperture. QEMU sends display updates through a local SPICE socket. The
 viewer imports CocoaSpice's IOSurface updates and presents them with Metal. A
 headless run starts the same GPU and renderer but omits the viewer.
 
+With an absolute tablet, the viewer maps the host pointer to guest coordinates.
+For games, pass `--relative-pointer` to `tools/run.py` to select a relative mouse.
+In SPICE server cursor mode, a click in the viewer captures the host pointer and
+subsequent movement sends relative deltas, retaining fractional host motion.
+**Control+Option+G** releases the host pointer and held input. Losing window focus,
+disconnecting input or quitting also releases it. The activation click is consumed;
+click again to send a button to the guest. These are macOS event deltas, not a
+guarantee of unaccelerated physical mouse counts. Guest **Super+Escape** releases
+[application capture](../../services/windows.md#relative-pointer-capture) separately;
+it does not release the host viewer's grab.
+
 The runtime sets UTM's MoltenVK ICD, ANGLE Metal backend, framework search path and
 render-server path explicitly. Startup checks the required files, a hardware
 Vulkan 1.1 device and QEMU's Venus, blob-resource and host-memory properties

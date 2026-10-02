@@ -62,7 +62,7 @@ contracts rather than adding a separate display path for each toolkit.
 |---|---|---|
 | Surfaces and presentation | Render a window and submit damaged regions; pace updates and retire buffers. | Ozone/Viz software output initially; GPU-backed presentation later. |
 | Window roles and state | Tiled stacks, floating windows, focus mode, the desktop panel, client-placed overlays, parent-modal dialogs and client-selected cursors exist; there are no minimize/maximize buttons. | BrowserWindow integration, menus, tooltips and browser popups. |
-| Input and text composition | Pointer capture, keyboard navigation, layout-aware text, IME composition, selection and caret geometry. | Chromium event and input-method adapters. |
+| Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) exists. Toolkit capture outside gameplay, keyboard navigation, layout-aware text, IME composition, selection and caret geometry remain framework work. | Chromium event and input-method adapters. |
 | Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | Typed data exchange between applications. | Browser clipboard and drag adapters with permission policy. |
 | Accessibility | Semantic roles, names, values, states, actions and focus changes. | Export Chromium's accessibility tree through the same OS protocol. |

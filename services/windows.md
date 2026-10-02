@@ -422,8 +422,9 @@ one is held, are kept from windows along with those keys' repeats and releases
 ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
 held when Super goes down was seen by its window and is released to it.
 `Window.input` waits for events. When its 256-event queue fills, the service clears
-the backlog and queues `reset`, the current `focused` or `unfocused` state, and the
-new event. Clients must clear held keys, buttons and transient interaction on
+the backlog and queues `reset`, the current `focused` or `unfocused` state,
+`captureChanged` with the current capture state, and the new event.
+Clients must clear held keys, buttons and transient interaction on
 `reset`. A pending close request is replayed after recovery so overflow cannot
 erase it. This does not recover loss in upstream
 device queues. Pointer coordinates are whole logical units, so sub-unit precision
@@ -433,6 +434,42 @@ The Compositor draws one software cursor after the scene, positioned by its hots
 and the caption icon come from the Window [icon set](../icons/README.md). The pointer protocol
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
+
+### Relative pointer capture
+
+`Window.setRelativePointer(enabled)` requests exclusive pointer input for a focused,
+placed application window or dialog. Panels and overlays return `kNoCall`; enabling
+returns `kNotReady` when the window lacks focus or placement, has a modal dialog,
+is blocked by emergency release, or a conflicting frame drag is active. Releasing
+is idempotent and affects only the calling window. The native
+[Window wrapper](../user-include/window/window.h) returns false on refusal.
+
+While captured, the compositor hides the desktop cursor and freezes its position.
+All pointer buttons and scrolling go to the owner, bypassing frame hit testing.
+Relative reports produce `relativeMotion` with signed `dx`/`dy`, positive right/down,
+in device counts, without mouse speed, output scaling or screen clamping. Captured
+button/scroll events have no meaningful pointer position. Absolute motion is ignored:
+an absolute tablet cannot provide unbounded relative movement. Touchpad motion remains
+processed by the gesture recognizer and its speed settings before capture routing.
+
+`captureChanged` reports each transition on the same ordered queue as motion and
+buttons, before the first captured report and before `unfocused` on focus loss.
+Clear held buttons and pending relative movement on either transition. Buttons held
+across a transition are suppressed until released. Adjacent queued relative events
+are summed when their deltas fit in Int32; no coalescing crosses a button, key, scroll
+or state event. Overflow recovery restores capture state but loses queued deltas.
+
+Capture ends on explicit release, focus loss, removal from the visible layout,
+opening a modal dialog, client disconnect, a compositor close request, or idle screen
+blanking. The cursor resumes at its frozen desktop position. **Super+Escape** releases
+capture inside the compositor, without waiting for the client. That window cannot
+recapture until a fresh left press in its content or a focus change; ordinary Escape
+continues to reach the application. Other compositor shortcuts remain available.
+
+For QEMU games, use `tools/run.py production aarch64 --relative-pointer` (or `x86_64`).
+This replaces the virtio/USB tablet with a relative mouse; hardware-mode x86_64
+already has a relative PS/2 mouse. The host viewer must also capture the host pointer
+for movement beyond its window. See the [SPICE viewer controls](../tools/utm/README.md).
 
 ### Input devices
 

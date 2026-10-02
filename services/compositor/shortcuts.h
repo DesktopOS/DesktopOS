@@ -38,6 +38,7 @@ enum class Command {
 
   // Float the focused window, or put a floating one back in the tree.
   kFloat,
+  kReleasePointer,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any.
