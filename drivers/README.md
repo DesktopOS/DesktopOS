@@ -19,6 +19,9 @@ user space, except devices on an I2C bus, which their controller's driver
 publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
 [i2c.md](i2c.md).
 
+The [audio playback contract](audio.md) describes the `audio-output` device class
+and the QEMU virtio sound driver.
+
 ## Enumeration and matching
 
 The kernel normalizes firmware descriptions into a versioned device table, exposed

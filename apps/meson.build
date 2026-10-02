@@ -783,3 +783,8 @@ program_schemas += {
 }
 program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']
+
+# A manually run playback diagnostic; no OS test-suite audio dependency.
+program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
+program_schemas += {'sound-tone': ['audio', 'device', 'service_registry', 'console', 'logger']}
+app_programs += ['sound-tone']

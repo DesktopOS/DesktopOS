@@ -41,6 +41,7 @@ public:
   static constexpr uint32_t kDeviceEntropy = 4;
   static constexpr uint32_t kDeviceGpu = 16;
   static constexpr uint32_t kDeviceInput = 18;
+  static constexpr uint32_t kDeviceSound = 25;
 
   uint32_t deviceId() const { return deviceId_; }
   uint32_t vendorId() const { return vendorId_; }

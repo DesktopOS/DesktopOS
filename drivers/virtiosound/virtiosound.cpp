@@ -1,0 +1,871 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Virtio sound playback driver
+ *   Desktop Drivers
+ **********************************************************/
+#include <virtio/pci.h>
+#include <virtio/queue.h>
+#include <virtio/transport.h>
+
+#include <algorithm>
+#include <audio.capnp.h>
+#include <audio.rpc.h>
+#include <base/async.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/interrupt.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <vector>
+
+#include "protocol.h"
+#include <array>
+#include <base/timer.h>
+#include <cstring>
+#include <ctime>
+
+namespace desktop::virtio_sound {
+namespace {
+constexpr size_t kPageSize = 4096;
+constexpr size_t kSlots = 8;
+constexpr uint32_t kMaxFrames = 1024;
+constexpr size_t kSlotExtent = 8192;
+constexpr size_t kPayloadOffset = 64;
+constexpr size_t kPoolOffset = 6 * kPageSize;
+uint64_t now() {
+  timespec time{};
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return uint64_t(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
+}
+SystemCallError result(uint32_t status) {
+  switch (status) {
+  case kOk:
+    return SystemCallError::kSuccess;
+  case 0x8001:
+    return SystemCallError::kInvalid;
+  case 0x8002:
+    return SystemCallError::kNoCall;
+  default:
+    return SystemCallError::kUnexpected;
+  }
+}
+struct Completion {
+  bool busy = false, done = false, canceled = false;
+  uint16_t head = 0;
+  uint32_t length = 0;
+  uint64_t deadline = 0;
+  std::coroutine_handle<> waiter;
+};
+struct BoundDevice {
+  std::string name;
+
+  // One of the two transports, used through the common interface. The bus is decided here and
+  // nowhere else; everything below works the same either way.
+  desktop::virtio::Transport *transport = nullptr;
+  desktop::virtio::MmioTransport mmio;
+  desktop::virtio::PciTransport pci;
+  std::array<desktop::virtio::Queue, 4> queues;
+
+  // The mapped windows a PCI function's capabilities named. Empty for an MMIO device, whose one
+  // window is the one bind carried.
+  std::vector<desktop::base::Pageset> regions;
+  std::vector<desktop::base::Vmar> regionMappings;
+  volatile uint8_t *bars[6] = {};
+
+  // The interrupt programming the device needs, and whether its bus uses message-signaled
+  // interrupts. Stored rather than applied on arrival, since a device reset clears the MSI-X
+  // capability, so programming must follow the reset.
+  bool onPci = false;
+  uint64_t messageAddress = 0;
+  uint32_t messageData = 0;
+
+  desktop::base::Pageset registers;
+  desktop::base::Vmar registerMapping;
+  desktop::base::Interrupt interrupt;
+  desktop::base::Pageset dma;
+  desktop::base::Vmar dmaMapping;
+
+  explicit BoundDevice(base::Executor &executor) : executor(executor), controls(executor) {}
+  base::Executor &executor;
+  base::AsyncMutex controls;
+  base::Timer timer;
+  uint8_t *pool = nullptr;
+  uint64_t address = 0;
+  Completion control;
+  std::array<Completion, kSlots> slots;
+  uint32_t stream = 0, periodBytes = 0;
+  uint64_t rates = 0;
+  void *owner = nullptr;
+  bool dead = false, prepared = false, running = false, accepting = false;
+  base::Channel provider;
+  std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
+};
+void wake(BoundDevice &device, Completion &completion) {
+  if (completion.waiter) {
+    auto waiter = std::exchange(completion.waiter, {});
+    device.executor.ready(waiter);
+  }
+}
+// DMA is retained for the bound device's lifetime. Reset stops device access before any pending
+// coroutine can reuse its buffer. Transport reset, like the other virtio drivers, is synchronous.
+void shutdown(BoundDevice &device) {
+  if (device.dead)
+    return;
+  device.dead = true;
+  device.accepting = device.running = device.prepared = false;
+  device.transport->begin();
+  device.transport->fail();
+  device.interrupt = {};
+  device.timer = {};
+  device.control.canceled = true;
+  wake(device, device.control);
+  for (auto &slot : device.slots) {
+    slot.canceled = true;
+    wake(device, slot);
+  }
+}
+class Completed {
+public:
+  Completed(BoundDevice &device, Completion &completion)
+      : device_(device), completion_(completion) {}
+  bool await_ready() const { return completion_.done || completion_.canceled || device_.dead; }
+  void await_suspend(std::coroutine_handle<> waiter) { completion_.waiter = waiter; }
+  void await_resume() const {}
+
+private:
+  BoundDevice &device_;
+  Completion &completion_;
+};
+base::Task pump(BoundDevice &device) {
+  while (!device.dead) {
+    auto status = co_await base::Awaitable(device.executor, device.interrupt.handle());
+    if (device.dead)
+      co_return;
+    if (status != SystemCallError::kSuccess) {
+      shutdown(device);
+      co_return;
+    }
+    auto raised = device.transport->interruptStatus();
+    device.transport->acknowledgeInterrupt(raised);
+    device.interrupt.acknowledge();
+    if (raised & virtio::Transport::kInterruptConfigurationChanged) {
+      shutdown(device);
+      co_return;
+    }
+    for (unsigned queue = 0; queue < 4; ++queue) {
+      uint16_t head;
+      uint32_t length;
+      while (device.queues[queue].take(head, length)) {
+        if (queue == 1) {
+          // No stream event features are negotiated. Keep writable event buffers posted for jack
+          // notifications; jack routing and recording are outside this playback contract.
+          if (length != sizeof(Event) || head >= 8) {
+            shutdown(device);
+            co_return;
+          }
+          uint16_t next;
+          auto offset = 5 * kPageSize + head * sizeof(Event);
+          if (!device.queues[1].offer(device.address + offset, sizeof(Event), true, next) ||
+              next != head) {
+            shutdown(device);
+            co_return;
+          }
+          device.transport->notify(1);
+          continue;
+        }
+        Completion *completion = nullptr;
+        if (queue == 0 && device.control.busy && device.control.head == head)
+          completion = &device.control;
+        if (queue == 2) {
+          for (auto &slot : device.slots) {
+            if (slot.busy && slot.head == head && !slot.done) {
+              completion = &slot;
+              break;
+            }
+          }
+        }
+        if (!completion || completion->done) {
+          shutdown(device);
+          co_return;
+        }
+        completion->length = length;
+        completion->done = true;
+        wake(device, *completion);
+      }
+    }
+  }
+}
+base::Task watchdog(BoundDevice &device) {
+  while (!device.dead) {
+    device.timer.set(kSystemCallTimerRelative, 100000);
+    auto status = co_await base::Awaitable(device.executor, device.timer.handle());
+    if (device.dead)
+      co_return;
+    bool expired = status != SystemCallError::kSuccess;
+    auto at = now();
+    expired |= device.control.busy && !device.control.done && at >= device.control.deadline;
+    // Prepared buffers may intentionally wait indefinitely before START. Running buffers have a
+    // five-second deadline while playback is running.
+    for (auto &slot : device.slots) {
+      expired |= device.running && slot.busy && !slot.done && at >= slot.deadline;
+    }
+    if (expired) {
+      base::logWarning("%s stopped making audio progress.", device.name.c_str());
+      shutdown(device);
+      co_return;
+    }
+  }
+}
+// The caller holds controls across this await. One control request uses its own page, so PCM
+// completions cannot overwrite its response. No stream-specific feature bits are enabled.
+base::Async<SystemCallError> command(BoundDevice &device, const void *request, uint32_t size,
+                                     uint32_t responseSize = 4) {
+  if (device.dead)
+    co_return SystemCallError::kCanceled;
+  auto &completion = device.control;
+  completion = {};
+  auto offset = 4 * kPageSize;
+  memcpy(device.pool + offset, request, size);
+  memset(device.pool + offset + 256, 0xff, responseSize);
+  virtio::Queue::Buffer buffers[] = {{device.address + offset, size, false},
+                                     {device.address + offset + 256, responseSize, true}};
+  if (!device.queues[0].offer(buffers, 2, completion.head))
+    co_return SystemCallError::kNotReady;
+  completion.busy = true;
+  completion.deadline = now() + 2000000;
+  device.transport->notify(0);
+  co_await Completed(device, completion);
+  completion.busy = false;
+  if (device.dead)
+    co_return SystemCallError::kCanceled;
+  if (completion.length != responseSize) {
+    shutdown(device);
+    co_return SystemCallError::kUnexpected;
+  }
+  uint32_t code;
+  memcpy(&code, device.pool + offset + 256, sizeof(code));
+  co_return result(code);
+}
+base::Async<SystemCallError> command(BoundDevice &device, uint32_t code) {
+  Command request{code, device.stream};
+  co_return co_await command(device, &request, sizeof(request));
+}
+base::Async<bool> discover(BoundDevice &device) {
+  auto count = device.transport->readConfiguration(4);
+  if (!count || count > 128)
+    co_return false;
+  for (uint32_t stream = 0; stream < count; ++stream) {
+    Query query{kPcmInfo, stream, 1, sizeof(PcmInfo)};
+    if (co_await command(device, &query, sizeof(query), 4 + sizeof(PcmInfo)) !=
+        SystemCallError::kSuccess)
+      co_return false;
+    PcmInfo info;
+    memcpy(&info, device.pool + 4 * kPageSize + 260, sizeof(info));
+    auto rates = info.rates & ((uint64_t{1} << std::size(kRates)) - 1);
+    if (!info.direction && info.channelsMin <= 2 && info.channelsMax >= 2 &&
+        (info.formats & (uint64_t{1} << kSigned16)) && rates) {
+      device.stream = stream;
+      device.rates = rates;
+      co_return true;
+    }
+  }
+  co_return false;
+}
+// Caller holds controls. RELEASE's response is the protocol fence that returns all outstanding
+// PCM descriptors, whereas STOP alone need not return them.
+base::Async<SystemCallError> release(BoundDevice &device) {
+  device.accepting = false;
+  for (auto &slot : device.slots)
+    if (slot.busy && !slot.done)
+      slot.canceled = true;
+  SystemCallError status = SystemCallError::kSuccess;
+  if (!device.dead && device.running)
+    status = co_await command(device, kStop);
+  device.running = false;
+  if (!device.dead && status == SystemCallError::kSuccess && device.prepared)
+    status = co_await command(device, kRelease);
+  if (status != SystemCallError::kSuccess)
+    shutdown(device);
+  // A control completion can resume us before the interrupt pump reaches the TX ring. Drain
+  // it here too, then verify RELEASE returned every pending buffer before allowing another owner.
+  if (!device.dead && device.prepared && status == SystemCallError::kSuccess) {
+    uint16_t head;
+    uint32_t length;
+    while (device.queues[2].take(head, length)) {
+      Completion *completed = nullptr;
+      for (auto &slot : device.slots)
+        if (slot.busy && !slot.done && slot.head == head) {
+          completed = &slot;
+          break;
+        }
+      if (!completed) {
+        shutdown(device);
+        break;
+      }
+      completed->done = true;
+      completed->length = length;
+      wake(device, *completed);
+    }
+    for (auto &slot : device.slots)
+      if (slot.busy && !slot.done) {
+        shutdown(device);
+        break;
+      }
+  }
+  // Reset or RELEASE makes DMA safe. Wake all canceled callers even on a failed device.
+  for (auto &slot : device.slots)
+    if (slot.busy && slot.canceled)
+      wake(device, slot);
+  device.prepared = false;
+  device.owner = nullptr;
+  co_return device.dead ? SystemCallError::kCanceled : status;
+}
+uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
+  auto extent =
+      static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
+  auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+
+  device.registerMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
+  auto base = device.registerMapping.map(
+      device.registers, rounded, desktop::MemoryPermissions::kReadWrite,
+      desktop::MemoryCache::kStrongUncacheable, 0, device.registerMapping.start());
+
+  return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
+}
+
+} // namespace
+
+class AudioService : public rpc::AudioOutput::Service {
+public:
+  explicit AudioService(BoundDevice &device) : device_(device) {}
+  struct Active {
+    explicit Active(AudioService &service) : service(service) { ++service.active; }
+    ~Active() { --service.active; }
+    AudioService &service;
+  };
+  base::rpc::Handled info(InfoContext context) override {
+    if (device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto count = __builtin_popcountll(device_.rates);
+    auto rates = context.results().initSampleRates(count);
+    unsigned index = 0;
+    for (unsigned rate = 0; rate < std::size(kRates); ++rate)
+      if (device_.rates & (uint64_t{1} << rate))
+        rates.set(index++, kRates[rate]);
+    context.results().setMaxPeriodFrames(kMaxFrames);
+    context.results().setQueuePeriods(kSlots);
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled configure(ConfigureContext context) override {
+    Active activeCall(*this);
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    for (auto &slot : device_.slots)
+      if (slot.busy) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+    auto frames = context.params().getPeriodFrames();
+    unsigned rate = 0;
+    while (rate < std::size(kRates) && kRates[rate] != context.params().getSampleRate())
+      ++rate;
+    if (!frames || frames > kMaxFrames || rate == std::size(kRates) ||
+        !(device_.rates & (uint64_t{1} << rate))) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    device_.owner = this;
+    device_.periodBytes = frames * 4;
+    Params params{kSetParams,
+                  device_.stream,
+                  static_cast<uint32_t>(device_.periodBytes * kSlots),
+                  device_.periodBytes,
+                  0,
+                  2,
+                  kSigned16,
+                  static_cast<uint8_t>(rate),
+                  0};
+    auto status = co_await command(device_, &params, sizeof(params));
+    if (status == SystemCallError::kSuccess)
+      status = co_await command(device_, kPrepare);
+    if (status != SystemCallError::kSuccess) {
+      device_.owner = nullptr;
+      context.fail(status);
+      co_return;
+    }
+    device_.prepared = device_.accepting = true;
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled write(WriteContext context) override {
+    Active activeCall(*this);
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto pcm = context.params().getPcm();
+    if (pcm.size() != device_.periodBytes) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    size_t index = 0;
+    while (index < kSlots && device_.slots[index].busy)
+      ++index;
+    if (index == kSlots) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto &slot = device_.slots[index];
+    slot = {};
+    auto offset = kPoolOffset + index * kSlotExtent;
+    memcpy(device_.pool + offset, &device_.stream, 4);
+    auto *status = reinterpret_cast<volatile TransferStatus *>(device_.pool + offset + 8);
+    status->status = 0xffffffff;
+    status->latencyBytes = 0;
+    memcpy(device_.pool + offset + kPayloadOffset, pcm.begin(), pcm.size());
+    virtio::Queue::Buffer buffers[] = {
+        {device_.address + offset, 4, false},
+        {device_.address + offset + kPayloadOffset, device_.periodBytes, false},
+        {device_.address + offset + 8, sizeof(TransferStatus), true}};
+    if (!device_.queues[2].offer(buffers, 3, slot.head)) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    slot.busy = true;
+    slot.deadline = now() + 5000000;
+    device_.transport->notify(2);
+    co_await Completed(device_, slot);
+    auto error =
+        slot.canceled || device_.dead ? SystemCallError::kCanceled : result(status->status);
+    auto latency = status->latencyBytes / 4;
+    if (!slot.canceled && !device_.dead && slot.length != sizeof(TransferStatus))
+      error = SystemCallError::kUnexpected;
+    slot.busy = false;
+    if (error != SystemCallError::kSuccess)
+      context.fail(error);
+    else {
+      context.results().setLatencyFrames(latency);
+      context.reply();
+    }
+    co_return;
+  }
+  base::rpc::Handled start(StartContext context) override {
+    Active activeCall(*this);
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting || device_.running) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto status = co_await command(device_, kStart);
+    if (status == SystemCallError::kSuccess) {
+      device_.running = true;
+      for (auto &slot : device_.slots)
+        if (slot.busy)
+          slot.deadline = now() + 5000000;
+      context.reply();
+    } else
+      context.fail(status);
+    co_return;
+  }
+  base::rpc::Handled stop(StopContext context) override {
+    Active activeCall(*this);
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto status = co_await release(device_);
+    if (status == SystemCallError::kSuccess)
+      context.reply();
+    else
+      context.fail(status);
+    co_return;
+  }
+  static void disconnected(void *state) {
+    auto &service = *static_cast<AudioService *>(state);
+    service.ended = true;
+    service.device_.executor.spawn(service.cleanup());
+  }
+  bool ended = false, cleaned = false;
+  unsigned active = 0;
+
+private:
+  base::Task cleanup() {
+    auto held = co_await device_.controls.lock();
+    if (device_.owner == this)
+      co_await release(device_);
+    cleaned = true;
+  }
+  BoundDevice &device_;
+};
+class DeviceServer : public rpc::DeviceProvider::Service {
+public:
+  DeviceServer(base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device) {}
+  base::rpc::Handled connect(ConnectContext context) override {
+    base::Channel client{base::ChannelRef(context.paramHandles.client)};
+    if (device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->service.cleaned && !caller->service.active;
+    });
+    auto caller = std::make_unique<Caller>(device_);
+    caller->channel = std::move(client);
+    caller->server = std::make_unique<rpc::AudioOutput::Server>(executor_, caller->channel.handle(),
+                                                                caller->service);
+    caller->server->onEnded(AudioService::disconnected, &caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled detach(DetachContext context) override {
+    shutdown(device_);
+    context.reply();
+    co_return;
+  }
+
+private:
+  struct Caller {
+    explicit Caller(BoundDevice &device) : service(device) {}
+    AudioService service;
+    base::Channel channel;
+    std::unique_ptr<rpc::AudioOutput::Server> server;
+  };
+  base::Executor &executor_;
+  BoundDevice &device_;
+  std::vector<std::unique_ptr<Caller>> callers_;
+};
+class VirtioSound : public rpc::DriverProvider::Service {
+public:
+  explicit VirtioSound(base::Executor &executor) : executor_(executor) {}
+  desktop::base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    std::string name = description.getName().cStr();
+    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
+
+    // Claimed first, so every exit path closes them; a decline leaves nothing behind. The handles
+    // arrived in this process's table with the message, and the interrupt line stays held until
+    // closed.
+    auto device = std::make_unique<BoundDevice>(executor_);
+    device->name = name;
+    device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
+        context.paramHandles.registers,
+        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    device->interrupt =
+        desktop::base::Interrupt{desktop::base::InterruptRef(context.paramHandles.interrupt)};
+    device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
+        context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+
+    if (!device->registers.valid() || !device->dma.valid()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Which bus the device is on, which decides how it is reached. An MMIO transport's registers
+    // are in the window bind named; a PCI function's window is its configuration space, and
+    // everything else must be read from there.
+    auto onPci = false;
+    for (auto identifier : description.getIdentifiers()) {
+      std::string_view text = identifier.cStr();
+      if (text.starts_with("pci:")) {
+        onPci = true;
+        break;
+      }
+    }
+
+    const char *reason = nullptr;
+
+    try {
+      auto registers = mapRegisters(*device, description);
+
+      if (!onPci) {
+        if (!device->mmio.attach(registers, reason)) {
+          // An empty transport is normal, not a fault. The virt board publishes 32 regardless of
+          // what is attached, and which device occupies one can only be learned by mapping it and
+          // reading the device ID register.
+          if (reason) {
+            desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
+          }
+
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+
+        device->transport = &device->mmio;
+      } else if (!device->pci.probe(registers, reason)) {
+        if (reason) {
+          desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
+        }
+
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("Could not map %s: %s.", name.c_str(), thrown.what());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // A PCI function's registers are wherever its capabilities say, not where bind pointed. Each is
+    // requested by the number its capability gives, which is why the bus driver publishes a window
+    // per base address register, including empty ones.
+    if (onPci) {
+      desktop::base::rpc::Client transport(executor_, told.handle(),
+                                           desktop::rpc::DeviceManager::kInterfaceId);
+      desktop::rpc::DeviceManager::Client manager(transport);
+      transport.start();
+
+      auto needed = device->pci.neededRegisters();
+      for (unsigned bar = 0; bar < 6; ++bar) {
+        if (!(needed & (1u << bar))) {
+          continue;
+        }
+
+        auto request = manager.regionRequest();
+        request.setIndex(1 + bar);
+
+        auto response = co_await request.send();
+        if (!response.ok()) {
+          desktop::base::logWarning("Declining %s: register %u is missing.", name.c_str(), bar);
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+
+        try {
+          auto offset = static_cast<size_t>(response.results().getOffset());
+          auto extent = offset + static_cast<size_t>(response.results().getSize());
+          auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+
+          device->regions.emplace_back(desktop::base::PagesetRef(response.handles.pages, rounded));
+          device->regionMappings.push_back(
+              desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded));
+
+          auto mapped = device->regionMappings.back().map(
+              device->regions.back(), rounded, desktop::MemoryPermissions::kReadWrite,
+              desktop::MemoryCache::kStrongUncacheable, 0, device->regionMappings.back().start());
+
+          device->bars[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
+        } catch (const std::exception &thrown) {
+          desktop::base::logError("Could not map %s's register %u: %s.", name.c_str(), bar,
+                                  thrown.what());
+          context.fail(desktop::SystemCallError::kNotFound);
+          co_return;
+        }
+      }
+
+      if (!device->pci.attach(device->bars, reason)) {
+        desktop::base::logDebug("Declining %s: %s.", name.c_str(), reason);
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      device->transport = &device->pci;
+      device->onPci = true;
+
+      // For a PCI function, the interrupt is a message it sends rather than a wire it asserts. The
+      // manager allocates the vector, since that requires authority; this programs the device with
+      // it, since those are the device's own registers.
+      auto request = manager.messageInterruptRequest();
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        desktop::base::logDebug("Declining %s: it has no interrupt (%ld).", name.c_str(),
+                                static_cast<long>(response.status()));
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+
+      device->interrupt =
+          desktop::base::Interrupt{desktop::base::InterruptRef(response.handles.interrupt)};
+      device->messageAddress = response.results().getAddress();
+      device->messageData = response.results().getData();
+
+      transport.stop();
+    }
+
+    if (!device->interrupt.valid()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (device->transport->deviceId() != desktop::virtio::Transport::kDeviceSound) {
+      desktop::base::logDebug("Declining %s: it is virtio device %u.", name.c_str(),
+                              device->transport->deviceId());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    try {
+      if (!start(*device, description)) {
+        device->transport->fail();
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+    } catch (const std::exception &thrown) {
+      desktop::base::logError("Could not start %s: %s.", name.c_str(), thrown.what());
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    // Retain DMA and coroutine state even if discovery fails; shutdown cancels the pumps.
+    auto *bound = device.get();
+    devices_.push_back(std::move(device));
+    executor_.spawn(pump(*bound));
+    executor_.spawn(watchdog(*bound));
+    if (!co_await discover(*bound)) {
+      shutdown(*bound);
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    auto devicePointer = bound;
+    auto pair = desktop::base::Channel::create();
+    devicePointer->provider = std::move(pair.first);
+
+    servers_.push_back(std::make_unique<DeviceServer>(executor_, *devicePointer));
+    devicePointer->providerServer = std::make_unique<desktop::rpc::DeviceProvider::Server>(
+        executor_, devicePointer->provider.handle(), *servers_.back());
+    devicePointer->providerServer->start();
+
+    desktop::base::logInfo("Took %s: virtio device %u from vendor %x, interrupt %u.", name.c_str(),
+                           devicePointer->transport->deviceId(),
+                           devicePointer->transport->vendorId(), description.getInterruptNumber());
+
+    context.handles.provider = pair.second.release();
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  bool start(BoundDevice &device, ::Device::Reader description) {
+    auto extent = static_cast<size_t>(description.getDmaSize());
+    if (extent < kPoolOffset + kSlots * kSlotExtent)
+      return false;
+    device.dmaMapping = base::Vmar::reserve(kCurrentAddressSpace, extent);
+    device.pool = reinterpret_cast<uint8_t *>(
+        device.dmaMapping.map(device.dma, extent, MemoryPermissions::kReadWrite,
+                              MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
+    device.address = description.getDmaAddress();
+    device.transport->begin();
+    if (device.onPci) {
+      const char *reason = nullptr;
+      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                          reason))
+        return false;
+    }
+    uint64_t settled;
+    if (!device.transport->negotiate(0, settled))
+      return false;
+    for (unsigned index = 0; index < 4; ++index) {
+      uint16_t size = index == 2 ? 64 : 8;
+      if (device.transport->queueSizeMax(index) < size)
+        return false;
+      auto offset = index * kPageSize;
+      auto &queue = device.queues[index];
+      if (!queue.create(size, device.pool + offset, device.address + offset, kPageSize))
+        return false;
+      device.transport->startQueue(index, size, queue.layout().descriptors,
+                                   queue.layout().driverRing, queue.layout().deviceRing);
+    }
+    for (unsigned index = 0; index < 8; ++index) {
+      uint16_t head;
+      if (!device.queues[1].offer(device.address + 5 * kPageSize + index * sizeof(Event),
+                                  sizeof(Event), true, head))
+        return false;
+      // Queue's initial free list numbers these buffers in order.
+      if (head != index)
+        return false;
+    }
+    device.timer = base::Timer::create();
+    device.transport->finish();
+    device.transport->notify(1);
+    return true;
+  }
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<BoundDevice>> devices_;
+  std::vector<std::unique_ptr<DeviceServer>> servers_;
+};
+class ProviderImplementation : public desktop::rpc::Provider::Service {
+public:
+  ProviderImplementation(desktop::base::Executor &executor, VirtioSound &driver)
+      : executor_(executor), driver_(driver) {}
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  desktop::base::Executor &executor_;
+  VirtioSound &driver_;
+  std::vector<std::unique_ptr<desktop::rpc::DriverProvider::Server>> callers_;
+};
+
+} // namespace desktop::virtio_sound
+
+int main(int, char *argv[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  desktop::virtio_sound::VirtioSound driver(executor);
+  desktop::virtio_sound::ProviderImplementation answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+
+  executor.run();
+
+  desktop::base::logError("Executor returned unexpectedly.");
+  return 1;
+}

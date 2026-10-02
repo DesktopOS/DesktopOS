@@ -24,6 +24,7 @@ program_sources += {
     'usbhid/interface.cpp',
     'hid/report.cpp',
   ),
+  'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp'),
   # The command layout is a separate file, so what the device reads and the order of operations are
@@ -46,6 +47,7 @@ program_libraries += {
   'Ahci': ['pci'],
   'Nvme': ['pci'],
   'Xhci': ['pci'],
+  'VirtioSound': ['virtio'],
   'VirtioEntropy': ['virtio'],
   'VirtioBlock': ['virtio'],
   'VirtioGpu': ['virtio'],
@@ -156,6 +158,7 @@ if arch == 'x86_64'
 endif
 
 capnp_schemas += {
+  'audio': 'drivers/audio.capnp',
   'ata': 'drivers/ata.capnp',
   'entropy': 'drivers/entropy.capnp',
   'block': 'drivers/block.capnp',
@@ -180,6 +183,7 @@ program_schemas += {
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
   'UsbKeyboard': ['device', 'usb', 'keyboard', 'service_registry', 'logger'],
   'UsbPointer': ['device', 'usb', 'pointer', 'service_registry', 'logger'],
+  'VirtioSound': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
@@ -198,6 +202,7 @@ service_programs += [
   'UsbStorage',
   'UsbKeyboard',
   'UsbPointer',
+  'VirtioSound',
   'VirtioEntropy',
   'VirtioBlock',
   'FirmwareFb',
@@ -216,6 +221,7 @@ service_manifests += files(
   'usbstorage/usbstorage.json',
   'usbhid/usbkeyboard.json',
   'usbhid/usbpointer.json',
+  'virtiosound/virtiosound.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
   'firmwarefb/firmwarefb.json',

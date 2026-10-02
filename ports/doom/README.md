@@ -73,7 +73,8 @@ Capture the host pointer in the viewer too. The default absolute tablet supplies
 captured movement. The [SPICE viewer](../../tools/utm/README.md) captures on click and
 releases with Control+Option+G; Super+Escape releases the guest capture independently.
 
-Sound effects, music and multiplayer are unavailable. The current
+Sound effects, music and multiplayer are unavailable. The OS has a
+[low-level PCM playback driver](../../drivers/audio.md); Doom has no audio adapter yet. The current
 keyboard protocol does not supply function keys or Pause, so their original Doom
 shortcuts cannot be used. Save/load remain available through the menu. The caption
 is always `Doom`; the window API has no title-update operation. `-gfxmode` accepts

@@ -1,0 +1,7 @@
+{
+  "program": "VirtioSound",
+  "services": ["driver.virtio-sound"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1059"],
+  "class": "audio-output",
+  "dma": 131072
+}
