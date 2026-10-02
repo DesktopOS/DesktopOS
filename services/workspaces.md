@@ -1,9 +1,10 @@
 # Workspaces (proposal)
 
 This is a proposal for where window management goes next. What the compositor does today,
-including stacks of tabbed windows, floating windows, workspaces and the Super-key shortcuts,
-is described in [windows.md](windows.md#layout-and-decorations); this document says what it
-should become and the order to build the rest in. Each phase moves into windows.md as it lands, and this
+including stacks of tabbed windows, floating windows, workspaces kept across restarts, where an
+application's windows go back to, and the Super-key shortcuts, is described in
+[windows.md](windows.md#layout-and-decorations); this document says what it should become and
+the order to build the rest in. Each phase moves into windows.md as it lands, and this
 document shrinks to what is still ahead.
 
 The aim is that the computer manages window geometry and the person manages intent: windows
@@ -29,17 +30,19 @@ and a new one can be left with a default name and named later.
 There is no separate *region* or *slot* object. Where an application belongs is a **placement
 memory**: the stack an application identity last occupied in a workspace. A stack whose windows
 have all closed collapses (its space goes to its neighbors) but keeps its place in the tree while
-it remembers an application, so that application reopens there. Collapsed stacks are drawn as
-drop targets while dragging, and are forgotten after a period without use or when an arrangement
-is built over them.
+it remembers an application, so that application reopens there. This much is built; see
+[windows.md](windows.md#where-windows-go-back-to). Still to come: collapsed stacks drawn as drop
+targets while dragging, and forgotten after a period without use or when an arrangement is built
+over them, rather than only when the bound on what a workspace remembers is reached or it is
+reset.
 
 Labels such as "Editor" or "Reference" are not inferred. They emerge from what the person put
 where, and a stack may be given a name.
 
 ### Decisions
 
-- **A new window joins the focused stack as a new tab**, as it does now, unless placement memory
-  names another stack.
+- **A new window joins the focused stack as a new tab** unless placement memory names another
+  stack, which it does only for an application with no window open in the workspace.
 - **No learning and no "remember this arrangement?" prompt.** A workspace is always its current
   arrangement and always persists, with an explicit command to reset it.
 - **Window kind comes from the protocol, not from self-classification.** A client may say a window
@@ -68,17 +71,13 @@ where, and a stack may be given a name.
 
 ## Phases
 
-### 1. Identity and persistence
-
-The compositor learns each window's application from the Loader. Every workspace's tree, ratios,
-stacks, floating geometry and placement memory are saved under `/Home` and restored at boot, with
-no applications launched. Collapsed stacks remember application identities, so a returning
-application goes back where it was, and whether a person floated or tiled an application is
-remembered for its next window.
-
 ### Later
 
 - A fixed-size hint beside `Window.setSize`, so a window that cannot be resized floats by default.
+- Collapsed stacks drawn as drop targets while dragging, and forgotten after a period without use
+  or when an arrangement is built over them.
+- Per-instance context from the client, such as a project directory, to choose among an
+  application's places in a workspace.
 - Dragging a window to the panel's workspace button, or between workspaces in an overview.
 - The panel's launch field grows into a palette over applications, files, workspaces and commands.
 - Drawers: a Super shortcut summons and dismisses a tool, such as a terminal, over the workspace.

@@ -51,9 +51,26 @@ struct Drop {
 // others wait behind it as tabs; every window in a stack has the stack's area. A new window joins a
 // stack rather than dividing the screen, and split() moves one out into a stack of its own. A stack
 // whose last window leaves returns its area to the node it was split from, restoring the previous
-// arrangement. See services/windows.md.
+// arrangement.
+//
+// A kept stack whose last window leaves collapses instead: it stays in the tree with no area, its
+// space given to its neighbors as if it had gone, until a window is placed in it again and it takes
+// back the share its dividers record. Which stacks are kept is the caller's to say; see
+// Workspaces. See services/windows.md.
 class Layout {
 public:
+  // The tree without its windows, for saving an arrangement and restoring it later. A leaf names a
+  // stack by its identifier and has no children; a split has both.
+  struct Shape {
+    uint32_t stack = 0;
+    Split split = Split::kVertical;
+    uint32_t ratio = 0;
+    std::unique_ptr<Shape> first;
+    std::unique_ptr<Shape> second;
+
+    bool leaf() const { return first == nullptr; }
+  };
+
   // A divider's position, as the first child's fraction of the split. A ratio rather than a
   // coordinate so arrangements survive screen size changes; fixed point because both ends of the
   // arithmetic are integers. Fine enough that rounding is well under a logical unit on any screen,
@@ -69,8 +86,36 @@ public:
   // Adds a window as the last tab of the stack holding `beside`, and selects it. Nothing else
   // moves. The first window makes a stack filling the screen; a `beside` the layout does not hold
   // (none, or a window outside the layout such as an overlay) means the largest stack, ties going
-  // to the newest. Adding an existing window does nothing.
+  // to the newest. With every stack collapsed, that is the one that was largest, which takes the
+  // screen. Adding an existing window does nothing.
   void add(uint32_t window, uint32_t beside = 0);
+
+  // Adds a window as the last tab of a stack named by its identifier, and selects it. A collapsed
+  // stack takes back its space. Leaves focus mode unless the stack is the one in it. False,
+  // changing nothing, for an unknown stack, a window already held, or zero.
+  bool place(uint32_t window, uint32_t stack);
+
+  // The identifier of the stack holding a window, or zero. A stack keeps it for its life, across
+  // the splits and moves around it, and it is unique within the layout.
+  uint32_t stack(uint32_t window) const;
+
+  // Whether a stack collapses rather than going when its last window leaves. A collapsed stack no
+  // longer kept goes at once. Does nothing for an unknown stack.
+  void keep(uint32_t stack, bool kept);
+
+  // Every stack's identifier, in tree order, collapsed ones included.
+  std::vector<uint32_t> stacks() const;
+
+  // Whether a stack is collapsed: kept, and holding no windows. False for an unknown stack.
+  bool collapsed(uint32_t stack) const;
+
+  // The tree's shape, or null when it has no stacks.
+  std::unique_ptr<Shape> shape() const;
+
+  // Replaces an empty layout's tree with a shape, every stack collapsed and kept. False, changing
+  // nothing, while the layout holds a window, or for a shape that is not a tree of whole splits
+  // with distinct nonzero stack identifiers and ratios strictly between 0 and kRatioUnit.
+  bool restore(const Shape &shape);
 
   // Takes a window out of its stack. If it was selected, the tab that took its place is selected,
   // or the one before it if it was last. A stack left empty returns its area to the node it was
@@ -163,13 +208,16 @@ public:
 private:
   struct Node {
     // A leaf is a stack: its windows in tab order, and the one shown. It has no children. A split
-    // has two children and no windows.
+    // has two children and no windows. A collapsed stack has no windows and shows none.
     std::vector<uint32_t> windows;
     uint32_t selected = 0;
 
-    // When the stack was made. order() sorts on it and it breaks ties between equally sized stacks,
-    // so the tree can be reshaped without losing stack age.
+    // When the stack was made, which is also its identifier. order() sorts on it and it breaks ties
+    // between equally sized stacks, so the tree can be reshaped without losing stack age.
     uint32_t sequence = 0;
+
+    // Collapses rather than going when its last window leaves. See keep().
+    bool kept = false;
 
     Split split = Split::kVertical;
     uint32_t ratio = kRatioUnit / 2;
@@ -179,11 +227,13 @@ private:
     bool leaf() const { return first == nullptr; }
   };
 
-  // One split above a window, with the area it divides and which side the window is on.
+  // One split above a window, with the area it divides and which side the window is on. A split
+  // with a collapsed side gives the window all of its area, and its divider is not on screen.
   struct Step {
     const Node *node = nullptr;
     Rectangle area;
     bool first = false;
+    bool divided = false;
   };
 
   // The leaf holding a window, its area, and optionally the splits above it. Null for an unknown
@@ -193,18 +243,36 @@ private:
   // The leaf holding a window, whether or not the screen has a size. Null for an unknown window.
   Node *stackOf(uint32_t window) const;
 
-  // Every stack with its area, in tree order: left before right, top before bottom.
+  // Every stack on screen with its area, in tree order: left before right, top before bottom.
+  // Collapsed stacks have no area and are left out.
   void stacks(const Node &node, const Rectangle &area,
               std::vector<std::pair<const Node *, Rectangle>> &into) const;
 
-  // The areas of a split's two children. Exact: the second gets whatever the first leaves, so no
-  // row or column is lost.
+  // The areas of a split's two children by its ratio. Exact: the second gets whatever the first
+  // leaves, so no row or column is lost.
   static void halve(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second);
+
+  // The areas a split actually gives its children: halve()'s, unless one side is collapsed, which
+  // gets an empty area at the corner while the other has the whole.
+  static void share(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second);
+
+  // Whether a subtree holds a window, so has any area.
+  static bool live(const Node &node);
+
+  // Whether both of a split's sides hold windows, so its divider is on screen and its ratio
+  // applies.
+  static bool divided(const Node &node) { return live(*node.first) && live(*node.second); }
+
+  // The leaf with an identifier, or null.
+  Node *find(uint32_t stack) const;
+
+  // Removes a leaf from the tree, giving its area to its sibling, the inverse of split().
+  void prune(const Node *leaf);
 
   static uint32_t extentOf(const Rectangle &area, Split split);
 
   // The minimum size of a subtree along one direction: splits across it need only their larger
-  // child, splits along it need both.
+  // child, splits along it need both. A collapsed subtree needs nothing.
   static uint32_t minimumOf(const Node &node, Split along);
 
   // The ratio giving a split's first child `share` of `extent`. Rounded up so halving the extent by
@@ -233,7 +301,8 @@ private:
   static void collect(const Node &node, std::vector<const Node *> &leaves);
 
   // The stack with the largest share of the screen, ties going to the newest. Shares rather than
-  // areas, so the choice does not depend on whether the screen has a size yet.
+  // areas, so the choice does not depend on whether the screen has a size yet. Collapsed stacks
+  // have none unless every stack is collapsed, when the shares their dividers record decide.
   Node *largest();
 
   uint32_t width_ = 0;

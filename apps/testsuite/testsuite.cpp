@@ -98,6 +98,7 @@
 #include <pthread.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/json.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <signal.h>
@@ -10294,6 +10295,137 @@ static int useWorkspaces() {
   return failures;
 }
 
+// The workspaces are kept under /Home, and a window is kept there as the program the Loader says
+// opened it, which here is this one. The shown workspace is renamed to a name only this run uses,
+// so the file read is one written now; its places are reset first, so the suite's own place is one
+// this window made. Leaves the name as it found it. See services/windows.md, Keeping workspaces.
+static int keepWorkspaces() {
+  debugf("Keeping workspaces:\n");
+  constexpr const char *kFile = "/Home/Settings/Workspaces.json";
+  constexpr const char *kApplication = "TestSuite";
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  desktop::ChannelHandle channel;
+  if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  int failures = 0;
+  auto fail = [&failures](const char *what) {
+    debugf("  %s\n", what);
+    ++failures;
+  };
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+  desktop::rpc::Compositor::Client compositor(transport);
+  transport.start();
+  desktop::window::Window window(executor);
+
+  auto unique =
+      "Kept " + std::to_string(std::chrono::steady_clock::now().time_since_epoch().count());
+  uint32_t shown = 0;
+  std::string before;
+  auto rename = [&compositor](uint32_t workspace, std::string name) -> desktop::base::Async<bool> {
+    auto request = compositor.renameWorkspaceRequest();
+    request.setWorkspace(workspace);
+    request.setName(name.c_str());
+    co_return (co_await request.send()).ok();
+  };
+
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Compositor::Client &compositor,
+                    desktop::window::Window &window, auto &rename, const std::string &unique,
+                    uint32_t &shown, std::string &before, auto &fail) -> desktop::base::Task {
+    auto listing = compositor.workspacesRequest();
+    listing.setSince(0);
+    auto listed = co_await listing.send();
+    if (!listed.ok()) {
+      fail("the workspaces could not be listed.");
+      executor.stop();
+      co_return;
+    }
+    shown = listed.results().getShown();
+    for (auto workspace : listed.results().getWorkspaces()) {
+      if (workspace.getIdentifier() == shown) {
+        before = workspace.getName().cStr();
+      }
+    }
+
+    auto reset = compositor.resetWorkspaceRequest();
+    reset.setWorkspace(shown);
+    if (!(co_await reset.send()).ok()) {
+      fail("resetting the workspace shown failed.");
+    }
+    auto unknown = compositor.resetWorkspaceRequest();
+    unknown.setWorkspace(0);
+    if ((co_await unknown.send()).status() != desktop::SystemCallError::kNotFound) {
+      fail("resetting a workspace that does not exist was not refused with kNotFound.");
+    }
+    if (!co_await rename(shown, unique)) {
+      fail("renaming the workspace shown failed.");
+    }
+    if (!co_await window.open("Kept window")) {
+      fail("the window did not open.");
+    }
+    executor.stop();
+  }(executor, compositor, window, rename, unique, shown, before, fail));
+  executor.run();
+  window.stop();
+  executor.drain();
+  window.close();
+
+  // Saved a second after the last change, so read until it is or a few seconds have gone.
+  auto saved = false;
+  for (int attempt = 0; attempt < 50 && !saved && !failures; ++attempt) {
+    timespec pause = {0, 100'000'000};
+    nanosleep(&pause, nullptr);
+    auto descriptor = open(kFile, O_RDONLY);
+    if (descriptor < 0) {
+      continue;
+    }
+    std::string text;
+    char buffer[4096];
+    for (ssize_t count; (count = read(descriptor, buffer, sizeof(buffer))) > 0;) {
+      text.append(buffer, static_cast<size_t>(count));
+    }
+    close(descriptor);
+
+    desktop::settings::Value document;
+    desktop::settings::Diagnostic error;
+    if (!desktop::settings::parseJson(text, document, error)) {
+      continue;
+    }
+    const auto *workspaces = document.find("workspaces");
+    if (workspaces == nullptr || !workspaces->isArray()) {
+      continue;
+    }
+    for (const auto &workspace : workspaces->asArray()) {
+      const auto *name = workspace.find("name");
+      const auto *remembered = workspace.find("remembered");
+      saved = saved || (name && name->isString() && name->asString() == unique && remembered &&
+                        remembered->find(kApplication));
+    }
+  }
+  if (!failures && !saved) {
+    fail("the workspace was not saved with a place for this program.");
+  }
+
+  executor.spawn([](desktop::base::Executor &executor, auto &rename, uint32_t shown,
+                    const std::string &before, auto &fail) -> desktop::base::Task {
+    if (!before.empty() && !co_await rename(shown, before)) {
+      fail("the workspace's name could not be put back.");
+    }
+    executor.stop();
+  }(executor, rename, shown, before, fail));
+  executor.run();
+
+  transport.stop();
+  executor.drain();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
 // A tab hidden behind another has its commits answered at most about once a second, so an
 // animation no one can see costs little, while the tab shown is answered as before. See
 // services/windows.md.
@@ -18343,6 +18475,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useWorkspaces", useWorkspaces)) {
+    return result;
+  }
+
+  if (auto result = runTest("keepWorkspaces", keepWorkspaces)) {
     return result;
   }
 

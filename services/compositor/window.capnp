@@ -216,6 +216,11 @@ interface Compositor {
   # Deletes a workspace. Its windows join the workspace before it, or after it for the first, and
   # that one is shown if it was. kNotFound for an unknown workspace, and kInvalid for the only one.
   deleteWorkspace @10 (workspace :UInt32) -> ();
+
+  # Forgets where applications' windows go back to in a workspace, and its collapsed stacks. Its
+  # windows stay where they are. kNotFound for an unknown workspace. See services/windows.md,
+  # Where windows go back to.
+  resetWorkspace @11 (workspace :UInt32) -> ();
 }
 
 interface Window {

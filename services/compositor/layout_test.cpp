@@ -603,6 +603,115 @@ int main() {
           true);
   }
 
+  // A kept stack collapses when its last window leaves: its space goes to its neighbor, its edge
+  // stops being a divider, and a window placed in it again takes back the share it had.
+  {
+    using desktop::compositor::Layout;
+    using desktop::compositor::Part;
+    using desktop::compositor::Side;
+    Layout layout;
+    layout.resize(1000, 800);
+    layout.add(1);
+    layout.add(2, 1);
+    layout.split(2, Side::kRight);
+    layout.divide(2, Part::kLeft, 300, 0);
+    auto right = layout.stack(2);
+    check("a stack has an identifier", right != 0 && right != layout.stack(1), true);
+
+    layout.keep(right, true);
+    layout.remove(2);
+    check("a kept stack outlives its last window", layout.collapsed(right), true);
+    check("and is still in the tree", layout.stacks().size() == 2, true);
+    check("the stack beside it takes the screen", layout.areaOf(1), {0, 0, 1000, 800});
+    covers("one window covers the screen beside a collapsed stack", layout, 1000, 800);
+    check("the collapsed stack's edge is not a divider",
+          layout.reach(1, Part::kRight) == Part::kNone, true);
+    check("nor is it focused across", layout.adjacent(1, Side::kRight) == 0, true);
+    check("or dropped on", layout.dropAt(3, 900, 400).beside == 1, true);
+
+    check("a window placed in it", layout.place(3, right), true);
+    check("brings it back at its old share", layout.areaOf(3), {300, 0, 700, 800});
+    check("beside the stack that had its space", layout.areaOf(1), {0, 0, 300, 800});
+    check("a window cannot be placed twice", layout.place(3, right), false);
+    check("nor in a stack that does not exist", layout.place(4, 999), false);
+
+    layout.remove(3);
+    layout.keep(right, false);
+    check("a collapsed stack no longer kept goes", layout.stacks().size() == 1, true);
+    check("one not kept goes with its last window", layout.place(5, right), false);
+  }
+
+  // Every stack can be collapsed. The first window goes back to the one that had the most room.
+  {
+    using desktop::compositor::Layout;
+    using desktop::compositor::Side;
+    Layout layout;
+    layout.resize(1000, 800);
+    layout.add(1);
+    layout.add(2, 1);
+    layout.split(2, Side::kRight);
+    layout.divide(2, desktop::compositor::Part::kLeft, 300, 0);
+    for (auto stack : layout.stacks()) {
+      layout.keep(stack, true);
+    }
+    auto wide = layout.stack(2);
+    layout.remove(1);
+    layout.remove(2);
+    check("nothing is on screen", layout.order().empty(), true);
+    layout.add(3);
+    check("the widest stack takes a new window", layout.stack(3) == wide, true);
+    check("and the screen", layout.areaOf(3), {0, 0, 1000, 800});
+  }
+
+  // A shape saved from one layout restores the same tree, every stack collapsed and kept.
+  {
+    using desktop::compositor::Layout;
+    using desktop::compositor::Side;
+    Layout layout;
+    layout.resize(1000, 800);
+    layout.add(1);
+    layout.add(2, 1);
+    layout.add(3, 1);
+    layout.split(2, Side::kRight);
+    layout.split(3, Side::kBottom);
+    layout.divide(2, desktop::compositor::Part::kLeft, 600, 0);
+    auto areas = std::vector{layout.areaOf(1), layout.areaOf(2), layout.areaOf(3)};
+    auto stacks = std::vector{layout.stack(1), layout.stack(2), layout.stack(3)};
+    auto shape = layout.shape();
+
+    Layout restored;
+    restored.resize(1000, 800);
+    check("a shape restores into an empty layout", restored.restore(*shape), true);
+    check("with every stack collapsed", restored.order().empty(), true);
+    for (size_t index = 0; index < stacks.size(); ++index) {
+      restored.place(static_cast<uint32_t>(10 + index), stacks[index]);
+    }
+    check("the first stack is where it was", restored.areaOf(10), areas[0]);
+    check("the second", restored.areaOf(11), areas[1]);
+    check("the third", restored.areaOf(12), areas[2]);
+    check("a layout holding windows is not replaced", restored.restore(*shape), false);
+
+    Layout::Shape twice;
+    twice.ratio = Layout::kRatioUnit / 2;
+    twice.first = std::make_unique<Layout::Shape>();
+    twice.first->stack = 4;
+    twice.second = std::make_unique<Layout::Shape>();
+    twice.second->stack = 4;
+    check("a stack named twice is refused", Layout().restore(twice), false);
+    twice.second->stack = 5;
+    twice.ratio = 0;
+    check("so is a ratio at an end", Layout().restore(twice), false);
+    twice.ratio = Layout::kRatioUnit / 3;
+    Layout fresh;
+    check("a good shape is taken", fresh.restore(twice), true);
+    fresh.add(6);
+    check("a new stack after it has a new identifier", fresh.stack(6) == 4 || fresh.stack(6) == 5,
+          true);
+    fresh.add(7, 6);
+    fresh.split(7, Side::kLeft);
+    check("and a split makes one past them", fresh.stack(7) > 5, true);
+  }
+
   if (failures) {
     printf("%d placement(s) were wrong.\n", failures);
     return 1;

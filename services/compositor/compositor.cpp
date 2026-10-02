@@ -18,6 +18,7 @@
 #include "seat.h"
 #include "shortcuts.h"
 #include "window-service.h"
+#include "workspace-file.h"
 #include "workspaces.h"
 
 #include <acpi.capnp.h>
@@ -475,9 +476,11 @@ public:
   uint32_t generation() const { return generation_; }
 
   // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
-  // only in the window's frame. A `parent` makes the window a dialog of it: floating, centered over
-  // it, and modal to it. See Window.dialog.
-  desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, uint32_t parent = 0);
+  // only in the window's frame. `application` is the Loader's name for the program the window is
+  // for, which decides where it opens; see Workspaces::open. A `parent` makes the window a dialog
+  // of it: floating, centered over it, and modal to it. See Window.dialog.
+  desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
+                                      uint32_t parent = 0);
 
   // The dialog that takes a window's presses and focus, the newest open over it and then the newest
   // over that, or zero if it has none.
@@ -538,6 +541,9 @@ public:
 
   // Deletes a workspace, giving its windows to the one before it. False for the only one.
   bool deleteWorkspace(size_t position);
+
+  // Forgets where applications go back to in a workspace. False for a position with no workspace.
+  bool resetWorkspace(size_t position);
 
   // Answers `context` with the workspaces once their generation differs from the one asked about.
   void workspaces(desktop::rpc::Compositor::WorkspacesContext context);
@@ -671,6 +677,10 @@ public:
   // Drops the redraws and brightness waits a caller asked for, before its server is destroyed.
   void forget(const desktop::base::rpc::Server &caller);
 
+  // Reads the workspaces kept under /Home once it is there, and keeps them there from then on.
+  // Called once, when windows can be served.
+  void keepWorkspaces();
+
 private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
@@ -750,6 +760,10 @@ private:
     // The frame size it floats at, in logical units, or zero for half the screen's.
     uint32_t preferredWidth = 0;
     uint32_t preferredHeight = 0;
+
+    // Opened floating where its application's last window was, so the first size its client asks
+    // for is kept for later rather than undoing that.
+    bool returned = false;
 
     // The window this is a dialog of, or zero.
     uint32_t parent = 0;
@@ -913,8 +927,23 @@ private:
   };
   std::vector<WorkspacesWait> workspacesWaits_;
 
-  // Answers the workspace waits that are behind.
+  // The workspaces as kept under /Home, once keepWorkspaces() starts it. Declared after them, so it
+  // is destroyed first.
+  std::unique_ptr<desktop::compositor::WorkspaceFile> file_;
+
+  // The arrangement may have changed, so the file may need saving.
+  void arranged() {
+    if (file_) {
+      file_->changed();
+    }
+  }
+
+  // Answers the workspace waits that are behind, and saves the workspaces a second later.
   void answerWorkspaces();
+
+  // Puts back the workspaces read from the file, with the windows already open placed again in the
+  // one shown.
+  void restoreWorkspaces(const desktop::settings::Value &saved);
 
   // The window to focus in a workspace being shown: the one focused when it was left if it is still
   // there, else the floating window on top, else the newest stack's. Zero for an empty workspace.
@@ -931,6 +960,12 @@ private:
 Screen::Screen(desktop::base::Executor &executor, uint32_t scale,
                desktop::ui::Appearance appearance)
     : executor_(executor), scale_(scale), appearance_(std::move(appearance)) {}
+
+void Screen::keepWorkspaces() {
+  file_ = std::make_unique<desktop::compositor::WorkspaceFile>(
+      executor_, [this] { return workspaces_.save(); },
+      [this](const desktop::settings::Value &saved) { restoreWorkspaces(saved); });
+}
 
 // Clamps a client's logical rectangle to the screen: moved first, and shrunk only if it still does
 // not fit. Moving keeps a menu at the size its content was laid out for; shrinking is only for a
@@ -972,7 +1007,8 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 
 Screen::~Screen() = default;
 
-desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role, uint32_t parent) {
+desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
+                                            std::string application, uint32_t parent) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1009,10 +1045,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   WindowService::Resize resize;
   WindowService::Capture capture;
   if (!overlay) {
-    dialog = [this, identifier](std::string title, desktop::SystemCallError &error) {
+    dialog = [this, identifier, application](std::string title, desktop::SystemCallError &error) {
       reap();
       error = desktop::SystemCallError::kNoMemory;
-      return createWindow(std::move(title), ::WindowRole::TILED, identifier);
+      return createWindow(std::move(title), ::WindowRole::TILED, application, identifier);
     };
   }
   if (!overlay && !panel) {
@@ -1063,9 +1099,20 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // first frame needs somewhere to go.
     overlays_.push_back(Overlay{identifier, {0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
-    // A tab of the stack being typed at, so opening a window moves nothing else. Always in the
-    // workspace shown, which is where it is being typed.
-    layout().add(identifier, seat_.focus());
+    // Where its application's last window was, or a tab of the stack being typed at, so opening a
+    // window moves nothing else. Always in the workspace shown, which is where it is being typed.
+    auto width = layout().width();
+    auto height = layout().height();
+    using desktop::compositor::Frame;
+    Rectangle middle{width / 4, height / 4, std::max(width / 2, Frame::kMinimumWidth),
+                     std::max(height / 2, Frame::kMinimumHeight)};
+    auto opened = workspaces_.open(identifier, application, seat_.focus(), middle);
+    windows_.back().returned = opened == desktop::compositor::Workspaces::Opened::kReturned;
+  }
+
+  // A stop that asked every window to close is over once one opens.
+  if (file_) {
+    file_->resume();
   }
   arrange(identifier);
 
@@ -1106,6 +1153,11 @@ void Screen::reap() {
 
 uint32_t Screen::closeAllWindows() {
   command(desktop::compositor::Command::kReleasePointer);
+
+  // Kept as it is now, since this is how a stop begins, and the stop may not wait for a later save.
+  if (file_) {
+    file_->hold();
+  }
   uint32_t asked = 0;
   for (auto &entry : windows_) {
     // Including the panel: it is a client like any other, and a stop that left it running would
@@ -1638,6 +1690,14 @@ bool Screen::deleteWorkspace(size_t position) {
   return true;
 }
 
+bool Screen::resetWorkspace(size_t position) {
+  if (!workspaces_.reset(position)) {
+    return false;
+  }
+  arrange();
+  return true;
+}
+
 void Screen::workspaces(desktop::rpc::Compositor::WorkspacesContext context) {
   auto since = context.params().getSince();
   workspacesWaits_.push_back({std::move(context), since});
@@ -1645,6 +1705,7 @@ void Screen::workspaces(desktop::rpc::Compositor::WorkspacesContext context) {
 }
 
 void Screen::answerWorkspaces() {
+  arranged();
   auto generation = workspaces_.generation();
   std::erase_if(workspacesWaits_, [this, generation](WorkspacesWait &wait) {
     if (wait.since == generation) {
@@ -1662,6 +1723,23 @@ void Screen::answerWorkspaces() {
     wait.context.reply();
     return true;
   });
+}
+
+void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
+  std::string why;
+  if (!workspaces_.restore(saved, why)) {
+    desktop::base::logWarning("The saved workspaces were not used, since %s.", why.c_str());
+    return;
+  }
+
+  scene_.hint({}, 0);
+  auto next = workspaces_.visible(seat_.focus()) ? seat_.focus() : focusIn(workspaces_.shown());
+  arrange(next);
+  if (next) {
+    focus(next);
+  }
+  answerWorkspaces();
+  wake();
 }
 
 uint32_t Screen::dialogOf(uint32_t window) {
@@ -1713,9 +1791,15 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
   entry->preferredWidth = frameWidth;
   entry->preferredHeight = frameHeight;
 
-  // In whichever workspace holds it, shown or not.
+  // In whichever workspace holds it, shown or not. A window that went back to where its
+  // application's last one floated keeps that area the first time, and is told the size it has.
   auto *workspace = workspaces_.holding(window);
-  if (workspace && workspace->floating.holds(window)) {
+  auto returned = std::exchange(entry->returned, false);
+  if (workspace && workspace->floating.holds(window) && returned) {
+    auto area = workspace->floating.areaOf(window);
+    frameWidth = area.width;
+    frameHeight = area.height;
+  } else if (workspace && workspace->floating.holds(window)) {
     auto &floating = workspace->floating;
     auto area = floating.areaOf(window);
     auto middleX = static_cast<int64_t>(area.x) + area.width / 2;
@@ -1758,6 +1842,7 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
 void Screen::toFloating(uint32_t window, const Rectangle &area) {
   layout().remove(window);
   floating().add(window, area);
+  workspaces_.floated(window, true);
   arrange(window);
   focus(window);
 }
@@ -1767,11 +1852,16 @@ void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
   if (!layout().drop(window, drop)) {
     layout().add(window, drop.beside);
   }
+  workspaces_.floated(window, false);
   arrange(window);
   focus(window);
 }
 
 void Screen::arrange(uint32_t successor) {
+  // Anything that moves a window, splits a stack or moves a divider arranges, so this is where a
+  // change to the arrangement is noticed. The file compares before writing.
+  arranged();
+
   std::vector<Placement> placements;
   auto width = desktop::compositor::logicalFor(scene_.output().width, scale_);
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
@@ -2733,16 +2823,18 @@ desktop::base::Task Screen::sendBrightness() {
 }
 
 // The interface clients open. It only hands out windows; each window is its own channel.
+// One caller's connection. Each has its own, since the windows it makes are for the program the
+// Loader said opened it.
 class CompositorService : public desktop::rpc::Compositor::Service {
 public:
-  CompositorService(Screen &screen, DisplaySettings &settings)
-      : screen_(screen), settings_(settings) {}
+  CompositorService(Screen &screen, DisplaySettings &settings, std::string application)
+      : screen_(screen), settings_(settings), application_(std::move(application)) {}
 
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
 
-    auto window =
-        screen_.createWindow(context.params().getTitle().cStr(), context.params().getRole());
+    auto window = screen_.createWindow(context.params().getTitle().cStr(),
+                                       context.params().getRole(), application_);
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;
@@ -2861,6 +2953,16 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled resetWorkspace(ResetWorkspaceContext context) override {
+    auto found = position(context.params().getWorkspace());
+    if (!screen_.resetWorkspace(found)) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
@@ -2872,20 +2974,27 @@ private:
 
   Screen &screen_;
   DisplaySettings &settings_;
+
+  // The program this connection is for, as the Loader named it. See Provider.connect.
+  std::string application_;
 };
 
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
-  ProviderImplementation(desktop::base::Executor &executor, CompositorService &service)
-      : executor_(executor), service_(service) {}
+  ProviderImplementation(desktop::base::Executor &executor, Screen &screen,
+                         DisplaySettings &settings)
+      : executor_(executor), screen_(screen), settings_(settings) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     reap();
 
-    auto server = std::make_unique<desktop::rpc::Compositor::Server>(
-        executor_, context.paramHandles.client, service_);
-    server->start();
-    callers_.push_back(std::move(server));
+    Caller caller;
+    caller.service = std::make_unique<CompositorService>(screen_, settings_,
+                                                         context.params().getApplication().cStr());
+    caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
+        executor_, context.paramHandles.client, *caller.service);
+    caller.server->start();
+    callers_.push_back(std::move(caller));
 
     context.reply();
     co_return;
@@ -2893,8 +3002,8 @@ public:
 
   void reap() {
     for (auto caller = callers_.begin(); caller != callers_.end();) {
-      if ((*caller)->finished()) {
-        service_.forget(**caller);
+      if (caller->server->finished()) {
+        caller->service->forget(*caller->server);
         caller = callers_.erase(caller);
       } else {
         ++caller;
@@ -2903,9 +3012,16 @@ public:
   }
 
 private:
+  // Destroyed server first, since it calls into its service.
+  struct Caller {
+    std::unique_ptr<CompositorService> service;
+    std::unique_ptr<desktop::rpc::Compositor::Server> server;
+  };
+
   desktop::base::Executor &executor_;
-  CompositorService &service_;
-  std::vector<std::unique_ptr<desktop::rpc::Compositor::Server>> callers_;
+  Screen &screen_;
+  DisplaySettings &settings_;
+  std::vector<Caller> callers_;
 };
 
 desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle &found) {
@@ -3399,10 +3515,10 @@ int main(int, char *argv[], char *[]) {
   desktop::base::logInfo("%s is composing a %ux%u logical screen at a scale of %u/120.", argv[0],
                          screen.layout().width(), screen.layout().height(), screen.scale());
 
-  CompositorService compositor(screen, displaySettings);
-  ProviderImplementation answering(executor, compositor);
+  ProviderImplementation answering(executor, screen, displaySettings);
   desktop::rpc::Provider::Server server(executor, provider, answering);
   server.start();
+  screen.keepWorkspaces();
 
   executor.spawn(watchDisplay(display, screen, screen.generation()));
   executor.spawn(watchShowing(display, screen));

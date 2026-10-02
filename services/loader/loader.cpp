@@ -495,6 +495,11 @@ struct Session {
   // Used to report which program ended and to find an already-running instance on a later open.
   std::string name;
 
+  // What the program is to the services it opens, given them with each connection: the name for a
+  // program installed in the system's Apps or Services directory, and the path it was launched from
+  // for any other, so a program elsewhere cannot pass for an installed one. See Provider.connect.
+  std::string application;
+
   Launched launched;
 
   // The loader's end of the service registry channel, and the server reading it: requests from the
@@ -957,6 +962,7 @@ public:
       auto session = std::make_unique<Session>();
       session->id = ++lastSessionId_;
       session->name = name;
+      session->application = name;
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1119,6 +1125,9 @@ public:
     auto request = instance->provided->connectRequest();
     request.handles.client = pair.second.handle();
     request.setSession(requester);
+    if (const auto *asking = sessionById(requester)) {
+      request.setApplication(asking->application);
+    }
 
     auto response = co_await request.send();
     if (!response.ok()) {
@@ -1232,6 +1241,9 @@ public:
                               std::move(program), std::move(streams), std::move(arguments),
                               std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
+    if (session && (directory != kAppsDirectory) && (directory != kServicesDirectory)) {
+      session->application = path;
+    }
 
     rootTransport.stop();
     namespaceTransport.stop();

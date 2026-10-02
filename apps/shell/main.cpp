@@ -66,6 +66,10 @@ public:
       closeSurface();
       executor_.spawn(changeWorkspace(Change::kDelete, model_.shownWorkspace));
     };
+    model_.resetWorkspace = [this] {
+      closeSurface();
+      executor_.spawn(changeWorkspace(Change::kReset, model_.shownWorkspace));
+    };
     model_.renameWorkspace = [this] {
       model_.draft.set(model_.shownName());
       executor_.spawn(openSurface(Surface::Rename));
@@ -468,7 +472,7 @@ private:
     }
   }
 
-  enum class Change { kShow, kCreate, kRename, kDelete };
+  enum class Change { kShow, kCreate, kRename, kDelete, kReset };
 
   // Asks the compositor to change the workspaces. What changed comes back through
   // followWorkspaces, so only a failure is handled here.
@@ -500,6 +504,12 @@ private:
     }
     case Change::kDelete: {
       auto request = compositorClient_->deleteWorkspaceRequest();
+      request.setWorkspace(identifier);
+      error = static_cast<long>((co_await request.send()).status());
+      break;
+    }
+    case Change::kReset: {
+      auto request = compositorClient_->resetWorkspaceRequest();
       request.setWorkspace(identifier);
       error = static_cast<long>((co_await request.send()).status());
       break;

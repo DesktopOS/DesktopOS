@@ -33,11 +33,49 @@ void Layout::halve(const Node &node, const Rectangle &area, Rectangle &first, Re
   second = {area.x, area.y + height, area.width, area.height - height};
 }
 
+void Layout::share(const Node &node, const Rectangle &area, Rectangle &first, Rectangle &second) {
+  auto firstLive = live(*node.first);
+  auto secondLive = live(*node.second);
+  if (firstLive == secondLive) {
+    halve(node, area, first, second);
+    return;
+  }
+
+  Rectangle none{area.x, area.y, 0, 0};
+  first = firstLive ? area : none;
+  second = secondLive ? area : none;
+}
+
+bool Layout::live(const Node &node) {
+  if (node.leaf()) {
+    return !node.windows.empty();
+  }
+  return live(*node.first) || live(*node.second);
+}
+
+Layout::Node *Layout::find(uint32_t stack) const {
+  if (root_ == nullptr || stack == 0) {
+    return nullptr;
+  }
+  std::vector<const Node *> leaves;
+  collect(*root_, leaves);
+  for (const auto *leaf : leaves) {
+    if (leaf->sequence == stack) {
+      // The tree is the layout's own, reached through a const walk.
+      return const_cast<Node *>(leaf);
+    }
+  }
+  return nullptr;
+}
+
 uint32_t Layout::extentOf(const Rectangle &area, Split split) {
   return split == Split::kVertical ? area.width : area.height;
 }
 
 uint32_t Layout::minimumOf(const Node &node, Split along) {
+  if (!live(node)) {
+    return 0;
+  }
   if (node.leaf()) {
     return along == Split::kVertical ? Frame::kMinimumWidth : Frame::kMinimumHeight;
   }
@@ -83,11 +121,15 @@ void Layout::legalize(Node &node, const Rectangle &area) {
     return;
   }
 
-  node.ratio = allow(node, extentOf(area, node.split));
+  // A divider with a collapsed side is not on screen, so it keeps the ratio the stack will take
+  // back, checked again once it does.
+  if (divided(node)) {
+    node.ratio = allow(node, extentOf(area, node.split));
+  }
 
   Rectangle first;
   Rectangle second;
-  halve(node, area, first, second);
+  share(node, area, first, second);
   legalize(*node.first, first);
   legalize(*node.second, second);
 }
@@ -127,10 +169,10 @@ const Layout::Node *Layout::locate(uint32_t window, Rectangle &area,
 
     Rectangle left;
     Rectangle right;
-    halve(*node, area, left, right);
+    share(*node, area, left, right);
 
     if (path != nullptr) {
-      path->push_back({node, area, first});
+      path->push_back({node, area, first, divided(*node)});
     }
 
     node = first ? node->first.get() : node->second.get();
@@ -176,11 +218,13 @@ Layout::Node *Layout::largest() {
   };
 
   // A recursive local rather than a member, since this walk carries two values down and one up,
-  // and declaring it in the header would expose Choice as well.
-  auto consider = [](auto &&self, Node &node, uint64_t share, Choice &best) -> void {
+  // and declaring it in the header would expose Choice as well. `nominal` divides by the ratios
+  // alone, as if no stack were collapsed.
+  auto consider = [](auto &&self, Node &node, uint64_t share, bool nominal, Choice &best) -> void {
     if (node.leaf()) {
-      if (best.node == nullptr || share > best.share ||
-          (share == best.share && node.sequence > best.sequence)) {
+      if ((nominal || !node.windows.empty()) &&
+          (best.node == nullptr || share > best.share ||
+           (share == best.share && node.sequence > best.sequence))) {
         best = {&node, share, node.sequence};
       }
 
@@ -188,12 +232,15 @@ Layout::Node *Layout::largest() {
     }
 
     auto first = (share * node.ratio) / kRatioUnit;
-    self(self, *node.first, first, best);
-    self(self, *node.second, share - first, best);
+    if (!nominal && !divided(node)) {
+      first = live(*node.first) ? share : 0;
+    }
+    self(self, *node.first, first, nominal, best);
+    self(self, *node.second, share - first, nominal, best);
   };
 
   Choice best;
-  consider(consider, *root_, kShare, best);
+  consider(consider, *root_, kShare, !live(*root_), best);
   return best.node;
 }
 
@@ -217,6 +264,119 @@ void Layout::add(uint32_t window, uint32_t beside) {
 
   stack->windows.push_back(window);
   stack->selected = window;
+  legalize(*root_, {0, 0, width_, height_});
+}
+
+bool Layout::place(uint32_t window, uint32_t stack) {
+  auto *node = find(stack);
+  if (window == 0 || node == nullptr || holds(window)) {
+    return false;
+  }
+
+  if (zoom_ != 0 && !std::ranges::contains(node->windows, zoom_)) {
+    zoom_ = 0;
+  }
+  node->windows.push_back(window);
+  node->selected = window;
+  legalize(*root_, {0, 0, width_, height_});
+  return true;
+}
+
+uint32_t Layout::stack(uint32_t window) const {
+  const auto *node = stackOf(window);
+  return node ? node->sequence : 0;
+}
+
+void Layout::keep(uint32_t stack, bool kept) {
+  auto *node = find(stack);
+  if (node == nullptr) {
+    return;
+  }
+
+  node->kept = kept;
+  if (!kept && node->windows.empty()) {
+    prune(node);
+  }
+}
+
+std::vector<uint32_t> Layout::stacks() const {
+  std::vector<uint32_t> stacks;
+  if (root_ == nullptr) {
+    return stacks;
+  }
+  std::vector<const Node *> leaves;
+  collect(*root_, leaves);
+  for (const auto *leaf : leaves) {
+    stacks.push_back(leaf->sequence);
+  }
+  return stacks;
+}
+
+bool Layout::collapsed(uint32_t stack) const {
+  const auto *node = find(stack);
+  return node && node->windows.empty();
+}
+
+std::unique_ptr<Layout::Shape> Layout::shape() const {
+  if (root_ == nullptr) {
+    return nullptr;
+  }
+
+  auto copy = [](auto &&self, const Node &node) -> std::unique_ptr<Shape> {
+    auto shape = std::make_unique<Shape>();
+    if (node.leaf()) {
+      shape->stack = node.sequence;
+      return shape;
+    }
+    shape->split = node.split;
+    shape->ratio = node.ratio;
+    shape->first = self(self, *node.first);
+    shape->second = self(self, *node.second);
+    return shape;
+  };
+  return copy(copy, *root_);
+}
+
+bool Layout::restore(const Shape &shape) {
+  if (root_ != nullptr && live(*root_)) {
+    return false;
+  }
+
+  std::vector<uint32_t> seen;
+  auto build = [&seen](auto &&self, const Shape &shape) -> std::unique_ptr<Node> {
+    auto node = std::make_unique<Node>();
+    if (shape.leaf()) {
+      if (shape.second != nullptr || shape.stack == 0 || std::ranges::contains(seen, shape.stack)) {
+        return nullptr;
+      }
+      seen.push_back(shape.stack);
+      node->sequence = shape.stack;
+      node->kept = true;
+      return node;
+    }
+
+    if (shape.second == nullptr || shape.ratio == 0 || shape.ratio >= kRatioUnit) {
+      return nullptr;
+    }
+    node->split = shape.split;
+    node->ratio = shape.ratio;
+    node->first = self(self, *shape.first);
+    node->second = self(self, *shape.second);
+    if (node->first == nullptr || node->second == nullptr) {
+      return nullptr;
+    }
+    return node;
+  };
+
+  auto root = build(build, shape);
+  if (root == nullptr) {
+    return false;
+  }
+
+  root_ = std::move(root);
+  zoom_ = 0;
+  arrivals_ = std::ranges::max(seen);
+  return true;
 }
 
 bool Layout::split(uint32_t window, Side side) {
@@ -232,6 +392,7 @@ bool Layout::split(uint32_t window, Side side) {
   staying->windows = stack->windows;
   staying->selected = stack->selected;
   staying->sequence = stack->sequence;
+  staying->kept = stack->kept;
   auto at = std::ranges::find(staying->windows, window) - staying->windows.begin();
   staying->windows.erase(staying->windows.begin() + at);
   if (staying->selected == window) {
@@ -249,6 +410,7 @@ bool Layout::split(uint32_t window, Side side) {
   stack->windows.clear();
   stack->selected = 0;
   stack->sequence = 0;
+  stack->kept = false;
   stack->split =
       side == Side::kLeft || side == Side::kRight ? Split::kVertical : Split::kHorizontal;
   stack->ratio = kRatioUnit / 2;
@@ -283,6 +445,9 @@ uint32_t Layout::selected(uint32_t window) const {
 
 void Layout::stacks(const Node &node, const Rectangle &area,
                     std::vector<std::pair<const Node *, Rectangle>> &into) const {
+  if (!live(node)) {
+    return;
+  }
   if (node.leaf()) {
     into.push_back({&node, area});
     return;
@@ -290,7 +455,7 @@ void Layout::stacks(const Node &node, const Rectangle &area,
 
   Rectangle first;
   Rectangle second;
-  halve(node, area, first, second);
+  share(node, area, first, second);
   stacks(*node.first, first, into);
   stacks(*node.second, second, into);
 }
@@ -532,14 +697,26 @@ uint32_t Layout::remove(uint32_t window) {
     return stack->selected;
   }
 
-  if (root_->leaf()) {
-    root_.reset();
+  if (stack->kept) {
+    stack->windows.clear();
+    stack->selected = 0;
+    legalize(*root_, {0, 0, width_, height_});
     return 0;
+  }
+
+  prune(stack);
+  return 0;
+}
+
+void Layout::prune(const Node *leaf) {
+  if (root_.get() == leaf) {
+    root_.reset();
+    return;
   }
 
   // The split above the stack is replaced by its other child, returning the area to whatever the
   // stack was split from and leaving the rest of the screen unchanged.
-  auto prune = [](auto &&self, std::unique_ptr<Node> &node, const Node *leaving) -> bool {
+  auto replace = [](auto &&self, std::unique_ptr<Node> &node, const Node *leaving) -> bool {
     if (node.get() == leaving) {
       return true;
     }
@@ -561,9 +738,8 @@ uint32_t Layout::remove(uint32_t window) {
     return false;
   };
 
-  prune(prune, root_, stack);
+  replace(replace, root_, leaf);
   legalize(*root_, {0, 0, width_, height_});
-  return 0;
 }
 
 bool Layout::holds(uint32_t window) const { return root_ != nullptr && contains(*root_, window); }
@@ -595,7 +771,7 @@ std::vector<uint32_t> Layout::order() const {
 
   order.reserve(leaves.size());
   for (const auto *leaf : leaves) {
-    if (zoom_ == 0 || std::ranges::contains(leaf->windows, zoom_)) {
+    if (!leaf->windows.empty() && (zoom_ == 0 || std::ranges::contains(leaf->windows, zoom_))) {
       order.push_back(leaf->selected);
     }
   }
@@ -617,7 +793,7 @@ Rectangle Layout::areaOf(uint32_t window) const {
 
 void Layout::steer(const std::vector<Step> &path, Split split, bool side, int32_t to) {
   for (auto step = path.rbegin(); step != path.rend(); ++step) {
-    if (step->node->split != split || step->first != side) {
+    if (!step->divided || step->node->split != split || step->first != side) {
       continue;
     }
 
@@ -639,7 +815,7 @@ void Layout::steer(const std::vector<Step> &path, Split split, bool side, int32_
 
 bool Layout::divides(const std::vector<Step> &path, Split split, bool side) {
   for (const auto &step : path) {
-    if (step.node->split == split && step.first == side) {
+    if (step.divided && step.node->split == split && step.first == side) {
       return true;
     }
   }

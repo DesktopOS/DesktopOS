@@ -9,11 +9,26 @@
 #include "floating.h"
 #include "layout.h"
 #include <cstdint>
+#include <map>
+#include <optional>
+#include <settings/value.h>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 namespace desktop::compositor {
+
+// Where an application's next window in a workspace goes: into a stack, or floating where its last
+// one was.
+struct Remembered {
+  // The stack, or zero for floating at `area`.
+  uint32_t stack = 0;
+  Rectangle area;
+
+  // When it was last remembered, so the stalest is forgotten first.
+  uint64_t used = 0;
+};
 
 // One task context: its own tree of stacks, its own floating layer, and the window that had focus
 // when it was last left.
@@ -29,6 +44,11 @@ struct Workspace {
   // caller checks it is still held before using it.
   uint32_t focus = 0;
 
+  // Where each application that has closed a window here goes back to, by the name the Loader
+  // gives it. Every stack named is kept in the layout, so it collapses rather than going when it
+  // empties.
+  std::map<std::string, Remembered, std::less<>> remembered;
+
   bool holds(uint32_t window) const { return layout.holds(window) || floating.holds(window); }
 
   // A window's area in whichever of the two holds it, or empty.
@@ -40,13 +60,33 @@ struct Workspace {
 // The workspaces, in the order a person arranged them, and which one is shown. Each window with a
 // frame is in exactly one; the panel and overlays are in none. See services/windows.md.
 //
+// Each workspace remembers where applications' windows were when they closed, and the workspaces
+// remember whether a person last floated or tiled each application's windows; open() places a new
+// window by both. All of it, with every tree, is what save() returns and restore() takes back.
+//
 // Placement only, like Layout: which windows are on screen follows from which workspace is shown,
-// and the compositor does the configuring, focusing and drawing. Tested on the build machine.
+// and the compositor does the configuring, focusing, drawing and file handling. Tested on the build
+// machine.
 class Workspaces {
 public:
   // Bounds a name, and how many there can be, so a client cannot grow either without limit.
   static constexpr size_t kMaximumName = 64;
   static constexpr size_t kMaximumCount = 32;
+
+  // Bounds what is remembered: places per workspace, and float choices, the stalest going first.
+  // Generous for the applications one person uses.
+  static constexpr size_t kMaximumRemembered = 64;
+  static constexpr size_t kMaximumChoices = 256;
+
+  // How open() placed a window.
+  enum class Opened {
+    // In the tree: a stack it went back to, or the one it was opened beside.
+    kTiled,
+    // Floating at the area open() was given, since its application's windows float.
+    kFloating,
+    // Floating where its application's last window here was.
+    kReturned,
+  };
 
   // Starts with one workspace, with the default name.
   Workspaces();
@@ -102,8 +142,41 @@ public:
   // `successor` is set to the window its old stack now shows, or zero, as Layout::remove returns.
   bool send(uint32_t window, size_t position, uint32_t &successor);
 
-  // Forgets a window wherever it is. Returns what Layout::remove does.
+  // Places a new window with a frame in the workspace shown, for an application named as the Loader
+  // names it. A window whose application has none open in that workspace goes back where that
+  // application's last one there closed: into the stack it was in, which takes back its space if it
+  // collapsed, or floating where it was. Otherwise, and for an application with no name, it joins
+  // the stack holding `beside` as Layout::add does. A person's choice to float or tile the
+  // application's windows overrides either: one floated goes back only to floating, at `floating`
+  // when nothing is remembered, and one tiled only to a stack. Dialogs are not placed this way.
+  Opened open(uint32_t window, std::string_view application, uint32_t beside,
+              const Rectangle &floating);
+
+  // Forgets a window wherever it is, remembering where it was for its application. Returns what
+  // Layout::remove does.
   uint32_t forget(uint32_t window);
+
+  // Records that a person floated a window or put it in the tree, so its application's next window
+  // opens the same way. Does nothing for a window opened without an application.
+  void floated(uint32_t window, bool floats);
+
+  // The application a window was opened for, or empty.
+  std::string_view applicationOf(uint32_t window) const;
+
+  // Forgets where applications go in a workspace: what it remembers, and its collapsed stacks.
+  // Its windows stay where they are. False for an unknown position.
+  bool reset(size_t position);
+
+  // Everything that persists: each workspace's name and tree, where applications go back to in it,
+  // and which is shown, with the float choices. A window still open counts as closed where it is,
+  // so its application goes back there.
+  settings::Value save() const;
+
+  // Replaces the workspaces with saved ones, and shows the one that was shown. Every stack starts
+  // collapsed, so the screen is empty until windows open. Windows open now are placed again in the
+  // workspace shown, tiled ones as open() would and floating ones where they are. False, changing
+  // nothing, with `why` set, for a value save() could not have made.
+  bool restore(const settings::Value &saved, std::string &why);
 
   // Counts every change to the names, order or shown workspace, from 1, so a follower can wait
   // for the next. Window placement does not count.
@@ -118,6 +191,16 @@ private:
   // Moves a window into `to` without regard to where it was.
   static void receive(Workspace &to, uint32_t window, bool floating, const Rectangle &area);
 
+  // Remembers where a window of `application` is in `workspace`, forgetting the stalest place when
+  // there are too many.
+  void remember(Workspace &workspace, const std::string &application, uint32_t window);
+
+  // Stops keeping a stack nothing in the workspace remembers.
+  static void release(Workspace &workspace, uint32_t stack);
+
+  // Whether a person last floated an application's windows, tiled them, or neither.
+  std::optional<bool> choiceFor(std::string_view application) const;
+
   std::string defaultName() const;
 
   std::vector<Workspace> workspaces_;
@@ -126,5 +209,14 @@ private:
   uint32_t height_ = 0;
   uint32_t nextIdentifier_ = 1;
   uint32_t generation_ = 1;
+
+  // The application of each window opened with one.
+  std::map<uint32_t, std::string> applications_;
+
+  // Whether a person last floated each application's windows, the most recent choice last.
+  std::vector<std::pair<std::string, bool>> choices_;
+
+  // Counts places remembered, for Remembered::used.
+  uint64_t clock_ = 0;
 };
 } // namespace desktop::compositor

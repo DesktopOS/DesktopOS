@@ -32,6 +32,7 @@ public:
   std::function<void()> renameWorkspace;
   std::function<void()> renamed;
   std::function<void()> deleteWorkspace;
+  std::function<void()> resetWorkspace;
 
   // The compositor's workspaces in order, and the identifier of the one shown. Empty until it
   // answers, which keeps the workspace button off the bar.
@@ -252,6 +253,11 @@ public:
                                      }
                                    }},
                                   workspaces.size() > 1));
+    children.push_back(ui::button("reset", "Reset Arrangement", {lifetime.token(), [this] {
+                                                                   if (resetWorkspace) {
+                                                                     resetWorkspace();
+                                                                   }
+                                                                 }}));
     for (auto &child : children) {
       child.width = kWorkspacesWidth - 2 * kPadding;
     }
@@ -295,10 +301,10 @@ public:
   static constexpr float kBrightnessWidth = 60;
   static constexpr float kBrightnessHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
 
-  // The workspace menu: a 22-unit button per workspace and three for the actions, 4 apart.
+  // The workspace menu: a 22-unit button per workspace and four for the actions, 4 apart.
   static constexpr float kWorkspacesWidth = 180;
   static float workspacesHeight(size_t count) {
-    auto buttons = static_cast<float>(count + 3);
+    auto buttons = static_cast<float>(count + 4);
     return 2 * kPadding + buttons * 22 + (buttons - 1) * 4;
   }
 

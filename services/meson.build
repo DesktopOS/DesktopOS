@@ -38,6 +38,7 @@ program_sources += {
     'compositor/layout.cpp',
     'compositor/floating.cpp',
     'compositor/workspaces.cpp',
+    'compositor/workspace-file.cpp',
     'compositor/seat.cpp',
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
@@ -380,7 +381,9 @@ floating_test = executable(
 )
 test('floating windows', floating_test)
 
-# Workspaces: which windows each holds, and where they go when one is deleted or a window is sent.
+# Workspaces: which windows each holds, where they go when one is deleted or a window is sent, where
+# an application's windows go back to, and what is saved. The saved form is a settings Value, so the
+# settings library's value and JSON sources are compiled beside it.
 workspaces_test = executable(
   'workspaces-test',
   files(
@@ -389,6 +392,8 @@ workspaces_test = executable(
     'compositor/layout.cpp',
     'compositor/floating.cpp',
     'compositor/scene.cpp',
+    '../library/settings/value.cpp',
+    '../library/settings/json.cpp',
   ) + compositor_frame_source,
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
   sources: icon_headers,
@@ -398,7 +403,7 @@ workspaces_test = executable(
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_source_root() / 'user-include',
     '-I' + meson.current_source_dir() / 'compositor',
-  ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
+  ] + icon_native_flags + skia_public_flags + boost_include + first_party_warning_flags,
 )
 test('workspaces', workspaces_test)
 

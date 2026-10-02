@@ -56,9 +56,11 @@ The first control on the bar is a button showing the name of the
 [workspace](../../services/windows.md#workspaces) shown, once the compositor has answered
 `Compositor.workspaces`, which the shell follows so the name changes with Super shortcuts too.
 Pressing it opens a menu below it: every workspace, the one shown marked with a bullet, then
-New Workspace, Rename… and Delete Workspace, which is disabled while there is only one.
-Choosing a workspace shows it, New Workspace makes one with a default name and shows it, and
-Delete Workspace deletes the one shown, its windows joining the workspace before it. Like the
+New Workspace, Rename…, Delete Workspace, which is disabled while there is only one, and Reset
+Arrangement. Choosing a workspace shows it, New Workspace makes one with a default name and shows
+it, Delete Workspace deletes the one shown, its windows joining the workspace before it, and Reset
+Arrangement forgets where applications' windows go back to in the one shown
+([windows.md](../../services/windows.md#where-windows-go-back-to)). Like the
 power menu, it is an overlay and closes when it loses focus.
 
 Rename… opens a dialog of the panel with the shown workspace's name in a field that has focus,

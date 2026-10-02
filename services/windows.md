@@ -10,7 +10,8 @@ suite also creates windows.
 | `Scene` | Combine window buffers into damaged output regions |
 | `Layout` | Tile the screen and move the dividers between windows |
 | `Floating` | Place the windows out of the tree, above it |
-| `Workspaces` | Hold a layout and floating layer per workspace, one shown |
+| `Workspaces` | Hold a layout and floating layer per workspace, one shown, and where applications go back to |
+| `WorkspaceFile` | Keep the workspaces in a file under `/Home` |
 | `Frame` | Draw borders, captions and buttons |
 | `Seat` | Track pointer state, grabs and input focus |
 | Compositor service | Serve clients and coordinate display flushes |
@@ -291,13 +292,18 @@ Every window in a stack is configured with the stack's size, so showing another 
 is immediate.
 
 A new window becomes the last tab of the focused window's stack and is shown, so
-opening a window moves nothing else. The first window makes a stack that fills the
-screen. A window opened while no stack has focus, as when an overlay does, joins the
-largest stack, the newest of equals. Moving a window out of its stack (below) halves
+opening a window moves nothing else, unless its application goes back somewhere (see
+[Where windows go back to](#where-windows-go-back-to)). The first window makes a stack
+that fills the screen. A window opened while no stack has focus, as when an overlay
+does, joins the largest stack, the newest of equals. Moving a window out of its stack (below) halves
 the stack, putting the window in the half on the chosen side. When a shown tab
 closes, the tab that took its place in the strip is shown, or the one before it if
 it was last. A stack whose last window closes is replaced by its sibling, restoring
-the arrangement that preceded the split.
+the arrangement that preceded the split, unless an application goes back to it: then
+it collapses, keeping its place in the tree with no area while its neighbors have its
+space, and takes back the share its dividers record when a window is placed in it
+again. A collapsed stack's edges are not dividers, and it cannot be focused or dropped
+on.
 
 A tab waiting behind another is not drawn and receives no pointer input. Its commits
 are answered at most about once a second: the first at once, and each later one by a
@@ -350,6 +356,12 @@ leaves, or when its caption or tab is dropped in the middle of a stack, with its
 caption centered under the pointer. It floats at the size its client asked for
 with `Window.setSize`, or at half the width and height of the area below the panel. Super+Space on a floating window puts it back as a tab of the
 stack under its middle.
+
+Whichever way a person floats a window or puts one back in the tree, by Super+Space or
+by dropping it, is remembered for its application: its next window opens floating, in
+the middle at half the size until its client sizes it, or tiled. This holds in every
+workspace and whether or not the application has other windows open, and overrides
+where it would otherwise go back to.
 
 `Window.setSize` asks for a content size while floating, which the compositor grants
 held inside the area and no smaller than a frame can be. A floating window takes it at
@@ -416,12 +428,12 @@ checks the sizes, the focus and the refusals.
 A workspace is a named task context with its own tree of stacks, its own floating windows and
 its own focus ([workspaces.h](compositor/workspaces.h), tested on the build machine). One is
 shown at a time; the panel and overlays belong to none and are always shown. The compositor
-starts with one, named "Workspace 1", and keeps them in memory only: they do not survive a
-restart.
+starts with one, named "Workspace 1", until it has read the ones it kept.
 
 Every window with a frame is in exactly one workspace. A new window opens in the one shown,
 and a dialog in its parent's, so a window in a hidden workspace can open one there without
-being seen. The panel's dialogs, such as the power prompt, move to each workspace as it is
+being seen. Workspaces are kept under `/Home` across restarts; see
+[Keeping workspaces](#keeping-workspaces). The panel's dialogs, such as the power prompt, move to each workspace as it is
 shown, since they are modal to the panel. A window in a hidden workspace is treated like a tab
 waiting behind another: it is not drawn, the pointer cannot reach it, and its commits are
 answered at most about once a second. Every workspace is laid out for the screen, so showing
@@ -460,6 +472,57 @@ Programs list, follow, show, make, rename and delete them with the `Compositor` 
 position, stays the same for its life. The shell's workspace menu is one
 ([apps/shell/README.md](../apps/shell/README.md#workspaces)). The suite's `useWorkspaces`
 checks the calls, their refusals and focus following the workspace shown.
+
+### Where windows go back to
+
+Each window is for an application: the name the Loader gives the program that opened the
+compositor connection the window was made on, which is its name in `/Desktop/Apps` or
+`/Desktop/Services`, or the absolute path it was launched from anywhere else. The Loader passes
+it with each connection (`Provider.connect` in
+[service_registry.capnp](loader/service_registry.capnp)), so a program cannot claim another's
+name or a name of its own choosing. Dialogs float over their parents and are not remembered,
+and the panel and overlays are placed as before.
+
+When a window closes, its workspace remembers where it was for its application: the stack it
+was a tab of, which is kept and collapses if it is left empty, or the area it floated at. Only
+the last window of an application to close counts, and a stack no application goes back to
+goes as before. When an application with no window open in the workspace shown opens one, it
+goes back there: into that stack, which takes back its space if it had collapsed, or floating
+at that area, where the first size its client asks for with `Window.setSize` is kept for later
+rather than applied. A window of an application with one already open there joins the focused
+stack as before, as does any window when nothing is remembered or the stack has gone. A
+person's choice to float or tile the application's windows (see
+[Floating windows](#floating-windows)) overrides both.
+
+A workspace remembers at most 64 applications, forgetting the one remembered longest ago and
+the stack only it kept. Reset Arrangement in the shell's workspace menu, which is
+`Compositor.resetWorkspace`, forgets them all and the collapsed stacks with them, leaving its
+windows where they are. Collapsed stacks are not shown, so a drag cannot target one, and are
+not forgotten after a time. `Workspaces::open` and `forget` decide all of this, tested on the
+build machine.
+
+### Keeping workspaces
+
+`WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
+name and tree of stacks, with their dividers, where each application goes back to in it, which
+is shown, and the float choices in `/Home/Settings/Workspaces.json`. It is JSON rewritten whole
+under a temporary name and renamed over the old one, a second after the arrangement last
+changed, and only when it would differ. A window still open counts as closed where it is: of
+several of one application's, the one last focused in its workspace, or else the first in
+tree order, or else the floating one on top.
+
+The compositor reads the file once `/Home` appears, which can be after it starts, and writes
+nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
+Restored workspaces have every stack collapsed, so the screen is empty and no application is
+started; each window then opens where its application goes back to. Windows already open when
+the file is read are placed again in the workspace shown. A file that cannot be read, is not
+JSON, or does not describe workspaces is logged and replaced at the next save.
+
+`Compositor.closeAll`, which is how a stop begins, saves at once and then stops saving until
+another window opens, so the file holds what was on screen rather than the empty screen the
+closing programs leave, and does not wait on a delay the stop might not allow. The host tests
+check saving and restoring through JSON; the suite's `keepWorkspaces` checks that the file is
+written under `/Home` with a place for the suite named as the Loader names it.
 
 ## Input and current limits
 

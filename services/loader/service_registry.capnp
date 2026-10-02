@@ -28,8 +28,10 @@ interface ServiceRegistry {
 # This system's accept(). Channels are point to point with no third party, so a service does not
 # listen; it is told, and the call carries the new caller's end. The service creates a server on it
 # and keeps reading this channel for the next. `session` identifies the requesting program in the
-# Loader, or zero for the Loader's own opens. The Loader supplies it on this private channel; a
-# caller cannot choose another session's identity.
+# Loader, or zero for the Loader's own opens. `application` names the program: the name it was
+# installed under in /Desktop/Apps or /Desktop/Services, the absolute path it was launched from
+# anywhere else, and empty for the Loader's own opens. The Loader supplies both on this private
+# channel; a caller cannot choose another session's identity or another program's name.
 interface Provider {
-  connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64) -> ();
+  connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text) -> ();
 }

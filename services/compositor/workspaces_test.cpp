@@ -7,6 +7,7 @@
  **********************************************************/
 #include "workspaces.h"
 
+#include <settings/json.h>
 #include <stdio.h>
 #include <string>
 #include <vector>
@@ -162,6 +163,191 @@ int main() {
     workspaces.show(2);
     workspaces.erase(0);
     check("deleting one before the shown one keeps that shown", workspaces.position() == 1);
+  }
+
+  // An application's window goes back to the stack its last one closed in, which collapsed
+  // meanwhile and takes back its space. With one of its windows open, the next joins the stack
+  // focused.
+  {
+    using desktop::compositor::Side;
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    check("an unknown application is tiled",
+          workspaces.open(1, "Editor", 0, middle) == Workspaces::Opened::kTiled);
+    workspaces.open(2, "Terminal", 1, middle);
+    here.layout.split(2, Side::kRight);
+    auto right = here.layout.stack(2);
+    check("a window knows its application", workspaces.applicationOf(2) == "Terminal");
+
+    workspaces.forget(2);
+    check("its stack collapses rather than going", here.layout.collapsed(right));
+    check("leaving the screen to the other", here.layout.areaOf(1) == Rectangle{0, 0, 1000, 800});
+    check("its application is forgotten with it", workspaces.applicationOf(2).empty());
+
+    workspaces.open(3, "Terminal", 1, middle);
+    check("the application goes back", here.layout.stack(3) == right);
+    check("taking back its half", here.layout.areaOf(3) == Rectangle{500, 0, 500, 800});
+    workspaces.open(4, "Terminal", 1, middle);
+    check("a second window of it joins the stack beside it",
+          here.layout.stack(4) == here.layout.stack(1));
+
+    workspaces.forget(4);
+    check("which is now where it goes back to",
+          here.remembered["Terminal"].stack == here.layout.stack(1));
+    check("the stack the other window holds stays", here.layout.stacks().size() == 2);
+    workspaces.forget(3);
+    check("until the other closes, which was last", here.remembered["Terminal"].stack == right);
+    check("so its stack is kept again", here.layout.collapsed(right));
+
+    // Windows with no application are placed as before and remember nothing.
+    workspaces.open(5, "", 1, middle);
+    workspaces.forget(5);
+    check("a window without an application is remembered nowhere",
+          here.remembered.size() == 1 && !here.remembered.contains(""));
+  }
+
+  // Floating: a floating window's application goes back to floating where it was, and a person's
+  // choice to float or tile an application's windows overrides what is remembered.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Clock", 1, middle);
+    here.layout.remove(2);
+    here.floating.add(2, {10, 20, 300, 200});
+    workspaces.floated(2, true);
+    workspaces.forget(2);
+    check("a floating window's application goes back to floating where it was",
+          workspaces.open(3, "Clock", 1, middle) == Workspaces::Opened::kReturned &&
+              here.floating.areaOf(3) == Rectangle{10, 20, 300, 200});
+    check("and a second window of it floats as it was chosen to",
+          workspaces.open(4, "Clock", 1, middle) == Workspaces::Opened::kFloating &&
+              here.floating.areaOf(4) == middle);
+
+    here.floating.remove(4);
+    here.layout.add(4, 1);
+    workspaces.floated(4, false);
+    workspaces.forget(4);
+    workspaces.forget(3);
+    check("tiling it overrides where it floated",
+          workspaces.open(5, "Clock", 1, middle) == Workspaces::Opened::kTiled);
+
+    workspaces.floated(1, true);
+    workspaces.forget(1);
+    check("floating it overrides the stack it was in",
+          workspaces.open(6, "Editor", 5, middle) == Workspaces::Opened::kFloating);
+  }
+
+  // What is remembered is bounded, the stalest going first along with the stack it kept.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Base", 0, middle);
+    for (uint32_t window = 2; window < 2 + Workspaces::kMaximumRemembered + 1; ++window) {
+      workspaces.open(window, "Application " + std::to_string(window), 1, middle);
+      workspaces.forget(window);
+    }
+    check("no more places than the bound",
+          here.remembered.size() == Workspaces::kMaximumRemembered);
+    check("the stalest went", !here.remembered.contains("Application 2"));
+
+    workspaces.reset(0);
+    check("a reset forgets them all", here.remembered.empty());
+    check("the windows open stay", here.layout.holds(1));
+  }
+
+  // What is saved restores the same arrangement, every stack collapsed until its application opens
+  // a window, in the workspace that was shown, through JSON.
+  {
+    using desktop::compositor::Side;
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.rename(0, "Code");
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Terminal", 1, middle);
+    workspaces.open(3, "Browser", 1, middle);
+    workspaces.shown().layout.split(2, Side::kRight);
+    workspaces.shown().layout.divide(2, desktop::compositor::Part::kLeft, 600, 0);
+    workspaces.shown().floating.add(4, {10, 20, 300, 200});
+    workspaces.create("Mail");
+    workspaces.show(1);
+    workspaces.open(5, "Mail", 0, middle);
+    workspaces.floated(5, true);
+    auto editor = workspaces.all()[0].layout.areaOf(1);
+    auto terminal = workspaces.all()[0].layout.areaOf(2);
+
+    std::string text;
+    desktop::settings::Diagnostic error;
+    check("the saved form is JSON", desktop::settings::formatJson(workspaces.save(), text, error));
+    desktop::settings::Value parsed;
+    check("which reads back", desktop::settings::parseJson(text, parsed, error));
+
+    Workspaces restored;
+    restored.resize(1000, 800);
+    std::string why;
+    check("a saved arrangement restores", restored.restore(parsed, why));
+    check("with its workspaces", names(restored) == std::vector<std::string>{"Code", "Mail"});
+    check("and the one shown", restored.position() == 1);
+    check("each with nothing on screen", restored.all()[0].layout.order().empty());
+    check("but its stacks", restored.all()[0].layout.stacks().size() == 2);
+
+    restored.show(0);
+    restored.open(11, "Terminal", 0, middle);
+    check("an application goes back to its stack, alone on screen",
+          restored.shown().layout.areaOf(11) == Rectangle{0, 0, 1000, 800});
+    restored.open(12, "Editor", 0, middle);
+    check("and another to its own, which takes back its share",
+          restored.shown().layout.areaOf(12) == editor &&
+              restored.shown().layout.areaOf(11) == terminal);
+    restored.open(13, "Browser", 11, middle);
+    check("into the same stack as a window that was a tab beside it",
+          restored.shown().layout.stack(13) == restored.shown().layout.stack(12));
+    restored.show(1);
+    check("a float choice is kept",
+          restored.open(14, "Mail", 0, middle) == Workspaces::Opened::kFloating);
+
+    check("a document that is not one is refused",
+          !restored.restore(desktop::settings::Value("nonsense"), why) && !why.empty());
+    auto changed = parsed;
+    changed.find("workspaces")
+        ->asArray()[0]
+        .find("remembered")
+        ->set("Ghost", desktop::settings::Value(desktop::settings::Value::Object{
+                           {"stack", desktop::settings::Value(999)}}));
+    check("so is a place naming a stack that does not exist", !restored.restore(changed, why));
+    check("leaving the workspaces as they were", restored.count() == 2 &&
+                                                     restored.shown().layout.holds(14) == false &&
+                                                     restored.shown().floating.holds(14));
+  }
+
+  // Windows already open when an arrangement is restored are placed again in it.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, "Terminal", 1, middle);
+    workspaces.shown().layout.split(2, desktop::compositor::Side::kLeft);
+    auto saved = workspaces.save();
+
+    Workspaces later;
+    later.resize(1000, 800);
+    later.open(7, "Terminal", 0, middle);
+    later.shown().floating.add(8, {5, 5, 300, 200});
+    std::string why;
+    check("restoring with windows open succeeds", later.restore(saved, why));
+    check("an open window goes back where its application was",
+          later.shown().layout.areaOf(7) == Rectangle{0, 0, 1000, 800} &&
+              later.shown().layout.stack(7) == workspaces.shown().layout.stack(2));
+    check("and a floating one stays where it is",
+          later.shown().floating.areaOf(8) == Rectangle{5, 5, 300, 200});
   }
 
   if (failures) {
