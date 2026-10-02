@@ -68,24 +68,20 @@ where, and a stack may be given a name.
 
 ## Phases
 
-### 1. Rearranging
-
-Hidden tabs that animate are throttled rather than answered at once.
-
-### 2. Floating and dialogs
+### 1. Floating and dialogs
 
 A floating layer above the tree, with frames that move, resize and raise. Every window gets a
 float/tile command, and dropping a tab away from any target floats it. `createWindow` gains an
 optional parent and size hints; a window with a parent is a dialog, centred on its parent and
 given focus. Settings and the shell's power prompt are the first dialogs.
 
-### 3. Workspaces
+### 2. Workspaces
 
 Several workspaces, each with its own tree, floating layer and focus, kept in memory. The panel
 shows the current workspace's name with a menu to switch, create, rename and delete, and Super
 shortcuts switch workspaces and send a window to another.
 
-### 4. Identity and persistence
+### 3. Identity and persistence
 
 The compositor learns each window's application from the Loader. Every workspace's tree, ratios,
 stacks, floating geometry and placement memory are saved under `/Home` and restored at boot, with

@@ -377,6 +377,13 @@ desktop::compositor::Shortcuts makeShortcuts() {
 // shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
 
+// How often a hidden tab's commits are answered at most: often enough that a terminal's output is
+// current when its tab is shown, rarely enough that an animation behind another tab costs nothing.
+constexpr uint64_t kHiddenInterval = 1'000'000;
+
+// How late the wakeup for a hidden tab may fire.
+constexpr uint64_t kHiddenSlack = 10'000;
+
 // How late the idle timer may fire. Blanking a second late is unnoticeable, and the slack lets the
 // wakeup share an interrupt with other timers.
 constexpr uint64_t kIdleSlack = 1'000'000;
@@ -644,7 +651,15 @@ private:
 
     // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
+
+    // While it is a hidden tab, the earliest a pass may carry its next commit.
+    uint64_t hiddenDue = 0;
   };
+
+  // Whether a pass carries a window's commits: always for one on screen, and at most once each
+  // kHiddenInterval for a hidden tab, with a wakeup armed for one held back.
+  bool carries(Entry &entry, uint64_t now);
+  desktop::base::Task wakeHidden(uint64_t due);
 
   Entry *entryFor(uint32_t identifier);
 
@@ -757,6 +772,10 @@ private:
   // The Super keys and what is typed while one is held, which are the compositor's rather than any
   // window's.
   desktop::compositor::Shortcuts shortcuts_ = makeShortcuts();
+  // Wakes a pass for a hidden tab's commit held back by carries().
+  desktop::base::Timer hiddenTimer_;
+  bool hiddenArmed_ = false;
+
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
   bool blankable_ = true;
@@ -1670,7 +1689,9 @@ desktop::base::Task Screen::present() {
     // took none of it.
     if (!gpu || drew || !scene_.dirty()) {
       for (auto &entry : windows_) {
-        entry.service->carry(pass.sequence);
+        if (carries(entry, composited)) {
+          entry.service->carry(pass.sequence);
+        }
       }
       for (auto &redraw : redrawing_) {
         if (!redraw.carried) {
@@ -1745,6 +1766,49 @@ desktop::base::Task Screen::present() {
   if (scene_.dirty() && !(onGpu() && (dark_ || awaitingImage_))) {
     wake();
   }
+}
+
+bool Screen::carries(Entry &entry, uint64_t now) {
+  auto identifier = entry.service->identifier();
+  if (!layout_.holds(identifier) || layout_.shown(identifier) || !entry.service->waiting()) {
+    return true;
+  }
+
+  if (now >= entry.hiddenDue) {
+    entry.hiddenDue = now + kHiddenInterval;
+    return true;
+  }
+
+  // Without a timer to answer it later, it is answered now.
+  if (!hiddenTimer_.valid()) {
+    try {
+      hiddenTimer_ = desktop::base::Timer::create();
+    } catch (const std::exception &thrown) {
+      desktop::base::logWarning("Could not make the hidden window timer (%s); hidden windows are "
+                                "answered at once.",
+                                thrown.what());
+      return true;
+    }
+  }
+
+  // One wakeup serves every hidden tab: a pass it starts carries what is due and arms the next.
+  // A tab due before the armed wakeup waits for it, so an answer is at most an interval late.
+  if (!hiddenArmed_) {
+    hiddenArmed_ = true;
+    executor_.spawn(wakeHidden(entry.hiddenDue));
+  }
+  return false;
+}
+
+desktop::base::Task Screen::wakeHidden(uint64_t due) {
+  hiddenTimer_.set(desktop::kSystemCallTimerAbsolute, due, kHiddenSlack);
+  auto status = co_await desktop::base::Awaitable(executor_, hiddenTimer_.handle());
+  hiddenArmed_ = false;
+  if (status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logWarning("Waiting to answer a hidden window failed with %ld.",
+                              static_cast<long>(status));
+  }
+  wake();
 }
 
 void Screen::record(const Pass &pass) {

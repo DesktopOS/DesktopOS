@@ -132,6 +132,12 @@ public:
     }
   }
 
+  // Whether a commit is waiting for a pass to carry it.
+  bool waiting() const {
+    return std::ranges::any_of(committing_,
+                               [](const Pending &pending) { return !pending.carried; });
+  }
+
   // Asks the client to close, once. A request, not an order: the window belongs to the client until
   // its channel closes, and nothing forces an unresponsive client. A client that ignores it keeps
   // its window.

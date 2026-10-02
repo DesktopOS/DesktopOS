@@ -245,9 +245,12 @@ closes, the tab that took its place in the strip is shown, or the one before it 
 it was last. A stack whose last window closes is replaced by its sibling, restoring
 the arrangement that preceded the split.
 
-A tab waiting behind another is not drawn and receives no pointer input. A commit
-from one is answered by the next composition pass without drawing anything, so a
-hidden window that animates is not throttled.
+A tab waiting behind another is not drawn and receives no pointer input. Its commits
+are answered at most about once a second: the first at once, and each later one by a
+pass at least a second after the last, which a timer wakes for if nothing else
+does. A window that draws a frame per answer, as an animation does, so slows to about
+a frame a second while it is hidden, and its newest frame is there when it is shown.
+The suite's `hideTabs` checks both the hidden and the shown rate.
 
 | Keys | Action |
 |---|---|
@@ -512,7 +515,8 @@ answers once the pass that drew it has presented it.
 
 The suite's `measureComposition` opens a window and commits 60 frames each of three
 changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
-redraws the whole screen 60 times and runs `ui-demo` for 120 frames beside the window. For
+redraws the whole screen 60 times and runs `ui-demo` for 120 frames in a tab in front
+of the window. For
 each workload it logs the passes and how long each commit or redraw took to be answered.
 While `ui-demo` animates, it also times `Compositor.passes` calls that ask for nothing,
 one after another. That is how late the compositor answers input or a commit while

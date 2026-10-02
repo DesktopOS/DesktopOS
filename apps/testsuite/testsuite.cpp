@@ -10032,12 +10032,115 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// A tab hidden behind another has its commits answered at most about once a second, so an
+// animation no one can see costs little, while the tab shown is answered as before. See
+// services/windows.md.
+static int hideTabs() {
+  debugf("Throttling a hidden tab:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  using Clock = std::chrono::steady_clock;
+  int failures = 0;
+
+  // Commits `count` frames, each changing a small square, and adds up how long they took to be
+  // answered. A window that is not open, or a commit that fails, fails the test.
+  auto draw = [](desktop::base::Executor &executor, desktop::window::Window &window, int count,
+                 uint64_t &microseconds, int &failures) -> desktop::base::Task {
+    for (int index = 0; index < count; ++index) {
+      auto frame = co_await window.acquire();
+      if (!frame.valid()) {
+        debugf("  no frame to draw in.\n");
+        ++failures;
+        break;
+      }
+      const auto surface = frame.surface();
+      for (uint32_t y = 0; y < surface.height; ++y) {
+        std::fill_n(surface.rowAt(y), surface.width, (index % 2) ? 0x00304060u : 0x00406030u);
+      }
+
+      desktop::window::Rectangle damage{0, 0, std::min(surface.width, 8u),
+                                        std::min(surface.height, 8u)};
+      auto started = Clock::now();
+      auto result = co_await window.commit(std::move(frame), &damage, 1);
+      microseconds += static_cast<uint64_t>(
+          std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count());
+      if (result == desktop::window::CommitResult::kFailed) {
+        debugf("  a commit failed.\n");
+        ++failures;
+        break;
+      }
+    }
+    executor.stop();
+  };
+
+  auto open = [](desktop::base::Executor &executor, desktop::window::Window &window,
+                 const char *title, bool &opened) -> desktop::base::Task {
+    opened = co_await window.open(title);
+    executor.stop();
+  };
+
+  // The second window opens as a tab of the first, which was focused when it opened, and hides
+  // it.
+  desktop::window::Window behind(executor);
+  desktop::window::Window front(executor);
+  auto opened = false;
+  uint64_t unused = 0;
+  executor.spawn(open(executor, behind, "Hidden tab", opened));
+  executor.run();
+  if (opened) {
+    executor.spawn(draw(executor, behind, 1, unused, failures));
+    executor.run();
+    opened = false;
+    executor.spawn(open(executor, front, "Shown tab", opened));
+    executor.run();
+  }
+  if (!opened) {
+    debugf("  the window library could not open the two windows.\n");
+    ++failures;
+  } else {
+    executor.spawn(draw(executor, front, 1, unused, failures));
+    executor.run();
+
+    // The first commit after hiding is answered at once; the two after it a second apart.
+    uint64_t hidden = 0;
+    executor.spawn(draw(executor, behind, 3, hidden, failures));
+    executor.run();
+    uint64_t shown = 0;
+    executor.spawn(draw(executor, front, 3, shown, failures));
+    executor.run();
+
+    desktop::base::logInfo("  three commits hidden took %llu us, and shown %llu us",
+                           static_cast<unsigned long long>(hidden),
+                           static_cast<unsigned long long>(shown));
+    if (hidden < 1'500'000) {
+      debugf("  three commits to a hidden tab took %llu us, not two seconds.\n",
+             static_cast<unsigned long long>(hidden));
+      ++failures;
+    }
+    if (shown >= 1'500'000) {
+      debugf("  three commits to the tab shown took %llu us, as though it were throttled.\n",
+             static_cast<unsigned long long>(shown));
+      ++failures;
+    }
+  }
+
+  front.stop();
+  behind.stop();
+  executor.drain();
+  front.close();
+  behind.close();
+  return failures;
+}
+
 // Measures the compositor's passes for five workloads. Three are a window's commits, 60 frames
 // each: its whole content, a band a line of text tall, and a small square, each changed every
 // frame. Then 60 redraws of the whole screen through Compositor.redraw, and ui-demo animating 120
-// frames beside the window. Logs, for each, how long its passes took to draw and to present, and
-// how many pixels they covered, with how long each commit or redraw took to be answered. See
-// services/windows.md, Measuring composition.
+// frames in a tab in front of the window. Logs, for each, how long its passes took to draw and to
+// present, and how many pixels they covered, with how long each commit or redraw took to be
+// answered. See services/windows.md, Measuring composition.
 //
 // Whatever else draws meanwhile, such as the cursor or another window, is in the figures too.
 static int measureComposition() {
@@ -10224,10 +10327,10 @@ static int measureComposition() {
     ++failures;
   }
 
-  // ui-demo animating beside this window: everything the compositor drew while it ran, including
-  // opening and closing its window and the layout changes they caused. Meanwhile, how long the
-  // compositor takes to answer a call that asks it for nothing, which is how late it handles input
-  // or a commit while something animates.
+  // ui-demo animating in a tab in front of this window: everything the compositor drew while it
+  // ran, including opening and closing its window and the layout changes they caused. Meanwhile,
+  // how long the compositor takes to answer a call that asks it for nothing, which is how late it
+  // handles input or a commit while something animates.
   if (auto since = latest()) {
     const char *arguments[] = {"ui-demo", "--frames=120"};
     desktop::base::SpawnRequest request;
@@ -17957,6 +18060,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useWindows", useWindows)) {
+    return result;
+  }
+
+  if (auto result = runTest("hideTabs", hideTabs)) {
     return result;
   }
 
