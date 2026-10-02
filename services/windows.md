@@ -280,6 +280,10 @@ makes it the window being typed at, and it keeps that until another window is pr
 or it goes away. A new window is given focus when it is created; when the focused
 window closes, focus falls to the newest remaining one. Rearranging the layout does
 not change it. Pointer focus follows hit testing and grabs.
+The Windows keys (Super) belong to the compositor: they, and every key pressed while
+one is held, are kept from windows along with those keys' repeats and releases
+([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
+held when Super goes down was seen by its window and is released to it.
 `Window.input` waits for events. When its 256-event queue fills, the service clears
 the backlog and queues `reset`, the current `focused` or `unfocused` state, and the
 new event. Clients must clear held keys, buttons and transient interaction on

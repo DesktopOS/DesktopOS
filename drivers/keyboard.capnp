@@ -81,6 +81,12 @@ enum Key {
   # rather than passing them to windows.
   brightnessDown @70;
   brightnessUp   @71;
+
+  # The keys beside the space bar that carry a Windows logo, called GUI keys by USB and Meta by
+  # evdev. The compositor keeps them, and every key pressed while one is held, from windows: they
+  # are its shortcuts for arranging windows. See services/workspaces.md.
+  leftSuper      @72;
+  rightSuper     @73;
 }
 
 enum KeyAction {

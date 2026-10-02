@@ -15,6 +15,7 @@
 #include "pacing.h"
 #include "scene.h"
 #include "seat.h"
+#include "shortcuts.h"
 #include "window-service.h"
 
 #include <acpi.capnp.h>
@@ -725,6 +726,11 @@ private:
   // rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports costs
   // one clock read per batch rather than a timer call.
   desktop::compositor::Idle idle_{0, monotonicNow()};
+
+  // The Super keys and what is typed while one is held, which are the compositor's rather than any
+  // window's.
+  desktop::compositor::Shortcuts shortcuts_{
+      {static_cast<uint16_t>(::Key::LEFT_SUPER), static_cast<uint16_t>(::Key::RIGHT_SUPER)}};
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
   bool blankable_ = true;
@@ -1041,6 +1047,10 @@ void Screen::key(uint16_t code, uint8_t action) {
     if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && brightnessKey_) {
       brightnessKey_(up);
     }
+    return;
+  }
+
+  if (!shortcuts_.pass(code, action)) {
     return;
   }
 

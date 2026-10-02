@@ -192,12 +192,16 @@ constexpr uint32_t kUsageCount = 256;
     return ::Key::LEFT_SHIFT;
   case 0xe2:
     return ::Key::LEFT_ALT;
+  case 0xe3:
+    return ::Key::LEFT_SUPER;
   case 0xe4:
     return ::Key::RIGHT_CONTROL;
   case 0xe5:
     return ::Key::RIGHT_SHIFT;
   case 0xe6:
     return ::Key::RIGHT_ALT;
+  case 0xe7:
+    return ::Key::RIGHT_SUPER;
   default:
     return ::Key::UNKNOWN;
   }

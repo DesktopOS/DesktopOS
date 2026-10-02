@@ -441,3 +441,15 @@ brightness_test = executable(
   ] + first_party_warning_flags,
 )
 test('brightness', brightness_test)
+
+# Window management shortcuts: which keys the Super key keeps from windows.
+shortcuts_test = executable(
+  'shortcuts-test',
+  files('compositor/shortcuts_test.cpp'),
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + first_party_warning_flags,
+)
+test('window shortcuts', shortcuts_test)

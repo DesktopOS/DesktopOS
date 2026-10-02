@@ -225,6 +225,10 @@ constexpr size_t kCodeCount = 0x80;
     return ::Key::INSERT;
   case 0x53:
     return ::Key::DELETE;
+  case 0x5b:
+    return ::Key::LEFT_SUPER;
+  case 0x5c:
+    return ::Key::RIGHT_SUPER;
   default:
     return ::Key::UNKNOWN;
   }
