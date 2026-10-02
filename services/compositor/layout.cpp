@@ -11,14 +11,10 @@
 namespace desktop::compositor {
 namespace {
 
-// The whole screen's share while placing windows. Shares are compared rather than rectangles, so
-// which window is halved next does not depend on the screen's size or whether it has one. Large
-// enough that thirty halvings still distinguish two tiles.
+// The whole screen's share while choosing a stack. Shares are compared rather than rectangles, so
+// the choice does not depend on the screen's size or whether it has one. Large enough that thirty
+// halvings still distinguish two stacks.
 constexpr uint64_t kShare = 1ull << 32;
-
-Split across(Split split) {
-  return split == Split::kVertical ? Split::kHorizontal : Split::kVertical;
-}
 
 } // namespace
 
@@ -98,7 +94,7 @@ void Layout::legalize(Node &node, const Rectangle &area) {
 
 bool Layout::contains(const Node &node, uint32_t window) {
   if (node.leaf()) {
-    return node.window == window;
+    return std::ranges::contains(node.windows, window);
   }
 
   return contains(*node.first, window) || contains(*node.second, window);
@@ -141,7 +137,26 @@ const Layout::Node *Layout::locate(uint32_t window, Rectangle &area,
     area = first ? left : right;
   }
 
-  return node->window == window ? node : nullptr;
+  return std::ranges::contains(node->windows, window) ? node : nullptr;
+}
+
+Layout::Node *Layout::stackOf(uint32_t window) const {
+  if (root_ == nullptr || window == 0) {
+    return nullptr;
+  }
+
+  auto *node = root_.get();
+  while (!node->leaf()) {
+    if (contains(*node->first, window)) {
+      node = node->first.get();
+    } else if (contains(*node->second, window)) {
+      node = node->second.get();
+    } else {
+      return nullptr;
+    }
+  }
+
+  return std::ranges::contains(node->windows, window) ? node : nullptr;
 }
 
 void Layout::resize(uint32_t width, uint32_t height) {
@@ -153,96 +168,158 @@ void Layout::resize(uint32_t width, uint32_t height) {
   }
 }
 
-Layout::Node *Layout::largest(Split &direction) {
+Layout::Node *Layout::largest() {
   struct Choice {
     Node *node = nullptr;
     uint64_t share = 0;
     uint32_t sequence = 0;
-    Split parent = Split::kHorizontal;
   };
 
-  // A recursive local rather than a member, since this walk carries three values down and one up,
+  // A recursive local rather than a member, since this walk carries two values down and one up,
   // and declaring it in the header would expose Choice as well.
-  auto consider = [](auto &&self, Node &node, uint64_t share, Split parent, Choice &best) -> void {
+  auto consider = [](auto &&self, Node &node, uint64_t share, Choice &best) -> void {
     if (node.leaf()) {
       if (best.node == nullptr || share > best.share ||
           (share == best.share && node.sequence > best.sequence)) {
-        best = {&node, share, node.sequence, parent};
+        best = {&node, share, node.sequence};
       }
 
       return;
     }
 
     auto first = (share * node.ratio) / kRatioUnit;
-    self(self, *node.first, first, node.split, best);
-    self(self, *node.second, share - first, node.split, best);
+    self(self, *node.first, first, best);
+    self(self, *node.second, share - first, best);
   };
 
   Choice best;
-  consider(consider, *root_, kShare, Split::kHorizontal, best);
-
-  // Split across the direction of the chosen window's last split, so directions alternate. The root
-  // counts as horizontal, so the first split is vertical: two windows are side by side rather than
-  // stacked.
-  direction = across(best.parent);
+  consider(consider, *root_, kShare, best);
   return best.node;
 }
 
-void Layout::add(uint32_t window) {
+void Layout::add(uint32_t window, uint32_t beside) {
   if (window == 0 || holds(window)) {
     return;
   }
 
-  auto sequence = ++arrivals_;
-
   if (root_ == nullptr) {
     root_ = std::make_unique<Node>();
-    root_->window = window;
-    root_->sequence = sequence;
+    root_->windows.push_back(window);
+    root_->selected = window;
+    root_->sequence = ++arrivals_;
     return;
   }
 
-  Split direction = Split::kVertical;
-  auto *host = largest(direction);
+  auto *stack = stackOf(beside);
+  if (stack == nullptr) {
+    stack = largest();
+  }
 
-  auto moved = std::make_unique<Node>();
-  moved->window = host->window;
-  moved->sequence = host->sequence;
-
-  auto added = std::make_unique<Node>();
-  added->window = window;
-  added->sequence = sequence;
-
-  // The existing window keeps the first half, so a new one appears to the right of or below what it
-  // split rather than displacing what the user was looking at.
-  host->window = 0;
-  host->sequence = 0;
-  host->split = direction;
-  host->ratio = kRatioUnit / 2;
-  host->first = std::move(moved);
-  host->second = std::move(added);
-
-  legalize(*root_, {0, 0, width_, height_});
+  stack->windows.push_back(window);
+  stack->selected = window;
 }
 
-void Layout::remove(uint32_t window) {
-  if (root_ == nullptr) {
-    return;
+bool Layout::split(uint32_t window, Side side) {
+  auto *stack = stackOf(window);
+  if (stack == nullptr || stack->windows.size() < 2) {
+    return false;
+  }
+
+  // What stays behind is the stack minus this window, showing what it would after a close.
+  auto staying = std::make_unique<Node>();
+  staying->windows = stack->windows;
+  staying->selected = stack->selected;
+  staying->sequence = stack->sequence;
+  auto at = std::ranges::find(staying->windows, window) - staying->windows.begin();
+  staying->windows.erase(staying->windows.begin() + at);
+  if (staying->selected == window) {
+    staying->selected =
+        staying->windows[std::min(static_cast<size_t>(at), staying->windows.size() - 1)];
+  }
+
+  auto moving = std::make_unique<Node>();
+  moving->windows.push_back(window);
+  moving->selected = window;
+  moving->sequence = ++arrivals_;
+
+  // The leaf becomes the split, so the stacks around it keep their places.
+  auto before = side == Side::kLeft || side == Side::kTop;
+  stack->windows.clear();
+  stack->selected = 0;
+  stack->sequence = 0;
+  stack->split =
+      side == Side::kLeft || side == Side::kRight ? Split::kVertical : Split::kHorizontal;
+  stack->ratio = kRatioUnit / 2;
+  stack->first = before ? std::move(moving) : std::move(staying);
+  stack->second = before ? std::move(staying) : std::move(moving);
+
+  legalize(*root_, {0, 0, width_, height_});
+  return true;
+}
+
+void Layout::select(uint32_t window) {
+  if (auto *stack = stackOf(window)) {
+    stack->selected = window;
+  }
+}
+
+bool Layout::shown(uint32_t window) const {
+  const auto *stack = stackOf(window);
+  return stack != nullptr && stack->selected == window;
+}
+
+std::vector<uint32_t> Layout::tabs(uint32_t window) const {
+  const auto *stack = stackOf(window);
+  return stack ? stack->windows : std::vector<uint32_t>{};
+}
+
+uint32_t Layout::selected(uint32_t window) const {
+  const auto *stack = stackOf(window);
+  return stack ? stack->selected : 0;
+}
+
+uint32_t Layout::neighbor(uint32_t window, bool forward) const {
+  const auto *stack = stackOf(window);
+  if (stack == nullptr) {
+    return 0;
+  }
+
+  const auto &windows = stack->windows;
+  auto at = static_cast<size_t>(std::ranges::find(windows, window) - windows.begin());
+  auto count = windows.size();
+  return windows[forward ? (at + 1) % count : (at + count - 1) % count];
+}
+
+uint32_t Layout::remove(uint32_t window) {
+  auto *stack = stackOf(window);
+  if (stack == nullptr) {
+    return 0;
+  }
+
+  if (stack->windows.size() > 1) {
+    auto &windows = stack->windows;
+    auto at = static_cast<size_t>(std::ranges::find(windows, window) - windows.begin());
+    windows.erase(windows.begin() + static_cast<ptrdiff_t>(at));
+    if (stack->selected == window) {
+      stack->selected = windows[std::min(at, windows.size() - 1)];
+    }
+
+    return stack->selected;
   }
 
   if (root_->leaf()) {
-    if (root_->window == window) {
-      root_.reset();
-    }
-
-    return;
+    root_.reset();
+    return 0;
   }
 
-  // The split above the window is replaced by its other child, returning the area to whatever the
-  // window was split from and leaving the rest of the screen unchanged.
-  auto prune = [](auto &&self, std::unique_ptr<Node> &node, uint32_t leaving) -> bool {
+  // The split above the stack is replaced by its other child, returning the area to whatever the
+  // stack was split from and leaving the rest of the screen unchanged.
+  auto prune = [](auto &&self, std::unique_ptr<Node> &node, const Node *leaving) -> bool {
+    if (node.get() == leaving) {
+      return true;
+    }
     if (node->leaf()) {
-      return node->window == leaving;
+      return false;
     }
 
     if (self(self, node->first, leaving)) {
@@ -259,8 +336,9 @@ void Layout::remove(uint32_t window) {
     return false;
   };
 
-  prune(prune, root_, window);
+  prune(prune, root_, stack);
   legalize(*root_, {0, 0, width_, height_});
+  return 0;
 }
 
 bool Layout::holds(uint32_t window) const { return root_ != nullptr && contains(*root_, window); }
@@ -278,7 +356,7 @@ std::vector<uint32_t> Layout::order() const {
 
   order.reserve(leaves.size());
   for (const auto *leaf : leaves) {
-    order.push_back(leaf->window);
+    order.push_back(leaf->selected);
   }
 
   return order;

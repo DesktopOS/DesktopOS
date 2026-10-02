@@ -1,9 +1,10 @@
 # Workspaces (proposal)
 
-This is a proposal for where window management goes next. What the compositor does today is
+This is a proposal for where window management goes next. What the compositor does today,
+including the stacks of tabbed windows this model starts from and the Super-key shortcuts, is
 described in [windows.md](windows.md#layout-and-decorations); this document says what it should
-become and the order to build it in. Each phase replaces the corresponding part of windows.md as
-it lands, and this document shrinks to what is still ahead.
+become and the order to build the rest in. Each phase moves into windows.md as it lands, and this
+document shrinks to what is still ahead.
 
 The aim is that the computer manages window geometry and the person manages intent: windows
 fill useful, non-overlapping parts of the screen, arrangements persist, an application comes back
@@ -19,9 +20,8 @@ Workspace          a named task context; one per screen at a time
   Floating layer   framed windows placed by the person, above the tree
 ```
 
-A **stack** is a leaf of the split tree. With one window it looks like today's tile; with more,
-its caption becomes a tab strip. Stacking is how a workspace holds many windows without
-subdividing the screen into ever-smaller tiles.
+A **stack** is a leaf of the split tree, with its windows as tabs. Stacking is how a workspace
+holds many windows without subdividing the screen into ever-smaller tiles.
 
 A **workspace** owns a tree, a floating layer and its own keyboard focus. Workspaces have names,
 and a new one can be left with a default name and named later.
@@ -38,9 +38,8 @@ where, and a stack may be given a name.
 
 ### Decisions
 
-- **A new window joins the focused stack as a new tab**, unless placement memory names another
-  stack. It disturbs no other window. Splitting is one drag or shortcut away. An empty workspace's
-  first window fills it.
+- **A new window joins the focused stack as a new tab**, as it does now, unless placement memory
+  names another stack.
 - **No learning and no "remember this arrangement?" prompt.** A workspace is always its current
   arrangement and always persists, with an explicit command to reset it.
 - **Window kind comes from the protocol, not from self-classification.** A client may say a window
@@ -58,8 +57,7 @@ where, and a stack may be given a name.
 - **Window management stays in the compositor process.** A separate window manager would add a
   round trip to every frame of a drag. The model is host-testable classes beside `Scene`, `Layout`
   and `Seat`, not more of `compositor.cpp`.
-- **The Windows key (Super) is the modifier for window management.** The compositor keeps every
-  key pressed while it is held, and Super itself, from windows.
+- **The Windows key (Super) is the modifier for window management**, as it already is for tabs.
 - **Layouts are saved in a file under `/Home`, not in the settings store**, which is key-value TOML
   and suits preferences rather than a tree of state. One small document is read once at start and
   rewritten whole, so a structured text file (JSON or TOML) written to a temporary name and renamed
@@ -70,38 +68,29 @@ where, and a stack may be given a name.
 
 ## Phases
 
-### 1. Stacks
-
-Leaves of `Layout` become stacks. The caption becomes a tab strip: one tab looks like today's
-caption, and each tab has its own close button. The minimize button goes, since a stack does its
-job. A new window becomes a tab in the focused stack. Closing the selected tab selects its
-neighbor; closing a stack's last window removes the stack as today. The compositor gains
-Super-key shortcuts, starting with switching tabs.
-
-No protocol change. Host tests cover stack membership, selection, and that removing a stack's
-last window still restores the arrangement that preceded it.
-
-### 2. Rearranging
+### 1. Rearranging
 
 Dragging a caption or tab shows drop targets drawn by the compositor: beside, above or below a
-stack, or into it as a tab. Keyboard commands move focus to the stack left, right, above or below,
-and move a window in a direction. Focus mode draws one stack over the whole work area without
-changing the tree, and leaving it restores the arrangement exactly.
+stack, or into it as a tab. Super with an arrow moves focus to the stack on that side. Super, Shift
+and an arrow, which today only moves a window out of a stack it shares, also moves a window alone
+in its stack into the neighbor on that side. Focus mode draws one stack over the whole work area
+without changing the tree, and leaving it restores the arrangement exactly. Hidden tabs that
+animate are throttled rather than answered at once.
 
-### 3. Floating and dialogs
+### 2. Floating and dialogs
 
 A floating layer above the tree, with frames that move, resize and raise. Every window gets a
 float/tile command, and dropping a tab away from any target floats it. `createWindow` gains an
 optional parent and size hints; a window with a parent is a dialog, centred on its parent and
 given focus. Settings and the shell's power prompt are the first dialogs.
 
-### 4. Workspaces
+### 3. Workspaces
 
 Several workspaces, each with its own tree, floating layer and focus, kept in memory. The panel
 shows the current workspace's name with a menu to switch, create, rename and delete, and Super
 shortcuts switch workspaces and send a window to another.
 
-### 5. Identity and persistence
+### 4. Identity and persistence
 
 The compositor learns each window's application from the Loader. Every workspace's tree, ratios,
 stacks, floating geometry and placement memory are saved under `/Home` and restored at boot, with

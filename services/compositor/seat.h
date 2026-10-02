@@ -61,8 +61,9 @@ struct Delivery {
 // What one pointer report did to a window's frame.
 //
 // Frames belong to the compositor, so clients never hear about presses on them. The result comes
-// back here as the two actionable outcomes: an edge dragged somewhere, and a completed click on a
-// caption button. The frame's appearance persists across reports and is in Pointing below.
+// back here as the three actionable outcomes: an edge dragged somewhere, a tab pressed, and a
+// completed click on a close button. The frame's appearance persists across reports and is in
+// Pointing below.
 struct Gesture {
   uint32_t window = 0;
 
@@ -77,8 +78,11 @@ struct Gesture {
   int32_t x = 0;
   int32_t y = 0;
 
-  // A press and release on the same caption button.
+  // A press and release on the same close button. `window` is the window of the tab it is in.
   bool closed = false;
+
+  // A press on a tab other than the one shown: the window to show. It already has keyboard focus.
+  uint32_t selected = 0;
 };
 
 // The pointer's effect on a frame, which determines how the frame is drawn.
@@ -87,11 +91,12 @@ struct Gesture {
 // while the pointer is over it. `window` is the frame the pointer is in, `hovered` the caption
 // button under it, and `pressed` the button held down; never both. `pressed` applies only while the
 // pointer is over that same button, so dragging off a held button releases it visually and
-// returning presses it again.
+// returning presses it again. `tab` is the index of the tab the button is in.
 struct Pointing {
   uint32_t window = 0;
   Part hovered = Part::kNone;
   Part pressed = Part::kNone;
+  uint32_t tab = 0;
 
   bool operator==(const Pointing &) const = default;
 };
@@ -108,11 +113,15 @@ std::string_view cursorFor(Part part);
 // the caption belongs to the window even though the client draws nothing there. `content` is what
 // client coordinates are relative to, and the only part of a window that delivers events to its
 // client.
+//
+// `tabs` is the stack the window is shown for, in tab order, when it has more than one window. The
+// others are not placed: only a shown window receives input.
 struct Placement {
   uint32_t window = 0;
   Rectangle frame;
   Rectangle content;
   uint32_t scale = kUnitScale;
+  std::vector<uint32_t> tabs;
 };
 
 // One pointer, one keyboard, one focus.
@@ -137,7 +146,11 @@ public:
 
   // The windows, bottom to top. Called after every layout; it can change which window is focused or
   // under the pointer, so it produces deliveries.
-  void place(std::vector<Placement> windows, std::vector<Delivery> &into);
+  //
+  // A focused window that is no longer placed passes focus to `successor` if that is placed, and
+  // otherwise to the newest remaining window. The caller names the window that took its place,
+  // such as the tab shown after the focused one closed.
+  void place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor = 0);
 
   // One pointer report, as drivers/pointer.capnp describes it. `motion` is none, absolute or
   // relative, matching the wire enum.
@@ -189,8 +202,9 @@ private:
 
   const Placement *placementOf(uint32_t window) const;
 
-  // The frame part containing a point. An undecorated window is all content.
-  Part partAt(uint32_t window, int32_t x, int32_t y) const;
+  // The frame part containing a point, and the index of the tab it is in. An undecorated window is
+  // all content.
+  Part partAt(uint32_t window, int32_t x, int32_t y, uint32_t *tab = nullptr) const;
 
   // Updates the chrome part under the pointer. Not called while a button is held: a grab keeps both
   // the window and hover state fixed, since a drag belongs to where it started.
@@ -228,6 +242,9 @@ private:
   // outside the window for most of one.
   uint32_t grabbed_ = 0;
   Part grab_ = Part::kNone;
+  uint32_t grabTab_ = 0;
+  uint32_t grabTabs_ = 1;
+  std::vector<uint32_t> grabWindows_;
   int32_t grabX_ = 0;
   int32_t grabY_ = 0;
   Rectangle grabFrame_;

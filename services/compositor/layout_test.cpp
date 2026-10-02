@@ -71,16 +71,52 @@ void covers(const char *what, const desktop::compositor::Layout &layout, uint32_
     ++failures;
   }
 }
+
+void check(const char *what, uint32_t got, uint32_t wanted) {
+  if (got != wanted) {
+    printf("%s: window %u where %u was expected\n", what, got, wanted);
+    ++failures;
+  }
+}
+
+using desktop::compositor::Layout;
+using desktop::compositor::Side;
+
+// The arrangements the tests below share, each built the way a person would: a window opened as a
+// tab beside another and then moved out of its stack.
+void tile(Layout &layout, uint32_t window, uint32_t beside, Side side) {
+  layout.add(window, beside);
+  if (!layout.split(window, side)) {
+    printf("window %u could not be split from %u\n", window, beside);
+    ++failures;
+  }
+}
+
+// 1 on the left and 2 on the right.
+void halves(Layout &layout) {
+  layout.add(1);
+  tile(layout, 2, 1, Side::kRight);
+}
+
+// 1 on the left, 2 at the top right and 3 at the bottom right.
+void thirds(Layout &layout) {
+  halves(layout);
+  tile(layout, 3, 2, Side::kBottom);
+}
+
+// 1, 2, 3 and 4 at the top left, top right, bottom right and bottom left.
+void quarters(Layout &layout) {
+  thirds(layout);
+  tile(layout, 4, 1, Side::kBottom);
+}
 } // namespace
 
 int main() {
   using desktop::compositor::Frame;
-  using desktop::compositor::Layout;
   using desktop::compositor::Part;
   using desktop::compositor::Rectangle;
 
-  // One window, then two, then one per quadrant. The direction alternates, and ties between equally
-  // sized windows go to the newer, so the third window halves the second rather than the first.
+  // One window, then a quarter of the screen each, built up one split at a time.
   {
     Layout layout;
     layout.resize(1280, 960);
@@ -93,18 +129,18 @@ int main() {
     check("and it is held", layout.holds(1), true);
     covers("one window", layout, 1280, 960);
 
-    layout.add(2);
+    tile(layout, 2, 1, Side::kRight);
     check("the first window takes the left", layout.areaOf(1), Rectangle{0, 0, 640, 960});
     check("and the second the right", layout.areaOf(2), Rectangle{640, 0, 640, 960});
     covers("two windows", layout, 1280, 960);
 
-    layout.add(3);
+    tile(layout, 3, 2, Side::kBottom);
     check("the first window keeps the left", layout.areaOf(1), Rectangle{0, 0, 640, 960});
     check("the second takes the top right", layout.areaOf(2), Rectangle{640, 0, 640, 480});
     check("and the third the bottom right", layout.areaOf(3), Rectangle{640, 480, 640, 480});
     covers("three windows", layout, 1280, 960);
 
-    layout.add(4);
+    tile(layout, 4, 1, Side::kBottom);
     check("the first window takes the top left", layout.areaOf(1), Rectangle{0, 0, 640, 480});
     check("the fourth the bottom left", layout.areaOf(4), Rectangle{0, 480, 640, 480});
     check("the second is still the top right", layout.areaOf(2), Rectangle{640, 0, 640, 480});
@@ -113,10 +149,108 @@ int main() {
 
     check("oldest to newest", layout.order(), std::vector<uint32_t>{1, 2, 3, 4});
 
-    // Adding an existing window does nothing: nothing is split, so nothing moves.
-    layout.add(1);
+    // Adding an existing window does nothing: nothing joins a stack, so nothing is hidden.
+    layout.add(1, 2);
     check("adding a window twice", layout.order(), std::vector<uint32_t>{1, 2, 3, 4});
     check("and it stays where it was", layout.areaOf(1), Rectangle{0, 0, 640, 480});
+
+    // A split may also put the new stack first.
+    Layout other;
+    other.resize(1280, 960);
+    other.add(1);
+    tile(other, 2, 1, Side::kLeft);
+    check("a window moved left takes the left", other.areaOf(2), Rectangle{0, 0, 640, 960});
+    tile(other, 3, 1, Side::kTop);
+    check("and one moved up takes the top", other.areaOf(3), Rectangle{640, 0, 640, 480});
+    check("of what it left", other.areaOf(1), Rectangle{640, 480, 640, 480});
+    covers("splits before", other, 1280, 960);
+  }
+
+  // A stack is one area showing one of its windows. A new window joins the stack it is opened
+  // beside, and nothing else moves.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    halves(layout);
+
+    layout.add(5, 1);
+    check("a new window joins the stack beside it", layout.areaOf(5), Rectangle{0, 0, 640, 960});
+    check("and the stack is not divided", layout.areaOf(1), Rectangle{0, 0, 640, 960});
+    check("the other stack does not move", layout.areaOf(2), Rectangle{640, 0, 640, 960});
+    check("the new window is shown", layout.shown(5), true);
+    check("in place of the one it joined", layout.shown(1), false);
+    check("its tabs in order", layout.tabs(1), std::vector<uint32_t>{1, 5});
+    check("and either names the stack", layout.selected(1), 5u);
+    check("each stack shows one window", layout.order(), std::vector<uint32_t>{5, 2});
+    covers("a stack of two", layout, 1280, 960);
+
+    layout.add(6, 5);
+    check("tabs go on the end", layout.tabs(5), std::vector<uint32_t>{1, 5, 6});
+    check("the tab after the last is the first", layout.neighbor(6, true), 1u);
+    check("and before the first, the last", layout.neighbor(1, false), 6u);
+    check("the tab after another", layout.neighbor(1, true), 5u);
+    check("a window alone is its own neighbor", layout.neighbor(2, true), 2u);
+    check("and one not held has none", layout.neighbor(9, true), 0u);
+
+    layout.select(1);
+    check("selecting a tab shows it", layout.shown(1), true);
+    check("and hides the one shown", layout.shown(6), false);
+    layout.select(9);
+    check("selecting a window not held changes nothing", layout.selected(1), 1u);
+
+    // Closing a hidden tab leaves the shown one; closing the shown one shows the tab that took its
+    // place, or the one before it when it was last.
+    check("closing a hidden tab", layout.remove(5), 1u);
+    check("leaves the rest", layout.tabs(1), std::vector<uint32_t>{1, 6});
+    check("closing the first, shown tab shows the next", layout.remove(1), 6u);
+    layout.add(7, 6);
+    check("closing the last, shown tab shows the one before", layout.remove(7), 6u);
+    check("and the stack keeps its area", layout.areaOf(6), Rectangle{0, 0, 640, 960});
+    check("closing a stack's last window", layout.remove(6), 0u);
+    check("returns its area", layout.areaOf(2), Rectangle{0, 0, 1280, 960});
+    check("removing a window not held", layout.remove(6), 0u);
+  }
+
+  // Only a window with company can move out of its stack, and what it leaves shows what a close
+  // would have.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    layout.add(1);
+    check("a window alone cannot be split", layout.split(1, Side::kRight), false);
+    check("and stays where it was", layout.areaOf(1), Rectangle{0, 0, 1280, 960});
+    check("nor can one not held", layout.split(9, Side::kRight), false);
+
+    layout.add(2, 1);
+    layout.add(3, 1);
+    layout.select(2);
+    check("a hidden tab can be split", layout.split(3, Side::kBottom), true);
+    check("and is shown in its stack", layout.shown(3), true);
+    check("while its old stack shows what it did", layout.selected(1), 2u);
+    check("which keeps the top", layout.areaOf(2), Rectangle{0, 0, 1280, 480});
+
+    layout.add(4, 2);
+    check("the shown tab split", layout.split(4, Side::kRight), true);
+    check("leaves its neighbor shown", layout.selected(1), 2u);
+    covers("after splits", layout, 1280, 960);
+  }
+
+  // A window opened beside nothing the layout holds, such as an overlay, joins the largest stack,
+  // the newest of equals.
+  {
+    Layout layout;
+    layout.resize(1280, 960);
+    thirds(layout);
+    layout.add(5);
+    check("joins the largest stack", layout.tabs(1), std::vector<uint32_t>{1, 5});
+    layout.add(6, 42);
+    check("as does one beside a window not held", layout.tabs(1), std::vector<uint32_t>{1, 5, 6});
+
+    Layout even;
+    even.resize(1280, 960);
+    halves(even);
+    even.add(5);
+    check("of equals, the newest", even.tabs(2), std::vector<uint32_t>{2, 5});
   }
 
   // Closing windows exactly undoes opening them: a window's area returns to what it was split from,
@@ -124,10 +258,7 @@ int main() {
   {
     Layout layout;
     layout.resize(1280, 960);
-    layout.add(1);
-    layout.add(2);
-    layout.add(3);
-    layout.add(4);
+    quarters(layout);
 
     layout.remove(4);
     check("the first window has the left again", layout.areaOf(1), Rectangle{0, 0, 640, 960});
@@ -154,10 +285,7 @@ int main() {
   {
     Layout layout;
     layout.resize(1280, 960);
-    layout.add(1);
-    layout.add(2);
-    layout.add(3);
-    layout.add(4);
+    quarters(layout);
 
     layout.remove(2);
     check("the third window takes the whole right", layout.areaOf(3), Rectangle{640, 0, 640, 960});
@@ -168,8 +296,7 @@ int main() {
 
   {
     Layout layout;
-    layout.add(1);
-    layout.add(2);
+    halves(layout);
 
     // A zero-sized screen places nothing. The compositor may ask before the display has reported a
     // size, and telling a window it is 0x0 is better than giving it an invented rectangle.
@@ -190,9 +317,7 @@ int main() {
   {
     Layout layout;
     layout.resize(1281, 961);
-    layout.add(1);
-    layout.add(2);
-    layout.add(3);
+    thirds(layout);
     check("an odd screen divides exactly", layout.areaOf(1), Rectangle{0, 0, 640, 961});
     check("with the remainder on the other side", layout.areaOf(2), Rectangle{640, 0, 641, 480});
     check("in both directions", layout.areaOf(3), Rectangle{640, 480, 641, 481});
@@ -204,8 +329,7 @@ int main() {
   {
     Layout layout;
     layout.resize(1280, 960);
-    layout.add(1);
-    layout.add(2);
+    halves(layout);
 
     layout.divide(1, Part::kRight, 800, 0);
     check("a divider dragged right", layout.areaOf(1), Rectangle{0, 0, 800, 960});
@@ -242,10 +366,7 @@ int main() {
   {
     Layout layout;
     layout.resize(1280, 960);
-    layout.add(1);
-    layout.add(2);
-    layout.add(3);
-    layout.add(4);
+    quarters(layout);
 
     // The second window's bottom-left corner: the vertical divider down the middle and the
     // horizontal one across the right half.
@@ -262,8 +383,7 @@ int main() {
   {
     Layout layout;
     layout.resize(1000, 800);
-    layout.add(1);
-    layout.add(2);
+    halves(layout);
 
     layout.divide(1, Part::kRight, 700, 0);
     layout.resize(2000, 800);
@@ -292,8 +412,8 @@ int main() {
     check("a window alone has no edge to drag", layout.reach(1, Part::kRight) == Part::kNone, true);
     check("nor a corner", layout.reach(1, Part::kBottomRight) == Part::kNone, true);
 
-    layout.add(2);
-    layout.add(3);
+    tile(layout, 2, 1, Side::kRight);
+    tile(layout, 3, 2, Side::kBottom);
     // 1 is the left half; 2 is the top right and 3 the bottom right.
     check("the left window's right edge is a divider",
           layout.reach(1, Part::kRight) == Part::kRight, true);

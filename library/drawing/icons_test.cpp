@@ -152,8 +152,6 @@ void names() {
   // The names the Compositor uses, generated beside the bundles.
   check("the arrow is a cursor", cursors->find(desktop::icons::cursors::kArrow).has_value());
   check("close is a window picture", window->find(desktop::icons::window::kClose).has_value());
-  check("minimize is a window picture",
-        window->find(desktop::icons::window::kMinimize).has_value());
   check("program is a window picture", window->find(desktop::icons::window::kProgram).has_value());
 
   check("a name no set holds is not found", !window->find("nothing").has_value());

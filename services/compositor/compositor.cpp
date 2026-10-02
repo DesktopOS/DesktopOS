@@ -350,6 +350,23 @@ private:
   std::unique_ptr<desktop::settings::Watcher> touchpadWatcher_;
 };
 
+// The window management shortcuts: Super with Page Down or Page Up steps through a stack's tabs,
+// and Super with Shift and an arrow moves a window out of its stack. See services/windows.md.
+desktop::compositor::Shortcuts makeShortcuts() {
+  using desktop::compositor::Command;
+  auto code = [](::Key key) { return static_cast<uint16_t>(key); };
+
+  desktop::compositor::Shortcuts shortcuts({code(::Key::LEFT_SUPER), code(::Key::RIGHT_SUPER)},
+                                           {code(::Key::LEFT_SHIFT), code(::Key::RIGHT_SHIFT)});
+  shortcuts.bind(code(::Key::PAGE_DOWN), false, Command::kNextTab);
+  shortcuts.bind(code(::Key::PAGE_UP), false, Command::kPreviousTab);
+  shortcuts.bind(code(::Key::LEFT), true, Command::kMoveLeft);
+  shortcuts.bind(code(::Key::RIGHT), true, Command::kMoveRight);
+  shortcuts.bind(code(::Key::UP), true, Command::kMoveUp);
+  shortcuts.bind(code(::Key::DOWN), true, Command::kMoveDown);
+  return shortcuts;
+}
+
 // The height the panel's surface is given, in logical units, and taken from the tiled area: the
 // shell's 22-unit controls with 3 above and below and a one-unit rule. See apps/shell/README.md.
 constexpr uint32_t kPanelHeight = 29;
@@ -468,8 +485,12 @@ public:
   // with the caption font it names. A caption family that will not open keeps the current one.
   bool restyle(const desktop::ui::Appearance &appearance);
 
-  // Computes every window's position, notifies those that changed, and marks what moved.
-  void arrange();
+  // Computes every window's position, notifies those that changed, and marks what moved. A focused
+  // window no longer shown passes focus to `successor`; see Seat::place.
+  void arrange(uint32_t successor = 0);
+
+  // Carries out a window management shortcut.
+  void command(desktop::compositor::Command command);
 
   // The pointer device's coordinate system, queried once at startup.
   void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
@@ -729,8 +750,7 @@ private:
 
   // The Super keys and what is typed while one is held, which are the compositor's rather than any
   // window's.
-  desktop::compositor::Shortcuts shortcuts_{
-      {static_cast<uint16_t>(::Key::LEFT_SUPER), static_cast<uint16_t>(::Key::RIGHT_SUPER)}};
+  desktop::compositor::Shortcuts shortcuts_ = makeShortcuts();
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
   bool blankable_ = true;
@@ -862,9 +882,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     // first frame needs somewhere to go.
     overlays_.push_back(Overlay{identifier, {0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
-    layout_.add(identifier);
+    // A tab of the stack being typed at, so opening a window moves nothing else.
+    layout_.add(identifier, seat_.focus());
   }
-  arrange();
+  arrange(identifier);
 
   // After the layout, since the seat cannot focus an unplaced window. A new window should receive
   // typing without being clicked, so the newest one gets focus.
@@ -877,6 +898,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 }
 
 void Screen::reap() {
+  uint32_t successor = 0;
   for (auto entry = windows_.begin(); entry != windows_.end();) {
     if (!entry->server->finished()) {
       ++entry;
@@ -892,13 +914,16 @@ void Screen::reap() {
                   [identifier](const Overlay &overlay) { return overlay.window == identifier; });
 
     // Harmless for an overlay or the panel, which the layout never holds; removing an absent entry
-    // is a no-op.
-    layout_.remove(identifier);
+    // is a no-op. A tab that closed leaves its stack showing another, which takes focus if it
+    // had it.
+    if (auto shown = layout_.remove(identifier)) {
+      successor = shown;
+    }
     scene_.forget(identifier);
     entry = windows_.erase(entry);
   }
 
-  arrange();
+  arrange(successor);
 }
 
 uint32_t Screen::closeAllWindows() {
@@ -1026,6 +1051,12 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     arrange();
   }
 
+  // The pressed tab already has focus; showing it is what remains.
+  if (gesture.selected) {
+    layout_.select(gesture.selected);
+    arrange(gesture.selected);
+  }
+
   if (gesture.closed) {
     closeWindow(gesture.window);
   }
@@ -1050,7 +1081,9 @@ void Screen::key(uint16_t code, uint8_t action) {
     return;
   }
 
-  if (!shortcuts_.pass(code, action)) {
+  auto shortcut = shortcuts_.take(code, action);
+  if (!shortcut.pass) {
+    command(shortcut.command);
     return;
   }
 
@@ -1059,7 +1092,50 @@ void Screen::key(uint16_t code, uint8_t action) {
   deliver(deliveries);
 }
 
-void Screen::arrange() {
+void Screen::command(desktop::compositor::Command command) {
+  using desktop::compositor::Command;
+  using desktop::compositor::Side;
+
+  auto focus = seat_.focus();
+  switch (command) {
+  case Command::kNone:
+    return;
+
+  case Command::kNextTab:
+  case Command::kPreviousTab: {
+    auto next = layout_.neighbor(focus, command == Command::kNextTab);
+    if (next == 0 || next == focus) {
+      return;
+    }
+
+    layout_.select(next);
+    arrange(next);
+    std::vector<Delivery> deliveries;
+    seat_.focusOn(next, deliveries);
+    deliver(deliveries);
+    redecorate();
+    return;
+  }
+
+  case Command::kMoveLeft:
+  case Command::kMoveRight:
+  case Command::kMoveUp:
+  case Command::kMoveDown: {
+    auto side = command == Command::kMoveLeft    ? Side::kLeft
+                : command == Command::kMoveRight ? Side::kRight
+                : command == Command::kMoveUp    ? Side::kTop
+                                                 : Side::kBottom;
+
+    // The window keeps focus: it is shown in its new stack.
+    if (layout_.split(focus, side)) {
+      arrange();
+    }
+    return;
+  }
+  }
+}
+
+void Screen::arrange(uint32_t successor) {
   std::vector<Placement> placements;
   auto width = desktop::compositor::logicalFor(scene_.output().width, scale_);
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
@@ -1076,6 +1152,7 @@ void Screen::arrange() {
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
     auto area = layout_.areaOf(identifier);
+    auto tiled = layout_.holds(identifier);
     area.y += reserved;
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
@@ -1095,13 +1172,25 @@ void Screen::arrange() {
     auto content =
         (identifier == panel_) || overlayFor(identifier) ? frame : scene_.frame().content(frame);
 
-    scene_.place(identifier, frame, content);
-
     // Converted back to logical units for the client, rounded down by logicalFor so a window is
-    // never told it is larger than the memory it is about to receive.
+    // never told it is larger than the memory it is about to receive. A tab waiting behind another
+    // is configured as the one shown is, so showing it is immediate.
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
                                desktop::compositor::logicalFor(content.height, scale_), scale_);
-    placements.push_back({identifier, frame, content, scale_});
+
+    // A tab not shown is in neither the scene nor the seat: it is not drawn, and the pointer cannot
+    // reach it.
+    if (tiled && !layout_.shown(identifier)) {
+      scene_.place(identifier, {}, {});
+      continue;
+    }
+
+    scene_.place(identifier, frame, content);
+    auto tabs = tiled ? layout_.tabs(identifier) : std::vector<uint32_t>{};
+    if (tabs.size() < 2) {
+      tabs.clear();
+    }
+    placements.push_back({identifier, frame, content, scale_, std::move(tabs)});
   }
 
   // Overlays go last in both orders, which is what makes them overlays. Drawing follows the scene's
@@ -1122,7 +1211,7 @@ void Screen::arrange() {
   // The seat is updated last, since which window is under the pointer depends on where the windows
   // went.
   std::vector<Delivery> deliveries;
-  seat_.place(std::move(placements), deliveries);
+  seat_.place(std::move(placements), deliveries, successor);
   deliver(deliveries);
 
   // Then the frames and cursor, since the active window, the button under the pointer and the edge
@@ -1141,6 +1230,18 @@ void Screen::redecorate() {
     chrome.active = identifier == seat_.focus();
     chrome.hovered = identifier == drawn_.window ? drawn_.hovered : Part::kNone;
     chrome.pressed = identifier == drawn_.window ? drawn_.pressed : Part::kNone;
+    chrome.tab = identifier == drawn_.window ? drawn_.tab : 0;
+
+    // A stack's caption names every window in it.
+    if (auto tabs = layout_.tabs(identifier); tabs.size() > 1) {
+      for (uint32_t index = 0; index < tabs.size(); ++index) {
+        const auto *other = entryFor(tabs[index]);
+        chrome.tabs.push_back(other ? other->service->title() : std::string());
+        if (tabs[index] == identifier) {
+          chrome.selected = index;
+        }
+      }
+    }
 
     scene_.decorate(identifier, chrome);
   }

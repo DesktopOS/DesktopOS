@@ -498,14 +498,85 @@ int main() {
 
     // Re-laying out moves the buttons, so what is under the pointer is recomputed immediately
     // rather than at the next report.
-    auto minimize = chrome.buttonOf(frame, Part::kMinimize);
-    seat.pointer(kAbsolute, static_cast<int32_t>(minimize.x + 2),
-                 static_cast<int32_t>(minimize.y + 2), 0, 0, 0, 0, out);
-    check("the other button raises too", seat.pointing().hovered == Part::kMinimize);
+    seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
+    check("the button raises again", seat.pointing().hovered == Part::kClose);
     Rectangle wider{frame.x, frame.y, frame.width + 40, frame.height};
     seat.place({Placement{1, wider, chrome.content(wider), 120}}, out);
     check("a window that grew out from under the pointer lowers its button",
           seat.pointing().hovered == desktop::compositor::Part::kNone);
+  }
+
+  // A stack's tabs: pressing one shows its window and focuses it, and each tab's close button
+  // closes its own window.
+  {
+    using desktop::compositor::Frame;
+    using desktop::compositor::Part;
+
+    Frame chrome(120);
+    Seat seat;
+    seat.attach(1000, 1000, 120);
+    seat.axes(true, 1000, 1000);
+    std::vector<Delivery> out;
+
+    Rectangle frame{100, 100, 600, 300};
+    auto content = chrome.content(frame);
+    std::vector<uint32_t> stack{1, 2, 3};
+    seat.place({Placement{2, frame, content, 120, stack}}, out);
+    checkValue("the shown tab is focused", seat.focus(), 2);
+    out.clear();
+
+    auto first = chrome.tabOf(frame, 3, 0);
+    auto middle = [](const Rectangle &area) {
+      return std::pair{static_cast<int32_t>(area.x + area.width / 2),
+                       static_cast<int32_t>(area.y + area.height / 2)};
+    };
+
+    auto [titleX, titleY] = middle(chrome.tabOf(frame, 3, 1));
+    auto gesture = seat.pointer(kAbsolute, titleX, titleY, kLeft, kPress, 0, 0, out);
+    checkValue("pressing the shown tab selects nothing", gesture.selected, 0);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    out.clear();
+
+    std::tie(titleX, titleY) = middle(first);
+    titleX = static_cast<int32_t>(first.x + 2);
+    gesture = seat.pointer(kAbsolute, titleX, titleY, kLeft, kPress, 0, 0, out);
+    checkValue("pressing another tab selects its window", gesture.selected, 1);
+    checkValue("and focuses it", seat.focus(), 1);
+    checkDelivery("taking focus from the shown one", out, 0, 2, Input::kUnfocused);
+    checkDelivery("and giving it to the tab", out, 1, 1, Input::kFocused);
+    check("without a click reaching anyone", out.size() == 2);
+
+    // The compositor then shows the selected tab. The press keeps its grab across that.
+    out.clear();
+    seat.place({Placement{1, frame, content, 120, stack}}, out);
+    check("showing the tab changes no focus",
+          out.empty() || out[0].event.kind == Input::kEnter || out[0].event.kind == Input::kLeave);
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("its release closes nothing", !gesture.closed);
+
+    // Each tab's close button belongs to its own window, shown or not.
+    auto close = chrome.buttonOf(frame, Part::kClose, 3, 2);
+    auto closeX = static_cast<int32_t>(close.x + 2);
+    auto closeY = static_cast<int32_t>(close.y + 2);
+    seat.pointer(kAbsolute, closeX, closeY, 0, 0, 0, 0, out);
+    check("a tab's button raises", seat.pointing().hovered == Part::kClose);
+    checkValue("in its own tab", seat.pointing().tab, 2);
+    seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    checkValue("a press on it is in that tab", seat.pointing().tab, 2);
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("a click on it closes", gesture.closed);
+    checkValue("its tab's window", gesture.window, 3);
+    checkValue("and focus stays", seat.focus(), 1);
+
+    // A hidden tab focused is gone from the placements; focus goes to the successor named.
+    out.clear();
+    Rectangle beside{700, 100, 200, 300};
+    seat.place({Placement{9, beside, chrome.content(beside), 120},
+                Placement{2, frame, content, 120, {1, 2}}},
+               out, 2);
+    checkValue("focus goes to the successor", seat.focus(), 2);
+    seat.place({Placement{9, beside, chrome.content(beside), 120}}, out, 2);
+    checkValue("or, if it is not placed, the newest", seat.focus(), 9);
   }
 
   // A press inside a window keeps the pointer there until release, so a drag leaving the window
@@ -575,8 +646,7 @@ int main() {
     check("the content's cursor is its client's", cursorFor(Part::kContent).empty());
     check("the caption and its buttons are the arrow",
           cursorFor(Part::kCaption) == cursors::kArrow &&
-              cursorFor(Part::kClose) == cursors::kArrow &&
-              cursorFor(Part::kMinimize) == cursors::kArrow);
+              cursorFor(Part::kClose) == cursors::kArrow);
     check("and so is nothing at all", cursorFor(Part::kNone) == cursors::kArrow);
   }
 

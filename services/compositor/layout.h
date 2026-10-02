@@ -20,13 +20,22 @@ enum class Split {
   kHorizontal,
 };
 
+// A side of a stack, where split() puts the window it moves out.
+enum class Side {
+  kLeft,
+  kRight,
+  kTop,
+  kBottom,
+};
+
 // Window placement in logical units, including compositor frames. Scene converts to output pixels.
 //
-// Windows are tiled: the screen is a tree of splits with a window at each leaf, so windows cover it
-// exactly without overlapping. A new window halves the largest one and takes the new half; a
-// departing window returns its area to the node it was split from, restoring the previous
-// arrangement. Nothing is positioned manually: a user can only move dividers, which changes how two
-// tiles share their space.
+// Windows are tiled: the screen is a tree of splits with a stack of windows at each leaf, so stacks
+// cover it exactly without overlapping. A stack shows one of its windows, the selected one, and the
+// others wait behind it as tabs; every window in a stack has the stack's area. A new window joins a
+// stack rather than dividing the screen, and split() moves one out into a stack of its own. A stack
+// whose last window leaves returns its area to the node it was split from, restoring the previous
+// arrangement. See services/windows.md.
 class Layout {
 public:
   // A divider's position, as the first child's fraction of the split. A ratio rather than a
@@ -41,16 +50,38 @@ public:
   uint32_t width() const { return width_; }
   uint32_t height() const { return height_; }
 
-  // Halves the largest window and gives the new half to this one, so the screen stays exactly
-  // covered. The direction alternates: the first window fills the screen, the second takes its
-  // right half, and the next two take the bottoms of those halves, giving one window per quadrant.
-  // Ties go to the newest window, so two halves become a half beside two quarters rather than three
-  // strips. Adding an existing window does nothing.
-  void add(uint32_t window);
+  // Adds a window as the last tab of the stack holding `beside`, and selects it. Nothing else
+  // moves. The first window makes a stack filling the screen; a `beside` the layout does not hold
+  // (none, or a window outside the layout such as an overlay) means the largest stack, ties going
+  // to the newest. Adding an existing window does nothing.
+  void add(uint32_t window, uint32_t beside = 0);
 
-  // Returns the window's area to the node it was split from; the inverse of add().
-  void remove(uint32_t window);
+  // Takes a window out of its stack. If it was selected, the tab that took its place is selected,
+  // or the one before it if it was last. A stack left empty returns its area to the node it was
+  // split from, the inverse of split(). Returns the window its stack now shows, or zero if the
+  // stack went with it or the window was not held.
+  uint32_t remove(uint32_t window);
   bool holds(uint32_t window) const;
+
+  // Moves a window out of its stack into a new stack on one side of it: the stack is halved, and
+  // the window is selected in the half on that side. False, changing nothing, for a window alone in
+  // its stack or not held.
+  bool split(uint32_t window, Side side);
+
+  // Makes a window the one its stack shows. Does nothing for a window the layout does not hold.
+  void select(uint32_t window);
+
+  // Whether a window is the one its stack shows. False for a window the layout does not hold.
+  bool shown(uint32_t window) const;
+
+  // The windows in a window's stack, in tab order, and which of them is shown. Empty, and zero, for
+  // a window the layout does not hold.
+  std::vector<uint32_t> tabs(uint32_t window) const;
+  uint32_t selected(uint32_t window) const;
+
+  // The tab after a window's in its stack, or before it, wrapping around. The window itself if it
+  // is alone, and zero if it is not held.
+  uint32_t neighbor(uint32_t window, bool forward) const;
 
   // Moves the divider forming one of a window's edges, in logical units. `grip` is the edge or
   // corner a drag grabbed and says which of `x` and `y` applies; a corner moves one divider in each
@@ -64,21 +95,24 @@ public:
   // resize cursor.
   Part reach(uint32_t window, Part grip) const;
 
-  // A window's area. Empty for an unknown window, and for every window while the screen has no
-  // size, so callers can use it to check whether a window is placed.
+  // A window's area, which is its stack's whether it is shown or not. Empty for an unknown window,
+  // and for every window while the screen has no size, so callers can use it to check whether a
+  // window is placed.
   Rectangle areaOf(uint32_t window) const;
 
-  // Oldest to newest, the draw order. Tiles do not overlap, so this does not affect visibility; it
-  // is what the scene and seat receive.
+  // The window each stack shows, oldest stack first. Stacks do not overlap, so the order does not
+  // affect visibility.
   std::vector<uint32_t> order() const;
 
 private:
   struct Node {
-    // A leaf names a window and has no children; a split has two children and names none.
-    uint32_t window = 0;
+    // A leaf is a stack: its windows in tab order, and the one shown. It has no children. A split
+    // has two children and no windows.
+    std::vector<uint32_t> windows;
+    uint32_t selected = 0;
 
-    // When the leaf was added. order() sorts on it and it breaks ties between equally sized
-    // windows, so the tree can be reshaped without losing window age.
+    // When the stack was made. order() sorts on it and it breaks ties between equally sized stacks,
+    // so the tree can be reshaped without losing stack age.
     uint32_t sequence = 0;
 
     Split split = Split::kVertical;
@@ -99,6 +133,9 @@ private:
   // The leaf holding a window, its area, and optionally the splits above it. Null for an unknown
   // window or a screen with no size.
   const Node *locate(uint32_t window, Rectangle &area, std::vector<Step> *path) const;
+
+  // The leaf holding a window, whether or not the screen has a size. Null for an unknown window.
+  Node *stackOf(uint32_t window) const;
 
   // The areas of a split's two children. Exact: the second gets whatever the first leaves, so no
   // row or column is lost.
@@ -135,8 +172,9 @@ private:
   static bool contains(const Node &node, uint32_t window);
   static void collect(const Node &node, std::vector<const Node *> &leaves);
 
-  // The leaf a new window is put beside, with the direction to split it in.
-  Node *largest(Split &across);
+  // The stack with the largest share of the screen, ties going to the newest. Shares rather than
+  // areas, so the choice does not depend on whether the screen has a size yet.
+  Node *largest();
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

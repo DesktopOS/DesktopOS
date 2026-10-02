@@ -230,14 +230,34 @@ to the image that holds the frame.
 ## Layout and decorations
 
 Clients receive content dimensions and do not set screen positions. Layout owns
-placement, and windows are tiled: the screen is a binary tree of splits with one
-window at each leaf, so windows cover the screen exactly and never overlap.
+placement, and windows are tiled: the screen is a binary tree of splits with a
+stack of windows at each leaf, so stacks cover the screen exactly and never overlap.
+A stack shows one of its windows; the others wait behind it as tabs in its caption.
+Every window in a stack is configured with the stack's size, so showing another tab
+is immediate.
 
-A new window halves the largest existing one and takes the new half, alternating
-direction: the first window fills the screen, the second takes the right half, and
-the next two take the bottoms of those halves, giving one window per quadrant.
-Ties go to the most recent window. Closing a window replaces the split above it with
-its sibling, which restores the arrangement that preceded it.
+A new window becomes the last tab of the focused window's stack and is shown, so
+opening a window moves nothing else. The first window makes a stack that fills the
+screen. A window opened while no stack has focus, as when an overlay does, joins the
+largest stack, the newest of equals. Moving a window out of its stack (below) halves
+the stack, putting the window in the half on the chosen side. When a shown tab
+closes, the tab that took its place in the strip is shown, or the one before it if
+it was last. A stack whose last window closes is replaced by its sibling, restoring
+the arrangement that preceded the split.
+
+A tab waiting behind another is not drawn and receives no pointer input. A commit
+from one is answered by the next composition pass without drawing anything, so a
+hidden window that animates is not throttled.
+
+| Keys | Action |
+|---|---|
+| Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
+| Super+Shift+Left, Right, Up or Down | Move the focused window out of its stack, to that side |
+
+Pressing a tab shows its window and focuses it; tabs are selected on the press, as
+they are elsewhere, while close buttons act on release. Each tab has its own close
+button, which closes that tab's window whether or not it is shown. Moving a window
+alone in its stack does nothing yet.
 
 Each split stores its divider as a fraction of what it divides, so an arrangement
 survives a display of a different size. Dragging a frame edge or corner moves the
@@ -247,10 +267,10 @@ does not move. A divider stops where either side would fall below
 pixels before insetting content, avoiding inconsistent rounding along shared edges.
 
 Frames are drawn as [the visual style](../library/ui/style.md#windows-and-the-panel)
-describes, in the `system.appearance` colors: a flat border, gradient caption and
-minimize/close buttons.
-Minimize is drawn but has no action because there is no taskbar. There is no
-maximize button: a tiled window already has the room the screen can give it.
+describes, in the `system.appearance` colors: a flat border, gradient caption and a
+close button, with the caption divided into tabs for a stack. There is no maximize
+button, since a tiled window already has the room the screen can give it, and no
+minimize, since a stack holds the windows not being looked at.
 The icon is shared by all windows. Metrics live in the frame code rather than in
 the protocol. The button glyphs, the icon and the pointer are paths drawn through
 Skia rather than bitmaps scaled by a whole number, so a scale of 1.5 draws them at
@@ -277,9 +297,10 @@ repainting even if no further commits arrive.
 
 Keyboard focus is click-to-focus: a press anywhere on a window, chrome included,
 makes it the window being typed at, and it keeps that until another window is pressed
-or it goes away. A new window is given focus when it is created; when the focused
-window closes, focus falls to the newest remaining one. Rearranging the layout does
-not change it. Pointer focus follows hit testing and grabs.
+or it goes away. A new window is given focus when it is created, and a tab when it
+is shown. When the focused window closes, focus goes to the tab its stack shows next,
+or to the newest remaining window if the stack went with it. Rearranging the layout
+does not change it. Pointer focus follows hit testing and grabs.
 The Windows keys (Super) belong to the compositor: they, and every key pressed while
 one is held, are kept from windows along with those keys' repeats and releases
 ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
@@ -434,11 +455,10 @@ elsewhere, and Settings and the Shell pass it on when it changes. The Compositor
 cursor's paths once at startup. There are no animated cursors, so `busy` is a still hourglass, and
 no cursors supplied by clients as pixels.
 
-Current limits include one output, opaque window buffers, CPU rendering, no direct
-scanout, no hardware cursor, no client-supplied cursor pictures, no subsurfaces and no
-minimize action. Windows cannot be moved between tiles, and there is no way
-to choose where a new one lands; [workspaces.md](workspaces.md) proposes what
-replaces this. Multiple terminal sessions also need a
+Current limits include one output, opaque window buffers, clients drawing on the CPU,
+no direct scanout, no hardware cursor, no client-supplied cursor pictures and no
+subsurfaces. Windows cannot be dragged between stacks or floated, and a window alone
+in its stack cannot be moved; [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
 ## Validation
@@ -515,8 +535,8 @@ saves copying every commit, which is why window buffers are shared images.
 afterwards: where a window is placed and whether it is in the tiled layout are not
 things a client changes under its own drawing.
 
-**tiled** is an application window. The screen is a tree of splits with one of
-these at every leaf, and the compositor draws a frame around it.
+**tiled** is an application window. The screen is a tree of splits with a stack of
+these at every leaf, and the compositor draws a frame around the one shown.
 
 **panel** is the single undecorated surface above the tiled area, which the
 [desktop shell](../apps/shell/README.md#compositor-integration) owns. Panel input

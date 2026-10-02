@@ -38,12 +38,12 @@ struct Output {
 };
 
 // Parts of a window. The border and caption belong to the compositor; only kContent belongs to the
-// client, and presses elsewhere never reach it.
+// client, and presses elsewhere never reach it. A caption holding several tabs has a kCaption and a
+// kClose in each, which Frame::hit tells apart by index.
 enum class Part {
   kNone,
   kContent,
   kCaption,
-  kMinimize,
   kClose,
   kLeft,
   kRight,
@@ -70,11 +70,18 @@ bool movesBottomEdge(Part part);
 //
 // `hovered` and `pressed` are never both set. Both follow the pointer while a button is held, since
 // dragging a press off its button cancels it. See Pointing in seat.h, where callers get them.
+//
+// A window alone in its stack shows `title`. One sharing a stack shows every window's title as a
+// tab, in `tabs`, with `selected` the index of the one shown; `tab` is the index of the tab that
+// `hovered` and `pressed` are in.
 struct Chrome {
   std::string title;
   bool active = false;
   Part hovered = Part::kNone;
   Part pressed = Part::kNone;
+  std::vector<std::string> tabs;
+  uint32_t selected = 0;
+  uint32_t tab = 0;
 
   bool operator==(const Chrome &) const = default;
 };
@@ -85,19 +92,18 @@ struct Chrome {
 class Frame {
 public:
   // In logical units at scale 1.0: a 3-unit border and a 20-unit caption, a unit thinner and two
-  // taller than Windows 2000's, with its buttons 16 wide and 14 tall inset 2 from the right with a
-  // 2-unit gap before close, and a 16-unit icon at the left. The buttons and icon are centred in
-  // the caption, so the icon has two units above and below it.
+  // taller than Windows 2000's, with a close button 16 wide and 14 tall inset 2 from the right, and
+  // a 16-unit icon at the left. The button and icon are centred in the caption, so the icon has two
+  // units above and below it. A caption with several tabs has the same in each.
   //
-  // There is no maximize button: windows are tiled and already have all the space available. See
-  // layout.h.
+  // There is no maximize button, since a tiled window already has all the space available, and no
+  // minimize, since a stack holds windows that are not being looked at. See layout.h.
   static constexpr uint32_t kRing = 1;
   static constexpr uint32_t kRings = 3;
   static constexpr uint32_t kCaptionHeight = 20;
   static constexpr uint32_t kButtonWidth = 16;
   static constexpr uint32_t kButtonHeight = 14;
   static constexpr uint32_t kButtonInset = 2;
-  static constexpr uint32_t kCloseGap = 2;
   static constexpr uint32_t kIconSize = 16;
   static constexpr uint32_t kCaptionPadding = 2;
 
@@ -114,7 +120,7 @@ public:
   // How far along each edge from a corner the two-edge resize grip extends.
   static constexpr uint32_t kCorner = 16;
 
-  // The minimum tile size in logical units: wide enough for the buttons and part of the title, and
+  // The minimum tile size in logical units: wide enough for the button and part of the title, and
   // tall enough for the caption and a line or two below it, so the close button always remains
   // usable.
   //
@@ -151,12 +157,22 @@ public:
   uint32_t minimumWidth() const { return minimumWidth_; }
   uint32_t minimumHeight() const { return minimumHeight_; }
 
-  // The caption strip inside the border, holding the title and buttons.
+  // The caption strip inside the border, holding the title and button.
   Rectangle captionOf(const Rectangle &frame) const;
-  Rectangle buttonOf(const Rectangle &frame, Part part) const;
-  Rectangle iconOf(const Rectangle &frame) const;
 
-  Part hit(const Rectangle &frame, int32_t x, int32_t y) const;
+  // One of `tabs` tabs: the caption strip divided among them, exactly, so the last takes what the
+  // others round off. The whole strip for a single tab, and for none.
+  Rectangle tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const;
+
+  // The close button and the icon of one tab. Empty where the tab has no room for them.
+  Rectangle buttonOf(const Rectangle &frame, Part part, uint32_t tabs = 1,
+                     uint32_t index = 0) const;
+  Rectangle iconOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
+
+  // The part of a frame of `tabs` tabs at a point. For kCaption and kClose, `tab` is set to the
+  // index of the tab the point is in.
+  Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1,
+           uint32_t *tab = nullptr) const;
 
   // Draws chrome in pixel coordinates, clipped to what and the canvas. Content is untouched.
   void paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
@@ -168,10 +184,12 @@ private:
              uint32_t dark) const;
   void paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
                     const Rectangle &clip) const;
-  void paintButton(SkCanvas &canvas, const Rectangle &where, Part part, const Chrome &chrome,
+  void paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
+                const Rectangle &clip) const;
+  void paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, bool pressed,
                    const Rectangle &clip) const;
   void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const;
-  void paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &chrome,
+  void paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_view title, uint32_t color,
                   const Rectangle &clip) const;
 
   // Colors for the Window set's roles, so the pictures follow the appearance.
@@ -186,7 +204,6 @@ private:
   ui::Colors colors_;
   std::unique_ptr<drawing::Text> text_;
   std::optional<drawing::Icon> close_;
-  std::optional<drawing::Icon> minimize_;
   std::optional<drawing::Icon> program_;
   uint32_t scale_;
   uint32_t ring_;
@@ -195,7 +212,6 @@ private:
   uint32_t buttonWidth_;
   uint32_t buttonHeight_;
   uint32_t buttonInset_;
-  uint32_t closeGap_;
   uint32_t padding_;
   uint32_t icon_;
   uint32_t corner_;

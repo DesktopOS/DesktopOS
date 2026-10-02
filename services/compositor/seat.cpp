@@ -25,7 +25,12 @@ constexpr uint8_t kPress = 1;
 // button; other buttons over chrome would open a menu, and there is none.
 constexpr uint16_t kLeftButton = 1;
 
-bool isButton(Part part) { return part == Part::kMinimize || part == Part::kClose; }
+bool isButton(Part part) { return part == Part::kClose; }
+
+// How many tabs a placement's caption has.
+uint32_t tabsOf(const Placement &placement) {
+  return placement.tabs.size() > 1 ? static_cast<uint32_t>(placement.tabs.size()) : 1;
+}
 
 int32_t clamp(int32_t value, int32_t limit) {
   if (value < 0) {
@@ -76,14 +81,15 @@ uint32_t Seat::windowAt(int32_t x, int32_t y) const {
   return 0;
 }
 
-Part Seat::partAt(uint32_t window, int32_t x, int32_t y) const {
+Part Seat::partAt(uint32_t window, int32_t x, int32_t y, uint32_t *tab) const {
   const auto *placement = placementOf(window);
   if (placement == nullptr) {
     return Part::kNone;
   }
 
-  return placement->frame == placement->content ? Part::kContent
-                                                : chrome_.hit(placement->frame, x, y);
+  return placement->frame == placement->content
+             ? Part::kContent
+             : chrome_.hit(placement->frame, x, y, tabsOf(*placement), tab);
 }
 
 std::string_view cursorFor(Part part) {
@@ -104,7 +110,6 @@ std::string_view cursorFor(Part part) {
     return {};
   case Part::kNone:
   case Part::kCaption:
-  case Part::kMinimize:
   case Part::kClose:
     break;
   }
@@ -118,8 +123,10 @@ void Seat::repoint() {
 
   // Only buttons. Pointing at a border or caption changes nothing drawn, so the frame need not be
   // told.
-  auto part = partAt(pointing_.window, x_, y_);
+  uint32_t tab = 0;
+  auto part = partAt(pointing_.window, x_, y_, &tab);
   pointing_.hovered = isButton(part) ? part : Part::kNone;
+  pointing_.tab = isButton(part) ? tab : 0;
 }
 
 uint32_t Seat::insideOf(int32_t x, int32_t y) const {
@@ -195,15 +202,18 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
   }
 }
 
-void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into) {
+void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, uint32_t successor) {
   windows_ = std::move(windows);
 
   // Keyboard focus stays put. Re-laying out windows (one arriving or leaving, a divider moving) is
   // not a user choosing another window, so focus changes only if its window has gone. Then it moves
-  // to the newest remaining window, since windows on screen with none focused would swallow every
-  // key.
+  // to the successor the caller named, or the newest remaining window, since windows on screen
+  // with none focused would swallow every key.
   if (focus_ == 0 || placementOf(focus_) == nullptr) {
-    refocus(windows_.empty() ? 0 : windows_.back().window, into);
+    if (successor == 0 || placementOf(successor) == nullptr) {
+      successor = windows_.empty() ? 0 : windows_.back().window;
+    }
+    refocus(successor, into);
   }
 
   // A grab on a departed window ends with the window, so a later release is not treated as a click
@@ -252,15 +262,17 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   // A button held on a frame is a drag, and the pointer belongs to that frame until release,
   // wherever it goes, since most of an edge drag happens outside the window.
   //
-  // A drag on the caption reports nothing: tiled windows cannot be moved. The grab is kept only so
-  // the drag does not leak into the client underneath.
+  // A drag on the caption reports nothing: windows cannot yet be dragged between stacks. The grab
+  // is kept only so the drag does not leak into the client underneath.
   if (grabbed_ && grab_ != Part::kContent) {
     gesture.window = grabbed_;
 
     // A held caption button follows the pointer: it releases visually when the pointer leaves and
     // presses again when it returns, so the user can see a press being cancelled before releasing.
-    pointing_.pressed =
-        isButton(grab_) && chrome_.hit(grabFrame_, x_, y_) == grab_ ? grab_ : Part::kNone;
+    uint32_t tab = 0;
+    auto over = isButton(grab_) && chrome_.hit(grabFrame_, x_, y_, grabTabs_, &tab) == grab_ &&
+                tab == grabTab_;
+    pointing_.pressed = over ? grab_ : Part::kNone;
 
     if (resizes(grab_)) {
       // Where the grabbed edges have reached, keeping the offset at which the pointer grabbed them
@@ -275,8 +287,11 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
 
     if (button == kLeftButton && action == kRelease) {
       // A button fires only if released over the button it was pressed on, as in Windows 2000,
-      // which lets a press be cancelled.
-      gesture.closed = grab_ == Part::kClose && chrome_.hit(grabFrame_, x_, y_) == grab_;
+      // which lets a press be cancelled. A close button closes the window of its own tab.
+      gesture.closed = grab_ == Part::kClose && over;
+      if (gesture.closed && grabTab_ < grabWindows_.size()) {
+        gesture.window = grabWindows_[grabTab_];
+      }
       pointing_.pressed = Part::kNone;
       grabbed_ = 0;
       grab_ = Part::kNone;
@@ -296,24 +311,44 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // A press anywhere but the content belongs to the frame: it grabs the pointer and nothing
     // reaches the client.
     if (button == kLeftButton && action == kPress && pointing_.window) {
+      uint32_t tab = 0;
+      auto part = partAt(pointing_.window, x_, y_, &tab);
+      const auto *placement = placementOf(pointing_.window);
+
+      // A press on another tab's caption shows that tab, which takes focus in place of the window
+      // pressed. Selected on the press, as tabs are elsewhere, rather than on the release that acts
+      // a button.
+      auto chosen = pointing_.window;
+      if (part == Part::kCaption && tab < placement->tabs.size() &&
+          placement->tabs[tab] != pointing_.window) {
+        chosen = placement->tabs[tab];
+        gesture.selected = chosen;
+      }
+
       // Wherever it landed, and first: pressing a window selects it, including its border and
       // caption.
-      refocus(pointing_.window, into);
+      refocus(chosen, into);
 
-      auto part = partAt(pointing_.window, x_, y_);
+      // The grab and the frame state follow the window that will be shown, since the one pressed
+      // is about to be hidden and a grab on an unplaced window ends.
+      pointing_.window = chosen;
 
       if (part != Part::kContent && part != Part::kNone) {
-        grabbed_ = pointing_.window;
+        grabbed_ = chosen;
         grab_ = part;
+        grabTab_ = tab;
+        grabTabs_ = tabsOf(*placement);
+        grabWindows_ = placement->tabs;
         grabX_ = x_;
         grabY_ = y_;
-        grabFrame_ = placementOf(pointing_.window)->frame;
+        grabFrame_ = placement->frame;
 
         gesture.window = grabbed_;
 
         // Pressed rather than hovered, which draws differently.
         pointing_.hovered = Part::kNone;
         pointing_.pressed = isButton(part) ? part : Part::kNone;
+        pointing_.tab = isButton(part) ? tab : 0;
         return gesture;
       }
 

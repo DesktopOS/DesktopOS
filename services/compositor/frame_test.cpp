@@ -83,8 +83,6 @@ const char *nameOf(Part part) {
     return "content";
   case Part::kCaption:
     return "caption";
-  case Part::kMinimize:
-    return "minimize";
   case Part::kClose:
     return "close";
   case Part::kLeft:
@@ -179,11 +177,10 @@ void insets() {
 
   Frame frame(240, nullptr, windowIcons());
   checkRectangle("a frame with no room for a caption", frame.content({0, 0, 40, 40}), {});
-  check("a minimum wide enough for both buttons",
+  check("a minimum wide enough for the button",
         frame.content({0, 0, frame.minimumWidth(), frame.minimumHeight()}).empty() == false);
-  check("and one the buttons fit in",
-        !frame.buttonOf({0, 0, frame.minimumWidth(), frame.minimumHeight()}, Part::kMinimize)
-             .empty());
+  check("and one the button fits in",
+        !frame.buttonOf({0, 0, frame.minimumWidth(), frame.minimumHeight()}, Part::kClose).empty());
 }
 
 void hits() {
@@ -209,42 +206,30 @@ void hits() {
   checkPart("a corner reached along the left edge", frame.hit(whole, 101, 51 + 20), Part::kTopLeft);
   checkPart("a corner reached along the top edge", frame.hit(whole, 101 + 20, 51), Part::kTopLeft);
 
-  for (auto part : {Part::kMinimize, Part::kClose}) {
-    auto button = frame.buttonOf(whole, part);
-    check("the button is somewhere", !button.empty());
-    checkPart(
-        "the middle of a button",
-        frame.hit(whole, static_cast<int32_t>(button.x + 1), static_cast<int32_t>(button.y + 1)),
-        part);
-    check("a button is inside the caption", frame.captionOf(whole).holds(button));
-  }
-
-  // The buttons do not overlap, close is rightmost, and a gap precedes it so the destructive button
-  // is the hardest to press by accident. There is no maximize: tiled windows already have all
-  // available space.
-  auto minimize = frame.buttonOf(whole, Part::kMinimize);
   auto close = frame.buttonOf(whole, Part::kClose);
-  check("there is a gap before close", minimize.right() < close.x);
+  check("the button is somewhere", !close.empty());
+  checkPart("the middle of the button",
+            frame.hit(whole, static_cast<int32_t>(close.x + 1), static_cast<int32_t>(close.y + 1)),
+            Part::kClose);
+  check("the button is inside the caption", frame.captionOf(whole).holds(close));
   check("close is inset from the right", close.right() < whole.right() - frame.border());
-  check("the two are the same size and shape",
-        minimize.width == close.width && minimize.height == close.height);
   check("a button is wider than it is tall", close.width > close.height);
-  check("and they sit level with each other", minimize.y == close.y);
+  checkRectangle("there is nothing else to press", frame.buttonOf(whole, Part::kCaption), {});
 
   // Vertically centered in the caption.
   auto strip = frame.captionOf(whole);
-  check("the buttons are centred in the caption",
+  check("the button is centred in the caption",
         close.y - strip.y == strip.bottom() - close.bottom());
 
   // The icon at the other end, centered the same way.
   auto icon = frame.iconOf(whole);
   check("there is an icon", !icon.empty());
   check("it is inside the caption", strip.holds(icon));
-  check("at the left of it", icon.x < minimize.x);
+  check("at the left of it", icon.x < close.x);
   check("centred in it", icon.y - strip.y == strip.bottom() - icon.bottom());
-  check("and the title starts after it", icon.right() < minimize.x);
+  check("and the title starts after it", icon.right() < close.x);
 
-  // A frame too narrow for both buttons has neither, and its whole caption is caption. Nothing can
+  // A frame too narrow for the button has none, and its whole caption is caption. Nothing can
   // be dragged this small, but a frame is drawn at whatever size it is given.
   Rectangle narrow{0, 0, 40, 300};
   check("a narrow frame has no close button", frame.buttonOf(narrow, Part::kClose).empty());
@@ -511,20 +496,16 @@ void titles() {
   overlong.title = "A window whose name is very much longer than the caption it has to fit inside";
   paint(frame, tight, whole, overlong, whole);
 
-  auto minimize = frame.buttonOf(whole, Part::kMinimize);
+  // The title's room ends a padding short of the button, so that strip is untouched.
+  auto close = frame.buttonOf(whole, Part::kClose);
+  auto padding = desktop::compositor::pixelsFor(Frame::kCaptionPadding, 240);
   bool overran = false;
   for (uint32_t y = caption.y; y < caption.bottom(); ++y) {
-    for (uint32_t x = minimize.x; x < caption.right(); ++x) {
-      if (crowded.at(x, y) != blank.at(x, y)) {
-        // The buttons differ from a blank caption; the strip between the title's space and the
-        // first button must not.
-        if (x < minimize.x) {
-          overran = true;
-        }
-      }
+    for (uint32_t x = close.x - padding; x < close.x; ++x) {
+      overran |= crowded.at(x, y) != blank.at(x, y);
     }
   }
-  check("a long title does not reach the buttons", !overran);
+  check("a long title does not reach the button", !overran);
 
   // An empty title draws nothing.
   Picture silent(400, 300, kNothing);
@@ -570,6 +551,79 @@ void titleSizes() {
   check("every allowed caption size fits, to a pixel, at every scale", fits);
 }
 
+// A stack's caption: one tab for each of its windows, each with its own close button, and the one
+// shown drawn as the caption.
+void tabs() {
+  Frame frame(240, nullptr, windowIcons());
+  Rectangle whole{0, 0, 1001, 300};
+  auto strip = frame.captionOf(whole);
+
+  checkRectangle("one tab is the whole caption", frame.tabOf(whole, 1, 0), strip);
+  checkRectangle("as is none", frame.tabOf(whole, 0, 0), strip);
+  checkRectangle("and a tab past the end is nothing", frame.tabOf(whole, 3, 3), {});
+
+  // Three tabs divide the strip exactly: each begins where the one before ended, and the last ends
+  // with the strip.
+  auto first = frame.tabOf(whole, 3, 0);
+  auto second = frame.tabOf(whole, 3, 1);
+  auto third = frame.tabOf(whole, 3, 2);
+  check("the first tab begins with the strip", first.x == strip.x);
+  check("each tab begins where the last ended", second.x == first.right());
+  check("every one of them", third.x == second.right());
+  check("the last ends with the strip", third.right() == strip.right());
+  check("they are as tall as the caption", second.y == strip.y && second.height == strip.height);
+
+  // Each tab has its own button and icon, and a point says which tab it is in.
+  for (uint32_t index = 0; index < 3; ++index) {
+    auto tab = frame.tabOf(whole, 3, index);
+    auto close = frame.buttonOf(whole, Part::kClose, 3, index);
+    check("each tab has a close button", !close.empty() && tab.holds(close));
+    check("and an icon", tab.holds(frame.iconOf(whole, 3, index)));
+
+    uint32_t found = 99;
+    checkPart("a tab's button",
+              frame.hit(whole, static_cast<int32_t>(close.x + 1), static_cast<int32_t>(close.y + 1),
+                        3, &found),
+              Part::kClose);
+    check("is in its tab", found == index);
+
+    found = 99;
+    checkPart("a tab's title",
+              frame.hit(whole, static_cast<int32_t>(tab.x + tab.width / 2),
+                        static_cast<int32_t>(tab.y + 1), 3, &found),
+              Part::kCaption);
+    check("is in its tab too", found == index);
+  }
+
+  // The shown tab is the caption; the others are face with a rule, as controls at rest.
+  Picture picture(1001, 300, kNothing);
+  auto output = picture.asRaster();
+  Chrome chrome;
+  chrome.active = true;
+  chrome.tabs = {"Console", "Settings", "Demo"};
+  chrome.selected = 1;
+  paint(frame, output, whole, chrome, whole);
+
+  check("the shown tab is the caption", picture.at(second.x, second.bottom() - 1) == kActiveLeft);
+  check("a waiting tab wears a rule", picture.at(first.x, first.y + first.height / 2) == kFlat);
+  check("over a face",
+        picture.at(first.x + frame.border(), first.bottom() - frame.border()) == kFace);
+  check("as does the last", picture.at(third.right() - 1, third.y + third.height / 2) == kFlat);
+
+  // Pointing at one tab's button raises that button and no other.
+  Picture over(1001, 300, kNothing);
+  auto raised = over.asRaster();
+  Chrome pointed = chrome;
+  pointed.hovered = Part::kClose;
+  pointed.tab = 2;
+  paint(frame, raised, whole, pointed, whole);
+
+  auto lit = frame.buttonOf(whole, Part::kClose, 3, 2);
+  auto dark = frame.buttonOf(whole, Part::kClose, 3, 0);
+  check("the pointed-at tab's button is raised", over.at(lit.x, lit.y) == kHighlight);
+  check("another tab's is not", over.at(dark.x, dark.y) == picture.at(dark.x, dark.y));
+}
+
 int main() {
   openTitleFace();
   titleSizes();
@@ -580,6 +634,7 @@ int main() {
   scaling();
   clipping();
   titles();
+  tabs();
 
   if (failures) {
     printf("%d frame check(s) failed.\n", failures);

@@ -59,7 +59,6 @@ Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *p
     : title_(title), colors_(colors),
       text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
       close_(find(pictures, icons::window::kClose)),
-      minimize_(find(pictures, icons::window::kMinimize)),
       program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
   ring_ = atLeastOne(pixelsFor(kRing, scale_));
   border_ = ring_ * kRings;
@@ -67,7 +66,6 @@ Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *p
   buttonInset_ = atLeastOne(pixelsFor(kButtonInset, scale_));
   buttonWidth_ = atLeastOne(pixelsFor(kButtonWidth, scale_));
   buttonHeight_ = atLeastOne(pixelsFor(kButtonHeight, scale_));
-  closeGap_ = atLeastOne(pixelsFor(kCloseGap, scale_));
   padding_ = atLeastOne(pixelsFor(kCaptionPadding, scale_));
   icon_ = atLeastOne(pixelsFor(kIconSize, scale_));
   corner_ = atLeastOne(pixelsFor(kCorner, scale_));
@@ -104,38 +102,40 @@ Rectangle Frame::captionOf(const Rectangle &frame) const {
           height < caption_ ? height : caption_};
 }
 
-Rectangle Frame::buttonOf(const Rectangle &frame, Part part) const {
+Rectangle Frame::tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
   auto strip = captionOf(frame);
-  if (strip.empty() || strip.height < buttonHeight_) {
+  if (tabs <= 1 || strip.empty() || index >= tabs) {
+    return index == 0 ? strip : Rectangle{};
+  }
+
+  // Each edge is placed by the same expression, so neighboring tabs meet exactly and the last ends
+  // at the strip's edge.
+  auto edge = [&](uint32_t at) {
+    return static_cast<uint32_t>((static_cast<uint64_t>(strip.width) * at) / tabs);
+  };
+  auto left = edge(index);
+  return {strip.x + left, strip.y, edge(index + 1) - left, strip.height};
+}
+
+Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint32_t index) const {
+  auto strip = tabOf(frame, tabs, index);
+  if (part != Part::kClose || strip.empty() || strip.height < buttonHeight_) {
     return {};
   }
 
-  // Room for both buttons or neither. A single button would put close in a different place from
-  // every other window.
-  auto reach = buttonInset_ + closeGap_ + 2 * buttonWidth_;
-  if (strip.width <= reach) {
+  // Only beside room for the icon, so a narrow tab is not all button.
+  if (strip.width <= 2 * padding_ + icon_ + buttonWidth_ + buttonInset_) {
     return {};
   }
 
   // Centered in the caption rather than inset from its top, keeping the space above and below equal
   // at scales where the caption is not exactly its nominal height.
   auto top = strip.y + (strip.height - buttonHeight_) / 2;
-  auto close = strip.right() - buttonInset_ - buttonWidth_;
-
-  switch (part) {
-  case Part::kClose:
-    return {close, top, buttonWidth_, buttonHeight_};
-
-  // A gap before close makes the only destructive button the hardest to press by accident.
-  case Part::kMinimize:
-    return {close - closeGap_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
-  default:
-    return {};
-  }
+  return {strip.right() - buttonInset_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
 }
 
-Rectangle Frame::iconOf(const Rectangle &frame) const {
-  auto strip = captionOf(frame);
+Rectangle Frame::iconOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
+  auto strip = tabOf(frame, tabs, index);
   if (strip.empty() || strip.height < icon_ || strip.width <= padding_ + icon_) {
     return {};
   }
@@ -143,7 +143,7 @@ Rectangle Frame::iconOf(const Rectangle &frame) const {
   return {strip.x + padding_, strip.y + (strip.height - icon_) / 2, icon_, icon_};
 }
 
-Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y) const {
+Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uint32_t *tab) const {
   if (x < 0 || y < 0) {
     return Part::kNone;
   }
@@ -192,10 +192,17 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y) const {
   }
 
   if (!captionOf(frame).meet(point).empty()) {
-    for (auto button : {Part::kClose, Part::kMinimize}) {
-      if (!buttonOf(frame, button).meet(point).empty()) {
-        return button;
+    auto count = tabs ? tabs : 1;
+    for (uint32_t index = 0; index < count; ++index) {
+      if (tabOf(frame, count, index).meet(point).empty()) {
+        continue;
       }
+
+      if (tab != nullptr) {
+        *tab = index;
+      }
+      return buttonOf(frame, Part::kClose, count, index).meet(point).empty() ? Part::kCaption
+                                                                             : Part::kClose;
     }
 
     return Part::kCaption;
@@ -265,10 +272,10 @@ std::string_view fitted(desktop::font::Face &face, std::string_view title, uint3
 }
 } // namespace
 
-void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &chrome,
-                       const Rectangle &clip) const {
+void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_view title,
+                       uint32_t color, const Rectangle &clip) const {
   auto within = where.meet(clip);
-  if (within.empty() || chrome.title.empty() || title_ == nullptr) {
+  if (within.empty() || title.empty() || title_ == nullptr) {
     return;
   }
 
@@ -281,13 +288,12 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &c
   // fractional scales, is clipped by the caption rather than not drawn.
   auto baseline = static_cast<int32_t>(where.y) + (static_cast<int32_t>(where.height) - ink) / 2 +
                   static_cast<int32_t>(metrics.ascent);
-  auto color = chrome.active ? colors_.caption.activeText : colors_.caption.inactiveText;
 
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(within));
 
   bool shortened = false;
-  auto shown = fitted(*title_, chrome.title, where.width, shortened);
+  auto shown = fitted(*title_, title, where.width, shortened);
 
   auto pen = text_->draw(canvas, shown, static_cast<int32_t>(where.x),
                          static_cast<int32_t>(baseline), drawing::opaque(color));
@@ -297,15 +303,11 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, const Chrome &c
   }
 }
 
-void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, const Chrome &chrome,
+void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, bool pressed,
                         const Rectangle &clip) const {
   if (where.empty()) {
     return;
   }
-
-  // Minimize has no effect, since there is no taskbar to minimize into. It is drawn like close
-  // anyway, since a button drawn differently from its neighbor looks broken.
-  auto pressed = chrome.pressed == part;
 
   // Drawn like the toolkit's push buttons, so frame buttons and in-window buttons look alike: a
   // face fill with a rule at rest, a raise under the pointer and a sink while held, all in one
@@ -313,22 +315,21 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   fill(canvas, where, clip, colors_.face);
   if (pressed) {
     bevel(canvas, where, clip, colors_.raiseShadow, colors_.highlight);
-  } else if (chrome.hovered == part) {
+  } else if (hovered) {
     bevel(canvas, where, clip, colors_.highlight, colors_.raiseShadow);
   } else {
     bevel(canvas, where, clip, colors_.shadow, colors_.shadow);
   }
 
-  const auto &glyph = part == Part::kMinimize ? minimize_ : close_;
-  if (!glyph) {
+  if (!close_) {
     return;
   }
 
   // The glyph cell is its viewBox in logical units, so at scale 1.0 a button matches the Windows
   // 2000 bitmaps, and a denser screen draws a larger X rather than a blockier one.
   auto unit = static_cast<float>(scale_) / kUnitScale;
-  auto width = glyph->size().width() * unit;
-  auto height = glyph->size().height() * unit;
+  auto width = close_->size().width() * unit;
+  auto height = close_->size().height() * unit;
   if (static_cast<float>(where.width) < width || static_cast<float>(where.height) < height) {
     return;
   }
@@ -342,7 +343,7 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, con
   canvas.clipRect(drawing::rectangle(where.meet(clip)));
   canvas.translate(left, top);
   canvas.scale(unit, unit);
-  glyph->draw(canvas, palette());
+  close_->draw(canvas, palette());
 }
 
 void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const {
@@ -362,46 +363,70 @@ void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle 
 
 void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
                          const Rectangle &clip) const {
-  auto strip = captionOf(frame);
+  auto count = chrome.tabs.size() > 1 ? static_cast<uint32_t>(chrome.tabs.size()) : 1u;
+  for (uint32_t index = 0; index < count; ++index) {
+    paintTab(canvas, frame, chrome, index, clip);
+  }
+}
+
+void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
+                     const Rectangle &clip) const {
+  auto alone = chrome.tabs.size() < 2;
+  auto count = alone ? 1u : static_cast<uint32_t>(chrome.tabs.size());
+  auto strip = tabOf(frame, count, index);
   if (strip.meet(clip).empty()) {
     return;
   }
 
-  // A horizontal gradient, showing at a glance which window is focused. The unfocused pair is the
-  // same gradient in grey rather than a flat fill, so the two read as one object in two states.
-  const auto &caption = colors_.caption;
-  auto from = chrome.active ? caption.activeStart : caption.inactiveStart;
-  auto to = chrome.active ? caption.activeEnd : caption.inactiveEnd;
-  auto within = strip.meet(clip);
+  // The tab shown is a caption: a horizontal gradient, showing at a glance which window is focused.
+  // The unfocused pair is the same gradient in grey rather than a flat fill, so the two read as one
+  // object in two states. A tab waiting behind it is drawn as a control at rest, so the strip reads
+  // as one caption with the others beside it.
+  auto front = alone || index == chrome.selected;
+  uint32_t color = colors_.text;
+  if (front) {
+    const auto &caption = colors_.caption;
+    color = chrome.active ? caption.activeText : caption.inactiveText;
 
-  // Evaluating the gradient costs far more a pixel than copying it, and a caption is redrawn
-  // whenever anything above or below it changes.
-  if (auto image = captionGradient(canvas, strip.width, strip.height, chrome.active)) {
-    canvas.drawImage(image, static_cast<float>(strip.x), static_cast<float>(strip.y));
+    // Evaluating the gradient costs far more a pixel than copying it, and a caption is redrawn
+    // whenever anything above or below it changes.
+    if (auto image = captionGradient(canvas, strip.width, strip.height, chrome.active)) {
+      canvas.drawImage(image, static_cast<float>(strip.x), static_cast<float>(strip.y));
+    } else {
+      auto from = chrome.active ? caption.activeStart : caption.inactiveStart;
+      auto to = chrome.active ? caption.activeEnd : caption.inactiveEnd;
+      SkPaint paint;
+      const SkPoint points[] = {{strip.x + 0.5f, 0}, {strip.right() - 0.5f, 0}};
+      const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
+                                  SkColor4f::FromColor(drawing::opaque(to))};
+      paint.setShader(
+          SkShaders::LinearGradient(points, SkGradient({colors, SkTileMode::kClamp}, {})));
+      canvas.drawRect(drawing::rectangle(strip.meet(clip)), paint);
+    }
   } else {
-    SkPaint paint;
-    const SkPoint points[] = {{strip.x + 0.5f, 0}, {strip.right() - 0.5f, 0}};
-    const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
-                                SkColor4f::FromColor(drawing::opaque(to))};
-    paint.setShader(
-        SkShaders::LinearGradient(points, SkGradient({colors, SkTileMode::kClamp}, {})));
-    canvas.drawRect(drawing::rectangle(within), paint);
+    fill(canvas, strip, clip, colors_.face);
+    bevel(canvas, strip, clip, colors_.shadow, colors_.shadow);
   }
 
-  auto icon = iconOf(frame);
+  auto icon = iconOf(frame, count, index);
   paintIcon(canvas, icon, clip);
 
-  // Titles fit between the icon and buttons, with an ellipsis when shortened.
+  // The title fits between the icon and the button, with an ellipsis when shortened.
   auto left = (icon.empty() ? strip.x : icon.right()) + padding_;
   auto edge = strip.right();
-
-  if (auto first = buttonOf(frame, Part::kMinimize); !first.empty()) {
-    edge = first.x > padding_ ? first.x - padding_ : first.x;
+  auto button = buttonOf(frame, Part::kClose, count, index);
+  if (!button.empty()) {
+    edge = button.x > padding_ ? button.x - padding_ : button.x;
   }
 
   if (edge > left) {
-    paintTitle(canvas, {left, strip.y, edge - left, strip.height}, chrome, clip);
+    const auto &title = alone ? chrome.title : chrome.tabs[index];
+    paintTitle(canvas, {left, strip.y, edge - left, strip.height}, title, color, clip);
   }
+
+  auto mine = chrome.tab == index;
+  paintButton(canvas, button, mine && chrome.hovered == Part::kClose,
+              mine && chrome.pressed == Part::kClose, clip);
 }
 
 sk_sp<SkImage> Frame::captionGradient(SkCanvas &canvas, uint32_t width, uint32_t height,
@@ -464,9 +489,5 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   }
 
   paintCaption(canvas, frame, chrome, clip);
-
-  for (auto part : {Part::kMinimize, Part::kClose}) {
-    paintButton(canvas, buttonOf(frame, part), part, chrome, clip);
-  }
 }
 } // namespace desktop::compositor

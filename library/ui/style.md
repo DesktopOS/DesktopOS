@@ -117,11 +117,15 @@ radio button.
 ## Windows and the panel
 
 A window's border is 3 units, the outer one a rule. The title bar is 20 tall: a 16-unit icon 2 in
-and centred, the title in `fonts.caption`, and 16 × 14 minimize and close buttons 2 from the right
-edge with 2 between them, drawn like push buttons. Their glyphs are 8 × 8, so they sit 4 and 3 in.
-The bar is a gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when
-the window is unfocused. Neighbouring tiles share one 3-unit splitter with etched edges and a grip,
-rather than each drawing a full border.
+and centered, the title in `fonts.caption`, and a 16 × 14 close button 2 from the right edge, drawn
+like a push button. Its glyph is 8 × 8, so it sits 4 and 3 in. The bar is a gradient from
+`caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is unfocused.
+Neighboring tiles share one 3-unit splitter with etched edges and a grip, rather than each drawing a
+full border.
+
+A stack of windows divides the title bar evenly into tabs, each with its own icon, title and close
+button. The tab shown is the gradient; the others are the face inside a one-unit `shadow` rule, as a
+control at rest, with their titles in `text`.
 
 The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them. The
 tray is a one-unit sink around the battery and clock.

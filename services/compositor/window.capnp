@@ -99,8 +99,8 @@ struct InputEvent {
 # Fixed at creation. Placement and membership in the tiled layout are decided then, and changing
 # kind would mean moving a window between arrangements while its client draws into it.
 enum WindowRole {
-  # A tiled application window with a compositor frame. The screen is a tree of splits with one of
-  # these at each leaf; see services/windows.md.
+  # A tiled application window with a compositor frame. The screen is a tree of splits with a stack
+  # of these at each leaf, showing one at a time; see services/windows.md.
   tiled @0;
 
   # The single undecorated desktop surface above the tiled area, claimed by the first client to
