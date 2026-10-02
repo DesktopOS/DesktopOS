@@ -1,0 +1,591 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Application PCM playback and mixing
+ **********************************************************/
+#include "mixer.h"
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <audio.capnp.h>
+#include <audio.rpc.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <cassert>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <utility>
+
+namespace desktop::audio {
+namespace {
+constexpr uint32_t kFrames = 1024, kBuffers = 8, kStride = 4096, kStreams = 32;
+constexpr size_t kPoolSize = size_t{kBuffers} * kStride;
+
+// Broadcast notifications on the service's single executor. Predicates live in the caller;
+// notifications only cause them to be checked again.
+class Changed {
+public:
+  explicit Changed(base::Executor &executor) : executor_(executor) {}
+  bool await_ready() const noexcept { return false; }
+  void await_suspend(std::coroutine_handle<> waiter) {
+    assert(count_ < waiters_.size());
+    waiters_[count_++] = waiter;
+  }
+  void await_resume() const noexcept {}
+  void notify() {
+    // Snapshot before waking: ready() may resume inline and register another wait.
+    auto pending = waiters_;
+    auto count = std::exchange(count_, 0);
+    for (size_t index = 0; index < count; ++index) {
+      executor_.ready(pending[index]);
+    }
+  }
+
+private:
+  base::Executor &executor_;
+  // Eight input submissions plus one drain, or one serialized device-cleanup waiter.
+  std::array<std::coroutine_handle<>, kBuffers + 1> waiters_{};
+  size_t count_ = 0;
+};
+
+class Stream;
+class Audio : public rpc::Provider::Service {
+public:
+  Audio(base::Executor &executor, ChannelHandle registry);
+  base::rpc::Handled connect(ConnectContext context) override;
+  base::Async<SystemCallError> prepare();
+  base::Task pump();
+  size_t streamCount() const;
+
+  base::Executor &executor;
+  base::AsyncMutex controls;
+  Changed changed;
+  uint32_t rate = 0, frames = 0, depth = 0;
+  uint64_t queued = 0, consumed = 0;
+  bool pumping = false;
+
+private:
+  struct Caller {
+    std::unique_ptr<Stream> stream;
+    base::Channel channel;
+    std::unique_ptr<rpc::Audio::Server> server;
+  };
+  std::vector<std::unique_ptr<Caller>> callers_;
+  base::rpc::Client registryTransport_;
+  rpc::ServiceRegistry::Client registry_;
+  base::Channel outputChannel_;
+  std::unique_ptr<base::rpc::Client> outputTransport_;
+  std::unique_ptr<rpc::AudioOutput::Client> output_;
+  base::Pageset outputPages_;
+  base::Vmar outputMapping_;
+  uint8_t *pcm_ = nullptr;
+  size_t outputSize_ = 0;
+};
+
+class Stream : public rpc::Audio::Service {
+public:
+  explicit Stream(Audio &audio) : audio(audio), changed(audio.executor) {}
+  struct Active {
+    explicit Active(Stream &stream) : stream(stream) { ++stream.active; }
+    ~Active() { --stream.active; }
+    Stream &stream;
+  };
+  struct Slot {
+    uint64_t lease = 0;
+    bool held = false, submitted = false, mixed = false;
+  };
+  SystemCallError ready() const {
+    return ended || canceled ? SystemCallError::kCanceled
+           : configured      ? SystemCallError::kSuccess
+                             : SystemCallError::kNotReady;
+  }
+  void cancel() {
+    if (configured) {
+      source->clear();
+      // Only service-owned ordinary memory is shared; no physical-memory authority is required.
+      pages.revoke();
+      mapping = {};
+      pages = {};
+      configured = false;
+    }
+    canceled = true;
+    for (auto &slot : slots) {
+      slot.held = false;
+    }
+    changed.notify();
+  }
+  static void disconnected(void *state) {
+    auto &stream = *static_cast<Stream *>(state);
+    stream.ended = true;
+    stream.cancel();
+  }
+  base::rpc::Handled configure(ConfigureContext context) override {
+    Active call(*this);
+    auto held = co_await audio.controls.lock();
+    if (ended) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (configured || submitting || draining || audio.streamCount() >= kStreams) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto rate = context.params().getSampleRate(), channels = context.params().getChannels();
+    if (rate < 8000 || rate > 192000 || (channels != 1 && channels != 2)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    try {
+      auto pool = base::Pageset::create(kPoolSize);
+      pool.alloc(0, kPoolSize);
+      auto shared =
+          pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                         PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
+      auto reservation = base::Vmar::reserve(kCurrentAddressSpace, kPoolSize);
+      auto *samples =
+          reinterpret_cast<uint8_t *>(reservation.map(pool, kPoolSize, MemoryPermissions::kRead));
+      auto input = std::make_unique<Source>(rate, channels);
+      auto status = co_await audio.prepare();
+      if (ended || status != SystemCallError::kSuccess) {
+        if (!audio.pumping && audio.rate) {
+          audio.pumping = true;
+          audio.executor.spawn(audio.pump());
+        }
+        context.fail(ended ? SystemCallError::kCanceled : status);
+        co_return;
+      }
+      pages = std::move(pool);
+      mapping = std::move(reservation);
+      pcm = samples;
+      source = std::move(input);
+      slots = {};
+      configured = true;
+      canceled = false;
+      lastMixed = 0;
+      context.handles.pages = shared.handle();
+      context.results().setSize(kPoolSize);
+      context.results().setMaxFrames(kFrames);
+      context.results().setQueueBuffers(kBuffers);
+      context.results().setOutputRate(audio.rate);
+      if (context.reply() == SystemCallError::kSuccess) {
+        shared.release();
+      } else {
+        cancel();
+      }
+    } catch (const std::exception &thrown) {
+      context.fail(base::errorOf(thrown));
+    }
+    // prepare owns a configured device even if the caller went away or allocation failed.
+    if (!audio.pumping && audio.rate) {
+      audio.pumping = true;
+      audio.executor.spawn(audio.pump());
+    }
+  }
+  base::rpc::Handled acquire(AcquireContext context) override {
+    auto status = ready();
+    if (status != SystemCallError::kSuccess || draining) {
+      context.fail(status == SystemCallError::kSuccess ? SystemCallError::kNotReady : status);
+      co_return;
+    }
+    for (uint32_t index = 0; index < kBuffers; ++index) {
+      auto &slot = slots[index];
+      if (slot.held || slot.submitted) {
+        continue;
+      }
+      if (nextLease == UINT64_MAX) {
+        context.fail(SystemCallError::kUnexpected);
+        co_return;
+      }
+      slot.lease = ++nextLease;
+      slot.held = true;
+      slot.mixed = false;
+      context.results().setBuffer(index);
+      context.results().setLease(slot.lease);
+      context.results().setOffset(uint64_t{index} * kStride);
+      context.results().setCapacityFrames(kFrames);
+      context.reply();
+      co_return;
+    }
+    context.fail(SystemCallError::kNotReady);
+  }
+  bool valid(uint32_t buffer, uint64_t lease) const {
+    return buffer < kBuffers && slots[buffer].held && slots[buffer].lease == lease;
+  }
+  base::rpc::Handled submit(SubmitContext context) override {
+    Active call(*this);
+    auto status = ready();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+    auto buffer = context.params().getBuffer();
+    if (!valid(buffer, context.params().getLease())) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto &slot = slots[buffer];
+    slot.held = false;
+    auto frames = context.params().getFrames();
+    if (!frames || frames > kFrames || draining) {
+      context.fail(draining ? SystemCallError::kNotReady : SystemCallError::kInvalid);
+      co_return;
+    }
+    std::atomic_thread_fence(std::memory_order_acquire);
+    source->enqueue({pcm + size_t{buffer} * kStride, frames, buffer});
+    struct Submission {
+      Submission(Stream &stream, Slot &slot) : stream(stream), slot(slot) {
+        slot.submitted = true;
+        ++stream.submitting;
+      }
+      ~Submission() {
+        slot.submitted = false;
+        --stream.submitting;
+      }
+      Stream &stream;
+      Slot &slot;
+    } submission(*this, slot);
+    while (configured && !slot.mixed) {
+      co_await changed;
+    }
+    if (!configured) {
+      context.fail(SystemCallError::kCanceled);
+    } else {
+      context.reply();
+    }
+  }
+  base::rpc::Handled discard(DiscardContext context) override {
+    auto status = ready();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+    } else if (!valid(context.params().getBuffer(), context.params().getLease())) {
+      context.fail(SystemCallError::kInvalid);
+    } else {
+      slots[context.params().getBuffer()].held = false;
+      context.reply();
+    }
+    co_return;
+  }
+  base::rpc::Handled volume(VolumeContext context) override {
+    auto status = ready();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+    } else if (context.params().getGain() > 65536) {
+      context.fail(SystemCallError::kInvalid);
+    } else {
+      source->gain(context.params().getGain());
+      context.reply();
+    }
+    co_return;
+  }
+  base::rpc::Handled drain(DrainContext context) override {
+    Active call(*this);
+    auto status = ready();
+    if (status != SystemCallError::kSuccess || draining) {
+      context.fail(status == SystemCallError::kSuccess ? SystemCallError::kNotReady : status);
+      co_return;
+    }
+    struct Drain {
+      explicit Drain(bool &draining) : draining(draining) { draining = true; }
+      ~Drain() { draining = false; }
+      bool &draining;
+    } drain(draining);
+    while (configured && (!source->empty() || audio.consumed < lastMixed)) {
+      co_await changed;
+    }
+    if (configured) {
+      context.reply();
+    } else {
+      context.fail(SystemCallError::kCanceled);
+    }
+  }
+  base::rpc::Handled stop(StopContext context) override {
+    auto status = ready();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+    } else {
+      cancel();
+      context.reply();
+    }
+    co_return;
+  }
+  Audio &audio;
+  Changed changed;
+  base::Pageset pages;
+  base::Vmar mapping;
+  const uint8_t *pcm = nullptr;
+  std::unique_ptr<Source> source;
+  std::array<Slot, kBuffers> slots{};
+  uint64_t nextLease = 0, lastMixed = 0;
+  unsigned active = 0, submitting = 0;
+  bool configured = false, ended = false, canceled = false, draining = false;
+};
+
+Audio::Audio(base::Executor &executor, ChannelHandle registry)
+    : executor(executor), controls(executor), changed(executor),
+      registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
+      registry_(registryTransport_) {
+  registryTransport_.start();
+}
+size_t Audio::streamCount() const {
+  size_t count = 0;
+  for (auto &caller : callers_) {
+    count += caller->stream->configured;
+  }
+  return count;
+}
+base::rpc::Handled Audio::connect(ConnectContext context) {
+  base::Channel client{base::ChannelRef(context.paramHandles.client)};
+  std::erase_if(callers_, [](const auto &caller) {
+    return caller->server->finished() && !caller->stream->active;
+  });
+  // Bound idle connections as well as configured streams.
+  if (callers_.size() >= kStreams) {
+    context.fail(SystemCallError::kNotReady);
+    co_return;
+  }
+  auto caller = std::make_unique<Caller>();
+  caller->stream = std::make_unique<Stream>(*this);
+  caller->channel = std::move(client);
+  caller->server =
+      std::make_unique<rpc::Audio::Server>(executor, caller->channel.handle(), *caller->stream);
+  caller->server->onEnded(Stream::disconnected, caller->stream.get());
+  caller->server->start();
+  callers_.push_back(std::move(caller));
+  context.reply();
+}
+base::Async<SystemCallError> Audio::prepare() {
+  // The last stop may have left the pump retiring device submissions. Do not reconfigure until
+  // STOP/RELEASE and every cancellation reply have completed.
+  while (pumping && !streamCount()) {
+    co_await changed;
+  }
+  if (pumping) {
+    co_return SystemCallError::kSuccess;
+  }
+  auto request = registry_.openRequest();
+  request.setName("devices");
+  auto opened = co_await request.send();
+  if (!opened.ok()) {
+    co_return opened.status();
+  }
+  base::Channel devicesChannel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client devicesTransport(executor, devicesChannel.handle(),
+                                     rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client devices(devicesTransport);
+  devicesTransport.start();
+  auto reach = [&]() -> base::Async<SystemCallError> {
+    auto list = devices.listRequest();
+    list.setClass("audio-output");
+    auto listed = co_await list.send();
+    if (!listed.ok()) {
+      co_return listed.status();
+    }
+    if (!listed.results().getDevices().size()) {
+      co_return SystemCallError::kNotFound;
+    }
+    auto open = devices.openRequest();
+    open.setName(listed.results().getDevices()[0]);
+    auto device = co_await open.send();
+    if (!device.ok()) {
+      co_return device.status();
+    }
+    outputChannel_ = base::Channel{base::ChannelRef(device.handles.device)};
+    outputTransport_ = std::make_unique<base::rpc::Client>(executor, outputChannel_.handle(),
+                                                           rpc::AudioOutput::kInterfaceId);
+    output_ = std::make_unique<rpc::AudioOutput::Client>(*outputTransport_);
+    outputTransport_->start();
+    auto info = co_await output_->infoRequest().send();
+    if (!info.ok()) {
+      co_return info.status();
+    }
+    if (!info.results().getSampleRates().size()) {
+      co_return SystemCallError::kNotFound;
+    }
+    auto selected = info.results().getSampleRates()[0];
+    for (auto supported : info.results().getSampleRates()) {
+      if (supported == 48000) {
+        selected = supported;
+      }
+    }
+    frames = std::min(kFrames, info.results().getMaxPeriodFrames());
+    depth = std::min(4u, info.results().getQueuePeriods());
+    if (!frames || !depth) {
+      co_return SystemCallError::kInvalid;
+    }
+    auto configure = output_->configureRequest();
+    configure.setSampleRate(selected);
+    configure.setPeriodFrames(frames);
+    auto configured = co_await configure.send();
+    if (!configured.ok()) {
+      co_return configured.status();
+    }
+    outputPages_ = base::Pageset{base::PagesetRef(configured.handles.pages)};
+    auto size = configured.results().getSize();
+    SystemCallError status = SystemCallError::kSuccess;
+    try {
+      if (!size || size > SIZE_MAX) {
+        status = SystemCallError::kInvalid;
+      } else {
+        outputSize_ = static_cast<size_t>(size);
+        outputMapping_ = base::Vmar::reserve(kCurrentAddressSpace, outputSize_);
+        pcm_ = reinterpret_cast<uint8_t *>(
+            outputMapping_.map(outputPages_, outputSize_, MemoryPermissions::kReadWrite));
+      }
+    } catch (const std::exception &thrown) {
+      status = base::errorOf(thrown);
+    }
+    if (status != SystemCallError::kSuccess) {
+      co_await output_->stopRequest().send();
+      outputMapping_ = {};
+      outputPages_ = {};
+      co_return status;
+    }
+    rate = selected;
+    queued = consumed = 0;
+    co_return SystemCallError::kSuccess;
+  };
+  auto status = co_await reach();
+  devicesTransport.stop();
+  if (status != SystemCallError::kSuccess) {
+    if (outputTransport_) {
+      outputTransport_->stop();
+    }
+    output_.reset();
+    outputTransport_.reset();
+    outputChannel_ = {};
+  }
+  co_return status;
+}
+base::Task Audio::pump() {
+  std::deque<rpc::AudioOutput::SubmitSend> pending;
+  auto enqueue = [&]() -> base::Async<SystemCallError> {
+    auto acquired = co_await output_->acquireRequest().send();
+    if (!acquired.ok()) {
+      co_return acquired.status();
+    }
+    auto lease = acquired.results();
+    auto offset = lease.getOffset();
+    if (lease.getCapacityFrames() < frames || offset > outputSize_ ||
+        uint64_t{frames} * 4 > outputSize_ - offset) {
+      co_return SystemCallError::kInvalid;
+    }
+    std::array<Source *, kStreams> sources{};
+    size_t count = 0;
+    for (auto &caller : callers_) {
+      auto &stream = *caller->stream;
+      if (!stream.configured) {
+        continue;
+      }
+      if (!stream.source->empty()) {
+        stream.lastMixed = queued + 1;
+      }
+      sources[count++] = stream.source.get();
+    }
+    render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, rate);
+    std::atomic_thread_fence(std::memory_order_release);
+    auto submit = output_->submitRequest();
+    submit.setBuffer(lease.getBuffer());
+    submit.setLease(lease.getLease());
+    submit.setFrames(frames);
+    pending.push_back(submit.send());
+    ++queued;
+    for (auto &caller : callers_) {
+      auto &stream = *caller->stream;
+      if (!stream.configured) {
+        continue;
+      }
+      for (auto buffer : stream.source->completed) {
+        stream.slots[buffer].mixed = true;
+      }
+      stream.source->completed.clear();
+      stream.changed.notify();
+    }
+    co_return SystemCallError::kSuccess;
+  };
+  SystemCallError status = SystemCallError::kSuccess;
+  try {
+    for (uint32_t period = 0; period < depth && streamCount(); ++period) {
+      status = co_await enqueue();
+      if (status != SystemCallError::kSuccess) {
+        break;
+      }
+    }
+    if (!pending.empty() && status == SystemCallError::kSuccess) {
+      status = (co_await output_->startRequest().send()).status();
+    }
+    while (streamCount() && status == SystemCallError::kSuccess) {
+      auto reply = co_await pending.front();
+      pending.pop_front();
+      status = reply.status();
+      if (status != SystemCallError::kSuccess) {
+        break;
+      }
+      ++consumed;
+      for (auto &caller : callers_) {
+        caller->stream->changed.notify();
+      }
+      if (streamCount()) {
+        status = co_await enqueue();
+      }
+    }
+  } catch (const std::exception &thrown) {
+    status = base::errorOf(thrown);
+  }
+  if (status != SystemCallError::kSuccess) {
+    base::logWarning("Audio output failed: %ld.", static_cast<long>(status));
+    for (auto &caller : callers_) {
+      caller->stream->cancel();
+    }
+  }
+  co_await output_->stopRequest().send();
+  while (!pending.empty()) {
+    co_await pending.front();
+    pending.pop_front();
+  }
+  outputMapping_ = {};
+  outputPages_ = {};
+  outputTransport_->stop();
+  output_.reset();
+  outputTransport_.reset();
+  outputChannel_ = {};
+  pcm_ = nullptr;
+  rate = 0;
+  pumping = false;
+  changed.notify();
+}
+} // namespace
+} // namespace desktop::audio
+
+int main(int, char *[], char *[]) {
+  using namespace desktop;
+  auto provider = base::providerChannel();
+  if (!provider.isValid()) {
+    return 1;
+  }
+  base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  auto registry = base::connectRegistry();
+  if (!registry.valid()) {
+    return 1;
+  }
+  audio::Audio service(executor, registry.handle());
+  rpc::Provider::Server server(executor, provider, service);
+  server.start();
+  executor.run();
+  return 1;
+}

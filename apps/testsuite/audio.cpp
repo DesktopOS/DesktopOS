@@ -1,0 +1,263 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ **********************************************************/
+#include <atomic>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/pageset.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/vmar.h>
+#include <cstdio>
+#include <cstring>
+#include <deque>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
+#include <vector>
+
+namespace desktop::audio_test {
+base::Task exercise(base::Executor &executor, int &failures) {
+  auto check = [&](bool okay, const char *message) {
+    if (!okay) {
+      printf("Audio: %s\n", message);
+      ++failures;
+    }
+  };
+  auto opened = co_await base::openService(executor, "audio");
+  if (!opened.ok()) {
+    check(false, "service did not open");
+    executor.stop();
+    co_return;
+  }
+  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client transport(executor, channel.handle(), rpc::Audio::kInterfaceId);
+  rpc::Audio::Client audio(transport);
+  transport.start();
+  auto tests = [&]() -> base::Async<bool> {
+    auto configure = [&](uint32_t rate, uint32_t channels) {
+      auto request = audio.configureRequest();
+      request.setSampleRate(rate);
+      request.setChannels(channels);
+      return request.send();
+    };
+    check((co_await configure(0, 2)).status() == SystemCallError::kInvalid,
+          "invalid rate accepted");
+    check((co_await configure(48000, 3)).status() == SystemCallError::kInvalid,
+          "invalid channels accepted");
+    check((co_await audio.acquireRequest().send()).status() == SystemCallError::kNotReady,
+          "unconfigured acquisition accepted");
+    auto configured = co_await configure(8000, 1);
+    if (configured.status() == SystemCallError::kNotFound) {
+      puts("Audio playback skipped: no audio-output device attached.");
+      co_return true;
+    }
+    if (!configured.ok()) {
+      check(false, "configuration failed");
+      co_return false;
+    }
+    auto size = configured.results().getSize();
+    auto frames = configured.results().getMaxFrames();
+    auto count = configured.results().getQueueBuffers();
+    base::Pageset pages{base::PagesetRef(configured.handles.pages)};
+    if (!size || size > uint64_t{1024} * 1024 || !frames || !count || count > 32) {
+      check(false, "invalid pool metadata");
+      co_return false;
+    }
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
+    auto *pcm = reinterpret_cast<uint8_t *>(
+        mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
+    memset(pcm, 0, static_cast<size_t>(size));
+    check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
+          "client received pool revocation authority");
+    auto invalidLease = co_await audio.acquireRequest().send();
+    if (!invalidLease.ok()) {
+      check(false, "invalid-frame lease acquisition failed");
+      co_return false;
+    }
+    auto invalid = audio.submitRequest();
+    invalid.setBuffer(invalidLease.results().getBuffer());
+    invalid.setLease(invalidLease.results().getLease());
+    invalid.setFrames(0);
+    check((co_await invalid.send()).status() == SystemCallError::kInvalid, "zero frames accepted");
+    auto consumedLease = audio.discardRequest();
+    consumedLease.setBuffer(invalidLease.results().getBuffer());
+    consumedLease.setLease(invalidLease.results().getLease());
+    check((co_await consumedLease.send()).status() == SystemCallError::kInvalid,
+          "invalid-frame submission did not consume its lease");
+    check((co_await configure(48000, 2)).status() == SystemCallError::kNotReady,
+          "duplicate configuration accepted");
+    auto volume = audio.volumeRequest();
+    volume.setGain(65537);
+    check((co_await volume.send()).status() == SystemCallError::kInvalid,
+          "gain above unity accepted");
+    volume = audio.volumeRequest();
+    volume.setGain(32768);
+    check((co_await volume.send()).ok(), "volume failed");
+
+    struct Lease {
+      uint32_t buffer;
+      uint64_t token;
+    };
+    std::vector<Lease> leases;
+    for (uint32_t index = 0; index < count; ++index) {
+      auto acquired = co_await audio.acquireRequest().send();
+      if (!acquired.ok()) {
+        check(false, "pool exhausted early");
+        co_return false;
+      }
+      auto lease = acquired.results();
+      check(lease.getCapacityFrames() == frames && lease.getOffset() <= size &&
+                uint64_t{frames} * 2 <= size - lease.getOffset(),
+            "lease outside pool");
+      leases.push_back({lease.getBuffer(), lease.getLease()});
+    }
+    check((co_await audio.acquireRequest().send()).status() == SystemCallError::kNotReady,
+          "pool exhaustion did not apply backpressure");
+    auto discard = audio.discardRequest();
+    discard.setBuffer(leases[0].buffer);
+    discard.setLease(leases[0].token);
+    check((co_await discard.send()).ok(), "discard failed");
+    auto replacement = co_await audio.acquireRequest().send();
+    if (!replacement.ok()) {
+      check(false, "discard did not return buffer");
+      co_return false;
+    }
+    discard = audio.discardRequest();
+    discard.setBuffer(leases[0].buffer);
+    discard.setLease(leases[0].token);
+    check((co_await discard.send()).status() == SystemCallError::kInvalid, "stale lease accepted");
+    leases[0] = {replacement.results().getBuffer(), replacement.results().getLease()};
+    // A second connection with a different format shares the configured output.
+    auto second = co_await base::openService(executor, "audio");
+    if (!second.ok()) {
+      check(false, "second connection failed");
+      co_return false;
+    }
+    base::Channel secondChannel{base::ChannelRef(second.handles.service)};
+    base::rpc::Client secondTransport(executor, secondChannel.handle(), rpc::Audio::kInterfaceId);
+    rpc::Audio::Client other(secondTransport);
+    secondTransport.start();
+    auto secondConfigure = other.configureRequest();
+    secondConfigure.setSampleRate(44100);
+    secondConfigure.setChannels(2);
+    auto secondConfigured = co_await secondConfigure.send();
+    check(secondConfigured.ok(), "concurrent stream configuration failed");
+    base::Pageset secondPages;
+    base::Vmar secondMapping;
+    std::deque<rpc::Audio::SubmitSend> pending;
+    if (secondConfigured.ok()) {
+      secondPages = base::Pageset{base::PagesetRef(secondConfigured.handles.pages)};
+      auto secondSize = static_cast<size_t>(secondConfigured.results().getSize());
+      secondMapping = base::Vmar::reserve(kCurrentAddressSpace, secondSize);
+      auto *samples = reinterpret_cast<uint8_t *>(
+          secondMapping.map(secondPages, secondSize, MemoryPermissions::kReadWrite));
+      memset(samples, 0, secondSize);
+      auto acquired = co_await other.acquireRequest().send();
+      if (acquired.ok()) {
+        std::atomic_thread_fence(std::memory_order_release);
+        auto submit = other.submitRequest();
+        submit.setBuffer(acquired.results().getBuffer());
+        submit.setLease(acquired.results().getLease());
+        submit.setFrames(1024);
+        pending.push_back(submit.send());
+      } else {
+        check(false, "second acquisition failed");
+      }
+    }
+    std::atomic_thread_fence(std::memory_order_release);
+    for (auto lease : leases) {
+      auto submit = audio.submitRequest();
+      submit.setBuffer(lease.buffer);
+      submit.setLease(lease.token);
+      submit.setFrames(frames);
+      pending.push_back(submit.send());
+    }
+    auto drain = audio.drainRequest().send();
+    check((co_await audio.acquireRequest().send()).status() == SystemCallError::kNotReady,
+          "acquire during drain accepted");
+    check((co_await drain).ok(), "drain failed");
+    while (!pending.empty()) {
+      check((co_await pending.front()).ok(), "mixed input did not complete");
+      pending.pop_front();
+    }
+    if (secondConfigured.ok()) {
+      check((co_await other.drainRequest().send()).ok(), "second drain failed");
+      check((co_await other.stopRequest().send()).ok(), "second stop failed");
+    }
+    secondTransport.stop();
+    auto acquired = co_await audio.acquireRequest().send();
+    if (acquired.ok()) {
+      auto submit = audio.submitRequest();
+      submit.setBuffer(acquired.results().getBuffer());
+      submit.setLease(acquired.results().getLease());
+      submit.setFrames(frames);
+      auto waiting = submit.send();
+      auto draining = audio.drainRequest().send();
+      check((co_await audio.stopRequest().send()).ok(), "stop failed");
+      check((co_await draining).status() == SystemCallError::kCanceled,
+            "stop did not cancel drain");
+      auto result = co_await waiting;
+      check(result.ok() || result.status() == SystemCallError::kCanceled,
+            "unexpected stopped submission result");
+    } else {
+      check(false, "acquisition after drain failed");
+    }
+    mapping = {};
+    pages = {};
+    auto restarted = co_await configure(48000, 2);
+    check(restarted.ok(), "reconfiguration after stop failed");
+    if (restarted.ok()) {
+      base::Pageset restartedPages{base::PagesetRef(restarted.handles.pages)};
+      auto stale = audio.submitRequest();
+      stale.setBuffer(leases[0].buffer);
+      stale.setLease(leases[0].token);
+      stale.setFrames(1);
+      check((co_await stale.send()).status() == SystemCallError::kInvalid,
+            "old session lease accepted");
+      // Closing the owning connection must release the device without a stop request.
+      transport.stop();
+      channel = {};
+      auto reopened = co_await base::openService(executor, "audio");
+      if (!reopened.ok()) {
+        check(false, "connection after disconnect failed");
+        co_return false;
+      }
+      base::Channel newChannel{base::ChannelRef(reopened.handles.service)};
+      base::rpc::Client newTransport(executor, newChannel.handle(), rpc::Audio::kInterfaceId);
+      rpc::Audio::Client next(newTransport);
+      newTransport.start();
+      auto fresh = next.configureRequest();
+      fresh.setSampleRate(48000);
+      fresh.setChannels(2);
+      auto freshConfigured = co_await fresh.send();
+      check(freshConfigured.ok(), "disconnect did not release the stream/device");
+      if (freshConfigured.ok()) {
+        base::Pageset freshPages{base::PagesetRef(freshConfigured.handles.pages)};
+        check((co_await next.stopRequest().send()).ok(), "fresh stop failed");
+      }
+      newTransport.stop();
+    }
+    co_return true;
+  };
+  try {
+    co_await tests();
+  } catch (const std::exception &error) {
+    printf("Audio: %s\n", error.what());
+    ++failures;
+  }
+  transport.stop();
+  executor.stop();
+}
+} // namespace desktop::audio_test
+int useAudio() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+  int failures = 0;
+  executor.spawn(desktop::audio_test::exercise(executor, failures));
+  executor.run();
+  executor.drain();
+  return failures;
+}

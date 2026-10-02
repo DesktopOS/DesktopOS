@@ -199,6 +199,7 @@ program_sources += {
   # checks it received the screen minus exactly the frame this draws.
   'TestSuite': files(
     'testsuite/testsuite.cpp',
+    'testsuite/audio.cpp',
     'testsuite/objects.cpp',
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',
@@ -224,6 +225,7 @@ program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
   'TestSuite': [
     'testservice',
+    'playback',
     'loader',
     'service_registry',
     'device',
@@ -784,7 +786,7 @@ program_schemas += {
 program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']
 
-# A manually run playback diagnostic; no OS test-suite audio dependency.
+# A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
-program_schemas += {'sound-tone': ['audio', 'device', 'service_registry', 'console', 'logger']}
+program_schemas += {'sound-tone': ['playback', 'service_registry', 'console', 'logger']}
 app_programs += ['sound-tone']

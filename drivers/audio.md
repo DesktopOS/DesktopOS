@@ -1,7 +1,8 @@
 # PCM playback
 
-`VirtioSound` publishes an `audio-output` device through Device Manager. Applications
-open that class through `DeviceRegistry` and speak [AudioOutput](audio.capnp).
+`VirtioSound` publishes an `audio-output` device through Device Manager. The
+[Audio service](../services/audio.md) opens that class through `DeviceRegistry`
+and speaks [AudioOutput](audio.capnp); applications submit PCM through the service.
 The [driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
 and PCI, using the common [virtio transport and split queues](../library/virtio).
 It selects the first output stream supporting stereo signed 16-bit little-endian
@@ -37,7 +38,7 @@ Lease tokens do not repeat during the bound device's lifetime, including across
 configurations. An old, duplicate, or discarded token cannot submit or discard a
 later lease on the same buffer ID. Clients must use the returned offset and capacity,
 not infer the layout from buffer IDs. Publish sample writes before submitting;
-[sound-tone](../apps/audio/sound-tone.cpp) uses a release fence. The virtqueue's
+the [Audio service](../services/audio/audio.cpp) uses a release fence. The virtqueue's
 publication fence precedes device access. This follows the existing coherent DMA
 model on the supported QEMU machines.
 
@@ -113,9 +114,8 @@ tools/run.py production x86_64 --audio coreaudio
 ```
 
 Open Console and run `sound-tone`, or `sound-tone 5` for five seconds. This manual
-diagnostic chooses 48 kHz when available, prebuffers up to four periods, streams
-a quiet 440 Hz stereo tone generated directly into acquired mapped ranges, waits
-for all consumption replies, then stops and unmaps the revoked pool. The duration is rounded up to a complete period.
+diagnostic submits a quiet 440 Hz stereo tone through the [Audio service](../services/audio.md),
+which owns device prebuffering, mixing, and consumption replies.
 
 `--audio none` attaches a device with QEMU's silent backend. `--audio wav
 --audio-file /tmp/playback.wav` writes the host backend output to a WAV file when
@@ -129,10 +129,7 @@ of the viewer's SPICE connection.
 
 ## Further audio work (proposal)
 
-An Audio service should own this device connection, accept application samples in
-shared input pagesets, mix and resample directly into acquired device buffers,
-maintain prebuffering independently of UI frames, and provide per-stream volume
-and drain semantics. Doom effects and music
-would submit PCM through that service. HDA and USB audio drivers can implement the
-same playback device contract; recording, routing, and capabilities beyond stereo
-S16 need an extension. None of that is required to run the direct tone diagnostic.
+HDA and USB audio drivers could implement the same playback device contract.
+Recording, routing, and capabilities beyond stereo S16 need an extension.
+Application mixing and its current limitations are described in
+[the Audio service contract](../services/audio.md).

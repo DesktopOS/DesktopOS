@@ -6,8 +6,6 @@
  **********************************************************/
 #include <algorithm>
 #include <atomic>
-#include <audio.capnp.h>
-#include <audio.rpc.h>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -21,8 +19,8 @@
 #include <cstdio>
 #include <cstdlib>
 #include <deque>
-#include <device.capnp.h>
-#include <device.rpc.h>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 
@@ -35,58 +33,27 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     executor.stop();
   };
   auto open = registry.openRequest();
-  open.setName("devices");
+  open.setName("audio");
   auto opened = co_await open.send();
   if (!opened.ok()) {
-    finish("cannot open Device Manager");
+    finish("cannot open Audio service");
     co_return;
   }
-  base::Channel devicesChannel{base::ChannelRef(opened.handles.service)};
-  base::rpc::Client devicesTransport(executor, devicesChannel.handle(),
-                                     rpc::DeviceRegistry::kInterfaceId);
-  rpc::DeviceRegistry::Client devices(devicesTransport);
-  devicesTransport.start();
-  auto list = devices.listRequest();
-  list.setClass("audio-output");
-  auto listed = co_await list.send();
-  if (!listed.ok() || !listed.results().getDevices().size()) {
-    finish("no audio output; attach a virtio sound device with tools/run.py --audio coreaudio");
-    co_return;
-  }
-  auto request = devices.openRequest();
-  request.setName(listed.results().getDevices()[0]);
-  auto output = co_await request.send();
-  if (!output.ok()) {
-    finish("cannot open audio output");
-    co_return;
-  }
-  base::Channel audioChannel{base::ChannelRef(output.handles.device)};
-  base::rpc::Client transport(executor, audioChannel.handle(), rpc::AudioOutput::kInterfaceId);
-  rpc::AudioOutput::Client audio(transport);
+  base::Channel audioChannel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client transport(executor, audioChannel.handle(), rpc::Audio::kInterfaceId);
+  rpc::Audio::Client audio(transport);
   transport.start();
-  auto info = co_await audio.infoRequest().send();
-  if (!info.ok() || !info.results().getSampleRates().size()) {
-    finish("cannot read playback capabilities");
-    co_return;
-  }
-  auto rate = info.results().getSampleRates()[0];
-  for (auto supported : info.results().getSampleRates())
-    if (supported == 48000)
-      rate = supported;
-  uint32_t frames = std::min<uint32_t>(1024, info.results().getMaxPeriodFrames());
-  unsigned depth = std::min<unsigned>(4, info.results().getQueuePeriods());
-  if (!frames || !depth) {
-    finish("invalid playback capabilities");
-    co_return;
-  }
+  constexpr uint32_t rate = 48000;
   auto configure = audio.configureRequest();
   configure.setSampleRate(rate);
-  configure.setPeriodFrames(frames);
+  configure.setChannels(2);
   auto configured = co_await configure.send();
   if (!configured.ok()) {
-    finish("cannot configure playback (device may be in use)");
+    finish("cannot configure playback; attach a sound device with tools/run.py --audio coreaudio");
     co_return;
   }
+  uint32_t frames = std::min<uint32_t>(1024, configured.results().getMaxFrames());
+  unsigned depth = std::min<unsigned>(4, configured.results().getQueueBuffers());
   printf("Playing a 440 Hz stereo tone for %u second(s) at %u Hz.\n", seconds, rate);
   fflush(stdout);
   auto poolSize = configured.results().getSize();
@@ -106,7 +73,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     finish("cannot map PCM pool");
     co_return;
   }
-  std::deque<rpc::AudioOutput::SubmitSend> pending;
+  std::deque<rpc::Audio::SubmitSend> pending;
   uint64_t sample = 0;
   auto enqueue = [&]() -> base::Async<bool> {
     auto acquired = co_await audio.acquireRequest().send();
@@ -133,7 +100,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     submit.setFrames(frames);
     pending.push_back(submit.send());
     // The writable lease is consumed here. No PCM pointer is kept across submission; only an
-    // asynchronous consumption reply remains. A later acquire grants a fresh writable lease.
+    // asynchronous mixer reply remains. A later acquire grants a fresh writable lease.
     co_return true;
   };
   auto periods = (uint64_t(seconds) * rate + frames - 1) / frames;
@@ -145,13 +112,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     }
     ++submitted;
   }
-  // Calls travel on one ordered channel: these submissions precede START without waiting for
-  // their consumption replies, which cannot arrive until playback starts.
-  auto started = co_await audio.startRequest().send();
-  if (!started.ok()) {
-    finish("cannot start playback");
-    co_return;
-  }
+  // Several input buffers stay queued while the service independently paces the device.
   while (!pending.empty()) {
     auto played = co_await pending.front();
     pending.pop_front();
@@ -166,6 +127,11 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
       }
       ++submitted;
     }
+  }
+  auto drained = co_await audio.drainRequest().send();
+  if (!drained.ok()) {
+    finish("cannot drain playback");
+    co_return;
   }
   auto stopped = co_await audio.stopRequest().send();
   if (!stopped.ok()) {

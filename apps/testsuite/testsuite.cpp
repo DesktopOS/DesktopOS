@@ -18076,6 +18076,8 @@ static int useUsbHotplug() {
   return failures;
 }
 
+int useAudio();
+
 static int finishSuite();
 
 int main(int argc, char *argv[], char *[]) {
@@ -18447,6 +18449,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("firmwareFramebufferPixels", firmwareFramebufferPixels)) {
+    return result;
+  }
+
+  if (auto result = runTest("useAudio", useAudio)) {
     return result;
   }
 
