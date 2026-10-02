@@ -18,7 +18,9 @@ the description. For each processor it reads three objects:
 
 It then calls `systemPerformanceStates`
 ([common-include/base/system/system.h](../common-include/base/system/system.h)),
-which needs the `processor-power` manifest right.
+which needs the `processor-power` manifest right. With `pstates=0` on the boot
+command line it gives none, and every processor stays at the frequency firmware
+left it at.
 
 The kernel writes only the vendor's performance control register: AMD's P-state
 control MSR (`0xc0010062`, family 10h and later) with an index no higher than

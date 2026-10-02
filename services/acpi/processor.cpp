@@ -8,6 +8,7 @@
 #include "acpi_int.h"
 #include "acpica.h"
 #include <algorithm>
+#include <base/commandline.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/system/system.h>
@@ -297,6 +298,13 @@ void performanceNotified(ACPI_HANDLE, UINT32 value, void *context) {
 } // namespace
 
 void setProcessorPerformanceStates() {
+  // pstates=0 leaves every processor at the frequency firmware chose, for asking whether a fault
+  // needs the kernel choosing them.
+  if (base::commandLineOption("pstates") == "0") {
+    base::logInfo("pstates=0: processors keep the frequency firmware left them at.");
+    return;
+  }
+
   unsigned given = 0;
   std::string summary;
   uint32_t limit = 0;
