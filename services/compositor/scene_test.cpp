@@ -212,7 +212,7 @@ void dropHint() {
   (void)scene.composite();
   auto before = screen.pixels;
 
-  scene.hint({10, 5, 20, 20});
+  scene.hint({10, 5, 20, 20}, 0);
   check("a hint damages its area", scene.dirty());
   (void)scene.composite();
   check("its edge is the selection color", screen.at(10, 5) == kSelection);
@@ -221,15 +221,165 @@ void dropHint() {
   check("inside, the window shows through it", inside != kRed && inside != kSelection);
   check("and nothing outside it changes", screen.at(5, 5) == kRed && screen.at(35, 28) == kRed);
 
-  scene.hint({});
+  scene.hint({}, 0);
   (void)scene.composite();
   check("taking it away restores what was under it", screen.pixels == before);
+}
+
+// Effect damage must produce the same pixels as drawing the entire screen, including shadows
+// outside frames, uncovered popup rows, and interrupted hints. A raster canvas exercises that
+// scene contract on the build machine; enabling effects here does not select a live CPU backend.
+void effectsDamage() {
+  using Surface = desktop::compositor::Scene::Surface;
+  for (uint32_t scale : {120u, 180u, 240u}) {
+    Picture incremental(220, 180, kNothing), reference(220, 180, kNothing);
+    Picture background(220, 180, kBlue), popup(65, 75, kRed), floating(60, 50, kGreen);
+    TestScene partial, complete;
+    partial.attach(incremental.asOutput(scale));
+    complete.attach(reference.asOutput(scale));
+    auto both = [&](auto action) {
+      action(partial);
+      action(complete);
+    };
+    auto compare = [&] {
+      complete.damage({0, 0, reference.width, reference.height});
+      (void)partial.composite();
+      (void)complete.composite();
+      check("effect damage matches full composition", incremental.pixels == reference.pixels);
+    };
+    both([&](TestScene &scene) {
+      scene.setEffects(true);
+      scene.place(1, {0, 0, 220, 180}, {0, 0, 220, 180});
+      scene.show(1, background.asBuffer(scale));
+      scene.place(2, {25, 25, 60, 50}, {25, 25, 60, 50}, Surface::kFloating);
+      scene.show(2, floating.asBuffer(scale));
+    });
+    compare();
+    check("a floating shadow reaches outside its frame", incremental.at(87, 60) != kBlue);
+    check("a floating surface stays opaque", incremental.at(50, 50) == kGreen);
+    floating.put(10, 10, kNothing);
+    both([](TestScene &scene) { scene.damageWindow(2, {10, 10, 1, 1}); });
+    compare();
+    check("content-only damage redraws without changing the shadow",
+          incremental.at(35, 35) == kNothing);
+
+    both([&](TestScene &scene) {
+      scene.place(3, {45, 10, 65, 75}, {45, 10, 65, 75}, Surface::kPopup);
+      check("a popup waits for its buffer before animating", !scene.animating());
+      scene.show(3, popup.asBuffer(scale));
+      scene.advance(1'000'000);
+    });
+    compare();
+    check("unrevealed popup rows leave the lower window visible", incremental.at(60, 40) == kGreen);
+    check("a popup's first frame schedules animation", partial.animating());
+    both([](TestScene &scene) { scene.advance(1'050'000); });
+    compare();
+    check("the popup reveals from the top", incremental.at(60, 12) == kRed);
+    auto below = incremental.at(60, 84);
+    check("the popup's lower rows still show what is beneath",
+          (below & 0xffff00) == 0 && (below & 0xff) > 0);
+
+    // Moving a partially revealed popup at a screen edge exercises clipped shadow damage.
+    both([](TestScene &scene) {
+      scene.place(3, {0, 0, 65, 75}, {0, 0, 65, 75}, Surface::kPopup);
+      scene.advance(1'080'000);
+    });
+    compare();
+    both([](TestScene &scene) { scene.forget(3); });
+    compare();
+    check("closing during a reveal cancels it", !partial.animating());
+
+    both([](TestScene &scene) {
+      scene.place(2, {120, 115, 60, 50}, {120, 115, 60, 50}, Surface::kFloating);
+    });
+    compare();
+    check("moving restores the old shadow", incremental.at(87, 60) == kBlue);
+    both([](TestScene &scene) { scene.hint({20, 20, 75, 110}, 2'000'000); });
+    both([](TestScene &scene) { scene.advance(2'000'000); });
+    compare();
+    both([](TestScene &scene) { scene.advance(2'060'000); });
+    compare();
+    both([](TestScene &scene) { scene.hint({110, 40, 100, 80}, 2'065'000); });
+    both([](TestScene &scene) { scene.advance(2'065'000); });
+    compare();
+    both([](TestScene &scene) { scene.advance(2'110'000); });
+    compare();
+    both([](TestScene &scene) { scene.hint({10, 80, 85, 90}, 2'115'000); });
+    both([](TestScene &scene) { scene.advance(2'115'000); });
+    compare();
+    both([](TestScene &scene) { scene.advance(2'240'000); });
+    compare();
+    check("a settled hint stops scheduling frames", !partial.animating());
+    both([](TestScene &scene) { scene.hint({}, 2'250'000); });
+    compare();
+    check("a drop removes the hint immediately", !partial.animating());
+
+    both([&](TestScene &scene) {
+      scene.place(3, {45, 10, 65, 75}, {45, 10, 65, 75}, Surface::kPopup);
+      scene.show(3, popup.asBuffer(scale));
+      scene.advance(3'000'000);
+      scene.hint({5, 5, 40, 40}, 3'000'000);
+      scene.setEffects(false);
+    });
+    compare();
+    check("CPU fallback cancels every transition", !partial.animating());
+    check("CPU fallback shows the complete popup", incremental.at(60, 84) == kRed);
+    check("CPU fallback removes the floating shadow", incremental.at(182, 150) == kBlue);
+    both([](TestScene &scene) { scene.hint({}, 3'010'000); });
+    compare();
+    auto pixels = incremental.pixels;
+    partial.advance(4'000'000);
+    check("CPU effects perform no animation work", !partial.dirty());
+    (void)partial.composite();
+    check("idle scene pixels remain unchanged", incremental.pixels == pixels);
+
+    both([&](TestScene &scene) {
+      scene.setEffects(true);
+      scene.forget(3);
+      scene.place(3, {45, 10, 65, 75}, {45, 10, 65, 75}, Surface::kPopup);
+      scene.show(3, popup.asBuffer(scale));
+      scene.advance(5'000'000);
+      scene.advance(5'140'000);
+    });
+    compare();
+    check("a completed reveal stops scheduling frames", !partial.animating());
+    check("a completed reveal shows all rows", incremental.at(60, 84) == kRed);
+    both([](TestScene &scene) {
+      scene.place(2, {120, 115, 60, 50}, {120, 115, 60, 50}, Surface::kFlat);
+    });
+    compare();
+    check("putting a surface in a tile removes its shadow", incremental.at(182, 150) == kBlue);
+
+    // A floating drop target can follow every pointer report. Retarget several times between
+    // frames, then check that the outline has traveled instead of restarting at the first target.
+    both([](TestScene &scene) {
+      scene.hint({10, 10, 40, 40}, 6'000'000);
+      scene.advance(6'120'000);
+    });
+    compare();
+    auto beforeMotion = incremental.pixels;
+    for (uint64_t step = 1; step <= 8; ++step) {
+      both([&](TestScene &scene) {
+        scene.hint({static_cast<uint32_t>(10 + step * 15), 10, 40, 40}, 6'120'000 + step * 4'000);
+      });
+      if (step % 4 == 0) {
+        both([&](TestScene &scene) { scene.advance(6'120'000 + step * 4'000); });
+        compare();
+      }
+    }
+    check("a continuously retargeted hint moves", incremental.pixels != beforeMotion);
+    check("the outline leaves its first target", incremental.at(10, 10) == kBlue);
+    both([](TestScene &scene) { scene.hint({}, 6'155'000); });
+    compare();
+    check("canceling continuous motion stops animation", !partial.animating());
+  }
 }
 
 int main() {
   scaledDamage();
   smoothResampling();
   dropHint();
+  effectsDamage();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;

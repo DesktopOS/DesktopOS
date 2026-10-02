@@ -84,6 +84,39 @@ display took about 70 ms in `graphitepresent`), and window buffers count against
 context's quota. A client that changes its buffer while it is sampled garbles only its own
 window, as on the CPU path.
 
+### GPU desktop effects
+
+The GPU backend enables [Scene's effects](compositor/scene.h). Floating windows, including
+dialogs, and overlays cast a faint broad shadow and a smaller contact shadow. Tiled windows
+and the panel cast none. Shadow sizes follow the display scale, and damage includes their
+pixels outside the frame when a surface moves, changes order, becomes tiled or closes.
+
+An overlay reveals downward from its granted rectangle's top edge over 140 ms, starting
+with its first committed buffer. This anchors the Shell's power and brightness popups
+below their panel controls without scaling their text. The reveal clips painting only:
+configuration, hit testing and input use the granted rectangle throughout. Closing removes
+the popup immediately, including during its reveal; there is no closing animation or
+retained buffer after the window departs. Other overlay anchors and reveal directions
+are not represented by the window protocol.
+
+The placement hint fades in at its first target and eases between subsequent targets over
+120 ms. Changing target samples the previous transition at the input event's monotonic time
+and starts from there, so even targets that follow continuous pointer reports keep moving.
+Its rule and fill share the fade, and dropping or canceling removes the hint immediately.
+
+The Scene samples transitions from monotonic time before drawing each paced GPU pass, and
+samples hint motion when its target changes.
+Active transitions request subsequent passes through the existing presentation queue and
+pacing timer; there is no effects timer or continuous redraw after they settle. Drawing
+stops while the display is dark, and an elapsed transition finishes on the next lit pass.
+Reattaching the Scene for mode, scale or appearance changes finishes transitions at their
+target geometry. Effects neither redraw client buffers nor change their release contract.
+
+CPU composition disables all three effects: no shadow filters, popup reveals or hint
+transitions. Popups and hints appear immediately. Falling back from the GPU cancels the
+transitions, removes the shadows and redraws with the CPU backend. This also applies to
+`composition=cpu` and the CPU compositor in QEMU, even when Vulkan is available offscreen.
+
 ### Sharing the screen
 
 Other programs can change what the screen shows: a `Display.flush` shows the framebuffer, and
@@ -535,6 +568,11 @@ commits, protected releases, repeated configuration changes and shutdown. The
 Console test compares edits made during presentation, scrolling and cursor
 restoration against a full redraw at scales 120, 150, 180 and 240. Host tests
 compare scaled partial composition against full redraws with padded strides.
+The host composition tests also compare incremental effect damage against full redraws
+at scales 120, 180 and 240, including screen-edge shadows, popup reveals, closure during
+a reveal, interrupted hint motion and CPU fallback. These use raster canvases to check
+Scene behavior; the [Graphite test](../apps/testsuite/graphite.cpp) separately compares
+the shadow filters on Vulkan with CPU drawing wherever a Vulkan device is available.
 The demo checks pause, resize and close while presentation is pending in both
 Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.

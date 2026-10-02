@@ -1,9 +1,8 @@
 # Visual style
 
-This is the agreed look for DesktopOS controls and window frames. It is a design: the toolkit
+This is the agreed look for DesktopOS controls and window frames. The toolkit
 ([paint.cpp](paint.cpp)) and the compositor's frames ([frame.cpp](../../services/compositor/frame.cpp))
-still draw an earlier version, and [Implementation gaps](#implementation-gaps) lists what separates
-them.
+draw it; [Implementation gaps](#implementation-gaps) lists the remaining differences.
 
 The starting point is Windows 2000's scheme and metrics, with Office 2000's behaviour under the
 pointer and Encarta 96's scroll bar. Everything is drawn from lines, fills and vector paths, so it
@@ -129,6 +128,11 @@ control at rest, with their titles in `text`.
 
 The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them. The
 tray is a one-unit sink around the battery and clock.
+
+With GPU composition, floating surfaces have soft shadows, panel popups reveal from their
+top edge, and placement hints ease between targets. The frame and control metrics stay fixed.
+See [GPU desktop effects](../../services/windows.md#gpu-desktop-effects) for their timing,
+ownership and CPU behavior.
 
 ## Icons
 

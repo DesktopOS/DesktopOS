@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include "frame.h"
+#include "include/core/SkImageFilter.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -35,6 +36,19 @@ struct Buffer {
 // rules serve any canvas.
 class Scene {
 public:
+  // Only surfaces above the tiled desktop cast shadows. Popups also reveal from their top edge
+  // when their first buffer arrives. Geometry and input remain at their granted position.
+  enum class Surface { kFlat, kFloating, kPopup };
+
+  // Effects are enabled only by the GPU backend. Turning them off finishes transitions and
+  // redraws the screen without shadows; no animation work remains on the CPU path.
+  void setEffects(bool enabled);
+
+  // Samples active transitions at a monotonic time in microseconds, damaging their old and new
+  // pixels. The caller schedules another paced pass while animating(), without an idle timer.
+  void advance(uint64_t now);
+  bool animating() const;
+
   // Past this many rectangles, damage collapses to their bounding rectangle. Over-copying is
   // cheaper than an unbounded list with a flush per entry.
   static constexpr size_t kMaximumDamage = 16;
@@ -57,7 +71,8 @@ public:
   // Adds a window on top, or moves an existing one. Both rectangles are in output pixels: `frame`
   // is the whole window including chrome, and `content` is where the client's buffer goes.
   // Identical rectangles mean an undecorated window.
-  void place(uint32_t window, const Rectangle &frame, const Rectangle &content);
+  void place(uint32_t window, const Rectangle &frame, const Rectangle &content,
+             Surface surface = Surface::kFlat);
   void forget(uint32_t window);
 
   // Moves a window to the top of the stack.
@@ -84,7 +99,8 @@ public:
 
   // Whether a buffer committed at another scale than the output's is resampled with linear
   // filtering, rather than taking the nearest pixel. Linear is smoother but costs a filter per
-  // pixel, which is free on the GPU and slow on the CPU, so the Screen turns it on only there.
+  // pixel. The GPU uses hardware texture filtering; the CPU would filter in software, so the
+  // Screen turns it on only for GPU composition.
   // Every resampled window is damaged when this changes. An outdated buffer is drawn unscaled
   // either way.
   void setSmoothResampling(bool smooth);
@@ -104,9 +120,12 @@ public:
   std::vector<Rectangle> composite(SkCanvas &canvas);
 
   // Where a dragged window would land, in output pixels: the selection color, translucent, inside a
-  // two-unit rule of it, over the windows and under the cursor. Empty draws nothing. The old and
-  // new areas are both damaged.
-  void hint(const Rectangle &area);
+  // two-unit rule of it, over the windows and under the cursor. With effects it eases between
+  // targets over 120 ms and fades in at the first target. Empty removes it immediately, so no
+  // hint remains after a drop. `now` is monotonic time in microseconds; retargeting samples the
+  // previous transition at that time so continuous pointer reports cannot stall it. hint()
+  // returns the target rather than the animated rectangle.
+  void hint(const Rectangle &area, uint64_t now);
   const Rectangle &hint() const { return hint_; }
 
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
@@ -142,6 +161,10 @@ private:
     uint32_t fittedWidth = 0;
     uint32_t fittedHeight = 0;
 
+    Surface surface = Surface::kFlat;
+    float reveal = 1;
+    std::optional<uint64_t> revealStart;
+
     bool decorated() const { return frame != where; }
     bool outdated() const { return fittedWidth != where.width || fittedHeight != where.height; }
 
@@ -161,6 +184,12 @@ private:
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
   void drawHint(SkCanvas &canvas, const Rectangle &what);
+  void advanceHint(uint64_t now);
+  void drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what);
+  void prepareShadows();
+  Rectangle visible(const Window &window) const;
+  Rectangle footprint(const Window &window) const;
+  Rectangle shadowBounds(const Rectangle &area) const;
 
   // How many pixels one logical unit of the cursor becomes. The cursor has a physical size, like a
   // glyph, so it follows the output scale, and it is not rounded, since the arrow is a path.
@@ -190,6 +219,12 @@ private:
 
   // Where a dragged window would land, and the color it is shown in. See hint().
   Rectangle hint_;
+  Rectangle hintDrawn_;
+  Rectangle hintFrom_;
+  float hintAlpha_ = 1;
+  float hintFromAlpha_ = 1;
+  bool hintMoving_ = false;
+  std::optional<uint64_t> hintStart_;
   uint32_t selection_ = ui::Colors{}.selection;
 
   int32_t cursorX_ = 0;
@@ -197,5 +232,8 @@ private:
   bool cursorShown_ = false;
 
   bool smoothResampling_ = false;
+  bool effects_ = false;
+  sk_sp<SkImageFilter> contactShadow_;
+  sk_sp<SkImageFilter> ambientShadow_;
 };
 } // namespace desktop::compositor

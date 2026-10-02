@@ -14,6 +14,7 @@
 #include "include/core/SkPath.h"
 #include "include/core/SkPathBuilder.h"
 #include "include/effects/SkGradient.h"
+#include "include/effects/SkImageFilters.h"
 #include "include/gpu/graphite/Image.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
@@ -35,10 +36,17 @@ uint64_t microsecondsSince(const timespec &from) {
          static_cast<uint64_t>((now.tv_nsec - from.tv_nsec) / 1000);
 }
 
-// Fills, an anti-aliased circle and stroke, a gradient and a translucent rotated rectangle: the
-// kinds of drawing the UI does, each taking a different Graphite pipeline.
+// Fills, compositor shadows, an anti-aliased circle and stroke, a gradient and a translucent
+// rotated rectangle: the kinds of drawing the UI does, each taking a different Graphite pipeline.
 void drawScene(SkCanvas &canvas) {
   canvas.clear(SK_ColorWHITE);
+
+  SkPaint shadow;
+  shadow.setColor(SK_ColorBLACK);
+  shadow.setImageFilter(SkImageFilters::DropShadowOnly(0, 3, 4, 4, 0x24000000, nullptr));
+  canvas.drawRect(SkRect::MakeLTRB(10, 10, 100, 70), shadow);
+  shadow.setImageFilter(SkImageFilters::DropShadowOnly(0, 1, 1, 1, 0x30000000, nullptr));
+  canvas.drawRect(SkRect::MakeLTRB(10, 10, 100, 70), shadow);
 
   SkPaint solid;
   solid.setColor(SkColorSetRGB(0x20, 0x40, 0xc0));
@@ -151,6 +159,16 @@ int testGraphite(bool accelerated) {
       base::logError("Graphite: too many pixels differ from the CPU drawing.");
     }
     failures += !inside || (differing > kSize * kSize * kEdgeFraction);
+    // A missing image-filter pipeline must not silently turn off shadows on an otherwise valid
+    // Vulkan context. This point is beneath the blue rectangle and outside every other shape.
+    auto shadow = 72 * kSize + 50;
+    auto shadowDifference =
+        std::abs(static_cast<int>(gpu[shadow] & 0xff) - static_cast<int>(cpu[shadow] & 0xff));
+    if (gpu[shadow] == SK_ColorWHITE || shadowDifference > kEdgeTolerance) {
+      base::logError("Graphite: a compositor shadow is %08x on the GPU and %08x on the CPU.",
+                     gpu[shadow], cpu[shadow]);
+      ++failures;
+    }
   };
 
   auto pixels = SkPixmap(info, gpu.data(), kSize * sizeof(uint32_t));
@@ -172,6 +190,26 @@ int testGraphite(bool accelerated) {
       return 1;
     }
     compare(frame, microsecondsSince(start));
+  }
+
+  // Damage clips through the shadow as well as its source rectangle. Filtering must draw the
+  // same result in separate pieces as it does in one pass, without seams at clip boundaries.
+  {
+    clock_gettime(CLOCK_MONOTONIC, &start);
+    auto clipped = SkSurfaces::RenderTarget(recorder.get(), info);
+    if (!clipped) {
+      return failures + 1;
+    }
+    auto &canvas = *clipped->getCanvas();
+    for (int x = 0; x < kSize; x += 32) {
+      SkAutoCanvasRestore restore(&canvas, true);
+      canvas.clipRect(SkRect::MakeXYWH(x, 0, 32, kSize));
+      drawScene(canvas);
+    }
+    if (!context->readPixels(*recorder, *clipped, pixels)) {
+      return failures + 1;
+    }
+    compare("separate damage clips drawn and read back", microsecondsSince(start));
   }
 
   // Then a run of frames submitted without waiting, so each is queued while the GPU works on the

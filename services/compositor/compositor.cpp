@@ -1190,9 +1190,12 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     }
 
     if (!gesture.dropped) {
-      scene_.hint(hint.empty() ? Rectangle{} : onScreen(hint));
+      auto target = hint.empty() ? Rectangle{} : onScreen(hint);
+      if (target != scene_.hint()) {
+        scene_.hint(target, onGpu() && !target.empty() ? monotonicNow() : 0);
+      }
     } else {
-      scene_.hint({});
+      scene_.hint({}, 0);
       if (!floating && drop.floats) {
         toFloating(gesture.window, hint);
       } else if (drop.beside && (!floating || (drop.into && !isDialog(gesture.window)))) {
@@ -1491,7 +1494,10 @@ void Screen::arrange(uint32_t successor) {
       continue;
     }
 
-    scene_.place(identifier, frame, content);
+    auto surface = overlayFor(identifier)           ? Scene::Surface::kPopup
+                   : !tiled && identifier != panel_ ? Scene::Surface::kFloating
+                                                    : Scene::Surface::kFlat;
+    scene_.place(identifier, frame, content, surface);
     auto tabs = tiled ? layout_.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
@@ -1725,9 +1731,10 @@ void Screen::chooseBackend() {
   }
   executor_.spawn(watchPresents());
 
-  // A window committed at another scale is resampled with linear filtering, which costs the GPU
-  // nothing extra. The CPU path keeps the nearest pixel, since filtering there is slow.
+  // A window committed at another scale uses hardware linear texture filtering on the GPU.
+  // The CPU path keeps the nearest pixel rather than filtering it in software.
   scene_.setSmoothResampling(true);
+  scene_.setEffects(true);
   desktop::base::logInfo("Composing on the GPU: %s.", gpu_->deviceName().c_str());
 }
 
@@ -1754,6 +1761,7 @@ const sk_sp<SkImage> &Screen::drawn(const desktop::compositor::WindowMemory &mem
 void Screen::stopGpu(const std::string &why) {
   desktop::base::logWarning("Composing on the CPU from now on: %s.", why.c_str());
   gpu_->close();
+  scene_.setEffects(false);
   scene_.setSmoothResampling(false);
   for (auto &entry : windows_) {
     entry.service->reshow();
@@ -1797,7 +1805,7 @@ void Screen::wake() {
   // Drawing on the GPU waits for the queued present to be shown, which wakes this again, and then
   // for the Pacing. A pass that draws nothing answers its commits, and one while the display is
   // dark draws nothing, so neither waits.
-  if (onGpu() && !dark_ && scene_.dirty()) {
+  if (onGpu() && !dark_ && (scene_.dirty() || scene_.animating())) {
     if (paced_ || !presentsQueued_.empty()) {
       return;
     }
@@ -1884,6 +1892,9 @@ desktop::base::Task Screen::present() {
     auto began = monotonicNow();
     std::vector<Rectangle> rectangles;
     auto gpu = onGpu();
+    if (gpu && !dark_) {
+      scene_.advance(began);
+    }
     if (gpu && !dark_ && scene_.dirty()) {
       // Drawn only with something to draw and an image to draw it on, since every image acquired
       // must be presented, and never while the display is dark. With every image shown or queued,
@@ -1988,7 +1999,7 @@ desktop::base::Task Screen::present() {
   // Reaping reveals what a departed window was covering. On the GPU while the display is dark or
   // every image is in use, the damage waits for the unblank or a present instead, or this would
   // start pass after pass.
-  if (scene_.dirty() && !(onGpu() && (dark_ || awaitingImage_))) {
+  if ((scene_.dirty() || scene_.animating()) && !(onGpu() && (dark_ || awaitingImage_))) {
     wake();
   }
 }
@@ -2222,7 +2233,7 @@ desktop::base::Task Screen::setBlank(bool blanked) {
     // What was damaged while the display was dark is drawn now that it can be shown.
     if (!blanked) {
       dark_ = false;
-      if (scene_.dirty()) {
+      if (scene_.dirty() || scene_.animating()) {
         wake();
       }
     }

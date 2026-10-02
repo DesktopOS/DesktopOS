@@ -8,10 +8,146 @@
 #include "scene.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkRegion.h"
+#include "include/effects/SkImageFilters.h"
 #include <algorithm>
 #include <cmath>
 
 namespace desktop::compositor {
+namespace {
+constexpr uint64_t kRevealDuration = 140'000;
+constexpr uint64_t kHintDuration = 120'000;
+
+float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) {
+  if (!start) {
+    start = now;
+  }
+  auto elapsed = now >= *start ? now - *start : 0;
+  auto t = std::min(1.0f, static_cast<float>(elapsed) / duration);
+  return 1 - (1 - t) * (1 - t) * (1 - t);
+}
+
+Rectangle interpolate(const Rectangle &from, const Rectangle &to, float t) {
+  auto between = [t](uint32_t a, uint32_t b) {
+    return static_cast<uint32_t>(
+        std::lround(static_cast<double>(a) + (static_cast<double>(b) - a) * t));
+  };
+  auto left = between(from.x, to.x), top = between(from.y, to.y);
+  auto right = between(from.right(), to.right()), bottom = between(from.bottom(), to.bottom());
+  return {left, top, right - left, bottom - top};
+}
+} // namespace
+
+void Scene::setEffects(bool enabled) {
+  if (effects_ == enabled) {
+    return;
+  }
+  effects_ = enabled;
+  prepareShadows();
+  for (auto &window : windows_) {
+    window.reveal = 1;
+    window.revealStart.reset();
+  }
+  hintDrawn_ = hint_;
+  hintAlpha_ = 1;
+  hintMoving_ = false;
+  hintStart_.reset();
+  damage({0, 0, output_.width, output_.height});
+}
+
+bool Scene::animating() const {
+  return effects_ && (hintMoving_ || std::ranges::any_of(windows_, [](const Window &window) {
+                        return window.shown() && window.reveal < 1;
+                      }));
+}
+
+void Scene::advance(uint64_t now) {
+  if (!effects_) {
+    return;
+  }
+  for (auto &window : windows_) {
+    if (!window.shown() || window.reveal == 1) {
+      continue;
+    }
+    damage(footprint(window));
+    window.reveal = progress(now, window.revealStart, kRevealDuration);
+    damage(footprint(window));
+    if (window.reveal == 1) {
+      window.revealStart.reset();
+    }
+  }
+  advanceHint(now);
+}
+
+void Scene::advanceHint(uint64_t now) {
+  if (hintMoving_) {
+    damage(hintDrawn_);
+    auto t = progress(now, hintStart_, kHintDuration);
+    hintDrawn_ = interpolate(hintFrom_, hint_, t);
+    hintAlpha_ = hintFromAlpha_ + (1 - hintFromAlpha_) * t;
+    damage(hintDrawn_);
+    if (t == 1) {
+      hintMoving_ = false;
+      hintStart_.reset();
+    }
+  }
+}
+
+Rectangle Scene::visible(const Window &window) const {
+  auto area = window.frame;
+  if (window.reveal < 1) {
+    area.height = static_cast<uint32_t>(std::ceil(area.height * window.reveal));
+  }
+  return area;
+}
+
+Rectangle Scene::shadowBounds(const Rectangle &area) const {
+  if (area.empty()) {
+    return {};
+  }
+  // The broad shadow is offset three units down with sigma four. Sixteen units include its
+  // three-sigma support and offset, rounded outward and held inside the screen.
+  auto margin = pixelsFor(16, output_.scale);
+  auto left = area.x > margin ? area.x - margin : 0;
+  auto top = area.y > margin ? area.y - margin : 0;
+  auto right = std::min(uint64_t{output_.width}, uint64_t{area.right()} + margin);
+  auto bottom = std::min(uint64_t{output_.height}, uint64_t{area.bottom()} + margin);
+  if (right <= left || bottom <= top) {
+    return {};
+  }
+  return {left, top, static_cast<uint32_t>(right - left), static_cast<uint32_t>(bottom - top)};
+}
+
+Rectangle Scene::footprint(const Window &window) const {
+  auto area = visible(window);
+  return effects_ && window.surface != Surface::kFlat ? shadowBounds(area) : area;
+}
+
+void Scene::drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what) {
+  // A content-only redraw would cover every shadow pixel drawn inside the opaque surface.
+  // Skip the filters entirely there, so typing in a floating Console does not blur its frame.
+  if (area.empty() || area.holds(what)) {
+    return;
+  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(what));
+  SkPaint paint;
+  paint.setColor(SK_ColorBLACK);
+  for (const auto &filter : {ambientShadow_, contactShadow_}) {
+    paint.setImageFilter(filter);
+    canvas.drawRect(drawing::rectangle(area), paint);
+  }
+}
+
+void Scene::prepareShadows() {
+  contactShadow_.reset();
+  ambientShadow_.reset();
+  if (effects_) {
+    auto factor = cursorFactor();
+    contactShadow_ = SkImageFilters::DropShadowOnly(0, factor, factor, factor, 0x30000000, nullptr);
+    ambientShadow_ =
+        SkImageFilters::DropShadowOnly(0, 3 * factor, 4 * factor, 4 * factor, 0x24000000, nullptr);
+  }
+}
 
 void Scene::attach(const Output &output, desktop::font::Face *title, const drawing::Icons *window,
                    const ui::Colors &colors) {
@@ -21,6 +157,17 @@ void Scene::attach(const Output &output, desktop::font::Face *title, const drawi
   background_ = colors.desktop;
   face_ = colors.face;
   selection_ = colors.selection;
+  prepareShadows();
+  // A mode, scale or appearance change redraws at the granted geometry, without replaying an
+  // entrance or interpolating hint rectangles from another coordinate space.
+  for (auto &existing : windows_) {
+    existing.reveal = 1;
+    existing.revealStart.reset();
+  }
+  hintDrawn_ = hint_;
+  hintAlpha_ = 1;
+  hintMoving_ = false;
+  hintStart_.reset();
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
@@ -35,23 +182,30 @@ Scene::Window *Scene::find(uint32_t window) {
   return nullptr;
 }
 
-void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content) {
+void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content,
+                  Surface surface) {
   auto *existing = find(window);
   if (existing == nullptr) {
     windows_.push_back(Window{window, frame, content, {}, {}});
-    damage(frame);
+    windows_.back().surface = surface;
+    damage(footprint(windows_.back()));
     return;
   }
 
-  if (existing->frame == frame && existing->where == content) {
+  if (existing->frame == frame && existing->where == content && existing->surface == surface) {
     return;
   }
 
   // Both, since the pixels it vacated changed as much as those it now covers.
-  damage(existing->frame);
+  damage(footprint(*existing));
   existing->frame = frame;
   existing->where = content;
-  damage(frame);
+  existing->surface = surface;
+  if (frame.empty() || surface != Surface::kPopup) {
+    existing->reveal = 1;
+    existing->revealStart.reset();
+  }
+  damage(footprint(*existing));
 }
 
 void Scene::raise(uint32_t window) {
@@ -68,7 +222,7 @@ void Scene::raise(uint32_t window) {
     // order. What it now covers must be redrawn.
     auto moved = std::move(*entry);
     windows_.erase(entry);
-    damage(moved.frame);
+    damage(footprint(moved));
     windows_.push_back(std::move(moved));
     return;
   }
@@ -95,7 +249,7 @@ void Scene::forget(uint32_t window) {
       continue;
     }
 
-    damage(entry->frame);
+    damage(footprint(*entry));
     windows_.erase(entry);
     return;
   }
@@ -120,6 +274,10 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   existing->buffer = buffer;
   existing->fittedWidth = existing->where.width;
   existing->fittedHeight = existing->where.height;
+  if (!drawn && existing->shown() && effects_ && existing->surface == Surface::kPopup) {
+    existing->reveal = 0;
+    existing->revealStart.reset();
+  }
 
   // Whatever an outdated buffer left uncovered or cropped must now be drawn by the client, and a
   // commit's damage only reports changes since its previous frame.
@@ -128,7 +286,7 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   }
 
   if (existing->shown() != drawn) {
-    damage(existing->frame);
+    damage(footprint(*existing));
   }
 }
 
@@ -311,14 +469,26 @@ void Scene::setCursor(std::optional<drawing::Icon> icon) {
   damage(cursor());
 }
 
-void Scene::hint(const Rectangle &area) {
+void Scene::hint(const Rectangle &area, uint64_t now) {
   if (area == hint_) {
     return;
   }
 
-  damage(hint_);
+  if (!area.empty()) {
+    advanceHint(now);
+  }
+  damage(hintDrawn_);
+  auto first = hint_.empty();
   hint_ = area;
-  damage(hint_);
+  hintStart_ = now;
+  hintMoving_ = effects_ && !area.empty();
+  if (!hintMoving_ || first) {
+    hintDrawn_ = area;
+    hintAlpha_ = hintMoving_ ? 0 : 1;
+  }
+  hintFrom_ = hintDrawn_;
+  hintFromAlpha_ = hintAlpha_;
+  damage(hintDrawn_);
 }
 
 void Scene::drawHint(SkCanvas &canvas, const Rectangle &what) {
@@ -327,21 +497,23 @@ void Scene::drawHint(SkCanvas &canvas, const Rectangle &what) {
 
   // A quarter opaque, so the windows it would displace still show through.
   SkPaint fill;
-  fill.setColor(SkColorSetA(drawing::opaque(selection_), 0x40));
-  canvas.drawRect(drawing::rectangle(hint_), fill);
+  fill.setColor(
+      SkColorSetA(drawing::opaque(selection_), static_cast<U8CPU>(std::lround(0x40 * hintAlpha_))));
+  canvas.drawRect(drawing::rectangle(hintDrawn_), fill);
 
   auto rule = std::max(1u, pixelsFor(2, output_.scale));
-  if (hint_.width <= 2 * rule || hint_.height <= 2 * rule) {
+  if (hintDrawn_.width <= 2 * rule || hintDrawn_.height <= 2 * rule) {
     return;
   }
 
   SkPaint edge;
-  edge.setColor(drawing::opaque(selection_));
+  edge.setColor(
+      SkColorSetA(drawing::opaque(selection_), static_cast<U8CPU>(std::lround(0xff * hintAlpha_))));
   const Rectangle sides[] = {
-      {hint_.x, hint_.y, hint_.width, rule},
-      {hint_.x, hint_.bottom() - rule, hint_.width, rule},
-      {hint_.x, hint_.y + rule, rule, hint_.height - 2 * rule},
-      {hint_.right() - rule, hint_.y + rule, rule, hint_.height - 2 * rule},
+      {hintDrawn_.x, hintDrawn_.y, hintDrawn_.width, rule},
+      {hintDrawn_.x, hintDrawn_.bottom() - rule, hintDrawn_.width, rule},
+      {hintDrawn_.x, hintDrawn_.y + rule, rule, hintDrawn_.height - 2 * rule},
+      {hintDrawn_.right() - rule, hintDrawn_.y + rule, rule, hintDrawn_.height - 2 * rule},
   };
   for (const auto &side : sides) {
     canvas.drawRect(drawing::rectangle(side), edge);
@@ -394,25 +566,24 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
 
     for (size_t index = windows_.size(); index > 0; --index) {
       const auto &window = windows_[index - 1];
-      if (window.shown() && window.frame.holds(what)) {
+      if (window.shown() && visible(window).holds(what)) {
         from = index - 1;
         background = false;
         break;
       }
     }
 
-    // Only where no window is: a shown window's chrome and content cover its whole frame opaquely,
-    // so background filled under one would be drawn over.
+    // Only where no visible window is: a popup's unrevealed part does not cover the background.
     if (background) {
       SkRegion uncovered(
           SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
                             static_cast<int32_t>(what.width), static_cast<int32_t>(what.height)));
       for (const auto &window : windows_) {
         if (window.shown()) {
-          uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(window.frame.x),
-                                         static_cast<int32_t>(window.frame.y),
-                                         static_cast<int32_t>(window.frame.width),
-                                         static_cast<int32_t>(window.frame.height)),
+          auto area = visible(window);
+          uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
+                                         static_cast<int32_t>(area.width),
+                                         static_cast<int32_t>(area.height)),
                        SkRegion::kDifference_Op);
         }
       }
@@ -428,14 +599,21 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
         continue;
       }
 
-      auto part = window.frame.meet(what);
+      auto area = visible(window);
+      if (effects_ && window.surface != Surface::kFlat) {
+        auto shadow = shadowBounds(area).meet(what);
+        if (!shadow.empty()) {
+          drawShadow(canvas, area, shadow);
+        }
+      }
+      auto part = area.meet(what);
       if (!part.empty()) {
         draw(canvas, window, part);
       }
     }
 
-    if (!hint_.empty()) {
-      auto part = hint_.meet(what);
+    if (!hintDrawn_.empty()) {
+      auto part = hintDrawn_.meet(what);
       if (!part.empty()) {
         drawHint(canvas, part);
       }

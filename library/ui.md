@@ -2,13 +2,15 @@
 
 DesktopOS owns its native UI framework and uses Skia for general drawing. The
 framework owns controls, layout, state, interaction, theme and accessibility;
-Skia supplies drawing. This is the selected direction, including eventual GPU
-rendering. The initial [declarative controls](ui/README.md) and
+Skia supplies drawing. The compositor uses GPU rendering where supported, while clients
+draw on the CPU. The initial [declarative controls](ui/README.md) and
 [Settings preview](../apps/settings/README.md) are implemented.
 
 Presentation leases, the Console migration and the resizable drawing demo are
-implemented. The demo, Console and compositor use the pinned CPU Skia port.
-[Drawing support](drawing/README.md) connects Skia to font resources and CPU surfaces.
+implemented. The demo and Console use the pinned CPU Skia port; the compositor selects
+CPU or Vulkan Graphite through the same scene drawing boundary. See
+[composition backends and effects](../services/windows.md#backends).
+[Drawing support](drawing/README.md) connects Skia to font resources and surfaces.
 See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
 
 A declarative native framework can deliver useful DesktopOS applications before
@@ -59,7 +61,7 @@ contracts rather than adding a separate display path for each toolkit.
 | Foundation | Native toolkit use | Later Chromium/Electron use |
 |---|---|---|
 | Surfaces and presentation | Render a window and submit damaged regions; pace updates and retire buffers. | Ozone/Viz software output initially; GPU-backed presentation later. |
-| Window roles and state | Tiled windows, the desktop panel and client-placed overlays exist; modal dialogs as a compositor concept, minimize/maximize and client-selected cursors do not. | BrowserWindow integration, menus, tooltips and browser popups. |
+| Window roles and state | Tiled stacks, floating windows, focus mode, the desktop panel, client-placed overlays, parent-modal dialogs and client-selected cursors exist; there are no minimize/maximize buttons. | BrowserWindow integration, menus, tooltips and browser popups. |
 | Input and text composition | Pointer capture, keyboard navigation, layout-aware text, IME composition, selection and caret geometry. | Chromium event and input-method adapters. |
 | Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | Typed data exchange between applications. | Browser clipboard and drag adapters with permission policy. |
@@ -125,32 +127,28 @@ configuration may differ. Keep Skia-specific objects out of public service
 protocols. Sharing pixel/buffer contracts and font resources remains useful even
 when clients ship different rendering libraries.
 
-GPU rendering remains incomplete. The virtio-gpu driver now exposes the
-[native GPU service](../drivers/gpu.md), including Venus capabilities, fenced submission,
-host-visible blob mappings and direct blob scanout. The compositor validates allocation and
-mapping at startup but still draws and presents through the CPU framebuffer. The
-[Mesa Venus ICD](../ports/mesa/README.md) is installed as an optional driver. On the UTM
-runtime, where Vulkan is offscreen only because QEMU on macOS cannot scan out a Vulkan
-image, Skia Graphite draws through it and matches the CPU drawing except at
-anti-aliased edges; see the [drawing library](drawing/README.md#vulkan). Keep scene
-commands independent of CPU pixel mappings and window transport. Scene
+The compositor's [GPU backend](../services/windows.md#backends) draws with Skia Graphite
+and presents through Vulkan on the supported AMD display. Clients draw into shared images
+on the CPU, and the GPU samples them in place. Other displays use CPU composition. The
+[native GPU service](../drivers/gpu.md) also supports Venus through virtio-gpu; Vulkan on
+the UTM runtime is offscreen because QEMU on macOS cannot scan out a Vulkan image. See
+the [drawing library](drawing/README.md#vulkan) for context and image ownership. Scene
 and chrome drawing take a caller-owned `SkCanvas`; the CPU adapters separately
 wrap pixels and complete drawing synchronously before presentation. See
 [drawing ownership](drawing/README.md). A picture recorder can also consume the scene without providing pixel storage. Host tests
 verify playback after destroying the scene's glyph cache and FreeType faces.
 This validates retained image ownership, not GPU synchronization.
 
-The Vulkan drawing backend must own its device/context and render resources, record
-commands without requiring CPU pixel access, and transfer a render-completion
+GPU drawing inside clients remains a proposal. That backend must own its device/context
+and render resources, record commands without requiring CPU pixel access, and transfer a render-completion
 fence with the submitted buffer. The compositor must wait before sampling it and
 return a release fence before reuse or retirement. Buffer import/export must
 specify format, planes, stride/modifiers and access rights; configuration
 generations and damage still apply. Native contexts terminate their resources when their
-channels close, and mapped aperture views are revoked before reuse. Clients draw on the CPU
-into window images that the compositor's [GPU backend](../services/windows.md#backends)
-samples in place; a client drawing with the GPU, and the fences between processes that needs,
-are not implemented. Keep GPU details out of layout and control state; avoid a synchronous
-readback or full-frame CPU copy as the default accelerated presentation path.
+channels close, and mapped aperture views are revoked before reuse. Client GPU drawing
+and its fences between processes are not implemented. Keep GPU details out of layout
+and control state; avoid a synchronous readback or full-frame CPU copy as the default
+accelerated presentation path.
 
 The current text adapter keeps owned immutable copies of FreeType masks.
 A deferred GPU text path must retain uploaded glyph resources until commands
@@ -193,8 +191,8 @@ be a separate application framework, not support for existing Electron apps.
 The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
 resizing, clipping and paced updates through Skia. The Console and compositor
 use the same drawing engine. Settings exercises the first declarative controls.
-Text composition, richer layout, an accessibility service and accelerated
-presentation remain future work.
+Text composition, richer layout, an accessibility service and GPU drawing inside clients
+remain future work.
 
 The next increments are proposals:
 
