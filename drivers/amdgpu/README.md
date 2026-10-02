@@ -296,9 +296,16 @@ The driver permits it again once no graphics-core register has been touched for
 hardware: before turning on the CP's idle signals, the driver switches the graphics
 ring from its write pointer register to its doorbell (`Graphics::useDoorbell`,
 offset `0x458` as amdgpu uses), since the RLC gates the CP once it sees it idle and a
-gated CP misses register writes. The driver logs whether
-the engine was off 50 ms after the first `AllowGfxOff`. Later it logs the first
-time a wake finds the engine had been off. If 50 wakes in a row find it on, it logs
+gated CP misses register writes. For 10 s after the first
+`AllowGfxOff` the driver reads `PWR_MISC_CNTL_STATUS`, which is outside the
+graphics core, every 100 ms, and logs when it first finds the engine off or that it
+never did. A wake that finds the engine had been off is logged too.
+
+On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log of
+2026-10-01), a temporary sampler read the status every 20 ms. The engine was off in
+95% of samples over the first 15 s with the desktop idle and the screen on. While
+`ui-demo` animated, it was on in every sample. With the screen blanked it was off in
+every sample. If 50 wakes in a row find it on, it logs
 that GFXOFF has not been seen to switch the engine off. `gfxoff=0` on the boot
 command line keeps the engine powered, and skips the clock gating and the doorbell
 switch too.

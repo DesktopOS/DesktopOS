@@ -24,8 +24,9 @@ constexpr uint64_t kIdle = 100000;
 // waits without limit, a millisecond at a time; this gives up and lets the access go ahead.
 constexpr auto kWakeTimeout = std::chrono::milliseconds(100);
 
-// After allowing it the first time, how long to wait before checking the engine went off.
-constexpr uint64_t kFirstCheck = 50000;
+// After allowing it the first time, how long and how often to look for the engine off.
+constexpr uint64_t kWatch = 10000000;
+constexpr uint64_t kWatchPeriod = 100000;
 
 // Wakes after which an engine never found off is reported.
 constexpr uint64_t kWakesBeforeReport = 50;
@@ -57,21 +58,30 @@ bool GfxOff::start() {
   allowed_ = true;
   lastAccess_ = now();
 
-  // Checked once, so the log says whether it works on this machine.
+  // Watched for a while, so the log says whether it works on this machine. The power status is
+  // outside the graphics core, so reading it never wakes the engine.
   executor_.spawn([](GfxOff &self) -> base::Task {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, kFirstCheck);
-    (void)co_await base::Awaitable(self.executor_, timer.handle());
-    if (self.allowed_ && !self.engineOn()) {
-      self.seenOff_ = true;
-      base::logInfo("The graphics engine is powered off while idle (GFXOFF).");
-    } else if (self.allowed_) {
-      base::logInfo("The graphics engine was still on %llu ms after GFXOFF was allowed "
-                    "(PWR_MISC_CNTL_STATUS %08x).",
-                    static_cast<unsigned long long>(kFirstCheck / 1000),
-                    self.mmio_.read(kPwrMiscCntlStatus));
+    for (uint64_t waited = 0; waited < kWatch; waited += kWatchPeriod) {
+      timer.set(kSystemCallTimerRelative, kWatchPeriod);
+      (void)co_await base::Awaitable(self.executor_, timer.handle());
+      if (self.seenOff_) {
+        co_return;
+      }
+      if (self.allowed_ && !self.engineOn()) {
+        self.seenOff_ = true;
+        base::logInfo("The graphics engine powered off while idle (GFXOFF), %llu ms after it was "
+                      "first allowed.",
+                      static_cast<unsigned long long>((waited + kWatchPeriod) / 1000));
+        co_return;
+      }
     }
+    base::logInfo("The graphics engine was not seen off in the %llu s after GFXOFF was allowed "
+                  "(PWR_MISC_CNTL_STATUS %08x).",
+                  static_cast<unsigned long long>(kWatch / 1000000),
+                  self.mmio_.read(kPwrMiscCntlStatus));
   }(*this));
+
   return true;
 }
 
