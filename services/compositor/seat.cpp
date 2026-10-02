@@ -280,6 +280,8 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
         gesture.moving = true;
         gesture.x = x_;
         gesture.y = y_;
+        gesture.left = static_cast<int32_t>(grabFrame_.x) + (x_ - grabX_);
+        gesture.top = static_cast<int32_t>(grabFrame_.y) + (y_ - grabY_);
       }
     }
 

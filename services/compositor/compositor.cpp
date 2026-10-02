@@ -7,6 +7,7 @@
  **********************************************************/
 #include "brightness.h"
 #include "buffers.h"
+#include "floating.h"
 #include "frame.h"
 #include "gestures.h"
 #include "gpu-backend.h"
@@ -352,7 +353,8 @@ private:
 
 // The window management shortcuts: Super with Page Down or Page Up steps through a stack's tabs,
 // Super with an arrow focuses the stack on that side, Super with Shift and an arrow moves a window
-// that way, and Super+F enters and leaves focus mode. See services/windows.md.
+// that way, Super+F enters and leaves focus mode, and Super+Space floats a window or puts it back.
+// See services/windows.md.
 desktop::compositor::Shortcuts makeShortcuts() {
   using desktop::compositor::Command;
   auto code = [](::Key key) { return static_cast<uint16_t>(key); };
@@ -370,6 +372,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::UP), false, Command::kFocusUp);
   shortcuts.bind(code(::Key::DOWN), false, Command::kFocusDown);
   shortcuts.bind(code(::Key::F), false, Command::kFocusMode);
+  shortcuts.bind(code(::Key::SPACE), false, Command::kFloat);
   return shortcuts;
 }
 
@@ -504,6 +507,18 @@ public:
 
   // Carries out a window management shortcut.
   void command(desktop::compositor::Command command);
+
+  // A rectangle in the logical units of the area below the panel, as output pixels.
+  Rectangle onScreen(const Rectangle &area) const;
+
+  // Where a window would float with its caption centered on a point of the area below the panel,
+  // in logical units, at its preferred size or half the area's.
+  Rectangle floatAround(uint32_t window, int32_t x, int32_t y);
+
+  // Takes a window out of the tree into the floating layer at `area`, or back, joining the stack
+  // under its middle. Either way it is shown, raised and focused.
+  void toFloating(uint32_t window, const Rectangle &area);
+  void toTiled(uint32_t window, const desktop::compositor::Drop &drop);
 
   // The pointer device's coordinate system, queried once at startup.
   void axes(bool absolute, uint32_t width, uint32_t height) { seat_.axes(absolute, width, height); }
@@ -654,6 +669,10 @@ private:
 
     // While it is a hidden tab, the earliest a pass may carry its next commit.
     uint64_t hiddenDue = 0;
+
+    // The frame size it floats at, in logical units, or zero for half the screen's.
+    uint32_t preferredWidth = 0;
+    uint32_t preferredHeight = 0;
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
@@ -721,6 +740,9 @@ private:
 
   Scene scene_;
   Layout layout_;
+
+  // Windows out of the tree, placed by hand above it. See services/windows.md.
+  desktop::compositor::Floating floating_;
   Seat seat_;
   std::vector<Entry> windows_;
   std::vector<Overlay> overlays_;
@@ -944,6 +966,7 @@ void Screen::reap() {
     if (auto shown = layout_.remove(identifier)) {
       successor = shown;
     }
+    floating_.remove(identifier);
     scene_.forget(identifier);
     entry = windows_.erase(entry);
   }
@@ -1021,7 +1044,9 @@ void Screen::recursor() {
       name = entry->cursor;
     }
   } else if (desktop::compositor::resizes(part)) {
-    name = desktop::compositor::cursorFor(layout_.reach(seat_.under(), part));
+    // Every edge of a floating window moves; a tiled window's only where it is a divider.
+    name = desktop::compositor::cursorFor(
+        floating_.holds(seat_.under()) ? part : layout_.reach(seat_.under(), part));
   } else {
     name = desktop::compositor::cursorFor(part);
   }
@@ -1069,35 +1094,58 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
 
   // A drag reports an edge position in output pixels. The layout works in logical units and decides
   // whether the edge is a movable divider.
+  // A floating window's edges all move; a tiled window's move only where they are dividers.
   if (gesture.dragged) {
-    layout_.divide(gesture.window, gesture.grip, logicalPoint(gesture.x, scale_),
-                   logicalPoint(gesture.y, scale_) -
-                       (panel_ ? static_cast<int32_t>(kPanelHeight) : 0));
+    auto x = logicalPoint(gesture.x, scale_);
+    auto y = logicalPoint(gesture.y, scale_) - (panel_ ? static_cast<int32_t>(kPanelHeight) : 0);
+    if (floating_.holds(gesture.window)) {
+      floating_.stretch(gesture.window, gesture.grip, x, y);
+    } else {
+      layout_.divide(gesture.window, gesture.grip, x, y);
+    }
     arrange();
   }
 
-  // A window dragged by its caption or tab: the Layout says where it would land, shown until the
-  // release, which puts it there and focuses it.
+  // Pressing a floating window brings it to the top.
+  if (floating_.raise(seat_.focus())) {
+    arrange();
+  }
+
+  // A window dragged by its caption or tab. The Layout says where it would land, shown until the
+  // release, which puts it there and focuses it. A floating window moves with the pointer, and
+  // lands in the tree only on a stack's caption, so moving one across the stacks does not tile it.
   if (gesture.moving || gesture.dropped) {
     auto reserved = panel_ ? static_cast<int32_t>(kPanelHeight) : 0;
-    auto drop = layout_.dropAt(gesture.window, logicalPoint(gesture.x, scale_),
-                               logicalPoint(gesture.y, scale_) - reserved);
-    if (gesture.dropped) {
-      scene_.hint({});
-      if (layout_.drop(gesture.window, drop)) {
-        arrange(gesture.window);
-        std::vector<Delivery> placed;
-        seat_.focusOn(gesture.window, placed);
-        deliver(placed);
-        redecorate();
+    auto x = logicalPoint(gesture.x, scale_);
+    auto y = logicalPoint(gesture.y, scale_) - reserved;
+    auto drop = layout_.dropAt(gesture.window, x, y);
+    auto floating = floating_.holds(gesture.window);
+
+    Rectangle hint;
+    if (floating) {
+      if (gesture.moving) {
+        floating_.move(gesture.window, logicalPoint(gesture.left, scale_),
+                       logicalPoint(gesture.top, scale_) - reserved);
+        arrange();
       }
+      if (drop.into) {
+        hint = drop.area;
+      }
+    } else if (drop.floats) {
+      hint = floatAround(gesture.window, x, y);
     } else if (drop.beside) {
-      using desktop::compositor::pixelsFor;
-      const auto &area = drop.area;
-      scene_.hint({pixelsFor(area.x, scale_), pixelsFor(area.y + reserved, scale_),
-                   pixelsFor(area.width, scale_), pixelsFor(area.height, scale_)});
+      hint = drop.area;
+    }
+
+    if (!gesture.dropped) {
+      scene_.hint(hint.empty() ? Rectangle{} : onScreen(hint));
     } else {
       scene_.hint({});
+      if (!floating && drop.floats) {
+        toFloating(gesture.window, hint);
+      } else if (drop.beside && (!floating || drop.into)) {
+        toTiled(gesture.window, drop);
+      }
     }
     wake();
   }
@@ -1219,7 +1267,69 @@ void Screen::command(desktop::compositor::Command command) {
     layout_.zoom(layout_.zoomed() ? 0 : focus);
     arrange(focus);
     return;
+
+  case Command::kFloat: {
+    // A floating window joins the stack under its middle as a tab; a tiled one floats over the
+    // middle of its stack.
+    if (floating_.holds(focus)) {
+      auto area = floating_.areaOf(focus);
+      desktop::compositor::Drop drop;
+      drop.beside = layout_.at(static_cast<int32_t>(area.x + area.width / 2),
+                               static_cast<int32_t>(area.y + area.height / 2));
+      drop.into = true;
+      toTiled(focus, drop);
+    } else if (layout_.holds(focus)) {
+      auto area = layout_.areaOf(focus);
+      auto around = floatAround(focus, static_cast<int32_t>(area.x + area.width / 2), 0);
+      around.y = area.y + (area.height > around.height ? (area.height - around.height) / 2 : 0);
+      toFloating(focus, around);
+    }
+    return;
   }
+  }
+}
+
+Rectangle Screen::onScreen(const Rectangle &area) const {
+  using desktop::compositor::pixelsFor;
+  auto reserved = panel_ ? kPanelHeight : 0u;
+  return {pixelsFor(area.x, scale_), pixelsFor(area.y + reserved, scale_),
+          pixelsFor(area.width, scale_), pixelsFor(area.height, scale_)};
+}
+
+Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
+  auto width = std::max(layout_.width() / 2, desktop::compositor::Frame::kMinimumWidth);
+  auto height = std::max(layout_.height() / 2, desktop::compositor::Frame::kMinimumHeight);
+  if (const auto *entry = entryFor(window); entry && entry->preferredWidth) {
+    width = entry->preferredWidth;
+    height = entry->preferredHeight;
+  }
+  auto caption = static_cast<int32_t>(desktop::compositor::Frame::kCaptionHeight);
+  auto left = std::max(0, x - static_cast<int32_t>(width / 2));
+  auto top = std::max(0, y - caption / 2);
+  return {static_cast<uint32_t>(left), static_cast<uint32_t>(top), width, height};
+}
+
+void Screen::toFloating(uint32_t window, const Rectangle &area) {
+  layout_.remove(window);
+  floating_.add(window, area);
+  arrange(window);
+
+  std::vector<Delivery> deliveries;
+  seat_.focusOn(window, deliveries);
+  deliver(deliveries);
+  redecorate();
+}
+
+void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
+  floating_.remove(window);
+  if (!layout_.drop(window, drop)) {
+    layout_.add(window, drop.beside);
+  }
+  arrange(window);
+  std::vector<Delivery> deliveries;
+  seat_.focusOn(window, deliveries);
+  deliver(deliveries);
+  redecorate();
 }
 
 void Screen::arrange(uint32_t successor) {
@@ -1228,6 +1338,7 @@ void Screen::arrange(uint32_t successor) {
   auto height = desktop::compositor::logicalFor(scene_.output().height, scale_);
   auto reserved = panel_ ? std::min(kPanelHeight, height) : 0u;
   layout_.resize(width, height - reserved);
+  floating_.resize(width, height - reserved);
 
   // An overlay whose screen shrank. Clamped again so a menu does not end up half off a resized
   // display.
@@ -1238,8 +1349,8 @@ void Screen::arrange(uint32_t successor) {
 
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
-    auto area = layout_.areaOf(identifier);
     auto tiled = layout_.holds(identifier);
+    auto area = tiled ? layout_.areaOf(identifier) : floating_.areaOf(identifier);
     area.y += reserved;
     if (identifier == panel_) {
       area = {0, 0, width, reserved};
@@ -1280,19 +1391,24 @@ void Screen::arrange(uint32_t successor) {
     placements.push_back({identifier, frame, content, scale_, std::move(tabs)});
   }
 
+  // Floating windows go above the tree, in the order they were raised, and overlays above them.
+  auto toTop = [&placements, this](uint32_t window) {
+    scene_.raise(window);
+    auto found = std::ranges::find_if(
+        placements, [window](const Placement &placement) { return placement.window == window; });
+    if (found != placements.end()) {
+      std::rotate(found, found + 1, placements.end());
+    }
+  };
+  for (auto window : floating_.order()) {
+    toTop(window);
+  }
+
   // Overlays go last in both orders, which is what makes them overlays. Drawing follows the scene's
   // order and pointing follows the seat's, and both favor the last entry; otherwise a window
   // created after an overlay would cover it, since place() puts new windows last.
   for (const auto &overlay : overlays_) {
-    scene_.raise(overlay.window);
-
-    auto found =
-        std::find_if(placements.begin(), placements.end(), [&overlay](const Placement &placement) {
-          return placement.window == overlay.window;
-        });
-    if (found != placements.end()) {
-      std::rotate(found, found + 1, placements.end());
-    }
+    toTop(overlay.window);
   }
 
   // The seat is updated last, since which window is under the pointer depends on where the windows

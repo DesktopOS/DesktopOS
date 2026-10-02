@@ -89,6 +89,11 @@ struct Gesture {
   // `window` is the window of the tab being dragged. Where it goes is the Layout's to decide.
   bool moving = false;
   bool dropped = false;
+
+  // Where the dragged frame's top-left corner has reached, in output pixels: where it was when the
+  // caption was pressed, moved as far as the pointer has. A floating window follows it.
+  int32_t left = 0;
+  int32_t top = 0;
 };
 
 // The pointer's effect on a frame, which determines how the frame is drawn.

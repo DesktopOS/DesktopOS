@@ -366,7 +366,7 @@ bool Layout::move(uint32_t window, Side side) {
 
 Drop Layout::dropAt(uint32_t window, int32_t x, int32_t y) const {
   const auto *from = stackOf(window);
-  if (from == nullptr || root_ == nullptr || width_ == 0 || height_ == 0 || x < 0 || y < 0) {
+  if (window == 0 || root_ == nullptr || width_ == 0 || height_ == 0 || x < 0 || y < 0) {
     return {};
   }
 
@@ -407,8 +407,12 @@ Drop Layout::dropAt(uint32_t window, int32_t x, int32_t y) const {
     }
 
     constexpr uint32_t kCaption = Frame::kRing * Frame::kRings + Frame::kCaptionHeight;
-    auto onCaption = row < kCaption;
-    auto into = onCaption || nearest->distance * 4 >= nearest->extent;
+    auto into = row < kCaption;
+    if (!into && nearest->distance * 4 >= nearest->extent) {
+      Drop drop;
+      drop.floats = true;
+      return drop;
+    }
 
     if (node == from && (into || node->windows.size() < 2)) {
       return {};
@@ -431,10 +435,32 @@ Drop Layout::dropAt(uint32_t window, int32_t x, int32_t y) const {
   return {};
 }
 
+uint32_t Layout::at(int32_t x, int32_t y) const {
+  if (root_ == nullptr || width_ == 0 || height_ == 0 || x < 0 || y < 0) {
+    return 0;
+  }
+
+  if (zoomed() != 0) {
+    return Rectangle{0, 0, width_, height_}.holds(
+               {static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1})
+               ? zoomed()
+               : 0;
+  }
+
+  std::vector<std::pair<const Node *, Rectangle>> all;
+  stacks(*root_, {0, 0, width_, height_}, all);
+  for (const auto &[node, area] : all) {
+    if (area.holds({static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1})) {
+      return node->selected;
+    }
+  }
+  return 0;
+}
+
 bool Layout::drop(uint32_t window, const Drop &drop) {
   auto *from = stackOf(window);
   auto *to = stackOf(drop.beside);
-  if (from == nullptr || to == nullptr) {
+  if (window == 0 || to == nullptr || drop.floats) {
     return false;
   }
 
@@ -449,7 +475,9 @@ bool Layout::drop(uint32_t window, const Drop &drop) {
 
   // The window leaves first, so a stack it leaves empty returns its area before the window is
   // placed beside its target.
-  remove(window);
+  if (from != nullptr) {
+    remove(window);
+  }
   add(window, drop.beside);
   if (!drop.into) {
     split(window, drop.side);

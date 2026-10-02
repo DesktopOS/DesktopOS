@@ -35,6 +35,9 @@ enum class Command {
 
   // Enter or leave focus mode, where the focused stack has the whole screen.
   kFocusMode,
+
+  // Float the focused window, or put a floating one back in the tree.
+  kFloat,
 };
 
 // What one key event does: whether windows see it, and the command it gives, if any.

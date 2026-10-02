@@ -29,14 +29,17 @@ enum class Side {
   kBottom,
 };
 
-// Where a dragged window would land: into the stack showing `beside` as a tab, or in a new stack on
-// one side of it. `area` is the part of the screen it would take, in logical units, which the
-// compositor shows while the drag lasts. Nowhere when `beside` is zero.
+// Where a dragged window would land: into the stack showing `beside` as a tab, in a new stack on
+// one side of it, or out of the tree into the floating layer. `area` is the part of the screen it
+// would take in the tree, in logical units, which the compositor shows while the drag lasts; where
+// a floating window goes is the compositor's to say. Nowhere when neither `beside` nor `floats` is
+// set.
 struct Drop {
   uint32_t beside = 0;
   bool into = false;
   Side side = Side::kLeft;
   Rectangle area;
+  bool floats = false;
 
   bool operator==(const Drop &) const = default;
 };
@@ -110,12 +113,17 @@ public:
 
   // Where `window` would land if dropped at a point, in logical units. Over a stack's caption it
   // joins as a tab; over the quarter of the stack nearest one of its edges, it takes the half on
-  // that side; anywhere else it joins. Nowhere outside every stack shown, and nowhere that would
-  // leave the window where it is: its own stack as a tab, or any of it when it is alone there.
+  // that side; anywhere else in a stack it floats. Nowhere outside every stack shown, and nowhere
+  // in the tree that would leave the window where it is: its own stack as a tab, or an edge of it
+  // when it is alone there. The window need not be held, as a floating one is not.
   Drop dropAt(uint32_t window, int32_t x, int32_t y) const;
 
-  // Moves a window where dropAt() said, shown there, and leaves focus mode. False, changing
-  // nothing, for nowhere or a window not held.
+  // The window shown by the stack at a point, in logical units, or zero where no stack is shown.
+  uint32_t at(int32_t x, int32_t y) const;
+
+  // Moves a window into the tree where dropAt() said, shown there, and leaves focus mode. The
+  // window need not be held already. False, changing nothing, for nowhere and for floating, which
+  // the caller does by removing the window.
   bool drop(uint32_t window, const Drop &drop);
 
   // Focus mode: the stack holding `window` has the whole screen, and every other stack is hidden

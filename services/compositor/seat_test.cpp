@@ -607,6 +607,8 @@ int main() {
     check("moving past the threshold is", gesture.moving);
     checkValue("carrying the tab held", gesture.window, 2);
     checkValue("with where the pointer is", gesture.x, x - 300);
+    checkValue("and where the frame's corner has gone", gesture.left, 100 - 300);
+    checkValue("in both directions", gesture.top, 100 + 200);
     check("and nothing reaches the windows below", out.empty());
 
     gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);

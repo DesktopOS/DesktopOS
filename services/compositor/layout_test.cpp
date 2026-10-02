@@ -330,8 +330,8 @@ int main() {
     check("which shows another of its windows", layout.zoomed(), 5u);
   }
 
-  // Where a dragged window lands: the caption or middle of a stack joins it, and the quarter
-  // nearest an edge takes that half.
+  // Where a dragged window lands: a stack's caption joins it, the quarter nearest an edge takes
+  // that half, and the middle floats.
   {
     using desktop::compositor::Drop;
 
@@ -340,11 +340,14 @@ int main() {
     halves(layout);
     layout.add(3, 2);
 
-    auto into = layout.dropAt(3, 320, 480);
-    check("the middle of a stack joins it", into.into, true);
+    auto into = layout.dropAt(3, 320, 10);
+    check("a stack's caption joins it", into.into, true);
     check("the stack it names", into.beside, 1u);
     check("showing the whole stack", into.area, Rectangle{0, 0, 640, 960});
-    check("a caption joins too", layout.dropAt(3, 20, 10).into, true);
+    auto middle = layout.dropAt(3, 320, 480);
+    check("the middle of a stack floats", middle.floats && middle.beside == 0, true);
+    check("as does its own", layout.dropAt(3, 960, 480).floats, true);
+    check("and floating is not a drop into the tree", layout.drop(3, middle), false);
 
     auto left = layout.dropAt(3, 40, 480);
     check("near the left edge", left.into == false && left.side == Side::kLeft, true);
@@ -355,11 +358,16 @@ int main() {
     check("nearest edge as a share of the extent", layout.dropAt(3, 600, 700).side == Side::kRight,
           true);
 
-    check("its own stack as a tab is nowhere", layout.dropAt(3, 960, 480) == Drop{}, true);
+    check("its own stack as a tab is nowhere", layout.dropAt(3, 960, 10) == Drop{}, true);
     auto out = layout.dropAt(3, 1260, 480);
     check("but its own stack's edge is somewhere", out.beside == 3u && !out.into, true);
     check("off the screen is nowhere", layout.dropAt(3, 2000, 480) == Drop{}, true);
-    check("a window not held goes nowhere", layout.dropAt(9, 320, 480) == Drop{}, true);
+    check("the stack at a point", layout.at(320, 480), 1u);
+    check("names the window it shows", layout.at(960, 100), 3u);
+    check("and off the screen there is none", layout.at(1300, 100), 0u);
+    auto unheld = layout.dropAt(9, 320, 10);
+    check("a window not held, as a floating one is, can join", unheld.beside == 1u, true);
+    check("a window no one names goes nowhere", layout.dropAt(0, 320, 10) == Drop{}, true);
 
     // Dropped into the left stack: it joins as the shown tab and leaves its own.
     check("a drop into a stack", layout.drop(3, into), true);
@@ -376,6 +384,11 @@ int main() {
 
     check("alone, its own stack is nowhere", layout.dropAt(3, 700, 940) == Drop{}, true);
     check("a drop to nowhere", layout.drop(3, Drop{}), false);
+
+    // A floating window dropped into the tree joins it.
+    check("a window not held can be dropped in", layout.drop(8, layout.dropAt(8, 960, 10)), true);
+    check("and is then held, shown", layout.shown(8), true);
+    layout.remove(8);
 
     // Leaving a stack empty returns its area before the window lands.
     auto across = layout.dropAt(3, 20, 480);

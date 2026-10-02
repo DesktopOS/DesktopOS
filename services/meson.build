@@ -36,6 +36,7 @@ program_sources += {
     'compositor/gpu-backend.cpp',
     'compositor/scene.cpp',
     'compositor/layout.cpp',
+    'compositor/floating.cpp',
     'compositor/seat.cpp',
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
@@ -360,6 +361,22 @@ layout_test = executable(
   ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
 )
 test('window placement', layout_test)
+
+# The floating layer: where hand-placed windows go, moved and stretched within the screen.
+floating_test = executable(
+  'floating-test',
+  files('compositor/floating_test.cpp', 'compositor/floating.cpp') + compositor_frame_source,
+  link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
+  sources: icon_headers,
+  native: true,
+  cpp_args: [
+    '-std=gnu++23',
+    '-I' + meson.project_source_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
+    '-I' + meson.current_source_dir() / 'compositor',
+  ] + icon_native_flags + skia_public_flags + first_party_warning_flags,
+)
+test('floating windows', floating_test)
 
 # Window frames: insets, hit testing and drawing, none of which needs a display to check.
 frame_test = executable(

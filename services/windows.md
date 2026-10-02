@@ -258,6 +258,7 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+Left, Right, Up or Down | Focus the stack across that side of the focused one |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
 | Super+F | Enter or leave focus mode |
+| Super+Space | Float the focused window, or put a floating one back in the tree |
 
 The stack across a side is, of those along that edge, the one sharing most of it. A
 window moved while it shares its stack moves out into a new stack on that side; one
@@ -274,13 +275,32 @@ stack's last window.
 Dragging a caption or tab moves its window once the pointer has gone 4 units from
 the press ([seat.h](compositor/seat.h)). While the drag lasts, the part of the
 screen the window would take is shown in the selection color, translucent, over the
-windows: over a stack's caption or its middle, the whole stack, which the window
-would join as a tab; within a quarter of the stack's width or height of an edge, the
-half on that side, where it would make a new stack. On release it goes there, shown
-and focused. A drop over nothing, over the stack it is already a tab of, or anywhere
-on a stack it has alone leaves it where it was. A drop leaves focus mode, in which
-only the stack shown is a target. `Layout::dropAt` decides, tested on the build
-machine.
+windows: over a stack's caption, the whole stack, which the window would join as a
+tab; within a quarter of the stack's width or height of an edge, the half on that
+side, where it would make a new stack; anywhere else, the window floating there (see
+below). On release it goes there, shown and focused. A drop over nothing, onto the
+caption of the stack it is already a tab of, or onto an edge of a stack it has alone
+leaves it where it was. A drop leaves focus mode, in which only the stack shown is a
+target. `Layout::dropAt` decides, tested on the build machine.
+
+### Floating windows
+
+A floating window is out of the tree, framed like any other, above every stack and
+below the overlays ([floating.h](compositor/floating.h), tested on the build
+machine). Floating windows overlap in the order they were last pressed or focused,
+and the one in front is raised by either. Each is held wholly inside the area below
+the panel, shrunk if it must be, but no smaller than a tile can be dragged to.
+
+A window floats when Super+Space is pressed on it, over the middle of the stack it
+leaves, or when its caption or tab is dropped in the middle of a stack, with its
+caption centered under the pointer. It floats at half the width and height of the
+area below the panel. Super+Space on a floating window puts it back as a tab of the
+stack under its middle.
+
+Dragging a floating window's caption moves it, and dragging any edge or corner
+resizes it. While it is moved, only a stack's caption is a target: dropped there, it
+joins that stack as a tab, and dropped anywhere else it stays where it was moved to,
+so moving one across the stacks does not tile it.
 
 Pressing a tab shows its window and focuses it; tabs are selected on the press, as
 they are elsewhere, while close buttons act on release. Each tab has its own close
@@ -483,8 +503,7 @@ no cursors supplied by clients as pixels.
 
 Current limits include one output, opaque window buffers, clients drawing on the CPU,
 no direct scanout, no hardware cursor, no client-supplied cursor pictures and no
-subsurfaces. Windows cannot be floated; [workspaces.md](workspaces.md) proposes what
-comes next. Multiple terminal sessions also need a
+subsurfaces. [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
 ## Validation
