@@ -61,9 +61,9 @@ struct Delivery {
 // What one pointer report did to a window's frame.
 //
 // Frames belong to the compositor, so clients never hear about presses on them. The result comes
-// back here as the three actionable outcomes: an edge dragged somewhere, a tab pressed, and a
-// completed click on a close button. The frame's appearance persists across reports and is in
-// Pointing below.
+// back here as the actionable outcomes: an edge dragged somewhere, a tab pressed, a caption or tab
+// dragged and dropped, and a completed click on a close button. The frame's appearance persists
+// across reports and is in Pointing below.
 struct Gesture {
   uint32_t window = 0;
 
@@ -83,6 +83,12 @@ struct Gesture {
 
   // A press on a tab other than the one shown: the window to show. It already has keyboard focus.
   uint32_t selected = 0;
+
+  // A caption or tab held and moved past Seat::kDragThreshold, and where the pointer is, in `x` and
+  // `y`: `moving` on every report while it lasts, and `dropped` on the release that ends it.
+  // `window` is the window of the tab being dragged. Where it goes is the Layout's to decide.
+  bool moving = false;
+  bool dropped = false;
 };
 
 // The pointer's effect on a frame, which determines how the frame is drawn.
@@ -135,6 +141,9 @@ struct Placement {
 // crossing a window is not a user choosing it, so the two are kept separate.
 class Seat {
 public:
+  // How far a held caption must move, in logical units, before it is a drag rather than a press.
+  static constexpr uint32_t kDragThreshold = 4;
+
   // The screen size in output pixels, and its density. The cursor is kept within the screen; the
   // scale determines border widths for hit-testing.
   void attach(uint32_t width, uint32_t height, uint32_t scale);
@@ -242,6 +251,10 @@ private:
   // outside the window for most of one.
   uint32_t grabbed_ = 0;
   Part grab_ = Part::kNone;
+
+  // Whether a held caption has moved far enough to be a drag. Its threshold follows the scale.
+  bool dragging_ = false;
+  uint32_t threshold_ = kDragThreshold;
   uint32_t grabTab_ = 0;
   uint32_t grabTabs_ = 1;
   std::vector<uint32_t> grabWindows_;

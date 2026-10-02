@@ -103,6 +103,12 @@ public:
   // rectangles to send to the display. Consumes the damage.
   std::vector<Rectangle> composite(SkCanvas &canvas);
 
+  // Where a dragged window would land, in output pixels: the selection color, translucent, inside a
+  // two-unit rule of it, over the windows and under the cursor. Empty draws nothing. The old and
+  // new areas are both damaged.
+  void hint(const Rectangle &area);
+  const Rectangle &hint() const { return hint_; }
+
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
   // point.
   //
@@ -154,6 +160,7 @@ private:
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
+  void drawHint(SkCanvas &canvas, const Rectangle &what);
 
   // How many pixels one logical unit of the cursor becomes. The cursor has a physical size, like a
   // glyph, so it follows the output scale, and it is not rounded, since the arrow is a path.
@@ -180,6 +187,10 @@ private:
 
   // The window face, shown beside an outdated buffer. See show().
   uint32_t face_ = ui::Colors{}.face;
+
+  // Where a dragged window would land, and the color it is shown in. See hint().
+  Rectangle hint_;
+  uint32_t selection_ = ui::Colors{}.selection;
 
   int32_t cursorX_ = 0;
   int32_t cursorY_ = 0;

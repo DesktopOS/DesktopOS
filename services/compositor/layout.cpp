@@ -364,6 +364,99 @@ bool Layout::move(uint32_t window, Side side) {
   return true;
 }
 
+Drop Layout::dropAt(uint32_t window, int32_t x, int32_t y) const {
+  const auto *from = stackOf(window);
+  if (from == nullptr || root_ == nullptr || width_ == 0 || height_ == 0 || x < 0 || y < 0) {
+    return {};
+  }
+
+  std::vector<std::pair<const Node *, Rectangle>> all;
+  if (const auto *zoomed = stackOf(zoom_)) {
+    all.push_back({zoomed, {0, 0, width_, height_}});
+  } else {
+    stacks(*root_, {0, 0, width_, height_}, all);
+  }
+
+  auto point = Rectangle{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
+  for (const auto &[node, area] : all) {
+    if (!area.holds(point)) {
+      continue;
+    }
+
+    // Distances to each edge as a share of the stack's extent across it, so a narrow stack's edge
+    // zones are as easy to hit as a wide one's.
+    auto column = static_cast<uint64_t>(x) - area.x;
+    auto row = static_cast<uint64_t>(y) - area.y;
+    struct Edge {
+      Side side;
+      uint64_t distance;
+      uint64_t extent;
+    };
+    const Edge edges[] = {
+        {Side::kLeft, column, area.width},
+        {Side::kRight, area.width - 1 - column, area.width},
+        {Side::kTop, row, area.height},
+        {Side::kBottom, area.height - 1 - row, area.height},
+    };
+
+    const Edge *nearest = nullptr;
+    for (const auto &edge : edges) {
+      if (nearest == nullptr || edge.distance * nearest->extent < nearest->distance * edge.extent) {
+        nearest = &edge;
+      }
+    }
+
+    constexpr uint32_t kCaption = Frame::kRing * Frame::kRings + Frame::kCaptionHeight;
+    auto onCaption = row < kCaption;
+    auto into = onCaption || nearest->distance * 4 >= nearest->extent;
+
+    if (node == from && (into || node->windows.size() < 2)) {
+      return {};
+    }
+
+    Drop drop{node->selected, into, nearest->side, area};
+    if (!into) {
+      Rectangle first;
+      Rectangle second;
+      Node half;
+      half.split = drop.side == Side::kLeft || drop.side == Side::kRight ? Split::kVertical
+                                                                         : Split::kHorizontal;
+      halve(half, area, first, second);
+      drop.area = drop.side == Side::kLeft || drop.side == Side::kTop ? first : second;
+    }
+
+    return drop;
+  }
+
+  return {};
+}
+
+bool Layout::drop(uint32_t window, const Drop &drop) {
+  auto *from = stackOf(window);
+  auto *to = stackOf(drop.beside);
+  if (from == nullptr || to == nullptr) {
+    return false;
+  }
+
+  zoom_ = 0;
+  if (from == to) {
+    if (drop.into) {
+      select(window);
+      return true;
+    }
+    return split(window, drop.side);
+  }
+
+  // The window leaves first, so a stack it leaves empty returns its area before the window is
+  // placed beside its target.
+  remove(window);
+  add(window, drop.beside);
+  if (!drop.into) {
+    split(window, drop.side);
+  }
+  return true;
+}
+
 void Layout::zoom(uint32_t window) { zoom_ = stackOf(window) ? window : 0; }
 
 uint32_t Layout::zoomed() const {

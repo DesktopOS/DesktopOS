@@ -330,6 +330,70 @@ int main() {
     check("which shows another of its windows", layout.zoomed(), 5u);
   }
 
+  // Where a dragged window lands: the caption or middle of a stack joins it, and the quarter
+  // nearest an edge takes that half.
+  {
+    using desktop::compositor::Drop;
+
+    Layout layout;
+    layout.resize(1280, 960);
+    halves(layout);
+    layout.add(3, 2);
+
+    auto into = layout.dropAt(3, 320, 480);
+    check("the middle of a stack joins it", into.into, true);
+    check("the stack it names", into.beside, 1u);
+    check("showing the whole stack", into.area, Rectangle{0, 0, 640, 960});
+    check("a caption joins too", layout.dropAt(3, 20, 10).into, true);
+
+    auto left = layout.dropAt(3, 40, 480);
+    check("near the left edge", left.into == false && left.side == Side::kLeft, true);
+    check("takes the left half", left.area, Rectangle{0, 0, 320, 960});
+    auto bottom = layout.dropAt(3, 320, 900);
+    check("near the bottom", bottom.into == false && bottom.side == Side::kBottom, true);
+    check("takes the bottom half", bottom.area, Rectangle{0, 480, 640, 480});
+    check("nearest edge as a share of the extent", layout.dropAt(3, 600, 700).side == Side::kRight,
+          true);
+
+    check("its own stack as a tab is nowhere", layout.dropAt(3, 960, 480) == Drop{}, true);
+    auto out = layout.dropAt(3, 1260, 480);
+    check("but its own stack's edge is somewhere", out.beside == 3u && !out.into, true);
+    check("off the screen is nowhere", layout.dropAt(3, 2000, 480) == Drop{}, true);
+    check("a window not held goes nowhere", layout.dropAt(9, 320, 480) == Drop{}, true);
+
+    // Dropped into the left stack: it joins as the shown tab and leaves its own.
+    check("a drop into a stack", layout.drop(3, into), true);
+    check("joins it", layout.tabs(1), std::vector<uint32_t>{1, 3});
+    check("shown", layout.shown(3), true);
+    check("and leaves its own", layout.tabs(2), std::vector<uint32_t>{2});
+
+    // Dropped at the edge of the right stack: a new stack there.
+    auto edge = layout.dropAt(3, 960, 940);
+    check("a drop at an edge", layout.drop(3, edge), true);
+    check("makes a stack on that side", layout.areaOf(3), Rectangle{640, 480, 640, 480});
+    check("of the one it was dropped on", layout.areaOf(2), Rectangle{640, 0, 640, 480});
+    covers("after drops", layout, 1280, 960);
+
+    check("alone, its own stack is nowhere", layout.dropAt(3, 700, 940) == Drop{}, true);
+    check("a drop to nowhere", layout.drop(3, Drop{}), false);
+
+    // Leaving a stack empty returns its area before the window lands.
+    auto across = layout.dropAt(3, 20, 480);
+    check("a window dropped from a stack it had alone", layout.drop(3, across), true);
+    check("lands beside the target", layout.areaOf(3), Rectangle{0, 0, 320, 960});
+    check("whose stack took the area it left", layout.areaOf(2), Rectangle{640, 0, 640, 960});
+    covers("after a stack emptied", layout, 1280, 960);
+
+    // In focus mode only the stack shown is a target, over the whole screen, and a drop ends it.
+    layout.add(4, 2);
+    layout.zoom(4);
+    auto zoomed = layout.dropAt(4, 40, 480);
+    check("in focus mode the stack shown is the target", zoomed.beside, 4u);
+    check("over the whole screen", zoomed.area, Rectangle{0, 0, 640, 960});
+    layout.drop(4, zoomed);
+    check("and a drop leaves the mode", layout.zoomed(), 0u);
+  }
+
   // A window opened beside nothing the layout holds, such as an overlay, joins the largest stack,
   // the newest of equals.
   {

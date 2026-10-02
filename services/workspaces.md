@@ -70,8 +70,7 @@ where, and a stack may be given a name.
 
 ### 1. Rearranging
 
-Dragging a caption or tab shows drop targets drawn by the compositor: beside, above or below a
-stack, or into it as a tab. Hidden tabs that animate are throttled rather than answered at once.
+Hidden tabs that animate are throttled rather than answered at once.
 
 ### 2. Floating and dialogs
 

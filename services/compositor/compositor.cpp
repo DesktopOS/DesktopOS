@@ -1057,6 +1057,32 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     arrange();
   }
 
+  // A window dragged by its caption or tab: the Layout says where it would land, shown until the
+  // release, which puts it there and focuses it.
+  if (gesture.moving || gesture.dropped) {
+    auto reserved = panel_ ? static_cast<int32_t>(kPanelHeight) : 0;
+    auto drop = layout_.dropAt(gesture.window, logicalPoint(gesture.x, scale_),
+                               logicalPoint(gesture.y, scale_) - reserved);
+    if (gesture.dropped) {
+      scene_.hint({});
+      if (layout_.drop(gesture.window, drop)) {
+        arrange(gesture.window);
+        std::vector<Delivery> placed;
+        seat_.focusOn(gesture.window, placed);
+        deliver(placed);
+        redecorate();
+      }
+    } else if (drop.beside) {
+      using desktop::compositor::pixelsFor;
+      const auto &area = drop.area;
+      scene_.hint({pixelsFor(area.x, scale_), pixelsFor(area.y + reserved, scale_),
+                   pixelsFor(area.width, scale_), pixelsFor(area.height, scale_)});
+    } else {
+      scene_.hint({});
+    }
+    wake();
+  }
+
   // The pressed tab already has focus; showing it is what remains.
   if (gesture.selected) {
     layout_.select(gesture.selected);

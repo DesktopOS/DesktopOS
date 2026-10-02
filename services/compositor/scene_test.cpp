@@ -197,9 +197,39 @@ void smoothResampling() {
   }
 }
 
+// A drop preview: a translucent fill in a rule of the selection color, over the windows, and gone
+// again without a trace.
+void dropHint() {
+  using desktop::compositor::kUnitScale;
+  constexpr uint32_t kSelection = 0x000a246a;
+
+  Picture screen(40, 30, kNothing);
+  Picture content(40, 30, kRed);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.place(1, {0, 0, 40, 30}, {0, 0, 40, 30});
+  scene.show(1, content.asBuffer(kUnitScale));
+  (void)scene.composite();
+  auto before = screen.pixels;
+
+  scene.hint({10, 5, 20, 20});
+  check("a hint damages its area", scene.dirty());
+  (void)scene.composite();
+  check("its edge is the selection color", screen.at(10, 5) == kSelection);
+  check("two units deep", screen.at(11, 6) == kSelection && screen.at(12, 7) != kSelection);
+  auto inside = screen.at(20, 15);
+  check("inside, the window shows through it", inside != kRed && inside != kSelection);
+  check("and nothing outside it changes", screen.at(5, 5) == kRed && screen.at(35, 28) == kRed);
+
+  scene.hint({});
+  (void)scene.composite();
+  check("taking it away restores what was under it", screen.pixels == before);
+}
+
 int main() {
   scaledDamage();
   smoothResampling();
+  dropHint();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;

@@ -579,6 +579,54 @@ int main() {
     checkValue("or, if it is not placed, the newest", seat.focus(), 9);
   }
 
+  // A caption held and moved is a drag once it passes the threshold, carrying the tab it was held
+  // by, and its release is a drop.
+  {
+    using desktop::compositor::Frame;
+
+    Frame chrome(120);
+    Seat seat;
+    seat.attach(1000, 1000, 120);
+    seat.axes(true, 1000, 1000);
+    std::vector<Delivery> out;
+
+    Rectangle frame{100, 100, 600, 300};
+    auto content = chrome.content(frame);
+    seat.place({Placement{1, frame, content, 120, {1, 2}}}, out);
+    auto tab = chrome.tabOf(frame, 2, 1);
+    auto x = static_cast<int32_t>(tab.x + tab.width / 2);
+    auto y = static_cast<int32_t>(tab.y + 2);
+
+    seat.pointer(kAbsolute, x, y, kLeft, kPress, 0, 0, out);
+    seat.place({Placement{2, frame, content, 120, {1, 2}}}, out);
+    auto gesture = seat.pointer(kAbsolute, x + 2, y + 1, 0, 0, 0, 0, out);
+    check("a wobble is not a drag", !gesture.moving);
+
+    out.clear();
+    gesture = seat.pointer(kAbsolute, x - 300, y + 200, 0, 0, 0, 0, out);
+    check("moving past the threshold is", gesture.moving);
+    checkValue("carrying the tab held", gesture.window, 2);
+    checkValue("with where the pointer is", gesture.x, x - 300);
+    check("and nothing reaches the windows below", out.empty());
+
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("the release drops it", gesture.dropped && !gesture.moving);
+    checkValue("there", gesture.y, y + 200);
+    checkValue("the same window", gesture.window, 2);
+
+    gesture = seat.pointer(kAbsolute, x, y, 0, 0, 0, 0, out);
+    check("and the drag is over", !gesture.moving && !gesture.dropped);
+
+    // A click is still a click, and an edge held is a resize, not a drag.
+    seat.pointer(kAbsolute, x, y, kLeft, kPress, 0, 0, out);
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("a click drops nothing", !gesture.dropped);
+    seat.pointer(kAbsolute, 101, 250, kLeft, kPress, 0, 0, out);
+    gesture = seat.pointer(kAbsolute, 50, 250, 0, 0, 0, 0, out);
+    check("an edge dragged resizes", gesture.dragged && !gesture.moving);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+  }
+
   // A press inside a window keeps the pointer there until release, so a drag leaving the window
   // remains that window's drag.
   {

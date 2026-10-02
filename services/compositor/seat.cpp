@@ -45,6 +45,7 @@ void Seat::attach(uint32_t width, uint32_t height, uint32_t scale) {
   width_ = width;
   height_ = height;
   chrome_ = Frame(scale);
+  threshold_ = pixelsFor(kDragThreshold, scale ? scale : kUnitScale);
   x_ = clamp(x_, static_cast<int32_t>(width_));
   y_ = clamp(y_, static_cast<int32_t>(height_));
 }
@@ -221,6 +222,7 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
   if (grabbed_ && placementOf(grabbed_) == nullptr) {
     grabbed_ = 0;
     grab_ = Part::kNone;
+    dragging_ = false;
   }
 
   // Pointer focus follows the pointer. A window that moved out from under a stationary pointer
@@ -262,10 +264,24 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   // A button held on a frame is a drag, and the pointer belongs to that frame until release,
   // wherever it goes, since most of an edge drag happens outside the window.
   //
-  // A drag on the caption reports nothing: windows cannot yet be dragged between stacks. The grab
-  // is kept only so the drag does not leak into the client underneath.
+  // A caption held and moved is a window being dragged, once it has gone far enough that a click
+  // that wobbled is still a click.
   if (grabbed_ && grab_ != Part::kContent) {
     gesture.window = grabbed_;
+
+    if (grab_ == Part::kCaption) {
+      auto across = static_cast<uint32_t>(x_ > grabX_ ? x_ - grabX_ : grabX_ - x_);
+      auto down = static_cast<uint32_t>(y_ > grabY_ ? y_ - grabY_ : grabY_ - y_);
+      dragging_ |= across >= threshold_ || down >= threshold_;
+      if (dragging_) {
+        if (grabTab_ < grabWindows_.size()) {
+          gesture.window = grabWindows_[grabTab_];
+        }
+        gesture.moving = true;
+        gesture.x = x_;
+        gesture.y = y_;
+      }
+    }
 
     // A held caption button follows the pointer: it releases visually when the pointer leaves and
     // presses again when it returns, so the user can see a press being cancelled before releasing.
@@ -292,6 +308,9 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
       if (gesture.closed && grabTab_ < grabWindows_.size()) {
         gesture.window = grabWindows_[grabTab_];
       }
+      gesture.dropped = dragging_;
+      gesture.moving = false;
+      dragging_ = false;
       pointing_.pressed = Part::kNone;
       grabbed_ = 0;
       grab_ = Part::kNone;

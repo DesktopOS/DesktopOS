@@ -268,6 +268,17 @@ Its edges are not dividers while it lasts. A window opened from the panel joins 
 Moving a window or focusing another stack leaves the mode, as does closing the
 stack's last window.
 
+Dragging a caption or tab moves its window once the pointer has gone 4 units from
+the press ([seat.h](compositor/seat.h)). While the drag lasts, the part of the
+screen the window would take is shown in the selection color, translucent, over the
+windows: over a stack's caption or its middle, the whole stack, which the window
+would join as a tab; within a quarter of the stack's width or height of an edge, the
+half on that side, where it would make a new stack. On release it goes there, shown
+and focused. A drop over nothing, over the stack it is already a tab of, or anywhere
+on a stack it has alone leaves it where it was. A drop leaves focus mode, in which
+only the stack shown is a target. `Layout::dropAt` decides, tested on the build
+machine.
+
 Pressing a tab shows its window and focuses it; tabs are selected on the press, as
 they are elsewhere, while close buttons act on release. Each tab has its own close
 button, which closes that tab's window whether or not it is shown.
@@ -296,8 +307,7 @@ is on and which of its buttons is raised or pressed, and the compositor redraws 
 caption only when that changes.
 
 Pressing a frame edge or caption starts a grab that persists until release, including
-outside the window. A caption drag moves nothing; the grab exists so the drag does
-not reach the client below. Caption buttons activate on release over the originally
+outside the window, so a drag never reaches the client below. Caption buttons activate on release over the originally
 pressed button. Content drags likewise retain their target during the grab. A grab
 holds the pointed-at window and button where they were, so nothing else lights up
 under a pointer dragged off a held button.
@@ -470,8 +480,8 @@ no cursors supplied by clients as pixels.
 
 Current limits include one output, opaque window buffers, clients drawing on the CPU,
 no direct scanout, no hardware cursor, no client-supplied cursor pictures and no
-subsurfaces. Windows cannot be dragged between stacks or floated;
-[workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
+subsurfaces. Windows cannot be floated; [workspaces.md](workspaces.md) proposes what
+comes next. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
 ## Validation

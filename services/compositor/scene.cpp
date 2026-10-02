@@ -20,6 +20,7 @@ void Scene::attach(const Output &output, desktop::font::Face *title, const drawi
   frame_ = Frame(output_.scale, title_, window, colors);
   background_ = colors.desktop;
   face_ = colors.face;
+  selection_ = colors.selection;
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
@@ -310,6 +311,43 @@ void Scene::setCursor(std::optional<drawing::Icon> icon) {
   damage(cursor());
 }
 
+void Scene::hint(const Rectangle &area) {
+  if (area == hint_) {
+    return;
+  }
+
+  damage(hint_);
+  hint_ = area;
+  damage(hint_);
+}
+
+void Scene::drawHint(SkCanvas &canvas, const Rectangle &what) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(what));
+
+  // A quarter opaque, so the windows it would displace still show through.
+  SkPaint fill;
+  fill.setColor(SkColorSetA(drawing::opaque(selection_), 0x40));
+  canvas.drawRect(drawing::rectangle(hint_), fill);
+
+  auto rule = std::max(1u, pixelsFor(2, output_.scale));
+  if (hint_.width <= 2 * rule || hint_.height <= 2 * rule) {
+    return;
+  }
+
+  SkPaint edge;
+  edge.setColor(drawing::opaque(selection_));
+  const Rectangle sides[] = {
+      {hint_.x, hint_.y, hint_.width, rule},
+      {hint_.x, hint_.bottom() - rule, hint_.width, rule},
+      {hint_.x, hint_.y + rule, rule, hint_.height - 2 * rule},
+      {hint_.right() - rule, hint_.y + rule, rule, hint_.height - 2 * rule},
+  };
+  for (const auto &side : sides) {
+    canvas.drawRect(drawing::rectangle(side), edge);
+  }
+}
+
 void Scene::placeCursor(int32_t x, int32_t y) {
   if (cursorShown_ && cursorX_ == x && cursorY_ == y) {
     return;
@@ -393,6 +431,13 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
       auto part = window.frame.meet(what);
       if (!part.empty()) {
         draw(canvas, window, part);
+      }
+    }
+
+    if (!hint_.empty()) {
+      auto part = hint_.meet(what);
+      if (!part.empty()) {
+        drawHint(canvas, part);
       }
     }
 

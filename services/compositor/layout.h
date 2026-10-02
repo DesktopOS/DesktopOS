@@ -29,6 +29,18 @@ enum class Side {
   kBottom,
 };
 
+// Where a dragged window would land: into the stack showing `beside` as a tab, or in a new stack on
+// one side of it. `area` is the part of the screen it would take, in logical units, which the
+// compositor shows while the drag lasts. Nowhere when `beside` is zero.
+struct Drop {
+  uint32_t beside = 0;
+  bool into = false;
+  Side side = Side::kLeft;
+  Rectangle area;
+
+  bool operator==(const Drop &) const = default;
+};
+
 // Window placement in logical units, including compositor frames. Scene converts to output pixels.
 //
 // Windows are tiled: the screen is a tree of splits with a stack of windows at each leaf, so stacks
@@ -95,6 +107,16 @@ public:
   // shown, and its own stack's area returns to the node it was split from. False, changing nothing,
   // where there is nowhere to go.
   bool move(uint32_t window, Side side);
+
+  // Where `window` would land if dropped at a point, in logical units. Over a stack's caption it
+  // joins as a tab; over the quarter of the stack nearest one of its edges, it takes the half on
+  // that side; anywhere else it joins. Nowhere outside every stack shown, and nowhere that would
+  // leave the window where it is: its own stack as a tab, or any of it when it is alone there.
+  Drop dropAt(uint32_t window, int32_t x, int32_t y) const;
+
+  // Moves a window where dropAt() said, shown there, and leaves focus mode. False, changing
+  // nothing, for nowhere or a window not held.
+  bool drop(uint32_t window, const Drop &drop);
 
   // Focus mode: the stack holding `window` has the whole screen, and every other stack is hidden
   // with its area unchanged beneath it, so leaving restores the arrangement exactly. Zero leaves.
