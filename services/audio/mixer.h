@@ -37,6 +37,8 @@ private:
   uint64_t phase_ = 0;
 };
 
-// Accumulate all sources before saturating, so stream order does not affect clipping.
-void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t outputRate);
+// Accumulate all sources before applying master gain and saturating, so stream order does not
+// affect clipping.
+void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t outputRate,
+            uint32_t masterGain = 65536);
 } // namespace desktop::audio

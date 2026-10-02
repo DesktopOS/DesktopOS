@@ -1262,6 +1262,7 @@ endforeach
 settings_schemas = {
   'system.boot': boot_configuration,
   'system.appearance': files('library/ui/appearance.json')[0],
+  'system.audio': files('services/audio/volume.json')[0],
   'system.display': files('services/compositor/display.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],

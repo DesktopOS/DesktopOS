@@ -51,6 +51,16 @@ int main() {
   require(sample(output, 0) == 32767 && sample(output, 1) == -32768,
           "positive and negative saturation");
 
+  // Master attenuation follows summation, so two loud streams can be turned down before clipping.
+  a.enqueue({left.data(), 2, 12});
+  b.enqueue({right.data(), 2, 13});
+  render(std::span(sources).first(2), output, 48000, 32768);
+  require(sample(output, 0) == 30000 && sample(output, 1) == -30000,
+          "master gain applies before saturation");
+  a.enqueue({left.data(), 2, 14});
+  render(std::span(sources).first(1), output, 48000, 0);
+  require(output == std::array<uint8_t, 16>{} && a.empty(), "master mute still consumes input");
+
   auto ramp = pcm({-12000, 0, 12000, 24000});
   Source mono(24000, 1);
   mono.gain(32768);

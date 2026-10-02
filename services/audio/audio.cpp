@@ -18,8 +18,10 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <cassert>
+#include <cmath>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
@@ -27,6 +29,8 @@
 #include <playback.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
+#include <settings/watcher.h>
 #include <utility>
 
 namespace desktop::audio {
@@ -69,6 +73,11 @@ public:
   base::Async<SystemCallError> prepare();
   base::Task pump();
   size_t streamCount() const;
+  void setVolume(double percent);
+  void keepVolume(double percent);
+  base::Task saveVolume();
+  double volume = 100;
+  uint32_t volumeGeneration = 1;
 
   base::Executor &executor;
   base::AsyncMutex controls;
@@ -93,11 +102,17 @@ private:
   base::Vmar outputMapping_;
   uint8_t *pcm_ = nullptr;
   size_t outputSize_ = 0;
+  std::unique_ptr<settings::Store> settings_;
+  base::Timer saveTimer_;
+  bool saving_ = false;
+  // Destroy the watcher before its store.
+  std::unique_ptr<settings::Watcher> settingsWatcher_;
 };
 
 class Stream : public rpc::Audio::Service {
 public:
-  explicit Stream(Audio &audio) : audio(audio), changed(audio.executor) {}
+  explicit Stream(Audio &audio)
+      : audio(audio), changed(audio.executor), volumeChanged(audio.executor) {}
   struct Active {
     explicit Active(Stream &stream) : stream(stream) { ++stream.active; }
     ~Active() { --stream.active; }
@@ -131,6 +146,7 @@ public:
     auto &stream = *static_cast<Stream *>(state);
     stream.ended = true;
     stream.cancel();
+    stream.volumeChanged.notify();
   }
   base::rpc::Handled configure(ConfigureContext context) override {
     Active call(*this);
@@ -290,6 +306,41 @@ public:
     }
     co_return;
   }
+  base::rpc::Handled masterVolume(MasterVolumeContext context) override {
+    Active call(*this);
+    if (context.params().getSince() == audio.volumeGeneration) {
+      if (volumeWaiting) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      volumeWaiting = true;
+      while (!ended && context.params().getSince() == audio.volumeGeneration) {
+        co_await volumeChanged;
+      }
+      volumeWaiting = false;
+    }
+    if (ended) {
+      context.fail(SystemCallError::kCanceled);
+    } else {
+      context.results().setPercent(audio.volume);
+      context.results().setGeneration(audio.volumeGeneration);
+      context.reply();
+    }
+  }
+  base::rpc::Handled setMasterVolume(SetMasterVolumeContext context) override {
+    auto percent = context.params().getPercent();
+    if (!std::isfinite(percent)) {
+      context.fail(SystemCallError::kInvalid);
+    } else {
+      percent = std::clamp(percent, 0.0, 100.0);
+      if (percent != audio.volume) {
+        audio.setVolume(percent);
+        audio.keepVolume(percent);
+      }
+      context.reply();
+    }
+    co_return;
+  }
   base::rpc::Handled drain(DrainContext context) override {
     Active call(*this);
     auto status = ready();
@@ -322,7 +373,8 @@ public:
     co_return;
   }
   Audio &audio;
-  Changed changed;
+  Changed changed, volumeChanged;
+  bool volumeWaiting = false;
   base::Pageset pages;
   base::Vmar mapping;
   const uint8_t *pcm = nullptr;
@@ -338,6 +390,72 @@ Audio::Audio(base::Executor &executor, ChannelHandle registry)
       registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
       registry_(registryTransport_) {
   registryTransport_.start();
+  settings::Diagnostic error;
+  settings_ = settings::domain::open({}, "system.audio", error);
+  if (!settings_ || !error.message.empty()) {
+    base::logWarning("The audio settings could not be read: %s.", error.format().c_str());
+  }
+  if (settings_) {
+    auto apply = [this](const settings::Value *value) {
+      setVolume(value && value->isNumber() ? value->asNumber() : 100.0);
+    };
+    apply(settings_->get("volume"));
+    settings_->subscribe("volume", [apply](std::string_view, const settings::Value *,
+                                           const settings::Value *after) { apply(after); });
+    settingsWatcher_ = std::make_unique<settings::Watcher>(
+        executor, *settings_, settings::Roots{}, "system.audio",
+        [](const settings::Diagnostic &error) {
+          base::logWarning("The audio settings were not applied: %s.", error.format().c_str());
+        });
+  }
+}
+void Audio::setVolume(double percent) {
+  if (volume == percent) {
+    return;
+  }
+  volume = percent;
+  // Keep zero reserved for an immediate read, including after generation wraparound.
+  if (!++volumeGeneration) {
+    ++volumeGeneration;
+  }
+  for (auto &caller : callers_) {
+    caller->stream->volumeChanged.notify();
+  }
+}
+void Audio::keepVolume(double percent) {
+  if (!settings_) {
+    return;
+  }
+  settings::Diagnostic error;
+  if (!settings_->set("volume", settings::Value(percent), error)) {
+    base::logWarning("The volume could not be changed in settings: %s.", error.format().c_str());
+    return;
+  }
+  try {
+    if (!saveTimer_.valid()) {
+      saveTimer_ = base::Timer::create();
+    }
+    // Rearming moves the deadline of the outstanding wait.
+    saveTimer_.set(kSystemCallTimerRelative, 1'000'000);
+    if (!saving_) {
+      saving_ = true;
+      executor.spawn(saveVolume());
+    }
+  } catch (const std::exception &thrown) {
+    base::logWarning("Could not arm the volume settings timer: %s.", thrown.what());
+  }
+}
+base::Task Audio::saveVolume() {
+  auto status = co_await base::Awaitable(executor, saveTimer_.handle());
+  saving_ = false;
+  if (status != SystemCallError::kSuccess) {
+    base::logWarning("Waiting to save the volume failed: %ld.", static_cast<long>(status));
+    co_return;
+  }
+  settings::Diagnostic error;
+  if (!settings_->save(error)) {
+    base::logWarning("The volume could not be saved: %s.", error.format().c_str());
+  }
 }
 size_t Audio::streamCount() const {
   size_t count = 0;
@@ -494,7 +612,8 @@ base::Task Audio::pump() {
       }
       sources[count++] = stream.source.get();
     }
-    render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, rate);
+    render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, rate,
+           static_cast<uint32_t>(std::lround(volume * 65536.0 / 100.0)));
     std::atomic_thread_fence(std::memory_order_release);
     auto submit = output_->submitRequest();
     submit.setBuffer(lease.getBuffer());

@@ -8,12 +8,15 @@
 #include <base/pageset.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <limits>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
+#include <settings/registry.h>
 #include <vector>
 
 namespace desktop::audio_test {
@@ -35,6 +38,101 @@ base::Task exercise(base::Executor &executor, int &failures) {
   rpc::Audio::Client audio(transport);
   transport.start();
   auto tests = [&]() -> base::Async<bool> {
+    // Master controls are independent of stream configuration and device availability.
+    auto initial = co_await audio.masterVolumeRequest().send();
+    if (!initial.ok()) {
+      check(false, "master volume did not read");
+      co_return false;
+    }
+    auto original = initial.results().getPercent();
+    auto setMaster = [&](double percent) {
+      auto request = audio.setMasterVolumeRequest();
+      request.setPercent(percent);
+      return request.send();
+    };
+    check((co_await setMaster(std::numeric_limits<double>::quiet_NaN())).status() ==
+              SystemCallError::kInvalid,
+          "NaN master volume accepted");
+    check((co_await setMaster(std::numeric_limits<double>::infinity())).status() ==
+              SystemCallError::kInvalid,
+          "infinite master volume accepted");
+    auto watchRequest = audio.masterVolumeRequest();
+    watchRequest.setSince(initial.results().getGeneration());
+    auto watch = watchRequest.send();
+    auto duplicate = audio.masterVolumeRequest();
+    duplicate.setSince(initial.results().getGeneration());
+    check((co_await duplicate.send()).status() == SystemCallError::kNotReady,
+          "duplicate master wait accepted");
+    auto immediate = co_await audio.masterVolumeRequest().send();
+    check(immediate.ok() && immediate.results().getPercent() == original,
+          "immediate read refused alongside master wait");
+    check((co_await setMaster(original)).ok(), "unchanged master set failed");
+    auto unchanged = co_await audio.masterVolumeRequest().send();
+    check(unchanged.ok() &&
+              unchanged.results().getGeneration() == initial.results().getGeneration(),
+          "unchanged master volume advanced its generation");
+    check((co_await setMaster(original == 25 ? 30 : 25)).ok(), "master set failed");
+    auto changed = co_await watch;
+    check(changed.ok() && changed.results().getGeneration() != initial.results().getGeneration(),
+          "master change did not wake the wait");
+
+    // A control-only connection sees the same state and can close with a parked wait.
+    auto controlOpened = co_await base::openService(executor, "audio");
+    check(controlOpened.ok(), "control connection did not open");
+    if (controlOpened.ok()) {
+      base::Channel controlChannel{base::ChannelRef(controlOpened.handles.service)};
+      base::rpc::Client controlTransport(executor, controlChannel.handle(),
+                                         rpc::Audio::kInterfaceId);
+      rpc::Audio::Client control(controlTransport);
+      controlTransport.start();
+      auto shared = co_await control.masterVolumeRequest().send();
+      check(shared.ok() && shared.results().getPercent() == changed.results().getPercent(),
+            "master volume differs between connections");
+      if (shared.ok()) {
+        auto request = control.masterVolumeRequest();
+        request.setSince(shared.results().getGeneration());
+        auto waiting = request.send();
+        controlTransport.stop();
+        check(!(co_await waiting).ok(), "closing control connection did not cancel its wait");
+      }
+    }
+
+    settings::Diagnostic error;
+    auto store = settings::domain::open({}, "system.audio", error);
+    auto timer = base::Timer::create();
+    auto pause = [&](uint64_t delay) -> base::Async<bool> {
+      timer.set(kSystemCallTimerRelative, delay);
+      co_return (co_await base::Awaitable(executor, timer.handle())) == SystemCallError::kSuccess;
+    };
+    if (store) {
+      auto saved = store->get("volume")->asNumber();
+      auto target = saved == 75 ? 70.0 : 75.0;
+      (void)co_await pause(600000);
+      check((co_await setMaster(target)).ok(), "second master set failed");
+      (void)co_await pause(600000);
+      check(store->reload(error) && store->get("volume")->asNumber() == saved,
+            "master volume saved before its rearmed delay");
+      (void)co_await pause(600000);
+      check(store->reload(error) && store->get("volume")->asNumber() == target,
+            "master volume did not persist after the delay");
+      check(store->set("volume", settings::Value(37.0), error) && store->save(error),
+            "external volume setting failed");
+      (void)co_await pause(400000);
+      auto external = co_await audio.masterVolumeRequest().send();
+      check(external.ok() && external.results().getPercent() == 37,
+            "audio did not follow the volume setting");
+    } else {
+      check(false, "audio setting did not open");
+    }
+    check((co_await setMaster(-1)).ok(), "negative master volume did not clamp");
+    auto muted = co_await audio.masterVolumeRequest().send();
+    check(muted.ok() && muted.results().getPercent() == 0, "master mute did not clamp to zero");
+    check((co_await setMaster(101)).ok(), "high master volume did not clamp");
+    auto full = co_await audio.masterVolumeRequest().send();
+    check(full.ok() && full.results().getPercent() == 100, "master volume did not clamp to unity");
+    check((co_await setMaster(original)).ok(), "original master volume did not restore");
+    (void)co_await pause(1200000);
+
     auto configure = [&](uint32_t rate, uint32_t channels) {
       auto request = audio.configureRequest();
       request.setSampleRate(rate);

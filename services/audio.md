@@ -63,8 +63,30 @@ Changes affect samples mixed after the call, including previously queued input,
 and cannot affect output already submitted to the device. Muted streams still
 consume input. All sources accumulate with wide signed arithmetic before the
 final saturation to S16; clipping therefore does not depend on stream order.
-There is no master gain, limiter, channel routing, recording, or output selection
-API.
+The master volume is applied to the summed samples before final saturation. There
+is no limiter, channel routing, recording, or output selection API.
+
+## Master volume
+
+`masterVolume(since)` reports the service-owned linear percentage, from zero
+(mute) through 100 (unity), and its generation. Generations start at one; zero
+reads immediately. A matching generation waits for a change, with one outstanding
+wait per connection; a second wait returns `kNotReady`. Immediate reads can run
+alongside a wait. Disconnecting cancels the wait. These controls need neither a
+configured stream nor an output device and are shared by all connections.
+
+`setMasterVolume(percent)` applies to samples mixed after the call, including
+queued input, and leaves already submitted device output unchanged. Finite values
+are clamped to 0–100; NaN and infinity return `kInvalid`. Muting still consumes
+input. Per-stream `volume(gain)` remains independent of master volume.
+
+The service reads and follows `system.audio.volume`, declared by its
+[settings schema](audio/volume.json), with a default of 100. A changed RPC value
+updates the setting in memory and rearms a one-second timer; the service writes
+the user file after that delay without another change. Settings load and save
+failures are logged; playback and RPC controls remain available with the current
+volume (100 when settings cannot be opened). Changes written through Settings
+also update the service and its waiting clients.
 
 ## Drain, cancellation, and errors
 
@@ -113,6 +135,8 @@ signed PCM decoding, summation and saturation, gain, mono duplication,
 interpolation, and packet/period boundary independence at several sample rates.
 `tools/run.py test aarch64 --headless --audio none` exercises the service with a
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
-volume, drain, cancellation, and reconfiguration. The same command with `x86_64`
-exercises the PCI transport. Without `--audio`, the suite checks invalid arguments
-and unconfigured operations, then skips playback if no output device exists.
+stream and master volume, delayed persistence, settings updates, drain,
+cancellation, and reconfiguration. The same command with `x86_64` exercises the
+PCI transport. Without `--audio`, the suite checks master controls and settings,
+invalid arguments, and unconfigured operations, then skips playback if no output
+device exists.

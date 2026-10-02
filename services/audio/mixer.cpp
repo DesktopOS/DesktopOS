@@ -50,7 +50,8 @@ void Source::mix(std::span<int64_t> stereo, uint32_t outputRate) {
     }
   }
 }
-void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t outputRate) {
+void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t outputRate,
+            uint32_t masterGain) {
   assert(stereo.size() % 4 == 0 && stereo.size() <= 4096);
   std::array<int64_t, 2048> accumulated{};
   auto samples = std::span(accumulated).first(stereo.size() / 2);
@@ -58,7 +59,8 @@ void render(std::span<Source *> sources, std::span<uint8_t> stereo, uint32_t out
     source->mix(samples, outputRate);
   }
   for (size_t sample = 0; sample < samples.size(); ++sample) {
-    auto value = static_cast<uint16_t>(std::clamp<int64_t>(samples[sample], -32768, 32767));
+    auto value = static_cast<uint16_t>(
+        std::clamp<int64_t>((samples[sample] * masterGain) / 65536, -32768, 32767));
     stereo[sample * 2] = static_cast<uint8_t>(value);
     stereo[sample * 2 + 1] = static_cast<uint8_t>(uint32_t{value} >> 8u);
   }

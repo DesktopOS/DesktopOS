@@ -1,0 +1,18 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Audio",
+  "description": "Application audio output.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "volume": {
+      "type": "number",
+      "title": "Volume",
+      "description": "Master output volume, from 0 (mute) to 100 (full volume). Applies to all application streams.",
+      "minimum": 0,
+      "maximum": 100,
+      "default": 100,
+      "x-ui-unit": "%"
+    }
+  }
+}

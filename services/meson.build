@@ -502,6 +502,7 @@ test('window shortcuts', shortcuts_test)
 
 # Application playback owns one device connection and mixes shared input pools.
 capnp_schemas += {'playback': 'services/audio/playback.capnp'}
+program_libraries += {'Audio': ['settings']}
 program_sources += {'Audio': files('audio/audio.cpp', 'audio/mixer.cpp')}
 program_schemas += {'Audio': ['playback', 'audio', 'device', 'service_registry', 'logger']}
 service_programs += ['Audio']
