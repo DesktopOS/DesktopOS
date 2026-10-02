@@ -17,9 +17,23 @@ constexpr uint8_t kPress = 1;
 
 bool Idle::touch(uint64_t now) {
   last_ = now;
-  waking_ = blank_;
-  blank_ = false;
-  return waking_;
+  waking_ = blank_ || lidClosed_;
+  blank_ = lidClosed_;
+  return waking_ && !lidClosed_;
+}
+
+bool Idle::lid(bool open, uint64_t now) {
+  if (lidClosed_ == !open) {
+    return false;
+  }
+  lidClosed_ = !open;
+  auto wasBlank = blank_;
+  blank_ = lidClosed_;
+  waking_ = false;
+  if (open) {
+    last_ = now;
+  }
+  return wasBlank != blank_;
 }
 
 bool Idle::pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action) {
@@ -40,7 +54,7 @@ bool Idle::pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action) {
 }
 
 std::optional<uint64_t> Idle::deadline() const {
-  if (blank_ || !timeout_) {
+  if (blank_ || lidClosed_ || !timeout_) {
     return std::nullopt;
   }
   return last_ + timeout_;

@@ -524,18 +524,28 @@ the next report, so a slow speed still moves. The Compositor follows both domain
 watcher and reads the current values with each batch of reports, so a change made in the Settings
 window or with `Settings set` applies from the next report.
 
-### Blanking when idle
+### Display blanking
 
 The Compositor turns the picture off with `Display.blank` (see
 [display.capnp](../drivers/display.capnp)) once no keyboard or pointer input has arrived for
-`system.display.blankAfter` minutes, ten by default; zero never blanks. The countdown starts when
-the Compositor starts, and a changed setting applies at once, counted from the last input. Nothing
-else holds the screen on: a program playing video cannot yet ask for it to stay lit.
+`system.display.blankAfter` minutes, ten by default; zero disables idle blanking. The countdown
+starts when the Compositor starts, and a changed setting applies at once, counted from the last
+input. Nothing else holds the screen on: a program playing video cannot yet ask for it to stay lit.
 
-Any input lights it again. What arrived in the batch of reports that woke it is partly kept from
-windows, since it was aimed at a screen showing nothing: key and button presses, with their
-repeats and releases, and scrolling. Motion is delivered, so the cursor is where the pointer went.
-The rules are in [idle.h](compositor/idle.h) and tested on the build machine.
+Closing the first ACPI lid blanks the display through the same path, even when idle blanking is disabled.
+The Compositor reads its state at startup and after every firmware event, so it also handles
+starting with a closed lid and coalesced lid notifications. Input leaves the display blank while
+the lid is closed; reopening lights it and starts a fresh idle countdown. An absent or unreadable
+lid leaves the previous state alone. See [ACPI lids](acpi/acpi.md#the-lid).
+
+With the lid open, any input lights an idle-blanked screen again. What arrived in the batch of
+reports that woke it is partly kept from windows, since it was aimed at a screen showing nothing:
+key and button presses, with their repeats and releases, and scrolling. Motion is delivered, so
+the cursor is where the pointer went.
+Input while the lid is closed keeps presses and scrolling from windows in the same way; suppressed
+keys and buttons stay suppressed until released, even across reopening. The rules are in
+[idle.h](compositor/idle.h) and tested on the build machine. Blank requests run one at a time and
+follow the latest desired state after each reply, including a lid transition during a request.
 
 While blank, the Compositor keeps compositing and answering commits, so clients do not stall, but
 sends no flushes; unblanking shows the whole framebuffer. The input readers read the clock once per

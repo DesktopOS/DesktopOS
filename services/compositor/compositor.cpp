@@ -570,9 +570,12 @@ public:
   // the compositor's picture.
   void showing(bool framebuffer, bool flushedHere);
 
-  // A batch of input arrived from a device: lights a blank screen and restarts the idle countdown.
-  // Called before the batch's events, which the Idle policy may then keep from windows.
+  // A batch of input arrived: wakes an idle-blanked screen if the lid is open and restarts its
+  // countdown. Called before the batch's events, which the Idle policy may then keep from windows.
   void touched();
+
+  // A firmware lid reading. Closing keeps the display blank until the lid reopens.
+  void lid(bool open);
 
   // A new idle timeout in microseconds, counted from the last input. Zero never blanks.
   void blankAfter(uint64_t timeout);
@@ -655,8 +658,12 @@ private:
   // has passed.
   desktop::base::Task watchIdle();
 
-  // Asks the display to blank or unblank. After a display refuses, blanking is off.
-  desktop::base::Task setBlank(bool blanked);
+  // Stops drawing and blanks once the queued presents are shown.
+  void darken();
+
+  // Sends the Idle policy's desired blank state, one request at a time, following any change
+  // during the reply. After a display refuses, blanking is off.
+  desktop::base::Task setBlank();
 
   // Asks the display for its brightness, then sends the brightness waiting to be sent until none
   // is.
@@ -813,9 +820,9 @@ private:
   // fails.
   bool blankWhenShown_ = false;
 
-  // Blanking for want of input. The timer is armed only while watchIdle runs, and input does not
-  // rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports costs
-  // one clock read per batch rather than a timer call.
+  // Blanking for inactivity or a closed lid. The timer is armed only while watchIdle runs; input
+  // does not rearm it: watchIdle rereads the deadline when it fires, so a stream of pointer reports
+  // costs one clock read per batch rather than a timer call.
   desktop::compositor::Idle idle_{0, monotonicNow()};
 
   // The Super keys and what is typed while one is held, which are the compositor's rather than any
@@ -828,6 +835,7 @@ private:
   desktop::base::Timer idleTimer_;
   bool idleWatching_ = false;
   bool blankable_ = true;
+  bool blanking_ = false;
 
   std::function<void(bool)> brightnessKey_;
 
@@ -1834,7 +1842,7 @@ void Screen::stopGpu(const std::string &why) {
   answer(UINT64_MAX);
   if (blankWhenShown_) {
     blankWhenShown_ = false;
-    executor_.spawn(setBlank(true));
+    executor_.spawn(setBlank());
   }
 }
 
@@ -2162,7 +2170,7 @@ void Screen::shown(uint64_t present) {
   // A blank waiting for the queue to empty can go ahead.
   if (blankWhenShown_ && presentsQueued_.empty()) {
     blankWhenShown_ = false;
-    executor_.spawn(setBlank(true));
+    executor_.spawn(setBlank());
   }
 }
 
@@ -2203,9 +2211,26 @@ void Screen::touched() {
   if (idle_.touch(monotonicNow())) {
     desktop::base::logInfo("Input woke the screen.");
     blankWhenShown_ = false;
-    executor_.spawn(setBlank(false));
+    executor_.spawn(setBlank());
   }
   countDown(false);
+}
+
+void Screen::lid(bool open) {
+  if (!blankable_ || display_ == nullptr) {
+    return;
+  }
+  if (idle_.lid(open, monotonicNow())) {
+    desktop::base::logInfo("The lid %s; %s the screen.", open ? "opened" : "closed",
+                           open ? "lighting" : "blanking");
+    if (open) {
+      blankWhenShown_ = false;
+      executor_.spawn(setBlank());
+    } else {
+      darken();
+    }
+  }
+  countDown(true);
 }
 
 void Screen::blankAfter(uint64_t timeout) {
@@ -2263,14 +2288,8 @@ desktop::base::Task Screen::watchIdle() {
 
     // Input since arming moved the deadline later, and the loop waits for that one instead.
     if (idle_.expire(monotonicNow())) {
-      command(desktop::compositor::Command::kReleasePointer);
       desktop::base::logInfo("No input for the idle timeout; blanking the screen.");
-      dark_ = true;
-      if (onGpu() && !presentsQueued_.empty()) {
-        blankWhenShown_ = true;
-      } else {
-        executor_.spawn(setBlank(true));
-      }
+      darken();
     }
   }
 
@@ -2278,29 +2297,55 @@ desktop::base::Task Screen::watchIdle() {
   idleWatching_ = false;
 }
 
-desktop::base::Task Screen::setBlank(bool blanked) {
-  auto request = display_->blankRequest();
-  request.setBlanked(blanked);
-  auto answered = co_await request.send();
-  if (answered.ok()) {
-    // What was damaged while the display was dark is drawn now that it can be shown.
+void Screen::darken() {
+  command(desktop::compositor::Command::kReleasePointer);
+  dark_ = true;
+  if (onGpu() && !presentsQueued_.empty()) {
+    blankWhenShown_ = true;
+  } else {
+    executor_.spawn(setBlank());
+  }
+}
+
+desktop::base::Task Screen::setBlank() {
+  if (blanking_ || !blankable_ || display_ == nullptr) {
+    co_return;
+  }
+  blanking_ = true;
+  for (;;) {
+    auto blanked = idle_.blank();
+    // A close during an unblank still waits for any queued GPU presents before blanking.
+    if (blanked && blankWhenShown_) {
+      break;
+    }
+    auto request = display_->blankRequest();
+    request.setBlanked(blanked);
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      // After a failed unblank the screen may still be dark, but another request would fail too.
+      desktop::base::logWarning("The display could not %s (%ld); display blanking is off.",
+                                blanked ? "blank" : "unblank",
+                                static_cast<long>(answered.status()));
+      blankable_ = false;
+      blankWhenShown_ = false;
+      dark_ = false;
+      idle_.light();
+      wake();
+      break;
+    }
+    if (blanked != idle_.blank()) {
+      continue;
+    }
     if (!blanked) {
+      // What was damaged while the display was dark is drawn now that it can be shown.
       dark_ = false;
       if (scene_.dirty() || scene_.animating()) {
         wake();
       }
     }
-    co_return;
+    break;
   }
-
-  // Blanking is given up either way. After a failed unblank the screen may be dark whatever this
-  // records, but asking again would fail the same way.
-  desktop::base::logWarning("The display could not %s (%ld); idle blanking is off.",
-                            blanked ? "blank" : "unblank", static_cast<long>(answered.status()));
-  blankable_ = false;
-  dark_ = false;
-  idle_.light();
-  wake();
+  blanking_ = false;
 }
 
 void Screen::probeBacklight() {
@@ -2866,18 +2911,22 @@ private:
   std::vector<std::unique_ptr<Attached>> attached_;
 };
 
-// Follows the firmware's events for brightness keys, which on some laptops arrive as ACPI video
-// notifications rather than key codes. Each counts as input, lighting a blank screen. Stops quietly
-// if the firmware stops answering; a machine without ACPI never starts this.
+// Follows firmware brightness keys and the lid. Read the lid initially and after every event,
+// since watch coalesces notifications and a lid change can be replaced by another event. A change
+// during the read is picked up by the next watch. A machine without ACPI never starts this.
 desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &screen,
                                   std::function<void(bool up)> pressed) {
   uint64_t seen = 0;
   for (;;) {
+    auto lid = co_await firmware.lidRequest().send();
+    if (lid.ok() && lid.results().getPresent()) {
+      screen.lid(lid.results().getOpen());
+    }
     auto request = firmware.watchRequest();
     request.setSeen(seen);
     auto answered = co_await request.send();
     if (!answered.ok()) {
-      desktop::base::logWarning("Watching the firmware for brightness keys stopped with %ld.",
+      desktop::base::logWarning("Watching the firmware stopped with %ld.",
                                 static_cast<long>(answered.status()));
       co_return;
     }

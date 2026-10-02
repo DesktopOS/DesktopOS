@@ -287,6 +287,16 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled lid(LidContext context) override {
+    Lid work;
+    co_await OnAcpiThread(port_, runLid, &work);
+
+    context.results().setPresent(work.present);
+    context.results().setOpen(work.open);
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled i2cDevices(I2cDevicesContext context) override {
     Connections work = {.controller = context.params().getController().cStr()};
     co_await OnAcpiThread(port_, runI2cDevices, &work);
@@ -430,6 +440,11 @@ private:
     bool acOnline = false;
   };
 
+  struct Lid {
+    bool present = false;
+    bool open = false;
+  };
+
   // Everything below runs on the ACPI thread. None of it touches the executor or its state; results
   // are read after the submitting await resumes.
   static void runEvaluate(void *state) {
@@ -496,6 +511,11 @@ private:
   static void runAcAdapter(void *state) {
     auto &work = *static_cast<Power *>(state);
     work.acPresent = desktop::acpi::readAcAdapter(work.acOnline);
+  }
+
+  static void runLid(void *state) {
+    auto &work = *static_cast<Lid *>(state);
+    work.present = desktop::acpi::readLid(work.open);
   }
 
   desktop::PortHandle port_;
@@ -702,6 +722,7 @@ private:
   void deliverEvents() {
     // Before the threads start, since telling the firmware who sets the brightness runs AML.
     desktop::acpi::watchBrightnessKeys(reportBrightnessKey);
+    desktop::acpi::watchLid(reportLidChange);
     desktop::acpi::setProcessorIdleStates();
     desktop::acpi::setProcessorPerformanceStates();
 
@@ -783,6 +804,13 @@ private:
   // battery, since callers reread all of them.
   static void reportPowerChange() {
     LastEvent.store(::Event::BATTERY_CHANGED, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
+  }
+
+  // Runs on a worker thread, like reportPowerChange. Callers reread the lid with Acpi.lid.
+  static void reportLidChange() {
+    LastEvent.store(::Event::LID_CHANGED, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
   }

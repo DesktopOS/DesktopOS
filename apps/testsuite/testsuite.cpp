@@ -17582,6 +17582,15 @@ static int evaluateAcpiObject() {
       }
     }
 
+    // The lid query must answer even on a desktop with no lid. Exercise the command-thread
+    // handoff without depending on the machine's device list or its current lid position.
+    auto lid = co_await firmware.lidRequest().send();
+    if (!lid.ok()) {
+      desktop::base::logError("ACPI: reading the lid failed with %ld.",
+                              static_cast<long>(lid.status()));
+      ++failures;
+    }
+
     // A missing object must be refused rather than answered with something that could be mistaken
     // for a reading.
     auto missing = firmware.evaluateRequest();

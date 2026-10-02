@@ -91,6 +91,54 @@ int main() {
 
   {
     Idle idle(kMinute, 0);
+    check("closing the lid blanks immediately", idle.lid(false, 1) && idle.blank());
+    check("a closed lid has no idle deadline", !idle.deadline());
+    check("input cannot wake a closed lid", !idle.touch(2) && idle.blank());
+    check("closed-lid presses are kept", !idle.passKey(30, kPress));
+    check("closed-lid clicks are kept", !idle.passButton(1, kPress));
+    check("closed-lid scrolling is kept", !idle.passScroll());
+    check("a previously held key can still be released", idle.passKey(42, kRelease));
+    check("duplicate closed readings change nothing", !idle.lid(false, 3) && idle.blank());
+    idle.setTimeout(0);
+    check("disabling the idle timeout leaves the lid blank", idle.blank() && !idle.deadline());
+    idle.setTimeout(kMinute);
+    check("reopening lights the screen", idle.lid(true, 4) && !idle.blank());
+    check("and restarts the countdown", idle.deadline() == 4 + kMinute);
+    check("duplicate open readings do not restart it",
+          !idle.lid(true, 5) && idle.deadline() == 4 + kMinute);
+    idle.touch(6);
+    check("the first new press reaches the reopened screen", idle.passKey(31, kPress));
+    check("and scrolling reaches it", idle.passScroll());
+    check("a key pressed while closed stays suppressed through its repeat",
+          !idle.passKey(30, kRepeat));
+    check("and its release", !idle.passKey(30, kRelease));
+    check("as does a closed-lid click release", !idle.passButton(1, kRelease));
+    check("then that key can be pressed normally", idle.passKey(30, kPress));
+  }
+
+  {
+    Idle idle(0, 0);
+    check("closing blanks with the idle timeout disabled", idle.lid(false, 1) && idle.blank());
+    check("reopening lights with no idle timeout", idle.lid(true, 2) && !idle.deadline());
+    check("a quick reclose blanks again", idle.lid(false, 3) && idle.blank());
+    check("and a quick reopen lights again", idle.lid(true, 4) && !idle.blank());
+  }
+
+  {
+    Idle idle(kMinute, 0);
+    idle.expire(kMinute);
+    check("closing an idle-blanked screen does not blank twice",
+          !idle.lid(false, kMinute + 1) && idle.blank());
+    check("input still cannot wake it", !idle.touch(kMinute + 2) && idle.blank());
+    check("opening wakes even after idle expiry", idle.lid(true, kMinute + 3) && !idle.blank());
+    check("the old deadline cannot immediately reblank", !idle.expire(kMinute + 4));
+    check("the new deadline can", idle.expire(2 * kMinute + 3));
+    idle.touch(2 * kMinute + 4);
+    check("ordinary idle waking still swallows its press", !idle.passKey(30, kPress));
+  }
+
+  {
+    Idle idle(kMinute, 0);
     idle.expire(kMinute);
     idle.light();
     check("a display that could not blank is lit without waking", !idle.blank());

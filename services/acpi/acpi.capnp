@@ -74,6 +74,12 @@ interface Acpi {
   # nothing.
   deviceSpecific @7 (device :Text, uuid :Text, revision :UInt64, function :UInt64)
       -> (result :Value);
+
+  # The first PNP0C0D lid's _LID: zero means closed, nonzero open. `present` is false with no lid
+  # or an unreadable state; then `open` means nothing and callers retain their previous state.
+  # Read at startup and after every watch reply, since events coalesce and a lidChanged can be
+  # replaced by a different event before the caller asks again.
+  lid @8 () -> (present :Bool, open :Bool);
 }
 
 # One device on an I2C bus, from its _CRS.
@@ -112,8 +118,7 @@ struct Value {
   }
 }
 
-# Event kinds: buttons, batteries and brightness keys so far. A lid or thermal trip would each be a
-# namespace device rather than another value here.
+# Firmware notifications. State changes tell callers to reread the device-class methods above.
 enum Event {
   none @0;
   powerButton @1;
@@ -127,4 +132,7 @@ enum Event {
   # (0x86 up, 0x87 down), as the ACPI video extension defines. The compositor acts on these.
   brightnessUp @4;
   brightnessDown @5;
+
+  # A lid received notification 0x80. Its current state is returned by lid.
+  lidChanged @6;
 }

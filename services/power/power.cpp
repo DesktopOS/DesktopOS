@@ -219,6 +219,7 @@ private:
         break;
       case ::Event::BRIGHTNESS_UP:
       case ::Event::BRIGHTNESS_DOWN:
+      case ::Event::LID_CHANGED:
         // The compositor watches the firmware for these itself.
       case ::Event::NONE:
         break;

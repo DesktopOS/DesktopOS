@@ -209,8 +209,8 @@ the namespace is ready, is not read.
 
 ## Batteries and the AC adapter
 
-[battery.cpp](battery.cpp) decodes the only device class this service
-interprets. Control-method batteries are found by `PNP0C0A` and the adapter by
+[battery.cpp](battery.cpp) decodes control-method batteries and the AC adapter.
+Batteries are found by `PNP0C0A` and the adapter by
 `ACPI0003`, by hardware ID like the Embedded Controller, but after
 `AcpiInitializeObjects`, since `_STA` decides whether a bay holds a battery.
 
@@ -319,10 +319,21 @@ Neither QEMU machine has `_PSS`. On the HP EliteBook 745 G6, `_PCT` names AMD's
 P-state control MSR, `0xc0010062`, and `_PSS` lists 2100, 1700 and 1400 MHz with
 control values 0 to 2.
 
+## The lid
+
+[lid.cpp](lid.cpp) finds the first `PNP0C0D` lid before event delivery starts and
+installs a device-notify handler. Notification `0x80` reports `lidChanged` through
+`watch`; it does not evaluate AML on the notification worker. The `lid` call reads
+`_LID` on the command thread: zero is closed, any nonzero integer is open. With
+no lid or a failed evaluation, `present` is false and the caller retains its
+previous state. Multiple lids and display-specific lid routing are not supported.
+
+The Compositor consumes the state for [display blanking](../windows.md#display-blanking).
+Neither QEMU machine has a lid; physical close/open delivery requires laptop validation.
+
 ## Not implemented
 
-- Lids and thermal zones. Both would be device classes beside the battery, and
-  neither QEMU machine has one. Some firmware expects the operating system to
+- Thermal zones. Neither QEMU machine has one. Some firmware expects the operating system to
   evaluate `_TMP` when a zone is notified: on the HP EliteBook 745 G6, the
   `CPUZ` and `BATZ` zones' `_TMP` reprograms the Embedded Controller's trip
   window, so until something evaluates it the window stays where `_REG` left it.

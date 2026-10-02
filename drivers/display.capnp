@@ -56,8 +56,8 @@ interface Display {
   # flush what it drew in the meantime. Asking for the current state does nothing.
   #
   # Like the framebuffer, the state is the device's, not the caller's: one caller unblanks what
-  # another blanked. The compositor is the only caller that blanks, when input has stopped for as
-  # long as the display settings say.
+  # another blanked. The compositor is the only caller that blanks, when the lid is closed or
+  # input has stopped for as long as the display settings say.
   #
   # A display with a backlight it controls switches it off while blanked and back on at its
   # brightness after; others leave the backlight on.

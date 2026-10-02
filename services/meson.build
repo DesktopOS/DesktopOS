@@ -262,6 +262,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/tables.cpp',
       'acpi/devices.cpp',
       'acpi/battery.cpp',
+      'acpi/lid.cpp',
       'acpi/video.cpp',
       'acpi/worker.cpp',
       'acpi/ec.cpp',

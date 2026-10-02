@@ -12,7 +12,7 @@
 
 namespace desktop::compositor {
 
-// Decides when the screen blanks for want of input, and which input waking it is kept from windows.
+// Decides when inactivity or a closed lid blanks the screen, and which input is kept from windows.
 //
 // Pure policy, like the Seat: times are microseconds on the monotonic clock, passed in by the
 // caller, and nothing here arms a timer or talks to the display. See services/windows.md.
@@ -28,8 +28,13 @@ public:
   // time already idle blanks at the next check.
   void setTimeout(uint64_t timeout) { timeout_ = timeout; }
 
-  // Input arrived at `now`. True if the screen was blank, and the caller must light it.
+  // Input arrived at `now`. True if it wakes the screen. A closed lid keeps it blank.
   bool touch(uint64_t now);
+
+  // A lid reading. True if the desired blank state changed. Closing blanks even with no timeout;
+  // reopening lights it and starts a fresh countdown, without swallowing the next input batch.
+  // Repeated readings leave the countdown alone.
+  bool lid(bool open, uint64_t now);
 
   // Whether one key or button event of the batch just touched reaches windows. `action` is the
   // KeyAction or ButtonAction ordinal, which agree on release (0) and press (1); keys also repeat
@@ -38,7 +43,8 @@ public:
   // A press in the batch that woke the screen is kept, since it was aimed at a screen showing
   // nothing: a click would land on an unseen button, and a key would type into an unseen window.
   // Its repeats and release are kept too, so no window sees half of a keystroke. A key held since
-  // before the screen blanked is released normally.
+  // before the screen blanked is released normally. Input while the lid is closed follows the
+  // same rule, retaining suppressed keys and buttons until released even if the lid reopens.
   bool passKey(uint16_t code, uint8_t action) { return pass(keys_, code, action); }
   bool passButton(uint16_t button, uint8_t action) { return pass(buttons_, button, action); }
 
@@ -53,8 +59,8 @@ public:
   // the display.
   bool expire(uint64_t now);
 
-  // Marks the screen lit without swallowing anything, for a display that could not blank.
-  void light() { blank_ = false; }
+  // Disables the current blanking policy for a display that could not blank.
+  void light() { blank_ = lidClosed_ = waking_ = false; }
 
   bool blank() const { return blank_; }
 
@@ -64,8 +70,9 @@ private:
   uint64_t timeout_;
   uint64_t last_;
   bool blank_ = false;
+  bool lidClosed_ = false;
 
-  // Whether the batch being passed is the one that woke the screen.
+  // Whether this batch woke the screen or arrived while the lid was closed.
   bool waking_ = false;
 
   // Keys and buttons whose press was kept from windows, until they are released.

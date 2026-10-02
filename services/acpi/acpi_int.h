@@ -119,6 +119,14 @@ void setPowerChangeHandler(void (*changed)());
 // startEventDelivery. QEMU's machines have no _BCM, so there it finds nothing.
 void watchBrightnessKeys(void (*pressed)(bool up));
 
+// Finds the first PNP0C0D lid and watches its state-change notifications. Runs AML during the
+// search, so call before startEventDelivery. The callback runs on a worker thread.
+void watchLid(void (*changed)());
+
+// Reads _LID on the command thread. False with no lid or an unreadable state; open then means
+// nothing, and callers retain their previous state.
+bool readLid(bool &open);
+
 // Reads every processor's _CST and gives the kernel the states it can use, through
 // systemIdleStates. Runs the interpreter, so it must run while the executor thread still holds it,
 // before startEventDelivery. QEMU's machines have no _CST, so there it gives none.
