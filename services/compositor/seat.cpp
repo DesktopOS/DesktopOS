@@ -337,6 +337,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // release reaches no one either.
     const auto *pressed = placementOf(pointing_.window);
     if (button && action == kPress && pressed && pressed->modal) {
+      gesture.attention = pressed->modal;
       refocus(pressed->modal, into);
       grabbed_ = pointing_.window;
       grab_ = Part::kNone;

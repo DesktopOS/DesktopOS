@@ -67,6 +67,10 @@ struct Delivery {
 struct Gesture {
   uint32_t window = 0;
 
+  // A press on a blocked parent requests visual emphasis for this dialog, including when it
+  // already has focus. The press and release are still consumed by the parent's grab.
+  uint32_t attention = 0;
+
   // A drag on a frame edge or corner. `grip` says which edges are being pulled, and so which of `x`
   // and `y` apply; both are in output pixels and give where the edge has reached (the pointer minus
   // the offset at which it grabbed the edge, so the edge stays under the pointer).

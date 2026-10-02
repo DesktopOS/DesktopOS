@@ -375,11 +375,163 @@ void effectsDamage() {
   }
 }
 
+// Focus and modal effects compose over opaque images, so their damage must still agree with a
+// full redraw. Exercise interruption, nested parents, closed dialogs and CPU fallback without
+// depending on fonts or a screenshot of an application.
+void focusAndModalEffects() {
+  using desktop::compositor::Chrome;
+  using Surface = desktop::compositor::Scene::Surface;
+  constexpr uint32_t kSelection = 0x000a246a;
+  for (uint32_t scale : {120u, 180u, 240u}) {
+    Picture incremental(350, 290, kNothing), reference(350, 290, kNothing);
+    Picture parent(220, 190, kGreen), dialog(145, 120, kRed), other(80, 180, kBlue);
+    TestScene partial, complete;
+    desktop::ui::Colors colors;
+    colors.caption.inactiveStart = colors.caption.inactiveEnd = kRed;
+    colors.caption.activeStart = colors.caption.activeEnd = kBlue;
+    partial.attach(incremental.asOutput(scale), nullptr, nullptr, colors);
+    complete.attach(reference.asOutput(scale), nullptr, nullptr, colors);
+    auto both = [&](auto action) {
+      action(partial);
+      action(complete);
+    };
+    auto compare = [&] {
+      complete.damage({0, 0, 350, 290});
+      (void)partial.composite();
+      (void)complete.composite();
+      check("focus and modal damage matches full composition",
+            incremental.pixels == reference.pixels);
+    };
+    Chrome chrome;
+    both([&](TestScene &scene) {
+      scene.setEffects(true);
+      desktop::compositor::Rectangle frame{10, 10, 220, 190};
+      scene.place(1, frame, scene.frame().content(frame));
+      scene.decorate(1, chrome);
+      scene.show(1, parent.asBuffer(scale));
+      scene.place(3, {250, 20, 80, 180}, {250, 20, 80, 180});
+      scene.show(3, other.asBuffer(scale));
+    });
+    compare();
+    auto captionY = 10 + partial.frame().border() + 1;
+    check("an inactive caption uses its endpoint", incremental.at(100, captionY) == kRed);
+    chrome.active = true;
+    both([&](TestScene &scene) {
+      scene.decorate(1, chrome, 1'000'000);
+      scene.advance(1'060'000);
+    });
+    compare();
+    auto mixed = incremental.at(100, captionY);
+    check("a focus transition blends between endpoints", mixed != kRed && mixed != kBlue);
+    chrome.active = false;
+    both([&](TestScene &scene) {
+      scene.decorate(1, chrome, 1'060'000);
+      scene.advance(1'060'000);
+    });
+    compare();
+    check("reversing focus preserves its current color", incremental.at(100, captionY) == mixed);
+    both([](TestScene &scene) { scene.advance(1'180'000); });
+    compare();
+    check("focus settles and stops scheduling frames", !partial.animating());
+
+    both([&](TestScene &scene) {
+      desktop::compositor::Rectangle frame{60, 50, 145, 120};
+      scene.place(2, frame, scene.frame().content(frame), Surface::kDialog, 1);
+      scene.decorate(2, Chrome{.active = true});
+      scene.advance(2'000'000);
+    });
+    compare();
+    check("a dialog without a buffer does not dim its parent", incremental.at(20, 100) == kGreen);
+    both([&](TestScene &scene) {
+      scene.show(2, dialog.asBuffer(scale));
+      scene.advance(2'010'000);
+    });
+    compare();
+    both([](TestScene &scene) { scene.advance(2'170'000); });
+    compare();
+    auto dimmed = incremental.at(20, 100);
+    check("the blocked parent's content is faintly dimmed", dimmed != kGreen && dimmed != 0);
+    check("other windows are not dimmed", incremental.at(280, 100) == kBlue);
+    check("the dialog itself is not dimmed", incremental.at(100, 110) == kRed);
+
+    both([](TestScene &scene) { scene.emphasize(2, 2'200'000); });
+    compare();
+    check("a blocked press highlights the dialog's frame", incremental.at(60, 50) == kSelection);
+    check("emphasis leaves dialog content alone", incremental.at(100, 110) == kRed);
+    both([](TestScene &scene) { scene.advance(2'460'000); });
+    compare();
+    check("dialog emphasis stops after its pulse", !partial.animating());
+
+    both([&](TestScene &scene) {
+      desktop::compositor::Rectangle frame{100, 105, 100, 90};
+      scene.place(4, frame, scene.frame().content(frame), Surface::kDialog, 2);
+      scene.advance(2'900'000);
+    });
+    compare();
+    check("a pending nested dialog leaves the root dimmed", incremental.at(20, 100) == dimmed);
+    check("a pending nested dialog leaves its parent undimmed", incremental.at(100, 110) == kRed);
+    both([&](TestScene &scene) {
+      scene.show(4, other.asBuffer(scale));
+      scene.advance(3'000'000);
+      scene.advance(3'160'000);
+    });
+    compare();
+    check("nesting does not dim the root parent twice", incremental.at(20, 100) == dimmed);
+    check("a dialog blocked by a nested dialog is dimmed", incremental.at(80, 110) != kRed);
+    both([](TestScene &scene) {
+      scene.forget(4);
+      scene.advance(3'200'000);
+      scene.advance(3'360'000);
+    });
+    compare();
+    check("closing the nested dialog restores its parent", incremental.at(100, 110) == kRed);
+    both([](TestScene &scene) {
+      scene.forget(2);
+      scene.advance(3'400'000);
+      scene.advance(3'560'000);
+    });
+    compare();
+    check("closing the last dialog restores the root parent", incremental.at(20, 100) == kGreen);
+    auto beforeDrop = incremental.pixels;
+    both([](TestScene &scene) { scene.confirmDrop({20, 20, 190, 140}, 4'000'000); });
+    compare();
+    check("a successful drop shows a destination outline", incremental.at(20, 20) == kSelection);
+    check("confirmation does not fill the destination", incremental.at(30, 100) == kGreen);
+    both([](TestScene &scene) { scene.advance(4'180'000); });
+    compare();
+    check("confirmation leaves no stale pixels", incremental.pixels == beforeDrop);
+    check("confirmation stops scheduling frames", !partial.animating());
+
+    both([&](TestScene &scene) {
+      scene.decorate(1, Chrome{.active = true}, 5'000'000);
+      desktop::compositor::Rectangle frame{60, 50, 145, 120};
+      scene.place(2, frame, scene.frame().content(frame), Surface::kDialog, 1);
+      scene.show(2, dialog.asBuffer(scale));
+      scene.advance(5'010'000);
+      scene.emphasize(2, 5'020'000);
+      scene.confirmDrop({20, 20, 190, 140}, 5'020'000);
+      scene.setEffects(false);
+    });
+    compare();
+    check("CPU fallback cancels focus, modal and confirmation motion", !partial.animating());
+    check("CPU fallback removes parent dimming", incremental.at(20, 100) == kGreen);
+    check("CPU fallback shows the current focus immediately",
+          incremental.at(100, captionY) == kBlue);
+    check("CPU fallback shows the complete dialog", incremental.at(100, 110) == kRed);
+    partial.confirmDrop({5, 5, 40, 40}, 6'000'000);
+    partial.emphasize(2, 6'000'000);
+    partial.advance(6'000'000);
+    check("CPU emphasis and confirmation do no animation work",
+          !partial.dirty() && !partial.animating());
+  }
+}
+
 int main() {
   scaledDamage();
   smoothResampling();
   dropHint();
   effectsDamage();
+  focusAndModalEffects();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;

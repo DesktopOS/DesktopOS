@@ -9,6 +9,8 @@
 #include "include/core/SkPathBuilder.h"
 #include "include/core/SkSurface.h"
 #include "include/effects/SkGradient.h"
+#include <algorithm>
+#include <cmath>
 #include <font/font.h>
 #include <font/utf8.h>
 #include <icons/window.h>
@@ -16,6 +18,21 @@
 
 namespace desktop::compositor {
 namespace {
+uint32_t focusColor(uint32_t inactive, uint32_t active, float focus) {
+  if (focus == 0) {
+    return inactive;
+  }
+  if (focus == 1) {
+    return active;
+  }
+  uint32_t result = 0;
+  for (unsigned shift : {0u, 8u, 16u}) {
+    auto from = static_cast<float>((inactive >> shift) & 0xff);
+    auto to = static_cast<float>((active >> shift) & 0xff);
+    result |= static_cast<uint32_t>(std::lround(from + (to - from) * focus)) << shift;
+  }
+  return result;
+}
 
 std::optional<drawing::Icon> find(const drawing::Icons *set, std::string_view name) {
   return set ? set->find(name) : std::nullopt;
@@ -362,15 +379,15 @@ void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle 
 }
 
 void Frame::paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
-                         const Rectangle &clip) const {
+                         const Rectangle &clip, float focus) const {
   auto count = chrome.tabs.size() > 1 ? static_cast<uint32_t>(chrome.tabs.size()) : 1u;
   for (uint32_t index = 0; index < count; ++index) {
-    paintTab(canvas, frame, chrome, index, clip);
+    paintTab(canvas, frame, chrome, index, clip, focus);
   }
 }
 
 void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
-                     const Rectangle &clip) const {
+                     const Rectangle &clip, float focus) const {
   auto alone = chrome.tabs.size() < 2;
   auto count = alone ? 1u : static_cast<uint32_t>(chrome.tabs.size());
   auto strip = tabOf(frame, count, index);
@@ -386,15 +403,26 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   uint32_t color = colors_.text;
   if (front) {
     const auto &caption = colors_.caption;
-    color = chrome.active ? caption.activeText : caption.inactiveText;
+    color = focusColor(caption.inactiveText, caption.activeText, focus);
 
-    // Evaluating the gradient costs far more a pixel than copying it, and a caption is redrawn
-    // whenever anything above or below it changes.
-    if (auto image = captionGradient(canvas, strip.width, strip.height, chrome.active)) {
+    // Cache endpoint gradients to avoid reevaluating them on repeated caption redraws.
+    // At rest draw one cached gradient; in transition draw inactive, then active with its weight.
+    // Blend only the background, so glyphs, icons and buttons are painted once at full sharpness.
+    auto active = focus == 1;
+    auto image = captionGradient(canvas, strip.width, strip.height, active);
+    auto overlay =
+        focus > 0 && focus < 1 ? captionGradient(canvas, strip.width, strip.height, true) : nullptr;
+    if (image && (!(focus > 0 && focus < 1) || overlay)) {
       canvas.drawImage(image, static_cast<float>(strip.x), static_cast<float>(strip.y));
+      if (overlay) {
+        SkPaint blend;
+        blend.setAlphaf(focus);
+        canvas.drawImage(overlay, static_cast<float>(strip.x), static_cast<float>(strip.y),
+                         SkSamplingOptions(), &blend);
+      }
     } else {
-      auto from = chrome.active ? caption.activeStart : caption.inactiveStart;
-      auto to = chrome.active ? caption.activeEnd : caption.inactiveEnd;
+      auto from = focusColor(caption.inactiveStart, caption.activeStart, focus);
+      auto to = focusColor(caption.inactiveEnd, caption.activeEnd, focus);
       SkPaint paint;
       const SkPoint points[] = {{strip.x + 0.5f, 0}, {strip.right() - 0.5f, 0}};
       const SkColor4f colors[] = {SkColor4f::FromColor(drawing::opaque(from)),
@@ -468,7 +496,7 @@ sk_sp<SkImage> Frame::captionGradient(SkCanvas &canvas, uint32_t width, uint32_t
 }
 
 void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
-                  const Rectangle &what) const {
+                  const Rectangle &what, float focus) const {
   auto clip = what.meet(frame);
   if (clip.empty()) {
     return;
@@ -488,6 +516,7 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
     bevel(canvas, face, clip, colors_.face, colors_.face);
   }
 
-  paintCaption(canvas, frame, chrome, clip);
+  paintCaption(canvas, frame, chrome, clip,
+               focus < 0 ? (chrome.active ? 1 : 0) : std::clamp(focus, 0.0f, 1.0f));
 }
 } // namespace desktop::compositor

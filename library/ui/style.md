@@ -129,8 +129,10 @@ control at rest, with their titles in `text`.
 The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them. The
 tray is a one-unit sink around the battery and clock.
 
-With GPU composition, floating surfaces have soft shadows, panel popups reveal from their
-top edge, and placement hints ease between targets. The frame and control metrics stay fixed.
+With GPU composition, floating surfaces have soft shadows, popups and dialogs reveal from their
+top edge, and placement hints ease between targets and briefly confirm a drop. Caption focus
+colors ease between states, and a visible dialog dims its parent and highlights its own frame
+when the blocked parent is pressed. The frame and control metrics stay fixed.
 See [GPU desktop effects](../../services/windows.md#gpu-desktop-effects) for their timing,
 ownership and CPU behavior.
 

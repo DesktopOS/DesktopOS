@@ -91,11 +91,11 @@ dialogs, and overlays cast a faint broad shadow and a smaller contact shadow. Ti
 and the panel cast none. Shadow sizes follow the display scale, and damage includes their
 pixels outside the frame when a surface moves, changes order, becomes tiled or closes.
 
-An overlay reveals downward from its granted rectangle's top edge over 140 ms, starting
-with its first committed buffer. This anchors the Shell's power and brightness popups
-below their panel controls without scaling their text. The reveal clips painting only:
-configuration, hit testing and input use the granted rectangle throughout. Closing removes
-the popup immediately, including during its reveal; there is no closing animation or
+An overlay or parent-modal dialog reveals downward from its granted rectangle's top edge
+over 140 ms, starting with its first committed buffer. This anchors the Shell's power and
+brightness popups below their panel controls without scaling their text. The reveal clips
+painting only: configuration, hit testing and input use the granted rectangle throughout. Closing removes
+the surface immediately, including during its reveal; there is no closing animation or
 retained buffer after the window departs. Other overlay anchors and reveal directions
 are not represented by the window protocol.
 
@@ -103,6 +103,23 @@ The placement hint fades in at its first target and eases between subsequent tar
 120 ms. Changing target samples the previous transition at the input event's monotonic time
 and starts from there, so even targets that follow continuous pointer reports keep moving.
 Its rule and fill share the fade, and dropping or canceling removes the hint immediately.
+A successful caption or tab drop into a stack or out to a floating window leaves a
+selection-colored outline at the actual granted destination, fading over 180 ms.
+Cancellation and ordinary floating-window movement do not show this confirmation.
+
+The selected caption's background and title colors ease between their focused and unfocused
+states over 120 ms. Reversing focus samples the current color before retargeting. Only the
+caption background blends cached endpoint images; titles, icons and buttons are drawn
+once at their fixed geometry. Focus and input routing change immediately.
+
+A parent with a visible dialog receives a faint black shade over its frame and content,
+easing to or from alpha 24/255 over 160 ms. A dialog without its first buffer does not dim
+its parent. Each parent is shaded once, including in nested chains, and unrelated windows
+are unaffected. Scene tracks the direct parent separately from Seat's innermost modal input
+target, so a pending nested dialog does not interrupt an existing parent's shade. Pressing
+a blocked parent briefly highlights the innermost dialog's frame with a selection-colored
+outline that fades over 260 ms; repeated presses restart that pulse. The existing blocked
+press and release policy is unchanged.
 
 The Scene samples transitions from monotonic time before drawing each paced GPU pass, and
 samples hint motion when its target changes.
@@ -110,11 +127,13 @@ Active transitions request subsequent passes through the existing presentation q
 pacing timer; there is no effects timer or continuous redraw after they settle. Drawing
 stops while the display is dark, and an elapsed transition finishes on the next lit pass.
 Reattaching the Scene for mode, scale or appearance changes finishes transitions at their
-target geometry. Effects neither redraw client buffers nor change their release contract.
+target geometry and focus colors, and clears drop confirmations and attention pulses.
+Effects neither redraw client buffers nor change their release contract.
 
-CPU composition disables all three effects: no shadow filters, popup reveals or hint
-transitions. Popups and hints appear immediately. Falling back from the GPU cancels the
-transitions, removes the shadows and redraws with the CPU backend. This also applies to
+CPU composition disables these effects: no shadow filters, reveals, hint or focus
+transitions, parent shading, attention pulses or drop confirmations. Popups, dialogs,
+hints and focus colors appear immediately. Falling back from the GPU cancels the
+transitions, removes the effects and redraws with the CPU backend. This also applies to
 `composition=cpu` and the CPU compositor in QEMU, even when Vulkan is available offscreen.
 
 ### Sharing the screen
@@ -363,8 +382,8 @@ that size instead of rounding up to 2.
 Caption buttons are drawn like the toolkit's push buttons: a face fill with a rule at
 rest, a one-unit raise while the pointer is on it and a sink while it is held down; all
 three occupy the same ring, so a button neither moves nor changes size between them. `Seat::pointing` reports which window's chrome the pointer
-is on and which of its buttons is raised or pressed, and the compositor redraws a
-caption only when that changes.
+is on and which of its buttons is raised or pressed. Chrome changes damage the caption;
+the [GPU focus transition](#gpu-desktop-effects) also redraws it while its colors settle.
 
 Pressing a frame edge or caption starts a grab that persists until release, including
 outside the window, so a drag never reaches the client below. Caption buttons activate on release over the originally
@@ -570,9 +589,16 @@ restoration against a full redraw at scales 120, 150, 180 and 240. Host tests
 compare scaled partial composition against full redraws with padded strides.
 The host composition tests also compare incremental effect damage against full redraws
 at scales 120, 180 and 240, including screen-edge shadows, popup reveals, closure during
-a reveal, interrupted hint motion and CPU fallback. These use raster canvases to check
+a reveal, interrupted hint and focus motion, pending and visible nested dialogs, attention
+pulses, drop confirmations and CPU fallback. These use raster canvases to check
 Scene behavior; the [Graphite test](../apps/testsuite/graphite.cpp) separately compares
-the shadow filters on Vulkan with CPU drawing wherever a Vulkan device is available.
+the shadow filters and blended caption backgrounds on Vulkan with CPU drawing wherever
+a Vulkan device is available, including image lifetime after the caption cache is destroyed.
+On 2026-10-02, the host effect checks and headless suites passed. The headless runs used
+`tools/run.py test aarch64 --headless`, its `x86_64` counterpart and
+`tools/run.py test aarch64 --headless --graphics vulkan`. Vulkan drawing was checked
+offscreen through UTM's Venus device; desktop presentation, visual timing and performance
+on the AMD laptop still require hardware validation.
 The demo checks pause, resize and close while presentation is pending in both
 Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.

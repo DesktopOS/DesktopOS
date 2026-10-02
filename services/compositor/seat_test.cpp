@@ -648,7 +648,9 @@ int main() {
     seat.focusOn(2, out);
     out.clear();
 
-    seat.pointer(kAbsolute, 50, 500, kLeft, kPress, 0, 0, out);
+    auto blockedPress = seat.pointer(kAbsolute, 50, 500, kLeft, kPress, 0, 0, out);
+    checkValue("a blocked press emphasizes even an already focused dialog", blockedPress.attention,
+               2);
     checkValue("a press on the window keeps the dialog focused", seat.focus(), 2);
     auto heard = false;
     for (const auto &delivery : out) {
@@ -664,7 +666,8 @@ int main() {
     check("nor the release", !heard);
 
     seat.focusOn(1, out);
-    seat.pointer(kAbsolute, 60, 500, 3, kPress, 0, 0, out);
+    blockedPress = seat.pointer(kAbsolute, 60, 500, 3, kPress, 0, 0, out);
+    checkValue("any blocked button requests the same emphasis", blockedPress.attention, 2);
     checkValue("any button on it focuses the dialog", seat.focus(), 2);
     seat.pointer(kNone, 0, 0, 3, kRelease, 0, 0, out);
     out.clear();

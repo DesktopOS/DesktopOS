@@ -16,6 +16,10 @@ namespace desktop::compositor {
 namespace {
 constexpr uint64_t kRevealDuration = 140'000;
 constexpr uint64_t kHintDuration = 120'000;
+constexpr uint64_t kFocusDuration = 120'000;
+constexpr uint64_t kDimDuration = 160'000;
+constexpr uint64_t kAttentionDuration = 260'000;
+constexpr uint64_t kDropDuration = 180'000;
 
 float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) {
   if (!start) {
@@ -37,27 +41,65 @@ Rectangle interpolate(const Rectangle &from, const Rectangle &to, float t) {
 }
 } // namespace
 
+void Scene::Transition::set(float next) {
+  value = from = target = next;
+  start.reset();
+}
+
+void Scene::Transition::to(float next, uint64_t now, uint64_t span) {
+  if (target == next) {
+    return;
+  }
+  sample(now);
+  from = value;
+  target = next;
+  duration = span;
+  start = value == target ? std::nullopt : std::optional(now);
+}
+
+void Scene::Transition::sample(uint64_t now) {
+  if (!start) {
+    return;
+  }
+  auto t = progress(now, start, duration);
+  value = from + (target - from) * t;
+  if (t == 1) {
+    set(target);
+  }
+}
+
+void Scene::finishTransitions() {
+  for (auto &window : windows_) {
+    window.reveal = 1;
+    window.revealStart.reset();
+    window.focus.set(window.chrome.active ? 1 : 0);
+    window.dim.set(effects_ && dimmed(window) ? 1 : 0);
+    window.attention.set(0);
+  }
+  hintDrawn_ = hint_;
+  hintAlpha_ = 1;
+  hintMoving_ = false;
+  hintStart_.reset();
+  drop_ = {};
+  dropFade_.set(0);
+}
+
 void Scene::setEffects(bool enabled) {
   if (effects_ == enabled) {
     return;
   }
   effects_ = enabled;
   prepareShadows();
-  for (auto &window : windows_) {
-    window.reveal = 1;
-    window.revealStart.reset();
-  }
-  hintDrawn_ = hint_;
-  hintAlpha_ = 1;
-  hintMoving_ = false;
-  hintStart_.reset();
+  finishTransitions();
   damage({0, 0, output_.width, output_.height});
 }
 
 bool Scene::animating() const {
-  return effects_ && (hintMoving_ || std::ranges::any_of(windows_, [](const Window &window) {
-                        return window.shown() && window.reveal < 1;
-                      }));
+  return effects_ &&
+         (hintMoving_ || dropFade_.start || std::ranges::any_of(windows_, [](const Window &window) {
+            return window.shown() && (window.reveal < 1 || window.focus.start || window.dim.start ||
+                                      window.attention.start);
+          }));
 }
 
 void Scene::advance(uint64_t now) {
@@ -65,17 +107,45 @@ void Scene::advance(uint64_t now) {
     return;
   }
   for (auto &window : windows_) {
-    if (!window.shown() || window.reveal == 1) {
+    if (!window.shown()) {
       continue;
     }
-    damage(footprint(window));
-    window.reveal = progress(now, window.revealStart, kRevealDuration);
-    damage(footprint(window));
-    if (window.reveal == 1) {
-      window.revealStart.reset();
+    if (window.reveal < 1) {
+      damage(footprint(window));
+      window.reveal = progress(now, window.revealStart, kRevealDuration);
+      damage(footprint(window));
+      if (window.reveal == 1) {
+        window.revealStart.reset();
+      }
+    }
+    if (window.focus.start) {
+      window.focus.sample(now);
+      damage(frame_.captionOf(window.frame));
+    }
+    window.dim.to(dimmed(window) ? 1 : 0, now, kDimDuration);
+    if (window.dim.start) {
+      window.dim.sample(now);
+      damage(window.frame);
+    }
+    if (window.attention.start) {
+      window.attention.sample(now);
+      damage(window.frame);
     }
   }
   advanceHint(now);
+  if (dropFade_.start) {
+    dropFade_.sample(now);
+    damage(drop_);
+    if (!dropFade_.start) {
+      drop_ = {};
+    }
+  }
+}
+
+bool Scene::dimmed(const Window &window) const {
+  return std::ranges::any_of(windows_, [&window](const Window &child) {
+    return child.parent == window.identifier && child.shown();
+  });
 }
 
 void Scene::advanceHint(uint64_t now) {
@@ -160,14 +230,7 @@ void Scene::attach(const Output &output, desktop::font::Face *title, const drawi
   prepareShadows();
   // A mode, scale or appearance change redraws at the granted geometry, without replaying an
   // entrance or interpolating hint rectangles from another coordinate space.
-  for (auto &existing : windows_) {
-    existing.reveal = 1;
-    existing.revealStart.reset();
-  }
-  hintDrawn_ = hint_;
-  hintAlpha_ = 1;
-  hintMoving_ = false;
-  hintStart_.reset();
+  finishTransitions();
   damage_.clear();
   damage(Rectangle{0, 0, output_.width, output_.height});
 }
@@ -183,16 +246,18 @@ Scene::Window *Scene::find(uint32_t window) {
 }
 
 void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content,
-                  Surface surface) {
+                  Surface surface, uint32_t parent) {
   auto *existing = find(window);
   if (existing == nullptr) {
     windows_.push_back(Window{window, frame, content, {}, {}});
     windows_.back().surface = surface;
+    windows_.back().parent = parent;
     damage(footprint(windows_.back()));
     return;
   }
 
-  if (existing->frame == frame && existing->where == content && existing->surface == surface) {
+  if (existing->frame == frame && existing->where == content && existing->surface == surface &&
+      existing->parent == parent) {
     return;
   }
 
@@ -201,9 +266,15 @@ void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &cont
   existing->frame = frame;
   existing->where = content;
   existing->surface = surface;
-  if (frame.empty() || surface != Surface::kPopup) {
+  existing->parent = parent;
+  if (frame.empty() || (surface != Surface::kPopup && surface != Surface::kDialog)) {
     existing->reveal = 1;
     existing->revealStart.reset();
+  }
+  if (frame.empty()) {
+    existing->focus.set(existing->chrome.active ? 1 : 0);
+    existing->dim.set(0);
+    existing->attention.set(0);
   }
   damage(footprint(*existing));
 }
@@ -228,12 +299,18 @@ void Scene::raise(uint32_t window) {
   }
 }
 
-void Scene::decorate(uint32_t window, const Chrome &chrome) {
+void Scene::decorate(uint32_t window, const Chrome &chrome, uint64_t now) {
   auto *existing = find(window);
-  if (existing == nullptr || existing->chrome == chrome) {
+  if (existing == nullptr || (existing->chromeSet && existing->chrome == chrome)) {
     return;
   }
 
+  if (effects_ && existing->shown() && existing->decorated() && existing->chromeSet) {
+    existing->focus.to(chrome.active ? 1 : 0, now, kFocusDuration);
+  } else {
+    existing->focus.set(chrome.active ? 1 : 0);
+  }
+  existing->chromeSet = true;
   existing->chrome = chrome;
   if (!existing->decorated()) {
     return;
@@ -241,6 +318,15 @@ void Scene::decorate(uint32_t window, const Chrome &chrome) {
 
   // Only the caption. The border does not change with focus or hover, so it is not redrawn.
   damage(frame_.captionOf(existing->frame));
+}
+
+void Scene::emphasize(uint32_t window, uint64_t now) {
+  if (auto *existing = find(window);
+      effects_ && existing && existing->shown() && existing->surface == Surface::kDialog) {
+    existing->attention.set(1);
+    existing->attention.to(0, now, kAttentionDuration);
+    damage(existing->frame);
+  }
 }
 
 void Scene::forget(uint32_t window) {
@@ -274,7 +360,8 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   existing->buffer = buffer;
   existing->fittedWidth = existing->where.width;
   existing->fittedHeight = existing->where.height;
-  if (!drawn && existing->shown() && effects_ && existing->surface == Surface::kPopup) {
+  if (!drawn && existing->shown() && effects_ &&
+      (existing->surface == Surface::kPopup || existing->surface == Surface::kDialog)) {
     existing->reveal = 0;
     existing->revealStart.reset();
   }
@@ -392,7 +479,8 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
   // Chrome first, since it fills the part of the window the client's buffer does not. Nothing is
   // drawn twice: the content comes from the buffer below.
   if (window.decorated()) {
-    frame_.paint(canvas, window.frame, window.chrome, what);
+    frame_.paint(canvas, window.frame, window.chrome, what,
+                 effects_ ? window.focus.value : (window.chrome.active ? 1 : 0));
   }
 
   const auto &buffer = window.buffer;
@@ -475,6 +563,9 @@ void Scene::hint(const Rectangle &area, uint64_t now) {
   }
 
   if (!area.empty()) {
+    damage(drop_);
+    drop_ = {};
+    dropFade_.set(0);
     advanceHint(now);
   }
   damage(hintDrawn_);
@@ -491,6 +582,38 @@ void Scene::hint(const Rectangle &area, uint64_t now) {
   damage(hintDrawn_);
 }
 
+void Scene::confirmDrop(const Rectangle &area, uint64_t now) {
+  if (!effects_ || area.empty()) {
+    return;
+  }
+  damage(drop_);
+  drop_ = area.meet({0, 0, output_.width, output_.height});
+  if (drop_.empty()) {
+    dropFade_.set(0);
+    return;
+  }
+  dropFade_.set(1);
+  dropFade_.to(0, now, kDropDuration);
+  damage(drop_);
+}
+
+void Scene::drawEmphasis(SkCanvas &canvas, const Window &window, const Rectangle &what) {
+  if (window.dim.value == 0 && window.attention.value == 0) {
+    return;
+  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(what));
+  if (window.dim.value > 0) {
+    SkPaint shade;
+    shade.setColor(
+        SkColorSetA(SK_ColorBLACK, static_cast<U8CPU>(std::lround(24 * window.dim.value))));
+    canvas.drawRect(drawing::rectangle(window.frame), shade);
+  }
+  if (window.attention.value > 0) {
+    drawOutline(canvas, window.frame, window.attention.value);
+  }
+}
+
 void Scene::drawHint(SkCanvas &canvas, const Rectangle &what) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(what));
@@ -500,20 +623,23 @@ void Scene::drawHint(SkCanvas &canvas, const Rectangle &what) {
   fill.setColor(
       SkColorSetA(drawing::opaque(selection_), static_cast<U8CPU>(std::lround(0x40 * hintAlpha_))));
   canvas.drawRect(drawing::rectangle(hintDrawn_), fill);
+  drawOutline(canvas, hintDrawn_, hintAlpha_);
+}
 
+void Scene::drawOutline(SkCanvas &canvas, const Rectangle &area, float alpha) {
   auto rule = std::max(1u, pixelsFor(2, output_.scale));
-  if (hintDrawn_.width <= 2 * rule || hintDrawn_.height <= 2 * rule) {
+  if (area.width <= 2 * rule || area.height <= 2 * rule) {
     return;
   }
 
   SkPaint edge;
   edge.setColor(
-      SkColorSetA(drawing::opaque(selection_), static_cast<U8CPU>(std::lround(0xff * hintAlpha_))));
+      SkColorSetA(drawing::opaque(selection_), static_cast<U8CPU>(std::lround(0xff * alpha))));
   const Rectangle sides[] = {
-      {hintDrawn_.x, hintDrawn_.y, hintDrawn_.width, rule},
-      {hintDrawn_.x, hintDrawn_.bottom() - rule, hintDrawn_.width, rule},
-      {hintDrawn_.x, hintDrawn_.y + rule, rule, hintDrawn_.height - 2 * rule},
-      {hintDrawn_.right() - rule, hintDrawn_.y + rule, rule, hintDrawn_.height - 2 * rule},
+      {area.x, area.y, area.width, rule},
+      {area.x, area.bottom() - rule, area.width, rule},
+      {area.x, area.y + rule, rule, area.height - 2 * rule},
+      {area.right() - rule, area.y + rule, rule, area.height - 2 * rule},
   };
   for (const auto &side : sides) {
     canvas.drawRect(drawing::rectangle(side), edge);
@@ -609,6 +735,9 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
       auto part = area.meet(what);
       if (!part.empty()) {
         draw(canvas, window, part);
+        if (effects_) {
+          drawEmphasis(canvas, window, part);
+        }
       }
     }
 
@@ -616,6 +745,15 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
       auto part = hintDrawn_.meet(what);
       if (!part.empty()) {
         drawHint(canvas, part);
+      }
+    }
+
+    if (!drop_.empty()) {
+      auto part = drop_.meet(what);
+      if (!part.empty()) {
+        SkAutoCanvasRestore restore(&canvas, true);
+        canvas.clipRect(drawing::rectangle(part));
+        drawOutline(canvas, drop_, dropFade_.value);
       }
     }
 

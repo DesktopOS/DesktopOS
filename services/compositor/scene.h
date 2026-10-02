@@ -36,12 +36,13 @@ struct Buffer {
 // rules serve any canvas.
 class Scene {
 public:
-  // Only surfaces above the tiled desktop cast shadows. Popups also reveal from their top edge
-  // when their first buffer arrives. Geometry and input remain at their granted position.
-  enum class Surface { kFlat, kFloating, kPopup };
+  // Only surfaces above the tiled desktop cast shadows. Popups and dialogs reveal from their top
+  // edge when their first buffer arrives. Geometry and input remain at their granted position.
+  enum class Surface { kFlat, kFloating, kPopup, kDialog };
 
   // Effects are enabled only by the GPU backend. Turning them off finishes transitions and
-  // redraws the screen without shadows; no animation work remains on the CPU path.
+  // redraws the screen without shadows, dimming, attention or drop confirmation; no animation
+  // work remains on the CPU path.
   void setEffects(bool enabled);
 
   // Samples active transitions at a monotonic time in microseconds, damaging their old and new
@@ -71,8 +72,10 @@ public:
   // Adds a window on top, or moves an existing one. Both rectangles are in output pixels: `frame`
   // is the whole window including chrome, and `content` is where the client's buffer goes.
   // Identical rectangles mean an undecorated window.
+  // `parent` is a dialog's direct parent, or zero. A shown child dims that parent's frame with
+  // effects; each parent is shaded once even when several children are shown.
   void place(uint32_t window, const Rectangle &frame, const Rectangle &content,
-             Surface surface = Surface::kFlat);
+             Surface surface = Surface::kFlat, uint32_t parent = 0);
   void forget(uint32_t window);
 
   // Moves a window to the top of the stack.
@@ -82,9 +85,12 @@ public:
   // unknown.
   void raise(uint32_t window);
 
-  // Sets a window's chrome state. Only the caption is damaged, since the border does not change
-  // with focus, hover or title.
-  void decorate(uint32_t window, const Chrome &chrome);
+  // Sets chrome and, with effects, eases its focus colors. Other chrome state changes immediately.
+  // Only the caption is damaged. `now` is monotonic microseconds; CPU callers need no clock read.
+  void decorate(uint32_t window, const Chrome &chrome, uint64_t now = 0);
+
+  // Briefly emphasizes the frame of a dialog whose blocked parent was pressed.
+  void emphasize(uint32_t window, uint64_t now);
 
   // Sets the frame a window shows. A window with no buffer is not drawn and does not hide what is
   // below.
@@ -128,6 +134,10 @@ public:
   void hint(const Rectangle &area, uint64_t now);
   const Rectangle &hint() const { return hint_; }
 
+  // A successful drop briefly shows a fading outline at the granted destination. No retained
+  // client image is needed. Cancellation uses hint({}, now) and never confirms a drop.
+  void confirmDrop(const Rectangle &area, uint64_t now);
+
   // The pointer position in output pixels; the cursor's hotspot (the arrow's tip) is drawn at this
   // point.
   //
@@ -147,6 +157,15 @@ public:
   size_t windows() const { return windows_.size(); }
 
 private:
+  struct Transition {
+    float value = 0, from = 0, target = 0;
+    std::optional<uint64_t> start;
+    uint64_t duration = 0;
+    void set(float next);
+    void to(float next, uint64_t now, uint64_t duration);
+    void sample(uint64_t now);
+  };
+
   struct Window {
     uint32_t identifier = 0;
 
@@ -164,6 +183,12 @@ private:
     Surface surface = Surface::kFlat;
     float reveal = 1;
     std::optional<uint64_t> revealStart;
+    bool chromeSet = false;
+    Transition focus;
+    // Direct parent of a dialog, independent of the Seat's choice of innermost modal target.
+    uint32_t parent = 0;
+    Transition dim;
+    Transition attention;
 
     bool decorated() const { return frame != where; }
     bool outdated() const { return fittedWidth != where.width || fittedHeight != where.height; }
@@ -185,11 +210,15 @@ private:
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
   void drawHint(SkCanvas &canvas, const Rectangle &what);
   void advanceHint(uint64_t now);
+  void finishTransitions();
+  void drawEmphasis(SkCanvas &canvas, const Window &window, const Rectangle &what);
+  void drawOutline(SkCanvas &canvas, const Rectangle &area, float alpha);
   void drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what);
   void prepareShadows();
   Rectangle visible(const Window &window) const;
   Rectangle footprint(const Window &window) const;
   Rectangle shadowBounds(const Rectangle &area) const;
+  bool dimmed(const Window &window) const;
 
   // How many pixels one logical unit of the cursor becomes. The cursor has a physical size, like a
   // glyph, so it follows the output scale, and it is not rounded, since the arrow is a path.
@@ -225,6 +254,8 @@ private:
   float hintFromAlpha_ = 1;
   bool hintMoving_ = false;
   std::optional<uint64_t> hintStart_;
+  Rectangle drop_;
+  Transition dropFade_;
   uint32_t selection_ = ui::Colors{}.selection;
 
   int32_t cursorX_ = 0;

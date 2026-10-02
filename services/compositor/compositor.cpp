@@ -1144,6 +1144,11 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
     redecorate();
   }
 
+  if (gesture.attention && onGpu()) {
+    scene_.emphasize(gesture.attention, monotonicNow());
+    wake();
+  }
+
   // A drag reports an edge position in output pixels. The layout works in logical units and decides
   // whether the edge is a movable divider.
   // A floating window's edges all move; a tiled window's move only where they are dividers.
@@ -1196,10 +1201,20 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       }
     } else {
       scene_.hint({}, 0);
+      auto confirmed = false;
       if (!floating && drop.floats) {
         toFloating(gesture.window, hint);
+        confirmed = true;
       } else if (drop.beside && (!floating || (drop.into && !isDialog(gesture.window)))) {
         toTiled(gesture.window, drop);
+        confirmed = true;
+      }
+      if (confirmed && onGpu()) {
+        // The granted destination can differ from the preview when the tree is rearranged or a
+        // floating rectangle is clamped. Confirm the actual placement, without keeping an image.
+        auto area = floating_.holds(gesture.window) ? floating_.areaOf(gesture.window)
+                                                    : layout_.areaOf(gesture.window);
+        scene_.confirmDrop(onScreen(area), monotonicNow());
       }
     }
     wake();
@@ -1494,10 +1509,12 @@ void Screen::arrange(uint32_t successor) {
       continue;
     }
 
-    auto surface = overlayFor(identifier)           ? Scene::Surface::kPopup
-                   : !tiled && identifier != panel_ ? Scene::Surface::kFloating
-                                                    : Scene::Surface::kFlat;
-    scene_.place(identifier, frame, content, surface);
+    auto surface = overlayFor(identifier)                   ? Scene::Surface::kPopup
+                   : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
+                   : !tiled && identifier != panel_         ? Scene::Surface::kFloating
+                                                            : Scene::Surface::kFlat;
+    scene_.place(identifier, frame, content, surface,
+                 surface == Scene::Surface::kDialog ? entry.parent : 0);
     auto tabs = tiled ? layout_.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
@@ -1540,6 +1557,7 @@ void Screen::arrange(uint32_t successor) {
 }
 
 void Screen::redecorate() {
+  auto now = onGpu() ? monotonicNow() : 0;
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
 
@@ -1561,7 +1579,7 @@ void Screen::redecorate() {
       }
     }
 
-    scene_.decorate(identifier, chrome);
+    scene_.decorate(identifier, chrome, now);
   }
 }
 

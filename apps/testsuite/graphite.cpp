@@ -9,6 +9,8 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../../services/compositor/frame.h"
+
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
 #include "include/core/SkPath.h"
@@ -36,8 +38,8 @@ uint64_t microsecondsSince(const timespec &from) {
          static_cast<uint64_t>((now.tv_nsec - from.tv_nsec) / 1000);
 }
 
-// Fills, compositor shadows, an anti-aliased circle and stroke, a gradient and a translucent
-// rotated rectangle: the kinds of drawing the UI does, each taking a different Graphite pipeline.
+// Fills, compositor shadows and blended captions, an anti-aliased circle and stroke, a gradient
+// and a translucent rotated rectangle exercise the UI's Graphite pipelines.
 void drawScene(SkCanvas &canvas) {
   canvas.clear(SK_ColorWHITE);
 
@@ -80,6 +82,12 @@ void drawScene(SkCanvas &canvas) {
   canvas.rotate(30, 128, 128);
   canvas.drawRect(SkRect::MakeLTRB(80, 90, 176, 166), translucent);
   canvas.restore();
+
+  // The endpoint images made on this canvas are blended during focus motion. Destroying the
+  // frame's cache before submitting must leave both recorded images alive through completion.
+  compositor::Frame frame(120);
+  compositor::Rectangle bounds{110, 180, 130, 60};
+  frame.paint(canvas, bounds, compositor::Chrome{.active = true}, bounds, 0.4f);
 }
 } // namespace
 

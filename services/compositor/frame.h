@@ -175,17 +175,19 @@ public:
            uint32_t *tab = nullptr) const;
 
   // Draws chrome in pixel coordinates, clipped to what and the canvas. Content is untouched.
-  void paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
-             const Rectangle &what) const;
+  // `focus` blends the inactive and active caption colors (0 to 1); negative uses chrome.active.
+  // The two gradient images are cached, so intermediate focus values need no new surfaces.
+  void paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, const Rectangle &what,
+             float focus = -1) const;
 
 private:
   void fill(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t color) const;
   void bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t light,
              uint32_t dark) const;
   void paintCaption(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome,
-                    const Rectangle &clip) const;
+                    const Rectangle &clip, float focus) const;
   void paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
-                const Rectangle &clip) const;
+                const Rectangle &clip, float focus) const;
   void paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, bool pressed,
                    const Rectangle &clip) const;
   void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const;
