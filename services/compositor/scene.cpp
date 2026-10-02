@@ -6,9 +6,9 @@
  *   Desktop Core Program
  **********************************************************/
 #include "scene.h"
+#include "include/core/SkBlurTypes.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkRegion.h"
-#include "include/effects/SkImageFilters.h"
 #include <algorithm>
 #include <cmath>
 
@@ -194,18 +194,24 @@ Rectangle Scene::footprint(const Window &window) const {
 
 void Scene::drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what) {
   // A content-only redraw would cover every shadow pixel drawn inside the opaque surface.
-  // Skip the filters entirely there, so typing in a floating Console does not blur its frame.
+  // Skip the shadows entirely there, so typing in a floating Console does not redraw its shadow.
   if (area.empty() || area.holds(what)) {
     return;
   }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(what));
   SkPaint paint;
-  paint.setColor(SK_ColorBLACK);
-  for (const auto &filter : {ambientShadow_, contactShadow_}) {
-    paint.setImageFilter(filter);
-    canvas.drawRect(drawing::rectangle(area), paint);
-  }
+  // A normal blur mask on a filled rectangle takes Graphite's analytic rectangle path. Keep the
+  // offset in the geometry and the alpha in the paint: an image filter would instead allocate
+  // layers and blur their pixels again for each damaged region as the window moves.
+  auto rectangle = drawing::rectangle(area);
+  auto factor = cursorFactor();
+  paint.setColor(0x24000000);
+  paint.setMaskFilter(ambientShadow_);
+  canvas.drawRect(rectangle.makeOffset(0, 3 * factor), paint);
+  paint.setColor(0x30000000);
+  paint.setMaskFilter(contactShadow_);
+  canvas.drawRect(rectangle.makeOffset(0, factor), paint);
 }
 
 void Scene::prepareShadows() {
@@ -213,9 +219,8 @@ void Scene::prepareShadows() {
   ambientShadow_.reset();
   if (effects_) {
     auto factor = cursorFactor();
-    contactShadow_ = SkImageFilters::DropShadowOnly(0, factor, factor, factor, 0x30000000, nullptr);
-    ambientShadow_ =
-        SkImageFilters::DropShadowOnly(0, 3 * factor, 4 * factor, 4 * factor, 0x24000000, nullptr);
+    contactShadow_ = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, factor);
+    ambientShadow_ = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, 4 * factor);
   }
 }
 

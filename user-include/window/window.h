@@ -156,8 +156,9 @@ public:
   // it, which may be smaller or moved in to keep it on screen. False for a non-overlay window or a
   // refused request.
   //
-  // The new size arrives through the normal configuration path, so after moving a window wait on
-  // reconfigured() before acquiring a frame.
+  // A size change arrives through the normal configuration path: wait on reconfigured() before
+  // acquiring a frame for that size. Moving without resizing changes no configuration, so
+  // reconfigured() continues waiting. The reply acknowledges placement rather than presentation.
   base::Async<bool> setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                 Rectangle *granted = nullptr);
 

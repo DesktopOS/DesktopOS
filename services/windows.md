@@ -93,6 +93,10 @@ The GPU backend enables [Scene's effects](compositor/scene.h). Floating windows,
 dialogs, and overlays cast a faint broad shadow and a smaller contact shadow. Tiled windows
 and the panel cast none. Shadow sizes follow the display scale, and damage includes their
 pixels outside the frame when a surface moves, changes order, becomes tiled or closes.
+Shadows are filled rectangles with normal blur masks, an offset and a translucent black
+paint. On Graphite these use its analytic rectangle blur with a cached integral lookup
+texture, rather than image-filter layers and separable blur passes over the window's area.
+Clipping to each damaged region leaves window movement independent of a shadow image cache.
 
 An overlay or parent-modal dialog reveals downward from its granted rectangle's top edge
 over 140 ms, starting with its first committed buffer. This anchors the Shell's power and
@@ -779,8 +783,14 @@ answers once the pass that drew it has presented it.
 The suite's `measureComposition` opens a window and commits 60 frames each of three
 changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
 redraws the whole screen 60 times and runs `ui-demo` for 120 frames in a tab in front
-of the window. For
-each workload it logs the passes and how long each commit or redraw took to be answered.
+of the window. Finally it draws an overlay once, lets its entrance settle, and moves
+its retained buffer 60 times, with a 16,667 us pause after each geometry reply. This
+exercises shadows and movement damage without repainting client content. The requested
+size is 400 by 300 logical units, clamped to the display; CPU composition runs the same
+workload with effects disabled. For each workload it logs pass recording, presentation,
+GPU drawing where available, and call response times. Geometry replies acknowledge
+placement rather than presentation, so their count need not equal the number of passes.
+The workload fails if moving the shown overlay produces no composition passes.
 While `ui-demo` animates, it also times `Compositor.passes` calls that ask for nothing,
 one after another. That is how late the compositor answers input or a commit while
 something animates.
@@ -846,9 +856,11 @@ was granted. A rectangle is held inside the output -- moved first, and shrunk on
 if it still will not fit -- rather than refused, because a menu that would not fit
 is still a menu and a client doing that arithmetic would be doing it against a
 screen size it learned a moment ago. A screen that changes size holds every overlay
-again. The granted rectangle changes the configuration generation, so the client
-learns its content size through `configure` like any other change. `setGeometry` is
-`kNoCall` on the other two roles.
+again. A content size change advances the configuration generation, so the client
+learns it through `configure`; moving without resizing does not. Placement damages
+the old and new footprints and schedules composition of the retained buffer without
+requiring another client commit. The geometry reply acknowledges placement, not
+presentation. `setGeometry` is `kNoCall` on the other two roles.
 
 **Dismissal is the focus rules and nothing new.** A press elsewhere makes that
 window the focus, so an overlay is told it was unfocused and its client closes the

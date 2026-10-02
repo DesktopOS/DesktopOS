@@ -10529,12 +10529,9 @@ static int hideTabs() {
   return failures;
 }
 
-// Measures the compositor's passes for five workloads. Three are a window's commits, 60 frames
-// each: its whole content, a band a line of text tall, and a small square, each changed every
-// frame. Then 60 redraws of the whole screen through Compositor.redraw, and ui-demo animating 120
-// frames in a tab in front of the window. Logs, for each, how long its passes took to draw and to
-// present, and how many pixels they covered, with how long each commit or redraw took to be
-// answered. See services/windows.md, Measuring composition.
+// Measures composition, presentation and call response times for the workloads described in
+// services/windows.md, Measuring composition. Includes retained-window movement so the figures
+// cover shadows as well as tiled client damage.
 //
 // Whatever else draws meanwhile, such as the cursor or another window, is in the figures too.
 static int measureComposition() {
@@ -10764,6 +10761,81 @@ static int measureComposition() {
     debugf("  the compositor did not report its passes.\n");
     ++failures;
   }
+
+  // Move retained content, as a drag does, without allocating or redrawing client buffers. This
+  // exercises shadow rendering, which tiled commits and redraws of a tiled desktop do not.
+  desktop::window::Window overlay(executor);
+  desktop::window::Rectangle granted;
+  auto ready = false;
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &overlay,
+                    desktop::window::Rectangle &granted, bool &ready) -> desktop::base::Task {
+    if (co_await overlay.open("Moving overlay timing", desktop::window::Role::kOverlay)) {
+      if ((co_await overlay.setGeometry(40, 40, 400, 300, &granted)) &&
+          (co_await overlay.reconfigured())) {
+        auto frame = co_await overlay.acquire();
+        if (frame.valid()) {
+          auto surface = frame.surface();
+          for (uint32_t y = 0; y < surface.height; ++y) {
+            std::fill_n(surface.rowAt(y), surface.width, 0x00406030u);
+          }
+          ready = (co_await overlay.commit(std::move(frame), nullptr, 0)) ==
+                  desktop::window::CommitResult::kPresented;
+        }
+      }
+    }
+    // Let the 140 ms entrance finish before measuring movement alone.
+    auto timer = desktop::base::Timer::create();
+    timer.set(desktop::kSystemCallTimerRelative, 200'000);
+    (void)co_await desktop::base::Awaitable(executor, timer.handle());
+    executor.stop();
+  }(executor, overlay, granted, ready));
+  executor.run();
+  if (auto since = latest(); ready && since) {
+    std::vector<uint64_t> moves;
+    auto moved = true;
+    executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &overlay,
+                      const desktop::window::Rectangle &granted, std::vector<uint64_t> &moves,
+                      bool &moved) -> desktop::base::Task {
+      using Clock = std::chrono::steady_clock;
+      auto timer = desktop::base::Timer::create();
+      for (int index = 0; index < kFrames; ++index) {
+        auto offset = index < kFrames / 2 ? index : kFrames - index;
+        auto started = Clock::now();
+        if (!co_await overlay.setGeometry(static_cast<int32_t>(granted.x) + offset * 2,
+                                          static_cast<int32_t>(granted.y) + offset, granted.width,
+                                          granted.height)) {
+          moved = false;
+          break;
+        }
+        moves.push_back(static_cast<uint64_t>(
+            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count()));
+        // Geometry replies do not wait for presentation. Leave damage to the compositor's pacing
+        // rather than force a full-screen redraw to synchronize each movement.
+        timer.set(desktop::kSystemCallTimerRelative, 16'667);
+        (void)co_await desktop::base::Awaitable(executor, timer.handle());
+      }
+      timer.set(desktop::kSystemCallTimerRelative, 100'000);
+      (void)co_await desktop::base::Awaitable(executor, timer.handle());
+      executor.stop();
+    }(executor, overlay, granted, moves, moved));
+    executor.run();
+    if (moved) {
+      report("a moving overlay with retained content", *since, &moves, "geometry calls");
+      if (passes.empty()) {
+        debugf("  moving a shown overlay scheduled no composition passes.\n");
+        ++failures;
+      }
+    } else {
+      debugf("  the window library could not move the overlay.\n");
+      ++failures;
+    }
+  } else {
+    debugf("  the moving overlay could not be prepared or its passes read.\n");
+    ++failures;
+  }
+  overlay.stop();
+  executor.drain();
+  overlay.close();
 
   window.stop();
   executor.drain();

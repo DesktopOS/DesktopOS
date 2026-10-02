@@ -7,7 +7,7 @@
  **********************************************************/
 #pragma once
 #include "frame.h"
-#include "include/core/SkImageFilter.h"
+#include "include/core/SkMaskFilter.h"
 #include <cstddef>
 #include <cstdint>
 #include <optional>
@@ -264,7 +264,7 @@ private:
 
   bool smoothResampling_ = false;
   bool effects_ = false;
-  sk_sp<SkImageFilter> contactShadow_;
-  sk_sp<SkImageFilter> ambientShadow_;
+  sk_sp<SkMaskFilter> contactShadow_;
+  sk_sp<SkMaskFilter> ambientShadow_;
 };
 } // namespace desktop::compositor

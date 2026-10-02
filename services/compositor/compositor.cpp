@@ -1002,6 +1002,7 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
   height = found->area.height;
 
   arrange();
+  wake();
   return true;
 }
 
