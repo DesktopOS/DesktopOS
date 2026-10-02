@@ -7,49 +7,99 @@ and PCI, using the common [virtio transport and split queues](../library/virtio)
 It selects the first output stream supporting stereo signed 16-bit little-endian
 PCM and at least one recognized sample rate. Other streams are not exposed.
 
-## Playback contract
+## Shared PCM buffers
 
-`info` reports the device's supported sample rates, the maximum period size of
-1024 stereo frames, and eight queued periods. A frame is four bytes: left then
-right, each a signed 16-bit little-endian sample. Every write carries exactly
-one configured period as RPC data; the driver copies it into its DMA pool.
-There are no registered client buffers or shared-memory transport features.
+`info` reports supported sample rates, a maximum period size of 1024 stereo frames,
+and eight buffers. A frame is four bytes: left then right, each a signed 16-bit
+little-endian sample. PCM stays in a shared pageset; RPC carries handles once at
+configuration and buffer metadata during playback. The driver does not map or
+copy PCM: virtio descriptors point directly at the producer's shared storage.
 
-1. `configure(sampleRate, periodFrames)` claims exclusive ownership for this
-   connection and sends SET_PARAMS followed by PREPARE. Choose a rate from `info`
-   and 1–1024 frames per period. The device buffer holds eight periods.
-2. Submit several `write(pcm)` calls before `start`, without awaiting their
-   replies. Calls on a connection are delivered in order. Prepared PCM waits for
-   START, so awaiting those writes before starting would leave playback waiting.
-3. `start` sends START. Maintain several outstanding writes, replacing each
-   completed period. The device's consumption of each DMA buffer completes its
-   write; `latencyFrames` is the device's reported latency in stereo frames.
-   Consumption is not a guarantee that sound has reached the host speakers.
-4. `stop` sends STOP when running, then RELEASE, discards pending playback,
-   and relinquishes ownership. A later playback session must configure again.
-   Closing the owning connection schedules the same cleanup.
+`configure(sampleRate, periodFrames)` claims exclusive ownership for its connection,
+sends SET_PARAMS followed by PREPARE, and returns `pages` and its byte `size`.
+Choose a rate from `info` and 1–1024 frames per period. Map the returned pageset
+once with read/write permissions and write-back caching. Each configuration has a
+separate 32 KiB contiguous allocation containing eight page-aligned PCM ranges.
+Queue rings, transfer headers, and device-written completion status remain in the
+private DMA allocation and are never exposed to the producer.
 
-Only the owner can write, start, or stop. Another connection can query `info`.
-Controls are serialized across connections; writes retain their slots until their
-completion is handled. A full ring returns `kNotReady`, so callers should bound
-outstanding writes by `queuePeriods` and await consumption before sending more.
-An already configured stream, wrong owner, or invalid start/stop state also
-returns `kNotReady`. Invalid rates, period sizes, or PCM lengths return `kInvalid`.
+The producer owns a writable range only while holding its lease:
+
+| Operation | Ownership |
+|---|---|
+| `acquire()` | Grants a free buffer's ID, fresh lease token, byte offset, and capacity in frames. |
+| Fill the range | Initialize the entire configured period through the shared mapping. |
+| `submit(buffer, lease, frames)` | Consumes the lease and queues exactly one configured period. Do not touch that range while the call is outstanding. |
+| Submission completion | Device consumption makes the buffer available for another acquisition. The old lease token remains invalid. |
+| `discard(buffer, lease)` | Returns an unsubmitted lease without queuing PCM. |
+
+Lease tokens do not repeat during the bound device's lifetime, including across
+configurations. An old, duplicate, or discarded token cannot submit or discard a
+later lease on the same buffer ID. Clients must use the returned offset and capacity,
+not infer the layout from buffer IDs. Publish sample writes before submitting;
+[sound-tone](../apps/audio/sound-tone.cpp) uses a release fence. The virtqueue's
+publication fence precedes device access. This follows the existing coherent DMA
+model on the supported QEMU machines.
+
+Prebuffer several submissions before calling `start`, without awaiting their
+consumption replies. Calls on a connection are delivered in order; awaiting
+consumption before START would leave playback waiting. After START, maintain
+several outstanding submissions and acquire replacement buffers as completions
+arrive. `latencyFrames` is the device's reported remaining latency in stereo frames;
+consumption is not a guarantee that sound has reached the host speakers.
+
+`stop` sends STOP when running, then RELEASE, cancels pending playback and outstanding
+writable leases, revokes the shared pageset, and relinquishes ownership. All old
+handles and mappings become unusable. Unmap without touching samples after stopping;
+configure and map a new pool for another session. Await canceled submissions before
+immediately reconfiguring: their private transfer slots remain reserved until
+the handlers finish. Closing the owning connection
+schedules the same cleanup. RELEASE must return every outstanding PCM descriptor;
+the driver drains and verifies that fence, resetting on failure before retiring
+payload memory. Reset also stops device access before revocation.
+
+Only the owner can acquire, submit, discard, start, or stop. Another connection can
+query `info`. Controls are serialized; a submitted buffer remains reserved until
+its completion is handled. The pool's writable leases and outstanding submissions
+together are bounded by `queuePeriods`. A raw client still has a writable mapping
+while a range is queued: lease ownership is a protocol obligation, as with window
+buffers, rather than per-submission page protection. Writing then can corrupt its
+own playback. Clients receive read/write, observe, duplicate, and transfer rights;
+they cannot resize, allocate, execute, or revoke the pageset.
+
+## Errors and device lifetime
+
+Pool exhaustion, an already configured stream, wrong owner, or invalid start/stop
+state returns `kNotReady`. Invalid rates, period sizes, buffer IDs, frame counts,
+or lease tokens return `kInvalid`. Once `submit` identifies a valid lease belonging
+to its caller, it consumes that lease even if the frame count is invalid or queuing
+fails. Acquire again after any submission result; never retry with the old token.
+A request with the wrong owner, buffer ID, or token cannot consume another lease.
+Allocation and handle duplication failures return their native error codes. The
+lease counter exhausting its 64-bit range returns `kUnexpected` from `acquire`.
 
 Virtio BAD_MSG maps to `kInvalid`, NOT_SUPP to `kNoCall`, and IO_ERR or an unknown
-status to `kUnexpected`. Writes whose buffers are still owned by the device when stop begins return
-`kCanceled`.
-A detached, reset, or failed device returns `kCanceled` for new work. A control
-command has a two-second deadline; outstanding PCM has a five-second deadline
-while running, checked by a 100 ms timer. Prebuffering has no playback deadline.
-Interrupt failures, configuration changes, and stalled devices reset the device
-and cancel outstanding calls. The driver retains device mappings for its process
-lifetime. Reset uses the transport's synchronous wait for reset acknowledgement.
+status to `kUnexpected`. Submissions whose buffers remain owned by the device when
+stop begins return `kCanceled`. A detached, reset, or failed device returns
+`kCanceled` for new work. A control command has a two-second deadline; outstanding
+PCM has a five-second deadline while running, checked by a 100 ms timer.
+Prebuffering and unsubmitted writable leases have no playback deadline. Interrupt
+failures, configuration changes, and stalled devices reset the device, revoke
+shared PCM, and cancel outstanding calls. Private device mappings are retained for
+the driver's process lifetime. Reset uses the transport's synchronous wait for
+reset acknowledgement.
+
+Revocation removes client access, while retained client handles can keep the
+revoked allocation alive until those handles close. A later session receives a
+new allocation and cannot alias the old one. Close retired pageset handles promptly.
+The driver uses the existing `contiguous-memory` authority to allocate only its
+bounded PCM pool; producers do not receive physical memory authority or addresses.
 
 The driver configures all four queues. It keeps event buffers posted but does not
-negotiate stream events, select jacks, expose channel maps, record audio, or recover
-a failed device in place. RELEASE must return every outstanding PCM descriptor;
-the driver verifies that fence, resetting on failure before DMA can be reused.
+negotiate virtio's optional shared-memory transport features or stream events,
+select jacks, expose channel maps, record audio, or recover a failed device in place.
+Shared guest pagesets are independent of those optional virtio features: ordinary
+TX descriptors already address the shared PCM allocation.
 The wire structures follow [Virtio 1.2, section 5.14](https://docs.oasis-open.org/virtio/virtio/v1.2/virtio-v1.2.html).
 
 ## Trying playback
@@ -64,8 +114,8 @@ tools/run.py production x86_64 --audio coreaudio
 
 Open Console and run `sound-tone`, or `sound-tone 5` for five seconds. This manual
 diagnostic chooses 48 kHz when available, prebuffers up to four periods, streams
-a quiet 440 Hz stereo tone, waits for all consumption replies, then stops and
-releases the stream. The duration is rounded up to a complete period.
+a quiet 440 Hz stereo tone generated directly into acquired mapped ranges, waits
+for all consumption replies, then stops and unmaps the revoked pool. The duration is rounded up to a complete period.
 
 `--audio none` attaches a device with QEMU's silent backend. `--audio wav
 --audio-file /tmp/playback.wav` writes the host backend output to a WAV file when
@@ -79,9 +129,10 @@ of the viewer's SPICE connection.
 
 ## Further audio work (proposal)
 
-An Audio service should own this device connection, mix application streams,
-resample to the selected device rate, maintain prebuffering independently of UI
-frames, and provide per-stream volume and drain semantics. Doom effects and music
+An Audio service should own this device connection, accept application samples in
+shared input pagesets, mix and resample directly into acquired device buffers,
+maintain prebuffering independently of UI frames, and provide per-stream volume
+and drain semantics. Doom effects and music
 would submit PCM through that service. HDA and USB audio drivers can implement the
 same playback device contract; recording, routing, and capabilities beyond stereo
 S16 need an extension. None of that is required to run the direct tone diagnostic.

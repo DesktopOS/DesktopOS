@@ -42,8 +42,9 @@ namespace {
 constexpr size_t kPageSize = 4096;
 constexpr size_t kSlots = 8;
 constexpr uint32_t kMaxFrames = 1024;
-constexpr size_t kSlotExtent = 8192;
-constexpr size_t kPayloadOffset = 64;
+constexpr size_t kSlotExtent = 64;
+constexpr size_t kPayloadStride = kPageSize;
+constexpr size_t kPayloadSize = kSlots * kPayloadStride;
 constexpr size_t kPoolOffset = 6 * kPageSize;
 uint64_t now() {
   timespec time{};
@@ -63,7 +64,8 @@ SystemCallError result(uint32_t status) {
   }
 }
 struct Completion {
-  bool busy = false, done = false, canceled = false;
+  bool busy = false, done = false, canceled = false, leased = false;
+  uint64_t lease = 0;
   uint16_t head = 0;
   uint32_t length = 0;
   uint64_t deadline = 0;
@@ -102,6 +104,10 @@ struct BoundDevice {
   base::Executor &executor;
   base::AsyncMutex controls;
   base::Timer timer;
+  // Only PCM is exported. Rings, transfer headers and completion status stay in the private pool.
+  base::Pageset payload;
+  uint64_t payloadAddress = 0;
+  uint64_t nextLease = 0;
   uint8_t *pool = nullptr;
   uint64_t address = 0;
   Completion control;
@@ -119,8 +125,23 @@ void wake(BoundDevice &device, Completion &completion) {
     device.executor.ready(waiter);
   }
 }
-// DMA is retained for the bound device's lifetime. Reset stops device access before any pending
-// coroutine can reuse its buffer. Transport reset, like the other virtio drivers, is synchronous.
+// Revocation invalidates every duplicate and mapping before a session's memory is retired. The
+// contiguous allocation remains owned by its pageset; retained client handles cannot alias a new
+// owner's allocation. Call only after RELEASE or reset has stopped device access to PCM.
+void retirePayload(BoundDevice &device) {
+  if (device.payload.valid()) {
+    device.payload.revoke();
+    device.payload = {};
+  }
+  device.payloadAddress = 0;
+  for (auto &slot : device.slots) {
+    slot.leased = false;
+    slot.lease = 0;
+  }
+}
+// Private DMA is retained for the bound device's lifetime. Reset stops device access before any
+// pending coroutine can reuse its buffer. Transport reset, like the other virtio drivers, is
+// synchronous.
 void shutdown(BoundDevice &device) {
   if (device.dead)
     return;
@@ -128,6 +149,7 @@ void shutdown(BoundDevice &device) {
   device.accepting = device.running = device.prepared = false;
   device.transport->begin();
   device.transport->fail();
+  retirePayload(device);
   device.interrupt = {};
   device.timer = {};
   device.control.canceled = true;
@@ -204,6 +226,8 @@ base::Task pump(BoundDevice &device) {
         completion->length = length;
         completion->done = true;
         wake(device, *completion);
+        if (device.dead)
+          co_return;
       }
     }
   }
@@ -325,6 +349,7 @@ base::Async<SystemCallError> release(BoundDevice &device) {
         break;
       }
   }
+  retirePayload(device);
   // Reset or RELEASE makes DMA safe. Wake all canceled callers even on a failed device.
   for (auto &slot : device.slots)
     if (slot.busy && slot.canceled)
@@ -397,7 +422,20 @@ public:
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
+    base::Pageset payload, shared;
+    uintptr_t address = 0;
+    try {
+      payload = base::Pageset::createContiguous(base::systemHandle(), kPayloadSize, 0, address);
+      shared =
+          payload.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                            PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
+    } catch (const std::exception &thrown) {
+      context.fail(base::errorOf(thrown));
+      co_return;
+    }
     device_.owner = this;
+    device_.payload = std::move(payload);
+    device_.payloadAddress = address;
     device_.periodBytes = frames * 4;
     Params params{kSetParams,
                   device_.stream,
@@ -412,15 +450,74 @@ public:
     if (status == SystemCallError::kSuccess)
       status = co_await command(device_, kPrepare);
     if (status != SystemCallError::kSuccess) {
+      retirePayload(device_);
       device_.owner = nullptr;
       context.fail(status);
       co_return;
     }
     device_.prepared = device_.accepting = true;
+    context.handles.pages = shared.handle();
+    context.results().setSize(kPayloadSize);
+    if (context.reply() == SystemCallError::kSuccess)
+      shared.release();
+    else
+      co_await release(device_);
+    co_return;
+  }
+  base::rpc::Handled acquire(AcquireContext context) override {
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    size_t index = 0;
+    while (index < kSlots && (device_.slots[index].busy || device_.slots[index].leased))
+      ++index;
+    if (index == kSlots) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    if (device_.nextLease == UINT64_MAX) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    auto &slot = device_.slots[index];
+    slot.leased = true;
+    slot.lease = ++device_.nextLease;
+    context.results().setBuffer(index);
+    context.results().setLease(slot.lease);
+    context.results().setOffset(index * kPayloadStride);
+    context.results().setCapacityFrames(device_.periodBytes / 4);
+    if (context.reply() != SystemCallError::kSuccess) {
+      slot.leased = false;
+      slot.lease = 0;
+    }
+    co_return;
+  }
+  base::rpc::Handled discard(DiscardContext context) override {
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto index = context.params().getBuffer();
+    if (index >= kSlots || !device_.slots[index].leased ||
+        device_.slots[index].lease != context.params().getLease()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    device_.slots[index].leased = false;
+    device_.slots[index].lease = 0;
     context.reply();
     co_return;
   }
-  base::rpc::Handled write(WriteContext context) override {
+  base::rpc::Handled submit(SubmitContext context) override {
     Active activeCall(*this);
     if (ended || device_.dead) {
       context.fail(SystemCallError::kCanceled);
@@ -430,29 +527,34 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
-    auto pcm = context.params().getPcm();
-    if (pcm.size() != device_.periodBytes) {
+    auto index = context.params().getBuffer();
+    if (index >= kSlots) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    size_t index = 0;
-    while (index < kSlots && device_.slots[index].busy)
-      ++index;
-    if (index == kSlots) {
-      context.fail(SystemCallError::kNotReady);
+    auto &slot = device_.slots[index];
+    if (!slot.leased || slot.lease != context.params().getLease()) {
+      context.fail(SystemCallError::kInvalid);
       co_return;
     }
-    auto &slot = device_.slots[index];
-    slot = {};
+    // Once identified, submission consumes the lease even if validation or queuing fails. An
+    // error never invites the producer to reuse a token that may have reached the device.
+    slot.leased = false;
+    slot.lease = 0;
+    if (context.params().getFrames() != device_.periodBytes / 4) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    slot.done = slot.canceled = false;
+    slot.length = 0;
     auto offset = kPoolOffset + index * kSlotExtent;
     memcpy(device_.pool + offset, &device_.stream, 4);
     auto *status = reinterpret_cast<volatile TransferStatus *>(device_.pool + offset + 8);
     status->status = 0xffffffff;
     status->latencyBytes = 0;
-    memcpy(device_.pool + offset + kPayloadOffset, pcm.begin(), pcm.size());
     virtio::Queue::Buffer buffers[] = {
         {device_.address + offset, 4, false},
-        {device_.address + offset + kPayloadOffset, device_.periodBytes, false},
+        {device_.payloadAddress + index * kPayloadStride, device_.periodBytes, false},
         {device_.address + offset + 8, sizeof(TransferStatus), true}};
     if (!device_.queues[2].offer(buffers, 3, slot.head)) {
       context.fail(SystemCallError::kNotReady);

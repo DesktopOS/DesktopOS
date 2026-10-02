@@ -5,14 +5,18 @@
  *   Manual PCM playback diagnostic
  **********************************************************/
 #include <algorithm>
+#include <atomic>
 #include <audio.capnp.h>
 #include <audio.rpc.h>
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/vmar.h>
 #include <cmath>
 #include <cstdio>
 #include <cstdlib>
@@ -21,7 +25,6 @@
 #include <device.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
-#include <vector>
 
 namespace desktop::audio_diagnostic {
 base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry, unsigned seconds,
@@ -86,10 +89,34 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   }
   printf("Playing a 440 Hz stereo tone for %u second(s) at %u Hz.\n", seconds, rate);
   fflush(stdout);
-  std::deque<rpc::AudioOutput::WriteSend> pending;
-  std::vector<uint8_t> pcm(frames * 4);
+  auto poolSize = configured.results().getSize();
+  base::Pageset pages{base::PagesetRef(configured.handles.pages, static_cast<size_t>(poolSize))};
+  if (!poolSize || poolSize > SIZE_MAX) {
+    finish("invalid PCM pool size");
+    co_return;
+  }
+  base::Vmar mapping;
+  uint8_t *pool = nullptr;
+  try {
+    mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(poolSize));
+    pool = reinterpret_cast<uint8_t *>(mapping.map(pages, static_cast<size_t>(poolSize),
+                                                   MemoryPermissions::kReadWrite,
+                                                   MemoryCache::kWriteBack, 0, mapping.start()));
+  } catch (const std::exception &) {
+    finish("cannot map PCM pool");
+    co_return;
+  }
+  std::deque<rpc::AudioOutput::SubmitSend> pending;
   uint64_t sample = 0;
-  auto enqueue = [&]() {
+  auto enqueue = [&]() -> base::Async<bool> {
+    auto acquired = co_await audio.acquireRequest().send();
+    if (!acquired.ok())
+      co_return false;
+    auto lease = acquired.results();
+    auto offset = lease.getOffset();
+    if (lease.getCapacityFrames() < frames || offset > poolSize || frames * 4 > poolSize - offset)
+      co_return false;
+    auto *pcm = pool + offset;
     for (uint32_t frame = 0; frame < frames; ++frame, ++sample) {
       int16_t value =
           static_cast<int16_t>(std::sin(sample * (2 * 3.141592653589793 * 440 / rate)) * 4000);
@@ -99,18 +126,27 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
         pcm[frame * 4 + channel * 2 + 1] = static_cast<uint16_t>(value) >> 8;
       }
     }
-    auto write = audio.writeRequest();
-    write.setPcm(kj::ArrayPtr<const capnp::byte>(pcm.data(), pcm.size()));
-    pending.push_back(write.send());
+    std::atomic_thread_fence(std::memory_order_release);
+    auto submit = audio.submitRequest();
+    submit.setBuffer(lease.getBuffer());
+    submit.setLease(lease.getLease());
+    submit.setFrames(frames);
+    pending.push_back(submit.send());
+    // The writable lease is consumed here. No PCM pointer is kept across submission; only an
+    // asynchronous consumption reply remains. A later acquire grants a fresh writable lease.
+    co_return true;
   };
   auto periods = (uint64_t(seconds) * rate + frames - 1) / frames;
   uint64_t submitted = 0;
   while (submitted < periods && pending.size() < depth) {
-    enqueue();
+    if (!co_await enqueue()) {
+      finish("cannot acquire PCM buffer");
+      co_return;
+    }
     ++submitted;
   }
-  // Calls travel on one ordered channel: these writes precede START without waiting for their
-  // consumption replies, which cannot arrive until playback starts.
+  // Calls travel on one ordered channel: these submissions precede START without waiting for
+  // their consumption replies, which cannot arrive until playback starts.
   auto started = co_await audio.startRequest().send();
   if (!started.ok()) {
     finish("cannot start playback");
@@ -124,7 +160,10 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
       co_return;
     }
     if (submitted < periods) {
-      enqueue();
+      if (!co_await enqueue()) {
+        finish("cannot acquire PCM buffer");
+        co_return;
+      }
       ++submitted;
     }
   }
@@ -133,6 +172,10 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     finish("cannot release playback");
     co_return;
   }
+  // STOP revoked the shared pages. Release the local mapping without touching its samples.
+  pool = nullptr;
+  mapping = {};
+  pages = {};
   printf("Playback complete: %llu PCM frames consumed.\n", static_cast<unsigned long long>(sample));
   base::logInfo("sound-tone: complete, %llu PCM frames consumed at %u Hz.",
                 static_cast<unsigned long long>(sample), rate);
