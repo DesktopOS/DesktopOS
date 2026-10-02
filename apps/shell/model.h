@@ -9,11 +9,11 @@
 namespace desktop::shell {
 
 // What the bar and the surfaces it opens are made of: the power menu, the power button's dialog,
-// the brightness slider, and the workspace menu with its rename dialog.
+// the brightness and volume sliders, and the workspace menu with its rename dialog.
 //
-// One class rather than four, because the views share the state they are drawn from: what the power
-// menu offers and what the dialog offers are the same two actions, the battery the bar draws is the
-// reading the shell last asked for, and the brightness the slider shows is the compositor's.
+// The views share the state they are drawn from: what the power menu offers and what the dialog
+// offers are the same two actions, the battery the bar draws is the
+// reading the shell last asked for, and the sliders show the values their services own.
 class Model {
 public:
   ui::State<std::string> name{""};
@@ -26,6 +26,8 @@ public:
   std::function<void()> dismiss;
   std::function<void()> brightnessMenu;
   std::function<void()> brightened;
+  std::function<void()> volumeMenu;
+  std::function<void()> volumeChanged;
   std::function<void()> workspaceMenu;
   std::function<void(uint32_t)> showWorkspace;
   std::function<void()> newWorkspace;
@@ -50,6 +52,10 @@ public:
   // and the brightness as a percentage, which the slider shows and changes.
   bool backlight = false;
   ui::State<float> brightness{100};
+
+  // Available once the audio service answers, even without a connected output device.
+  bool audio = false;
+  ui::State<float> volume{100};
 
   // How wide text is, once the bar has been drawn with a font, which centres the percentage over
   // the slider. Zero before then.
@@ -169,6 +175,14 @@ public:
                                                                       }}));
     }
 
+    if (audio) {
+      children.push_back(ui::icon("volume", ui::Icon::Volume, "Volume", {lifetime.token(), [this] {
+                                                                           if (volumeMenu) {
+                                                                             volumeMenu();
+                                                                           }
+                                                                         }}));
+    }
+
     // Absent rather than empty on a machine with no battery.
     if (battery) {
       auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
@@ -202,22 +216,25 @@ public:
   // The surface the brightness icon opens: the percentage over a slider from 0 to 100, which the
   // arrow keys move a step and Page Up and Down ten, the step the brightness keys take.
   ui::Element brightnessView() {
-    auto percent = std::to_string(std::lround(brightness.get())) + "%";
+    return levelView("brightness", "Brightness", brightness, brightened);
+  }
+
+  // Master volume uses the same percentage and keyboard steps as brightness.
+  ui::Element volumeView() { return levelView("volume", "Volume", volume, volumeChanged); }
+
+  ui::Element levelView(const char *id, const char *name, ui::State<float> &value,
+                        const std::function<void()> &changed) {
+    auto percent = std::to_string(std::lround(value.get())) + "%";
     auto width = measure ? std::ceil(measure(percent)) : 0.0f;
     auto shown = ui::label("percent", std::move(percent));
     shown.width = width;
-    auto slider = ui::slider("level", "Brightness", brightness.bind(), 0, 100, 1, 10,
-                             {lifetime.token(), [this] {
-                                if (brightened) {
-                                  brightened();
-                                }
-                              }});
+    auto slider =
+        ui::slider("level", name, value.bind(), 0, 100, 1, 10, {lifetime.token(), changed});
     slider.height = kSliderHeight;
-
     // Spacers either side centre the percentage once it has a width.
-    return ui::column("brightness", {ui::row("reading", {ui::spacer("before"), std::move(shown),
-                                                         ui::spacer("after")}),
-                                     std::move(slider)});
+    return ui::column(
+        id, {ui::row("reading", {ui::spacer("before"), std::move(shown), ui::spacer("after")}),
+             std::move(slider)});
   }
 
   // The menu the workspace button opens: every workspace, the one shown marked with a bullet, then
@@ -286,7 +303,7 @@ public:
 
   // Each surface's preferred size in logical units. The framework measures heights and divides
   // widths, but does not decide how large a window holding a column should be. Each is laid out
-  // with kPadding on every side: 22-unit buttons and the brightness surface's 18-unit label, 4
+  // with kPadding on every side: 22-unit buttons and the slider surfaces' 18-unit label, 4
   // apart. The dialog's title is in the caption the compositor draws around it.
   static constexpr float kPadding = 8;
   static constexpr float kMenuWidth = 160;
@@ -294,12 +311,11 @@ public:
   static constexpr float kDialogWidth = 260;
   static constexpr float kDialogHeight = 2 * kPadding + 3 * 22 + 2 * 4;
 
-  // The brightness surface: wide enough for "100%" between the gaps either side of it, and a
-  // 131-unit slider, whose thumb then
-  // travels 120 units, below the 18-unit percentage.
+  // The slider surfaces: wide enough for "100%" between the gaps either side, and a 131-unit
+  // slider, whose thumb travels 120 units, below the 18-unit percentage.
   static constexpr float kSliderHeight = 131;
-  static constexpr float kBrightnessWidth = 60;
-  static constexpr float kBrightnessHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
+  static constexpr float kLevelWidth = 60;
+  static constexpr float kLevelHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
 
   // The workspace menu: a 22-unit button per workspace and four for the actions, 4 apart.
   static constexpr float kWorkspacesWidth = 180;

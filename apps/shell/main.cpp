@@ -11,6 +11,7 @@
 #include <drawing/skia.h>
 #include <loader.rpc.h>
 #include <optional>
+#include <playback.rpc.h>
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
@@ -24,9 +25,9 @@
 
 namespace desktop::shell {
 
-// What a surface the bar opens holds: the power menu, the power button's dialog, the brightness
-// slider, the workspace menu, or its rename dialog.
-enum class Surface { Menu, Dialog, Brightness, Workspaces, Rename };
+// What a surface the bar opens holds: the power menu, the power button's dialog, the brightness and
+// volume sliders, the workspace menu, or its rename dialog.
+enum class Surface { Menu, Dialog, Brightness, Volume, Workspaces, Rename };
 
 class Application {
   struct Work {
@@ -50,6 +51,8 @@ public:
     model_.menu = [this] { executor_.spawn(openSurface(Surface::Menu)); };
     model_.brightnessMenu = [this] { executor_.spawn(openSurface(Surface::Brightness)); };
     model_.brightened = [this] { brightened(); };
+    model_.volumeMenu = [this] { executor_.spawn(openSurface(Surface::Volume)); };
+    model_.volumeChanged = [this] { volumeChanged(); };
     model_.dismiss = [this] { closeSurface(); };
     model_.shutdown = [this] { executor_.spawn(stopMachine(false)); };
     model_.restart = [this] { executor_.spawn(stopMachine(true)); };
@@ -89,9 +92,12 @@ public:
       surface_->stop();
     }
     timer_.close();
-    // Like the power service's below: Compositor.brightness waits for a change.
+    // These service watches wait for a change.
     if (compositorTransport_) {
       compositorTransport_->stop();
+    }
+    if (audioTransport_) {
+      audioTransport_->stop();
     }
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
@@ -137,6 +143,7 @@ public:
     executor_.spawn(configure());
     executor_.spawn(clock());
     executor_.spawn(power());
+    executor_.spawn(followVolume());
   }
 
 private:
@@ -442,6 +449,84 @@ private:
     sendingBrightness_ = false;
   }
 
+  base::Task followVolume() {
+    Work held(*this);
+    auto opened = co_await base::openService(executor_, "audio");
+    if (!opened.ok() || !running_) {
+      co_return;
+    }
+    audioChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    audioTransport_ = std::make_unique<base::rpc::Client>(executor_, audioChannel_.handle(),
+                                                          rpc::Audio::kInterfaceId);
+    audioClient_ = std::make_unique<rpc::Audio::Client>(*audioTransport_);
+    audioTransport_->start();
+    uint32_t generation = 0;
+    while (running_) {
+      auto request = audioClient_->masterVolumeRequest();
+      request.setSince(generation);
+      auto answered = co_await request.send();
+      if (!running_) {
+        co_return;
+      }
+      if (!answered.ok()) {
+        base::logError("Following the volume failed with %ld.",
+                       static_cast<long>(answered.status()));
+        model_.audio = false;
+        invalidate();
+        co_return;
+      }
+      generation = answered.results().getGeneration();
+      if (!sendingVolume_) {
+        showVolume(answered.results().getPercent());
+      }
+    }
+  }
+
+  void showVolume(double percent) {
+    model_.volume.set(static_cast<float>(percent));
+    if (!std::exchange(model_.audio, true)) {
+      invalidate();
+    }
+    if (surface_ && surfaceKind_ == Surface::Volume) {
+      invalidateSurface();
+    }
+  }
+
+  void volumeChanged() {
+    if (!audioClient_) {
+      return;
+    }
+    unsentVolume_ = model_.volume.get();
+    if (!sendingVolume_) {
+      sendingVolume_ = true;
+      executor_.spawn(sendVolume());
+    }
+  }
+
+  // Coalesce pointer moves while a call is in flight, then reconcile with the service's value.
+  base::Task sendVolume() {
+    Work held(*this);
+    while (running_ && unsentVolume_) {
+      auto request = audioClient_->setMasterVolumeRequest();
+      request.setPercent(*unsentVolume_);
+      unsentVolume_.reset();
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logError("Setting the volume failed with %ld.", static_cast<long>(answered.status()));
+        unsentVolume_.reset();
+        break;
+      }
+    }
+    sendingVolume_ = false;
+    if (running_) {
+      // since=0 reads immediately even when the long-poll watch is parked on this connection.
+      auto answered = co_await audioClient_->masterVolumeRequest().send();
+      if (running_ && !sendingVolume_ && answered.ok()) {
+        showVolume(answered.results().getPercent());
+      }
+    }
+  }
+
   // Follows the compositor's workspaces, which puts the shown one's name on the bar and keeps the
   // menu's list current.
   base::Task followWorkspaces() {
@@ -553,9 +638,9 @@ private:
     invalidate();
   }
 
-  // Opens the power menu, the dialog the power button raises, the brightness slider, the workspace
-  // menu or the rename dialog. One surface at a time: a second request replaces what is showing
-  // rather than stacking.
+  // Opens the power menu, the dialog the power button raises, the brightness or volume slider, the
+  // workspace menu or the rename dialog. One surface at a time: a second request replaces what is
+  // showing rather than stacking.
   base::Task openSurface(Surface kind) {
     Work held(*this);
 
@@ -576,10 +661,10 @@ private:
       width = Model::kDialogWidth;
       height = Model::kDialogHeight;
       title = "Power";
-    } else if (kind == Surface::Brightness) {
-      width = Model::kBrightnessWidth;
-      height = Model::kBrightnessHeight;
-      title = "Brightness";
+    } else if (kind == Surface::Brightness || kind == Surface::Volume) {
+      width = Model::kLevelWidth;
+      height = Model::kLevelHeight;
+      title = kind == Surface::Volume ? "Volume" : "Brightness";
     } else if (kind == Surface::Workspaces) {
       width = Model::kWorkspacesWidth;
       height = Model::workspacesHeight(model_.workspaces.size());
@@ -591,7 +676,7 @@ private:
     }
 
     // The dialogs are the panel's, which the compositor centers over the screen and frames; the
-    // menus and the slider are overlays the shell places and edges itself.
+    // menus and the sliders are overlays the shell places and edges itself.
     auto dialog = kind == Surface::Dialog || kind == Surface::Rename;
     surface_ = std::make_unique<window::Window>(executor_);
     auto opened = dialog ? co_await window_.openDialog(*surface_, title)
@@ -603,13 +688,14 @@ private:
       co_return;
     }
 
-    // The power menu below its icon and right-aligned to it, the brightness slider below its icon
-    // and centered on it, and the workspace menu below its button and left-aligned to it. The
+    // The power menu below its icon and right-aligned to it, the sliders below their icons
+    // and centered on them, and the workspace menu below its button and left-aligned to it. The
     // compositor clamps the requested rectangle to the screen, so none needs the screen size.
     int32_t x = 0;
     int32_t y = static_cast<int32_t>(kBarHeight);
     const char *anchor = kind == Surface::Menu         ? "power"
                          : kind == Surface::Workspaces ? "workspace"
+                         : kind == Surface::Volume     ? "volume"
                                                        : "brightness";
     if (const auto *node = tree_.find(anchor)) {
       x = static_cast<int32_t>(kind == Surface::Menu ? node->bounds.x + node->bounds.width - width
@@ -634,9 +720,9 @@ private:
     surfaceKind_ = kind;
     surfaceTree_.update(surfaceView());
 
-    // The slider and the name field take the keys at once, so the arrows move the one and typing
-    // goes into the other without a click first.
-    if (kind == Surface::Brightness || kind == Surface::Rename) {
+    // The sliders and name field take the keys at once, so arrows adjust a level and typing
+    // enters a name without a click first.
+    if (kind == Surface::Brightness || kind == Surface::Volume || kind == Surface::Rename) {
       surfaceTree_.key(ui::Key::Tab);
     }
     surfaceDirty_ = true;
@@ -670,6 +756,8 @@ private:
     switch (surfaceKind_) {
     case Surface::Dialog:
       return model_.dialogView();
+    case Surface::Volume:
+      return model_.volumeView();
     case Surface::Brightness:
       return model_.brightnessView();
     case Surface::Workspaces:
@@ -962,6 +1050,12 @@ private:
   std::unique_ptr<rpc::Compositor::Client> compositorClient_;
   std::optional<double> unsentBrightness_;
   bool sendingBrightness_ = false;
+
+  base::Channel audioChannel_;
+  std::unique_ptr<base::rpc::Client> audioTransport_;
+  std::unique_ptr<rpc::Audio::Client> audioClient_;
+  std::optional<double> unsentVolume_;
+  bool sendingVolume_ = false;
 
   ui::AppearanceSettings appearance_;
   ui::Fonts fonts_;

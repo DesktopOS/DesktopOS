@@ -413,6 +413,9 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
   check(painted(ui::icon("power", ui::Icon::Power, "Power", {owner.token(), [] {}}),
                 ui::Colors{}.text) > 0,
         "the power glyph marks the square it was given");
+  check(painted(ui::icon("volume", ui::Icon::Volume, "Volume", {owner.token(), [] {}}),
+                ui::Colors{}.text) > 0,
+        "volume glyph uses the control tint");
   check(painted(ui::icon("brightness", ui::Icon::Brightness, "Brightness", {owner.token(), [] {}}),
                 ui::Colors{}.text) > 0,
         "so does the brightness glyph");
@@ -692,6 +695,29 @@ int tests(const char *output) {
     check(model.supply() == ui::Supply::Mains, "a full battery on mains power shows the plug");
     model.reading.charging = true;
     check(model.supply() == ui::Supply::Charging, "a charging battery shows the bolt");
+  }
+  {
+    shell::Model model;
+    model.audio = true;
+    bool opened = false;
+    model.volumeMenu = [&] { opened = true; };
+    ui::Tree tree;
+    tree.update(model.view());
+    tree.layout(1280, 28, 3);
+    auto icon = tree.find("volume");
+    check(icon && click(tree, icon->bounds.x + 2, icon->bounds.y + 2) && opened,
+          "volume icon opens its control");
+    int changes = 0;
+    model.volume.set(50);
+    model.volumeChanged = [&] { ++changes; };
+    tree.update(model.volumeView());
+    tree.layout(shell::Model::kLevelWidth, shell::Model::kLevelHeight, 8);
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "level", "volume slider takes focus");
+    tree.key(ui::Key::Up);
+    tree.key(ui::Key::PageUp);
+    check(model.volume.get() == 61 && changes == 2,
+          "volume slider sends percentage changes with shared keyboard steps");
   }
   {
     // The two power surfaces, which are the same two actions with and without a way out.

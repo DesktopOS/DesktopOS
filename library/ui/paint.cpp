@@ -370,6 +370,8 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
         battery(canvas, pictures, writer.faces, b, e.value, e.supply, tint, colors);
       } else if (e.icon == Icon::Power && pictures.power) {
         picture(canvas, *pictures.power, b, palette(tint, colors));
+      } else if (e.icon == Icon::Volume && pictures.volume) {
+        picture(canvas, *pictures.volume, b, palette(tint, colors));
       } else if (e.icon == Icon::Brightness && pictures.brightness) {
         picture(canvas, *pictures.brightness, b, palette(tint, colors));
       }
@@ -418,7 +420,8 @@ Pictures::Pictures(const drawing::Icons &set)
     : battery(set.find(icons::controls::kBattery)),
       brightness(set.find(icons::controls::kBrightness)),
       charging(set.find(icons::controls::kCharging)), check(set.find(icons::controls::kCheck)),
-      plug(set.find(icons::controls::kPlug)), power(set.find(icons::controls::kPower)) {}
+      plug(set.find(icons::controls::kPlug)), power(set.find(icons::controls::kPower)),
+      volume(set.find(icons::controls::kVolume)) {}
 
 bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
            const Colors &colors) {

@@ -181,7 +181,7 @@ interface Compositor {
 
   # The display's brightness as a percentage, 0 to 100, the dimmest the panel stays lit at to its
   # brightest. The compositor owns it: it applies system.display.brightness, steps it for the
-  # brightness keys, and is the only program that saves it.
+  # brightness keys, and saves key and RPC changes. It also follows changes saved by Settings.
   #
   # Answers at once when `since` differs from the current generation, and otherwise waits for a
   # change, as Display.watch does, so passing back the generation answered last follows the

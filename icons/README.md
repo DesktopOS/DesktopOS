@@ -6,7 +6,7 @@ system reads the bundles, not the SVGs, so nothing that draws parses XML or load
 
 | Set | Manifest | Installed at | Used by |
 |---|---|---|---|
-| Controls | [controls.json](controls.json) | `/Desktop/Icons/Controls.icons` | the UI framework's checkbox tick, battery with its bolt and plug, power sign and brightness sun, through `ui::Pictures` |
+| Controls | [controls.json](controls.json) | `/Desktop/Icons/Controls.icons` | the UI framework's checkbox tick, battery with its bolt and plug, power sign, brightness sun and volume speaker, through `ui::Pictures` |
 | Cursors | [cursors.json](cursors.json) | `/Desktop/Icons/Cursors.icons` | the Compositor's pointer; the names are what `Window.setCursor` accepts ([cursors](../services/windows.md#cursors)) |
 | Window | [window.json](window.json) | `/Desktop/Icons/Window.icons` | the Compositor's window frames |
 

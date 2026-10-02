@@ -25,6 +25,7 @@ struct Export Pictures {
   std::optional<drawing::Icon> check;
   std::optional<drawing::Icon> plug;
   std::optional<drawing::Icon> power;
+  std::optional<drawing::Icon> volume;
 };
 
 // Draws at the scale `faces` were sized for. Canvas, faces and picture resources remain

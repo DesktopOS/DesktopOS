@@ -2,9 +2,10 @@
 
 Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: the shown workspace's name, an app-name field and a Launch
-button on the left, then a spacer, then a local-time clock, the brightness icon if the display has a backlight
-the system sets, the battery if there is one, and the power icon at the right edge. Nothing is positioned manually, which gives the icons hit
-testing; a row divides leftover width among zero-width children, and the spacer is
+button on the left, then a spacer, then a local-time clock, the brightness icon if
+the display has a backlight the system sets, the volume icon once Audio answers,
+the battery if there is one, and the power icon at the right edge. Nothing is
+positioned manually, which gives the icons hit testing; a row divides leftover width among zero-width children, and the spacer is
 the only one.
 
 Type an installed name such as `Settings` or `Console`, then press Enter or click
@@ -87,6 +88,18 @@ soon as the compositor applies the change. While its own moves are still being s
 shell ignores what it hears, since those answers are behind the slider; a change the
 compositor makes after the last move is answered after that move's reply, so it still
 reaches the slider.
+
+## Volume
+
+The speaker icon opens a volume overlay with the same percentage, slider, focus,
+and input behavior as brightness. It appears once the audio service answers,
+including on machines without an output device. The shell sends each move through
+`Audio.setMasterVolume` and follows `Audio.masterVolume` so changes through Settings
+reach the slider. Pointer moves are coalesced while a request is in flight; an
+immediate read after sending reconciles the slider with the service.
+
+The [audio service](../../services/audio.md#master-volume) owns master volume,
+applies it to all streams, and saves `system.audio.volume` after the changes settle.
 
 `Shell --smoke` opens the panel, paints the bar, opens the power menu as though the
 icon had been pressed, paints it, and exits. The test suite runs it: the bar's

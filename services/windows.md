@@ -99,8 +99,8 @@ texture, rather than image-filter layers and separable blur passes over the wind
 Clipping to each damaged region leaves window movement independent of a shadow image cache.
 
 An overlay or parent-modal dialog reveals downward from its granted rectangle's top edge
-over 140 ms, starting with its first committed buffer. This anchors the Shell's power and
-brightness popups below their panel controls without scaling their text. The reveal clips
+over 140 ms, starting with its first committed buffer. This anchors the Shell's power,
+brightness and volume popups below their panel controls without scaling their text. The reveal clips
 painting only: configuration, hit testing and input use the granted rectangle throughout. Closing removes
 the surface immediately, including during its reveal; there is no closing animation or
 retained buffer after the window departs. Other overlay anchors and reveal directions
@@ -683,7 +683,7 @@ warning says so.
 
 The Compositor owns the display's brightness, a percentage from 0, the dimmest the panel stays lit
 at, to 100. It is the only program that sets the backlight, through `Display.setBrightness` (see
-[display.capnp](../drivers/display.capnp)), and the only one that saves
+[display.capnp](../drivers/display.capnp)), and saves key and RPC changes to
 `system.display.brightness`, 100 by default. Other programs read, follow and set it through
 `Compositor.brightness` and `Compositor.setBrightness` in [window.capnp](compositor/window.capnp);
 the shell's slider is one ([apps/shell/README.md](../apps/shell/README.md#brightness)).

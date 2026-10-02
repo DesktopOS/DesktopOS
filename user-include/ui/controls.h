@@ -88,6 +88,9 @@ enum class Icon : uint8_t {
 
   // A sun: a disc with rays, for the screen's brightness.
   Brightness,
+
+  // A speaker with sound waves, for master output volume.
+  Volume,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for while the machine

@@ -781,7 +781,7 @@ test('declarative controls', ui_test)
 program_sources += {'Shell': files('shell/main.cpp') + ui_input_source}
 program_libraries += {'Shell': ['settings', 'ui', 'window', 'font', 'skia', 'drawing']}
 program_schemas += {
-  'Shell': ['loader', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],
+  'Shell': ['playback', 'loader', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],
 }
 program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']

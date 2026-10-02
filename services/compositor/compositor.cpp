@@ -179,7 +179,7 @@ public:
 
   // Keeps the brightness, a percentage, in the settings, and writes it to the user's file once it
   // has stopped changing for a second, so holding a brightness key or dragging a slider writes the
-  // file once. The compositor is the only program that saves it; see Compositor.brightness.
+  // file once. This saves key and RPC changes; Settings writes are followed separately.
   void keep(double percent) {
     if (!store_ || !executor_) {
       return;

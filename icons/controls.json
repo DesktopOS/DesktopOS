@@ -10,6 +10,7 @@
     "charging": { "source": "controls/charging.svg" },
     "check": { "source": "controls/check.svg" },
     "plug": { "source": "controls/plug.svg" },
+    "volume": { "source": "controls/volume.svg" },
     "power": { "source": "controls/power.svg" }
   }
 }
