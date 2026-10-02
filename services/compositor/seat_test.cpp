@@ -629,6 +629,58 @@ int main() {
     seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
   }
 
+  // A window with a dialog open passes its presses to the dialog, and its client hears none of
+  // them.
+  {
+    using desktop::compositor::Frame;
+
+    Frame chrome(120);
+    Seat seat;
+    seat.attach(1000, 1000, 120);
+    seat.axes(true, 1000, 1000);
+    std::vector<Delivery> out;
+
+    Rectangle parent{0, 0, 600, 600};
+    Rectangle dialog{200, 200, 300, 200};
+    Placement blocked{1, parent, chrome.content(parent), 120};
+    blocked.modal = 2;
+    seat.place({blocked, Placement{2, dialog, chrome.content(dialog), 120}}, out);
+    seat.focusOn(2, out);
+    out.clear();
+
+    seat.pointer(kAbsolute, 50, 500, kLeft, kPress, 0, 0, out);
+    checkValue("a press on the window keeps the dialog focused", seat.focus(), 2);
+    auto heard = false;
+    for (const auto &delivery : out) {
+      heard |= delivery.window == 1 && delivery.event.kind == Input::kButton;
+    }
+    check("and its client hears no button", !heard);
+    out.clear();
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    heard = false;
+    for (const auto &delivery : out) {
+      heard |= delivery.event.kind == Input::kButton;
+    }
+    check("nor the release", !heard);
+
+    seat.focusOn(1, out);
+    seat.pointer(kAbsolute, 60, 500, 3, kPress, 0, 0, out);
+    checkValue("any button on it focuses the dialog", seat.focus(), 2);
+    seat.pointer(kNone, 0, 0, 3, kRelease, 0, 0, out);
+    out.clear();
+    seat.pointer(kAbsolute, 70, 500, 0, 0, 0, 0, out);
+    check("and its release ends the hold", !out.empty() && out[0].event.kind == Input::kMotion);
+
+    out.clear();
+    seat.pointer(kAbsolute, 300, 300, kLeft, kPress, 0, 0, out);
+    heard = false;
+    for (const auto &delivery : out) {
+      heard |= delivery.window == 2 && delivery.event.kind == Input::kButton;
+    }
+    check("the dialog itself is pressed as usual", heard);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+  }
+
   // A press inside a window keeps the pointer there until release, so a drag leaving the window
   // remains that window's drag.
   {

@@ -75,6 +75,10 @@ int main() {
     floating.move(1, -40, 900);
     check("but not out of the area", floating.areaOf(1), {0, 500, 400, 300});
 
+    floating.reshape(1, {700, 0, 500, 200});
+    check("a new area is held too", floating.areaOf(1), {500, 0, 500, 200});
+    floating.reshape(1, {0, 500, 400, 300});
+
     floating.resize(600, 400);
     check("a smaller area holds it", floating.areaOf(1), {0, 100, 400, 300});
     floating.resize(300, 100);

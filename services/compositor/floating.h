@@ -34,6 +34,9 @@ public:
   // Puts a window on top. True if that changed the order.
   bool raise(uint32_t window);
 
+  // Gives a window a new area, held inside, keeping its place in the order.
+  void reshape(uint32_t window, const Rectangle &area);
+
   // Moves a window's top-left corner, held inside.
   void move(uint32_t window, int32_t x, int32_t y);
 

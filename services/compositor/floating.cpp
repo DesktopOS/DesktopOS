@@ -73,6 +73,12 @@ bool Floating::raise(uint32_t window) {
   return true;
 }
 
+void Floating::reshape(uint32_t window, const Rectangle &area) {
+  if (auto *entry = find(window)) {
+    entry->area = hold(area.x, area.y, area.width, area.height);
+  }
+}
+
 void Floating::move(uint32_t window, int32_t x, int32_t y) {
   if (auto *entry = find(window)) {
     entry->area = hold(x, y, entry->area.width, entry->area.height);

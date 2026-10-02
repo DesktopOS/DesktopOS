@@ -10032,6 +10032,98 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// A dialog: opened from a window, sized as it asks, focused in place of its parent, and refused to
+// an overlay. A tiled window's size is kept for when it floats. See services/windows.md.
+static int useDialogs() {
+  debugf("Opening a dialog:\n");
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::window::Window parent(executor);
+  desktop::window::Window dialog(executor);
+  desktop::window::Window menu(executor);
+  desktop::window::Window refused(executor);
+
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &parent,
+                    desktop::window::Window &dialog, desktop::window::Window &menu,
+                    desktop::window::Window &refused, int &failures) -> desktop::base::Task {
+    auto fail = [&failures](const char *what) {
+      debugf("  %s\n", what);
+      ++failures;
+    };
+
+    if (!co_await parent.open("Dialog parent")) {
+      fail("the parent window did not open.");
+      executor.stop();
+      co_return;
+    }
+
+    // A tiled window keeps a size for when it floats, without changing size now.
+    auto before = parent.configuration();
+    uint32_t width = 0;
+    uint32_t height = 0;
+    if (!co_await parent.setSize(400, 300, &width, &height) || width != 400 || height != 300) {
+      fail("a tiled window's floating size was not kept as asked.");
+    }
+    if (parent.configuration().width != before.width) {
+      fail("keeping a floating size resized a tiled window.");
+    }
+
+    if (!co_await parent.openDialog(dialog, "Dialog")) {
+      fail("the dialog did not open.");
+      executor.stop();
+      co_return;
+    }
+
+    if (!co_await dialog.setSize(300, 150, &width, &height) || width != 300 || height != 150) {
+      fail("the dialog was not granted the size it asked for.");
+    }
+    if (!co_await dialog.reconfigured() || dialog.configuration().width != 300 ||
+        dialog.configuration().height != 150) {
+      fail("the dialog was not configured at the size it was granted.");
+    }
+
+    // Focus went to the dialog, from the parent it opened over.
+    std::vector<desktop::window::Event> events;
+    auto has = [&events](desktop::window::Input kind) {
+      return std::ranges::any_of(events, [kind](const auto &event) { return event.kind == kind; });
+    };
+    if (!co_await dialog.input(events) || !has(desktop::window::Input::kFocused)) {
+      fail("the dialog was not focused.");
+    }
+    events.clear();
+    if (!co_await parent.input(events) || !has(desktop::window::Input::kUnfocused)) {
+      fail("the parent kept focus beside its dialog.");
+    }
+
+    // Overlays have no dialogs, and no floating size.
+    if (!co_await menu.open("Not a parent", desktop::window::Role::kOverlay)) {
+      fail("the overlay did not open.");
+    } else {
+      if (co_await menu.openDialog(refused, "Refused")) {
+        fail("an overlay opened a dialog.");
+      }
+      if (co_await menu.setSize(100, 100)) {
+        fail("an overlay was given a floating size.");
+      }
+    }
+    executor.stop();
+  }(executor, parent, dialog, menu, refused, failures));
+  executor.run();
+
+  for (auto *window : {&refused, &menu, &dialog, &parent}) {
+    window->stop();
+  }
+  executor.drain();
+  for (auto *window : {&refused, &menu, &dialog, &parent}) {
+    window->close();
+  }
+  return failures;
+}
+
 // A tab hidden behind another has its commits answered at most about once a second, so an
 // animation no one can see costs little, while the tab shown is answered as before. See
 // services/windows.md.
@@ -18064,6 +18156,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("hideTabs", hideTabs)) {
+    return result;
+  }
+
+  if (auto result = runTest("useDialogs", useDialogs)) {
     return result;
   }
 

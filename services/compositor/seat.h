@@ -127,12 +127,17 @@ std::string_view cursorFor(Part part);
 //
 // `tabs` is the stack the window is shown for, in tab order, when it has more than one window. The
 // others are not placed: only a shown window receives input.
+//
+// `modal` is the dialog open over this window, if one is: a press anywhere on the window focuses
+// the dialog instead and reaches neither the window's client nor its frame, and no button reaches
+// it. Motion and scrolling still do.
 struct Placement {
   uint32_t window = 0;
   Rectangle frame;
   Rectangle content;
   uint32_t scale = kUnitScale;
   std::vector<uint32_t> tabs;
+  uint32_t modal = 0;
 };
 
 // One pointer, one keyboard, one focus.

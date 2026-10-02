@@ -37,9 +37,12 @@ The power icon opens a menu offering Shut Down and Restart. The menu is an
 [overlay](../../services/windows.md#window-roles) anchored under the icon, and it
 closes when it loses focus, which pressing anywhere else causes.
 
-The machine's power button shows the same two choices in a centered overlay with a
-Cancel button. The button prompts rather than acting immediately, since it may have
-been pressed accidentally and shutting down would lose whatever was open.
+The machine's power button shows the same two choices with a Cancel button, in a
+[dialog](../../services/windows.md#dialogs) of the panel, which the compositor centers
+over the screen. Its close button is Cancel too, and it stays open until one is
+pressed: another window taking focus does not dismiss it. The button prompts rather
+than acting immediately, since it may have been pressed accidentally and shutting
+down would lose whatever was open.
 
 The battery is shown only when present, with its percentage in the middle. While
 it charges, a bolt takes the percentage's place, and once it is full on mains power, a

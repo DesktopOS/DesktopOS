@@ -464,8 +464,12 @@ private:
       title = "Brightness";
     }
 
+    // The dialog is the panel's, which the compositor centers over the screen and frames; the menu
+    // and the slider are overlays the shell places and edges itself.
     surface_ = std::make_unique<window::Window>(executor_);
-    if (!co_await surface_->open(title, window::Role::kOverlay)) {
+    auto opened = kind == Surface::Dialog ? co_await window_.openDialog(*surface_, title)
+                                          : co_await surface_->open(title, window::Role::kOverlay);
+    if (!opened) {
       surface_.reset();
       status_ = std::string("Could not open the ") +
                 (kind == Surface::Brightness ? "brightness control" : "power menu");
@@ -473,22 +477,23 @@ private:
       co_return;
     }
 
-    // The power menu below its icon and right-aligned to it, the brightness slider below its icon
-    // and centred on it, and the dialog centred. The compositor clamps the requested rectangle to
-    // the screen, so none needs the screen size.
+    // The power menu below its icon and right-aligned to it, and the brightness slider below its
+    // icon and centered on it. The compositor clamps the requested rectangle to the screen, so
+    // neither needs the screen size.
     int32_t x = 0;
     int32_t y = static_cast<int32_t>(kBarHeight);
-    if (kind == Surface::Dialog) {
-      x = static_cast<int32_t>(barWidth_ > width ? (barWidth_ - width) / 2 : 0);
-      y = static_cast<int32_t>(kBarHeight + kDialogDrop);
-    } else if (const auto *node = tree_.find(kind == Surface::Menu ? "power" : "brightness")) {
+    if (const auto *node = tree_.find(kind == Surface::Menu ? "power" : "brightness")) {
       x = static_cast<int32_t>(kind == Surface::Menu
                                    ? node->bounds.x + node->bounds.width - width
                                    : std::round(node->bounds.x + (node->bounds.width - width) / 2));
     }
 
-    if (!co_await surface_->setGeometry(x, y, static_cast<uint32_t>(width),
-                                        static_cast<uint32_t>(height))) {
+    auto sized = kind == Surface::Dialog
+                     ? co_await surface_->setSize(static_cast<uint32_t>(width),
+                                                  static_cast<uint32_t>(height))
+                     : co_await surface_->setGeometry(x, y, static_cast<uint32_t>(width),
+                                                      static_cast<uint32_t>(height));
+    if (!sized) {
       closeSurface();
       co_return;
     }
@@ -564,9 +569,13 @@ private:
       }
 
       for (const auto &event : events) {
-        // Losing focus dismisses a menu. A press elsewhere focuses that window, which the
-        // compositor decides and reports here.
-        if (event.kind == window::Input::kUnfocused || event.kind == window::Input::kClose) {
+        // Losing focus dismisses a menu or the slider. A press elsewhere focuses that window, which
+        // the compositor decides and reports here. The dialog stays until it is answered or its
+        // close button pressed, which is Cancel.
+        auto dismissed =
+            event.kind == window::Input::kClose ||
+            (event.kind == window::Input::kUnfocused && surfaceKind_ != Surface::Dialog);
+        if (dismissed) {
           closeSurface();
           co_return;
         }
@@ -612,8 +621,6 @@ private:
 
         auto &canvas = *raster->getCanvas();
 
-        // The overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
-        // would be an unbounded patch of the panel's color.
         const auto &colors = appearance_.current().colors;
         canvas.clear(drawing::opaque(colors.face));
         surfaceTree_.layout(configuration.width, configuration.height, Model::kPadding);
@@ -621,12 +628,16 @@ private:
           break;
         }
 
-        SkPaint outline;
-        outline.setColor(drawing::opaque(colors.shadow));
-        outline.setStyle(SkPaint::kStroke_Style);
-        canvas.drawRect(
-            SkRect::MakeWH(static_cast<float>(view.width), static_cast<float>(view.height)),
-            outline);
+        // An overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
+        // would be an unbounded patch of the panel's color. The dialog has a frame.
+        if (surfaceKind_ != Surface::Dialog) {
+          SkPaint outline;
+          outline.setColor(drawing::opaque(colors.shadow));
+          outline.setStyle(SkPaint::kStroke_Style);
+          canvas.drawRect(
+              SkRect::MakeWH(static_cast<float>(view.width), static_cast<float>(view.height)),
+              outline);
+        }
       }
 
       window::Rectangle damage{0, 0, view.width, view.height};
@@ -760,13 +771,11 @@ private:
       }
     }
   }
-  // The panel height, and how far below it the power-button dialog sits. The first is the
-  // compositor's reservation; see apps/shell/README.md. The panel is 22-unit controls with 3 above
-  // and below, then a one-unit rule along its bottom edge.
+  // The panel height, the compositor's reservation; see apps/shell/README.md. The panel is 22-unit
+  // controls with 3 above and below, then a one-unit rule along its bottom edge.
   static constexpr float kBarHeight = 29;
   static constexpr float kRule = 1;
   static constexpr float kBarPadding = 3;
-  static constexpr float kDialogDrop = 48;
 
   base::Executor &executor_;
   window::Window window_;

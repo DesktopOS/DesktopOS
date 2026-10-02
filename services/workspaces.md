@@ -68,27 +68,23 @@ where, and a stack may be given a name.
 
 ## Phases
 
-### 1. Floating and dialogs
-
-A floating layer above the tree, with frames that move, resize and raise. Every window gets a
-float/tile command, and dropping a tab away from any target floats it. `createWindow` gains an
-optional parent and size hints; a window with a parent is a dialog, centred on its parent and
-given focus. Settings and the shell's power prompt are the first dialogs.
-
-### 2. Workspaces
+### 1. Workspaces
 
 Several workspaces, each with its own tree, floating layer and focus, kept in memory. The panel
 shows the current workspace's name with a menu to switch, create, rename and delete, and Super
 shortcuts switch workspaces and send a window to another.
 
-### 3. Identity and persistence
+### 2. Identity and persistence
 
 The compositor learns each window's application from the Loader. Every workspace's tree, ratios,
 stacks, floating geometry and placement memory are saved under `/Home` and restored at boot, with
 no applications launched. Collapsed stacks remember application identities, so a returning
-application goes back where it was.
+application goes back where it was, and whether a person floated or tiled an application is
+remembered for its next window.
 
 ### Later
+
+- A fixed-size hint beside `Window.setSize`, so a window that cannot be resized floats by default.
 
 - The panel's launch field grows into a palette over applications, files, workspaces and commands.
 - Drawers: a Super shortcut summons and dismisses a tool, such as a terminal, over the workspace.

@@ -293,9 +293,13 @@ the panel, shrunk if it must be, but no smaller than a tile can be dragged to.
 
 A window floats when Super+Space is pressed on it, over the middle of the stack it
 leaves, or when its caption or tab is dropped in the middle of a stack, with its
-caption centered under the pointer. It floats at half the width and height of the
-area below the panel. Super+Space on a floating window puts it back as a tab of the
+caption centered under the pointer. It floats at the size its client asked for
+with `Window.setSize`, or at half the width and height of the area below the panel. Super+Space on a floating window puts it back as a tab of the
 stack under its middle.
+
+`Window.setSize` asks for a content size while floating, which the compositor grants
+held inside the area and no smaller than a frame can be. A floating window takes it at
+once, about its middle; a tiled one keeps it, and floats at that size later.
 
 Dragging a floating window's caption moves it, and dragging any edge or corner
 resizes it. While it is moved, only a stack's caption is a target: dropped there, it
@@ -338,6 +342,20 @@ under a pointer dragged off a held button.
 Close produces an input event. The client can finish work or decline; the compositor
 does not force termination. Closing the channel removes the window and schedules
 repainting even if no further commits arrive.
+
+### Dialogs
+
+`Window.dialog` opens a dialog of the window it is called on: a framed floating window
+centered over its parent, or over the screen for the panel's, at 320 by 200 units until
+its client sizes it with `Window.setSize`. It takes focus as it opens. While it is
+open, it is modal to its parent: a press of any button anywhere on the parent, frame
+included, focuses the dialog instead and reaches neither the parent's client nor its
+frame, and focusing the parent by keyboard focuses the dialog. A dialog of a dialog
+takes them in turn, the newest over each. Motion and scrolling still reach the parent.
+A dialog always floats: Super+Space leaves it be, and dropping it on a stack's
+caption only moves it. An overlay has no dialogs. A dialog outlives a parent that
+closes first, and is then an ordinary floating window. The suite's `useDialogs`
+checks the sizes, the focus and the refusals.
 
 ## Input and current limits
 
@@ -588,7 +606,8 @@ these at every leaf, and the compositor draws a frame around the one shown.
 [desktop shell](../apps/shell/README.md#compositor-integration) owns. Panel input
 is client input even along its top edge. A second request for one is refused.
 
-**overlay** is a client-positioned surface with no frame: a menu, a dialog.
+**overlay** is a client-positioned surface with no frame: a menu or a popup. A
+dialog is not an overlay but a window's; see [Dialogs](#dialogs).
 
 An overlay is outside the layout, so it takes room from nothing and moves nothing
 -- a tiled window beside one is configured as though it were not there. It is

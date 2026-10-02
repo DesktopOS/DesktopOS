@@ -182,13 +182,14 @@ public:
   }
 
   // Each surface's preferred size in logical units. The framework measures heights and divides
-  // widths, but does not decide how large a window holding a column should be. Both are laid out
-  // with kPadding on every side: 22-unit buttons and an 18-unit label, 4 apart.
+  // widths, but does not decide how large a window holding a column should be. Each is laid out
+  // with kPadding on every side: 22-unit buttons and the brightness surface's 18-unit label, 4
+  // apart. The dialog's title is in the caption the compositor draws around it.
   static constexpr float kPadding = 8;
   static constexpr float kMenuWidth = 160;
   static constexpr float kMenuHeight = 2 * kPadding + 2 * 22 + 4;
   static constexpr float kDialogWidth = 260;
-  static constexpr float kDialogHeight = 2 * kPadding + 18 + 3 * 22 + 3 * 4;
+  static constexpr float kDialogHeight = 2 * kPadding + 3 * 22 + 2 * 4;
 
   // The brightness surface: wide enough for "100%" between the gaps either side of it, and a
   // 131-unit slider, whose thumb then

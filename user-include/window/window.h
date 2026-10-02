@@ -154,6 +154,18 @@ public:
   base::Async<bool> setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                 Rectangle *granted = nullptr);
 
+  // Opens `dialog` as a dialog of this window: framed, floating centered over this one, and modal
+  // to it until it closes. `dialog` must not be open. Size it with setSize. False if this window
+  // is not open, is an overlay, or the compositor refused.
+  base::Async<bool> openDialog(Window &dialog, const char *title);
+
+  // Asks for this window's content size in logical units while it floats, and returns what the
+  // compositor granted in `granted`. A floating window or dialog takes it at once, which arrives
+  // through the configuration path; a tiled one keeps it for when it is floated. False for the
+  // panel and overlays, or a refused request.
+  base::Async<bool> setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth = nullptr,
+                            uint32_t *grantedHeight = nullptr);
+
   // Sets the cursor shown over this window's content, by name in the Cursors icon set (the
   // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if
   // the compositor has no cursor by that name, leaving the previous one.

@@ -71,6 +71,14 @@ public:
   // Reposition, since the cursors and pointer belong to the Screen.
   using Recursor = std::function<bool(std::string_view)>;
 
+  // Opens a dialog of this window and returns the client's end of its channel, or an invalid
+  // handle with the error to report.
+  using Dialog = std::function<desktop::ChannelHandle(std::string, desktop::SystemCallError &)>;
+
+  // Asks for a floating content size in logical units, changed to what is granted; false for a
+  // window with no frame.
+  using Resize = std::function<bool(uint32_t &, uint32_t &)>;
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
@@ -78,9 +86,11 @@ public:
   // `buffers` makes this window's buffers and chooses which image of each the Scene draws. It must
   // outlive the service.
   WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
-                std::string title, Reposition reposition = {}, Recursor recursor = {})
+                std::string title, Reposition reposition = {}, Recursor recursor = {},
+                Dialog dialog = {}, Resize resize = {})
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
-        reposition_(std::move(reposition)), recursor_(std::move(recursor)), identifier_(identifier),
+        reposition_(std::move(reposition)), recursor_(std::move(recursor)),
+        dialog_(std::move(dialog)), resize_(std::move(resize)), identifier_(identifier),
         title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
@@ -285,6 +295,44 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled dialog(DialogContext context) override {
+    if (!dialog_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    auto title = context.params().getTitle();
+    auto error = desktop::SystemCallError::kNoMemory;
+    auto channel = dialog_(std::string(title.cStr(), title.size()), error);
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+
+    context.handles.window = channel;
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setSize(SetSizeContext context) override {
+    auto width = context.params().getWidth();
+    auto height = context.params().getHeight();
+    if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (!resize_ || !resize_(width, height)) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    context.results().setWidth(width);
+    context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled acquire(AcquireContext context) override {
     auto width = context.params().getWidth();
     auto height = context.params().getHeight();
@@ -473,6 +521,8 @@ private:
   std::function<void()> wake_;
   Reposition reposition_;
   Recursor recursor_;
+  Dialog dialog_;
+  Resize resize_;
   uint32_t identifier_;
   std::string title_;
 

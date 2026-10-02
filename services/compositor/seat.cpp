@@ -303,7 +303,9 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
                   (y_ - grabY_);
     }
 
-    if (button == kLeftButton && action == kRelease) {
+    // The left button ends a frame's grab; any button ends a press held from a window with a
+    // dialog.
+    if (button && action == kRelease && (button == kLeftButton || grab_ == Part::kNone)) {
       // A button fires only if released over the button it was pressed on, as in Windows 2000,
       // which lets a press be cancelled. A close button closes the window of its own tab.
       gesture.closed = grab_ == Part::kClose && over;
@@ -331,6 +333,17 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
 
     // A press anywhere but the content belongs to the frame: it grabs the pointer and nothing
     // reaches the client.
+    // A window with a dialog open is pressed through to the dialog. The press is held, so its
+    // release reaches no one either.
+    const auto *pressed = placementOf(pointing_.window);
+    if (button && action == kPress && pressed && pressed->modal) {
+      refocus(pressed->modal, into);
+      grabbed_ = pointing_.window;
+      grab_ = Part::kNone;
+      pointing_.hovered = Part::kNone;
+      return gesture;
+    }
+
     if (button == kLeftButton && action == kPress && pointing_.window) {
       uint32_t tab = 0;
       auto part = partAt(pointing_.window, x_, y_, &tab);

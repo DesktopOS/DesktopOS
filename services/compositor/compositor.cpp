@@ -454,8 +454,24 @@ public:
   uint32_t generation() const { return generation_; }
 
   // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
-  // only in the window's frame.
-  desktop::ChannelHandle createWindow(std::string title, ::WindowRole role);
+  // only in the window's frame. A `parent` makes the window a dialog of it: floating, centered over
+  // it, and modal to it. See Window.dialog.
+  desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, uint32_t parent = 0);
+
+  // The dialog that takes a window's presses and focus, the newest open over it and then the newest
+  // over that, or zero if it has none.
+  uint32_t dialogOf(uint32_t window);
+  bool isDialog(uint32_t window) {
+    const auto *entry = entryFor(window);
+    return entry && entry->parent;
+  }
+
+  // Focuses a window, or the dialog open over it, raises it if it floats, and redraws the frames.
+  void focus(uint32_t window);
+
+  // Handles Window.setSize: a floating window takes the size about its middle at once, and any
+  // other window with a frame keeps it for when it floats. False for the panel and overlays.
+  bool resizeFloating(uint32_t window, uint32_t &width, uint32_t &height);
 
   // Drops windows whose channels have closed. Swept rather than notified, like the console's
   // callers; a window's server reports when its loop ends, since a departed client commits no more
@@ -482,6 +498,10 @@ public:
   // False for a window that is not an overlay, which makes setGeometry return kNoCall for other
   // kinds.
   bool reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &width, uint32_t &height);
+
+  // A dialog's frame size before its client sets one, in logical units.
+  static constexpr uint32_t kDialogStartWidth = 320;
+  static constexpr uint32_t kDialogStartHeight = 200;
 
   // The maximum number of overlays per screen, and an overlay's size before its client sets one.
   static constexpr size_t kMaximumOverlays = 8;
@@ -673,6 +693,9 @@ private:
     // The frame size it floats at, in logical units, or zero for half the screen's.
     uint32_t preferredWidth = 0;
     uint32_t preferredHeight = 0;
+
+    // The window this is a dialog of, or zero.
+    uint32_t parent = 0;
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
@@ -873,7 +896,7 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 
 Screen::~Screen() = default;
 
-desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role) {
+desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role, uint32_t parent) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -904,9 +927,27 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
     };
   }
 
+  // Only a window with a frame has a floating size, and an overlay has no dialogs: a menu's choices
+  // are made in the menu.
+  WindowService::Dialog dialog;
+  WindowService::Resize resize;
+  if (!overlay) {
+    dialog = [this, identifier](std::string title, desktop::SystemCallError &error) {
+      reap();
+      error = desktop::SystemCallError::kNoMemory;
+      return createWindow(std::move(title), ::WindowRole::TILED, identifier);
+    };
+  }
+  if (!overlay && !panel) {
+    resize = [this, identifier](uint32_t &width, uint32_t &height) {
+      return resizeFloating(identifier, width, height);
+    };
+  }
+
   auto service = std::make_unique<WindowService>(
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
-      [this, identifier](std::string_view name) { return chooseCursor(identifier, name); });
+      [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
+      std::move(dialog), std::move(resize));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 
@@ -921,7 +962,21 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   (void)pair.first.release();
 
   windows_.push_back(Entry{std::move(service), std::move(server)});
-  if (panel) {
+  if (parent) {
+    // A dialog starts at a small size centered over its parent, which setSize changes once its
+    // client has measured its content. A dialog of the panel is centered over the screen.
+    windows_.back().parent = parent;
+    Rectangle over{0, 0, layout_.width(), layout_.height()};
+    if (layout_.holds(parent)) {
+      over = layout_.areaOf(parent);
+    } else if (floating_.holds(parent)) {
+      over = floating_.areaOf(parent);
+    }
+    auto width = std::min(kDialogStartWidth, over.width);
+    auto height = std::min(kDialogStartHeight, over.height);
+    floating_.add(identifier, {over.x + (over.width - width) / 2,
+                               over.y + (over.height - height) / 2, width, height});
+  } else if (panel) {
     panel_ = identifier;
   } else if (overlay) {
     // Outside the layout, so it takes no space from other windows. Until setGeometry is called it
@@ -936,10 +991,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   // After the layout, since the seat cannot focus an unplaced window. A new window should receive
   // typing without being clicked, so the newest one gets focus.
-  std::vector<Delivery> deliveries;
-  seat_.focusOn(identifier, deliveries);
-  deliver(deliveries);
-  redecorate();
+  focus(identifier);
 
   return pair.second.release();
 }
@@ -1128,7 +1180,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
                        logicalPoint(gesture.top, scale_) - reserved);
         arrange();
       }
-      if (drop.into) {
+      if (drop.into && !isDialog(gesture.window)) {
         hint = drop.area;
       }
     } else if (drop.floats) {
@@ -1143,7 +1195,7 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
       scene_.hint({});
       if (!floating && drop.floats) {
         toFloating(gesture.window, hint);
-      } else if (drop.beside && (!floating || drop.into)) {
+      } else if (drop.beside && (!floating || (drop.into && !isDialog(gesture.window)))) {
         toTiled(gesture.window, drop);
       }
     }
@@ -1211,24 +1263,21 @@ void Screen::command(desktop::compositor::Command command) {
     }
   };
 
-  auto focus = seat_.focus();
+  auto focused = seat_.focus();
   switch (command) {
   case Command::kNone:
     return;
 
   case Command::kNextTab:
   case Command::kPreviousTab: {
-    auto next = layout_.neighbor(focus, command == Command::kNextTab);
-    if (next == 0 || next == focus) {
+    auto next = layout_.neighbor(focused, command == Command::kNextTab);
+    if (next == 0 || next == focused) {
       return;
     }
 
     layout_.select(next);
     arrange(next);
-    std::vector<Delivery> deliveries;
-    seat_.focusOn(next, deliveries);
-    deliver(deliveries);
-    redecorate();
+    focus(next);
     return;
   }
 
@@ -1237,8 +1286,8 @@ void Screen::command(desktop::compositor::Command command) {
   case Command::kMoveUp:
   case Command::kMoveDown:
     // The window keeps focus: it is shown wherever it went.
-    if (layout_.move(focus, sideOf(command))) {
-      arrange(focus);
+    if (layout_.move(focused, sideOf(command))) {
+      arrange(focused);
     }
     return;
 
@@ -1247,7 +1296,7 @@ void Screen::command(desktop::compositor::Command command) {
   case Command::kFocusUp:
   case Command::kFocusDown: {
     // The stack across may be one focus mode hides, so focusing it leaves the mode.
-    auto across = layout_.adjacent(focus, sideOf(command));
+    auto across = layout_.adjacent(focused, sideOf(command));
     if (across == 0) {
       return;
     }
@@ -1256,37 +1305,103 @@ void Screen::command(desktop::compositor::Command command) {
       layout_.zoom(0);
       arrange();
     }
-    std::vector<Delivery> deliveries;
-    seat_.focusOn(across, deliveries);
-    deliver(deliveries);
-    redecorate();
+    focus(across);
     return;
   }
 
   case Command::kFocusMode:
-    layout_.zoom(layout_.zoomed() ? 0 : focus);
-    arrange(focus);
+    layout_.zoom(layout_.zoomed() ? 0 : focused);
+    arrange(focused);
     return;
 
   case Command::kFloat: {
     // A floating window joins the stack under its middle as a tab; a tiled one floats over the
-    // middle of its stack.
-    if (floating_.holds(focus)) {
-      auto area = floating_.areaOf(focus);
+    // middle of its stack. A dialog always floats over its parent.
+    if (const auto *entry = entryFor(focused); entry && entry->parent) {
+      return;
+    }
+    if (floating_.holds(focused)) {
+      auto area = floating_.areaOf(focused);
       desktop::compositor::Drop drop;
       drop.beside = layout_.at(static_cast<int32_t>(area.x + area.width / 2),
                                static_cast<int32_t>(area.y + area.height / 2));
       drop.into = true;
-      toTiled(focus, drop);
-    } else if (layout_.holds(focus)) {
-      auto area = layout_.areaOf(focus);
-      auto around = floatAround(focus, static_cast<int32_t>(area.x + area.width / 2), 0);
+      toTiled(focused, drop);
+    } else if (layout_.holds(focused)) {
+      auto area = layout_.areaOf(focused);
+      auto around = floatAround(focused, static_cast<int32_t>(area.x + area.width / 2), 0);
       around.y = area.y + (area.height > around.height ? (area.height - around.height) / 2 : 0);
-      toFloating(focus, around);
+      toFloating(focused, around);
     }
     return;
   }
   }
+}
+
+uint32_t Screen::dialogOf(uint32_t window) {
+  uint32_t found = 0;
+  for (auto over = window; over;) {
+    uint32_t next = 0;
+    for (const auto &entry : windows_) {
+      if (entry.parent == over && !entry.server->finished()) {
+        next = entry.service->identifier();
+      }
+    }
+    if (next) {
+      found = next;
+    }
+    over = next;
+  }
+  return found;
+}
+
+void Screen::focus(uint32_t window) {
+  if (auto dialog = dialogOf(window)) {
+    window = dialog;
+  }
+  if (floating_.raise(window)) {
+    arrange();
+  }
+
+  std::vector<Delivery> deliveries;
+  seat_.focusOn(window, deliveries);
+  deliver(deliveries);
+  redecorate();
+}
+
+bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) {
+  auto *entry = entryFor(window);
+  if (entry == nullptr || window == panel_ || overlayFor(window)) {
+    return false;
+  }
+
+  // The frame around that content, in logical units: the border on every side and the caption.
+  using desktop::compositor::Frame;
+  constexpr auto kBorder = Frame::kRing * Frame::kRings;
+  auto frameWidth = std::max(width + 2 * kBorder, Frame::kMinimumWidth);
+  auto frameHeight = std::max(height + 2 * kBorder + Frame::kCaptionHeight, Frame::kMinimumHeight);
+  frameWidth = std::min(frameWidth, std::max(layout_.width(), Frame::kMinimumWidth));
+  frameHeight = std::min(frameHeight, std::max(layout_.height(), Frame::kMinimumHeight));
+  entry->preferredWidth = frameWidth;
+  entry->preferredHeight = frameHeight;
+
+  if (floating_.holds(window)) {
+    auto area = floating_.areaOf(window);
+    auto middleX = static_cast<int64_t>(area.x) + area.width / 2;
+    auto middleY = static_cast<int64_t>(area.y) + area.height / 2;
+    floating_.reshape(window,
+                      {static_cast<uint32_t>(std::max<int64_t>(0, middleX - frameWidth / 2)),
+                       static_cast<uint32_t>(std::max<int64_t>(0, middleY - frameHeight / 2)),
+                       frameWidth, frameHeight});
+    auto granted = floating_.areaOf(window);
+    frameWidth = granted.width;
+    frameHeight = granted.height;
+    arrange();
+  }
+
+  width = frameWidth - 2 * kBorder;
+  height = frameHeight - 2 * kBorder - Frame::kCaptionHeight;
+  return true;
 }
 
 Rectangle Screen::onScreen(const Rectangle &area) const {
@@ -1313,11 +1428,7 @@ void Screen::toFloating(uint32_t window, const Rectangle &area) {
   layout_.remove(window);
   floating_.add(window, area);
   arrange(window);
-
-  std::vector<Delivery> deliveries;
-  seat_.focusOn(window, deliveries);
-  deliver(deliveries);
-  redecorate();
+  focus(window);
 }
 
 void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
@@ -1326,10 +1437,7 @@ void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
     layout_.add(window, drop.beside);
   }
   arrange(window);
-  std::vector<Delivery> deliveries;
-  seat_.focusOn(window, deliveries);
-  deliver(deliveries);
-  redecorate();
+  focus(window);
 }
 
 void Screen::arrange(uint32_t successor) {
@@ -1388,7 +1496,8 @@ void Screen::arrange(uint32_t successor) {
     if (tabs.size() < 2) {
       tabs.clear();
     }
-    placements.push_back({identifier, frame, content, scale_, std::move(tabs)});
+    placements.push_back(
+        {identifier, frame, content, scale_, std::move(tabs), dialogOf(identifier)});
   }
 
   // Floating windows go above the tree, in the order they were raised, and overlays above them.

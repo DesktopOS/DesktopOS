@@ -284,6 +284,45 @@ base::Async<bool> Window::configure(uint32_t since) {
   co_return true;
 }
 
+base::Async<bool> Window::openDialog(Window &dialog, const char *title) {
+  if (!state_ || dialog.state_ || dialog.acquiring_) {
+    co_return false;
+  }
+
+  auto request = state_->window.dialogRequest();
+  request.setTitle(title);
+  auto made = co_await request.send();
+  if (!made.ok()) {
+    base::logWarning("The compositor refused a dialog with %ld.", static_cast<long>(made.status()));
+    co_return false;
+  }
+
+  co_return co_await dialog.attach(base::Channel(base::ChannelRef(made.handles.window)));
+}
+
+base::Async<bool> Window::setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth,
+                                  uint32_t *grantedHeight) {
+  if (!state_) {
+    co_return false;
+  }
+
+  auto request = state_->window.setSizeRequest();
+  request.setWidth(width);
+  request.setHeight(height);
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    co_return false;
+  }
+
+  if (grantedWidth) {
+    *grantedWidth = answer.results().getWidth();
+  }
+  if (grantedHeight) {
+    *grantedHeight = answer.results().getHeight();
+  }
+  co_return true;
+}
+
 base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint32_t height,
                                       Rectangle *granted) {
   if (!state_) {

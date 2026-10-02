@@ -107,7 +107,8 @@ enum WindowRole {
   # request one. It reserves 29 logical units. See apps/shell/README.md.
   panel @1;
 
-  # A client-positioned surface above everything else, with no frame: a menu or a dialog.
+  # A client-positioned surface above everything else, with no frame: a menu or a popup. A dialog
+  # is a window's, from Window.dialog.
   #
   # Outside the layout, so it takes no space and moves nothing. It is drawn last and hit-tested
   # first, and its position is set with setGeometry rather than chosen by the compositor.
@@ -250,4 +251,19 @@ interface Window {
   # Content only: over the compositor's frame, the frame chooses the cursor (a resize arrow on a
   # movable edge, the arrow elsewhere).
   setCursor @6 (name :Text) -> ();
+
+  # Opens a dialog of this window: a framed window that floats centered over it, takes focus, and
+  # keeps presses and focus from this window until it closes. Its own channel, as createWindow's
+  # is. A dialog of the panel is centered over the screen. Size it with setSize.
+  #
+  # kNoCall for an overlay, and kNoMemory if the compositor could not make it.
+  dialog @7 (title :Text) -> (window :UInt32 $Rpc.handle(channel));
+
+  # The content size this window would like while it floats, in logical units, and the size
+  # granted: held inside the screen, and no smaller than a frame can be. A floating window or dialog
+  # takes it at once about its middle, which a configure reports; a tiled window keeps it for when
+  # it is floated.
+  #
+  # kNoCall for the panel and overlays, which have no frame, and kInvalid for a zero size.
+  setSize @8 (width :UInt32, height :UInt32) -> (width :UInt32, height :UInt32);
 }
