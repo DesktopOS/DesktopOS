@@ -39,6 +39,22 @@ SystemCall SystemCallError threadYield();
 // user space reads it today.
 SystemCall SystemCallError threadGetId(ThreadHandle thread, uint64_t *id);
 
+// How soon a thread wants a processor once it is ready, and how fast it runs there. See
+// kernel/scheduling.md and kernel/performance.md.
+enum ThreadLatency {
+  // Short slices, and the fastest performance state allowed while it runs: for a thread whose
+  // work has a deadline a person sees, such as drawing the next frame.
+  kThreadLatencyInteractive = 0,
+  // What every thread starts with.
+  kThreadLatencyNormal = 1,
+  // Long slices, for throughput work nobody is waiting on.
+  kThreadLatencyBackground = 2,
+};
+
+// Sets the calling thread's latency class. Anything but a ThreadLatency returns kInvalid. A shorter
+// slice takes effect at its next slice; the performance state at once.
+SystemCall SystemCallError threadSetLatency(long latency);
+
 // Ends the calling thread with an exit code; does not return.
 [[noreturn]] SystemCall void exitThread(long code);
 

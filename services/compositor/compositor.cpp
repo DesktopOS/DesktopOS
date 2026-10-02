@@ -2419,6 +2419,9 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
+  // Every pass this thread runs has a refresh to make. See services/windows.md, Backends.
+  (void)desktop::base::threadSetLatency(desktop::base::kThreadLatencyInteractive);
+
   desktop::base::Executor executor;
   if (!executor.valid()) {
     desktop::base::logWarning("Could not create an executor.");

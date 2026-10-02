@@ -71,20 +71,42 @@ bool accepts(uint32_t reg, uint64_t control) {
   return false;
 }
 
-// Judges the window ending now, asks for the state it calls for, and starts a new window. Called on
+// Charges the busy time since busySince to the state the processor ran in, and starts counting
+// again from `now`. Nothing while idle.
+void settle(ProcessorPerformance &performance, uint64_t now) {
+  if (!performance.busySince || (now <= performance.busySince)) {
+    return;
+  }
+  auto elapsed = now - performance.busySince;
+  performance.busy += elapsed;
+  performance.work += elapsed * performance.states[performance.applied].frequency;
+  performance.busyIn[performance.applied].fetch_add(elapsed, std::memory_order_relaxed);
+  performance.busySince = now;
+}
+
+// Asks the hardware for the fastest allowed state while an interactive thread runs, and for the
+// governor's choice otherwise.
+void apply(ProcessorPerformance &performance) {
+  auto wanted = performance.interactive ? performance.limit : performance.current;
+  if (wanted != performance.applied) {
+    writeMsr(performance.controlRegister, performance.states[wanted].control);
+    performance.applied = wanted;
+    performance.reported.store(wanted, std::memory_order_relaxed);
+  }
+}
+
+// Judges the window ending now, chooses the state it calls for, and starts a new window. Called on
 // the processor itself, at timer level.
 void judge(ProcessorPerformance &performance, uint64_t now) {
+  settle(performance, now);
   auto elapsed = now - performance.windowStart;
-  auto busy = performance.busy + (performance.busySince ? now - performance.busySince : 0);
-  busy = std::min(busy, elapsed);
-  performance.busyIn[performance.current].fetch_add(busy, std::memory_order_relaxed);
+  auto busy = std::min(performance.busy, elapsed);
 
   auto target = performance.limit;
   if (elapsed && (busy * 100 < elapsed * kTargetPercent)) {
     // The frequency at which this window's work would have kept the processor busy for the target
     // share of it. The slowest state at least that fast.
-    auto needed = uint64_t{performance.states[performance.current].frequency} * busy * 100 /
-                  (elapsed * kTargetPercent);
+    auto needed = performance.work * 100 / (elapsed * kTargetPercent);
     for (auto state = performance.count; state-- > performance.limit;) {
       if (performance.states[state].frequency >= needed) {
         target = state;
@@ -93,17 +115,12 @@ void judge(ProcessorPerformance &performance, uint64_t now) {
     }
   }
 
-  if (target != performance.current) {
-    writeMsr(performance.controlRegister, performance.states[target].control);
-    performance.current = target;
-    performance.reported.store(target, std::memory_order_relaxed);
-  }
+  performance.current = target;
+  apply(performance);
 
   performance.windowStart = now;
   performance.busy = 0;
-  if (performance.busySince) {
-    performance.busySince = now;
-  }
+  performance.work = 0;
 }
 
 struct Installation {
@@ -144,14 +161,17 @@ void install(void *context) {
   // moves a processor faster than it.
   if (!sameStates || (performance.current < performance.limit)) {
     performance.current = performance.limit;
-    writeMsr(performance.controlRegister, performance.states[performance.current].control);
   }
-  performance.reported.store(performance.current, std::memory_order_relaxed);
+  performance.applied = performance.current;
+  writeMsr(performance.controlRegister, performance.states[performance.applied].control);
+  performance.reported.store(performance.applied, std::memory_order_relaxed);
 
   auto now = getMonotonicTicks();
   performance.windowStart = now;
   performance.busy = 0;
+  performance.work = 0;
   performance.busySince = (pcb.currentThread != pcb.idleThread.get()) ? now : 0;
+  apply(performance);
 }
 } // namespace
 
@@ -180,19 +200,22 @@ SystemCallError setPerformanceStates(unsigned number, uint32_t controlRegister,
   return SystemCallError::kSuccess;
 }
 
-void performanceSwitch(bool toIdle, uint64_t now) {
+void performanceSwitch(bool toIdle, bool interactive, uint64_t now) {
+  // Raised before finding the processor, so a thread changing its own class is not moved to
+  // another one partway through.
+  InterruptProtection::Region protection(Irql::kTimer);
   auto &performance = currentPcb()->performance;
   if (!performance.count) {
     return;
   }
 
-  InterruptProtection::Region protection(Irql::kTimer);
-
   if (toIdle) {
-    if (performance.busySince) {
-      performance.busy += now - performance.busySince;
-      performance.busySince = 0;
-    }
+    settle(performance, now);
+    performance.busySince = 0;
+
+    // The frequency matters only while running, so leaving the interactive state waits for the
+    // next thread rather than costing a register write now.
+    performance.interactive = false;
 
     // Going idle ends a window as well as a timer would, and lets the processor sleep through
     // what would have been the next look.
@@ -206,13 +229,24 @@ void performanceSwitch(bool toIdle, uint64_t now) {
     return;
   }
 
+  // From one thread to another, or the running thread changing its class.
+  if (performance.busySince) {
+    settle(performance, now);
+    performance.interactive = interactive;
+    apply(performance);
+    return;
+  }
+
   // A window that began long before this wake is mostly idle time that says nothing about the work
   // starting now.
   if (now - performance.windowStart >= kSamplePeriod) {
     performance.windowStart = now;
     performance.busy = 0;
+    performance.work = 0;
   }
   performance.busySince = now;
+  performance.interactive = interactive;
+  apply(performance);
 
   if (!performance.due) {
     performance.due = now + kSamplePeriod;

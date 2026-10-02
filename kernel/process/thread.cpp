@@ -651,11 +651,13 @@ void Thread::selectThread() {
     }
   }
 
-  // The frequency governor judges by how long the processor was busy, which changes only here.
+  // The frequency governor judges by how long the processor was busy, which changes only here, and
+  // runs an interactive thread at the fastest allowed state.
   auto wasIdle = !current || (current == currentPcb()->idleThread.get());
   auto toIdle = selected == currentPcb()->idleThread.get();
-  if (wasIdle != toIdle) {
-    performanceSwitch(toIdle, now);
+  auto interactive = !toIdle && (selected->latency_ == Latency::kInteractive);
+  if ((wasIdle != toIdle) || (interactive != currentPcb()->performance.interactive)) {
+    performanceSwitch(toIdle, interactive, now);
   }
 
   // A thread whose slice is used up starts a new one, so its deadline moves. A thread preempted

@@ -76,7 +76,7 @@ SystemCallError setPerformanceStates(unsigned, uint32_t, const PerformanceState 
   return SystemCallError::kNoCall;
 }
 
-void performanceSwitch(bool, uint64_t) {}
+void performanceSwitch(bool, bool, uint64_t) {}
 
 // Tells every other processor to stop, at the end of a panic, so none keeps writing to the console
 // over the report. Nothing is acknowledged or waited for.

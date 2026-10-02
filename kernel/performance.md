@@ -54,6 +54,30 @@ Those numbers follow Linux's `ondemand` governor in spirit and have not been
 tuned against measurements here. The frequency matters only while the processor
 runs: in C2 the core is powered down whatever its state.
 
+## Interactive threads
+
+Busy share cannot tell work with a deadline from work without one. A thread that
+draws a frame for every refresh and is busy for half of each looks like light load,
+and the governor slows its processor until the frame takes most of the refresh. On
+the HP laptop that made `ui-demo`'s frame take 9.5 ms against the compositor's 10.7 ms,
+and any extra load dropped it to every other refresh.
+
+So a thread can say its work has a deadline: `threadSetLatency` with
+`kThreadLatencyInteractive` ([thread.h](../common-include/base/system/thread.h)), the
+class that also gives it [short slices](scheduling-design.md#separate-concepts).
+While an interactive thread runs, its processor is at the fastest allowed state;
+when it blocks or another thread takes over, the governor's choice applies again. The
+scheduler checks at every switch, and the call applies the class at once to the
+thread making it. The window library marks a thread the first time it acquires a
+frame, and the Compositor marks its own thread. Busy time at the faster state counts
+toward the window as the work it did, so it does not make the governor choose faster
+states for other threads.
+
+On the laptop (x86_64 test build, kept logs of 2026-10-01), `ui-demo`'s paint took
+5.6-5.9 ms with interactive threads, as it did with `pstates=0`, and it drew every
+refresh while the pointer moved. Before, it took 9.5 ms, and 11 ms while the pointer
+moved, which halved its frame rate.
+
 ## Platform limits
 
 The Acpi service watches each processor for notification `0x80`, which means
@@ -79,4 +103,5 @@ microseconds it was busy there since boot. Through Stats these are
   hardware (`HW_ALL`), which runs the core at the faster of the pair's two
   requests. So nothing is lost by each asking for its own.
 - QEMU has no `_PSS`, so the suite only checks that the kernel refuses a table
-  it would not write. Nothing here has been measured on hardware.
+  it would not write. On the HP laptop, `sysctl cpu.0.pstate` read the slowest state
+at idle and the fastest under load (2026-10-01).

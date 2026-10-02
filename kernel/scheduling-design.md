@@ -35,8 +35,9 @@ Relevant properties, because the design below either keeps or replaces each one:
 | Tick | None; the timer is one-shot |
 | Timer arming granularity | 1 µs on both |
 | Topology | None beyond a local APIC or affinity number |
-| Power management | None; idle is `sti; hlt` or `wfi` |
+| Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, performance states from `_PSS` ([performance.md](performance.md)) |
 | Priority from user space | No system call sets it |
+| Latency class from user space | `threadSetLatency`, for the calling thread; interactive also runs at the fastest performance state |
 | Scheduling groups | None; processes are a flat set |
 
 Two of these are worth calling out as advantages. Nothing in user space can set a
@@ -346,14 +347,13 @@ question this design does not settle: ACPI runs as a **user-space service**, so
 either the kernel gains its own MADT, SRAT and CPPC parsing, or the ACPI service
 pushes topology in at boot. That decision should be made explicitly.
 
-**A platform power layer.** There is none. Idle is `sti; hlt` or `wfi`; there are no
-C-states, no MWAIT, no P-states, no CPPC or HWP, no governor. Coming back from a halted
-processor already costs about a millisecond of a wakeup on this host against 8 µs of
-scheduling, so idle exit is the term worth measuring first; see
-[the wake path](#the-wake-path). Utilisation-driven
-frequency selection, race-to-idle, deep idle state selection and power modes all rest
-on a layer that has to be built from nothing, and most of that is architecture and
-driver work rather than scheduler work.
+**A platform power layer.** A first one exists: the Acpi service gives the kernel each
+processor's idle states ([idle.md](idle.md)) and, on x86-64, its performance states
+([performance.md](performance.md)), and the kernel chooses among them per processor
+from residency and busy time. There is no CPPC or HWP, no package-level policy and no
+power modes. Coming back from a halted processor costs about a millisecond of a
+wakeup under QEMU against 8 µs of scheduling, so idle exit is the term worth measuring
+first; see [the wake path](#the-wake-path).
 
 It should therefore be a separate project. The scheduler's part is to export
 utilisation — a decaying average plus a faster burst estimate, since a GUI thread

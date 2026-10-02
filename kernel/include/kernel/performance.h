@@ -20,15 +20,23 @@ struct ProcessorPerformance {
   PerformanceState states[kMaxPerformanceStates] = {};
   unsigned count = 0;
 
-  // The control register, the fastest state allowed (_PPC), and the state last asked for.
+  // The control register, the fastest state allowed (_PPC), the state the governor chose, and the
+  // state last asked of the hardware: the fastest allowed while an interactive thread runs, and the
+  // governor's choice otherwise.
   uint32_t controlRegister = 0;
   unsigned limit = 0;
   unsigned current = 0;
+  unsigned applied = 0;
 
-  // The window busy time is measured over: when it started, the busy time in it so far, and when
-  // the processor last left its idle thread, or zero while idle.
+  // Whether the thread running is interactive.
+  bool interactive = false;
+
+  // The window busy time is measured over: when it started, the busy time in it so far, the work
+  // done in it (busy microseconds times MHz, since the frequency can change within a window), and
+  // when the processor last left its idle thread or changed state, or zero while idle.
   uint64_t windowStart = 0;
   uint64_t busy = 0;
+  uint64_t work = 0;
   uint64_t busySince = 0;
 
   // When the governor next looks while the processor stays busy, or zero.
@@ -44,7 +52,8 @@ struct ProcessorPerformance {
 SystemCallError setPerformanceStates(unsigned number, uint32_t controlRegister,
                                      const PerformanceState *states, size_t count, uint32_t limit);
 
-// Called by the scheduler on the processor that is switching, when it goes from a thread to its
-// idle thread (`toIdle`) or back. A no-op without states, and on aarch64.
-void performanceSwitch(bool toIdle, uint64_t now);
+// Called on the processor that is switching when it goes from a thread to its idle thread
+// (`toIdle`) or back, or when the running thread's interactivity changes: by the scheduler, and by
+// a thread changing its own latency class. A no-op without states, and on aarch64.
+void performanceSwitch(bool toIdle, bool interactive, uint64_t now);
 } // namespace desktop::kernel

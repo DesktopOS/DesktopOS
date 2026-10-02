@@ -16,6 +16,29 @@ SystemCallError threadYield() {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError threadSetLatency(long latency) {
+  Thread::Latency chosen;
+  switch (latency) {
+  case base::kThreadLatencyInteractive:
+    chosen = Thread::Latency::kInteractive;
+    break;
+  case base::kThreadLatencyNormal:
+    chosen = Thread::Latency::kNormal;
+    break;
+  case base::kThreadLatencyBackground:
+    chosen = Thread::Latency::kBackground;
+    break;
+  default:
+    return SystemCallError::kInvalid;
+  }
+
+  Thread::current()->setLatency(chosen);
+
+  // The scheduler applies the class at each switch; this thread is running now.
+  performanceSwitch(false, chosen == Thread::Latency::kInteractive, getMonotonicTicks());
+  return SystemCallError::kSuccess;
+}
+
 void exitThread(long) {
   // Ends this thread only. If it is the process's last thread, the reaper still tears the process
   // down, but with exit code zero: there is no way to read a thread's code. Programs that want

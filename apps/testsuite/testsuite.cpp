@@ -3440,6 +3440,29 @@ static int useReservedHandles() {
   return 0;
 }
 
+// Sets this thread's latency class through each value and back to normal, and checks a value that
+// is not a class is refused. Which state the processor runs in is not visible here: QEMU describes
+// no performance states.
+static int setThreadLatency() {
+  for (auto latency :
+       {desktop::base::kThreadLatencyInteractive, desktop::base::kThreadLatencyBackground,
+        desktop::base::kThreadLatencyNormal}) {
+    auto error = desktop::base::threadSetLatency(latency);
+    if (error != desktop::SystemCallError::kSuccess) {
+      debugf("Setting latency class %d failed with %ld.\n", static_cast<int>(latency),
+             static_cast<long>(error));
+      return 1;
+    }
+  }
+
+  auto error = desktop::base::threadSetLatency(3);
+  if (error != desktop::SystemCallError::kInvalid) {
+    debugf("Latency class 3 returned %ld rather than kInvalid.\n", static_cast<long>(error));
+    return 1;
+  }
+  return 0;
+}
+
 // Waits for a single packet. portWait is vectored, and most checks below concern one packet at a
 // time.
 static desktop::SystemCallError waitOne(desktop::PortHandle port, desktop::PortPacket &packet,
@@ -17704,6 +17727,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("churnProcesses", churnProcesses)) {
+    return result;
+  }
+
+  if (auto result = runTest("setThreadLatency", setThreadLatency)) {
     return result;
   }
 

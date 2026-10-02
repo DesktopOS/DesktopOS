@@ -12,6 +12,7 @@
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/system/thread.h>
 #include <base/vmar.h>
 #include <exception>
 #include <service_registry.capnp.h>
@@ -185,6 +186,14 @@ base::Async<bool> Window::retire() {
 base::Async<Frame> Window::acquire() {
   if (!valid() || acquiring_) {
     co_return Frame{};
+  }
+
+  // The thread that draws frames has a deadline: the compositor's next pass. Marked once, on first
+  // use, so its processor runs at the fastest allowed state while it does. See
+  // services/windows.md, Client frames.
+  static thread_local bool interactive = false;
+  if (!std::exchange(interactive, true)) {
+    (void)base::threadSetLatency(base::kThreadLatencyInteractive);
   }
   for (const auto &buffer : buffers_) {
     if (buffer->ownership.busy()) {

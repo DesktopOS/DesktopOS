@@ -193,7 +193,10 @@ owned, dedicated Window channel through `attach`. It belongs to one executor
 thread. `acquire()` returns a move-only `Frame` containing a writable surface and
 a configuration snapshot. Only one acquisition, lease or submission may be active
 per window. An overlapping acquisition returns an invalid frame. Input and
-configuration watches may run concurrently.
+configuration watches may run concurrently. The first acquisition on a thread
+makes it interactive (`threadSetLatency`), so its processor runs at the fastest
+allowed state while it draws; see
+[kernel/performance.md](../kernel/performance.md#interactive-threads).
 
 A frame's pixels may be written only while its lease is held. Commit consumes the
 lease; discarding an unsubmitted frame makes its buffer available again. The
