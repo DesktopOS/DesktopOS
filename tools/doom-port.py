@@ -7,7 +7,7 @@ import argparse
 import pathlib
 import re
 
-OVERLAYS = ("i_system", "m_config", "d_iwad", "i_input", "i_video")
+OVERLAYS = ("i_system", "m_config", "d_iwad", "i_input", "i_video", "i_sound")
 
 
 def replace_once(source: str, old: str, new: str) -> str:
@@ -18,7 +18,35 @@ def replace_once(source: str, old: str, new: str) -> str:
 
 def overlay(root: pathlib.Path, name: str) -> str:
     source = (root / f"{name}.c").read_text()
-    if name == "i_input":
+    if name == "i_sound":
+        source = replace_once(source, "#include <SDL_mixer.h>", "")
+        source = replace_once(source, "int snd_samplerate = 44100;", "int snd_samplerate = 48000;")
+        source = replace_once(
+            source,
+            "// Maximum number of bytes to dedicate to allocated sound effects.",
+            "// Retained decoded-effect cache budget; active playback samples are owned separately.",
+        )
+        source = replace_once(
+            source,
+            "// Config variable that controls the sound buffer size.\n"
+            "// We default to 28ms (1000 / 35fps = 1 buffer per tic).",
+            "// Legacy configuration value. The native adapter uses bounded 10ms input packets.",
+        )
+        source = replace_once(
+            source,
+            "    music_module = &DG_music_module;",
+            "    // Music requires a synthesizer; no native music module is selected.",
+        )
+        source = replace_once(
+            source,
+            '    M_BindVariable("use_libsamplerate",   &use_libsamplerate);\n'
+            '    M_BindVariable("libsamplerate_scale", &libsamplerate_scale);',
+            "",
+        )
+        source = replace_once(source, "    extern int use_libsamplerate;\n    extern float libsamplerate_scale;\n", "")
+        start = source.index("    // Before SDL_mixer version")
+        source = source[:start] + "}\n"
+    elif name == "i_input":
         source = '#include "desktop.h"\n' + source
         start = source.index("                /*\n            case SDL_MOUSEMOTION:")
         end = source.index("\n}", start)

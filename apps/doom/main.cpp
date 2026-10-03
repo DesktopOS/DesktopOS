@@ -1,3 +1,4 @@
+#include "audio.h"
 #include <algorithm>
 #include <array>
 #include <base/executor.h>
@@ -17,6 +18,7 @@
 #include <window/window.h>
 
 extern "C" {
+#include "desktop.h"
 #include "doomgeneric.h"
 #include "doomkeys.h"
 #include "i_system.h"
@@ -138,6 +140,14 @@ public:
   bool quitting() const { return quitting_; }
   int result() const { return result_; }
 
+  bool openSound(bool prefix) {
+    soundOpened_ = false;
+    pump(initSound(prefix));
+    return soundOpened_;
+  }
+
+  void closeSound() { pump(shutdownSound()); }
+
   void capture(bool enabled) {
     if (enabled != mouseWanted_) {
       mouseWanted_ = enabled;
@@ -179,6 +189,7 @@ public:
 
   void close() {
     quitting_ = true;
+    sound_.cancel();
     window_.stop();
     timer_.close();
     executor_.stop();
@@ -190,6 +201,16 @@ public:
   }
 
 private:
+  base::Task initSound(bool prefix) {
+    soundOpened_ = co_await sound_.open(prefix);
+    complete();
+  }
+
+  base::Task shutdownSound() {
+    (void)co_await sound_.shutdown();
+    complete();
+  }
+
   struct KeyEvent {
     unsigned char key;
     bool pressed;
@@ -218,7 +239,7 @@ private:
     executor_.spawn(task);
     executor_.run();
     if (!completed_) {
-      base::logError("Doom: window executor stopped before completing an operation.");
+      base::logError("Doom: executor stopped before completing an operation.");
       std::exit(1);
     }
     if (result_) {
@@ -434,6 +455,8 @@ private:
   }
 
   base::Executor executor_;
+  Sound sound_{executor_};
+  bool soundOpened_ = false;
   window::Window window_{executor_};
   base::Timer timer_;
   std::deque<KeyEvent> keys_;
@@ -469,7 +492,8 @@ int run(int argc, char **argv) {
                 "comma/period strafe sideways; Escape opens the menu; Tab opens the map.\n"
                 "Mouse: move to turn, left fires, right strafes, middle moves forward.\n"
                 "Super+Escape releases mouse capture; click the game to capture again.\n"
-                "Configuration and saves: $HOME/Doom. Sound is unavailable.");
+                "Configuration and saves: $HOME/Doom. PCM sound effects require an audio device.\n"
+                "-nosound/-nosfx disable effects. Music is unavailable.");
       return 0;
     }
     if (std::strncmp(argv[i], "--frames=", 9) == 0) {
@@ -511,6 +535,10 @@ int run(int argc, char **argv) {
 } // namespace desktop::doom
 
 extern "C" void DG_Init() { desktop::doom::application->init(); }
+extern "C" int DG_OpenSound(int prefix) {
+  return desktop::doom::application->openSound(prefix != 0);
+}
+extern "C" void DG_CloseSound() { desktop::doom::application->closeSound(); }
 extern "C" void DG_DrawFrame() { desktop::doom::application->draw(); }
 extern "C" void DG_SleepMs(uint32_t ms) { desktop::doom::application->sleep(ms); }
 extern "C" uint32_t DG_GetTicksMs() { return desktop::doom::application->ticks(); }
