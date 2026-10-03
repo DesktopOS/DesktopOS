@@ -1,0 +1,1020 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   High Definition Audio playback driver
+ *   Desktop Drivers
+ **********************************************************/
+#include <algorithm>
+#include <array>
+#include <atomic>
+#include <audio.capnp.h>
+#include <audio.rpc.h>
+#include <base/async.h>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/handle.h>
+#include <base/interrupt.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/timer.h>
+#include <base/vmar.h>
+#include <cstring>
+#include <ctime>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <pci/pci.h>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <stdexcept>
+#include <string>
+#include <vector>
+
+#include "ring.h"
+
+namespace desktop::hda {
+namespace {
+constexpr size_t kPageSize = 4096, kSlots = 8;
+constexpr uint32_t kMaxFrames = 1024, kMinFrames = 128;
+constexpr size_t kPayloadSize = kSlots * kPageSize;
+constexpr size_t kBdlOffset = 2 * kPageSize, kPcmOffset = 3 * kPageSize;
+constexpr size_t kDmaSize = kPcmOffset + Ring::kPeriods * kPageSize;
+constexpr uint16_t kFormat = 0x11; // 48 kHz, stereo, signed 16-bit PCM.
+constexpr size_t kGctl = 0x08, kState = 0x0e, kIntctl = 0x20, kWallClock = 0x30;
+constexpr size_t kCorbBase = 0x40, kCorbWp = 0x48, kCorbRp = 0x4a;
+constexpr size_t kCorbCtl = 0x4c, kCorbStatus = 0x4d, kCorbSize = 0x4e;
+constexpr size_t kRirbBase = 0x50, kRirbWp = 0x58, kRirbCount = 0x5a;
+constexpr size_t kRirbCtl = 0x5c, kRirbStatus = 0x5d, kRirbSize = 0x5e;
+constexpr uint8_t kRun = 2, kStreamStatus = 0x1c;
+uint64_t now() {
+  timespec time{};
+  clock_gettime(CLOCK_MONOTONIC, &time);
+  return uint64_t(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
+}
+void require(bool condition, const char *reason) {
+  if (!condition)
+    throw std::runtime_error(reason);
+}
+struct Descriptor {
+  uint64_t address;
+  uint32_t length;
+  uint32_t interrupt;
+};
+static_assert(sizeof(Descriptor) == 16);
+struct Completion {
+  bool busy = false, done = false, canceled = false, leased = false;
+  uint64_t lease = 0;
+  std::coroutine_handle<> waiter;
+};
+struct BoundDevice {
+  explicit BoundDevice(base::Executor &executor) : executor(executor), controls(executor) {}
+  base::Executor &executor;
+  base::AsyncMutex controls;
+  std::string name;
+  pci::Function pci;
+  base::Pageset registers, dma, payload;
+  base::Vmar registerMapping, dmaMapping, payloadMapping;
+  std::vector<base::Pageset> regions;
+  std::vector<base::Vmar> regionMappings;
+  volatile uint8_t *configuration = nullptr, *bars[6] = {}, *mmio = nullptr;
+  base::Interrupt interrupt;
+  base::Timer timer, jackTimer;
+  uint8_t *pool = nullptr;
+  const uint8_t *samples = nullptr;
+  uint64_t address = 0, nextLease = 0;
+  uint16_t corbEntries = 0, rirbEntries = 0, corbWrite = 0, rirbRead = 0;
+  unsigned streamIndex = 0;
+  size_t stream = 0;
+  uint8_t codec = 0, afg = 0;
+  uint32_t codecId = 0, periodBytes = 0, observedClock = 0;
+  uint64_t progressedAt = 0;
+  struct Route {
+    uint8_t pin, dac, selection;
+    uint32_t pinCaps, pinAmp, dacAmp;
+    uint8_t gain;
+    bool headphone;
+  };
+  std::vector<Route> routes;
+  bool jackKnown = false, headphonePresent = false;
+  Ring ring;
+  std::array<Completion, kSlots> slots;
+  void *owner = nullptr;
+  bool dead = false, prepared = false, running = false, accepting = false;
+  base::Channel provider;
+  std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
+
+  template <typename T> T read(size_t offset) const {
+    return *reinterpret_cast<volatile const T *>(mmio + offset);
+  }
+  template <typename T> void write(size_t offset, T value) {
+    *reinterpret_cast<volatile T *>(mmio + offset) = value;
+  }
+  void writeAddress(size_t offset, uint64_t value) {
+    write<uint32_t>(offset, static_cast<uint32_t>(value));
+    write<uint32_t>(offset + 4, static_cast<uint32_t>(value >> 32));
+  }
+  base::Async<bool> pause(uint64_t delay) {
+    auto clock = base::Timer::create();
+    clock.set(kSystemCallTimerRelative, delay);
+    co_return co_await base::Awaitable(executor, clock.handle()) == SystemCallError::kSuccess;
+  }
+  template <typename T> base::Async<bool> wait(size_t offset, T mask, T expected) {
+    auto deadline = now() + 100000;
+    while (!dead) {
+      if ((read<T>(offset) & mask) == expected)
+        co_return true;
+      if (now() >= deadline || !co_await pause(100))
+        break;
+    }
+    co_return false;
+  }
+  void wake(Completion &completion) {
+    if (completion.waiter)
+      executor.ready(std::exchange(completion.waiter, {}));
+  }
+  // PCM clients never address DMA. Revoking this pool therefore needs no hardware fence.
+  void retirePayload() {
+    if (payload.valid()) {
+      payload.revoke();
+      payloadMapping = {};
+      payload = {};
+    }
+    samples = nullptr;
+    for (auto &slot : slots) {
+      slot.leased = false;
+      slot.lease = 0;
+    }
+  }
+  // Retain every private DMA allocation and MMIO mapping for the bound device's lifetime,
+  // including after failure. Disabling PCI bus mastering bounds a controller that will not stop.
+  void shutdown() {
+    if (dead)
+      return;
+    dead = true;
+    accepting = running = prepared = false;
+    if (mmio) {
+      write<uint32_t>(kIntctl, 0);
+      if (stream)
+        write<uint8_t>(stream, 0);
+      write<uint8_t>(kCorbCtl, 0);
+      write<uint8_t>(kRirbCtl, 0);
+    }
+    if (configuration) {
+      auto *command = reinterpret_cast<volatile uint16_t *>(configuration + 4);
+      *command = static_cast<uint16_t>(*command & ~uint16_t{4});
+      (void)*command;
+    }
+    retirePayload();
+    owner = nullptr;
+    timer = {};
+    jackTimer = {};
+    interrupt = {};
+    for (auto &slot : slots) {
+      slot.canceled = true;
+      wake(slot);
+    }
+  }
+  // Only callers holding controls issue verbs. CORB/RIRB DMA works on the AMD controller too;
+  // immediate commands are optional in HDA and are not used. Unsolicited replies are ignored.
+  base::Async<uint32_t> verb(uint8_t node, uint16_t operation, uint16_t value = 0) {
+    require(!dead, "HDA device is unavailable");
+    uint32_t command =
+        uint32_t(codec) << 28 | uint32_t(node) << 20 | uint32_t(operation) << 8 | value;
+    corbWrite = static_cast<uint16_t>((corbWrite + 1) % corbEntries);
+    reinterpret_cast<uint32_t *>(pool)[corbWrite] = command;
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    write<uint16_t>(kCorbWp, corbWrite);
+    auto deadline = now() + 100000;
+    do {
+      require(!dead, "HDA device disappeared during a codec command");
+      require(!(read<uint8_t>(kCorbStatus) & 1) && !(read<uint8_t>(kRirbStatus) & 4),
+              "HDA command ring reported a DMA error or overrun");
+      auto end = static_cast<uint16_t>(read<uint16_t>(kRirbWp) & 0xff);
+      require(end < rirbEntries, "HDA response pointer is out of range");
+      std::atomic_thread_fence(std::memory_order_acquire);
+      while (rirbRead != end) {
+        rirbRead = static_cast<uint16_t>((rirbRead + 1) % rirbEntries);
+        auto *reply = reinterpret_cast<volatile uint32_t *>(pool + kPageSize) + rirbRead * 2;
+        auto result = reply[0], extended = reply[1];
+        if (!(extended & 0x10) && (extended & 0xf) == codec) {
+          // Clear the response threshold before issuing another command. Controller interrupts
+          // are masked in INTCTL, so response status can be enabled while replies are polled.
+          write<uint8_t>(kRirbStatus, 1);
+          co_return result;
+        }
+      }
+      require(co_await pause(100), "HDA command timer failed");
+    } while (now() < deadline);
+    base::logError("%s: codec %u node %#x verb %#x payload %#x timed out (CORB %u/%u, RIRB %u).",
+                   name.c_str(), codec, node, operation, value, corbWrite, read<uint16_t>(kCorbRp),
+                   read<uint16_t>(kRirbWp));
+    throw std::runtime_error("HDA codec command timed out");
+  }
+  base::Async<uint32_t> parameter(uint8_t node, uint8_t id) {
+    co_return co_await verb(node, 0xf00, id);
+  }
+  base::Async<uint16_t> coefficient(uint8_t node, uint16_t index) {
+    co_await verb(node, 0x500, index);
+    co_return static_cast<uint16_t>(co_await verb(node, 0xc00));
+  }
+  base::Async<bool> setCoefficient(uint8_t node, uint16_t index, uint16_t value) {
+    co_await verb(node, 0x500, index);
+    co_await verb(node, 0x400, value);
+    co_return true;
+  }
+  base::Async<bool> updateCoefficient(uint8_t node, uint16_t index, uint16_t mask, uint16_t bits) {
+    auto value = co_await coefficient(node, index);
+    co_await setCoefficient(node, index, static_cast<uint16_t>((value & ~mask) | bits));
+    co_return true;
+  }
+  // ALC215's headphone depop sequencer is vendor-specific. See the source references in hda.md.
+  // Save the analog controls and restore them after the internal sequencer has finished.
+  base::Async<bool> initializeHeadphone() {
+    co_await setCoefficient(0x58, 0, 0x1888);
+    co_await updateCoefficient(0x20, 0x4a, 0x8000, 0x8000);
+    auto amp = co_await coefficient(0x20, 0x38);
+    auto digital = co_await coefficient(0x20, 0x0d);
+    auto passthrough = co_await coefficient(0x20, 0x36);
+    co_await updateCoefficient(0x20, 0x38, 0x10, 0);
+    co_await updateCoefficient(0x20, 0x0d, 0x110, 0);
+    co_await updateCoefficient(0x20, 0x67, 0xf000, 0x3000);
+    co_await verb(0x21, 0x300, 0xb080);
+    require(co_await pause(130000), "HDA headphone timer failed");
+    co_await updateCoefficient(0x20, 0x36, 0x6000, 0x4000);
+    co_await verb(0x21, 0x707, 0);
+    require(co_await pause(10000), "HDA headphone timer failed");
+    co_await setCoefficient(0x20, 0x67, 0);
+    co_await setCoefficient(0x58, 0, 0x7880);
+    co_await setCoefficient(0x58, 0x0f, 0xf049);
+    co_await updateCoefficient(0x58, 3, 0xf0, 0xc0);
+    co_await setCoefficient(0x58, 0, 0xf888);
+    uint16_t status = 0;
+    for (unsigned attempt = 0; attempt < 21; ++attempt) {
+      status = co_await coefficient(0x58, 0);
+      if (!(status & 0x8000))
+        break;
+      require(attempt < 20, "ALC215 headphone depop sequencer timed out");
+      require(co_await pause(50000), "HDA headphone timer failed");
+    }
+    co_await setCoefficient(0x58, 0, status);
+    co_await updateCoefficient(0x20, 0x38, 0x10, amp & 0x10);
+    co_await updateCoefficient(0x20, 0x0d, 0x110, digital & 0x110);
+    co_await updateCoefficient(0x20, 0x36, 0x6000, passthrough & 0x6000);
+    require(co_await pause(50000), "HDA headphone timer failed");
+    co_await updateCoefficient(0x20, 0x4a, 0x8000, 0);
+    co_return true;
+  }
+  base::Async<bool> route() {
+    bool present = false;
+    for (auto &output : routes)
+      if (output.headphone && (output.pinCaps & 4))
+        present |= (co_await verb(output.pin, 0xf09) & 0x80000000) != 0;
+    if (jackKnown && present == headphonePresent)
+      co_return true;
+    if (codecId == 0x10ec0215 && present) {
+      // Bring the headphone amplifier up in its low-power mode before enabling the pin.
+      co_await verb(0x14, 0x300, 0xb080);
+      co_await verb(0x21, 0x300, 0xb080);
+      require(co_await pause(2000), "HDA headphone timer failed");
+      co_await updateCoefficient(0x57, 4, 7, 1);
+      co_await verb(0x21, 0x707, 0x40);
+      require(co_await pause(75000), "HDA headphone timer failed");
+      co_await verb(0x21, 0x300, 0xb000);
+      require(co_await pause(75000), "HDA headphone timer failed");
+      co_await updateCoefficient(0x20, 0x4a, 0xc00, 0);
+      co_await updateCoefficient(0x57, 4, 7, 4);
+    }
+    for (auto &output : routes) {
+      bool enabled = output.headphone ? present : !present;
+      if (output.pinAmp & 0x80000000)
+        co_await verb(output.pin, 0x300, enabled ? 0xb000 : 0xb080);
+      co_await verb(output.pin, 0x707, enabled ? (output.headphone ? 0xc0 : 0x40) : 0);
+    }
+    headphonePresent = present;
+    jackKnown = true;
+    base::logInfo("%s: audio routed to %s.", name.c_str(), present ? "headphones" : "speakers");
+    co_return true;
+  }
+  base::Async<bool> discover() {
+    auto mask = read<uint16_t>(kState);
+    bool found = false;
+    for (codec = 0; codec < 15 && !found; ++codec) {
+      if (!(mask & (1u << codec)))
+        continue;
+      codecId = co_await parameter(0, 0);
+      auto groups = co_await parameter(0, 4);
+      unsigned begin = (groups >> 16) & 0xff, count = groups & 0xff;
+      require(begin + count <= 128, "HDA function-group range is invalid");
+      for (unsigned node = begin; node < begin + count; ++node)
+        if ((co_await parameter(node, 5) & 0xff) == 1) {
+          afg = static_cast<uint8_t>(node);
+          found = true;
+          break;
+        }
+    }
+    require(found, "HDA controller has no audio function group");
+    --codec;
+    // The laptop's analog codec and QEMU's codec are supported. HDMI is a different routing
+    // contract, so it is not admitted simply because it also has an audio function group.
+    base::logInfo("%s: discovered codec %#x at address %u, audio function group %#x.", name.c_str(),
+                  codecId, codec, afg);
+    require(codecId == 0x10ec0215 || codecId == 0x1af40012,
+            "HDA codec is not a supported analog codec");
+    auto subsystem = co_await verb(afg, 0xf20);
+    if (codecId == 0x10ec0215)
+      require(subsystem == 0x103c8585,
+              "ALC215 board routing has not been validated for this subsystem");
+    co_await verb(afg, 0x705, 0);
+    auto nodes = co_await parameter(afg, 4);
+    unsigned begin = (nodes >> 16) & 0xff, count = nodes & 0xff;
+    require(begin + count <= 128, "HDA widget range is invalid");
+    for (unsigned node = begin; node < begin + count; ++node) {
+      auto caps = co_await parameter(node, 9);
+      if (caps & (1 << 10))
+        co_await verb(node, 0x705, 0);
+      if (((caps >> 20) & 0xf) != 4 || (caps & (1 << 9)))
+        continue;
+      auto pinCaps = co_await parameter(node, 0x0c);
+      auto config = co_await verb(node, 0xf1c);
+      auto kind = (config >> 20) & 0xf;
+      if (!(pinCaps & 0x10) || (config >> 30) == 1 || (kind != 0 && kind != 1 && kind != 2))
+        continue;
+      auto connections = co_await parameter(node, 0x0e);
+      // This initial driver handles direct, short-form pin-to-DAC paths. Reject a path through
+      // a mixer or selector rather than silently programming the wrong amplifier.
+      if ((connections & 0x80) || !(connections & 0x7f) || (connections & 0x7f) > 4)
+        continue;
+      auto list = co_await verb(node, 0xf02, 0);
+      for (unsigned selection = 0; selection < (connections & 0x7f); ++selection) {
+        auto dac = static_cast<uint8_t>(list >> (selection * 8));
+        if (codecId == 0x10ec0215 && kind == 2 && dac != 3)
+          continue;
+        if (!dac || (dac & 0x80) || dac < begin || dac >= begin + count)
+          continue;
+        auto dacCaps = co_await parameter(dac, 9);
+        if (((dacCaps >> 20) & 0xf) != 0 || !(dacCaps & 1) || (dacCaps & (1 << 9)))
+          continue;
+        auto pcm = co_await parameter(dacCaps & (1 << 4) ? dac : afg, 0x0a);
+        auto formats = co_await parameter(dacCaps & (1 << 4) ? dac : afg, 0x0b);
+        if (!(pcm & (1 << 6)) || !(pcm & (1 << 17)) || !(formats & 1))
+          continue;
+        auto amp = dacCaps & 4 ? co_await parameter(dacCaps & 8 ? dac : afg, 0x12) : 0;
+        auto pinAmp = caps & 4 ? co_await parameter(caps & 8 ? node : afg, 0x12) : 0;
+        auto gain = static_cast<uint8_t>(std::min(amp & 0x7f, (amp >> 8) & 0x7f));
+        routes.push_back({static_cast<uint8_t>(node), dac, static_cast<uint8_t>(selection), pinCaps,
+                          pinAmp, amp, gain, kind == 2});
+        break;
+      }
+    }
+    require(!routes.empty(), "HDA codec has no supported 48 kHz stereo output path");
+    if (codecId == 0x10ec0215) {
+      require(std::any_of(routes.begin(), routes.end(),
+                          [](const Route &r) { return r.pin == 0x14 && r.dac == 2; }) &&
+                  std::any_of(routes.begin(), routes.end(),
+                              [](const Route &r) { return r.pin == 0x21 && r.dac == 3; }),
+              "ALC215 speaker/headphone topology does not match this laptop");
+    }
+    for (auto &output : routes) {
+      co_await verb(output.pin, 0x701, output.selection);
+      co_await verb(output.pin, 0x708, 0); // Jack polling, no unsolicited response queue.
+      if (output.pinCaps & 0x10000)
+        co_await verb(output.pin, 0x70c, 2);
+      if (output.dacAmp)
+        co_await verb(output.dac, 0x300, 0xb000 | output.gain);
+      base::logInfo("%s: codec %#x subsystem %#x, %s pin %#x -> DAC %#x (gain %u).", name.c_str(),
+                    codecId, subsystem, output.headphone ? "headphone" : "speaker", output.pin,
+                    output.dac, output.gain);
+    }
+    // Enable EAPD and establish the DAC paths before the vendor amplifier settling sequence.
+    if (codecId == 0x10ec0215)
+      co_await initializeHeadphone();
+    co_await route();
+    co_return true;
+  }
+  base::Async<bool> initialize() {
+    write<uint32_t>(kIntctl, 0);
+    write<uint8_t>(kCorbCtl, 0);
+    write<uint8_t>(kRirbCtl, 0);
+    write<uint32_t>(kGctl, 0);
+    require(co_await wait<uint32_t>(kGctl, 1, 0), "HDA controller did not enter reset");
+    require(co_await pause(1000), "HDA reset timer failed");
+    write<uint32_t>(kGctl, 1);
+    require(co_await wait<uint32_t>(kGctl, 1, 1), "HDA controller did not leave reset");
+    require(co_await pause(1000), "HDA codec discovery timer failed");
+    auto caps = read<uint16_t>(0);
+    require((caps >> 12) & 0xf, "HDA controller has no output stream");
+    require((caps & 1) || address + kDmaSize <= uint64_t{1} << 32,
+            "HDA controller cannot address its DMA allocation");
+    streamIndex = (caps >> 8) & 0xf;
+    stream = 0x80 + streamIndex * 0x20;
+    // Leave the optional position-buffer engine disabled; use the link position register.
+    writeAddress(0x70, 0);
+    memset(pool, 0, kDmaSize);
+    auto setSize = [&](size_t offset) -> uint16_t {
+      auto capability = read<uint8_t>(offset);
+      uint8_t selected = capability & 0x40 ? 2 : capability & 0x20 ? 1 : 0;
+      require(capability & (0x10 << selected), "HDA command ring size is unsupported");
+      write<uint8_t>(offset, selected);
+      return selected == 2 ? 256 : selected == 1 ? 16 : 2;
+    };
+    corbEntries = setSize(kCorbSize);
+    rirbEntries = setSize(kRirbSize);
+    writeAddress(kCorbBase, address);
+    writeAddress(kRirbBase, address + kPageSize);
+    write<uint16_t>(kCorbWp, 0);
+    write<uint16_t>(kCorbRp, 0x8000);
+    // Reset the read pointer, then clear the reset bit before publishing commands.
+    require(co_await pause(1000), "HDA CORB reset timer failed");
+    write<uint16_t>(kCorbRp, 0);
+    require(co_await wait<uint16_t>(kCorbRp, 0x80ff, 0), "HDA CORB pointer did not reset");
+    write<uint16_t>(kRirbWp, 0x8000);
+    write<uint16_t>(kRirbCount, 1);
+    write<uint8_t>(kCorbStatus, 1);
+    write<uint8_t>(kRirbStatus, 5);
+    write<uint8_t>(kRirbCtl, 3);
+    write<uint8_t>(kCorbCtl, 2);
+    co_await discover();
+    timer = base::Timer::create();
+    jackTimer = base::Timer::create();
+    write<uint32_t>(kIntctl, uint32_t{1} << 31 | uint32_t{1} << streamIndex);
+    co_return true;
+  }
+  base::Async<bool> configureStream(uint32_t frames) {
+    write<uint8_t>(stream, 0);
+    require(co_await wait<uint8_t>(stream, kRun, 0), "HDA stream did not stop");
+    write<uint8_t>(stream, 1);
+    require(co_await wait<uint8_t>(stream, 1, 1), "HDA stream did not enter reset");
+    write<uint8_t>(stream, 0);
+    require(co_await wait<uint8_t>(stream, 1, 0), "HDA stream did not leave reset");
+    periodBytes = frames * 4;
+    ring.reset(periodBytes);
+    memset(pool + kPcmOffset, 0, Ring::kPeriods * kPageSize);
+    auto *bdl = reinterpret_cast<Descriptor *>(pool + kBdlOffset);
+    for (unsigned index = 0; index < Ring::kPeriods; ++index)
+      bdl[index] = {address + kPcmOffset + index * kPageSize, periodBytes, 1};
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    writeAddress(stream + 0x18, address + kBdlOffset);
+    write<uint32_t>(stream + 8, periodBytes * Ring::kPeriods);
+    write<uint16_t>(stream + 0x0c, Ring::kPeriods - 1);
+    write<uint16_t>(stream + 0x12, kFormat);
+    write<uint8_t>(stream + 2, 0x10); // Stream tag 1.
+    write<uint8_t>(stream + 3, kStreamStatus);
+    write<uint8_t>(stream, 0x1c); // Completion, FIFO and descriptor error interrupts.
+    for (auto &output : routes) {
+      co_await verb(output.dac, 0x200, kFormat);
+      co_await verb(output.dac, 0x706, 0x10); // Tag 1, channels 0 and 1.
+    }
+    co_return true;
+  }
+  // Called from both the interrupt pump and timer on the single executor. The wall clock rules
+  // out an unobserved wrap before software clears or replaces any private DMA period.
+  bool progress() {
+    if (!running || dead)
+      return !dead;
+    auto clock = read<uint32_t>(kWallClock);
+    auto elapsed = static_cast<uint32_t>(clock - observedClock);
+    auto limit = periodBytes / 4 * Ring::kPeriods * 500 / 2;
+    if (elapsed >= limit || (read<uint8_t>(stream + 3) & 0x18)) {
+      base::logError("%s: audio position became unsafe (clock gap %u, limit %u, status %#x).",
+                     name.c_str(), elapsed, limit, read<uint8_t>(stream + 3));
+      shutdown();
+      return false;
+    }
+    auto position = read<uint32_t>(stream + 4);
+    bool moved = false;
+    bool okay = ring.advance(position, [&](unsigned index, int slotIndex) {
+      moved = true;
+      memset(pool + kPcmOffset + index * kPageSize, 0, periodBytes);
+      if (slotIndex >= 0) {
+        auto &slot = slots[slotIndex];
+        slot.done = true;
+        wake(slot);
+      }
+    });
+    if (!okay) {
+      base::logError("%s: HDA link position %#x is outside its playback ring.", name.c_str(),
+                     position);
+      shutdown();
+      return false;
+    }
+    observedClock = clock;
+    if (moved)
+      progressedAt = now();
+    if (now() - progressedAt >= 500000) {
+      base::logError("%s: HDA link position stopped advancing at %#x.", name.c_str(), position);
+      shutdown();
+      return false;
+    }
+    return true;
+  }
+  base::Async<SystemCallError> release() {
+    accepting = false;
+    running = false;
+    write<uint8_t>(stream, 0);
+    if (!co_await wait<uint8_t>(stream, kRun, 0)) {
+      base::logError("%s: HDA stream failed to stop.", name.c_str());
+      shutdown();
+      co_return SystemCallError::kCanceled;
+    }
+    for (auto &output : routes)
+      co_await verb(output.dac, 0x706, 0);
+    for (auto &slot : slots) {
+      if (slot.busy && !slot.done) {
+        slot.canceled = true;
+        wake(slot);
+      }
+    }
+    retirePayload();
+    prepared = false;
+    owner = nullptr;
+    co_return SystemCallError::kSuccess;
+  }
+};
+class Completed {
+public:
+  Completed(BoundDevice &device, Completion &completion)
+      : device_(device), completion_(completion) {}
+  bool await_ready() const { return completion_.done || completion_.canceled || device_.dead; }
+  void await_suspend(std::coroutine_handle<> waiter) { completion_.waiter = waiter; }
+  void await_resume() const {}
+
+private:
+  BoundDevice &device_;
+  Completion &completion_;
+};
+base::Task pump(BoundDevice &device) {
+  while (!device.dead) {
+    auto status = co_await base::Awaitable(device.executor, device.interrupt.handle());
+    if (device.dead)
+      co_return;
+    if (status != SystemCallError::kSuccess) {
+      device.shutdown();
+      co_return;
+    }
+    if (!device.progress())
+      co_return;
+    device.write<uint8_t>(device.stream + 3, kStreamStatus);
+    device.interrupt.acknowledge();
+  }
+}
+base::Task watchdog(BoundDevice &device) {
+  while (!device.dead) {
+    // Also collect positions if a device coalesces or loses completion interrupts.
+    auto delay =
+        device.running
+            ? std::clamp<uint32_t>(device.periodBytes * 1000000ull / 4 / 48000 / 2, 1000, 10000)
+            : 10000;
+    device.timer.set(kSystemCallTimerRelative, delay);
+    auto status = co_await base::Awaitable(device.executor, device.timer.handle());
+    if (device.dead)
+      co_return;
+    if (status != SystemCallError::kSuccess || !device.progress()) {
+      device.shutdown();
+      co_return;
+    }
+  }
+}
+base::Task watchJack(BoundDevice &device) {
+  try {
+    while (!device.dead) {
+      device.jackTimer.set(kSystemCallTimerRelative, 100000);
+      auto status = co_await base::Awaitable(device.executor, device.jackTimer.handle());
+      if (device.dead)
+        co_return;
+      require(status == SystemCallError::kSuccess, "HDA jack timer failed");
+      auto held = co_await device.controls.lock();
+      if (!device.dead)
+        co_await device.route();
+    }
+  } catch (const std::exception &error) {
+    base::logError("%s: headphone detection failed: %s.", device.name.c_str(), error.what());
+    device.shutdown();
+  }
+}
+} // namespace
+
+class AudioService : public rpc::AudioOutput::Service {
+public:
+  explicit AudioService(BoundDevice &device) : device_(device) {}
+  struct Active {
+    explicit Active(AudioService &service) : service(service) { ++service.active; }
+    ~Active() { --service.active; }
+    AudioService &service;
+  };
+  base::rpc::Handled info(InfoContext context) override {
+    if (device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto rates = context.results().initSampleRates(1);
+    rates.set(0, 48000);
+    context.results().setMinPeriodFrames(kMinFrames);
+    context.results().setMaxPeriodFrames(kMaxFrames);
+    context.results().setQueuePeriods(kSlots);
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled configure(ConfigureContext context) override {
+    Active activeCall(*this);
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    for (auto &slot : device_.slots)
+      if (slot.busy) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+    auto frames = context.params().getPeriodFrames();
+    if (frames < kMinFrames || frames > kMaxFrames || context.params().getSampleRate() != 48000) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    base::Pageset shared;
+    try {
+      device_.payload = base::Pageset::create(kPayloadSize);
+      device_.payload.alloc(0, kPayloadSize);
+      device_.payloadMapping = base::Vmar::reserve(kCurrentAddressSpace, kPayloadSize);
+      device_.samples = reinterpret_cast<const uint8_t *>(
+          device_.payloadMapping.map(device_.payload, kPayloadSize, MemoryPermissions::kRead));
+      shared = device_.payload.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                                         PagesetRights::kObserve | PagesetRights::kRead |
+                                         PagesetRights::kWrite);
+      co_await device_.configureStream(frames);
+    } catch (const std::exception &error) {
+      base::logError("%s: audio configuration failed: %s.", device_.name.c_str(), error.what());
+      device_.shutdown();
+      context.fail(base::errorOf(error));
+      co_return;
+    }
+    device_.owner = this;
+    device_.prepared = device_.accepting = true;
+    context.handles.pages = shared.handle();
+    context.results().setSize(kPayloadSize);
+    if (context.reply() == SystemCallError::kSuccess)
+      shared.release();
+    else
+      co_await stopDevice();
+    co_return;
+  }
+  base::rpc::Handled acquire(AcquireContext context) override {
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    size_t index = 0;
+    while (index < kSlots && (device_.slots[index].busy || device_.slots[index].leased))
+      ++index;
+    if (index == kSlots) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    if (device_.nextLease == UINT64_MAX) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    auto &slot = device_.slots[index];
+    slot.leased = true;
+    slot.lease = ++device_.nextLease;
+    context.results().setBuffer(index);
+    context.results().setLease(slot.lease);
+    context.results().setOffset(index * kPageSize);
+    context.results().setCapacityFrames(device_.periodBytes / 4);
+    if (context.reply() != SystemCallError::kSuccess) {
+      slot.leased = false;
+      slot.lease = 0;
+    }
+    co_return;
+  }
+  base::rpc::Handled discard(DiscardContext context) override {
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto index = context.params().getBuffer();
+    if (index >= kSlots || !device_.slots[index].leased ||
+        device_.slots[index].lease != context.params().getLease()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    device_.slots[index].leased = false;
+    device_.slots[index].lease = 0;
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled submit(SubmitContext context) override {
+    Active activeCall(*this);
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto index = context.params().getBuffer();
+    if (index >= kSlots) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    auto &slot = device_.slots[index];
+    if (!slot.leased || slot.lease != context.params().getLease()) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    // Once identified, submission consumes the lease even if validation or queuing fails. An
+    // error never invites the producer to reuse a token that may have reached the device.
+    slot.leased = false;
+    slot.lease = 0;
+    if (context.params().getFrames() != device_.periodBytes / 4) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    slot.done = slot.canceled = false;
+    if (!device_.progress()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    auto period = device_.ring.append(static_cast<int>(index), device_.running);
+    if (period < 0) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    slot.done = slot.canceled = false;
+    slot.busy = true;
+    std::atomic_thread_fence(std::memory_order_acquire);
+    memcpy(device_.pool + kPcmOffset + period * kPageSize, device_.samples + index * kPageSize,
+           device_.periodBytes);
+    std::atomic_thread_fence(std::memory_order_seq_cst);
+    co_await Completed(device_, slot);
+    auto error =
+        slot.canceled || device_.dead ? SystemCallError::kCanceled : SystemCallError::kSuccess;
+    auto latency = device_.ring.latencyFrames();
+    slot.busy = false;
+    if (error != SystemCallError::kSuccess)
+      context.fail(error);
+    else {
+      context.results().setLatencyFrames(latency);
+      context.reply();
+    }
+    co_return;
+  }
+  base::rpc::Handled start(StartContext context) override {
+    Active activeCall(*this);
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this || !device_.accepting || device_.running) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    device_.observedClock = device_.read<uint32_t>(kWallClock);
+    device_.progressedAt = now();
+    device_.running = true;
+    device_.write<uint8_t>(device_.stream, 0x1c | kRun);
+    if (co_await device_.wait<uint8_t>(device_.stream, kRun, kRun))
+      context.reply();
+    else {
+      device_.shutdown();
+      context.fail(SystemCallError::kCanceled);
+    }
+    co_return;
+  }
+  base::rpc::Handled stop(StopContext context) override {
+    Active activeCall(*this);
+    auto held = co_await device_.controls.lock();
+    if (ended || device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (device_.owner != this) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+    auto status = co_await stopDevice();
+    if (status == SystemCallError::kSuccess)
+      context.reply();
+    else
+      context.fail(status);
+    co_return;
+  }
+  static void disconnected(void *state) {
+    auto &service = *static_cast<AudioService *>(state);
+    service.ended = true;
+    service.device_.executor.spawn(service.cleanup());
+  }
+  bool ended = false, cleaned = false;
+  unsigned active = 0;
+
+private:
+  base::Async<SystemCallError> stopDevice() {
+    try {
+      co_return co_await device_.release();
+    } catch (const std::exception &error) {
+      base::logError("%s: audio stop failed: %s.", device_.name.c_str(), error.what());
+      device_.shutdown();
+      co_return SystemCallError::kCanceled;
+    }
+  }
+  base::Task cleanup() {
+    auto held = co_await device_.controls.lock();
+    if (device_.owner == this)
+      co_await stopDevice();
+    cleaned = true;
+  }
+  BoundDevice &device_;
+};
+class DeviceServer : public rpc::DeviceProvider::Service {
+public:
+  DeviceServer(base::Executor &executor, BoundDevice &device)
+      : executor_(executor), device_(device) {}
+  base::rpc::Handled connect(ConnectContext context) override {
+    base::Channel client{base::ChannelRef(context.paramHandles.client)};
+    if (device_.dead) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->service.cleaned && !caller->service.active;
+    });
+    auto caller = std::make_unique<Caller>(device_);
+    caller->channel = std::move(client);
+    caller->server = std::make_unique<rpc::AudioOutput::Server>(executor_, caller->channel.handle(),
+                                                                caller->service);
+    caller->server->onEnded(AudioService::disconnected, &caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+  base::rpc::Handled detach(DetachContext context) override {
+    device_.shutdown();
+    context.reply();
+    co_return;
+  }
+
+private:
+  struct Caller {
+    explicit Caller(BoundDevice &device) : service(device) {}
+    AudioService service;
+    base::Channel channel;
+    std::unique_ptr<rpc::AudioOutput::Server> server;
+  };
+  base::Executor &executor_;
+  BoundDevice &device_;
+  std::vector<std::unique_ptr<Caller>> callers_;
+};
+class Hda : public rpc::DriverProvider::Service {
+public:
+  explicit Hda(base::Executor &executor) : executor_(executor) {}
+  base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    auto device = std::make_unique<BoundDevice>(executor_);
+    device->name = description.getName().cStr();
+    device->registers = base::Pageset(base::PagesetRef(context.paramHandles.registers));
+    device->dma = base::Pageset(base::PagesetRef(context.paramHandles.dma));
+    device->interrupt = base::Interrupt(base::InterruptRef(context.paramHandles.interrupt));
+    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
+    base::Channel unused{base::ChannelRef(context.paramHandles.transport)};
+    // Retain private memory even if initialization fails after enabling controller DMA.
+    auto *bound = device.get();
+    devices_.push_back(std::move(device));
+    try {
+      require(bound->registers.valid() && bound->dma.valid() &&
+                  description.getDmaSize() >= kDmaSize,
+              "HDA bind has no register or DMA allocation");
+      auto rounded =
+          (description.getRegisterOffset() + description.getRegisterSize() + kPageSize - 1) &
+          ~(kPageSize - 1);
+      bound->registerMapping = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+      bound->configuration = reinterpret_cast<volatile uint8_t *>(bound->registerMapping.map(
+                                 bound->registers, rounded, MemoryPermissions::kReadWrite,
+                                 MemoryCache::kStrongUncacheable)) +
+                             description.getRegisterOffset();
+      bound->pci.probe(bound->configuration);
+      auto vendor = *reinterpret_cast<volatile uint16_t *>(bound->configuration);
+      if (vendor == 0x1022) {
+        // AMD HDA needs coherent DMA snooping when rings and samples are write-back cached.
+        bound->configuration[0x42] = static_cast<uint8_t>((bound->configuration[0x42] & ~7) | 2);
+      } else {
+        // Intel's traffic class selection is in the low three bits of TCSEL.
+        bound->configuration[0x44] = static_cast<uint8_t>(bound->configuration[0x44] & ~7);
+      }
+      base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
+      rpc::DeviceManager::Client manager(transport);
+      transport.start();
+      auto needed = bound->pci.neededRegisters() | 1;
+      for (unsigned bar = 0; bar < 6; ++bar) {
+        if (!(needed & (1u << bar)))
+          continue;
+        auto request = manager.regionRequest();
+        request.setIndex(1 + bar);
+        auto response = co_await request.send();
+        require(response.ok(), "HDA register BAR is absent");
+        if (!bar)
+          require(response.results().getSize() >= 0x400, "HDA register BAR is too small");
+        auto offset = response.results().getOffset();
+        auto length = (offset + response.results().getSize() + kPageSize - 1) & ~(kPageSize - 1);
+        bound->regions.emplace_back(base::PagesetRef(response.handles.pages));
+        bound->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, length));
+        bound->bars[bar] = reinterpret_cast<volatile uint8_t *>(bound->regionMappings.back().map(
+                               bound->regions.back(), length, MemoryPermissions::kReadWrite,
+                               MemoryCache::kStrongUncacheable)) +
+                           offset;
+      }
+      bound->mmio = bound->bars[0];
+      auto response = co_await manager.messageInterruptRequest().send();
+      require(response.ok(), "HDA MSI interrupt allocation failed");
+      bound->interrupt = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+      const char *reason = nullptr;
+      if (!bound->pci.programOneVector(bound->bars, response.results().getAddress(),
+                                       response.results().getData(), reason))
+        throw std::runtime_error(reason ? reason : "HDA MSI programming failed");
+      transport.stop();
+      bound->address = description.getDmaAddress();
+      bound->dmaMapping = base::Vmar::reserve(kCurrentAddressSpace, kDmaSize);
+      bound->pool = reinterpret_cast<uint8_t *>(
+          bound->dmaMapping.map(bound->dma, kDmaSize, MemoryPermissions::kReadWrite));
+      co_await bound->initialize();
+    } catch (const std::exception &error) {
+      base::logWarning("Declining %s: %s.", bound->name.c_str(), error.what());
+      bound->shutdown();
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto pair = base::Channel::create();
+    bound->provider = std::move(pair.first);
+    servers_.push_back(std::make_unique<DeviceServer>(executor_, *bound));
+    bound->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
+        executor_, bound->provider.handle(), *servers_.back());
+    bound->providerServer->start();
+    executor_.spawn(pump(*bound));
+    executor_.spawn(watchdog(*bound));
+    executor_.spawn(watchJack(*bound));
+    base::logInfo("Took %s: HDA codec %#x, output stream %u, stereo S16 at 48000 Hz.",
+                  bound->name.c_str(), bound->codecId, bound->streamIndex);
+    context.handles.provider = pair.second.release();
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<BoundDevice>> devices_;
+  std::vector<std::unique_ptr<DeviceServer>> servers_;
+};
+class ProviderImplementation : public rpc::Provider::Service {
+public:
+  ProviderImplementation(base::Executor &executor, Hda &driver)
+      : executor_(executor), driver_(driver) {}
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  Hda &driver_;
+  std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
+};
+} // namespace desktop::hda
+int main(int, char *[], char *[]) {
+  auto provider = desktop::base::providerChannel();
+  if (!provider.isValid()) {
+    desktop::base::logWarning("Not started as a service.");
+    return 1;
+  }
+  desktop::base::Executor executor;
+  if (!executor.valid())
+    return 1;
+  desktop::hda::Hda driver(executor);
+  desktop::hda::ProviderImplementation answering(executor, driver);
+  desktop::rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+  executor.run();
+  desktop::base::logError("Executor returned unexpectedly.");
+  return 1;
+}

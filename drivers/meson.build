@@ -24,6 +24,7 @@ program_sources += {
     'usbhid/interface.cpp',
     'hid/report.cpp',
   ),
+  'Hda': files('hda/hda.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp'),
@@ -41,12 +42,12 @@ program_sources += {
 }
 
 # The transport, the queue and the capability programming are shared libraries, libvirtio.so and
-# libpci.so, built from library/virtio and library/pci. Xhci uses only the PCI half, as the one
-# bus-mastering driver that is not virtio.
+# libpci.so, built from library/virtio and library/pci. Native PCI drivers use the PCI half.
 program_libraries += {
   'Ahci': ['pci'],
   'Nvme': ['pci'],
   'Xhci': ['pci'],
+  'Hda': ['pci'],
   'VirtioSound': ['virtio'],
   'VirtioEntropy': ['virtio'],
   'VirtioBlock': ['virtio'],
@@ -183,6 +184,7 @@ program_schemas += {
   'UsbStorage': ['device', 'usb', 'block', 'service_registry', 'logger'],
   'UsbKeyboard': ['device', 'usb', 'keyboard', 'service_registry', 'logger'],
   'UsbPointer': ['device', 'usb', 'pointer', 'service_registry', 'logger'],
+  'Hda': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioSound': ['device', 'audio', 'service_registry', 'logger'],
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
@@ -202,6 +204,7 @@ service_programs += [
   'UsbStorage',
   'UsbKeyboard',
   'UsbPointer',
+  'Hda',
   'VirtioSound',
   'VirtioEntropy',
   'VirtioBlock',
@@ -221,6 +224,7 @@ service_manifests += files(
   'usbstorage/usbstorage.json',
   'usbhid/usbkeyboard.json',
   'usbhid/usbpointer.json',
+  'hda/hda.json',
   'virtiosound/virtiosound.json',
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
@@ -240,3 +244,12 @@ hid_test = executable(
   cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
 )
 test('HID reports', hid_test)
+
+# Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound.
+hda_ring_test = executable(
+  'hda-ring-test',
+  files('hda/ring_test.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('HDA playback ring', hda_ring_test)

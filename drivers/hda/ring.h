@@ -1,0 +1,60 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   HDA cyclic playback accounting
+ **********************************************************/
+#pragma once
+#include <algorithm>
+#include <array>
+#include <cstdint>
+
+namespace desktop::hda {
+// HDA cycles through a fixed BDL. Software associates each period with at most one submission,
+// clears consumed periods to silence, and writes at least two periods ahead of the link position.
+// Call advance before append while running. The caller must reject observation gaps long enough
+// to hide a complete wrap; a modulo position cannot distinguish those from no progress.
+class Ring {
+public:
+  static constexpr unsigned kPeriods = 16;
+  void reset(uint32_t periodBytes) {
+    bytes_ = periodBytes;
+    position_ = 0;
+    total_ = completed_ = next_ = 0;
+    slots_.fill(-1);
+  }
+  template <typename Complete> bool advance(uint32_t position, Complete complete) {
+    const auto length = bytes_ * kPeriods;
+    if (!bytes_ || position >= length)
+      return false;
+    total_ += (position + length - position_) % length;
+    position_ = position;
+    const auto end = total_ / bytes_;
+    while (completed_ < end) {
+      auto index = static_cast<unsigned>(completed_++ % kPeriods);
+      complete(index, slots_[index]);
+      slots_[index] = -1;
+    }
+    return true;
+  }
+  int append(int slot, bool running) {
+    auto period = std::max(next_, completed_ + (running ? 2 : 0));
+    if (period >= completed_ + kPeriods)
+      return -1;
+    auto index = static_cast<unsigned>(period % kPeriods);
+    if (slots_[index] != -1)
+      return -1;
+    slots_[index] = slot;
+    next_ = period + 1;
+    return static_cast<int>(index);
+  }
+  uint32_t latencyFrames() const {
+    return next_ * bytes_ > total_ ? static_cast<uint32_t>((next_ * bytes_ - total_) / 4) : 0;
+  }
+
+private:
+  uint32_t bytes_ = 0, position_ = 0;
+  uint64_t total_ = 0, completed_ = 0, next_ = 0;
+  std::array<int, kPeriods> slots_{};
+};
+} // namespace desktop::hda

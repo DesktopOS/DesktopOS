@@ -7,7 +7,7 @@ build boots at log=info so that the line saying it came up is kept.
 --command-line sets boot arguments for this run; see library/commandline.md.
 --hardware uses SATA disks, PS/2 or USB input, and a UEFI framebuffer display on x86_64.
 --relative-pointer replaces a tablet with a relative mouse for pointer-capturing games.
---audio attaches virtio sound; see drivers/audio.md for playback and host backends.
+--audio attaches sound; see drivers/audio.md for playback and host backends.
 --usb adds an unattached drive and monitor support for manual hotplug.
 --memory gives this run a different amount of RAM than the build configured.
 --usb-image boots everything off one USB stick, the way a physical machine does.
@@ -735,7 +735,13 @@ def main() -> int:
     parser.add_argument(
         "--audio",
         choices=("coreaudio", "none", "wav"),
-        help="attach virtio sound with this QEMU backend (default: no sound device)",
+        help="attach sound with this QEMU backend (default: no sound device)",
+    )
+    parser.add_argument(
+        "--audio-device",
+        choices=("virtio", "hda"),
+        default="virtio",
+        help="playback controller (hda requires x86_64 and --audio)",
     )
     parser.add_argument("--audio-file", default="audio.wav", help="host WAV output path for --audio wav")
     parser.add_argument("--debug", action="store_true", help="halt at reset with a gdb stub on :1234")
@@ -883,12 +889,18 @@ def main() -> int:
         return 0
 
     command = qemu_command(directory, arguments.hardware, medium)
+    if arguments.audio_device == "hda" and (not arguments.audio or arguments.architecture != "x86_64"):
+        raise SystemExit("--audio-device hda requires x86_64 and --audio.")
     if arguments.audio:
         device = "virtio-sound-device" if arguments.architecture == "aarch64" else "virtio-sound-pci"
         backend = arguments.audio + ",id=audio0"
         if arguments.audio == "wav":
             backend += ",path=" + os.path.abspath(arguments.audio_file).replace(",", ",,")
-        command += ["-audiodev", backend, "-device", device + ",audiodev=audio0,streams=1"]
+        command += ["-audiodev", backend]
+        if arguments.audio_device == "hda":
+            command += ["-device", "intel-hda,id=hda0", "-device", "hda-output,bus=hda0.0,audiodev=audio0"]
+        else:
+            command += ["-device", device + ",audiodev=audio0,streams=1"]
     if arguments.relative_pointer:
         for index in range(1, len(command)):
             if command[index - 1] == "-device":
@@ -921,6 +933,8 @@ def main() -> int:
     # How the suite ends, read only by the suite. Passed on every run so a value left from an earlier run cannot decide
     # this one, the same rule the whole command line follows.
     if arguments.mode == "test":
+        if arguments.audio:
+            line = (line + " audiotest=required").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()

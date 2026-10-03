@@ -1,0 +1,126 @@
+# HDA playback
+
+[Hda](hda/hda.cpp) publishes `audio-output` and implements [AudioOutput](audio.capnp).
+Applications use the [Audio service](../services/audio.md), including its mixing,
+resampling, master volume, and per-stream gain. Buffer leases, exclusive connection
+ownership, submission ordering, client rights, and pool revocation follow the
+[PCM playback contract](audio.md#shared-pcm-buffers).
+
+## Supported hardware and routing
+
+The native target is the HP EliteBook 745 G6: AMD Ryzen HDA controller `1022:15e3`,
+PCI subsystem `103c:8584`, Realtek ALC215 codec `10ec:0215`, codec subsystem
+`103c:8585`. The controller is separate from the laptop's HDMI/DP audio and AMD
+Audio Coprocessor. Those devices are not claimed. The
+[manifest](hda/hda.json) also admits QEMU's Intel HDA controller `8086:2668`
+with its output-only codec `1af4:0012` for controller and playback testing.
+Other codecs and ALC215 subsystem IDs are declined.
+
+The driver queries function groups, widget capabilities, pin defaults, and
+connection lists. It admits connected analog speaker, headphone, and line-output
+pins with direct connections to stereo PCM DACs supporting 48 kHz and S16.
+Mixer paths, selectors between pins and DACs, digital pins, and long-form or
+range-encoded connection lists are outside this initial implementation.
+For the laptop it requires speaker pin `0x14` feeding DAC `0x02`, and headphone
+pin `0x21` feeding DAC `0x03`. Both converters receive stream tag 1 and the same
+stereo channels. DAC amplifiers are set to their reported zero-dB offset, bounded
+by their maximum gain; volume attenuation is owned by the Audio service.
+
+The ALC215 initialization programs its headphone depop sequencer and restores
+saved analog controls. Pins are powered, their connection selectors are set, and
+EAPD-capable outputs enable their external amplifier. Jack presence is polled on
+a 100 ms timer. A detected headphone mutes the speaker and enables the headphone
+pin; unplugging reverses that routing. ALC215 headphone activation includes the
+amplifier's low-power transition and settling waits, so switching can take longer
+than the polling interval. The hardware route remains independent of the master
+volume setting. Microphone recording, headset buttons, mute LEDs, HDMI audio,
+suspend/resume, and in-place recovery after failure are not implemented.
+
+## Playback memory and completion
+
+`info` reports 48,000 Hz, `minPeriodFrames=128`, `maxPeriodFrames=1024`, and
+`queuePeriods=8`. `configure` allocates a new 32 KiB ordinary pageset, split into
+eight page-aligned producer ranges, and configures a private 16-period cyclic DMA
+ring. Each period holds exactly the requested number of stereo S16 frames.
+The producer pool needs no contiguous-memory authority. Only the driver's private
+128 KiB allocation is DMA-addressable; it contains CORB commands, RIRB responses,
+the buffer descriptor list, and PCM storage. The driver uses a read-only mapping
+of the producer pool and copies each submitted period into private PCM storage.
+RPC messages contain handles and metadata, never samples.
+
+HDA's last-valid-descriptor index and cyclic length remain fixed while RUN is set.
+The [ring accounting](hda/ring.h) associates private periods with submissions in
+arrival order. Prebuffered samples start at period zero. Running submissions are
+placed at least two periods ahead of the observed link position. Consumed periods
+are cleared to silence, so starvation cannot replay old audio. Each submission
+completes after the link position crosses its period's end. The lease is held
+until completion even though its samples have already been copied.
+`latencyFrames` estimates the remaining frames through the last scheduled period;
+it excludes codec and analog amplifier delay and is not an audible fence.
+
+Completion interrupts and a timer both collect link positions. The timer runs
+at half a period, bounded to 1–10 ms. Before replacing any private period, the
+24 MHz HDA wall clock must show an observation gap shorter than half the DMA
+ring's duration. A longer gap makes modulo position accounting ambiguous and
+fails the device. A link position outside the ring, FIFO or descriptor error,
+interrupt/timer failure, or 500 ms without period progress also fails it.
+This bounds position tracking; it is not a real-time scheduling guarantee.
+
+`stop` clears RUN, waits for its acknowledgement, clears converter stream tags,
+cancels unconsumed submissions, revokes producer pages, and releases the owner.
+Disconnect schedules the same cleanup. Await canceled submissions before
+reconfiguring; their slots stay busy until the handlers finish. Failed devices
+cancel outstanding and future work, disable controller interrupts and PCI bus
+mastering, and retain private DMA and MMIO mappings for their process lifetime.
+
+## Controller setup and diagnostics
+
+The driver maps BAR0 and any MSI-X table BAR through Device Manager, allocates
+one message interrupt, and uses the shared [PCI helper](../library/pci/pci.cpp)
+to program MSI/MSI-X. AMD DMA snooping is enabled before using write-back cached
+rings. Command rings use their largest advertised size. Codec verbs are
+serialized with stream controls and routing; replies are polled with a 100 ms
+deadline. Controller and stream register transitions also have 100 ms deadlines.
+A verb timeout logs the codec address, node, operation, payload, and ring pointers.
+Successful discovery logs output routes, codec/subsystem IDs, and amplifier gain;
+routing changes and playback failures are logged at info/error respectively.
+
+Invalid rates, period sizes, buffer IDs, tokens, and frame counts return `kInvalid`;
+wrong ownership, pool exhaustion, or invalid playback state returns `kNotReady`.
+A valid lease is consumed even by an invalid-frame submission. Failed device work
+and unconsumed stopped submissions return `kCanceled`. Pool construction errors
+return their native code and fail the device. Other configuration failures return
+`kUnexpected` and fail the device. Prebuffering has no playback deadline.
+
+The controller layout and verb encoding follow the
+[Intel High Definition Audio specification](https://www.intel.com/content/dam/www/public/us/en/documents/product-specifications/high-definition-audio-specification.pdf).
+The ALC215 vendor coefficient sequence is checked against Linux's
+[Realtek codec initialization](https://github.com/torvalds/linux/blob/master/sound/hda/codecs/realtek/alc269.c)
+(`alc285_hp_init` and `alc225_init`); AMD snooping and playback position handling
+are checked against the [HDA controller implementation](https://github.com/torvalds/linux/blob/master/sound/hda/controllers/intel.c).
+
+## Validation and trying the laptop
+
+Native ring accounting tests run with:
+
+```sh
+meson test -C build-x86_64 'HDA playback ring' --print-errorlogs
+```
+
+The native ring test and the full headless x86_64 HDA and aarch64 Virtio audio
+suites passed on 2026-10-02 with the commands in this section and
+[the Audio service tests](../services/audio.md#trying-and-testing-playback). Both guest suites
+finished by powering off. The x86_64 production and network boot images build.
+
+The emulator exercises the controller, codec discovery, DMA, and the common audio
+contract; it does not emulate the ALC215's vendor coefficients or laptop amplifier.
+
+```sh
+tools/run.py test x86_64 --headless --audio none --audio-device hda
+```
+
+On the laptop, boot the x86_64 production build, open Console, and run
+`sound-tone 5`. Check the speakers, then headphones, then unplug the headphones
+while a tone is playing. [PCM playback](audio.md#trying-playback) describes the
+same diagnostic and emulator backends. Audible laptop playback and jack switching
+require physical validation; emulator success alone does not establish them.

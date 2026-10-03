@@ -392,6 +392,7 @@ public:
     for (unsigned rate = 0; rate < std::size(kRates); ++rate)
       if (device_.rates & (uint64_t{1} << rate))
         rates.set(index++, kRates[rate]);
+    context.results().setMinPeriodFrames(1);
     context.results().setMaxPeriodFrames(kMaxFrames);
     context.results().setQueuePeriods(kSlots);
     context.reply();

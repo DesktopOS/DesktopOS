@@ -46,7 +46,8 @@ gets a new pool.
 The first configuration selects the first `audio-output` device listed by Device
 Manager, prefers 48 kHz when supported, and otherwise uses its first reported
 rate. Output is stereo S16. The service prebuffers up to four device periods of
-up to 1,024 frames, starts playback, then replenishes a period when the oldest
+up to 1,024 frames within the device's reported period range, starts playback,
+then replenishes a period when the oldest
 consumption reply arrives. It continues emitting silence while any stream is
 configured, including when clients have no queued samples. This pacing runs on
 the service executor independently of display refreshes.
@@ -137,6 +138,9 @@ interpolation, and packet/period boundary independence at several sample rates.
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
 stream and master volume, delayed persistence, settings updates, drain,
 cancellation, and reconfiguration. The same command with `x86_64` exercises the
-PCI transport. Without `--audio`, the suite checks master controls and settings,
+PCI transport; adding `--audio-device hda` exercises the HDA driver. An explicit
+`--audio` run requires an output device to bind successfully. The same suite
+checks direct device leases, period limits, consumption, prebuffer cancellation,
+and reconfiguration before it opens application streams. Without `--audio`, the suite checks master controls and settings,
 invalid arguments, and unconfigured operations, then skips playback if no output
 device exists.

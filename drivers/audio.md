@@ -1,17 +1,22 @@
 # PCM playback
 
-`VirtioSound` publishes an `audio-output` device through Device Manager. The
+`VirtioSound` and [Hda](hda.md) publish an `audio-output` device through Device Manager. The
 [Audio service](../services/audio.md) opens that class through `DeviceRegistry`
 and speaks [AudioOutput](audio.capnp); applications submit PCM through the service.
-The [driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
+The sections below describe VirtioSound; [HDA playback](hda.md) describes its native
+controller, routing, and DMA differences. Both use the buffer lease and exclusive
+connection ownership rules below.
+
+The [VirtioSound driver](virtiosound/virtiosound.cpp) supports modern virtio sound over MMIO
 and PCI, using the common [virtio transport and split queues](../library/virtio).
 It selects the first output stream supporting stereo signed 16-bit little-endian
 PCM and at least one recognized sample rate. Other streams are not exposed.
 
 ## Shared PCM buffers
 
-`info` reports supported sample rates, a maximum period size of 1024 stereo frames,
-and eight buffers. A frame is four bytes: left then right, each a signed 16-bit
+`info` reports supported sample rates, `minPeriodFrames`, `maxPeriodFrames`, and
+`queuePeriods`. VirtioSound accepts 1–1024 stereo frames per period and has eight
+buffers. A frame is four bytes: left then right, each a signed 16-bit
 little-endian sample. PCM stays in a shared pageset; RPC carries handles once at
 configuration and buffer metadata during playback. The driver does not map or
 copy PCM: virtio descriptors point directly at the producer's shared storage.
@@ -105,12 +110,13 @@ The wire structures follow [Virtio 1.2, section 5.14](https://docs.oasis-open.or
 
 ## Trying playback
 
-Attach a sound device explicitly; the runner requests one output stream and
-its default device set is unchanged:
+Attach a sound device explicitly. `--audio-device` defaults to `virtio`; `hda`
+attaches an Intel HDA controller with QEMU's output-only codec on x86_64:
 
 ```sh
 tools/run.py production aarch64 --audio coreaudio
 tools/run.py production x86_64 --audio coreaudio
+tools/run.py production x86_64 --audio coreaudio --audio-device hda
 ```
 
 Open Console and run `sound-tone`, or `sound-tone 5` for five seconds. This manual
@@ -123,13 +129,13 @@ QEMU exits. Some QEMU builds leave the WAV size fields unset on exit even
 though PCM data was captured; inspect the payload separately in that case.
 `--audio-file` defaults to `audio.wav` in the invoking directory.
 QEMU's backend decides its host output format and any resampling. CoreAudio is
-for macOS; the selected QEMU runtime must include the requested backend and virtio
-sound device. These flags also pass through the UTM runtime; audio is independent
+for macOS; the selected QEMU runtime must include the requested backend and
+sound controller. These flags also pass through the UTM runtime; audio is independent
 of the viewer's SPICE connection.
 
 ## Further audio work (proposal)
 
-HDA and USB audio drivers could implement the same playback device contract.
-Recording, routing, and capabilities beyond stereo S16 need an extension.
+A USB audio driver could implement the same playback device contract.
+Recording, application output selection, and capabilities beyond stereo S16 need an extension.
 Application mixing and its current limitations are described in
 [the Audio service contract](../services/audio.md).

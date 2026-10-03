@@ -540,7 +540,8 @@ base::Async<SystemCallError> Audio::prepare() {
     }
     frames = std::min(kFrames, info.results().getMaxPeriodFrames());
     depth = std::min(4u, info.results().getQueuePeriods());
-    if (!frames || !depth) {
+    if (!info.results().getMinPeriodFrames() || frames < info.results().getMinPeriodFrames() ||
+        !depth) {
       co_return SystemCallError::kInvalid;
     }
     auto configure = output_->configureRequest();

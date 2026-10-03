@@ -20,7 +20,8 @@ publishes. See [services/acpi/acpi.md](../services/acpi/acpi.md) and
 [i2c.md](i2c.md).
 
 The [audio playback contract](audio.md) describes the `audio-output` device class
-and the QEMU virtio sound driver.
+and the QEMU virtio sound driver. [HDA playback](hda.md) covers the HP laptop's
+AMD controller and Realtek analog codec.
 
 ## Enumeration and matching
 
@@ -103,8 +104,9 @@ and checks the state took. Waking writes D0, waits again, and restores the saved
 header, command register last, unless the function reports No_Soft_Reset.
 
 On the HP EliteBook 745 G6 these are the Realtek Ethernet and its four companion
-functions, the Intel Wi-Fi card, the audio functions and the second USB
-controller. A link whose functions are all in D3hot can enter L1, which is where
+functions, the Intel Wi-Fi card, unclaimed HDMI/DP and Audio Coprocessor
+functions, and the second USB controller. The Ryzen HDA function stays active
+when [Hda](hda.md) binds its analog codec. A link whose functions are all in D3hot can enter L1, which is where
 most of the saving is expected. That has not been measured.
 
 Every x86-64 test run powers down QEMU's driverless network function, in both

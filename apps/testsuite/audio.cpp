@@ -3,7 +3,10 @@
  *   Copyright (C) Andrew Harper
  **********************************************************/
 #include <atomic>
+#include <audio.capnp.h>
+#include <audio.rpc.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/pageset.h>
 #include <base/registry.h>
@@ -13,6 +16,8 @@
 #include <cstdio>
 #include <cstring>
 #include <deque>
+#include <device.capnp.h>
+#include <device.rpc.h>
 #include <limits>
 #include <playback.capnp.h>
 #include <playback.rpc.h>
@@ -20,6 +25,191 @@
 #include <vector>
 
 namespace desktop::audio_test {
+// Exercise the physical playback contract before the mixer takes ownership. This runs against
+// either native HDA or virtio, and skips only when the machine has no audio-output device.
+base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
+  auto check = [&](bool okay, const char *message) {
+    if (!okay) {
+      printf("Audio output: %s\n", message);
+      ++failures;
+    }
+  };
+  auto registryOpened = co_await base::openService(executor, "devices");
+  if (!registryOpened.ok()) {
+    check(false, "device registry did not open");
+    co_return false;
+  }
+  base::Channel registryChannel{base::ChannelRef(registryOpened.handles.service)};
+  base::rpc::Client registryTransport(executor, registryChannel.handle(),
+                                      rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client devices(registryTransport);
+  registryTransport.start();
+  auto list = devices.listRequest();
+  list.setClass("audio-output");
+  auto listed = co_await list.send();
+  if (!listed.ok()) {
+    check(false, "output listing failed");
+    co_return false;
+  }
+  if (!listed.results().getDevices().size()) {
+    bool required = base::commandLineOption("audiotest") == "required";
+    check(!required, "audio controller was requested but no output driver bound");
+    co_return !required;
+  }
+  auto open = devices.openRequest();
+  open.setName(listed.results().getDevices()[0]);
+  auto opened = co_await open.send();
+  if (!opened.ok()) {
+    check(false, "output did not open");
+    co_return false;
+  }
+  base::Channel channel{base::ChannelRef(opened.handles.device)};
+  base::rpc::Client transport(executor, channel.handle(), rpc::AudioOutput::kInterfaceId);
+  rpc::AudioOutput::Client output(transport);
+  transport.start();
+  auto described = co_await output.infoRequest().send();
+  if (!described.ok()) {
+    check(false, "output info failed");
+    co_return false;
+  }
+  auto minimum = described.results().getMinPeriodFrames();
+  auto frames = described.results().getMaxPeriodFrames();
+  auto depth = described.results().getQueuePeriods();
+  auto rates = described.results().getSampleRates();
+  if (!minimum || minimum > frames || frames > 16384 || !depth || depth > 32 || !rates.size()) {
+    check(false, "invalid output capabilities");
+    co_return false;
+  }
+  auto configure = [&](uint32_t period) {
+    auto request = output.configureRequest();
+    request.setSampleRate(rates[0]);
+    request.setPeriodFrames(period);
+    return request.send();
+  };
+  check((co_await configure(minimum - 1)).status() == SystemCallError::kInvalid,
+        "period below minimum accepted");
+  auto configured = co_await configure(frames);
+  if (!configured.ok()) {
+    check(false, "output configuration failed");
+    co_return false;
+  }
+  auto size = configured.results().getSize();
+  if (!size || size > 1024 * 1024) {
+    check(false, "invalid output pool size");
+    co_return false;
+  }
+  base::Pageset pages{base::PagesetRef(configured.handles.pages)};
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
+  auto *pcm = reinterpret_cast<uint8_t *>(
+      mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
+  memset(pcm, 0, static_cast<size_t>(size));
+  check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
+        "output client received revocation authority");
+  check((co_await configure(frames)).status() == SystemCallError::kNotReady,
+        "second output configuration accepted");
+  struct Lease {
+    uint32_t buffer;
+    uint64_t token;
+  };
+  std::vector<Lease> leases;
+  for (uint32_t i = 0; i < depth; ++i) {
+    auto acquired = co_await output.acquireRequest().send();
+    if (!acquired.ok()) {
+      check(false, "output acquisition failed");
+      co_return false;
+    }
+    check(acquired.results().getCapacityFrames() == frames &&
+              acquired.results().getOffset() <= size &&
+              uint64_t(frames) * 4 <= size - acquired.results().getOffset(),
+          "output lease is outside its pool");
+    leases.push_back({acquired.results().getBuffer(), acquired.results().getLease()});
+  }
+  check((co_await output.acquireRequest().send()).status() == SystemCallError::kNotReady,
+        "output pool exhaustion was not reported");
+  auto bad = output.submitRequest();
+  bad.setBuffer(leases[0].buffer);
+  bad.setLease(leases[0].token);
+  bad.setFrames(0);
+  check((co_await bad.send()).status() == SystemCallError::kInvalid, "zero output frames accepted");
+  auto stale = output.discardRequest();
+  stale.setBuffer(leases[0].buffer);
+  stale.setLease(leases[0].token);
+  check((co_await stale.send()).status() == SystemCallError::kInvalid,
+        "invalid-frame output submission did not consume its lease");
+  auto replacement = co_await output.acquireRequest().send();
+  if (!replacement.ok()) {
+    check(false, "output lease did not become available after invalid submission");
+    co_return false;
+  }
+  check(replacement.results().getLease() != leases[0].token, "output lease token repeated");
+  leases[0] = {replacement.results().getBuffer(), replacement.results().getLease()};
+  std::deque<rpc::AudioOutput::SubmitSend> pending;
+  std::atomic_thread_fence(std::memory_order_release);
+  for (auto lease : leases) {
+    auto submit = output.submitRequest();
+    submit.setBuffer(lease.buffer);
+    submit.setLease(lease.token);
+    submit.setFrames(frames);
+    pending.push_back(submit.send());
+  }
+  check((co_await output.startRequest().send()).ok(), "output start failed");
+  while (!pending.empty()) {
+    check((co_await pending.front()).ok(), "output consumption failed");
+    pending.pop_front();
+  }
+  check((co_await output.stopRequest().send()).ok(), "output stop failed");
+  mapping = {};
+  pages = {};
+  // Stop a prebuffered session without START: every queued submission must be canceled.
+  auto next = co_await configure(frames);
+  if (!next.ok()) {
+    check(false, "output reconfiguration failed");
+    co_return false;
+  }
+  base::Pageset nextPages{base::PagesetRef(next.handles.pages)};
+  auto nextMapping =
+      base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(next.results().getSize()));
+  auto *nextPcm = reinterpret_cast<uint8_t *>(nextMapping.map(
+      nextPages, static_cast<size_t>(next.results().getSize()), MemoryPermissions::kReadWrite));
+  memset(nextPcm, 0, static_cast<size_t>(next.results().getSize()));
+  for (uint32_t i = 0; i < depth; ++i) {
+    auto acquired = co_await output.acquireRequest().send();
+    if (!acquired.ok()) {
+      check(false, "prebuffer cancellation acquisition failed");
+      co_return false;
+    }
+    auto submit = output.submitRequest();
+    submit.setBuffer(acquired.results().getBuffer());
+    submit.setLease(acquired.results().getLease());
+    submit.setFrames(frames);
+    pending.push_back(submit.send());
+  }
+  check((co_await output.stopRequest().send()).ok(), "prebuffered output stop failed");
+  while (!pending.empty()) {
+    check((co_await pending.front()).status() == SystemCallError::kCanceled,
+          "prebuffered output submission was not canceled");
+    pending.pop_front();
+  }
+  nextMapping = {};
+  nextPages = {};
+  // Exercise the smallest accepted period, and prove old leases cannot enter a new session.
+  auto shortest = co_await configure(minimum);
+  if (!shortest.ok()) {
+    check(false, "minimum output period refused");
+    co_return false;
+  }
+  base::Pageset shortestPages{base::PagesetRef(shortest.handles.pages)};
+  auto old = output.discardRequest();
+  old.setBuffer(leases[0].buffer);
+  old.setLease(leases[0].token);
+  check((co_await old.send()).status() == SystemCallError::kInvalid,
+        "output accepted an old session lease");
+  check((co_await output.stopRequest().send()).ok(), "minimum output period stop failed");
+  transport.stop();
+  registryTransport.stop();
+  co_return true;
+}
+
 base::Task exercise(base::Executor &executor, int &failures) {
   auto check = [&](bool okay, const char *message) {
     if (!okay) {
@@ -38,6 +228,8 @@ base::Task exercise(base::Executor &executor, int &failures) {
   rpc::Audio::Client audio(transport);
   transport.start();
   auto tests = [&]() -> base::Async<bool> {
+    if (!co_await exerciseOutput(executor, failures))
+      co_return false;
     // Master controls are independent of stream configuration and device availability.
     auto initial = co_await audio.masterVolumeRequest().send();
     if (!initial.ok()) {
