@@ -7,7 +7,10 @@
  **********************************************************/
 #include "stack.h"
 
+#include "interface.h"
+
 #include <base/log.h>
+#include <cctype>
 #include <cstdarg>
 #include <cstdio>
 #include <cstdlib>
@@ -16,12 +19,16 @@
 #include <lwip/inet_chksum.h>
 #include <lwip/init.h>
 #include <lwip/ip4.h>
+#include <lwip/ip6_addr.h>
 #include <lwip/netif.h>
 #include <lwip/pbuf.h>
 #include <lwip/prot/icmp.h>
+#include <lwip/prot/icmp6.h>
 #include <lwip/prot/ip4.h>
+#include <lwip/prot/ip6.h>
 #include <lwip/raw.h>
 #include <lwip/timeouts.h>
+#include <string>
 #include <unistd.h>
 
 namespace {
@@ -78,18 +85,11 @@ struct Stack::Echo {
 
 namespace {
 // Takes echo replies addressed to the service's identifier and leaves everything else to lwIP's own
-// ICMP handling, which answers requests.
-u8_t receivedIcmp(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
-  auto &stack = *static_cast<Stack *>(state);
-  if (packet->tot_len < IP_HLEN) {
-    return 0;
-  }
-
-  auto header = static_cast<const ip_hdr *>(packet->payload);
-  auto headerLength = IPH_HL_BYTES(header);
+// ICMP handling, which answers requests. `headerLength` is where the ICMP message starts.
+u8_t receivedEcho(Stack &stack, pbuf *packet, uint16_t headerLength, uint8_t replyType) {
   icmp_echo_hdr echo;
   if (pbuf_copy_partial(packet, &echo, sizeof(echo), headerLength) != sizeof(echo) ||
-      echo.type != ICMP_ER) {
+      echo.type != replyType || echo.code) {
     return 0;
   }
 
@@ -99,6 +99,26 @@ u8_t receivedIcmp(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
 
   pbuf_free(packet);
   return 1;
+}
+
+u8_t receivedIcmp(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
+  if (packet->len < IP_HLEN) {
+    return 0;
+  }
+
+  auto header = static_cast<const ip_hdr *>(packet->payload);
+  return receivedEcho(*static_cast<Stack *>(state), packet, IPH_HL_BYTES(header), ICMP_ER);
+}
+
+// IPv6 packets reach a raw socket with their fixed header. An echo reply carries no extension
+// headers, so anything else is not one.
+u8_t receivedIcmp6(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
+  if (packet->len < IP6_HLEN ||
+      IP6H_NEXTH(static_cast<const ip6_hdr *>(packet->payload)) != IP6_NEXTH_ICMP6) {
+    return 0;
+  }
+
+  return receivedEcho(*static_cast<Stack *>(state), packet, IP6_HLEN, ICMP6_TYPE_EREP);
 }
 
 // Resumes an echo's handler once, whichever of its reply and its deadline comes first.
@@ -126,15 +146,58 @@ struct Finished {
 };
 } // namespace
 
+namespace {
+// lwIP's callbacks carry no state of their own, and there is one stack per process.
+Stack *theStack = nullptr;
+NETIF_DECLARE_EXT_CALLBACK(netifChanges)
+
+// Lowercase, as RFC 5952 recommends; lwIP writes capitals.
+std::string text(const ip6_addr_t &address) {
+  char buffer[IP6ADDR_STRLEN_MAX];
+  std::string written = ip6addr_ntoa_r(&address, buffer, sizeof(buffer)) ? buffer : "?";
+  for (auto &character : written) {
+    character = static_cast<char>(tolower(static_cast<unsigned char>(character)));
+  }
+  return written;
+}
+
+// Every change to any netif advances the configuration's generation. IPv6 addresses are logged here
+// as they become usable, since autoconfiguration has no other moment to report them at.
+void netifChanged(netif *netif, netif_nsc_reason_t reason, const netif_ext_callback_args_t *args) {
+  if ((reason & LWIP_NSC_IPV6_ADDR_STATE_CHANGED) && args) {
+    auto slot = args->ipv6_addr_state_changed.addr_index;
+    auto before = args->ipv6_addr_state_changed.old_state;
+    if (ip6_addr_isvalid(netif_ip6_addr_state(netif, slot)) && !ip6_addr_isvalid(before) &&
+        !ip6_addr_isloopback(netif_ip6_addr(netif, slot))) {
+      auto *interface = static_cast<const Interface *>(netif->state);
+      base::logInfo("%s has %s.", interface ? interface->name().c_str() : "An interface",
+                    text(*netif_ip6_addr(netif, slot)).c_str());
+    }
+  }
+
+  if (theStack) {
+    theStack->changed();
+  }
+}
+} // namespace
+
 Stack::Stack(base::Executor &executor)
     : executor_(executor), timer_(base::Timer::create()), changes_(executor) {
   lwip_init();
+  theStack = this;
+  netif_add_ext_callback(&netifChanges, netifChanged);
 
-  icmp_ = raw_new(IP_PROTO_ICMP);
-  if (!icmp_) {
+  icmp_ = raw_new_ip_type(IPADDR_TYPE_V4, IP_PROTO_ICMP);
+  icmp6_ = raw_new_ip_type(IPADDR_TYPE_V6, IP6_NEXTH_ICMP6);
+  if (!icmp_ || !icmp6_) {
     throw std::bad_alloc();
   }
   raw_recv(icmp_, receivedIcmp, this);
+  raw_recv(icmp6_, receivedIcmp6, this);
+
+  // ICMPv6's checksum covers a pseudo-header only the IP layer knows, so lwIP fills it in.
+  icmp6_->chksum_reqd = 1;
+  icmp6_->chksum_offset = 2;
   echoIdentifier_ = static_cast<uint16_t>(desktopLwipRandom());
 
   executor_.spawn(timers());
@@ -185,8 +248,9 @@ base::Task Stack::timers() {
   }
 }
 
-base::Async<SystemCallError> Stack::echo(const ip4_addr_t &destination, uint64_t timeout,
+base::Async<SystemCallError> Stack::echo(const ip_addr_t &destination, uint64_t timeout,
                                          uint64_t &roundTrip) {
+  auto version6 = IP_IS_V6_VAL(destination);
   auto packet = pbuf_alloc(PBUF_IP, sizeof(icmp_echo_hdr) + kEchoPayload, PBUF_RAM);
   if (!packet) {
     co_return SystemCallError::kNoMemory;
@@ -196,7 +260,7 @@ base::Async<SystemCallError> Stack::echo(const ip4_addr_t &destination, uint64_t
   record->sequence = ++echoSequence_;
 
   auto header = static_cast<icmp_echo_hdr *>(packet->payload);
-  header->type = ICMP_ECHO;
+  header->type = version6 ? ICMP6_TYPE_EREQ : ICMP_ECHO;
   header->code = 0;
   header->chksum = 0;
   header->id = lwip_htons(echoIdentifier_);
@@ -205,12 +269,12 @@ base::Async<SystemCallError> Stack::echo(const ip4_addr_t &destination, uint64_t
   for (size_t index = 0; index < kEchoPayload; ++index) {
     payload[index] = static_cast<uint8_t>(index);
   }
-  header->chksum = inet_chksum(header, packet->len);
+  if (!version6) {
+    header->chksum = inet_chksum(header, packet->len);
+  }
 
-  ip_addr_t to;
-  ip_addr_copy_from_ip4(to, destination);
   record->sent = microseconds();
-  auto sent = raw_sendto(icmp_, packet, &to);
+  auto sent = raw_sendto(version6 ? icmp6_ : icmp_, packet, &destination);
   pbuf_free(packet);
   poke();
 

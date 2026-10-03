@@ -196,6 +196,43 @@ base::Task readMountsFrom(base::Executor &executor, rpc::Stats::Client &stats,
   executor.stop();
 }
 
+base::Task readNetworkFrom(base::Executor &executor, rpc::Stats::Client &stats, Network &into,
+                           bool &ok) {
+  auto answer = co_await stats.networkRequest().send();
+  if (!answer.ok()) {
+    base::logError("Reading the network counters failed with %ld.",
+                   static_cast<long>(answer.status()));
+    executor.stop();
+    co_return;
+  }
+
+  for (auto entry : answer.results().getInterfaces()) {
+    into.interfaces.push_back({
+        .name = entry.getName().cStr(),
+        .receivedFrames = entry.getReceivedFrames(),
+        .receivedBytes = entry.getReceivedBytes(),
+        .receiveDrops = entry.getReceiveDrops(),
+        .sentFrames = entry.getSentFrames(),
+        .sentBytes = entry.getSentBytes(),
+        .sendDrops = entry.getSendDrops(),
+    });
+  }
+
+  for (auto entry : answer.results().getProtocols()) {
+    into.protocols.push_back({
+        .name = entry.getName().cStr(),
+        .sent = entry.getSent(),
+        .received = entry.getReceived(),
+        .forwarded = entry.getForwarded(),
+        .dropped = entry.getDropped(),
+        .errors = entry.getErrors(),
+    });
+  }
+
+  ok = true;
+  executor.stop();
+}
+
 base::Task readDevicesFrom(base::Executor &executor, rpc::Stats::Client &stats,
                            std::vector<Device> &into, std::string deviceClass, bool &ok) {
   auto request = stats.devicesRequest();
@@ -512,6 +549,19 @@ bool readSpace(const char *target, Space &into) {
   return ok;
 }
 
+bool readNetwork(Network &into) {
+  auto *stats = connection().client();
+  if (!stats) {
+    return false;
+  }
+
+  auto ok = false;
+  auto &executor = connection().executor();
+  executor.spawn(readNetworkFrom(executor, *stats, into, ok));
+  executor.run();
+  return ok;
+}
+
 bool read(Snapshot &into, const Wanted &wanted) {
   auto ok = true;
 
@@ -539,6 +589,10 @@ bool read(Snapshot &into, const Wanted &wanted) {
 
   if (wanted.allocator) {
     ok = readAllocator(into.allocator) && ok;
+  }
+
+  if (wanted.network) {
+    ok = readNetwork(into.network) && ok;
   }
 
   return ok;

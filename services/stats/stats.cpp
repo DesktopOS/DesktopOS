@@ -19,6 +19,8 @@
 #include <device.rpc.h>
 #include <exception>
 #include <memory>
+#include <network.capnp.h>
+#include <network.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <stats.capnp.h>
@@ -440,7 +442,71 @@ public:
     co_return;
   }
 
+  base::rpc::Handled network(NetworkContext context) override {
+    auto *network = co_await reachNetwork();
+    if (!network) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto answer = co_await network->countersRequest().send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    auto interfaces = answer.results().getInterfaces();
+    auto intoInterfaces = context.results().initInterfaces(interfaces.size());
+    for (uint32_t index = 0; index < interfaces.size(); ++index) {
+      intoInterfaces[index].setName(interfaces[index].getName());
+      intoInterfaces[index].setReceivedFrames(interfaces[index].getReceivedFrames());
+      intoInterfaces[index].setReceivedBytes(interfaces[index].getReceivedBytes());
+      intoInterfaces[index].setReceiveDrops(interfaces[index].getReceiveDrops());
+      intoInterfaces[index].setSentFrames(interfaces[index].getSentFrames());
+      intoInterfaces[index].setSentBytes(interfaces[index].getSentBytes());
+      intoInterfaces[index].setSendDrops(interfaces[index].getSendDrops());
+    }
+
+    auto protocols = answer.results().getProtocols();
+    auto intoProtocols = context.results().initProtocols(protocols.size());
+    for (uint32_t index = 0; index < protocols.size(); ++index) {
+      intoProtocols[index].setName(protocols[index].getName());
+      intoProtocols[index].setSent(protocols[index].getSent());
+      intoProtocols[index].setReceived(protocols[index].getReceived());
+      intoProtocols[index].setForwarded(protocols[index].getForwarded());
+      intoProtocols[index].setDropped(protocols[index].getDropped());
+      intoProtocols[index].setErrors(protocols[index].getErrors());
+    }
+
+    context.reply();
+    co_return;
+  }
+
 private:
+  // The network service connection, opened and kept like the namespace connection.
+  base::Async<rpc::Network::Client *> reachNetwork() {
+    if (networkReached_) {
+      co_return networkClient_.get();
+    }
+    networkReached_ = true;
+
+    auto request = registry_.openRequest();
+    request.setName("network");
+
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      base::logError("Could not reach the network service: %ld.",
+                     static_cast<long>(opened.status()));
+      co_return nullptr;
+    }
+
+    networkTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
+                                                            rpc::Network::kInterfaceId);
+    networkClient_ = std::make_unique<rpc::Network::Client>(*networkTransport_);
+    networkTransport_->start();
+    co_return networkClient_.get();
+  }
+
   // The Device Manager connection, opened and kept like the namespace connection.
   base::Async<rpc::DeviceRegistry::Client *> reachDevices() {
     if (devicesReached_) {
@@ -502,6 +568,10 @@ private:
   bool devicesReached_ = false;
   std::unique_ptr<base::rpc::Client> devicesTransport_;
   std::unique_ptr<rpc::DeviceRegistry::Client> devicesClient_;
+
+  bool networkReached_ = false;
+  std::unique_ptr<base::rpc::Client> networkTransport_;
+  std::unique_ptr<rpc::Network::Client> networkClient_;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {

@@ -23,7 +23,13 @@
 #define MEM_ALIGNMENT 8
 
 #define LWIP_IPV4 1
-#define LWIP_IPV6 0
+#define LWIP_IPV6 1
+#define LWIP_IPV6_AUTOCONFIG 1
+#define LWIP_IPV6_MLD 1
+
+// Reassembly otherwise keeps a pointer inside the 8-byte fragment header, which a 64-bit pointer
+// does not fit.
+#define IPV6_FRAG_COPYHEADER 1
 #define LWIP_ARP 1
 #define LWIP_ETHERNET 1
 #define LWIP_ICMP 1
@@ -58,5 +64,7 @@
 #define TCP_SND_QUEUELEN (4 * TCP_SND_BUF / TCP_MSS)
 #define MEMP_NUM_TCP_SEG TCP_SND_QUEUELEN
 
+// Protocol counters for Network.counters, 32 bits wide rather than 16. They still wrap.
 #define LWIP_STATS 1
+#define LWIP_STATS_LARGE 1
 #define LWIP_STATS_DISPLAY 0

@@ -1,7 +1,7 @@
 # System statistics
 
-The Stats service combines kernel accounting with information from VFS, Volumes and
-the Device Manager. The synchronous client is in `library/base-cpp/stats.cpp`;
+The Stats service combines kernel accounting with information from VFS, Volumes,
+the Device Manager and the network service. The synchronous client is in `library/base-cpp/stats.cpp`;
 `apps/stats` contains `ps`, `top`, `free`, `uptime`, `sysctl`, `mount`, `lsdev` and
 `df`. The service reuses connections but does not cache query results.
 
@@ -95,6 +95,22 @@ wrapper uses `statvfs` as well.
 Free blocks are not a promise about writable file bytes. Copy-on-write metadata
 needs additional blocks, and deleting files does not free blocks retained by a
 snapshot. `df -v` explains this distinction. See [storage.md](storage.md).
+
+## Network
+
+`Stats.network` relays the [network service](network.md#the-network-service)'s
+counters. Each device interface reports frames and bytes received and sent, and
+drops: received frames its stack refused, and outgoing frames with no transmit
+buffer to hand. These count from when the service created the interface, so they
+restart when an interface is disabled and enabled again. Each protocol (`arp`,
+`ipv4`, `icmp`, `udp`, `tcp`, `ipv6`, `icmpv6`, `nd`) reports packets sent,
+received, forwarded and dropped, and errors, from lwIP's own counters, which are
+32 bits wide and wrap. Loopback traffic counts toward the protocols but not as an
+interface.
+
+`sysctl` names interfaces by position, `net.interface.N.received.bytes`, and
+protocols by name, `net.tcp.errors`. The `net` tool reads configuration from the
+network service directly rather than through Stats.
 
 Stats has no subscription API. Refreshing clients own their timers; device and
 volume membership watches remain in the services that maintain those collections.

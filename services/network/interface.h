@@ -87,6 +87,17 @@ public:
     return configuration_.dns.empty() ? dnsServers_ : configuration_.dns;
   }
 
+  // What the interface has moved since it was created.
+  struct Counters {
+    uint64_t receivedFrames = 0;
+    uint64_t receivedBytes = 0;
+    uint64_t receiveDrops = 0;
+    uint64_t sentFrames = 0;
+    uint64_t sentBytes = 0;
+    uint64_t sendDrops = 0;
+  };
+  const Counters &counters() const { return counters_; }
+
   // From the DHCP option hook.
   void dhcpOption(uint8_t option, uint8_t length, pbuf *packet, uint16_t offset);
 
@@ -163,6 +174,7 @@ private:
   // Coroutines of this interface still running, which keep it from being destroyed.
   uint32_t running_ = 0;
 
+  Counters counters_;
   std::vector<ip4_addr_t> offeredDns_;
   std::vector<ip4_addr_t> dnsServers_;
 };

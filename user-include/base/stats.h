@@ -170,6 +170,37 @@ struct Allocator {
   uint64_t magazinePages = 0;
 };
 
+// One network interface's traffic since the network service created it.
+struct NetworkInterface {
+  // The device's name: "ethernet/0".
+  std::string name;
+  uint64_t receivedFrames = 0;
+  uint64_t receivedBytes = 0;
+
+  // Frames the network service discarded: received ones its stack refused, and outgoing ones with
+  // no transmit buffer to hand.
+  uint64_t receiveDrops = 0;
+  uint64_t sentFrames = 0;
+  uint64_t sentBytes = 0;
+  uint64_t sendDrops = 0;
+};
+
+// One protocol's packets across every interface: "arp", "ipv4", "icmp", "udp", "tcp", "ipv6",
+// "icmpv6" or "nd". The service counts in 32 bits, so these wrap.
+struct NetworkProtocol {
+  std::string name;
+  uint64_t sent = 0;
+  uint64_t received = 0;
+  uint64_t forwarded = 0;
+  uint64_t dropped = 0;
+  uint64_t errors = 0;
+};
+
+struct Network {
+  std::vector<NetworkInterface> interfaces;
+  std::vector<NetworkProtocol> protocols;
+};
+
 // Everything one screen needs, read as close together in time as separate calls allow.
 //
 // One struct rather than several calls because most callers want more than one part, and all want
@@ -181,6 +212,7 @@ struct Snapshot {
   std::vector<Mount> mounts;
   std::vector<Device> devices;
   Allocator allocator;
+  Network network;
   uint64_t upMicroseconds = 0;
 };
 
@@ -194,6 +226,7 @@ Export bool readMounts(std::vector<Mount> &into);
 // Every device, or every device of one class. An empty class means all.
 Export bool readDevices(std::vector<Device> &into, const char *deviceClass = "");
 Export bool readAllocator(Allocator &into);
+Export bool readNetwork(Network &into);
 
 // The threads of one process. False if no live process has that ID, including one that exited since
 // it was listed.
@@ -212,6 +245,7 @@ struct Wanted {
   bool mounts = true;
   bool devices = true;
   bool allocator = true;
+  bool network = true;
 };
 
 Export bool read(Snapshot &into, const Wanted &wanted = {});

@@ -17,8 +17,8 @@
 struct raw_pcb;
 struct pbuf;
 struct netif;
-struct ip4_addr;
-typedef struct ip4_addr ip4_addr_t;
+struct ip_addr;
+typedef struct ip_addr ip_addr_t;
 
 namespace desktop::network {
 
@@ -70,12 +70,12 @@ public:
 
   struct Echo;
 
-  // Sends an ICMP echo request and waits up to `timeout` microseconds for its reply. kNotFound when
-  // no interface reaches the destination.
-  base::Async<SystemCallError> echo(const ip4_addr_t &destination, uint64_t timeout,
+  // Sends an ICMP or ICMPv6 echo request and waits up to `timeout` microseconds for its reply.
+  // kNotFound when no interface reaches the destination.
+  base::Async<SystemCallError> echo(const ip_addr_t &destination, uint64_t timeout,
                                     uint64_t &roundTrip);
 
-  // Called by the ICMP receive callback with an echo reply's identifier and sequence. True if it
+  // Called by the receive callbacks with an echo reply's identifier and sequence. True if it
   // answered an outstanding echo.
   bool answer(uint16_t identifier, uint16_t sequence);
 
@@ -88,6 +88,7 @@ private:
   uint64_t generation_ = 1;
 
   raw_pcb *icmp_ = nullptr;
+  raw_pcb *icmp6_ = nullptr;
   uint16_t echoIdentifier_ = 0;
   uint16_t echoSequence_ = 0;
   std::vector<std::shared_ptr<Echo>> echoes_;

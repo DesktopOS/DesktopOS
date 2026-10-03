@@ -32,6 +32,12 @@ namespace {
 constexpr uint8_t kGateway[4] = {10, 0, 2, 2};
 constexpr uint8_t kGuest[4] = {10, 0, 2, 15};
 
+// Its IPv6 side: the prefix its router advertises, the router's address in it, and the prefix every
+// link-local address has.
+constexpr uint8_t kSitePrefix[8] = {0xfe, 0xc0, 0, 0, 0, 0, 0, 0};
+constexpr uint8_t kRouter6[16] = {0xfe, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 2};
+constexpr uint8_t kLinkLocalPrefix[8] = {0xfe, 0x80, 0, 0, 0, 0, 0, 0};
+
 constexpr uint16_t kTypeArp = 0x0806;
 constexpr uint16_t kArpRequest = 1;
 constexpr uint16_t kArpReply = 2;
@@ -496,6 +502,26 @@ base::Task exerciseService(Test &test) {
       return false;
     });
     test.check(leased, "no interface was leased 10.0.2.15/24");
+
+    // IPv6 configures itself: a link-local address, then one in the prefix QEMU advertises.
+    auto autoconfigured = co_await waitForConfiguration(network, [&](auto configuration) {
+      auto linkLocal = false;
+      auto advertised = false;
+      for (auto interface : configuration.getInterfaces()) {
+        for (auto address : interface.getAddresses()) {
+          auto bytes = address.getAddress();
+          if (!bytes.isIpv6() || bytes.getIpv6().size() != 16 || address.getPrefixLength() != 64) {
+            continue;
+          }
+          linkLocal |= !memcmp(bytes.getIpv6().begin(), kLinkLocalPrefix, 8) &&
+                       address.getOrigin() == ::Network::Origin::LINK_LOCAL;
+          advertised |= !memcmp(bytes.getIpv6().begin(), kSitePrefix, 8) &&
+                        address.getOrigin() == ::Network::Origin::AUTOCONFIGURED;
+        }
+      }
+      return linkLocal && advertised;
+    });
+    test.check(autoconfigured, "no link-local and autoconfigured fec0::/64 addresses");
   }
 
   auto now = network.configurationRequest();
@@ -547,6 +573,12 @@ base::Task exerciseService(Test &test) {
              "echo with no time to wait accepted");
   if (required) {
     test.check((co_await echo(kGateway, 5000)).ok(), "echo to 10.0.2.2 was not answered");
+
+    auto echo6 = network.echoRequest();
+    auto bytes = echo6.initDestination().initIpv6(16);
+    memcpy(bytes.begin(), kRouter6, 16);
+    echo6.setTimeoutMilliseconds(5000);
+    test.check((co_await echo6.send()).ok(), "echo to fec0::2 was not answered");
 
     // The same address set statically, with a DNS server of the settings' own in place of DHCP's,
     // then DHCP again.

@@ -25,6 +25,8 @@
 #include <lwip/dhcp.h>
 #include <lwip/ip4_addr.h>
 #include <lwip/netif.h>
+#include <lwip/priv/nd6_priv.h>
+#include <lwip/stats.h>
 #include <memory>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -46,6 +48,15 @@ unsigned prefixLength(const ip4_addr_t &mask) { return __builtin_popcount(mask.a
 void setAddress(::Network::Address::Builder builder, const ip4_addr_t &address) {
   auto bytes = builder.initIpv4(4);
   memcpy(bytes.begin(), &address.addr, 4);
+}
+
+void setAddress(::Network::Address::Builder builder, const ip_addr_t &address) {
+  if (IP_IS_V6_VAL(address)) {
+    auto bytes = builder.initIpv6(16);
+    memcpy(bytes.begin(), ip_2_ip6(&address)->addr, 16);
+  } else {
+    setAddress(builder, *ip_2_ip4(&address));
+  }
 }
 
 // Parses "a.b.c.d/length". False if it is not one.
@@ -131,6 +142,8 @@ public:
       (void)co_await addMissing();
     }
   }
+
+  const std::vector<std::unique_ptr<Interface>> &all() const { return interfaces_; }
 
   // The interface an lwIP netif belongs to, or null for loopback.
   const Interface *of(const netif *netif) const {
@@ -307,14 +320,26 @@ public:
     Active call(*this);
     auto destination = context.params().getDestination();
     auto milliseconds = context.params().getTimeoutMilliseconds();
-    if (!destination.isIpv4() || destination.getIpv4().size() != 4 || !milliseconds ||
-        milliseconds > kMaxEchoMilliseconds) {
-      context.fail(destination.isIpv6() ? SystemCallError::kNoCall : SystemCallError::kInvalid);
+    ip_addr_t address{};
+    auto valid = milliseconds && milliseconds <= kMaxEchoMilliseconds;
+    if (destination.isIpv4() && destination.getIpv4().size() == 4) {
+      IP_SET_TYPE_VAL(address, IPADDR_TYPE_V4);
+      memcpy(&ip_2_ip4(&address)->addr, destination.getIpv4().begin(), 4);
+    } else if (destination.isIpv6() && destination.getIpv6().size() == 16) {
+      IP_SET_TYPE_VAL(address, IPADDR_TYPE_V6);
+      memcpy(ip_2_ip6(&address)->addr, destination.getIpv6().begin(), 16);
+      // A link-local address names a link only together with an interface, which Address has no
+      // way to say.
+      valid &= !ip6_addr_has_scope(ip_2_ip6(&address), IP6_UNKNOWN);
+    } else {
+      valid = false;
+    }
+
+    if (!valid) {
+      context.fail(SystemCallError::kInvalid);
       co_return;
     }
 
-    ip4_addr_t address;
-    memcpy(&address.addr, destination.getIpv4().begin(), 4);
     uint64_t roundTrip = 0;
     auto status = co_await stack_.echo(address, uint64_t{milliseconds} * 1000, roundTrip);
     if (status != SystemCallError::kSuccess) {
@@ -324,6 +349,47 @@ public:
 
     context.results().setRoundTripMicroseconds(roundTrip);
     context.reply();
+  }
+
+  base::rpc::Handled counters(CountersContext context) override {
+    std::vector<const Interface *> live;
+    for (const auto &interface : interfaces_.all()) {
+      if (interface->added()) {
+        live.push_back(interface.get());
+      }
+    }
+
+    auto interfaces = context.results().initInterfaces(static_cast<unsigned>(live.size()));
+    for (unsigned index = 0; index < interfaces.size(); ++index) {
+      const auto &counted = live[index]->counters();
+      interfaces[index].setName(live[index]->name());
+      interfaces[index].setReceivedFrames(counted.receivedFrames);
+      interfaces[index].setReceivedBytes(counted.receivedBytes);
+      interfaces[index].setReceiveDrops(counted.receiveDrops);
+      interfaces[index].setSentFrames(counted.sentFrames);
+      interfaces[index].setSentBytes(counted.sentBytes);
+      interfaces[index].setSendDrops(counted.sendDrops);
+    }
+
+    const std::pair<const char *, const stats_proto *> kProtocols[] = {
+        {"arp", &lwip_stats.etharp},   {"ipv4", &lwip_stats.ip}, {"icmp", &lwip_stats.icmp},
+        {"udp", &lwip_stats.udp},      {"tcp", &lwip_stats.tcp}, {"ipv6", &lwip_stats.ip6},
+        {"icmpv6", &lwip_stats.icmp6}, {"nd", &lwip_stats.nd6},
+    };
+    auto protocols = context.results().initProtocols(std::size(kProtocols));
+    for (unsigned index = 0; index < protocols.size(); ++index) {
+      const auto &counted = *kProtocols[index].second;
+      protocols[index].setName(kProtocols[index].first);
+      protocols[index].setSent(counted.xmit);
+      protocols[index].setReceived(counted.recv);
+      protocols[index].setForwarded(counted.fw);
+      protocols[index].setDropped(counted.drop);
+      protocols[index].setErrors(uint64_t{counted.chkerr} + counted.lenerr + counted.memerr +
+                                 counted.rterr + counted.proterr + counted.opterr + counted.err);
+    }
+
+    context.reply();
+    co_return;
   }
 
   static void disconnected(void *state) {
@@ -365,13 +431,27 @@ private:
       addDns(interfaces_.of(netif));
     }
 
+    struct Assigned {
+      ip_addr_t address;
+      unsigned prefixLength;
+      ::Network::Origin origin;
+    };
+    struct Routed {
+      ip_addr_t destination;
+      unsigned prefixLength;
+      bool direct;
+      ip_addr_t gateway;
+      std::string interface;
+    };
+    std::vector<Routed> routes;
+
     auto interfaces = results.initInterfaces(static_cast<unsigned>(netifs.size()));
-    size_t routeCount = 0;
     for (size_t index = 0; index < netifs.size(); ++index) {
       auto *netif = netifs[index];
       auto *interface = interfaces_.of(netif);
+      auto name = interface ? interface->name() : std::string("loopback");
       auto entry = interfaces[static_cast<unsigned>(index)];
-      entry.setName(interface ? interface->name() : "loopback");
+      entry.setName(name);
       entry.setMtu(netif->mtu);
       entry.setLink(netif_is_link_up(netif) ? ::Network::Link::UP : ::Network::Link::DOWN);
       if (interface) {
@@ -379,19 +459,82 @@ private:
         memcpy(hardware.begin(), netif->hwaddr, netif->hwaddr_len);
       }
 
+      std::vector<Assigned> assigned;
+
+      // IPv4: the address, its subnet, and the gateway when this is the default interface. That
+      // is all lwIP routes by.
       auto address = *netif_ip4_addr(netif);
-      auto assigned = !ip4_addr_isany_val(address);
-      auto addresses = entry.initAddresses(assigned ? 1 : 0);
-      if (assigned) {
-        setAddress(addresses[0].initAddress(), address);
-        addresses[0].setPrefixLength(static_cast<uint8_t>(prefixLength(*netif_ip4_netmask(netif))));
-        addresses[0].setOrigin(!interface                     ? ::Network::Origin::LOOPBACK
-                               : dhcp_supplied_address(netif) ? ::Network::Origin::DHCP
-                                                              : ::Network::Origin::STATIC);
-        ++routeCount;
+      if (!ip4_addr_isany_val(address)) {
+        auto length = prefixLength(*netif_ip4_netmask(netif));
+        ip_addr_t full;
+        ip_addr_copy_from_ip4(full, address);
+        assigned.push_back({full, length,
+                            !interface                     ? ::Network::Origin::LOOPBACK
+                            : dhcp_supplied_address(netif) ? ::Network::Origin::DHCP
+                                                           : ::Network::Origin::STATIC});
+
+        ip4_addr_t network;
+        ip4_addr_get_network(&network, &address, netif_ip4_netmask(netif));
+        Routed route{};
+        ip_addr_copy_from_ip4(route.destination, network);
+        route.prefixLength = length;
+        route.direct = true;
+        route.interface = name;
+        routes.push_back(route);
+
         if (netif == netif_default && !ip4_addr_isany_val(*netif_ip4_gw(netif))) {
-          ++routeCount;
+          Routed gateway{};
+          ip_addr_copy_from_ip4(gateway.destination, *IP4_ADDR_ANY4);
+          ip_addr_copy_from_ip4(gateway.gateway, *netif_ip4_gw(netif));
+          gateway.interface = name;
+          routes.push_back(gateway);
         }
+      }
+
+      // IPv6: every valid address, which lwIP keeps in /64 prefixes, the prefixes routers
+      // advertised as on this link, and the routers themselves.
+      for (int slot = 0; slot < LWIP_IPV6_NUM_ADDRESSES; ++slot) {
+        if (!ip6_addr_isvalid(netif_ip6_addr_state(netif, slot))) {
+          continue;
+        }
+
+        ip_addr_t full;
+        ip_addr_copy_from_ip6_packed(full, *netif_ip6_addr(netif, slot));
+        auto linkLocal = ip6_addr_islinklocal(netif_ip6_addr(netif, slot));
+        auto loopback = ip6_addr_isloopback(netif_ip6_addr(netif, slot));
+        assigned.push_back({full, loopback ? 128u : 64u,
+                            loopback    ? ::Network::Origin::LOOPBACK
+                            : linkLocal ? ::Network::Origin::LINK_LOCAL
+                                        : ::Network::Origin::AUTOCONFIGURED});
+      }
+
+      for (int slot = 0; slot < LWIP_ND6_NUM_PREFIXES; ++slot) {
+        if (prefix_list[slot].netif == netif && prefix_list[slot].invalidation_timer) {
+          Routed route{};
+          ip_addr_copy_from_ip6(route.destination, prefix_list[slot].prefix);
+          route.prefixLength = 64;
+          route.direct = true;
+          route.interface = name;
+          routes.push_back(route);
+        }
+      }
+
+      for (int slot = 0; slot < LWIP_ND6_NUM_ROUTERS; ++slot) {
+        auto *router = default_router_list[slot].neighbor_entry;
+        if (router && router->netif == netif && default_router_list[slot].invalidation_timer) {
+          Routed route{};
+          ip_addr_copy_from_ip6(route.destination, *IP6_ADDR_ANY6);
+          ip_addr_copy_from_ip6(route.gateway, router->next_hop_address);
+          route.interface = name;
+          routes.push_back(route);
+        }
+      }
+
+      auto addresses = entry.initAddresses(static_cast<unsigned>(assigned.size()));
+      for (unsigned slot = 0; slot < addresses.size(); ++slot) {
+        setAddress(addresses[slot].initAddress(), assigned[slot].address);
+        addresses[slot].setPrefixLength(static_cast<uint8_t>(assigned[slot].prefixLength));
+        addresses[slot].setOrigin(assigned[slot].origin);
       }
 
       auto servers = entry.initDnsServers(
@@ -401,32 +544,17 @@ private:
       }
     }
 
-    // What lwIP routes by: each interface's own subnet, then the default interface's gateway.
-    auto routes = results.initRoutes(static_cast<unsigned>(routeCount));
-    unsigned route = 0;
-    for (auto *netif : netifs) {
-      auto address = *netif_ip4_addr(netif);
-      if (ip4_addr_isany_val(address)) {
-        continue;
+    auto routeList = results.initRoutes(static_cast<unsigned>(routes.size()));
+    for (unsigned index = 0; index < routeList.size(); ++index) {
+      const auto &route = routes[index];
+      setAddress(routeList[index].initDestination(), route.destination);
+      routeList[index].setPrefixLength(static_cast<uint8_t>(route.prefixLength));
+      if (route.direct) {
+        routeList[index].setDirect();
+      } else {
+        setAddress(routeList[index].initGateway(), route.gateway);
       }
-
-      auto *interface = interfaces_.of(netif);
-      auto name = interface ? interface->name() : std::string("loopback");
-      ip4_addr_t network;
-      ip4_addr_get_network(&network, &address, netif_ip4_netmask(netif));
-      setAddress(routes[route].initDestination(), network);
-      routes[route].setPrefixLength(static_cast<uint8_t>(prefixLength(*netif_ip4_netmask(netif))));
-      routes[route].setDirect();
-      routes[route].setInterface(name);
-      ++route;
-
-      if (netif == netif_default && !ip4_addr_isany_val(*netif_ip4_gw(netif))) {
-        setAddress(routes[route].initDestination(), *IP4_ADDR_ANY4);
-        routes[route].setPrefixLength(0);
-        setAddress(routes[route].initGateway(), *netif_ip4_gw(netif));
-        routes[route].setInterface(name);
-        ++route;
-      }
+      routeList[index].setInterface(route.interface);
     }
 
     auto servers = results.initDnsServers(static_cast<unsigned>(dns.size()));

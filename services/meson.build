@@ -160,7 +160,7 @@ program_schemas += {
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'block', 'service_registry', 'logger'],
-  'Stats': ['stats', 'vfs', 'device', 'service_registry', 'logger'],
+  'Stats': ['stats', 'vfs', 'device', 'network', 'service_registry', 'logger'],
 }
 
 # The icon names for the frame pictures and the pointer; see icons/meson.build.
@@ -542,6 +542,14 @@ lwip_sources = files(
   lwip_root / 'src' / 'core' / 'ipv4' / 'ip4.c',
   lwip_root / 'src' / 'core' / 'ipv4' / 'ip4_addr.c',
   lwip_root / 'src' / 'core' / 'ipv4' / 'ip4_frag.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'ethip6.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'icmp6.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'inet6.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'ip6.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'ip6_addr.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'ip6_frag.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'mld6.c',
+  lwip_root / 'src' / 'core' / 'ipv6' / 'nd6.c',
   lwip_root / 'src' / 'netif' / 'ethernet.c',
 )
 lwip_include = [

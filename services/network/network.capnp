@@ -57,6 +57,30 @@ interface Network {
     interface @4 :Text;
   }
 
+  # Frames each device interface moved, counted by the service. Drops are frames the service had to
+  # discard: received ones lwIP refused, and sent ones with no transmit buffer to hand.
+  struct InterfaceCounters {
+    name @0 :Text;
+    receivedFrames @1 :UInt64;
+    receivedBytes @2 :UInt64;
+    receiveDrops @3 :UInt64;
+    sentFrames @4 :UInt64;
+    sentBytes @5 :UInt64;
+    sendDrops @6 :UInt64;
+  }
+
+  # One protocol's packets, as lwIP counts them across every interface, in 32-bit counters that
+  # wrap. `errors` sums checksum, length, memory, routing, protocol and option errors.
+  struct ProtocolCounters {
+    # "arp", "ipv4", "icmp", "udp", "tcp", "ipv6", "icmpv6" or "nd".
+    name @0 :Text;
+    sent @1 :UInt64;
+    received @2 :UInt64;
+    forwarded @3 :UInt64;
+    dropped @4 :UInt64;
+    errors @5 :UInt64;
+  }
+
   # Every interface, the routes they imply and the DNS servers to ask, in preference order.
   # Generations start at 1; 0 reads now. A matching generation waits for a change. One outstanding
   # wait per connection.
@@ -64,7 +88,12 @@ interface Network {
     -> (generation :UInt64, interfaces :List(Interface), routes :List(Route),
         dnsServers :List(Address));
 
-  # Sends an ICMP echo request from the service and waits for the reply. kTimedOut if none came,
-  # kNotFound if no route reaches the destination.
+  # Sends an ICMP or ICMPv6 echo request from the service and waits for the reply. kTimedOut if
+  # none came, kNotFound if no route reaches the destination, kInvalid for a link-local IPv6
+  # destination, since an Address names no interface.
   echo @1 (destination :Address, timeoutMilliseconds :UInt32) -> (roundTripMicroseconds :UInt64);
+
+  # Device interfaces' counters since each interface was created, and protocols' since the service
+  # started. Loopback is not counted as an interface.
+  counters @2 () -> (interfaces :List(InterfaceCounters), protocols :List(ProtocolCounters));
 }

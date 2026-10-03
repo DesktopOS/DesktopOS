@@ -46,6 +46,10 @@ interface Stats {
   # Read the note on SpaceInfo before printing a percentage. kNotFound if nothing is mounted at
   # `target`; kNoCall if the format cannot report it.
   space @7 (target :Text) -> (space :SpaceInfo);
+
+  # What each network interface and protocol has carried. Relayed from the network service, which
+  # counts them; see services/network.md.
+  network @8 () -> (interfaces :List(NetworkInterfaceInfo), protocols :List(NetworkProtocolInfo));
 }
 
 # Remaining memory, in pages of pageSize, as the kernel counts them.
@@ -279,4 +283,31 @@ struct SpaceInfo {
   # Objects in use, or zero for formats that do not count them. FAT has no file table (a directory
   # is a chain of records like any file), so counting would mean walking the whole tree.
   files @3 :UInt64;
+}
+
+# One network interface's counters, as services/network/network.capnp reports them, redefined for
+# the reason MountInfo is.
+struct NetworkInterfaceInfo {
+  # The device's name: "ethernet/0".
+  name @0 :Text;
+  receivedFrames @1 :UInt64;
+  receivedBytes @2 :UInt64;
+
+  # Frames the network service discarded: received ones its stack refused, and outgoing ones with no
+  # transmit buffer to hand.
+  receiveDrops @3 :UInt64;
+  sentFrames @4 :UInt64;
+  sentBytes @5 :UInt64;
+  sendDrops @6 :UInt64;
+}
+
+# One protocol's packets across every interface: "arp", "ipv4", "icmp", "udp", "tcp", "ipv6",
+# "icmpv6" or "nd". The service's counters are 32 bits wide and wrap.
+struct NetworkProtocolInfo {
+  name @0 :Text;
+  sent @1 :UInt64;
+  received @2 :UInt64;
+  forwarded @3 :UInt64;
+  dropped @4 :UInt64;
+  errors @5 :UInt64;
 }

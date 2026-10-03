@@ -305,6 +305,11 @@ program_sources += {'battery': files('power/battery.cpp')}
 program_schemas += {'battery': ['power', 'service_registry', 'console', 'logger']}
 app_programs += ['battery']
 
+# What the network service has configured, and echo requests through it; see services/network.md.
+program_sources += {'net': files('network/net.cpp')}
+program_schemas += {'net': ['network', 'service_registry', 'console', 'logger']}
+app_programs += ['net']
+
 # Copies the running build onto a disk it can boot from. Named sysinstall because toybox provides
 # install. It reads the seal from a boot archive, hence the archive reader.
 program_sources += {'sysinstall': files('install/sysinstall.cpp') + boot_archive_source}

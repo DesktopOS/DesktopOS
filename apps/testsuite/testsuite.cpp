@@ -6563,6 +6563,61 @@ static int usePython() {
 // toybox commands. This covers what the host test cannot: that each program links, starts, reaches
 // the service and prints what was asked. Output is not compared exactly, since the figures come
 // from a running machine, so the checks target the stable parts.
+// The network utilities, run after useNetwork has seen the lease: net's summary and ping, and the
+// counters sysctl reads through the Stats service. Failures are logged rather than debugf'd, as in
+// usePython, so a headless run says which.
+static int useNetworkUtilities() {
+  int failures = 0;
+  long code = 0;
+  auto required = desktop::base::commandLineOption("nettest") == "required";
+
+  auto expect = [&](const std::vector<std::string> &command, long wanted,
+                    std::initializer_list<const char *> parts) {
+    code = -1;
+    auto output = runToybox(command, code, failures);
+    if (code != wanted) {
+      desktop::base::logError("%s exited %ld, wanted %ld: %s", command.front().c_str(), code,
+                              wanted, output.c_str());
+      ++failures;
+    }
+
+    for (const auto *part : parts) {
+      if (output.find(part) == std::string::npos) {
+        desktop::base::logError("%s printed no \"%s\": %s", command.front().c_str(), part,
+                                output.c_str());
+        ++failures;
+      }
+    }
+
+    return output;
+  };
+
+  expect({"net"}, 0, {"loopback", "127.0.0.1/8  loopback", "Routes", "DNS servers"});
+  expect({"net", "ping", "127.0.0.1", "-c", "1"}, 0, {"1 sent, 1 answered"});
+  expect({"net", "--bogus"}, 1, {"usage"});
+  expect({"net", "ping", "not-an-address"}, 1, {"not an IPv4 or IPv6 address"});
+  expect({"net", "ping", "192.0.2.1", "-c", "1"}, 1, {"1 sent, 0 answered"});
+
+  // useNetwork pinged, so ICMP has sent something.
+  auto sent = expect({"sysctl", "-n", "net.icmp.sent"}, 0, {});
+  if (strtoull(sent.c_str(), nullptr, 10) == 0) {
+    desktop::base::logError("sysctl reported no ICMP sent: %s", sent.c_str());
+    ++failures;
+  }
+
+  if (required) {
+    expect({"net"}, 0, {"ethernet/0", "10.0.2.15/24  dhcp", "0.0.0.0/0  via 10.0.2.2", "10.0.2.3"});
+    expect({"sysctl", "-n", "net.interface.0.name"}, 0, {"ethernet/0"});
+    auto received = expect({"sysctl", "-n", "net.interface.0.received.frames"}, 0, {});
+    if (strtoull(received.c_str(), nullptr, 10) == 0) {
+      desktop::base::logError("sysctl reported no frames received: %s", received.c_str());
+      ++failures;
+    }
+  }
+
+  return failures;
+}
+
 static int useStatsUtilities() {
   int failures = 0;
   long code = 0;
@@ -18262,6 +18317,7 @@ static int useUsbHotplug() {
 int useAudio();
 int useEthernet();
 int useNetwork();
+static int useNetworkUtilities();
 
 static int finishSuite();
 
@@ -18654,6 +18710,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNetwork", useNetwork)) {
+    return result;
+  }
+
+  if (auto result = runTest("useNetworkUtilities", useNetworkUtilities)) {
     return result;
   }
 

@@ -143,6 +143,8 @@ constexpr Named kNames[] = {
     {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
     {"mount.count", [](const Snapshot &from) { return decimal(from.mounts.size()); }},
     {"device.count", [](const Snapshot &from) { return decimal(from.devices.size()); }},
+    {"net.interface.count",
+     [](const Snapshot &from) { return decimal(from.network.interfaces.size()); }},
     {"allocator.pagesize", [](const Snapshot &from) { return decimal(from.allocator.pageSize); }},
     {"allocator.regions",
      [](const Snapshot &from) { return decimal(from.allocator.regions.size()); }},
@@ -212,6 +214,36 @@ constexpr NamedProcess kProcessNames[] = {
     {"resident", [](const Process &of, uint64_t page) { return decimal(of.residentPages * page); }},
     {"private", [](const Process &of, uint64_t page) { return decimal(of.privatePages * page); }},
     {"tables", [](const Process &of, uint64_t page) { return decimal(of.tablePages * page); }},
+};
+
+struct NamedInterface {
+  const char *name;
+  std::string (*read)(const NetworkInterface &of);
+};
+
+constexpr NamedInterface kInterfaceNames[] = {
+    {"name", [](const NetworkInterface &of) { return of.name; }},
+    {"received.frames", [](const NetworkInterface &of) { return decimal(of.receivedFrames); }},
+    {"received.bytes", [](const NetworkInterface &of) { return decimal(of.receivedBytes); }},
+    {"received.drops", [](const NetworkInterface &of) { return decimal(of.receiveDrops); }},
+    {"sent.frames", [](const NetworkInterface &of) { return decimal(of.sentFrames); }},
+    {"sent.bytes", [](const NetworkInterface &of) { return decimal(of.sentBytes); }},
+    {"sent.drops", [](const NetworkInterface &of) { return decimal(of.sendDrops); }},
+};
+
+// A protocol is named by what it is rather than its position, since the set is fixed by the service
+// and a script asking for TCP's errors should not depend on the order: `net.tcp.errors`.
+struct NamedProtocol {
+  const char *name;
+  std::string (*read)(const NetworkProtocol &of);
+};
+
+constexpr NamedProtocol kProtocolNames[] = {
+    {"sent", [](const NetworkProtocol &of) { return decimal(of.sent); }},
+    {"received", [](const NetworkProtocol &of) { return decimal(of.received); }},
+    {"forwarded", [](const NetworkProtocol &of) { return decimal(of.forwarded); }},
+    {"dropped", [](const NetworkProtocol &of) { return decimal(of.dropped); }},
+    {"errors", [](const NetworkProtocol &of) { return decimal(of.errors); }},
 };
 
 struct NamedMount {
@@ -430,14 +462,16 @@ Wanted wantedFor(const char *name) {
                    .processes = false,
                    .mounts = false,
                    .devices = false,
-                   .allocator = false};
+                   .allocator = false,
+                   .network = false};
   if (!name || !*name) {
     return {.memory = true,
             .processors = true,
             .processes = true,
             .mounts = true,
             .devices = true,
-            .allocator = true};
+            .allocator = true,
+            .network = true};
   }
 
   auto group = firstComponent(name);
@@ -451,6 +485,8 @@ Wanted wantedFor(const char *name) {
     wanted.devices = true;
   } else if (group == "allocator") {
     wanted.allocator = true;
+  } else if (group == "net") {
+    wanted.network = true;
   } else if ((group == "cpu") || (group == "machine")) {
     // One branch for both, since the uptime comes with the processor statistics.
     wanted.processors = true;
@@ -541,6 +577,30 @@ bool namedValue(const Snapshot &from, const char *name, std::string &into) {
     return false;
   }
 
+  if (indexedName(name, "net.interface", index, rest)) {
+    if (index >= from.network.interfaces.size()) {
+      return false;
+    }
+
+    for (const auto &named : kInterfaceNames) {
+      if (rest == named.name) {
+        into = named.read(from.network.interfaces[index]);
+        return true;
+      }
+    }
+
+    return false;
+  }
+
+  for (const auto &protocol : from.network.protocols) {
+    for (const auto &named : kProtocolNames) {
+      if (name == "net." + protocol.name + "." + named.name) {
+        into = named.read(protocol);
+        return true;
+      }
+    }
+  }
+
   if (indexedName(name, "allocator.region", index, rest)) {
     if (index >= from.allocator.regions.size()) {
       return false;
@@ -613,6 +673,24 @@ void eachNamedValue(const Snapshot &from, const char *prefix,
       auto name = "allocator.region." + decimal(index) + "." + named.name;
       if (underPrefix(name, prefix)) {
         to(name, named.read(from.allocator.regions[index], from.allocator.pageSize));
+      }
+    }
+  }
+
+  for (size_t index = 0; index < from.network.interfaces.size(); ++index) {
+    for (const auto &named : kInterfaceNames) {
+      auto name = "net.interface." + decimal(index) + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(from.network.interfaces[index]));
+      }
+    }
+  }
+
+  for (const auto &protocol : from.network.protocols) {
+    for (const auto &named : kProtocolNames) {
+      auto name = "net." + protocol.name + "." + named.name;
+      if (underPrefix(name, prefix)) {
+        to(name, named.read(protocol));
       }
     }
   }

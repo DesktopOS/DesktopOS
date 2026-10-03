@@ -12,9 +12,9 @@
 #include <cstring>
 #include <lwip/dhcp.h>
 #include <lwip/etharp.h>
+#include <lwip/ethip6.h>
 #include <lwip/ip.h>
 #include <lwip/prot/dhcp.h>
-#include <lwip/stats.h>
 #include <netif/ethernet.h>
 
 namespace desktop::network {
@@ -128,6 +128,12 @@ base::Task Interface::run() {
   netif_set_status_callback(&netif_, changed);
   netif_set_link_callback(&netif_, changed);
   netif_set_up(&netif_);
+
+  // IPv6 needs no configuration: a link-local address from the hardware address, then whatever
+  // prefixes routers advertise.
+  netif_create_ip6_linklocal_address(&netif_, 1);
+  netif_set_ip6_autoconfig_enabled(&netif_, 1);
+
   // Differs from any configuration that asks for DHCP, so apply starts it.
   configuration_.dhcp = false;
   apply(configuration);
@@ -203,10 +209,11 @@ err_t Interface::initialize(netif *netif) {
   netif->hwaddr_len = sizeof(self.address_);
   memcpy(netif->hwaddr, self.address_, sizeof(self.address_));
   netif->mtu = static_cast<u16_t>(std::min<uint32_t>(self.mtu_, 0xffff));
-  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET | NETIF_FLAG_MLD6;
   netif->name[0] = 'e';
   netif->name[1] = 'n';
   netif->output = etharp_output;
+  netif->output_ip6 = ethip6_output;
   netif->linkoutput = linkOutput;
   return ERR_OK;
 }
@@ -217,7 +224,7 @@ err_t Interface::initialize(netif *netif) {
 err_t Interface::linkOutput(netif *netif, pbuf *packet) {
   auto &self = *static_cast<Interface *>(netif->state);
   if (self.finished_ || self.stash_.empty() || packet->tot_len > self.maxFrame_) {
-    LINK_STATS_INC(link.drop);
+    ++self.counters_.sendDrops;
     return ERR_MEM;
   }
 
@@ -226,7 +233,8 @@ err_t Interface::linkOutput(netif *netif, pbuf *packet) {
   pbuf_copy_partial(packet, self.pool_ + size_t{buffer} * self.stride_ + self.headroom_,
                     packet->tot_len, 0);
   self.outgoing_.emplace_back(buffer, packet->tot_len);
-  LINK_STATS_INC(link.xmit);
+  ++self.counters_.sentFrames;
+  self.counters_.sentBytes += packet->tot_len;
 
   if (!self.flushing_) {
     self.stack_.executor().spawn(self.flushTransmit());
@@ -309,8 +317,10 @@ base::Task Interface::receive() {
       auto packet =
           pbuf_alloced_custom(PBUF_RAW, length, PBUF_REF, &held.custom,
                               pool_ + size_t{buffer} * stride_ + frame.getOffset(), length);
-      LINK_STATS_INC(link.recv);
+      ++counters_.receivedFrames;
+      counters_.receivedBytes += length;
       if (netif_.input(packet, &netif_) != ERR_OK) {
+        ++counters_.receiveDrops;
         pbuf_free(packet);
       }
     }

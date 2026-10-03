@@ -83,6 +83,17 @@ Snapshot sample() {
        .label = "Data",
        .identifier = "desktopfs:0002"},
   };
+  from.network = {
+      .interfaces = {{.name = "ethernet/0",
+                      .receivedFrames = 12,
+                      .receivedBytes = 3400,
+                      .receiveDrops = 1,
+                      .sentFrames = 9,
+                      .sentBytes = 2100,
+                      .sendDrops = 0}},
+      .protocols = {{.name = "tcp", .sent = 5, .received = 7, .dropped = 2, .errors = 1},
+                    {.name = "udp", .sent = 3, .received = 4}},
+  };
   from.devices = {
       {.name = "block/0",
        .deviceClass = "block",
@@ -411,6 +422,36 @@ void checkMounts() {
   check("mount count value", value, "2");
 }
 
+void checkNetwork() {
+  auto from = sample();
+  std::string value;
+
+  check("an interface name", text::namedValue(from, "net.interface.0.name", value), true);
+  check("interface name value", value, "ethernet/0");
+  check("received bytes", text::namedValue(from, "net.interface.0.received.bytes", value), true);
+  check("received bytes value", value, "3400");
+  check("an interface past the end", text::namedValue(from, "net.interface.1.name", value), false);
+  check("the interface count", text::namedValue(from, "net.interface.count", value), true);
+  check("interface count value", value, "1");
+
+  // Protocols by name, not position.
+  check("TCP errors", text::namedValue(from, "net.tcp.errors", value), true);
+  check("TCP errors value", value, "1");
+  check("UDP received", text::namedValue(from, "net.udp.received", value), true);
+  check("UDP received value", value, "4");
+  check("an unknown protocol", text::namedValue(from, "net.sctp.sent", value), false);
+
+  size_t listed = 0;
+  text::eachNamedValue(from, "net.tcp",
+                       [&](const std::string &, const std::string &) { ++listed; });
+  check("TCP's names", listed == 5, true);
+
+  check("a counter needs the network", text::wantedFor("net.tcp.sent").network, true);
+  check("a counter needs no processes", text::wantedFor("net.tcp.sent").processes, false);
+  check("memory wants no network", text::wantedFor("memory.free").network, false);
+  check("no name wants the network", text::wantedFor("").network, true);
+}
+
 void checkWanted() {
   // Reading one value should not cost a process list.
   check("memory needs memory", text::wantedFor("memory.free").memory, true);
@@ -460,6 +501,7 @@ int main() {
   checkDevicesAndAllocator();
   checkEnumeration();
   checkWanted();
+  checkNetwork();
 
   return failures;
 }

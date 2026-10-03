@@ -4,7 +4,7 @@ This is a proposal for the path from a virtio network device in QEMU to DNS,
 HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
 later addition rather than a redesign. Two parts are implemented: the `ethernet`
 device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md),
-and the IPv4 half of the network service, described in
+and the network service with no sockets yet, described in
 [The network service](#the-network-service). Everything else here is proposed.
 
 ## Shape
@@ -60,20 +60,33 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   gateway, or name DNS servers in place of DHCP's. Changes apply while the
   service runs. Address conflict detection is off, since it delays every lease
   by seconds.
-- **Routing.** lwIP routes to each interface's subnet, then through one default
-  interface. The service makes the first interface with a gateway the default,
-  or else the first with an address.
+- **IPv6.** Each interface takes a link-local address from its hardware address
+  and autoconfigures addresses in the prefixes routers advertise (SLAAC), after
+  duplicate address detection. There is no DHCPv6, and DNS servers in router
+  advertisements are not recorded, since lwIP reads them only into its own
+  resolver.
+- **Routing.** lwIP routes IPv4 to each interface's subnet, then through one
+  default interface; the service makes the first interface with a gateway the
+  default, or else the first with an address. IPv6 goes to advertised on-link
+  prefixes, then to an advertised router.
 - **DNS servers.** Recorded per interface from DHCP's option 6 through lwIP's
   option hook; lwIP's resolver is not built. `configuration` lists them with the
   default interface's first.
 - **`configuration(since)`** reports interfaces, addresses and their origin,
   routes and DNS servers, and waits for a change with the generation pattern.
-  **`echo`** sends an ICMP echo request from the service and waits for the reply.
+  **`echo`** sends an ICMP or ICMPv6 echo request from the service and waits for
+  the reply; a link-local IPv6 destination is refused, since an address in the
+  schema names no interface. **`counters`** reports per-interface traffic and
+  lwIP's protocol counters, which the [Stats service](stats.md#network) relays to
+  `sysctl net.*`.
+- **`net`** ([apps/network/net.cpp](../apps/network/net.cpp)) prints the
+  configuration, and `net ping ADDRESS` sends echoes through the service.
 
 The suite's `useNetwork` checks the lease of 10.0.2.15/24 from QEMU's DHCP
-server, the default route through 10.0.2.2, the DNS server 10.0.2.3, loopback,
-echoes over loopback and to the gateway, and a switch to static addressing with a
-DNS override and back. `useEthernet` disables its interface in these settings to
+server, the default route through 10.0.2.2, the DNS server 10.0.2.3, link-local
+and autoconfigured `fec0::/64` addresses, loopback, echoes over loopback and to
+10.0.2.2 and `fec0::2`, and a switch to static addressing with a DNS override and
+back. `useNetworkUtilities` runs `net`, `net ping` and `sysctl net.*`. `useEthernet` disables its interface in these settings to
 test the driver directly; see [Ethernet devices](../drivers/ethernet.md#testing).
 
 ## Library choices
@@ -155,14 +168,9 @@ The decisions later phases build on:
 - The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
   network, and the hardware sets an e1000e that no driver takes.
 
-### 2. The network service (IPv4 implemented)
+### 2. The network service (implemented)
 
-[The network service](#the-network-service) describes what exists. Remaining:
-
-- IPv6 link-local addresses and SLAAC.
-- Interface and protocol counters through the [Stats service](stats.md).
-- A `net` tool in `apps/`, like [`battery`](../apps/power/battery.cpp), that
-  prints interfaces, addresses, routes and DNS servers.
+[The network service](#the-network-service) describes the result.
 
 ### 3. Sockets
 
@@ -190,9 +198,11 @@ The decisions later phases build on:
 
 - mlibc's `getaddrinfo` runs as is over our UDP sockets. An overlay in
   [tools/mlibc-overlay.py](../tools/mlibc-overlay.py) replaces its read of
-  `/etc/resolv.conf` with a `Network.dnsServers` query, so the servers follow
-  DHCP and interface changes with no file to rewrite. A hosts file for
-  `localhost` lives in the system volume.
+  `/etc/resolv.conf` with the DNS servers `Network.configuration` reports, so the
+  servers follow DHCP and interface changes with no file to rewrite. A hosts file
+  for `localhost` lives in the system volume. IPv6-only networks need the DNS
+  servers router advertisements carry (RDNSS), which the service does not record
+  yet.
 - Test: lookups against a fixture DNS server on the host, selected by a test-only
   setting. Lookups through QEMU's forwarder at `10.0.2.3` depend on the host's
   internet connection, so they are a manual check.
