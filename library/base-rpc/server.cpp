@@ -57,7 +57,7 @@ Server::~Server() {
 void Server::start() {
   if (!running_) {
     running_ = true;
-    executor_.spawn(serve());
+    executor_.spawn(serve(alive_));
   }
 }
 
@@ -97,9 +97,13 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
   return send(channel_, header);
 }
 
-Task Server::serve() {
-  // Copied into the frame before anything can suspend, since the server may be gone afterward.
-  auto alive = alive_;
+// `alive` is a parameter rather than read from the server here, since parameters are copied
+// into the frame when it is created, and a spawned task first runs only when the executor reaches
+// it: a server started and destroyed before then would otherwise be read after it was freed.
+Task Server::serve(std::shared_ptr<bool> alive) {
+  if (!*alive) {
+    co_return;
+  }
 
   while (running_) {
     Message message;

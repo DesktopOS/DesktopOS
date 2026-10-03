@@ -115,7 +115,7 @@ public:
                          const Handle *handles = nullptr, size_t handleCount = 0);
 
 private:
-  Task reader();
+  Task reader(std::shared_ptr<bool> alive);
 
   // Never zero, which kOneWay and kEvent use.
   uint32_t nextTxid();

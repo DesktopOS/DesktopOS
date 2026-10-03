@@ -59,7 +59,7 @@ void Client::release(Pending *pending) {
 void Client::start() {
   if (!running_) {
     running_ = true;
-    executor_.spawn(reader());
+    executor_.spawn(reader(alive_));
   }
 }
 
@@ -128,9 +128,13 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
   return send(channel_, header, request, handles, handleCount);
 }
 
-Task Client::reader() {
-  // Copied into the frame before anything can suspend, since the client may be gone afterward.
-  auto alive = alive_;
+// `alive` is a parameter rather than read from the client here, since parameters are copied
+// into the frame when it is created, and a spawned task first runs only when the executor reaches
+// it: a client started and destroyed before then would otherwise be read after it was freed.
+Task Client::reader(std::shared_ptr<bool> alive) {
+  if (!*alive) {
+    co_return;
+  }
 
   while (running_) {
     Message message;

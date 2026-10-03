@@ -137,7 +137,7 @@ public:
   SystemCallError fail(const MessageHeader &to, SystemCallError status);
 
 private:
-  Task serve();
+  Task serve(std::shared_ptr<bool> alive);
 
   Executor &executor_;
   ChannelHandle channel_;
