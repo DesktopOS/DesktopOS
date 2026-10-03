@@ -1,8 +1,8 @@
 # Font rendering
 
-`libfont.so` opens font files and rasterizes glyph coverage for Skia drawing.
-A `Font` owns a file's bytes; a `Face` renders it at one size. Changing scale recreates
-the face while retaining the bytes.
+`libfont.so` maps font files and rasterizes glyph coverage for Skia drawing.
+A `Font` owns a mapped file; a `Face` renders it at one size. Changing scale recreates
+the face while retaining the file mapping.
 
 `Face::glyph` caches rasterized glyphs in a growing arena for the face's lifetime.
 Each glyph contains tightly packed eight-bit coverage: 0 is transparent and 255 is
@@ -10,8 +10,8 @@ fully covered. The [drawing library](../drawing/README.md) copies that coverage
 into Skia images. The cache has no eviction or size bound.
 
 FreeType is configured in `ports/freetype` and built by `external/meson.build`.
-The TrueType interpreter and autohinter are enabled. Rasterized glyph caches are
-local to each face.
+The TrueType interpreter and autohinter are enabled. Read-only font mappings share
+file-cache pages across processes; rasterized glyph caches are local to each face.
 
 [face.cpp](face.cpp) contains glyph rasterization and measurement and builds for both
 the host and target. [catalog.cpp](catalog.cpp) finds target files. Host font and frame
@@ -26,12 +26,10 @@ user volume has it, and from `/Desktop/Fonts` otherwise
 system's; a user file that is there but cannot be read fails the open. A name
 containing `/` is refused.
 
-- A system font is mapped. `/Desktop` is sealed, so every process that opens it shares
-  the file's pages.
-- A user font is copied into the process's own memory. The user volume can be removed,
-  which revokes its mappings, and its files can be replaced or deleted; a mapped font
-  would then fault a process that is only drawing text. Each process opening a user
-  font holds its own copy.
+Fonts from either place are mapped, so every process that opens one shares the
+file's pages. Nothing guards a user font against its volume being removed or its
+file being replaced or deleted while it is open: a process drawing with it may then
+fault, which is accepted rather than paid for with a copy in every process.
 
 A user font with a system font's name replaces it for every process that opens it
 afterwards, including the compositor and Console. A font already open is not
@@ -43,7 +41,7 @@ The `system.appearance` fonts name a family, which
 is `NotoSans-Bold`. Any installed family can be named, including one only on the
 user volume. [`ui::openInstalled`](../../user-include/ui/fonts.h) falls back to the
 schema's default family when the named one will not open, so text is still drawn
-after a user font is removed.
+when a family named in settings is not installed.
 
 ## Limits
 

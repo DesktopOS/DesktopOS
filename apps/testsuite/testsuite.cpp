@@ -6957,8 +6957,8 @@ static int followsSettings() {
 }
 
 // Fonts on the user volume: a user file of a system font's name replaces it, a name only the user
-// volume has opens, a user font is a copy that outlives its file, a path is refused, and a family
-// that is not installed falls back to the default. Leaves no font files behind, since the user
+// volume has opens, a path is refused, and a family that is not installed falls back to the
+// default. Leaves no font files behind, since the user
 // volume keeps writes across boots. See library/font/README.md.
 static int useUserFonts() {
   debugf("User fonts:\n");
@@ -7002,14 +7002,8 @@ static int useUserFonts() {
     ++failures;
   }
 
-  if (auto font = desktop::font::Font::open("TestOnlyUser-Regular")) {
-    // Removing the file must not take the bytes with it: a user font is copied, not mapped.
-    (void)std::remove(kOnlyUser);
-    if (bytesOf(*font) != noto) {
-      debugf("  a user font changed when its file was removed.\n");
-      ++failures;
-    }
-  } else {
+  if (auto font = desktop::font::Font::open("TestOnlyUser-Regular");
+      !font || bytesOf(*font) != noto) {
     debugf("  a font only the user volume has did not open.\n");
     ++failures;
   }
