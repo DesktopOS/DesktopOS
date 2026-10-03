@@ -10,8 +10,12 @@ in [the user-runtime proposal](../kernel/user-runtime-proposal.md).
 The boot archive supplies services needed to mount the system volume. After the
 installed catalog is available, applications and services are resolved through the
 namespace under `/Desktop/Apps` and `/Desktop/Services`, with shared libraries in
-`/Desktop/Libraries`. Archive and namespace sources both provide pagesets and file
-windows to the same image-placement code.
+`/Desktop/Libraries`. An absolute path names a program anywhere in the namespace;
+`<root>/Apps/<name>` takes its libraries from `<root>/Libraries`. Archive and namespace
+sources both provide pagesets and file windows to the same image-placement code.
+
+Running third-party programs from writable volumes is proposed in
+[sdk-proposal.md](sdk-proposal.md).
 
 ## Image placement and relocation
 

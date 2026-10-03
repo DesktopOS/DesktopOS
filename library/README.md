@@ -1,7 +1,8 @@
 # User-space libraries
 
 The build separates the C ABI, C++ runtime and service clients from domain libraries.
-See [loader.md](loader.md) for dynamic linking and process startup.
+See [loader.md](loader.md) for dynamic linking and process startup, and
+[sdk-proposal.md](sdk-proposal.md) for the proposed SDK that exports these libraries.
 
 | Library | Contents | Shared dependencies |
 |---|---|---|
