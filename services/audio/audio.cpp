@@ -173,7 +173,6 @@ public:
       auto reservation = base::Vmar::reserve(kCurrentAddressSpace, kPoolSize);
       auto *samples =
           reinterpret_cast<uint8_t *>(reservation.map(pool, kPoolSize, MemoryPermissions::kRead));
-      auto input = std::make_unique<Source>(rate, channels);
       auto status = co_await audio.prepare();
       if (ended || status != SystemCallError::kSuccess) {
         if (!audio.pumping && audio.rate) {
@@ -183,6 +182,7 @@ public:
         context.fail(ended ? SystemCallError::kCanceled : status);
         co_return;
       }
+      auto input = std::make_unique<Source>(rate, channels, audio.rate);
       pages = std::move(pool);
       mapping = std::move(reservation);
       pcm = samples;
@@ -540,8 +540,8 @@ base::Async<SystemCallError> Audio::prepare() {
     }
     frames = std::min(kFrames, info.results().getMaxPeriodFrames());
     depth = std::min(4u, info.results().getQueuePeriods());
-    if (!info.results().getMinPeriodFrames() || frames < info.results().getMinPeriodFrames() ||
-        !depth) {
+    if (selected < 8000 || selected > 192000 || !info.results().getMinPeriodFrames() ||
+        frames < info.results().getMinPeriodFrames() || !depth) {
       co_return SystemCallError::kInvalid;
     }
     auto configure = output_->configureRequest();
@@ -608,12 +608,14 @@ base::Task Audio::pump() {
       if (!stream.configured) {
         continue;
       }
+      // A source can retain filter output after its last input buffer has been released. Track
+      // every period through that tail so drain waits for its device consumption as well.
       if (!stream.source->empty()) {
         stream.lastMixed = queued + 1;
       }
       sources[count++] = stream.source.get();
     }
-    render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4}, rate,
+    render(std::span(sources).first(count), {pcm_ + offset, size_t{frames} * 4},
            static_cast<uint32_t>(std::lround(volume * 65536.0 / 100.0)));
     std::atomic_thread_fence(std::memory_order_release);
     auto submit = output_->submitRequest();

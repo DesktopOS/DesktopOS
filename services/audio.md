@@ -25,7 +25,9 @@ into that range, publish writes with a release fence, then call
 RPC carries handles at configuration and metadata at submission, never PCM.
 The client must not write a submitted range until that call completes. Completion
 means the mixer has finished reading the input, so the buffer can be acquired
-again. It does **not** mean the device has consumed its mixed output.
+again. The resampler copies the history it still needs into private service
+memory; that history can contribute to output after submission completion.
+Completion does **not** mean the device has consumed its mixed output.
 
 Keep several submissions outstanding to provide input ahead of the mixer.
 Submission order on a connection is playback order. Other streams have independent
@@ -52,17 +54,36 @@ consumption reply arrives. It continues emitting silence while any stream is
 configured, including when clients have no queued samples. This pacing runs on
 the service executor independently of display refreshes.
 
-Mono is duplicated to both channels. Rate conversion uses a rational phase
-accumulator with linear interpolation across queued packet and output-period
-boundaries. At the end of available input, interpolation holds the last sample;
-starvation then supplies silence and resets the interpolation phase. The converter
-has no anti-alias filter, so high-frequency content may alias when downsampling.
-No claim of high-fidelity rate conversion or measured real-time latency is made.
+Mono is duplicated to both channels. Equal-rate streams bypass rate conversion.
+Other streams use the [mixer's causal windowed-sinc FIR resampler](audio/mixer.cpp)
+with a rational phase accumulator. The low-pass cutoff follows the lower of the
+input and output rates, suppressing frequencies that would alias on downsampling
+and spectral images on upsampling. Coefficients are designed at configuration;
+rendering uses fixed-point convolution and interpolation between coefficient
+phases. Output device rates must also be within 8,000 through 192,000 Hz.
+
+The filter adds a delay of `ceil(32 * max(1, inputRate / outputRate))` input
+frames (4 ms for 8 kHz input, about 0.67 ms for 96 kHz input into 48 kHz output).
+Its cutoff is 90% of the lower Nyquist frequency; frequencies near that limit
+are intentionally attenuated. The deterministic tests check less than 0.5%
+amplitude error at selected passband tones and more than 60 dB suppression at
+selected stopband/image tones and rate pairs. These are tested points, not a
+guarantee across every frequency and accepted rate. No measured end-to-end
+latency or real-time scheduling guarantee is made.
+
+History and phase survive queued packet and output-period boundaries. When input
+runs out, the resampler advances with zero input and emits a finite filter tail.
+Input arriving while that tail is active continues on the same clock, with zeros
+for the gap already rendered. Once the tail expires, later input starts with zero
+history and a fresh phase. No future packet or explicit end-of-input signal is
+required to complete a submission or flush a tail. Queue input ahead of playback
+to avoid gaps; submission completion alone does not preserve an uninterrupted
+timeline if the producer cannot supply the next packet before rendering needs it.
 
 `volume(gain)` sets a stream's linear Q16 gain: zero mutes, 65,536 is unity.
-Changes affect samples mixed after the call, including previously queued input,
-and cannot affect output already submitted to the device. Muted streams still
-consume input. All sources accumulate with wide signed arithmetic before the
+Changes affect samples mixed after the call, including previously queued input
+and private resampler history, and cannot affect output already submitted to the
+device. Muted streams still consume input. All sources accumulate with wide signed arithmetic before the
 final saturation to S16; clipping therefore does not depend on stream order.
 The master volume is applied to the summed samples before final saturation. There
 is no limiter, channel routing, recording, or output selection API.
@@ -91,17 +112,19 @@ also update the service and its waiting clients.
 
 ## Drain, cancellation, and errors
 
-`drain` waits for all input accepted before the call to finish mixing, then waits
-for consumption of the last device period containing that stream's samples.
+`drain` waits for all input accepted before the call and the resampler's remaining
+filter tail to finish mixing, then waits for consumption of the last device period
+containing that stream's output. This includes periods generated after the last
+input submission completed, even for a muted stream.
 During a drain, new `acquire` and `submit` calls return `kNotReady`; `discard`,
 `volume`, and `stop` remain available. Unsubmitted writable leases are excluded
 from drain. Only one drain may be outstanding per connection. Device consumption
 is not a guarantee that sound has reached host speakers.
 
-`stop` discards unread input, cancels outstanding drains and unread submissions,
-revokes the input pool, and relinquishes the stream. Closing the connection does
-the same. Already mixed output remains in the device queue and can still play;
-stop cannot retract one source's samples from a mixed period. Release the local
+`stop` discards unread input and private filter history, cancels outstanding drains
+and unread submissions, revokes the input pool, and relinquishes the stream.
+Closing the connection does the same. Already mixed output remains in the device
+queue and can still play; stop cannot retract one source's samples from a mixed period. Release the local
 mapping and pageset handles without touching them after stop. Await canceled
 submissions and drains before configuring again on that connection.
 
@@ -133,7 +156,12 @@ Multiple instances share the mixer. Host backend options and WAV capture are
 
 `meson test -C build-aarch64 'audio mixing'` runs deterministic host checks for
 signed PCM decoding, summation and saturation, gain, mono duplication,
-interpolation, and packet/period boundary independence at several sample rates.
+filter quality, packet/period boundary independence, input reuse after completion,
+incremental single-frame submissions, underruns, and finite tails at several sample
+rates. The optional `--benchmark` argument to the native `services/mixer-test`
+executable measures rendering 32 stereo streams into 48 kHz output; coefficient
+design and allocation are excluded. Build with optimization when measuring, and
+do not infer device or target-architecture timing from this host check.
 `tools/run.py test aarch64 --headless --audio none` exercises the service with a
 silent device: shared pools, concurrent formats, backpressure, lease rejection,
 stream and master volume, delayed persistence, settings updates, drain,

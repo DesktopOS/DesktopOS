@@ -471,6 +471,32 @@ base::Task exercise(base::Executor &executor, int &failures) {
       check((co_await pending.front()).ok(), "mixed input did not complete");
       pending.pop_front();
     }
+    // A client can submit and await a single frame without providing lookahead or first calling
+    // drain. Its buffer may be reused while the resampler owns the remaining delayed output.
+    auto tiny = co_await audio.acquireRequest().send();
+    if (tiny.ok()) {
+      auto lease = tiny.results();
+      pcm[lease.getOffset()] = 0xe0;
+      pcm[lease.getOffset() + 1] = 0x2e; // 12000, mono S16LE.
+      std::atomic_thread_fence(std::memory_order_release);
+      auto submit = audio.submitRequest();
+      submit.setBuffer(lease.getBuffer());
+      submit.setLease(lease.getLease());
+      submit.setFrames(1);
+      check((co_await submit.send()).ok(), "single-frame submission waited for future input");
+      auto reuse = co_await audio.acquireRequest().send();
+      check(reuse.ok(), "completed single-frame input did not release pool space");
+      if (reuse.ok()) {
+        pcm[reuse.results().getOffset()] = pcm[reuse.results().getOffset() + 1] = 0;
+        auto discard = audio.discardRequest();
+        discard.setBuffer(reuse.results().getBuffer());
+        discard.setLease(reuse.results().getLease());
+        check((co_await discard.send()).ok(), "unused writable lease did not discard");
+      }
+      check((co_await audio.drainRequest().send()).ok(), "drain after completed input failed");
+    } else {
+      check(false, "single-frame acquisition failed");
+    }
     if (secondConfigured.ok()) {
       check((co_await other.drainRequest().send()).ok(), "second drain failed");
       check((co_await other.stopRequest().send()).ok(), "second stop failed");
