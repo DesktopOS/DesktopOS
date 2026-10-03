@@ -39,6 +39,7 @@
 #include <sys/ioctl.h>
 #include <sys/resource.h>
 #include <sys/select.h>
+#include <sys/socket.h>
 #include <sys/statvfs.h>
 #include <sys/time.h>
 #include <sys/times.h>
@@ -1246,6 +1247,10 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
   case desktop::base::FileKind::kFifo:
     statbuf->st_mode = static_cast<mode_t>(S_IFIFO | 0666);
     break;
+
+  case desktop::base::FileKind::kSocket:
+    statbuf->st_mode = static_cast<mode_t>(S_IFSOCK | 0666);
+    break;
   }
 
   // One time for all three fields. FAT records the write time, plus a last-read date without a time
@@ -1598,10 +1603,12 @@ int Sysdeps<Fcntl>::operator()(int fd, int request, va_list args, int *result) {
     return 0;
   case F_GETFL:
     return files->statusFlags(fd, result);
-  case F_SETFL:
-    (void)va_arg(args, int);
+  case F_SETFL: {
+    // Only a socket's O_NONBLOCK changes anything; see FileOperations::setStatusFlags.
+    auto flags = va_arg(args, int);
     *result = 0;
-    return 0;
+    return files->setStatusFlags ? files->setStatusFlags(fd, flags) : 0;
+  }
   default:
     return EINVAL;
   }
@@ -1708,7 +1715,107 @@ int Sysdeps<Ioctl>::operator()(int fd, unsigned long request, void *argument, in
     }
     return error;
   }
+
+  const auto *files = desktop::base::fileOperations();
+  if (request == FIONREAD) {
+    if (!files || !files->readableBytes) {
+      return ENOTTY;
+    }
+    auto error = files->readableBytes(fd, static_cast<int *>(argument));
+    if (!error) {
+      *result = 0;
+    }
+    return error;
+  }
+  if (request == FIONBIO) {
+    int flags = 0;
+    if (!files || !files->statusFlags || !files->setStatusFlags) {
+      return ENOTTY;
+    }
+    if (auto error = files->statusFlags(fd, &flags)) {
+      return error;
+    }
+    flags = *static_cast<int *>(argument) ? (flags | O_NONBLOCK) : (flags & ~O_NONBLOCK);
+    auto error = files->setStatusFlags(fd, flags);
+    if (!error) {
+      *result = 0;
+    }
+    return error;
+  }
   return ENOTTY;
+}
+
+// Sockets: each goes to the descriptor table's socket entry of the same name, which speaks to the
+// network service. See services/network.md#sockets.
+namespace {
+const desktop::base::FileOperations *socketOperations() {
+  const auto *files = desktop::base::fileOperations();
+  return (files && files->socket) ? files : nullptr;
+}
+} // namespace
+
+int Sysdeps<Socket>::operator()(int family, int type, int protocol, int *fd) {
+  const auto *files = socketOperations();
+  return files ? files->socket(family, type, protocol, fd) : EAFNOSUPPORT;
+}
+
+int Sysdeps<Bind>::operator()(int fd, const struct sockaddr *address, socklen_t length) {
+  const auto *files = socketOperations();
+  return files ? files->bind(fd, address, length) : ENOTSOCK;
+}
+
+int Sysdeps<Connect>::operator()(int fd, const struct sockaddr *address, socklen_t length) {
+  const auto *files = socketOperations();
+  return files ? files->connect(fd, address, length) : ENOTSOCK;
+}
+
+int Sysdeps<Listen>::operator()(int fd, int backlog) {
+  const auto *files = socketOperations();
+  return files ? files->listen(fd, backlog) : ENOTSOCK;
+}
+
+int Sysdeps<Accept>::operator()(int fd, int *newFd, struct sockaddr *address, socklen_t *length,
+                                int flags) {
+  const auto *files = socketOperations();
+  return files ? files->accept(fd, flags, address, length, newFd) : ENOTSOCK;
+}
+
+int Sysdeps<MsgSend>::operator()(int fd, const struct msghdr *message, int flags, ssize_t *length) {
+  const auto *files = socketOperations();
+  return files ? files->sendMessage(fd, message, flags, length) : ENOTSOCK;
+}
+
+int Sysdeps<MsgRecv>::operator()(int fd, struct msghdr *message, int flags, ssize_t *length) {
+  const auto *files = socketOperations();
+  return files ? files->receiveMessage(fd, message, flags, length) : ENOTSOCK;
+}
+
+int Sysdeps<GetSockopt>::operator()(int fd, int layer, int number, void *buffer, socklen_t *size) {
+  const auto *files = socketOperations();
+  return files ? files->getSocketOption(fd, layer, number, buffer, size) : ENOTSOCK;
+}
+
+int Sysdeps<SetSockopt>::operator()(int fd, int layer, int number, const void *buffer,
+                                    socklen_t size) {
+  const auto *files = socketOperations();
+  return files ? files->setSocketOption(fd, layer, number, buffer, size) : ENOTSOCK;
+}
+
+int Sysdeps<Shutdown>::operator()(int fd, int how) {
+  const auto *files = socketOperations();
+  return files ? files->shutdown(fd, how) : ENOTSOCK;
+}
+
+int Sysdeps<Sockname>::operator()(int fd, struct sockaddr *address, socklen_t capacity,
+                                  socklen_t *length) {
+  const auto *files = socketOperations();
+  return files ? files->socketName(fd, false, address, capacity, length) : ENOTSOCK;
+}
+
+int Sysdeps<Peername>::operator()(int fd, struct sockaddr *address, socklen_t capacity,
+                                  socklen_t *length) {
+  const auto *files = socketOperations();
+  return files ? files->socketName(fd, true, address, capacity, length) : ENOTSOCK;
 }
 
 int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,

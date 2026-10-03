@@ -31,6 +31,7 @@ base_cpp_library = static_library(
     'stats.cpp',
     'power.cpp',
     'registry.cpp',
+    'sockets.cpp',
     'vfs.cpp',
   ),
   # The interface headers include the generated calls.h, so it must be generated first.

@@ -562,6 +562,7 @@ program_sources += {
     'network/network.cpp',
     'network/stack.cpp',
     'network/interface.cpp',
+    'network/socket.cpp',
   ),
 }
 program_upstream_sources += {'Network': lwip_sources}

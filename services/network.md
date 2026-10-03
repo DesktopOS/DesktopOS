@@ -2,10 +2,10 @@
 
 This is a proposal for the path from a virtio network device in QEMU to DNS,
 HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
-later addition rather than a redesign. Two parts are implemented: the `ethernet`
+later addition rather than a redesign. Three parts are implemented: the `ethernet`
 device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md),
-and the network service with no sockets yet, described in
-[The network service](#the-network-service). Everything else here is proposed.
+the network service, described in [The network service](#the-network-service), and
+BSD sockets over it, described in [Sockets](#sockets). Everything else here is proposed.
 
 ## Shape
 
@@ -89,6 +89,98 @@ and autoconfigured `fec0::/64` addresses, loopback, echoes over loopback and to
 back. `useNetworkUtilities` runs `net`, `net ping` and `sysctl net.*`. `useEthernet` disables its interface in these settings to
 test the driver directly; see [Ethernet devices](../drivers/ethernet.md#testing).
 
+## Sockets
+
+Programs use the BSD socket calls; libc implements them over the network service.
+TCP and UDP over IPv4 and IPv6 are offered: `AF_INET` and `AF_INET6` with
+`SOCK_STREAM` and `SOCK_DGRAM`.
+
+```text
+socket()  -> Network.socket(family, type)  -> Socket channel, pages, event
+connect() -> Socket.connect (answers at once), then wait on the event
+send()    -> copy into the transmit ring, set kSocketTransmitted     (no message)
+recv()    -> copy out of the receive ring, set kSocketConsumed       (no message)
+```
+
+**The protocol.** [network.capnp](network/network.capnp) defines `Network.socket` and
+the `Socket` interface: `bind`, `connect`, `listen`, `accept`, `shutdown`, `names` and
+socket options. Every call answers at once. What has to wait, a connection completing
+or one arriving to accept, is reported in the shared pages and on the event, and the
+C library waits for it. Failures are errno values. Addresses are always the
+`Network.Address` union.
+
+**The pages.** [user-include/network/socket.h](../user-include/network/socket.h) is the
+layout both sides use: a header with the ring indices, the state flags and a recorded
+error, then a receive ring the service fills and a transmit ring the client fills, each
+with one producer and one consumer. A stream ring holds bytes and is 64 KiB, larger
+than lwIP's receive window, which [socket.cpp](network/socket.cpp) reopens only as the
+client consumes, so a slow reader holds the peer back rather than losing data. A
+datagram ring holds records of an address, a port and the payload, and is 128 KiB, so
+the largest UDP datagram always fits once it drains. A datagram arriving at a full ring
+is dropped, as UDP allows.
+
+**The event.** Both sides signal one event pair. The client sets `kSocketTransmitted`
+and `kSocketConsumed` on the service's end; the service sets the readiness bits from
+[readiness.h](../user-include/base/readiness.h) and two private bits,
+`kSocketReceived` and `kSocketSent`, on the client's. A blocked call clears the private
+bit it needs, looks at the ring once more, and only then waits for the bit, so a change
+in between is never lost and a ring that is ready but too full for this caller does not
+wake it repeatedly. The readiness bits are computed from the pages by
+`socketReadiness`, so either side can set them: the service after a change, the client
+after finding one stale, which it clears and then recomputes. `poll()` can report
+readiness that an operation then finds gone, as on other systems, but never misses one.
+
+**In the C library.** [library/base-cpp/sockets.cpp](../library/base-cpp/sockets.cpp)
+splits a socket into a data side and a control side. The data side, the mapping and
+the event, is what `send`, `recv` and the waits for a connection use after releasing the
+descriptor table's lock, so a thread blocked in `recv()` leaves every other descriptor
+usable, including the same socket for a thread sending on it. The control side is the
+`Socket` channel, used only under the lock on the file executor. The mlibc sysdeps for
+`socket`, `bind`, `connect`, `listen`, `accept`/`accept4`, `sendmsg`, `recvmsg`
+(which `send`, `sendto`, `recv` and `recvfrom` are built on), `shutdown`,
+`getsockname`, `getpeername`, `getsockopt` and `setsockopt` call the descriptor table's
+socket entries ([files.h](../user-include/base/files.h)). `read` and `write` on a
+socket are `recv` and `send`. `O_NONBLOCK` comes from `SOCK_NONBLOCK`, `fcntl(F_SETFL)`
+or `FIONBIO` and is shared by duplicates; `FIONREAD` reports buffered bytes, or the
+next datagram's size. `MSG_PEEK`, `MSG_WAITALL`, `MSG_DONTWAIT`, `MSG_TRUNC` and
+`MSG_NOSIGNAL` work; `MSG_OOB` is refused. `SO_RCVTIMEO` and `SO_SNDTIMEO` bound the
+waits, and `SO_SNDTIMEO` also bounds a blocking `connect`. `fstat` reports `S_IFSOCK`.
+
+**Options.** `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST` and `TCP_NODELAY` go to
+lwIP. `SO_ERROR`, `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL` and `SO_ACCEPTCONN` are
+answered from the pages. `SO_RCVBUF` and `SO_SNDBUF` report the ring sizes; setting
+them is accepted and changes nothing. `SO_LINGER` can only be off.
+
+**Closing.** The last close of a socket's descriptors closes its channel. The service
+then sends what is left in the transmit ring and closes the connection, which lwIP turns
+into a reset if the client left received data unread, as other systems do. A listener's
+connections that were never accepted are reset. When the service itself exits, the
+client's end of the event reports that its peer closed: calls on a connected socket fail
+with `ECONNRESET` once the ring is empty, and other calls with `ENETDOWN`. Nothing
+restores connections.
+
+**Limitations.**
+
+- IPv6 sockets are IPv6 only: `IPV6_V6ONLY` reads 1 and cannot be cleared, so a server
+  wanting both families opens one socket for each.
+- A link-local IPv6 address's scope identifier is not carried; lwIP chooses an
+  interface for it.
+- A UDP send that lwIP refuses, for want of a route or memory, fails after `sendto`
+  has returned; the error is recorded for `SO_ERROR` only.
+- No `SIGPIPE`: a send on a closed stream fails with `EPIPE`, as with `MSG_NOSIGNAL`.
+- No raw sockets, ICMP sockets, Unix-domain sockets, `socketpair`, multicast options or
+  ancillary data.
+- `poll()` binds every descriptor per call; there is no persistent watch set like
+  `epoll`.
+
+The suite's `useSockets` ([apps/testsuite/sockets.cpp](../apps/testsuite/sockets.cpp))
+moves a megabyte each way over IPv4 loopback, checks a refused connection, a
+nonblocking connect and accept with `poll()`, `FIONREAD`, `MSG_PEEK`, receive
+timeouts and the end of a stream, UDP with and without `connect` including a truncated
+60000-byte datagram, and an exchange over `::1`. With a network attached,
+`tools/run.py` starts a TCP echo server on the host's loopback and passes its port as
+`netecho=`; the suite sends it 256 KiB through `10.0.2.2` and checks what comes back.
+
 ## Library choices
 
 | Need | Proposed | Why | Alternatives set aside |
@@ -109,33 +201,6 @@ drivers or applications if measurements call for it. Its own sockets layer
 our protocol.
 
 ## Prerequisites outside networking
-
-Sockets build on descriptor readiness, which exists, and need two changes that do
-not. Each is its own phase and commit, testable without a network.
-
-### Readiness for sockets
-
-`poll()` and `select()` wait on [event pairs](../common-include/base/system/event.h)
-rather than checking on a timer; see [readiness](files.md#readiness-and-poll). A
-socket fits that contract: the client holds the watched end of a pair whose bits the
-network service sets (readable, writable, hang-up), and the service holds an end
-whose bits the client sets with `eventSignalPeer` to say it wrote into a ring. The
-ring indices live in shared memory, so the order in `event.h` applies: publish the
-data, then set the bit; clear the bit, then check the ring again before waiting.
-
-`poll()` rebinds every descriptor on each call. A server with many connections
-needs a persistent watch set like `epoll`, which would keep bindings on one port
-between calls.
-
-### Waiting outside the descriptor table lock
-
-[files.cpp](../library/base-cpp/files.cpp) serializes every descriptor operation
-on one process-wide lock and executor. Pipe waits release it; a blocking read of
-an RPC-backed stream does not, so one thread blocked reading stalls every other
-thread's file operations. A thread blocked in `recv()` while another sends on the
-same socket is normal for threaded programs, Python included. Socket data paths
-therefore wait on the socket's event through a port after releasing the table
-lock, as `poll()` does, and do no RPC on the data path at all.
 
 ### Setting the wall clock
 
@@ -172,27 +237,16 @@ The decisions later phases build on:
 
 [The network service](#the-network-service) describes the result.
 
-### 3. Sockets
+### 3. Sockets (implemented)
 
-- `services/network/network.capnp`: `Network.socket(domain, type, protocol)`
-  returns a `Socket` channel with `bind`, `connect`, `listen`, `accept`,
-  `shutdown`, socket options and names, plus a shared pageset and an Event.
-- The pageset holds two single-producer rings: bytes for stream sockets,
-  length-prefixed datagrams with addresses for datagram sockets. A `send()`
-  copies into the transmit ring and sets the doorbell bit; a `recv()` copies out
-  of the receive ring or waits on the event. One copy each way, as on other
-  systems.
-- Addresses travel as a union of IPv4 and IPv6 in every schema from the start,
-  never as a 32-bit integer.
-- libc: `FileOperations` gains socket entries, and the mlibc sysdeps for
-  `socket`, `connect`, `bind`, `listen`, `accept`, `send*`/`recv*` including
-  `sendmsg`/`recvmsg`, `getsockopt`/`setsockopt`, `getsockname`/`getpeername`,
-  `shutdown`, `O_NONBLOCK` through `fcntl`, and `FIONREAD` call them.
-- When the service exits, each socket's channel closes and its operations fail
-  with `ECONNRESET` or `ENETDOWN`; nothing restores connections.
-- Tests: TCP and UDP over loopback inside the guest, which need nothing from the
-  host; nonblocking connect with `poll()`; a TCP exchange with a fixture echo
-  server that `tools/run.py` starts on the host, reached at `10.0.2.2`.
+[Sockets](#sockets) describes the result. The decisions later phases build on:
+
+- Data moves through rings in pages shared with the service and never through a
+  message, so a port's throughput depends on lwIP and the copies, not on RPC.
+- Every `Socket` call answers at once and the C library does the waiting, on the
+  event, without the descriptor table's lock.
+- Sockets are descriptors like any other, so `poll()`, `select()`, `dup()` and
+  `read`/`write` need nothing of their own.
 
 ### 4. Name resolution
 

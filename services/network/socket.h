@@ -1,0 +1,178 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Sockets
+ *   Desktop Network Service
+ **********************************************************/
+#pragma once
+#include "stack.h"
+
+#include <base/channel.h>
+#include <base/event.h>
+#include <base/pageset.h>
+#include <base/vmar.h>
+#include <deque>
+#include <lwip/err.h>
+#include <lwip/ip_addr.h>
+#include <memory>
+#include <network.capnp.h>
+#include <network.rpc.h>
+#include <network/socket.h>
+#include <vector>
+
+struct tcp_pcb;
+struct udp_pcb;
+
+namespace desktop::network {
+
+class Sockets;
+
+// What a client is given for one socket: the far end of its channel, its pages and its end of the
+// event pair.
+struct Handed {
+  base::Channel channel;
+  base::Pageset pages;
+  uint64_t size = 0;
+  base::Event event;
+};
+
+// One socket: an lwIP TCP or UDP pcb, the pages it shares with its client and the Socket channel it
+// serves. Bytes move between the rings and lwIP on this executor, woken by the client's doorbell
+// bits and by lwIP's callbacks. The socket stays until its client's channel has closed and its pcb
+// has been closed, which for a stream waits for the transmit ring to drain. See
+// services/network.md#sockets.
+class Socket : public rpc::Socket::Service, public std::enable_shared_from_this<Socket> {
+public:
+  Socket(Sockets &table, bool ipv6, bool datagram);
+  ~Socket() override;
+  Socket(const Socket &) = delete;
+  Socket &operator=(const Socket &) = delete;
+
+  // Creates the pages, event and channel, and starts serving. `pcb` is a connection a listener
+  // accepted, or null for a new socket, which gets a pcb of its own. Throws when anything cannot be
+  // created.
+  void start(tcp_pcb *accepted);
+
+  // The client's handles, held until they are given out by Network.socket or Socket.accept.
+  Handed &handed() { return handed_; }
+
+  // The peer of an accepted connection, recorded when it arrived.
+  const ip_addr_t &remoteAddress() const { return remoteAddress_; }
+  uint16_t remotePort() const { return remotePort_; }
+
+  base::rpc::Handled bind(BindContext context) override;
+  base::rpc::Handled connect(ConnectContext context) override;
+  base::rpc::Handled listen(ListenContext context) override;
+  base::rpc::Handled accept(AcceptContext context) override;
+  base::rpc::Handled shutdown(ShutdownContext context) override;
+  base::rpc::Handled names(NamesContext context) override;
+  base::rpc::Handled setOption(SetOptionContext context) override;
+  base::rpc::Handled getOption(GetOptionContext context) override;
+
+private:
+  static void ended(void *state);
+  static err_t received(void *state, tcp_pcb *pcb, pbuf *packet, err_t error);
+  static err_t sent(void *state, tcp_pcb *pcb, uint16_t length);
+  static void failed(void *state, err_t error);
+  static err_t connected(void *state, tcp_pcb *pcb, err_t error);
+  static err_t accepted(void *state, tcp_pcb *pcb, err_t error);
+  static void receivedDatagram(void *state, udp_pcb *pcb, pbuf *packet, const ip_addr_t *address,
+                               uint16_t port);
+
+  base::Task doorbell(std::shared_ptr<Socket> self);
+
+  // Gives a stream pcb this socket's callbacks, or takes them away.
+  void attach(tcp_pcb *pcb);
+  static void detach(tcp_pcb *pcb);
+
+  // Moves pending received bytes into the receive ring.
+  void deliver();
+  // Accounts for what the client took from the receive ring.
+  void consumed();
+  // Moves the transmit ring into lwIP.
+  void transmit();
+  void transmitStream();
+  void transmitDatagrams();
+
+  // Records a failure the client will see, as an errno.
+  void fail(int error);
+
+  // Sets the client's bits: `extra`, and the readiness the state implies.
+  void notify(uint32_t extra);
+  void changeState(uint32_t clear, uint32_t set);
+
+  // The client has gone: drain what it sent, close the pcb, and finish once nothing refers here.
+  void close();
+  void closeStream();
+  void finish();
+
+  // The endpoint a call names, in this socket's family. False if it is not one.
+  bool endpoint(::Socket::Endpoint::Reader from, ip_addr_t &address, uint16_t &port) const;
+
+  Sockets &table_;
+  Stack &stack_;
+  bool ipv6_;
+  bool datagram_;
+
+  tcp_pcb *tcp_ = nullptr;
+  udp_pcb *udp_ = nullptr;
+
+  base::Pageset pages_;
+  base::Vmar mapping_;
+  SocketHeader *header_ = nullptr;
+  uint8_t *receive_ = nullptr;
+  uint8_t *transmit_ = nullptr;
+  base::Event event_;
+  base::Channel channel_;
+  std::unique_ptr<rpc::Socket::Server> server_;
+  Handed handed_;
+
+  // Received stream data not yet in the ring, oldest first, and how far into the first chain the
+  // ring has taken. Separate chains rather than one, since a pbuf chain's length is 16 bits.
+  std::deque<pbuf *> pending_;
+  uint16_t pendingOffset_ = 0;
+  // The peer ended its stream; the ring reports it once pending data has gone in.
+  bool finished_ = false;
+  // Receiving was shut down: arriving data is acknowledged and dropped.
+  bool receiveShut_ = false;
+  // Sending was shut down; the end of the stream follows the transmit ring.
+  bool shutdownPending_ = false;
+  // The receive ring's tail as last accounted for, which says how far to reopen the window.
+  uint32_t acknowledged_ = 0;
+
+  // Connections a listener accepted and its client has not yet taken, oldest first.
+  std::deque<std::shared_ptr<Socket>> backlog_;
+
+  ip_addr_t remoteAddress_{};
+  uint16_t remotePort_ = 0;
+
+  bool clientGone_ = false;
+  bool ringing_ = false;
+  bool removed_ = false;
+};
+
+// Every socket the service holds. A socket keeps itself here until it finishes.
+class Sockets {
+public:
+  explicit Sockets(Stack &stack) : stack_(stack) {}
+
+  Stack &stack() { return stack_; }
+
+  // Network.socket: a new socket, its client's handles in `handed`. Returns an errno-valued error.
+  SystemCallError open(bool ipv6, bool datagram, Handed &handed);
+
+  // A socket for a connection a listener accepted, or null if it could not be created.
+  std::shared_ptr<Socket> adopt(bool ipv6, tcp_pcb *accepted);
+
+  // Drops a finished socket, from a task of its own rather than the caller's frame, since the
+  // caller may be the socket's own server loop.
+  void remove(Socket *socket);
+
+private:
+  base::Task removeLater(Socket *socket);
+
+  Stack &stack_;
+  std::vector<std::shared_ptr<Socket>> sockets_;
+};
+} // namespace desktop::network

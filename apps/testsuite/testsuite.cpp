@@ -18318,6 +18318,7 @@ int useAudio();
 int useEthernet();
 int useNetwork();
 static int useNetworkUtilities();
+int useSockets();
 
 static int finishSuite();
 
@@ -18714,6 +18715,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNetworkUtilities", useNetworkUtilities)) {
+    return result;
+  }
+
+  if (auto result = runTest("useSockets", useSockets)) {
     return result;
   }
 

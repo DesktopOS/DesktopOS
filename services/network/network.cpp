@@ -6,6 +6,7 @@
  *   Desktop Network Service
  **********************************************************/
 #include "interface.h"
+#include "socket.h"
 #include "stack.h"
 
 #include <algorithm>
@@ -289,7 +290,8 @@ private:
 // One caller's connection.
 class NetworkService : public rpc::Network::Service {
 public:
-  NetworkService(Stack &stack, Interfaces &interfaces) : stack_(stack), interfaces_(interfaces) {}
+  NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets)
+      : stack_(stack), interfaces_(interfaces), sockets_(sockets) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     Active call(*this);
@@ -390,6 +392,29 @@ public:
 
     context.reply();
     co_return;
+  }
+
+  base::rpc::Handled socket(SocketContext context) override {
+    Handed handed;
+    auto status =
+        sockets_.open(context.params().getFamily() == ::Network::Family::IPV6,
+                      context.params().getType() == ::Network::SocketType::DATAGRAM, handed);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    // A reply that cannot be delivered leaves the handles here, and closing the channel's far end
+    // ends the socket.
+    context.results().setSize(handed.size);
+    context.handles.socket = handed.channel.handle();
+    context.handles.pages = handed.pages.handle();
+    context.handles.event = handed.event.handle();
+    if (context.reply() == SystemCallError::kSuccess) {
+      (void)handed.channel.release();
+      (void)handed.pages.release();
+      (void)handed.event.release();
+    }
   }
 
   static void disconnected(void *state) {
@@ -565,20 +590,21 @@ private:
 
   Stack &stack_;
   Interfaces &interfaces_;
+  Sockets &sockets_;
   bool waiting_ = false;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(Stack &stack, Interfaces &interfaces)
-      : stack_(stack), interfaces_(interfaces) {}
+  ProviderImplementation(Stack &stack, Interfaces &interfaces, Sockets &sockets)
+      : stack_(stack), interfaces_(interfaces), sockets_(sockets) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && !caller->service.active;
     });
 
-    auto caller = std::make_unique<Caller>(stack_, interfaces_);
+    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_);
     caller->channel = base::Channel{base::ChannelRef(context.paramHandles.client)};
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), caller->channel.handle(), caller->service);
@@ -592,7 +618,8 @@ public:
 
 private:
   struct Caller {
-    Caller(Stack &stack, Interfaces &interfaces) : service(stack, interfaces) {}
+    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets)
+        : service(stack, interfaces, sockets) {}
     NetworkService service;
     base::Channel channel;
     std::unique_ptr<rpc::Network::Server> server;
@@ -600,6 +627,7 @@ private:
 
   Stack &stack_;
   Interfaces &interfaces_;
+  Sockets &sockets_;
   std::vector<std::unique_ptr<Caller>> callers_;
 };
 } // namespace
@@ -623,7 +651,8 @@ int main(int, char *[], char *[]) {
   try {
     network::Stack stack(executor);
     network::Interfaces interfaces(stack);
-    network::ProviderImplementation provided(stack, interfaces);
+    network::Sockets sockets(stack);
+    network::ProviderImplementation provided(stack, interfaces, sockets);
     rpc::Provider::Server server(executor, provider, provided);
     server.start();
     executor.spawn(interfaces.follow());

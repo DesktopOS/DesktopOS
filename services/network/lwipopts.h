@@ -58,6 +58,13 @@
 // Received frames are pbufs over the driver's buffers, freed back to it; see interface.cpp.
 #define LWIP_SUPPORT_CUSTOM_PBUF 1
 
+// SO_REUSEADDR, and a listening socket's backlog counting connections not yet accepted rather than
+// only those still in their handshake. See socket.cpp.
+#define SO_REUSE 1
+#define TCP_LISTEN_BACKLOG 1
+
+// The receive window must fit the client's receive ring (kStreamRingSize in
+// user-include/network/socket.h), since the window reopens only as the client consumes.
 #define TCP_MSS 1460
 #define TCP_WND (32 * TCP_MSS)
 #define TCP_SND_BUF (32 * TCP_MSS)

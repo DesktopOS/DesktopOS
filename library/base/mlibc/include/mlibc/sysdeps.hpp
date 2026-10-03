@@ -18,7 +18,9 @@
 // fallback logs on every call, flooding the serial log. SetItimer is present for the same reason:
 // the shell's line editor arms and disarms an alarm around every line it reads.
 //
-// The last five implement thread creation, which is also optional.
+// The five from PrepareStack implement thread creation, which is also optional. The socket tags at
+// the end go to the descriptor table's socket entries; mlibc builds send(), sendto(), recv() and
+// recvfrom() on MsgSend and MsgRecv.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -106,13 +108,25 @@ struct DesktopSysdepTags : LibcPanic,
                            SetItimer,
                            Times,
                            Sysconf,
-                           Uname {};
+                           Uname,
+                           Socket,
+                           Bind,
+                           Connect,
+                           Listen,
+                           Accept,
+                           MsgSend,
+                           MsgRecv,
+                           GetSockopt,
+                           SetSockopt,
+                           Shutdown,
+                           Sockname,
+                           Peername {};
 
 template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
 
 struct SysdepTraits {
-  // Netlink is Linux's interface to its network stack. There is no network stack here; the flag
-  // tells mlibc's resolver not to use it.
+  // Netlink is Linux's interface to its network stack. Ours is the network service, reached through
+  // the descriptor table; the flag tells mlibc's resolver not to use netlink.
   static constexpr bool usesRtNetlink = false;
 };
 } // namespace mlibc

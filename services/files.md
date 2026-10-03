@@ -241,9 +241,14 @@ GPU resources; see [libgpu](../library/gpu/README.md).
 The process-wide file executor and descriptor table are serialized at the operations
 table entry points. Internal methods can call each other without recursively taking
 the lock. In-process pipe waits release the table lock so another thread can supply
-bytes or consume buffered output. A blocking read of a stream does not: the lock is
+bytes or consume buffered output, and so do sockets' sends, receives and waits for a
+connection, which use shared memory and an event rather than the executor (see
+[Sockets](network.md#sockets)). A blocking read of a stream does not: the lock is
 held across the `Stream.read` call, so other threads' descriptor operations wait for
 it. This does not make a general Executor thread-safe.
+
+`fcntl(F_SETFL)` changes only a socket's `O_NONBLOCK`; other descriptors accept and
+ignore it, and none but sockets can be nonblocking.
 
 ## Readiness and poll
 
@@ -251,7 +256,7 @@ A descriptor that can be not ready reports its readiness on one end of an
 [event pair](../common-include/base/system/event.h), with the bits in
 [readiness.h](../user-include/base/readiness.h): readable, writable and hang-up.
 Whatever owns the state sets the bits, and the watched end's holder never changes
-them. `FileOperations.readinessEvent` returns a new handle to a descriptor's watched
+them, except a socket's, whose state both sides own. `FileOperations.readinessEvent` returns a new handle to a descriptor's watched
 end, or no handle for a descriptor that is always ready (regular files and memory
 descriptors).
 
@@ -263,6 +268,9 @@ descriptors).
   several watchers of one state uses `ReadinessPublisher` from
   [publisher.h](../user-include/base/publisher.h). A stream whose service gave no
   event, or had already gone, is always ready.
+- A socket's end is shared with the network service, and either side sets the bits
+  from the state in the socket's pages, the client after clearing one it found stale;
+  see [Sockets](network.md#sockets).
 - `kEventPeerClosed` on a watched end means its owner is gone, which `poll` reports
   as readable, writable and `POLLHUP`, since the read and the write both complete
   at once.

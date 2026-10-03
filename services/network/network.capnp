@@ -1,5 +1,7 @@
 @0x9cfb0a2d9b38aa0c;
 
+using Rpc = import "/base/rpc/desktop.capnp";
+
 # The network service, reached by opening "network". Holding a channel is the authority to use the
 # network. See services/network.md.
 interface Network {
@@ -96,4 +98,71 @@ interface Network {
   # Device interfaces' counters since each interface was created, and protocols' since the service
   # started. Loopback is not counted as an interface.
   counters @2 () -> (interfaces :List(InterfaceCounters), protocols :List(ProtocolCounters));
+
+  enum Family {
+    ipv4 @0;
+    ipv6 @1;
+  }
+
+  enum SocketType {
+    # TCP.
+    stream @0;
+    # UDP.
+    datagram @1;
+  }
+
+  # Opens a socket. `socket` is its Socket channel; `pages` is `size` bytes holding the layout in
+  # user-include/network/socket.h, to be mapped read/write; `event` is the client's end of the pair
+  # both sides signal. The socket lasts until the channel closes. See services/network.md#sockets.
+  socket @3 (family :Family, type :SocketType)
+    -> (socket :UInt32 $Rpc.handle(channel), pages :UInt32 $Rpc.handle(pageset), size :UInt64,
+        event :UInt32 $Rpc.handle(event));
+}
+
+# One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves
+# through the rings in the socket's pages. Every call answers at once; whatever has to wait (a
+# connection completing, one arriving to accept) is reported on the event and in the pages' state.
+# Failures are errno values, such as EADDRINUSE or ENOTCONN.
+interface Socket {
+  struct Endpoint {
+    address @0 :Network.Address;
+    port @1 :UInt16;
+  }
+
+  enum Option {
+    # SO_REUSEADDR, set before bind.
+    reuseAddress @0;
+    # SO_KEEPALIVE, stream sockets only.
+    keepAlive @1;
+    # TCP_NODELAY: sends without waiting to fill a segment.
+    noDelay @2;
+    # SO_BROADCAST, datagram sockets only.
+    broadcast @3;
+  }
+
+  # Port zero picks an unused port.
+  bind @0 (local :Endpoint) -> ();
+
+  # A stream socket starts connecting and answers; the state's connected or failed flag says how it
+  # ended. A datagram socket records the peer it sends to and accepts from, and is done.
+  connect @1 (remote :Endpoint) -> ();
+
+  # Stream sockets only. An unbound socket is bound to an unused port first.
+  listen @2 (backlog :UInt32) -> ();
+
+  # Takes the oldest connection that arrived on a listening socket, with the same handles
+  # Network.socket returns. EAGAIN when none is waiting; the readable bit says one is.
+  accept @3 ()
+    -> (socket :UInt32 $Rpc.handle(channel), pages :UInt32 $Rpc.handle(pageset), size :UInt64,
+        event :UInt32 $Rpc.handle(event), remote :Endpoint);
+
+  # Ends receiving, sending or both. Bytes already in the transmit ring are sent before the end of
+  # the stream.
+  shutdown @4 (receive :Bool, send :Bool) -> ();
+
+  # The local endpoint, and the remote one when `connected`.
+  names @5 () -> (local :Endpoint, remote :Endpoint, connected :Bool);
+
+  setOption @6 (option :Option, value :Int32) -> ();
+  getOption @7 (option :Option) -> (value :Int32);
 }

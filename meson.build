@@ -730,6 +730,8 @@ base_cpp_schemas = [
   # spawn.cpp starts programs through the Loader and serves the started program's streams through
   # the console's Stream.
   'loader',
+  # sockets.cpp opens sockets through the network service.
+  'network',
 ]
 
 # Filled in by library/, keyed by the names programs use in program_libraries: the shared object to

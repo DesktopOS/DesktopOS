@@ -5,6 +5,8 @@
  *   The descriptor table
  *   Desktop C++ Base Library
  **********************************************************/
+#include "sockets.h"
+
 #include <console.capnp.h>
 #include <console.rpc.h>
 
@@ -329,6 +331,10 @@ struct Descriptor {
 
   std::shared_ptr<HandleDescription> handle;
 
+  // A socket. Its control side is only used under the table lock; its data side is shared with
+  // threads sending and receiving outside it. See sockets.h.
+  std::shared_ptr<SocketControl> socket;
+
   // The canonical path this was opened as, which enables openat() and fstatat().
   //
   // A path rather than a handle because the namespace resolves one component per message from a
@@ -392,6 +398,15 @@ public:
   int claimTerminalForeground(int descriptor, ChannelHandle controller);
   int releaseTerminalForeground(int descriptor);
   int space(int descriptor, const char *path, base::FileSpace *into);
+
+  int makeSocket(int family, int type, int protocol, int *descriptor);
+  // Places an accepted socket, nonblocking if `flags` has SOCK_NONBLOCK.
+  int placeSocket(std::shared_ptr<SocketControl> socket, int flags, int *descriptor);
+
+  // The socket behind a descriptor: EBADF if closed, ENOTSOCK if not a socket.
+  int socketFor(int descriptor, SocketControl **socket);
+  std::shared_ptr<SocketData> socketDataFor(int descriptor);
+  int setStatusFlags(int descriptor, int flags);
 
   // A second channel to the root open() walks from. See desktop::vfs::openRoot.
   SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
@@ -481,6 +496,9 @@ private:
 
   base::Executor executor_;
   bool reached_ = false;
+
+  // Opened on the first socket().
+  NetworkConnection network_{executor_};
 
   std::unique_ptr<base::rpc::Client> namespaceTransport_;
   std::unique_ptr<base::rpc::Client> rootTransport_;
@@ -2006,6 +2024,11 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       return 0;
     }
 
+    if (entry->socket) {
+      into->kind = base::FileKind::kSocket;
+      return 0;
+    }
+
     // A handle has no bytes to measure, only an identity.
     if (entry->handle) {
       into->kind = base::FileKind::kRegular;
@@ -2581,9 +2604,78 @@ int Files::statusFlags(int descriptor, int *flags) {
   if (!entry) {
     return EBADF;
   }
-  // The open flags, plus O_DIRECTORY for a directory.
+  // The open flags, plus O_DIRECTORY for a directory and O_NONBLOCK for a nonblocking socket, which
+  // its duplicates share.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
+  if (entry->socket && entry->socket->data()->nonblocking) {
+    *flags |= O_NONBLOCK;
+  }
   return 0;
+}
+
+int Files::setStatusFlags(int descriptor, int flags) {
+  if (streamOf(descriptor) >= 0) {
+    return 0;
+  }
+  auto *entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (entry->socket) {
+    entry->socket->data()->nonblocking = (flags & O_NONBLOCK) != 0;
+  }
+  return 0;
+}
+
+int Files::makeSocket(int family, int type, int protocol, int *descriptor) {
+  if (!executor_.valid() || !base::bootstrapChannel().isValid()) {
+    return ENETDOWN;
+  }
+
+  std::shared_ptr<SocketControl> opened;
+  if (auto error = network_.open(family, type, protocol, opened)) {
+    return error;
+  }
+
+  Descriptor entry;
+  entry.open = true;
+  entry.flags = O_RDWR;
+  entry.socket = std::move(opened);
+  return place(std::move(entry), 0, descriptor);
+}
+
+int Files::placeSocket(std::shared_ptr<SocketControl> socket, int flags, int *descriptor) {
+  socket->data()->nonblocking = (flags & SOCK_NONBLOCK) != 0;
+
+  Descriptor entry;
+  entry.open = true;
+  entry.flags = O_RDWR;
+  entry.socket = std::move(socket);
+  return place(std::move(entry), 0, descriptor);
+}
+
+int Files::socketFor(int descriptor, SocketControl **socket) {
+  *socket = nullptr;
+  if (streamOf(descriptor) >= 0) {
+    return ENOTSOCK;
+  }
+  auto *entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (!entry->socket) {
+    return ENOTSOCK;
+  }
+  *socket = entry->socket.get();
+  return 0;
+}
+
+std::shared_ptr<SocketData> Files::socketDataFor(int descriptor) {
+  if (streamOf(descriptor) >= 0) {
+    return nullptr;
+  }
+  auto *entry = find(descriptor);
+  return (entry && entry->socket) ? entry->socket->data() : nullptr;
 }
 
 bool Files::isTerminal(int stream) {
@@ -2736,6 +2828,8 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
 
     if (entry->pipe) {
       source = entry->pipe->watched[entry->writer ? 1 : 0];
+    } else if (entry->socket) {
+      source = entry->socket->data()->event();
     } else if (!entry->file && !entry->memory) {
       return ENOSYS;
     }
@@ -2810,7 +2904,25 @@ std::shared_ptr<PipeDescription> pipeOf(int descriptor, bool *writer) {
   return files().pipeFor(descriptor, writer);
 }
 
+// The data side of the socket behind a descriptor, looked up under the table lock and used after
+// releasing it, as for a pipe.
+std::shared_ptr<SocketData> socketDataOf(int descriptor) {
+  std::lock_guard held(tableLock());
+  return files().socketDataFor(descriptor);
+}
+
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
+  if (auto socket = socketDataOf(descriptor)) {
+    iovec vector{buffer, count};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    ssize_t received = 0;
+    auto error = socket->receive(message, 0, &received);
+    *transferred = received;
+    return error;
+  }
+
   bool writer = false;
   if (auto pipe = pipeOf(descriptor, &writer)) {
     // Reading the write end, as happens when the wrong descriptor is passed.
@@ -2841,6 +2953,17 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
+  if (auto socket = socketDataOf(descriptor)) {
+    iovec vector{const_cast<void *>(buffer), count};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    ssize_t sent = 0;
+    auto error = socket->send(message, 0, &sent);
+    *transferred = sent;
+    return error;
+  }
+
   bool writer = false;
   if (auto pipe = pipeOf(descriptor, &writer)) {
     if (!writer) {
@@ -3041,6 +3164,173 @@ int releaseTerminalForeground(int descriptor) {
   return files().releaseTerminalForeground(descriptor);
 }
 
+int openSocket(int family, int type, int protocol, int *descriptor) {
+  std::lock_guard held(tableLock());
+  return files().makeSocket(family, type, protocol, descriptor);
+}
+
+int bindSocket(int descriptor, const sockaddr *address, socklen_t length) {
+  std::lock_guard held(tableLock());
+  SocketControl *socket = nullptr;
+  if (auto error = files().socketFor(descriptor, &socket)) {
+    return error;
+  }
+  return socket->bind(address, length);
+}
+
+// The call under the lock, then the wait for the connection without it.
+int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
+  std::shared_ptr<SocketData> data;
+  {
+    std::lock_guard held(tableLock());
+    SocketControl *socket = nullptr;
+    if (auto error = files().socketFor(descriptor, &socket)) {
+      return error;
+    }
+    if (auto error = socket->connect(address, length)) {
+      return error;
+    }
+    data = socket->data();
+  }
+  return data->finishConnect();
+}
+
+int listenSocket(int descriptor, int backlog) {
+  std::lock_guard held(tableLock());
+  SocketControl *socket = nullptr;
+  if (auto error = files().socketFor(descriptor, &socket)) {
+    return error;
+  }
+  return socket->listen(backlog);
+}
+
+// Asks for a connection under the lock and waits for one without it. The private bit is cleared
+// before the second ask, so a connection arriving between an answer of EAGAIN and the wait is not
+// missed.
+int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length, int *accepted) {
+  if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
+    return EINVAL;
+  }
+
+  bool armed = false;
+  for (;;) {
+    std::shared_ptr<SocketData> data;
+    {
+      std::lock_guard held(tableLock());
+      SocketControl *socket = nullptr;
+      if (auto error = files().socketFor(descriptor, &socket)) {
+        return error;
+      }
+
+      std::shared_ptr<SocketControl> taken;
+      auto error = socket->accept(taken, address, length);
+      if (!error) {
+        return files().placeSocket(std::move(taken), flags, accepted);
+      }
+      if (error != EAGAIN) {
+        return error;
+      }
+
+      data = socket->data();
+      if (data->nonblocking) {
+        data->refresh(base::kReadinessReadable);
+        return EAGAIN;
+      }
+    }
+
+    if (!armed) {
+      data->arm(network::kSocketReceived);
+      armed = true;
+      continue;
+    }
+    if (auto error = data->waitForConnection()) {
+      return error;
+    }
+    armed = false;
+  }
+}
+
+int sendSocketMessage(int descriptor, const msghdr *message, int flags, ssize_t *sent) {
+  std::shared_ptr<SocketData> data;
+  {
+    std::lock_guard held(tableLock());
+    SocketControl *socket = nullptr;
+    if (auto error = files().socketFor(descriptor, &socket)) {
+      return error;
+    }
+    data = socket->data();
+  }
+  return data->send(*message, flags, sent);
+}
+
+int receiveSocketMessage(int descriptor, msghdr *message, int flags, ssize_t *received) {
+  std::shared_ptr<SocketData> data;
+  {
+    std::lock_guard held(tableLock());
+    SocketControl *socket = nullptr;
+    if (auto error = files().socketFor(descriptor, &socket)) {
+      return error;
+    }
+    data = socket->data();
+  }
+  return data->receive(*message, flags, received);
+}
+
+int shutdownSocket(int descriptor, int how) {
+  std::lock_guard held(tableLock());
+  SocketControl *socket = nullptr;
+  if (auto error = files().socketFor(descriptor, &socket)) {
+    return error;
+  }
+  return socket->shutdown(how);
+}
+
+int socketName(int descriptor, bool peer, sockaddr *address, socklen_t capacity,
+               socklen_t *length) {
+  std::lock_guard held(tableLock());
+  SocketControl *socket = nullptr;
+  if (auto error = files().socketFor(descriptor, &socket)) {
+    return error;
+  }
+  return socket->name(peer, address, capacity, length);
+}
+
+int getSocketOption(int descriptor, int level, int name, void *value, socklen_t *length) {
+  std::lock_guard held(tableLock());
+  SocketControl *socket = nullptr;
+  if (auto error = files().socketFor(descriptor, &socket)) {
+    return error;
+  }
+  return socket->getOption(level, name, value, length);
+}
+
+int setSocketOption(int descriptor, int level, int name, const void *value, socklen_t length) {
+  std::lock_guard held(tableLock());
+  SocketControl *socket = nullptr;
+  if (auto error = files().socketFor(descriptor, &socket)) {
+    return error;
+  }
+  return socket->setOption(level, name, value, length);
+}
+
+int setFileStatusFlags(int descriptor, int flags) {
+  std::lock_guard held(tableLock());
+  return files().setStatusFlags(descriptor, flags);
+}
+
+int readableBytes(int descriptor, int *bytes) {
+  std::shared_ptr<SocketData> data;
+  {
+    std::lock_guard held(tableLock());
+    SocketControl *socket = nullptr;
+    if (auto error = files().socketFor(descriptor, &socket)) {
+      return (error == ENOTSOCK) ? ENOTTY : error;
+    }
+    data = socket->data();
+  }
+  return data->pending(bytes);
+}
+
 // Designated initializers, since the table is function pointers of similar types: inserting a
 // member into a positional initializer would shift every later entry, and several would still
 // compile.
@@ -3080,7 +3370,20 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .space = fileSpace,
                                               .pipe = makePipe,
                                               .wrapHandle = wrapHandle,
-                                              .readHandle = readHandle};
+                                              .readHandle = readHandle,
+                                              .socket = openSocket,
+                                              .bind = bindSocket,
+                                              .connect = connectSocket,
+                                              .listen = listenSocket,
+                                              .accept = acceptSocket,
+                                              .sendMessage = sendSocketMessage,
+                                              .receiveMessage = receiveSocketMessage,
+                                              .shutdown = shutdownSocket,
+                                              .socketName = socketName,
+                                              .getSocketOption = getSocketOption,
+                                              .setSocketOption = setSocketOption,
+                                              .setStatusFlags = setFileStatusFlags,
+                                              .readableBytes = readableBytes};
 
 // Installed before the program's code runs, which is the point of linking this library. A static
 // constructor gives that timing, and it only stores one pointer, so it can be noexcept.

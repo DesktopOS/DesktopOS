@@ -29,6 +29,7 @@ import socket
 import subprocess
 import sys
 import tempfile
+import threading
 import time
 from contextlib import nullcontext
 
@@ -416,6 +417,34 @@ def stage_qemu_netboot(directory: str, line: str) -> None:
             os.link(os.path.join(source, name), os.path.join(target, name))
     with open(os.path.join(target, "CommandLine.txt"), "w", encoding="utf-8") as into:
         into.write(line + "\n")
+
+
+def start_echo_server() -> int:
+    """Serves TCP echo on this machine's loopback for the suite's useSockets, and returns the port.
+
+    QEMU's user-mode network delivers a connection the guest makes to 10.0.2.2 to this machine's loopback, so the guest
+    reaches the server there. The threads are daemons, so the server ends with this program.
+    """
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+
+    def echo(connection: socket.socket) -> None:
+        with connection:
+            try:
+                while data := connection.recv(65536):
+                    connection.sendall(data)
+            except OSError:
+                pass
+
+    def serve() -> None:
+        while True:
+            connection, _ = listener.accept()
+            threading.Thread(target=echo, args=(connection,), daemon=True).start()
+
+    threading.Thread(target=serve, daemon=True).start()
+    return listener.getsockname()[1]
 
 
 def set_memory(command: list[str], size: str) -> None:
@@ -936,9 +965,9 @@ def main() -> int:
         if arguments.audio:
             line = (line + " audiotest=required").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
-        # passing when a driver failed to bind.
+        # passing when a driver failed to bind. With a network, it also gets an echo server on this machine to reach.
         if any(argument.startswith("virtio-net-") for argument in command):
-            line = (line + " nettest=required").strip()
+            line = (line + " nettest=required netecho=" + str(start_echo_server())).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()

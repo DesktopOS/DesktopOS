@@ -13,13 +13,15 @@
 #include <stddef.h>
 #include <stdint.h>
 #include <string.h>
+#include <sys/socket.h>
 #include <unistd.h>
 
 namespace desktop::base {
 
 // Descriptor kinds reported to libc. kCharacter denotes a terminal; kFifo denotes other
-// streams. stdio and isatty use the distinction for buffering and terminal behavior.
-enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic, kFifo };
+// streams; kSocket a socket. stdio and isatty use the distinction for buffering and terminal
+// behavior.
+enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic, kFifo, kSocket };
 
 // What stat() reports.
 //
@@ -221,6 +223,36 @@ struct FileOperations {
   // A new handle to what a descriptor holds, with its rights, owned by the caller. EBADF if the
   // descriptor holds no handle.
   int (*readHandle)(int descriptor, Handle *duplicate, HandleRights *rights);
+
+  // BSD sockets over the network service, one entry per C library call: socket(), bind(),
+  // connect(), listen(), accept4(), sendmsg(), recvmsg(), shutdown(), getsockname() or
+  // getpeername()
+  // (`peer` says which), getsockopt() and setsockopt(). Results are errno values; ENOTSOCK for a
+  // descriptor that is not a socket. read() and write() on a socket are recv() and send() with no
+  // flags. See services/network.md#sockets.
+  //
+  // Blocking calls wait without the table lock, so other threads' descriptors stay usable.
+  int (*socket)(int family, int type, int protocol, int *descriptor);
+  int (*bind)(int descriptor, const struct sockaddr *address, socklen_t length);
+  int (*connect)(int descriptor, const struct sockaddr *address, socklen_t length);
+  int (*listen)(int descriptor, int backlog);
+  int (*accept)(int descriptor, int flags, struct sockaddr *address, socklen_t *length,
+                int *accepted);
+  int (*sendMessage)(int descriptor, const struct msghdr *message, int flags, ssize_t *sent);
+  int (*receiveMessage)(int descriptor, struct msghdr *message, int flags, ssize_t *received);
+  int (*shutdown)(int descriptor, int how);
+  int (*socketName)(int descriptor, bool peer, struct sockaddr *address, socklen_t capacity,
+                    socklen_t *length);
+  int (*getSocketOption)(int descriptor, int level, int name, void *value, socklen_t *length);
+  int (*setSocketOption)(int descriptor, int level, int name, const void *value, socklen_t length);
+
+  // fcntl(F_SETFL). Only O_NONBLOCK on a socket changes anything; other descriptors and flags are
+  // accepted and ignored.
+  int (*setStatusFlags)(int descriptor, int flags);
+
+  // FIONREAD: the bytes a read would return without waiting. ENOTTY for a descriptor that cannot
+  // say.
+  int (*readableBytes)(int descriptor, int *bytes);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

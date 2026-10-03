@@ -12,7 +12,9 @@
 
 // What poll() waits on. Every descriptor that can be not ready reports through an event end (see
 // <base/system/event.h>) carrying these bits, set by whatever owns the state: the pipe in this
-// process, or the service behind a stream. The holder of the watched end never changes them.
+// process, or the service behind a stream. The holder of the watched end never changes them, except
+// for a socket, whose rings are shared with the network service and whose bits either side sets
+// (see <network/socket.h>).
 //
 // The owner changes the bits before it answers a request that changed the state, so a caller that
 // polls after a read returns never sees the state from before that read. A service with several

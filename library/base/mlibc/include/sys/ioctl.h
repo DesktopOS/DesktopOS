@@ -13,10 +13,12 @@
 extern "C" {
 #endif
 
-// The request values follow the Linux ABI used by mlibc's public headers. Only terminal window
-// sizing is implemented; the libc sysdep rejects other requests.
+// The request values follow the Linux ABI used by mlibc's public headers. The libc sysdep
+// implements terminal window sizing, FIONREAD on sockets and FIONBIO, and rejects other requests.
 #define TIOCGWINSZ 0x5413
 #define TIOCSWINSZ 0x5414
+#define FIONREAD 0x541B
+#define FIONBIO 0x5421
 
 // Linux's encoding of a request number (asm-generic/ioctl.h), which headers such as libdrm's build
 // their requests from.
