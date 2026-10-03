@@ -193,7 +193,7 @@ to the 120ths everything below it counts in. Its schema declares the default of
 The compositor follows the setting with a settings
 [`Watcher`](../library/settings.md#following-changes) and applies a new value when
 it is saved, whether by the Settings command or window or by editing
-`/Home/Settings/System/Display.toml`. That includes a user file found once `/Home`
+`/User/Settings/System/Display.toml`. That includes a user file found once `/User`
 attaches after the compositor started. A new scale is applied to the whole output
 the way a new mode is: the logical screen changes size, and every window is laid
 out again and reconfigured with the new scale.
@@ -509,7 +509,7 @@ build machine.
 
 `WorkspaceFile` ([workspace-file.h](compositor/workspace-file.h)) keeps every workspace's
 name and tree of stacks, with their dividers, where each application goes back to in it, which
-is shown, and the float choices in `/Home/Settings/Workspaces.json`. It is JSON rewritten whole
+is shown, and the float choices in `/User/Settings/Workspaces.json`. It is JSON rewritten whole
 under a temporary name and renamed over the old one, a second after the arrangement last
 changed, and only when it would differ. A window still open counts as closed where it is: of
 several of one application's, the one last focused in its workspace, or else the first in

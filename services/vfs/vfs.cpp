@@ -42,8 +42,9 @@
 #include <volume.rpc.h>
 
 // Mount namespace: /Desktop is the system volume; other recognized volumes appear under
-// /Volumes. /Home links to the configured home volume's directory. Formats serve content
-// below mount points; this service assembles roots and reports mount membership.
+// /Volumes. /User links to the configured user volume, and /Home to the Home directory on it.
+// Formats serve content below mount points; this service assembles roots and reports mount
+// membership.
 // Clients walk Directory capabilities, including readLink, one component at a time.
 namespace desktop::vfs {
 namespace {
@@ -52,8 +53,9 @@ namespace {
 constexpr const char *kSystemMount = "Desktop";
 constexpr const char *kVolumesMount = "Volumes";
 
-// The /Home link and its target directory on the home volume, where user state lives, since the
-// system install cannot be written.
+// The /User link to the user volume, where everything belonging to the person rather than the
+// sealed system lives, and the /Home link to the Home directory on it. See services/storage.md.
+constexpr const char *kUserMount = "User";
 constexpr const char *kHomeMount = "Home";
 constexpr const char *kHomeDirectory = "Home";
 
@@ -65,7 +67,7 @@ constexpr uint64_t kNamespaceDevice = 1;
 // Where the package manifests are, which declare what programs may do.
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 
-// The archived system.boot settings, which name the build's home volume by its identity. Labels are
+// The archived system.boot settings, which name the build's user volume by its identity. Labels are
 // display names and enumeration order depends on hardware, so neither identifies a volume.
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
@@ -181,7 +183,7 @@ public:
     co_return;
   }
 
-  // Points change as volumes attach and detach, and /Home appears when its volume does.
+  // Points change as volumes attach and detach, and /User and /Home appear when their volume does.
   base::rpc::Handled watch(WatchContext context) override;
 
   // Wakes watches left waiting by a caller whose channel closed.
@@ -378,12 +380,12 @@ public:
 
     // Everything else, including other copies of the system, is under /Volumes.
     std::vector<Mounts::Point> volumes;
-    // Where /Home will point, recorded under the volume's mount point name as mountPointName chose
+    // Where /User will point, recorded under the volume's mount point name as mountPointName chose
     // it, not its label, so a second volume with the same label does not confuse the link.
-    std::string homeName;
-    std::string homeSource;
-    size_t homeFormat = 0;
-    size_t homeMatches = 0;
+    std::string userName;
+    std::string userSource;
+    size_t userFormat = 0;
+    size_t userMatches = 0;
 
     // Whether another volume named here has the same label, which decides whether each says what
     // it is on. Asked only of those that share one, since answering costs a message each.
@@ -416,11 +418,11 @@ public:
       desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, point.c_str(),
                              name.c_str(), formats_[found.format]->service.c_str());
 
-      if (!homeVolume_.empty() && (found.identifier == homeVolume_)) {
-        homeName = point;
-        homeSource = name;
-        homeFormat = found.format;
-        ++homeMatches;
+      if (!userVolume_.empty() && (found.identifier == userVolume_)) {
+        userName = point;
+        userSource = name;
+        userFormat = found.format;
+        ++userMatches;
       }
 
       volumes.push_back({std::move(point), name, found.format, nextDevice_++, false});
@@ -435,24 +437,27 @@ public:
                            system.source.c_str(), systemSeal_.c_str());
     roots.push_back(std::move(system));
 
-    // The link is published only once its target exists, so /Home is either writable or absent. A
-    // link to a missing directory would fail one component later and report the wrong name.
-    // Two volumes claiming the home identity are two copies of one person's files that have gone
-    // their own ways, and writing to either makes them differ further. Neither is chosen; both stay
-    // under /Volumes for the person to sort out.
-    if (homeMatches > 1) {
-      desktop::base::logError("%llu volumes claim the configured home %s; /%s is unavailable.",
-                              static_cast<unsigned long long>(homeMatches), homeVolume_.c_str(),
-                              kHomeMount);
-      homeRefused_ = true;
-    } else if (!homeSource.empty() && co_await ensureHome(homeSource, homeFormat)) {
-      auto target = std::string("/") + kVolumesMount + "/" + homeName + "/" + kHomeDirectory;
-      desktop::base::logInfo("/%s is %s.", kHomeMount, target.c_str());
-      roots.push_back({kHomeMount, std::string(), 0, 0, false, std::move(target)});
-      homeSource_ = homeSource;
-    } else if (!homeVolume_.empty() && !homeMatches) {
-      desktop::base::logWarning("No volume matches the configured home %s; /%s is unavailable.",
-                                homeVolume_.c_str(), kHomeMount);
+    // The links are published only once /User/Home exists, so /User and /Home are either both
+    // writable or both absent. A link to a missing directory would fail one component later and
+    // report the wrong name. Two volumes claiming the user identity are two copies of one person's
+    // files that have gone their own ways, and writing to either makes them differ further. Neither
+    // is chosen; both stay under /Volumes for the person to sort out.
+    if (userMatches > 1) {
+      desktop::base::logError("%llu volumes claim the configured user volume %s; /%s is "
+                              "unavailable.",
+                              static_cast<unsigned long long>(userMatches), userVolume_.c_str(),
+                              kUserMount);
+      userRefused_ = true;
+    } else if (!userSource.empty() && co_await ensureHome(userSource, userFormat)) {
+      for (auto &link : userLinks(userName)) {
+        roots.push_back(std::move(link));
+      }
+      desktop::base::logInfo("/%s is /%s/%s.", kUserMount, kVolumesMount, userName.c_str());
+      userSource_ = userSource;
+    } else if (!userVolume_.empty() && !userMatches) {
+      desktop::base::logWarning("No volume matches the configured user volume %s; /%s is "
+                                "unavailable.",
+                                userVolume_.c_str(), kUserMount);
     }
 
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
@@ -687,25 +692,25 @@ private:
     desktop::base::logInfo("/%s/%s is %s, read by %s.", kVolumesMount, pointName.c_str(),
                            source.c_str(), formats_[found.format]->service.c_str());
 
-    // A second volume with the home identity arriving while the first is in use is left under
-    // /Volumes: withdrawing /Home from under the running session would be worse than ignoring the
+    // A second volume with the user identity arriving while the first is in use is left under
+    // /Volumes: withdrawing /User from under the running session would be worse than ignoring the
     // newcomer.
-    auto isHome = !homeVolume_.empty() && (found.identifier == homeVolume_);
-    if (isHome && homeRefused_) {
-      desktop::base::logWarning("%s claims the configured home %s, which others also claimed; /%s "
-                                "stays unavailable.",
-                                source.c_str(), homeVolume_.c_str(), kHomeMount);
-    } else if (isHome && !homeSource_.empty()) {
-      desktop::base::logWarning("%s also claims the configured home %s; /%s stays on %s.",
-                                source.c_str(), homeVolume_.c_str(), kHomeMount,
-                                homeSource_.c_str());
-    } else if (isHome && co_await ensureHome(source, found.format)) {
-      auto target = std::string("/") + kVolumesMount + "/" + pointName + "/" + kHomeDirectory;
-      Mounts::Point home{kHomeMount, std::string(), 0, 0, false, std::move(target)};
-      home.inode = nextInode_++;
-      root_->add(std::move(home));
-      homeSource_ = source;
-      desktop::base::logInfo("/%s was established from newly attached %s.", kHomeMount,
+    auto isUser = !userVolume_.empty() && (found.identifier == userVolume_);
+    if (isUser && userRefused_) {
+      desktop::base::logWarning("%s claims the configured user volume %s, which others also "
+                                "claimed; /%s stays unavailable.",
+                                source.c_str(), userVolume_.c_str(), kUserMount);
+    } else if (isUser && !userSource_.empty()) {
+      desktop::base::logWarning("%s also claims the configured user volume %s; /%s stays on %s.",
+                                source.c_str(), userVolume_.c_str(), kUserMount,
+                                userSource_.c_str());
+    } else if (isUser && co_await ensureHome(source, found.format)) {
+      for (auto &link : userLinks(pointName)) {
+        link.inode = nextInode_++;
+        root_->add(std::move(link));
+      }
+      userSource_ = source;
+      desktop::base::logInfo("/%s was established from newly attached %s.", kUserMount,
                              source.c_str());
     }
 
@@ -720,16 +725,17 @@ private:
       co_return false;
     }
 
-    // The link goes before the volume, so nothing walks /Home into a mount that is being withdrawn.
-    // Open files on the volume fail with kCanceled as on any removed volume, and watchers of paths
-    // under /Home see the link go and wait for it to return, which addVolume does when a volume
-    // with the home identity next appears.
-    if (!homeSource_.empty() && (source == homeSource_)) {
+    // The links go before the volume, so nothing walks /User or /Home into a mount that is being
+    // withdrawn. Open files on the volume fail with kCanceled as on any removed volume, and
+    // watchers of paths under either see the link go and wait for it to return, which addVolume
+    // does when a volume with the user identity next appears.
+    if (!userSource_.empty() && (source == userSource_)) {
       root_->withdrawName(kHomeMount);
-      homeSource_.clear();
-      desktop::base::logWarning("The home volume %s was removed; /%s is unavailable until it "
+      root_->withdrawName(kUserMount);
+      userSource_.clear();
+      desktop::base::logWarning("The user volume %s was removed; /%s is unavailable until it "
                                 "returns.",
-                                source.c_str(), kHomeMount);
+                                source.c_str(), kUserMount);
     }
 
     const auto *point = volumes_->bySource(source);
@@ -789,10 +795,21 @@ private:
     }
   }
 
-  // Ensures the home volume has the directory /Home names, and returns whether it does.
+  // The /User link to the user volume mounted at /Volumes/<point>, and the /Home link through it.
+  // /Home names /User/Home rather than the volume directly, so that it reads as what it is.
+  static std::vector<Mounts::Point> userLinks(const std::string &point) {
+    std::vector<Mounts::Point> links;
+    links.push_back(
+        {kUserMount, std::string(), 0, 0, false, std::string("/") + kVolumesMount + "/" + point});
+    links.push_back({kHomeMount, std::string(), 0, 0, false,
+                     std::string("/") + kUserMount + "/" + kHomeDirectory});
+    return links;
+  }
+
+  // Ensures the user volume has the directory /Home names, and returns whether it does.
   //
   // Mounted writable, which fixes the volume's mode for everything after it, since
-  // Mounter::restrict only narrows: the first mount decides. A home volume must be writable anyway.
+  // Mounter::restrict only narrows: the first mount decides. A user volume must be writable anyway.
   //
   // An existing directory is the normal case, not a failure. Anything else is a failure, and
   // returning false leaves the link unpublished rather than dangling.
@@ -941,20 +958,20 @@ private:
       }
 
       // Where user state goes, also a configuration decision: which of several writable volumes is
-      // this machine's home is not something a disk can say. A configuration naming none has no
-      // /Home.
-      auto home = settings.if_contains("homeVolume");
-      if (home && home->is_string()) {
-        homeVolume_ = home->get_string().c_str();
+      // this machine's user volume is not something a disk can say. A configuration naming none has
+      // no /User or /Home.
+      auto user = settings.if_contains("userVolume");
+      if (user && user->is_string()) {
+        userVolume_ = user->get_string().c_str();
       }
 
-      // The build names its own data volume, but a machine's persistent home belongs to the
-      // machine, not to any build, so the boot command line can name another: home=<identity>, or
-      // home=none for no /Home. See library/commandline.md.
-      if (auto named = base::commandLineOption("home")) {
-        homeVolume_ = (*named == "none") ? std::string() : *named;
-        desktop::base::logInfo("The command line names the home volume: %s.",
-                               homeVolume_.empty() ? "none" : homeVolume_.c_str());
+      // The build names its own data volume, but a persistent user volume belongs to the person,
+      // not to any build, so the boot command line can name another: user=<identity>, or user=none
+      // for no /User. See library/commandline.md.
+      if (auto named = base::commandLineOption("user")) {
+        userVolume_ = (*named == "none") ? std::string() : *named;
+        desktop::base::logInfo("The command line names the user volume: %s.",
+                               userVolume_.empty() ? "none" : userVolume_.c_str());
       }
 
       for (const auto &payload : archive.filesIn(kPackageManifestDirectory)) {
@@ -1093,9 +1110,9 @@ private:
   // The seal of the system volume this build made, which the boot archive carries.
   std::string systemSeal_;
 
-  // The volume /Home links into, if the configuration names one. It also appears under /Volumes;
+  // The volume /User links to, if the configuration names one. It also appears under /Volumes;
   // the link is a second name, not a second mount.
-  std::string homeVolume_;
+  std::string userVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<rpc::VolumeRegistry::Client> volumeRegistry_;
@@ -1110,11 +1127,11 @@ private:
   std::vector<base::Channel> held_;
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
-  std::string homeSource_;
+  std::string userSource_;
 
-  // Set when several volumes claimed the home identity at assembly. /Home is then not established
+  // Set when several volumes claimed the user identity at assembly. /User is then not established
   // for the rest of the boot, whichever of them comes or goes.
-  bool homeRefused_ = false;
+  bool userRefused_ = false;
   uint64_t volumeGeneration_ = 0;
   uint64_t nextDevice_ = kNamespaceDevice + 1;
   uint64_t nextInode_ = kNamespaceInode + 2;

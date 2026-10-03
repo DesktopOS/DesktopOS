@@ -403,7 +403,7 @@ bool writeFile(const std::string &path, std::string_view text) {
   return ::close(descriptor) == 0 && written;
 }
 
-// Leaves nothing behind on the home volume, which keeps its state across runs.
+// Leaves nothing behind on the user volume, which keeps its state across runs.
 void removeSettingsTree(const std::string &root) {
   for (const char *leaf : {"/System/Apps/Example.json", "/User/Apps/Example.toml"}) {
     ::unlink((root + leaf).c_str());

@@ -17,14 +17,14 @@
 
 namespace desktop::compositor {
 
-// Keeps the workspaces in a file under /Home: read once /Home is there, and rewritten whole a
+// Keeps the workspaces in a file under /User: read once /User is there, and rewritten whole a
 // second after the arrangement last changed. Nothing is written before the file has been read, so
-// a compositor that starts before the home volume attaches cannot replace a saved arrangement with
+// a compositor that starts before the user volume attaches cannot replace a saved arrangement with
 // its empty one. See services/windows.md, Keeping workspaces.
 class WorkspaceFile {
 public:
   // Where the file is.
-  static constexpr const char *kPath = "/Home/Settings/Workspaces.json";
+  static constexpr const char *kPath = "/User/Settings/Workspaces.json";
 
   using Save = std::function<settings::Value()>;
   using Restore = std::function<void(const settings::Value &)>;
@@ -48,7 +48,7 @@ public:
 private:
   static constexpr uint64_t kSaveDelay = 1'000'000;
 
-  // Reads the file if /Home is there and it has not been read.
+  // Reads the file if /User is there and it has not been read.
   void load();
 
   base::Task saveLater();
@@ -65,8 +65,8 @@ private:
   // What was last read or written, so a change that comes back to it writes nothing.
   std::string written_;
 
-  // Follows /Home until it appears. Declared last so it is destroyed first, while the rest is
+  // Follows /User until it appears. Declared last so it is destroyed first, while the rest is
   // still there for a callback in progress.
-  std::unique_ptr<vfs::PathWatch> home_;
+  std::unique_ptr<vfs::PathWatch> user_;
 };
 } // namespace desktop::compositor

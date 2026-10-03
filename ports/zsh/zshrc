@@ -1,4 +1,4 @@
-# What a shell here starts with. Seeded into the home volume rather than installed beside the
+# What a shell here starts with. Seeded into the user volume rather than installed beside the
 # binary, so that everything in $HOME is the user's to change and nothing has to be reinstalled to
 # change it.
 

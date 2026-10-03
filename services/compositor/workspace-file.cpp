@@ -85,16 +85,16 @@ bool writeAll(const std::string &path, std::string_view text) {
 
 WorkspaceFile::WorkspaceFile(base::Executor &executor, Save save, Restore restore)
     : executor_(executor), save_(std::move(save)), restore_(std::move(restore)) {
-  // /Home is a link the namespace publishes once the home volume attaches, which can be after the
+  // /User is a link the namespace publishes once the user volume attaches, which can be after the
   // compositor starts. Following it calls back at the start and when it appears.
-  home_ = std::make_unique<vfs::PathWatch>(executor_, "/Home", [this] { load(); });
+  user_ = std::make_unique<vfs::PathWatch>(executor_, "/User", [this] { load(); });
 }
 
 WorkspaceFile::~WorkspaceFile() = default;
 
 void WorkspaceFile::load() {
-  struct stat home = {};
-  if (loaded_ || ::stat("/Home", &home) != 0 || !S_ISDIR(home.st_mode)) {
+  struct stat user = {};
+  if (loaded_ || ::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
     return;
   }
   loaded_ = true;

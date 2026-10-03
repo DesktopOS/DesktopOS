@@ -20,7 +20,7 @@ Export std::string commandLine();
 
 // The value of `key=value` on `line`, or nothing when the key is absent.
 //
-// The last occurrence wins, and only whole words match, so "home=" does not find "xhome=". Words
+// The last occurrence wins, and only whole words match, so "user=" does not find "xuser=". Words
 // without `=` and keys nobody reads are ignored rather than rejected, so a typo cannot stop a boot.
 // An empty value (`trace=`) is present and empty, which differs from absent.
 Export std::optional<std::string> commandLineOption(std::string_view line, std::string_view key);

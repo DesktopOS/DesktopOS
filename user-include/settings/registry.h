@@ -13,14 +13,14 @@ namespace desktop::settings {
 // directory.
 struct Export Roots {
   std::string system = "/Desktop/Settings";
-  std::string user = "/Home/Settings";
+  std::string user = "/User/Settings";
 };
 
 // A settings domain: a schema and the files that override it.
 //
 // A domain's name is the dotted prefix of its keys and also its path in each tree. "system.display"
 // is /Desktop/Settings/System/Display.json, optionally /Desktop/Settings/System/Display.toml, and
-// /Home/Settings/System/Display.toml, and owns "system.display.scale".
+// /User/Settings/System/Display.toml, and owns "system.display.scale".
 //
 // The schema is the system layer: it sits in the system tree, and its defaults are what the system
 // ships. The TOML beside it is for installations that differ and is normally absent. A .toml with

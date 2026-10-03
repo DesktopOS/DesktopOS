@@ -40,8 +40,8 @@ PARTITIONS = [
     {"label": "Data", "kind": "desktopfs", "offset": 118489088, "size": 67108864},
 ]
 
-# What renew_home returns in tests that do not read a disk.
-HOME = "desktopfs:00000000-0000-4000-8000-000000000000"
+# What renew_user returns in tests that do not read a disk.
+USER_IDENTITY = "desktopfs:00000000-0000-4000-8000-000000000000"
 
 
 def stick(**overrides) -> dict:
@@ -185,7 +185,7 @@ class ArgumentTest(unittest.TestCase):
                 mock.patch.object(deploy, "confirm"),
                 mock.patch.object(deploy, "quiesce"),
                 mock.patch.object(deploy, "copy_region") as copy_region,
-                mock.patch.object(deploy, "renew_home", return_value=HOME) as renew_home,
+                mock.patch.object(deploy, "renew_user", return_value=USER_IDENTITY) as renew_user,
                 mock.patch.object(deploy, "esp", return_value=contextlib.nullcontext(directory)),
                 mock.patch.object(deploy.subprocess, "run"),
                 contextlib.redirect_stdout(io.StringIO()),
@@ -194,7 +194,7 @@ class ArgumentTest(unittest.TestCase):
 
             prepare.assert_not_called()
             copy_region.assert_called_once_with(str(image), 0, "/dev/rdisk4", 0, 1024 * 1024)
-            renew_home.assert_called_once_with("disk4", PARTITIONS[2])
+            renew_user.assert_called_once_with("disk4", PARTITIONS[2])
 
     def test_a_saved_image_updates_boot_files_and_arguments_without_rebuilding(self) -> None:
         with tempfile.TemporaryDirectory() as directory:
@@ -264,9 +264,9 @@ class CommandLineTest(unittest.TestCase):
             def run(command, **_kwargs):
                 events.append(command[1] if command[0] == "diskutil" else command[0])
 
-            def renew_home(_identifier, _entry):
+            def renew_user(_identifier, _entry):
                 events.append("renew")
-                return HOME
+                return USER_IDENTITY
 
             arguments = ["deploy.py", action, "test", "--disk", "/dev/disk4", "--no-build", "--yes"]
             if line is not None:
@@ -283,7 +283,7 @@ class CommandLineTest(unittest.TestCase):
                 mock.patch.object(deploy, "copy_region", side_effect=copy_region),
                 mock.patch.object(deploy, "image_esp_file", side_effect=image_file),
                 mock.patch.object(deploy, "esp", side_effect=esp),
-                mock.patch.object(deploy, "renew_home", side_effect=renew_home),
+                mock.patch.object(deploy, "renew_user", side_effect=renew_user),
                 mock.patch.object(deploy.subprocess, "run", side_effect=run),
                 contextlib.redirect_stdout(output),
             ):
@@ -297,8 +297,8 @@ class CommandLineTest(unittest.TestCase):
             for line in ("log=debug keeplog=/Volumes/Data/log.txt", ""):
                 with self.subTest(action=action, line=line):
                     content, events, _reads, _output = self.deploy_action(action, line)
-                    # A written stick's data volume is new, so its home= comes with it rather than from the line.
-                    expected = deploy.with_home(line, HOME) if action == "write" else line
+                    # A written stick's data volume is new, so its user= comes with it rather than from the line.
+                    expected = deploy.with_user(line, USER_IDENTITY) if action == "write" else line
                     self.assertEqual(content, (expected + "\n").encode())
                     self.assertEqual(events.count("mount"), 1)
                     self.assertEqual(events[-2:], ["unmount", "eject"])
@@ -309,7 +309,7 @@ class CommandLineTest(unittest.TestCase):
 
     def test_omitting_arguments_keeps_each_actions_default(self) -> None:
         for action, expected in (
-            ("write", f"image arguments home={HOME}\n".encode()),
+            ("write", f"image arguments user={USER_IDENTITY}\n".encode()),
             ("update", b"existing arguments\n"),
             ("system", b"existing arguments\n"),
             ("boot-args", b"\n"),
@@ -323,7 +323,7 @@ class CommandLineTest(unittest.TestCase):
             for line in ("log=debug", ""):
                 with self.subTest(action=action, line=line):
                     content, _events, reads, output = self.deploy_action(action, line, saved_image=True)
-                    expected = deploy.with_home(line, HOME) if action == "write" else line
+                    expected = deploy.with_user(line, USER_IDENTITY) if action == "write" else line
                     self.assertEqual(content, (expected + "\n").encode())
                     self.assertNotIn(deploy.COMMAND_LINE_PATH, reads)
                     self.assertNotIn("boot files and boot arguments are from", output)
@@ -335,7 +335,7 @@ class CommandLineTest(unittest.TestCase):
         self.assertIn("boot files and boot arguments are from", output)
 
 
-class RenewHomeTest(unittest.TestCase):
+class RenewUserTest(unittest.TestCase):
     """Giving a written stick's data volume an identity no other stick shares."""
 
     def renew(self, superblock: bytes) -> tuple[str, list[list[str]], bytes | None]:
@@ -351,21 +351,21 @@ class RenewHomeTest(unittest.TestCase):
             return subprocess.CompletedProcess(command, 0, superblock, b"")
 
         with mock.patch.object(deploy.subprocess, "run", side_effect=run):
-            home = deploy.renew_home("disk4", PARTITIONS[2])
+            user = deploy.renew_user("disk4", PARTITIONS[2])
 
-        return home, commands, written
+        return user, commands, written
 
     def test_the_superblock_is_rewritten_in_place_with_the_identity_returned(self) -> None:
         superblock = desktopfs.MAGIC + bytes(desktopfs.BLOCK_SIZE - len(desktopfs.MAGIC))
-        home, commands, written = self.renew(superblock)
+        user, commands, written = self.renew(superblock)
 
         block = f"{PARTITIONS[2]['offset'] // desktopfs.BLOCK_SIZE}"
         self.assertIn(f"iseek={block}", commands[0])
         self.assertIn(f"oseek={block}", commands[1])
         self.assertIn("of=/dev/rdisk4", commands[1])
 
-        self.assertTrue(home.startswith("desktopfs:"))
-        identity = uuid.UUID(home.removeprefix("desktopfs:"))
+        self.assertTrue(user.startswith("desktopfs:"))
+        identity = uuid.UUID(user.removeprefix("desktopfs:"))
         offset = desktopfs.SUPERBLOCK_UUID_OFFSET
         self.assertEqual(written, desktopfs.with_identity(superblock, identity.bytes))
         self.assertEqual(written[offset : offset + 16], identity.bytes)

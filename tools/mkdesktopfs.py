@@ -897,7 +897,7 @@ def main() -> int:
     parser.add_argument(
         "--uuid",
         default="00000000-0000-0000-0000-000000000000",
-        help="the volume's stable identity, which is what Boot.json or home= names, or `random` for a new one, which"
+        help="the volume's stable identity, which is what Boot.json or user= names, or `random` for a new one, which"
         " is printed (default: %(default)s)",
     )
     parser.add_argument(

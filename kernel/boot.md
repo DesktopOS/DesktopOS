@@ -212,10 +212,10 @@ none of as files; it adds about 11 MB to the transfer.
 The PC needs network boot enabled in its firmware settings, with Secure Boot off,
 and a wired interface its firmware can boot from.
 
-The data volume served as a RAM disk is a scratch home, and nothing written to
-it survives the machine stopping. `--command-line "home=desktopfs:…"` names a
-persistent home instead, on a USB stick or a disk partition; see
-[a persistent home](../services/storage.md#a-persistent-home). A copy of the same
+The data volume served as a RAM disk is a scratch user volume, and nothing
+written to it survives the machine stopping. `--command-line "user=desktopfs:…"`
+names a persistent user volume instead, on a USB stick or a disk partition; see
+[a persistent user volume](../services/storage.md#a-persistent-user-volume). A copy of the same
 build's system volume on an attached disk is not a conflict: the namespace uses
 the RAM disk and lists the other under `/Volumes`.
 
@@ -251,7 +251,7 @@ sudo efibootmgr --create --disk /dev/nvme0n1 --part 1 --label DesktopOS \
 ```
 
 `sysinstall --list` shows every partition, what it holds and which is the running
-system volume, the home, an EFI system partition or a slot, and writes nothing.
+system volume, the user volume, an EFI system partition or a slot, and writes nothing.
 An install:
 
 1. Takes the system volume from the mount at `/Desktop`, and the boot files from
@@ -262,14 +262,14 @@ An install:
    The seal is what makes this safe: the installed archive names the volume in
    the other slot, so the installed build keeps booting until the last step.
 3. Refuses a slot on a RAM disk, one holding the running system volume or the
-   home, one smaller than the volume, and one holding a recognized volume that is
+   user volume, one smaller than the volume, and one holding a recognized volume that is
    not a sealed desktopfs volume unless `--force` is given.
 4. Claims the slot (see [VolumeRegistry.claim](../services/storage.md#block-cache-and-removable-media)),
    copies the system volume's own length into it, flushes, reads it back and
    compares.
 5. Writes `\EFI\DesktopOS.new\` with the three files and `CommandLine.txt`,
    holding `--command-line` or else the running command line, so a network boot
-   naming a persistent home with `home=` installs a system using the same home.
+   naming a persistent user volume with `user=` installs a system using the same one.
    Each file is flushed and read back. Then it moves `\EFI\DesktopOS\` aside and
    renames the new directory into place. FAT's rename does not replace, so a stop
    between the two renames leaves no `\EFI\DesktopOS\`; the firmware then moves

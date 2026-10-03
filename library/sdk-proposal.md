@@ -40,10 +40,11 @@ program launched from outside `/Desktop/Apps` and `/Desktop/Services` gets its f
 as its application identity. Library directories are mapped once and cached for the
 life of the Loader, which is safe only because `/Desktop` is sealed.
 
-**User volume.** The writable volume behind `/Home` becomes the user volume, mounted
-as `/User`, in [the user volume proposal](../services/user-volume-proposal.md). That
-document owns the layout and how the user volume's contents override the system's;
-this one covers bundles and the SDK.
+**User volume.** `/User` links to the writable user volume, with `/Home` in its
+`Home` directory (see [storage.md](../services/storage.md#the-system-and-user-volumes)).
+How its contents are meant to override the system's is in
+[the user volume proposal](../services/user-volume-proposal.md); this one covers
+bundles and the SDK.
 
 ## App bundles
 
@@ -74,10 +75,10 @@ directory runs as `/User/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
    `Apps`/`Libraries` layout, and a system program's scope never includes a bundle.
    The Loader currently hands a launch one library `Source`, so this needs a chained
    source.
-2. **No caching for bundles.** Only sealed library directories are cached. A bundle's
+1. **No caching for bundles.** Only sealed library directories are cached. A bundle's
    are walked and mapped per launch, so a library replaced between launches is seen. A
    watch-invalidated cache can follow if the cost is measured to matter.
-3. **Bare names check `/User/Apps` first.** A bare application name resolves to
+2. **Bare names check `/User/Apps` first.** A bare application name resolves to
    `/User/Apps/<name>/<name>` if that exists, then to `/Desktop/Apps/<name>`. A bundle
    can therefore replace a system application by name, as the user volume proposal
    intends; `/Desktop/Apps/<name>` still reaches the system one. Services are not
@@ -217,17 +218,15 @@ Each port's README records the OS commit it last built and ran against.
 
 Each phase is tested and committed separately.
 
-1. **The user volume.** Phase 1 of
-   [the user volume proposal](../services/user-volume-proposal.md).
-2. **App bundles.** The Loader's bundle library scope, uncached bundle libraries and
+1. **App bundles.** The Loader's bundle library scope, uncached bundle libraries and
    the bare-name fallback. Tested with an in-tree program and private library placed
    as a bundle under `Apps/` on the test user volume.
-3. **The SDK.** `ninja sdk`, the driver, cross files and pkg-config files. The phase 2
+2. **The SDK.** `ninja sdk`, the driver, cross files and pkg-config files. The phase 1
    fixture is rebuilt through the SDK instead of Meson's program rules.
-4. **The ports repository and Doom.** Create the repository, move DoomGeneric, the
+3. **The ports repository and Doom.** Create the repository, move DoomGeneric, the
    adapter in `apps/doom` and the overlay changes as patches, and delete `apps/doom`,
    `ports/doom`, `tools/doom-port.py` and the `external/doomgeneric` submodule here.
-5. **Ending sessions on media removal.** Independent of the others.
+4. **Ending sessions on media removal.** Independent of the others.
 
 Open-file lifetime in desktopfs, deduplication, application manifests and identity are
 outside this proposal.

@@ -166,9 +166,9 @@ boot_volume_serial = '424f4f54'
 # claim the system identity.
 data_volume_uuid = '44415441-0000-4000-8000-000000000001'
 
-# The volume for user state: the data volume, the only writable one. Named by identity like the
-# others, since a label is a display name and enumeration order depends on the machine.
-home_volume_identifier = 'desktopfs:' + data_volume_uuid
+# The user volume: the data volume, the only writable one. Named by identity like the others, since
+# a label is a display name and enumeration order depends on the machine.
+user_volume_identifier = 'desktopfs:' + data_volume_uuid
 
 # The initial screen size.
 #
@@ -202,7 +202,7 @@ foreach entry : initial_environment
 endforeach
 
 boot_configuration_data = configuration_data()
-boot_configuration_data.set('HOME_VOLUME_IDENTIFIER', home_volume_identifier)
+boot_configuration_data.set('USER_VOLUME_IDENTIFIER', user_volume_identifier)
 boot_configuration_data.set('INITIAL_PROGRAM', initial_program)
 boot_configuration_data.set('INITIAL_ENVIRONMENT', '[' + ', '.join(quoted_environment) + ']')
 
@@ -232,7 +232,7 @@ log_configuration = configure_file(
 )
 
 # The shell's startup file, a plain file for the same reason: nothing in it is the build's decision.
-# It is seeded into the home volume rather than installed under /Desktop, since it is the user's to
+# It is seeded into the user volume rather than installed under /Desktop, since it is the user's to
 # edit and /Desktop is read-only. See the Data section below and ports/zsh/README.md.
 zsh_default_zshrc = files('ports/zsh/zshrc')[0]
 
@@ -1568,8 +1568,8 @@ boot_disk = custom_target(
 )
 
 
-# Writable Data volume, including the home directory named by system.boot.homeVolume. Seed the
-# user's .zshrc when creating the image, plus a file for write tests.
+# Writable Data volume, the user volume named by system.boot.userVolume. Seed the user's .zshrc
+# in its Home directory when creating the image, plus a file for write tests.
 
 data_image = custom_target(
   'Data.img',

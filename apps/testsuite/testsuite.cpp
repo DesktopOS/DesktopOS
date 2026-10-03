@@ -6736,7 +6736,7 @@ static int useStatsUtilities() {
 // The Settings command line, run as a shell would run it.
 //
 // This covers what the host test cannot: the installed tree. /Desktop/Settings holds a schema per
-// domain, fully qualified keys reach the right one, and user writes land under /Home/Settings and
+// domain, fully qualified keys reach the right one, and user writes land under /User/Settings and
 // are read back. See library/settings.md.
 static int useSettingsCommand() {
   int failures = 0;
@@ -6797,7 +6797,7 @@ static int useSettingsCommand() {
   // One key from each other installed domain, and an interior one, rather than the whole list,
   // which grows with every setting.
   for (const char *key :
-       {"system.boot.homeVolume", "system.display.scale", "system.log.level", "system.log.tags"}) {
+       {"system.boot.userVolume", "system.display.scale", "system.log.level", "system.log.tags"}) {
     if (std::find(listed.begin(), listed.end(), key) == listed.end()) {
       desktop::base::logError("  Settings list printed no %s: %s", key, keys.c_str());
       ++failures;
@@ -6839,7 +6839,7 @@ static int useSettingsCommand() {
   exact({"Settings", "get", "system.display.scale"}, "1.5\n");
 
   // Reset removes the user layer, falling back to the schema default. Left reset deliberately: the
-  // home volume keeps writes across runs, so a test that set a scale and stopped would affect every
+  // user volume keeps writes across runs, so a test that set a scale and stopped would affect every
   // later boot.
   expect({"Settings", "reset", "system.display.scale"}, 0, {});
   exact({"Settings", "get", "system.display.scale"}, "2\n");
@@ -6852,9 +6852,9 @@ static int useSettingsCommand() {
 // load is reported and changes nothing. Starts with neither the file nor, unless another domain
 // uses it, its directory. See library/settings.md.
 static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int &failures) {
-  const std::string file = "/Home/Settings/System/Display.toml";
+  const std::string file = "/User/Settings/System/Display.toml";
   (void)std::remove(file.c_str());
-  (void)::rmdir("/Home/Settings/System");
+  (void)::rmdir("/User/Settings/System");
 
   desktop::settings::Diagnostic error;
   auto store = desktop::settings::domain::open({}, "system.display", error);
@@ -6913,8 +6913,8 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
 
   (void)co_await expect({}, 0, "starting with no user file");
 
-  ::mkdir("/Home/Settings", 0700);
-  ::mkdir("/Home/Settings/System", 0700);
+  ::mkdir("/User/Settings", 0700);
+  ::mkdir("/User/Settings/System", 0700);
   write("scale = 1.5\n");
   (void)co_await expect({1.5}, 0, "writing the user file");
 
@@ -6935,7 +6935,7 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
     ++failures;
   }
 
-  // Left removed, as useSettingsCommand leaves it: the home volume keeps writes across boots.
+  // Left removed, as useSettingsCommand leaves it: the user volume keeps writes across boots.
   (void)std::remove(file.c_str());
   (void)co_await expect({1.5, 1.25, 2.0}, 2, "removing the user file");
 
@@ -10461,13 +10461,13 @@ static int useWorkspaces() {
   return failures;
 }
 
-// The workspaces are kept under /Home, and a window is kept there as the program the Loader says
+// The workspaces are kept under /User, and a window is kept there as the program the Loader says
 // opened it, which here is this one. The shown workspace is renamed to a name only this run uses,
 // so the file read is one written now; its places are reset first, so the suite's own place is one
 // this window made. Leaves the name as it found it. See services/windows.md, Keeping workspaces.
 static int keepWorkspaces() {
   debugf("Keeping workspaces:\n");
-  constexpr const char *kFile = "/Home/Settings/Workspaces.json";
+  constexpr const char *kFile = "/User/Settings/Workspaces.json";
   constexpr const char *kApplication = "TestSuite";
   desktop::base::Executor executor;
   if (!executor.valid()) {
@@ -11697,11 +11697,11 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
 
   failures += !sawSystem;
 
-  // A link is not a mount. /Home names a place on a volume already mounted under /Volumes, so it
-  // must not appear here, and neither may /Volumes, which the namespace serves itself.
+  // A link is not a mount. /User and /Home name places on a volume already mounted under /Volumes,
+  // so they must not appear here, and neither may /Volumes, which the namespace serves itself.
   for (auto mount : listedMounts) {
     std::string target = mount.getTarget().cStr();
-    failures += (target == "/Home") || (target == "/Volumes");
+    failures += (target == "/User") || (target == "/Home") || (target == "/Volumes");
   }
 
   // The threads of this process. Any other process could end between the listing and the question,
@@ -12970,7 +12970,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
 
-  // Made once and kept: the home volume keeps writes across boots, so a previous run's files are
+  // Made once and kept: the user volume keeps writes across boots, so a previous run's files are
   // removed rather than the directory being recreated.
   (void)::mkdir(kPath, 0700);
   for (const char *leftover : {"a", "a.new", "b", "gone", "twice/inside", "twice"}) {
@@ -13321,7 +13321,7 @@ static desktop::base::Task followCaller(desktop::base::Executor &executor, int &
   const std::string parent = top + "/a/b";
   const std::string leaf = parent + "/leaf.toml";
 
-  // Left by an earlier boot, since the home volume keeps its writes.
+  // Left by an earlier boot, since the user volume keeps its writes.
   for (const auto &stale : {leaf, leaf + ".new", parent + "/other.txt", parent, top + "/a", top}) {
     (void)std::remove(stale.c_str());
   }
@@ -13841,6 +13841,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   printf("Namespace root:\n");
   bool system = false;
   bool volumes = false;
+  bool user = false;
   bool home = false;
   for (auto entry : listed.results().getEntries()) {
     auto kind = entry.getKind();
@@ -13849,36 +13850,46 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     system = system || !strcmp(entry.getName().cStr(), "Desktop");
     volumes = volumes || !strcmp(entry.getName().cStr(), "Volumes");
 
-    // /Home is a link rather than a directory: the namespace points at where user state lives
-    // rather than mounting the same volume twice.
-    if (!strcmp(entry.getName().cStr(), "Home")) {
-      home = true;
-      if (kind != ::Kind::SYMLINK) {
-        debugf("  /Home is listed as kind %d rather than a link.\n", static_cast<int>(kind));
-        ++failures;
+    // /User and /Home are links rather than directories: the namespace points at where user state
+    // lives rather than mounting the same volume twice.
+    for (const char *name : {"User", "Home"}) {
+      if (!strcmp(entry.getName().cStr(), name)) {
+        (name[0] == 'U' ? user : home) = true;
+        if (kind != ::Kind::SYMLINK) {
+          debugf("  /%s is listed as kind %d rather than a link.\n", name, static_cast<int>(kind));
+          ++failures;
+        }
       }
     }
   }
 
-  if (!system || !volumes || !home) {
-    debugf("  the root of the namespace is Desktop, Home and Volumes.\n");
+  if (!system || !volumes || !user || !home) {
+    debugf("  the root of the namespace is Desktop, Home, User and Volumes.\n");
     ++failures;
     executor.stop();
     co_return;
   }
 
-  // The link's target must be the Home directory on a mounted volume. The volume can be named by
-  // the command line, and its mount point can be qualified when another volume shares its label.
-  auto linkRequest = root.readLinkRequest();
-  linkRequest.setName("Home");
-
-  auto link = co_await linkRequest.send();
+  // /User's target must be a mounted volume. The volume can be named by the command line, and its
+  // mount point can be qualified when another volume shares its label. /Home names the Home
+  // directory through /User.
+  std::string userTarget;
   std::string homeTarget;
-  if (!link.ok()) {
-    debugf("  reading /Home as a link failed with %ld.\n", static_cast<long>(link.status()));
+  for (auto [name, target] : {std::pair{"User", &userTarget}, std::pair{"Home", &homeTarget}}) {
+    auto request = root.readLinkRequest();
+    request.setName(name);
+    auto link = co_await request.send();
+    if (!link.ok()) {
+      debugf("  reading /%s as a link failed with %ld.\n", name, static_cast<long>(link.status()));
+      ++failures;
+    } else {
+      *target = link.results().getTarget().cStr();
+    }
+  }
+
+  if (homeTarget != "/User/Home") {
+    debugf("  /Home names %s rather than /User/Home.\n", homeTarget.c_str());
     ++failures;
-  } else {
-    homeTarget = link.results().getTarget().cStr();
   }
 
   // A mount point is not a link.
@@ -13889,8 +13900,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // Walking through /Home lands on the home volume, since the walker follows the link; nothing is
-  // mounted at /Home.
+  // Walking through /Home lands on the user volume, since the walker follows both links; nothing
+  // is mounted at /Home.
   {
     auto opened = co_await desktop::vfs::openPath(executor, root, "/Home", rootDevice);
     if (!opened.ok() || !opened.directory.isValid()) {
@@ -13898,7 +13909,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       ++failures;
     } else {
       if (!opened.device || (opened.device == rootDevice)) {
-        debugf("  walking to /Home did not cross onto the home volume.\n");
+        debugf("  walking to /Home did not cross onto the user volume.\n");
         ++failures;
       }
 
@@ -13988,7 +13999,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   volumesTransport.start();
 
   std::vector<std::string> mountNames;
-  bool homeMounted = false;
+  bool userMounted = false;
   bool mountsListed = true;
   uint32_t mountCursor = 0;
   for (;;) {
@@ -14003,8 +14014,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     for (auto entry : mounts.results().getEntries()) {
       std::string_view name = entry.getName().cStr();
       mountNames.emplace_back(name);
-      const std::string homeOnMount = std::string("/Volumes/") + std::string(name) + "/Home";
-      homeMounted = homeMounted || homeTarget == homeOnMount;
+      userMounted = userMounted || (userTarget == std::string("/Volumes/") + std::string(name));
     }
 
     if (!mounts.results().getMore()) {
@@ -14013,8 +14023,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     mountCursor = mounts.results().getNext();
   }
 
-  if (mountsListed && link.ok() && !homeMounted) {
-    debugf("  /Home names %s rather than a mounted volume's Home directory.\n", homeTarget.c_str());
+  if (mountsListed && !userTarget.empty() && !userMounted) {
+    debugf("  /User names %s rather than a mounted volume.\n", userTarget.c_str());
     ++failures;
   }
 
@@ -14202,13 +14212,13 @@ static int useNamespace() {
 
   desktop::settings::Diagnostic diagnostic;
   auto boot = desktop::settings::domain::open({}, "system.boot", diagnostic);
-  const auto *homeVolume = boot ? boot->get("homeVolume") : nullptr;
-  if (!homeVolume || !homeVolume->isString() || homeVolume->asString().empty()) {
-    desktop::base::logError("The installed boot settings have no data volume identity: %s.",
+  const auto *userVolume = boot ? boot->get("userVolume") : nullptr;
+  if (!userVolume || !userVolume->isString() || userVolume->asString().empty()) {
+    desktop::base::logError("The installed boot settings have no user volume identity: %s.",
                             diagnostic.format().c_str());
     return 1;
   }
-  const std::string dataIdentifier = homeVolume->asString();
+  const std::string dataIdentifier = userVolume->asString();
 
   desktop::ChannelHandle channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
@@ -14509,12 +14519,11 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  // lstat of /Home sees the namespace's link rather than the directory on the home volume: the link
+  // lstat of /Home sees the namespace's link rather than the directory on the user volume: the link
   // a listing of / shows. The two stat() calls above still agree on the directory it names.
   struct stat homeLink = {};
   if (lstat("/Home", &homeLink) || !S_ISLNK(homeLink.st_mode) || !homeLink.st_ino ||
-      (homeLink.st_dev != namespaceRoot.st_dev) || !homeOnVolume.starts_with("/Volumes/") ||
-      !homeOnVolume.ends_with("/Home")) {
+      (homeLink.st_dev != namespaceRoot.st_dev) || (homeOnVolume != "/User/Home")) {
     debugf("  /Home is not visible as the namespace's symbolic link.\n");
     ++failures;
   }
@@ -14602,7 +14611,7 @@ static int usePosixFiles() {
     }
   }
 
-  // The startup file the image seeds the home volume with, which gives the shell a persistent
+  // The startup file the image seeds the user volume with, which gives the shell a persistent
   // history. Read through the link, as zsh reads it.
   struct stat startup = {};
   if (stat("/Home/.zshrc", &startup) || !startup.st_size) {
@@ -16783,7 +16792,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   environment.set(0, "PATH=/Desktop/Apps");
 
   // The only shell here whose home is writable. /Home is the namespace's link to a directory on the
-  // home volume, so .zshrc is read from there and history is kept there, which is why this shell's
+  // user volume, so .zshrc is read from there and history is kept there, which is why this shell's
   // settings survive a reboot; the scripted shells above keep HOME=/ and have none.
   environment.set(1, "HOME=/Home");
 

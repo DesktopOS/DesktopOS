@@ -170,7 +170,7 @@ receives its kernel and archive directly rather than off a disk. Raspberry Pi bo
 support is incomplete, and there is no combined installation image builder. See
 [kernel/boot.md](../kernel/boot.md).
 
-## The system and home volumes
+## The system and user volumes
 
 The VFS mounts every recognized volume under `/Volumes`, writable as far as its
 device and format allow, and chooses two of them for particular roles.
@@ -192,34 +192,39 @@ volume.
 
 Only the chosen copy is mounted at boot, so only its seal is verified then.
 
-The **home volume** is where `/Home` links, to the `Home` directory on it, which
-the VFS creates if absent. Renaming it the user volume, mounted as `/User`, is
-proposed in [user-volume-proposal.md](user-volume-proposal.md). It is named by identity, a volume's format-qualified
-UUID or serial. The build names its own data volume as `homeVolume` in the
-read-only `system.boot` settings it writes into the boot archive (see
-[library/settings.md](../library/settings.md#read-only-domains)); `home=` on the
+The **user volume** holds everything that belongs to the person rather than the
+sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`
+links to `/User/Home`, a directory the VFS creates if absent. User settings are
+under `/User/Settings` (see [library/settings.md](../library/settings.md)). How
+applications, fonts and later services on it are meant to combine with the
+system's is proposed in [user-volume-proposal.md](user-volume-proposal.md).
+
+The user volume is named by identity, a volume's format-qualified UUID or
+serial. The build names its own data volume as `userVolume` in the read-only
+`system.boot` settings it writes into the boot archive (see
+[library/settings.md](../library/settings.md#read-only-domains)); `user=` on the
 boot command line names another, or none (see
 [library/commandline.md](../library/commandline.md)).
 
-- No match leaves `/Home` absent until a matching volume appears.
-- Several matches at assembly leave `/Home` absent for the rest of the boot, since
+- No match leaves `/User` and `/Home` absent until a matching volume appears.
+- Several matches at assembly leave both absent for the rest of the boot, since
   they are copies of one person's files that have diverged. A match appearing
-  while `/Home` is in use is left under `/Volumes`.
-- Removing the home volume withdraws `/Home` and the system carries on. Files open
-  on it fail with `kCanceled`, and a later volume with the home identity
-  establishes `/Home` again.
+  while `/User` is in use is left under `/Volumes`.
+- Removing the user volume withdraws both links and the system carries on. Files
+  open on it fail with `kCanceled`, and a later volume with the user identity
+  establishes them again.
 
-### A persistent home
+### A persistent user volume
 
 The build's data volume has the same UUID in every build and on every medium
 made from one, including a network boot's RAM disk, so it serves as a scratch
-home and not as one to keep. A home meant to last is a volume with an identity
-of its own, named with `home=`:
+user volume and not as one to keep. One meant to last is a volume with an
+identity of its own, named with `user=`:
 
 - **A USB stick.** `tools/deploy.py write` gives the stick's data volume a new
-  UUID and writes `home=` naming it to the stick's command line; `tools/deploy.py
-  home` does the same to a stick written before, keeping its contents. Changing
-  the stick's command line with `deploy.py` keeps its `home=`.
+  UUID and writes `user=` naming it to the stick's command line; `tools/deploy.py
+  user` does the same to a stick written before, keeping its contents. Changing
+  the stick's command line with `deploy.py` keeps its `user=`.
 - **A partition of a disk**, such as one beside Linux on the internal SSD. Create
   an empty partition of any type with the partitioning tool of your choice, then
   format it from a checkout of this tree, which needs only Python 3:
@@ -235,8 +240,8 @@ of its own, named with `home=`:
   [installed](../kernel/boot.md#installing-to-a-disk) from a network boot.
 
 A network boot names either with `tools/netboot.py serve production
---command-line "home=desktopfs:…"`; see
-[kernel/boot.md](../kernel/boot.md#network-boot). The home is formatted for
+--command-line "user=desktopfs:…"`; see
+[kernel/boot.md](../kernel/boot.md#network-boot). The volume is formatted for
 this build's desktopfs version, and a later version refuses it until it is
 formatted again.
 
@@ -280,5 +285,5 @@ so the VFS probes what was written rather than trusting what it cached. See
 
 Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty state
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes
-are not sent to absent media. What removing the system or home volume does is
-described [above](#the-system-and-home-volumes). Non-USB buses are not rescanned.
+are not sent to absent media. What removing the system or user volume does is
+described [above](#the-system-and-user-volumes). Non-USB buses are not rescanned.

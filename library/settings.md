@@ -29,7 +29,7 @@ name is the dotted prefix every key in it carries, and is also its location with
 |---|---|
 | schema | `/Desktop/Settings/System/Display.json` |
 | system overrides | `/Desktop/Settings/System/Display.toml`, normally absent |
-| user layer | `/Home/Settings/System/Display.toml` |
+| user layer | `/User/Settings/System/Display.toml` |
 | keys | `system.display.scale` |
 
 **The schema is the system layer.** It sits in the system tree beside the values that would
@@ -62,8 +62,8 @@ and CLI can still describe and repair it.
 ## Read-only domains
 
 `system.boot` and `system.log` are read by services that run before any volume is mounted: the
-Loader and the VFS read `system.boot` for the first program and the home volume, and
-the Logger reads `system.log` for its thresholds. They cannot reach `/Desktop/Settings` or `/Home`,
+Loader and the VFS read `system.boot` for the first program and the user volume, and
+the Logger reads `system.log` for its thresholds. They cannot reach `/Desktop/Settings` or `/User`,
 so the build puts both schemas in the boot archive at the same paths as on the system volume, and
 [`settings/archived.h`](../user-include/settings/archived.h) reads each schema's top-level
 defaults with Boost.JSON. None of the three uses this library: the Loader is statically linked, and
@@ -122,8 +122,8 @@ Watcher watcher(executor, *display, {}, "system.display");
 ```
 
 Only the user file is followed. The schema and the system TOML are on the sealed `/Desktop`, so on a
-running system `/Home/Settings` is the only place a domain's values change. The file is followed from
-before it exists, through a `/Home/Settings` that has no directory for the domain yet and a `/Home`
+running system `/User/Settings` is the only place a domain's values change. The file is followed from
+before it exists, through a `/User/Settings` that has no directory for the domain yet and a `/User`
 whose volume has not attached or was removed. A file appearing overrides the system values, a file removed falls
 back to them, and a file replaced or rewritten is read again.
 

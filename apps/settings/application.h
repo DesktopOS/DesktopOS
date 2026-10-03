@@ -283,7 +283,7 @@ private:
   void loadModel() {
     form.build(registry_);
     form.status = form.empty() ? "No settings schemas are installed."
-                               : "Loaded settings; changes are saved under /Home/Settings.";
+                               : "Loaded settings; changes are saved under /User/Settings.";
   }
 
   // Follows each domain's user file while the window is open, so a value changed by another

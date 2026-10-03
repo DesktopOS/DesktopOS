@@ -17,7 +17,7 @@ namespace desktop::settings {
 //
 // Only the user file is followed. The schema and the system TOML are on /Desktop, which is sealed,
 // so the user file is the only one that changes on a running system. It is followed from before it
-// exists -- through a missing /Home/Settings, or a /Home whose volume has not attached yet -- and
+// exists -- through a missing /User/Settings, or a /User whose volume has not attached yet -- and
 // its appearing, being replaced and being removed are all changes. See library/settings.md.
 //
 // Each change reloads both files, as Store::load does. Subscribers are called only for values that

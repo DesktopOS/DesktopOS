@@ -109,7 +109,7 @@ struct Plan {
 
   std::string runningSeal;
   const Mount *system = nullptr;
-  const Mount *home = nullptr;
+  const Mount *user = nullptr;
   uint64_t systemBytes = 0;
 
   // The directory holding this build's boot files, such as /Volumes/BOOT/EFI/BOOT.
@@ -366,14 +366,14 @@ desktop::base::Async<bool> survey(Services &services, Plan &plan) {
   }
   plan.runningSeal = plan.system->seal;
 
-  // /Home is a link to a directory on the home volume's mount point.
+  // /User is a link to the user volume's mount point.
   char link[512];
-  auto length = readlink("/Home", link, sizeof(link) - 1);
+  auto length = readlink("/User", link, sizeof(link) - 1);
   if (length > 0) {
     std::string target(link, static_cast<size_t>(length));
     for (const auto &mount : plan.mounts) {
-      if (target.starts_with(mount.target + "/")) {
-        plan.home = &mount;
+      if (target == mount.target) {
+        plan.user = &mount;
       }
     }
   }
@@ -534,8 +534,8 @@ bool refuse(const Plan &plan, const Options &options) {
     fprintf(stderr, "sysinstall: %s is the running system volume.\n", slot.name.c_str());
     return true;
   }
-  if (plan.home && (slot.name == plan.home->source)) {
-    fprintf(stderr, "sysinstall: %s holds /Home.\n", slot.name.c_str());
+  if (plan.user && (slot.name == plan.user->source)) {
+    fprintf(stderr, "sysinstall: %s holds /User.\n", slot.name.c_str());
     return true;
   }
   if (slot.bytes() < plan.systemBytes) {
@@ -570,8 +570,8 @@ void printList(const Plan &plan) {
     if (plan.system && (partition.name == plan.system->source)) {
       roles += " [running system]";
     }
-    if (plan.home && (partition.name == plan.home->source)) {
-      roles += " [home]";
+    if (plan.user && (partition.name == plan.user->source)) {
+      roles += " [user]";
     }
     if (partition.gpt && (partition.typeGuid == kEspType)) {
       roles += " [EFI system]";

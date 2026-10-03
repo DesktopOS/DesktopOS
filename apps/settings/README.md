@@ -33,7 +33,7 @@ shapes no installed schema uses yet are covered by
 
 The drop-down lists domains with `system` first, then the rest, each alphabetically,
 and the window opens on the first. Edits in a domain are kept while another is shown.
-Values are loaded from the installed domains and saved under `/Home/Settings`.
+Values are loaded from the installed domains and saved under `/User/Settings`.
 Apply writes only the controls that were edited in the window, validating each
 domain's update against its JSON Schema before atomically replacing that domain's
 user file, one domain at a time. An array is written whole when any element was
@@ -66,7 +66,7 @@ its timer and a frame is awaiting presentation.
 While the window is open it keeps a
 [`Watcher`](../../user-include/settings/watcher.h) for every domain, so a value
 changed by `Settings set`, by another program or by editing
-`/Home/Settings/<Domain>.toml` is shown without reopening the window. See
+`/User/Settings/<Domain>.toml` is shown without reopening the window. See
 [Following changes](../../library/settings.md#following-changes) for when a
 change is noticed.
 

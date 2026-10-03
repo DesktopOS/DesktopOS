@@ -7,7 +7,7 @@
 #include <string_view>
 
 // Reads settings domains from the boot archive, for programs that run before any volume is mounted:
-// the Loader, the VFS and the Logger. They cannot reach /Desktop/Settings or /Home, and the Loader
+// the Loader, the VFS and the Logger. They cannot reach /Desktop/Settings or /User, and the Loader
 // cannot load libsettings, so they parse the archive's copy of the schema with the boost::json they
 // already link.
 //

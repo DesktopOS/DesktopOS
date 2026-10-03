@@ -109,7 +109,7 @@ constexpr uint32_t kGpuBlobMappable = 1;
 // Settings express the scale as a multiplier (2.0 is 200%), while everything below counts in 120ths
 // of a logical unit; this class converts between the two.
 //
-// Missing settings files are not a failure: the schema default applies. /Home is published only
+// Missing settings files are not a failure: the schema default applies. /User is published only
 // when its volume attaches, so a compositor that starts first uses the system scale until the
 // watcher finds the user's file.
 class DisplaySettings {
@@ -677,7 +677,7 @@ public:
   // Drops the redraws and brightness waits a caller asked for, before its server is destroyed.
   void forget(const desktop::base::rpc::Server &caller);
 
-  // Reads the workspaces kept under /Home once it is there, and keeps them there from then on.
+  // Reads the workspaces kept under /User once it is there, and keeps them there from then on.
   // Called once, when windows can be served.
   void keepWorkspaces();
 
@@ -927,7 +927,7 @@ private:
   };
   std::vector<WorkspacesWait> workspacesWaits_;
 
-  // The workspaces as kept under /Home, once keepWorkspaces() starts it. Declared after them, so it
+  // The workspaces as kept under /User, once keepWorkspaces() starts it. Declared after them, so it
   // is destroyed first.
   std::unique_ptr<desktop::compositor::WorkspaceFile> file_;
 

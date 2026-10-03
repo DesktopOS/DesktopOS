@@ -1,38 +1,18 @@
-# Proposal: the user volume
+# Proposal: what the user volume holds
 
-Status: proposed; nothing here is implemented. The current home volume is described in
-[storage.md](storage.md#the-system-and-home-volumes).
+Status: proposed. The user volume itself, `/User` and `/Home`, `user=` and
+`/User/Settings` are implemented and described in
+[storage.md](storage.md#the-system-and-user-volumes); the rest of this document is
+not.
 
 DesktopOS has one user. Everything that belongs to that person, and not to the sealed
-system, lives on one writable volume: their files, their settings, and software they
-add, such as applications, fonts and later services and drivers. This proposal names
-that volume the **user volume**, mounts it as `/User` beside `/Desktop`, and settles how
-what it holds combines with the system's.
+system, lives on the user volume: their files, their settings, and software they add,
+such as applications, fonts and later services and drivers. This proposal settles how
+it is laid out and how what it holds combines with the system's.
 
-## Current behavior
-
-The VFS links `/Home` to the `Home` directory on the volume that `home=` or the build's
-`homeVolume` names, creates that directory at assembly if absent, and withdraws the link
-when the volume goes. User settings are under `/Home/Settings`, and the compositor keeps
-workspaces in `/Home/Settings/Workspaces.json`. Fonts are opened by file name from
-`/Desktop/Fonts`. Nothing else is read from the home volume.
-
-## Naming
-
-| Today | Proposed |
-|---|---|
-| the home volume | the user volume |
-| `home=` | `user=` |
-| `homeVolume` in `system.boot` | `userVolume` |
-| `/Home` → `/Volumes/<name>/Home` | `/User` → `/Volumes/<name>`, and `/Home` → `/User/Home` |
-| `/Home/Settings` | `/User/Settings` |
-
-The volume's root is `/User`. `/Home` remains a link because `$HOME` is `/Home` and Unix
-software expects a home directory. Both links are established and withdrawn together.
-`/User` names the volume's role, not the machine: a user volume on a stick carries the
-same person between machines. The build's own scratch volume keeps its `Data` label and
-`Data.img` file name, which name the image rather than its role. `deploy.py`'s `home`
-subcommand and the sticks it wrote move to `user=`.
+Today the VFS creates only `/User/Home`. Settings are read from `/User/Settings`,
+fonts are opened by file name from `/Desktop/Fonts`, and nothing else is read from the
+user volume.
 
 ## Layout
 
@@ -68,7 +48,7 @@ they add overrides what ships:
 
 | Category | Resolution |
 |---|---|
-| Settings values | `/User/Settings` overrides `/Desktop/Settings`, as `/Home/Settings` does today |
+| Settings values | `/User/Settings` overrides `/Desktop/Settings`, as it does today |
 | Settings schemas | A schema under `/User/Settings` declares a new domain. A system domain's schema cannot be replaced: the system's code is compiled against its keys and types |
 | Applications | A bare name resolves under `/User/Apps` first, then `/Desktop/Apps` |
 | Libraries | No shared user libraries. A bundle's own `Libraries/` comes before `/Desktop/Libraries` for that bundle's process only |
@@ -111,13 +91,10 @@ signing are later work and should revisit this table rather than add exceptions 
 
 ## Order of work
 
-1. **Rename and relink.** `user=`, `userVolume`, `/User`, `/Home` → `/User/Home`, and
-   `deploy.py`. Settings move to `/User/Settings`, with the registry, watcher, Settings
-   application and compositor following.
-2. **The roots helper and fonts.** The helper that lists `/User` and `/Desktop`, and the
+1. **The roots helper and fonts.** The helper that lists `/User` and `/Desktop`, and the
    font catalog using it, including noticing `/User/Fonts` arriving and leaving.
-3. **Applications.** Bundles and bare-name resolution, in
+2. **Applications.** Bundles and bare-name resolution, in
    [the SDK proposal](../library/sdk-proposal.md).
-4. **Services, drivers and firmware**, when a third-party driver needs them: user
+3. **Services, drivers and firmware**, when a third-party driver needs them: user
    package manifests in the Loader's catalog and the Device Manager, deferred binding,
    and ending services on removal.

@@ -70,7 +70,7 @@ during child execution.
 
 ## Persistent state
 
-`HOME=/Home` names a directory on the configured home volume. The image builder seeds
+`HOME=/Home` names the Home directory on the configured user volume. The image builder seeds
 [zshrc](zshrc) there as `.zshrc`; users can edit it without changing the sealed system
 install. It configures `HISTFILE`, `HISTSIZE`, `SAVEHIST` and incremental append history.
 History is written as commands are entered, subject to filesystem writeback; it is

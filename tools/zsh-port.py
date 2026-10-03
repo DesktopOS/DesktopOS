@@ -962,7 +962,7 @@ def main() -> None:
     outputs["sigcount.h"].write_text("#define SIGCOUNT 31\n")
     outputs["version.h"].write_text('#define ZSH_VERSION "5.9"\n')
     outputs["patchlevel.h"].write_text('#define ZSH_PATCHLEVEL "zsh-5.9-desktopos"\n')
-    # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's .zshrc is seeded into the home volume
+    # No GLOBAL_ZSHRC: the install has no system-wide startup file, and the user's .zshrc is seeded into the user volume
     # instead. See ports/zsh/README.md.
     outputs["zshpaths.h"].write_text('#define MODULE_DIR "/Desktop/Libraries/zsh"\n')
     # Tells Src/init.c the editor is built in. zleentry() only calls load_module("zsh/zle") when this is defined, so
