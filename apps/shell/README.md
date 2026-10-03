@@ -2,11 +2,11 @@
 
 Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: the shown workspace's name, an app-name field and a Launch
-button on the left, then a spacer, then a local-time clock, the brightness icon if
-the display has a backlight the system sets, the volume icon once Audio answers,
-the battery if there is one, and the power icon at the right edge. Nothing is
-positioned manually, which gives the icons hit testing; a row divides leftover width among zero-width children, and the spacer is
-the only one.
+button on the left, then a spacer, then the battery if there is one, the power
+icon, the brightness icon if the display has a backlight the system sets, the
+volume icon once Audio answers, and a local-time clock at the far right.
+Nothing is positioned manually, which gives the icons hit testing; a row divides
+leftover width among zero-width children, and the spacer is the only one.
 
 Type an installed name such as `Settings` or `Console`, then press Enter or click
 Launch; Launch is the bar's default button, disabled while the field is empty. The

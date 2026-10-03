@@ -967,7 +967,7 @@ private:
           faces->text().draw(canvas, value, x * scale, y * scale, drawing::opaque(colors.text));
         };
         // The whole width, since the bar is one row: the launcher on the left, a spacer, then the
-        // clock and icons at the right edge. Nothing is positioned manually, which gives the icons
+        // icons and clock at the right edge. Nothing is positioned manually, which gives the icons
         // hit testing. The row is the panel less its rule, so its 22-unit controls have 3 above
         // and below.
         auto rule = static_cast<float>(configuration.height) - kRule;

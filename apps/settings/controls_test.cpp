@@ -621,8 +621,8 @@ int tests(const char *output) {
     ui::Tree tree;
     tree.update(model.view());
 
-    // The whole bar, which is the whole screen: the launcher on the left and the clock and the
-    // icons against the right edge, with the spacer between them taking what is left. The bar is
+    // The whole bar, which is the whole screen: the launcher on the left and the icons and the
+    // clock against the right edge, with the spacer between them taking what is left. The bar is
     // the 29-unit panel less its rule, with 3 around its 22-unit controls. Text is measured at 8
     // units a character, so "Launch" is 48 wide and its button the 72-unit minimum.
     constexpr float kBarWidth = 1280;
@@ -655,21 +655,28 @@ int tests(const char *output) {
 
     // The right-hand group is against the right edge, which is the spacer's doing and not an
     // alignment property: a row shares what is left among the children whose width is zero.
-    auto power = tree.find("power");
-    check(power && (power->bounds.x + power->bounds.width >= kBarWidth - 5),
-          "the power icon sits against the right edge");
-    check(tree.find("clock") && tree.find("clock")->bounds.x < power->bounds.x,
-          "the clock is left of the icons");
+    auto clock = tree.find("clock");
+    check(clock && (clock->bounds.x + clock->bounds.width >= kBarWidth - 5),
+          "the clock sits against the right edge");
+    check(tree.find("power") && tree.find("power")->bounds.x < clock->bounds.x,
+          "the power icon is left of the clock");
     check(tree.find("gap")->bounds.width > 0, "the spacer takes the width left over");
 
     // A machine with no battery draws none.
     check(tree.find("battery") == nullptr, "no battery means no battery icon");
 
     model.battery = true;
+    model.backlight = true;
+    model.audio = true;
     model.reading.percent = 62;
     tree.update(model.view());
     tree.layout(kBarWidth, 28, 3);
     check(tree.find("battery") != nullptr, "a battery is drawn when there is one");
+    check(tree.find("battery")->bounds.x < tree.find("power")->bounds.x &&
+              tree.find("power")->bounds.x < tree.find("brightness")->bounds.x &&
+              tree.find("brightness")->bounds.x < tree.find("volume")->bounds.x &&
+              tree.find("volume")->bounds.x < tree.find("clock")->bounds.x,
+          "the right-hand group runs from battery through power, brightness, volume, and clock");
 
     // Pressing the power icon opens the menu, so the icon is an element that can be hit-tested
     // rather than something painted beside the tree.

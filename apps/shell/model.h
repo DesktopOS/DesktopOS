@@ -163,7 +163,19 @@ public:
     // Everything after this is at the right edge, since a row divides leftover width among
     // zero-width children and this is the only one.
     children.push_back(ui::spacer("gap"));
-    children.push_back(std::move(time));
+
+    // Absent rather than empty on a machine with no battery.
+    if (battery) {
+      auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
+      level.supply = supply();
+      children.push_back(std::move(level));
+    }
+
+    children.push_back(ui::icon("power", ui::Icon::Power, "Power", {lifetime.token(), [this] {
+                                                                      if (menu) {
+                                                                        menu();
+                                                                      }
+                                                                    }}));
 
     // Absent on a display whose backlight the system cannot set.
     if (backlight) {
@@ -183,18 +195,7 @@ public:
                                                                          }}));
     }
 
-    // Absent rather than empty on a machine with no battery.
-    if (battery) {
-      auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
-      level.supply = supply();
-      children.push_back(std::move(level));
-    }
-
-    children.push_back(ui::icon("power", ui::Icon::Power, "Power", {lifetime.token(), [this] {
-                                                                      if (menu) {
-                                                                        menu();
-                                                                      }
-                                                                    }}));
+    children.push_back(std::move(time));
 
     return ui::row("bar", std::move(children));
   }
