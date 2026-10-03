@@ -695,9 +695,9 @@ void Thread::selectThread() {
   // there.
   setKernelStack(selected->kernelStackTop());
 
-  // Restore the incoming thread's fs base. It is a register, not part of the trap frame, so nothing
-  // else restores it; otherwise a user thread would see another thread's errno and stack guard.
-  // Kernel threads never use fs, so zero is correct for them.
+  // Restore the incoming thread's TLS register (FS base or TPIDR_EL0). It is not part of the trap
+  // frame, so nothing else restores it; otherwise a user thread would see another thread's errno
+  // and stack guard. Kernel threads do not use user TLS, so zero is correct for them.
   writeThreadPointer(selected->threadPointer_);
 
   // Load the incoming thread's address space. The upper half is shared and global, so switching

@@ -30,8 +30,7 @@ SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
   uint64_t whole = microseconds / 1000000;
   uint64_t rest = (microseconds % 1000000) * 1000;
 
-  // The two halves are written separately because they are separate pointers; a caller passing one
-  // good and one bad gets the error and a partly written result, which is what a bad pointer earns.
+  // Validate both separate output pointers before writing either result.
   if (!isWritable(space, seconds) || !isWritable(space, nanoseconds)) {
     return SystemCallError::kAccess;
   }

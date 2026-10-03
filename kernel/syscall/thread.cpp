@@ -118,8 +118,8 @@ SystemCallError threadGetId(ThreadHandle value, uint64_t *id) {
     return SystemCallError::kAccess;
   }
 
-  // The C library only calls this with kCurrentThread, to fill in the control block of a new
-  // thread.
+  // Resolve either the calling thread or a real thread handle, including a suspended thread whose
+  // creator needs its ID before starting it.
   ThreadRights rights;
   auto thread = resolve(caller, value, rights);
   if (!thread) {

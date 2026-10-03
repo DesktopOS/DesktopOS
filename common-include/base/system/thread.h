@@ -27,16 +27,16 @@ SystemCall SystemCallError threadCreate(ProcessHandle process, void *entryPoint,
 // Starts a thread created by threadCreate. Starting one already started returns kInvalid.
 SystemCall SystemCallError threadStart(ThreadHandle thread);
 
-// Gives the processor to another runnable thread. The caller remains runnable and may be selected
-// again immediately when nothing else can run.
+// Yields by waiting on the calling thread's timer for a one-microsecond relative deadline. Returns
+// once the wait ends and the caller is scheduled again.
 SystemCall SystemCallError threadYield();
 
 // The thread's ID. Unique among existing threads; an exited thread's ID may be reused.
 //
 // Needs no right beyond the handle, as with processGetExitCode.
 //
-// The C library stores this in each thread's control block to identify lock owners; nothing else in
-// user space reads it today.
+// The C library stores this in each thread's control block to identify lock owners. Native tracing
+// also reads it to identify the thread emitting a trace.
 SystemCall SystemCallError threadGetId(ThreadHandle thread, uint64_t *id);
 
 // How soon a thread wants a processor once it is ready, and how fast it runs there. See
