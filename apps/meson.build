@@ -201,6 +201,7 @@ program_sources += {
     'testsuite/testsuite.cpp',
     'testsuite/audio.cpp',
     'testsuite/objects.cpp',
+    'testsuite/events.cpp',
     'testsuite/window.cpp',
     'testsuite/graphite.cpp',
     'testsuite/gpu.cpp',

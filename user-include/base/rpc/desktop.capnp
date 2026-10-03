@@ -24,6 +24,7 @@ enum HandleType {
   vmar @8;
   system @9;
   interrupt @10;
+  event @11;
 }
 
 annotation handle @0xa90665240d42bad6 (field, param) :HandleType;

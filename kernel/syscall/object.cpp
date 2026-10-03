@@ -26,11 +26,6 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
     return SystemCallError::kBadFile;
   }
 
-  // Reserved for one-shot bindings on counting sources; no options are defined yet.
-  if (options) {
-    return SystemCallError::kInvalid;
-  }
-
   auto &caller = *currentProcess();
   auto &handles = caller.handles();
 
@@ -46,6 +41,20 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
     return SystemCallError::kAccess;
   }
 
+  // An event's options are the bits the binding reports. A binding reporting none would never fire,
+  // so a zero mask is refused rather than accepted as a silent no-op. Other sources define no
+  // options.
+  uint32_t mask = 0;
+  if (source->type() == ObjectType::kEvent) {
+    if (!options || (static_cast<unsigned long>(options) > UINT32_MAX)) {
+      return SystemCallError::kInvalid;
+    }
+
+    mask = static_cast<uint32_t>(options);
+  } else if (options) {
+    return SystemCallError::kInvalid;
+  }
+
   PortRights portRights;
   auto target = handles.lookup<Port>(portSlot, portRights);
   if (!target) {
@@ -58,7 +67,7 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
 
   // The last step that can fail. Everything after is a splice, so an existing binding can always
   // report.
-  ObserverRef observer(new Observer(source, target, key));
+  ObserverRef observer(new Observer(source, target, key, mask));
 
   // Registered with the source before the handle, so a binding is never on a handle without being
   // on its source. The opposite order would leave a window where closing the handle found nothing

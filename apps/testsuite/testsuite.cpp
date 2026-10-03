@@ -135,6 +135,7 @@
 namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
+int testEvents();
 int testGraphite(bool accelerated);
 int testSharedImage();
 int testGpuThreads(bool accelerated);
@@ -18330,6 +18331,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useTimers", useTimers)) {
+    return result;
+  }
+
+  if (auto result = runTest("events", desktop::testEvents)) {
     return result;
   }
 

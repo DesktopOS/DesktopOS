@@ -26,6 +26,9 @@ struct Operation {
   std::coroutine_handle<> handle;
   SystemCallError status = SystemCallError::kSuccess;
 
+  // The packet's count: an event's bits, or a counting source's count, as a hint.
+  uint64_t count = 0;
+
   // Set when the waiting coroutine is gone but a packet referring to this may still arrive. The
   // executor discards such packets instead of resuming the handle, which is why this outlives the
   // frame: a level source can report once more between the packet that woke the coroutine and the
@@ -174,10 +177,16 @@ private:
 // A counting source may report when nothing is left, since readiness is rechecked as the previous
 // packet is delivered. Awaiters should read until the source reports empty rather than assuming one
 // packet means one item.
+//
+// `options` are objectWaitAsync's: for an event, the bits to wait for.
 class Export Awaitable {
 public:
-  Awaitable(Executor &executor, Handle object) : executor_(executor), object_(object) {}
+  Awaitable(Executor &executor, Handle object, long options = 0)
+      : executor_(executor), object_(object), options_(options) {}
   ~Awaitable();
+
+  // The packet's count after resuming: an event's bits when it reported, or zero if nothing did.
+  uint64_t count() const noexcept { return operation_ ? operation_->count : 0; }
 
   // Name required by the language, as above.
   bool await_ready() const noexcept { return false; }
@@ -191,6 +200,7 @@ public:
 private:
   Executor &executor_;
   Handle object_;
+  long options_;
 
   // Allocated separately from this object, and so from the coroutine frame, because a packet
   // referring to it can still arrive after the frame is gone.

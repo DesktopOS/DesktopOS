@@ -13,9 +13,9 @@
 
 namespace desktop::kernel {
 
-Observer::Observer(ObjectRef object, PortRef port, uintptr_t key)
-    : object(std::move(object)), port(std::move(port)), key(key), status(SystemCallError::kSuccess),
-      count(0), cancelled(false), refCount_(0), queued_(false) {}
+Observer::Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask)
+    : object(std::move(object)), port(std::move(port)), key(key), mask(mask),
+      status(SystemCallError::kSuccess), count(0), cancelled(false), refCount_(0), queued_(false) {}
 
 Observer::~Observer() = default;
 
@@ -76,7 +76,7 @@ void Observer::rearm() {
       return;
     }
 
-    if (watched->isSignalledLocked() && claim()) {
+    if (watched->isReadyForLocked(*this) && claim()) {
       count = watched->signalCountLocked();
       reference();
       pending.add(*this);

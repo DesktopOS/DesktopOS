@@ -57,7 +57,8 @@ class Observer : public ObserverHook,
                  public HandleHook,
                  private boost::noncopyable {
 public:
-  Observer(ObjectRef object, PortRef port, uintptr_t key);
+  // `mask` selects the bits of a kBits source the binding reports; other sources ignore it.
+  Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask = 0);
   ~Observer();
 
   // Found by boost::intrusive_ptr through ADL, so the snake_case names are required.
@@ -113,6 +114,10 @@ public:
 
   PortRef port;
   uintptr_t key;
+
+  // The bits of a kBits source this binding reports; it is ready while any of them is set. Fixed
+  // when the binding is made, and unused for other sources.
+  const uint32_t mask;
 
   // The packet's status: success when the source became ready, kCanceled for the last packet of a
   // released binding, so a waiter can release what it held for this key.

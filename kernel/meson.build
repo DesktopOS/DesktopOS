@@ -78,6 +78,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   'memory/pool_test.cpp',
   'memory/vmar.cpp',
   'object/channel.cpp',
+  'object/event.cpp',
   'object/handle_table.cpp',
   'object/object.cpp',
   'object/observer.cpp',
@@ -108,6 +109,7 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   # caller, pointers that have to be checked before they are touched, a negated
   # errno for a result -- matters more than what they call.
   'syscall/channel.cpp',
+  'syscall/event.cpp',
   'syscall/debug.cpp',
   'syscall/error.cpp',
   'syscall/futex.cpp',

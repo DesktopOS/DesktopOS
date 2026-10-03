@@ -69,7 +69,8 @@ void Object::signal(int count, int maxCount) {
 }
 
 void Object::signal(int count, int maxCount, Notifications &pending) {
-  if (kind_ == Kind::kNone) {
+  // A kBits object changes through changeBits, which says which bits.
+  if ((kind_ == Kind::kNone) || (kind_ == Kind::kBits)) {
     throw InvalidOperationException();
   }
 
@@ -121,7 +122,7 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
 
 // Object lock must already be held when calling this function!
 bool Object::isSignalledLocked() const {
-  if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel) {
+  if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel || kind_ == Kind::kBits) {
     return signal_ != 0;
   }
 
@@ -129,7 +130,20 @@ bool Object::isSignalledLocked() const {
 }
 
 // Object lock must already be held when calling this function!
+bool Object::isReadyForLocked(const Observer &observer) const {
+  if (kind_ == Kind::kBits) {
+    return (static_cast<uint32_t>(signal_) & observer.mask) != 0;
+  }
+
+  return isSignalledLocked();
+}
+
+// Object lock must already be held when calling this function!
 uint64_t Object::signalCountLocked() const {
+  if (kind_ == Kind::kBits) {
+    return static_cast<uint32_t>(signal_);
+  }
+
   if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel) {
     return 1;
   }
@@ -144,6 +158,44 @@ int Object::claimSignals(int max) {
   int taken = std::min(max, std::max(signal_, 0));
   signal_ -= taken;
   return taken;
+}
+
+uint32_t Object::changeBits(uint32_t clear, uint32_t set) {
+  Notifications pending;
+  auto bits = changeBits(clear, set, pending);
+  pending.flush();
+  return bits;
+}
+
+uint32_t Object::changeBits(uint32_t clear, uint32_t set, Notifications &pending) {
+  if (kind_ != Kind::kBits) {
+    throw InvalidOperationException();
+  }
+
+  Spinlock::Region lock(lock_);
+  auto bits = (static_cast<uint32_t>(signal_) & ~clear) | set;
+  signal_ = static_cast<int>(bits);
+
+  // Every watcher now ready that has no packet on its way. One already queued reports the bits as
+  // they were when it was claimed; the consumer reads the current ones when it acts.
+  for (auto &observer : observers_) {
+    if (isReadyForLocked(observer) && observer.claim()) {
+      observer.count = signalCountLocked();
+      observer.reference();
+      pending.add(observer);
+    }
+  }
+
+  return bits;
+}
+
+uint32_t Object::bits() {
+  if (kind_ != Kind::kBits) {
+    throw InvalidOperationException();
+  }
+
+  Spinlock::Region lock(lock_);
+  return static_cast<uint32_t>(signal_);
 }
 
 void Object::unsignal() {
@@ -162,8 +214,9 @@ bool Object::wait(int64_t timeout) {
 }
 
 int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
+  // A kBits object is watched only through ports, so it never has waiters to wake.
   for (int i = 0; i < number; ++i) {
-    if (objects[i]->kind_ == Kind::kNone) {
+    if ((objects[i]->kind_ == Kind::kNone) || (objects[i]->kind_ == Kind::kBits)) {
       throw InvalidOperationException();
     }
   }
@@ -427,7 +480,7 @@ void Object::observe(Observer &observer) {
     // Already ready, so report now rather than at the next signal. Otherwise a binding to something
     // that will not be signalled again (a process that already exited, a channel with unread
     // messages) would never report.
-    if (isSignalledLocked() && observer.claim()) {
+    if (isReadyForLocked(observer) && observer.claim()) {
       observer.count = signalCountLocked();
       observer.reference();
       pending.add(observer);

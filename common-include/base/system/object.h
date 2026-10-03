@@ -13,11 +13,15 @@
 namespace desktop::base {
 
 // Watches object readiness on port. Requires kObserve on the object and kSend on the port.
-// Packets return the caller's key unchanged. Options must be zero.
+// Packets return the caller's key unchanged.
+//
+// For an event (see event.h), options are the mask of bits the binding reports, which must be
+// nonzero, and a packet's count holds the end's bits. For every other object, options must be zero.
 //
 // Broadcast sources (such as terminated processes) complete the binding after one packet.
 // Counting sources retain it and report while their count is nonzero, without consuming it.
-// Level sources retain it across state-change notifications. Already-ready objects notify
+// Level sources retain it across state-change notifications. Events retain it and report while a
+// masked bit is set. Already-ready objects notify
 // immediately. Counting notifications may be stale by delivery; drain the source until empty.
 //
 // Closing or transferring the watched handle, or ending its process, cancels the binding

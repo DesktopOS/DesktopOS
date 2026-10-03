@@ -86,6 +86,7 @@ void Executor::run(void (*stray)(const PortPacket &)) {
       }
 
       operation->status = static_cast<SystemCallError>(packet.status);
+      operation->count = packet.signal.count;
       ready(operation->handle);
     }
   }
@@ -116,7 +117,7 @@ bool Awaitable::await_suspend(std::coroutine_handle<> handle) noexcept {
   operation_->handle = handle;
 
   auto error =
-      objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_), 0);
+      objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_), options_);
   if (error != SystemCallError::kSuccess) {
     delete operation_;
     operation_ = nullptr;

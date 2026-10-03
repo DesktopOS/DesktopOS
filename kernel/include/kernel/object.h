@@ -140,6 +140,16 @@ protected:
     // object counts arrivals, and nothing drains a state, so the count would grow forever and mean
     // nothing.
     kLevel,
+
+    // A set of independent signal bits, each set and cleared explicitly. A watcher names the bits
+    // it
+    // cares about and is ready while any of them is set, and stays bound across packets, so it
+    // reports again after each packet while those bits remain set. Clearing a bit is the consumer's
+    // job; nothing clears one by reporting it.
+    //
+    // Watched only through ports: no thread waits on one directly, so there are never waiters.
+    // See Event.
+    kBits,
   };
 
   explicit Object(Kind kind = Kind::kNone, int signal = 0);
@@ -154,6 +164,17 @@ protected:
   // Channel::send signals the far end through a pointer only its core lock makes safe, so the
   // signal must happen under that lock but delivery cannot.
   void signal(int count, int maxCount, Notifications &pending);
+
+  // Clears the bits in `clear`, then sets those in `set`, for a kBits object, and reports to every
+  // watcher that is now ready. Returns the bits afterwards.
+  //
+  // The variant taking `pending` is for a caller holding its own lock that delivery must not run
+  // under, as with signal().
+  uint32_t changeBits(uint32_t clear, uint32_t set);
+  uint32_t changeBits(uint32_t clear, uint32_t set, Notifications &pending);
+
+  // The bits of a kBits object.
+  uint32_t bits();
 
   // Clears a broadcast or level object's flag. Clearing a level after reading it means no watcher
   // is owed a packet for it.
@@ -184,11 +205,17 @@ private:
   // The object lock must already be held.
   bool isSignalledLocked() const;
 
-  // The count a watcher reports: what is left over for a counting object, and one for a signalled
-  // broadcast object.
+  // The count a watcher reports: what is left over for a counting object, one for a signalled
+  // broadcast object, and the bits for a kBits object.
   //
   // The object lock must already be held.
   uint64_t signalCountLocked() const;
+
+  // Whether a watcher has anything to see. isSignalledLocked, except that a kBits object is ready
+  // for a watcher only while a bit in its mask is set.
+  //
+  // The object lock must already be held.
+  bool isReadyForLocked(const Observer &observer) const;
 
   // The object lock must already be held.
   void wake(int count, Notifications &pending);

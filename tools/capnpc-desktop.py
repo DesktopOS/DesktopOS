@@ -36,6 +36,7 @@ HANDLE_KINDS = {
     "vmar": ("desktop::VmarHandle", "kVmar"),
     "system": ("desktop::SystemHandle", "kSystem"),
     "interrupt": ("desktop::InterruptHandle", "kInterrupt"),
+    "event": ("desktop::EventHandle", "kEvent"),
 }
 
 LINE_LENGTH = 120

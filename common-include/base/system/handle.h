@@ -191,7 +191,8 @@ enum class ObjectType : uint32_t {
   kSystem,
   kInterrupt,
   kPager,
-  kPressure
+  kPressure,
+  kEvent
 };
 
 // The object type for a handle kind, so a receiver can check what it was told against what it
@@ -538,6 +539,35 @@ template <> struct RightsOf<TimerTag> {
 };
 template <> struct ObjectTypeOf<TimerTag> {
   static constexpr ObjectType kValue = ObjectType::kTimer;
+};
+
+struct EventTag;
+using EventHandle = TypedHandle<EventTag>;
+
+// Rights to one end of an event pair. An end's own bits and its peer's are separate rights, so a
+// process can be given an end that reports to it but cannot ring the other side, or the reverse.
+// Reading an end's bits needs only kObserve, as being told they changed does.
+enum class EventRights : uint64_t {
+  kNone = 0,
+  kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
+  kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
+
+  // Changing this end's bits.
+  kSignal = 1ull << 3,
+
+  // Changing the peer end's bits.
+  kSignalPeer = 1ull << 4,
+
+  kAll = kDuplicate | kTransfer | kObserve | kSignal | kSignalPeer
+};
+
+template <> inline constexpr bool kIsRights<EventRights> = true;
+template <> struct RightsOf<EventTag> {
+  using Type = EventRights;
+};
+template <> struct ObjectTypeOf<EventTag> {
+  static constexpr ObjectType kValue = ObjectType::kEvent;
 };
 
 struct VmarTag;
