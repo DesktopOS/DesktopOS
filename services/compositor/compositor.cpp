@@ -1146,7 +1146,7 @@ void Screen::reap() {
     if (auto shown = workspaces_.forget(identifier)) {
       successor = shown;
     }
-    scene_.forget(identifier);
+    scene_.forget(identifier, onGpu() ? monotonicNow() : 0);
     entry = windows_.erase(entry);
   }
 
@@ -1914,9 +1914,10 @@ void Screen::arrange(uint32_t successor) {
       continue;
     }
 
-    auto surface = overlayFor(identifier)                   ? Scene::Surface::kPopup
+    auto surface = identifier == panel_                     ? Scene::Surface::kPanel
+                   : overlayFor(identifier)                 ? Scene::Surface::kPopup
                    : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
-                   : !tiled && identifier != panel_         ? Scene::Surface::kFloating
+                   : !tiled                                 ? Scene::Surface::kFloating
                                                             : Scene::Surface::kFlat;
     scene_.place(identifier, frame, content, surface,
                  surface == Scene::Surface::kDialog ? entry.parent : 0);

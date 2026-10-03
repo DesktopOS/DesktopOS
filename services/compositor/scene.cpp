@@ -14,7 +14,7 @@
 
 namespace desktop::compositor {
 namespace {
-constexpr uint64_t kRevealDuration = 140'000;
+constexpr uint64_t kFadeDuration = 120'000;
 constexpr uint64_t kHintDuration = 120'000;
 constexpr uint64_t kFocusDuration = 120'000;
 constexpr uint64_t kDimDuration = 160'000;
@@ -58,7 +58,7 @@ void Scene::Transition::to(float next, uint64_t now, uint64_t span) {
 }
 
 void Scene::Transition::sample(uint64_t now) {
-  if (!start) {
+  if (value == target) {
     return;
   }
   auto t = progress(now, start, duration);
@@ -69,9 +69,9 @@ void Scene::Transition::sample(uint64_t now) {
 }
 
 void Scene::finishTransitions() {
+  std::erase_if(windows_, [](const Window &window) { return window.closing; });
   for (auto &window : windows_) {
-    window.reveal = 1;
-    window.revealStart.reset();
+    window.opacity.set(1);
     window.focus.set(window.chrome.active ? 1 : 0);
     window.dim.set(effects_ && dimmed(window) ? 1 : 0);
     window.attention.set(0);
@@ -97,8 +97,9 @@ void Scene::setEffects(bool enabled) {
 bool Scene::animating() const {
   return effects_ &&
          (hintMoving_ || dropFade_.start || std::ranges::any_of(windows_, [](const Window &window) {
-            return window.shown() && (window.reveal < 1 || window.focus.start || window.dim.start ||
-                                      window.attention.start);
+            return window.shown() && (window.opacity.value != window.opacity.target ||
+                                      (!window.closing && (window.focus.start || window.dim.start ||
+                                                           window.attention.start)));
           }));
 }
 
@@ -110,13 +111,12 @@ void Scene::advance(uint64_t now) {
     if (!window.shown()) {
       continue;
     }
-    if (window.reveal < 1) {
+    if (window.opacity.value != window.opacity.target) {
+      window.opacity.sample(now);
       damage(footprint(window));
-      window.reveal = progress(now, window.revealStart, kRevealDuration);
-      damage(footprint(window));
-      if (window.reveal == 1) {
-        window.revealStart.reset();
-      }
+    }
+    if (window.closing) {
+      continue;
     }
     if (window.focus.start) {
       window.focus.sample(now);
@@ -132,6 +132,8 @@ void Scene::advance(uint64_t now) {
       damage(window.frame);
     }
   }
+  std::erase_if(windows_,
+                [](const Window &window) { return window.closing && window.opacity.value == 0; });
   advanceHint(now);
   if (dropFade_.start) {
     dropFade_.sample(now);
@@ -144,7 +146,7 @@ void Scene::advance(uint64_t now) {
 
 bool Scene::dimmed(const Window &window) const {
   return std::ranges::any_of(windows_, [&window](const Window &child) {
-    return child.parent == window.identifier && child.shown();
+    return !child.closing && child.parent == window.identifier && child.shown();
   });
 }
 
@@ -160,14 +162,6 @@ void Scene::advanceHint(uint64_t now) {
       hintStart_.reset();
     }
   }
-}
-
-Rectangle Scene::visible(const Window &window) const {
-  auto area = window.frame;
-  if (window.reveal < 1) {
-    area.height = static_cast<uint32_t>(std::ceil(area.height * window.reveal));
-  }
-  return area;
 }
 
 Rectangle Scene::shadowBounds(const Rectangle &area) const {
@@ -188,8 +182,7 @@ Rectangle Scene::shadowBounds(const Rectangle &area) const {
 }
 
 Rectangle Scene::footprint(const Window &window) const {
-  auto area = visible(window);
-  return effects_ && window.surface != Surface::kFlat ? shadowBounds(area) : area;
+  return effects_ && window.castsShadow() ? shadowBounds(window.frame) : window.frame;
 }
 
 void Scene::drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what) {
@@ -242,7 +235,7 @@ void Scene::attach(const Output &output, desktop::font::Face *title, const drawi
 
 Scene::Window *Scene::find(uint32_t window) {
   for (auto &existing : windows_) {
-    if (existing.identifier == window) {
+    if (existing.identifier == window && !existing.closing) {
       return &existing;
     }
   }
@@ -272,21 +265,19 @@ void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &cont
   existing->where = content;
   existing->surface = surface;
   existing->parent = parent;
-  if (frame.empty() || (surface != Surface::kPopup && surface != Surface::kDialog)) {
-    existing->reveal = 1;
-    existing->revealStart.reset();
-  }
   if (frame.empty()) {
+    existing->opacity.set(1);
     existing->focus.set(existing->chrome.active ? 1 : 0);
     existing->dim.set(0);
     existing->attention.set(0);
   }
+  appear(*existing);
   damage(footprint(*existing));
 }
 
 void Scene::raise(uint32_t window) {
   for (auto entry = windows_.begin(); entry != windows_.end(); ++entry) {
-    if (entry->identifier != window) {
+    if (entry->identifier != window || entry->closing) {
       continue;
     }
 
@@ -294,12 +285,14 @@ void Scene::raise(uint32_t window) {
       return;
     }
 
-    // Rotated rather than erased and reinserted, so the windows it passes keep their relative
-    // order. What it now covers must be redrawn.
-    auto moved = std::move(*entry);
-    windows_.erase(entry);
-    damage(footprint(moved));
-    windows_.push_back(std::move(moved));
+    // A closing image keeps its stack position while arrange() raises the live floating windows
+    // and overlays. A window below it may rise up to it; one already above it stays above it.
+    auto top =
+        std::find_if(entry + 1, windows_.end(), [](const Window &other) { return other.closing; });
+    if (entry + 1 != top) {
+      damage(footprint(*entry));
+      std::rotate(entry, entry + 1, top);
+    }
     return;
   }
 }
@@ -334,15 +327,39 @@ void Scene::emphasize(uint32_t window, uint64_t now) {
   }
 }
 
-void Scene::forget(uint32_t window) {
+size_t Scene::windows() const {
+  return std::ranges::count_if(windows_, [](const Window &window) { return !window.closing; });
+}
+
+void Scene::forget(uint32_t window, uint64_t now) {
   for (auto entry = windows_.begin(); entry != windows_.end(); ++entry) {
-    if (entry->identifier != window) {
+    if (entry->identifier != window || entry->closing) {
       continue;
     }
 
     damage(footprint(*entry));
+    if (effects_ && entry->shown() && entry->surface != Surface::kPanel) {
+      entry->opacity.to(0, now, kFadeDuration);
+      if (entry->opacity.value > 0) {
+        entry->closing = true;
+        return;
+      }
+    }
     windows_.erase(entry);
     return;
+  }
+}
+
+void Scene::appear(Window &window) {
+  if (window.appeared || !window.shown()) {
+    return;
+  }
+  window.appeared = true;
+  if (effects_ && window.surface != Surface::kPanel) {
+    window.opacity.set(0);
+    window.opacity.target = 1;
+    window.opacity.duration = kFadeDuration;
+    // Sampling starts the entrance clock at the first composition pass.
   }
 }
 
@@ -365,11 +382,7 @@ void Scene::show(uint32_t window, const Buffer &buffer) {
   existing->buffer = buffer;
   existing->fittedWidth = existing->where.width;
   existing->fittedHeight = existing->where.height;
-  if (!drawn && existing->shown() && effects_ &&
-      (existing->surface == Surface::kPopup || existing->surface == Surface::kDialog)) {
-    existing->reveal = 0;
-    existing->revealStart.reset();
-  }
+  appear(*existing);
 
   // Whatever an outdated buffer left uncovered or cropped must now be drawn by the client, and a
   // commit's damage only reports changes since its previous frame.
@@ -697,21 +710,21 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
 
     for (size_t index = windows_.size(); index > 0; --index) {
       const auto &window = windows_[index - 1];
-      if (window.shown() && visible(window).holds(what)) {
+      if (window.shown() && window.opacity.value == 1 && window.frame.holds(what)) {
         from = index - 1;
         background = false;
         break;
       }
     }
 
-    // Only where no visible window is: a popup's unrevealed part does not cover the background.
+    // Only opaque windows hide the background; fading surfaces blend with what is beneath.
     if (background) {
       SkRegion uncovered(
           SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
                             static_cast<int32_t>(what.width), static_cast<int32_t>(what.height)));
       for (const auto &window : windows_) {
-        if (window.shown()) {
-          auto area = visible(window);
+        if (window.shown() && window.opacity.value == 1) {
+          auto area = window.frame;
           uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
                                          static_cast<int32_t>(area.width),
                                          static_cast<int32_t>(area.height)),
@@ -726,12 +739,25 @@ std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
 
     for (auto index = from; index < windows_.size(); ++index) {
       const auto &window = windows_[index];
-      if (!window.shown()) {
+      if (!window.shown() || window.opacity.value == 0) {
         continue;
       }
 
-      auto area = visible(window);
-      if (effects_ && window.surface != Surface::kFlat) {
+      auto covered = footprint(window).meet(what);
+      if (covered.empty()) {
+        continue;
+      }
+
+      // Fade the frame, content, shadow and emphasis as one surface. Src draws inside the
+      // layer; the layer itself blends over the windows and background beneath it.
+      SkAutoCanvasRestore restore(&canvas, true);
+      canvas.clipRect(drawing::rectangle(what));
+      if (window.opacity.value < 1) {
+        auto bounds = drawing::rectangle(covered);
+        canvas.saveLayerAlphaf(&bounds, window.opacity.value);
+      }
+      auto area = window.frame;
+      if (effects_ && window.castsShadow()) {
         auto shadow = shadowBounds(area).meet(what);
         if (!shadow.empty()) {
           drawShadow(canvas, area, shadow);

@@ -98,13 +98,19 @@ paint. On Graphite these use its analytic rectangle blur with a cached integral 
 texture, rather than image-filter layers and separable blur passes over the window's area.
 Clipping to each damaged region leaves window movement independent of a shadow image cache.
 
-An overlay or parent-modal dialog reveals downward from its granted rectangle's top edge
-over 140 ms, starting with its first committed buffer. This anchors the Shell's power,
-brightness and volume popups below their panel controls without scaling their text. The reveal clips
-painting only: configuration, hit testing and input use the granted rectangle throughout. Closing removes
-the surface immediately, including during its reveal; there is no closing animation or
-retained buffer after the window departs. Other overlay anchors and reveal directions
-are not represented by the window protocol.
+Menus, dialogs, floating windows and tiled windows fade in over 120 ms with their first
+visible committed buffer, and fade out over 120 ms when their channel closes. Frame,
+content, shadow and emphasis share one opacity layer at the granted geometry; text is
+neither moved nor scaled. Configuration, focus and input routing take effect immediately.
+The panel appears and departs immediately. Switching tabs or workspaces hides and shows
+already displayed windows immediately without replaying their entrance.
+
+A closing window leaves the layout and input seat immediately. Scene retains its last
+image and backing resources until the fade completes, preserving its order relative to
+surviving surfaces as arrangement raises them. Closing during an entrance samples its
+current opacity before fading out. A window without a visible buffer leaves immediately.
+The retained image is removed when the fade completes, effects are disabled, or Scene is
+reattached. Client buffer release rules while a window is live remain unchanged.
 
 The placement hint fades in at its first target and eases between subsequent targets over
 120 ms. Changing target samples the previous transition at the input event's monotonic time
@@ -135,13 +141,13 @@ pacing timer; there is no effects timer or continuous redraw after they settle. 
 stops while the display is dark, and an elapsed transition finishes on the next lit pass.
 Reattaching the Scene for mode, scale or appearance changes finishes transitions at their
 target geometry and focus colors, and clears drop confirmations and attention pulses.
-Effects neither redraw client buffers nor change their release contract.
+Effects do not redraw client buffers.
 
-CPU composition disables these effects: no shadow filters, reveals, hint or focus
-transitions, parent shading, attention pulses or drop confirmations. Popups, dialogs,
-hints and focus colors appear immediately. Falling back from the GPU cancels the
-transitions, removes the effects and redraws with the CPU backend. This also applies to
-`composition=cpu` and the CPU compositor in QEMU, even when Vulkan is available offscreen.
+CPU composition disables these effects: no shadow filters, window fades, hint or focus
+transitions, parent shading, attention pulses or drop confirmations. Windows, menus,
+hints and focus colors appear immediately, and closing windows depart immediately. Falling
+back from the GPU cancels the transitions, removes the effects and redraws with the CPU
+backend. This also applies to `composition=cpu` and the CPU compositor in QEMU, even when Vulkan is available offscreen.
 
 ### Sharing the screen
 
@@ -754,17 +760,20 @@ Console test compares edits made during presentation, scrolling and cursor
 restoration against a full redraw at scales 120, 150, 180 and 240. Host tests
 compare scaled partial composition against full redraws with padded strides.
 The host composition tests also compare incremental effect damage against full redraws
-at scales 120, 180 and 240, including screen-edge shadows, popup reveals, closure during
-a reveal, interrupted hint and focus motion, pending and visible nested dialogs, attention
-pulses, drop confirmations and CPU fallback. These use raster canvases to check
-Scene behavior; the [Graphite test](../apps/testsuite/graphite.cpp) separately compares
-the shadow filters and blended caption backgrounds on Vulkan with CPU drawing wherever
+at scales 120, 180 and 240, including screen-edge shadows, window fades, closure during
+an entrance, interrupted hint and focus motion, pending and visible nested dialogs,
+attention pulses, drop confirmations and CPU fallback. Closing-fade tests also verify
+retained buffer lifetime, identifier reuse and order around surviving windows. These use
+raster canvases to check Scene behavior; the [Graphite test](../apps/testsuite/graphite.cpp)
+separately compares the shadow filters and blended caption backgrounds on Vulkan with CPU drawing wherever
 a Vulkan device is available, including image lifetime after the caption cache is destroyed.
-On 2026-10-02, the host effect checks and headless suites passed. The headless runs used
-`tools/run.py test aarch64 --headless`, its `x86_64` counterpart and
-`tools/run.py test aarch64 --headless --graphics vulkan`. Vulkan drawing was checked
-offscreen through UTM's Venus device; desktop presentation, visual timing and performance
-on the AMD laptop still require hardware validation.
+On 2026-10-03, the host effect, placement, workspace and input-routing checks passed with
+`meson test -C build-aarch64 compositing 'window placement' workspaces 'input routing' --print-errorlogs`.
+The headless suites passed with `tools/run.py test aarch64 --headless` and its `x86_64`
+counterpart. Vulkan offscreen drawing was checked on 2026-10-02 with
+`tools/run.py test aarch64 --headless --graphics vulkan` through UTM's Venus device.
+Desktop GPU presentation, visual timing and performance on the AMD laptop still require
+hardware validation.
 The demo checks pause, resize and close while presentation is pending in both
 Skia scenes. Renderer commands and caches live in the client;
 the presentation protocol carries no renderer-specific objects.

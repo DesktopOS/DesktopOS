@@ -10,7 +10,9 @@
 #include "include/core/SkMaskFilter.h"
 #include <cstddef>
 #include <cstdint>
+#include <memory>
 #include <optional>
+#include <utility>
 #include <vector>
 
 namespace desktop::compositor {
@@ -19,9 +21,15 @@ namespace desktop::compositor {
 // than staying blank until its client responds.
 //
 // The image is the backend's: on the CPU path, a raster image read in place from the window's
-// pageset. It must stay drawable while the buffer is shown, which the window's release rule
-// ensures.
+// pageset. The release rule protects it while the window is live; keep retains its backing
+// resources through a closing fade after the client channel has gone.
 struct Buffer {
+  Buffer() = default;
+  Buffer(sk_sp<SkImage> image, uint32_t scale, std::shared_ptr<void> keep = {})
+      : keep(std::move(keep)), image(std::move(image)), scale(scale) {}
+
+  // Before the image so its backing resources are destroyed after it.
+  std::shared_ptr<void> keep;
   sk_sp<SkImage> image;
   uint32_t scale = kUnitScale;
 
@@ -31,14 +39,14 @@ struct Buffer {
 
 // The screen as a stack of windows, plus what needs redrawing.
 //
-// It has no channel or display and owns no pixels: it draws into a canvas the caller provides, with
-// window images the caller made, so every rule here can be tested on the build machine and the same
-// rules serve any canvas.
+// It has no channel or display and allocates no window pixels: it draws into a caller-provided
+// canvas with supplied images and backing-resource ownership. The same rules serve any canvas
+// and can be tested on the build machine.
 class Scene {
 public:
-  // Only surfaces above the tiled desktop cast shadows. Popups and dialogs reveal from their top
-  // edge when their first buffer arrives. Geometry and input remain at their granted position.
-  enum class Surface { kFlat, kFloating, kPopup, kDialog };
+  // Only surfaces above the tiled desktop cast shadows. All windows except the panel fade in
+  // with their first visible buffer and out when forgotten. Geometry and input stay immediate.
+  enum class Surface { kFlat, kFloating, kPopup, kDialog, kPanel };
 
   // Effects are enabled only by the GPU backend. Turning them off finishes transitions and
   // redraws the screen without shadows, dimming, attention or drop confirmation; no animation
@@ -76,9 +84,12 @@ public:
   // effects; each parent is shaded once even when several children are shown.
   void place(uint32_t window, const Rectangle &frame, const Rectangle &content,
              Surface surface = Surface::kFlat, uint32_t parent = 0);
-  void forget(uint32_t window);
 
-  // Moves a window to the top of the stack.
+  // Removes the live window immediately. With effects, its last buffer and backing resources
+  // remain drawable for a 120 ms fade at the same stack position. now is monotonic microseconds.
+  void forget(uint32_t window, uint64_t now = 0);
+
+  // Moves a live window to the top, preserving the order around closing images until they fade.
   //
   // The stack order is the draw order, and place() puts new windows on top, so without this a
   // window created after an overlay would cover it. Does nothing if the window is already on top or
@@ -154,7 +165,8 @@ public:
   // The screen area the cursor covers, which is damaged when it moves.
   Rectangle cursor() const;
 
-  size_t windows() const { return windows_.size(); }
+  // Live windows only; closing images are excluded.
+  size_t windows() const;
 
 private:
   struct Transition {
@@ -181,8 +193,9 @@ private:
     uint32_t fittedHeight = 0;
 
     Surface surface = Surface::kFlat;
-    float reveal = 1;
-    std::optional<uint64_t> revealStart;
+    Transition opacity{.value = 1, .from = 1, .target = 1};
+    bool appeared = false;
+    bool closing = false;
     bool chromeSet = false;
     Transition focus;
     // Direct parent of a dialog, independent of the Seat's choice of innermost modal target.
@@ -190,6 +203,10 @@ private:
     Transition dim;
     Transition attention;
 
+    bool castsShadow() const {
+      return surface == Surface::kFloating || surface == Surface::kPopup ||
+             surface == Surface::kDialog;
+    }
     bool decorated() const { return frame != where; }
     bool outdated() const { return fittedWidth != where.width || fittedHeight != where.height; }
 
@@ -204,6 +221,7 @@ private:
   };
 
   Window *find(uint32_t window);
+  void appear(Window &window);
 
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
@@ -215,7 +233,6 @@ private:
   void drawOutline(SkCanvas &canvas, const Rectangle &area, float alpha);
   void drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what);
   void prepareShadows();
-  Rectangle visible(const Window &window) const;
   Rectangle footprint(const Window &window) const;
   Rectangle shadowBounds(const Rectangle &area) const;
   bool dimmed(const Window &window) const;

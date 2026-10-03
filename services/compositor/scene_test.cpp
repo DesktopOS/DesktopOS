@@ -227,7 +227,7 @@ void dropHint() {
 }
 
 // Effect damage must produce the same pixels as drawing the entire screen, including shadows
-// outside frames, uncovered popup rows, and interrupted hints. A raster canvas exercises that
+// outside frames, blended window surfaces, and interrupted hints. A raster canvas exercises that
 // scene contract on the build machine; enabling effects here does not select a live CPU backend.
 void effectsDamage() {
   using Surface = desktop::compositor::Scene::Surface;
@@ -253,6 +253,8 @@ void effectsDamage() {
       scene.show(1, background.asBuffer(scale));
       scene.place(2, {25, 25, 60, 50}, {25, 25, 60, 50}, Surface::kFloating);
       scene.show(2, floating.asBuffer(scale));
+      scene.advance(800'000);
+      scene.advance(920'000);
     });
     compare();
     check("a floating shadow reaches outside its frame", incremental.at(87, 60) != kBlue);
@@ -270,24 +272,28 @@ void effectsDamage() {
       scene.advance(1'000'000);
     });
     compare();
-    check("unrevealed popup rows leave the lower window visible", incremental.at(60, 40) == kGreen);
+    check("a transparent popup leaves the lower window visible", incremental.at(60, 40) == kGreen);
     check("a popup's first frame schedules animation", partial.animating());
     both([](TestScene &scene) { scene.advance(1'050'000); });
     compare();
-    check("the popup reveals from the top", incremental.at(60, 12) == kRed);
-    auto below = incremental.at(60, 84);
-    check("the popup's lower rows still show what is beneath",
-          (below & 0xffff00) == 0 && (below & 0xff) > 0);
+    auto above = incremental.at(100, 12), below = incremental.at(100, 84);
+    check("a popup fades across its whole surface",
+          above == below && above != kRed && above != kBlue);
 
-    // Moving a partially revealed popup at a screen edge exercises clipped shadow damage.
+    // Moving a partially faded popup at a screen edge exercises clipped shadow damage.
     both([](TestScene &scene) {
       scene.place(3, {0, 0, 65, 75}, {0, 0, 65, 75}, Surface::kPopup);
       scene.advance(1'080'000);
     });
     compare();
-    both([](TestScene &scene) { scene.forget(3); });
+    both([](TestScene &scene) { scene.forget(3, 1'080'000); });
     compare();
-    check("closing during a reveal cancels it", !partial.animating());
+    check("closing during an entrance starts a fade out", partial.animating());
+    both([](TestScene &scene) { scene.advance(1'140'000); });
+    compare();
+    both([](TestScene &scene) { scene.advance(1'200'000); });
+    compare();
+    check("a completed closing fade stops scheduling frames", !partial.animating());
 
     both([](TestScene &scene) {
       scene.place(2, {120, 115, 60, 50}, {120, 115, 60, 50}, Surface::kFloating);
@@ -335,15 +341,16 @@ void effectsDamage() {
 
     both([&](TestScene &scene) {
       scene.setEffects(true);
-      scene.forget(3);
+      scene.forget(3, 4'000'000);
+      scene.advance(4'120'000);
       scene.place(3, {45, 10, 65, 75}, {45, 10, 65, 75}, Surface::kPopup);
       scene.show(3, popup.asBuffer(scale));
       scene.advance(5'000'000);
-      scene.advance(5'140'000);
+      scene.advance(5'120'000);
     });
     compare();
-    check("a completed reveal stops scheduling frames", !partial.animating());
-    check("a completed reveal shows all rows", incremental.at(60, 84) == kRed);
+    check("a completed fade stops scheduling frames", !partial.animating());
+    check("a completed fade shows the whole popup", incremental.at(60, 84) == kRed);
     both([](TestScene &scene) {
       scene.place(2, {120, 115, 60, 50}, {120, 115, 60, 50}, Surface::kFlat);
     });
@@ -411,6 +418,8 @@ void focusAndModalEffects() {
       scene.show(1, parent.asBuffer(scale));
       scene.place(3, {250, 20, 80, 180}, {250, 20, 80, 180});
       scene.show(3, other.asBuffer(scale));
+      scene.advance(800'000);
+      scene.advance(920'000);
     });
     compare();
     auto captionY = 10 + partial.frame().border() + 1;
@@ -479,14 +488,14 @@ void focusAndModalEffects() {
     check("nesting does not dim the root parent twice", incremental.at(20, 100) == dimmed);
     check("a dialog blocked by a nested dialog is dimmed", incremental.at(80, 110) != kRed);
     both([](TestScene &scene) {
-      scene.forget(4);
+      scene.forget(4, 3'200'000);
       scene.advance(3'200'000);
       scene.advance(3'360'000);
     });
     compare();
     check("closing the nested dialog restores its parent", incremental.at(100, 110) == kRed);
     both([](TestScene &scene) {
-      scene.forget(2);
+      scene.forget(2, 3'400'000);
       scene.advance(3'400'000);
       scene.advance(3'560'000);
     });
@@ -526,12 +535,129 @@ void focusAndModalEffects() {
   }
 }
 
+// Opening and closing share opacity across surface kinds. Retained resources must survive the
+// client, while closed identifiers cannot be updated or raised and reused identifiers stay live.
+void windowFades() {
+  using desktop::compositor::Buffer;
+  using desktop::compositor::Chrome;
+  using desktop::compositor::kUnitScale;
+  using Surface = desktop::compositor::Scene::Surface;
+  for (auto surface : {Surface::kFlat, Surface::kFloating, Surface::kPopup, Surface::kDialog}) {
+    Picture incremental(160, 130, kNothing), reference(160, 130, kNothing);
+    Picture lower(160, 130, kBlue), replacement(60, 60, kGreen);
+    auto owner = std::make_shared<Picture>(60, 60, kRed);
+    std::weak_ptr<Picture> retained = owner;
+    TestScene partial, complete;
+    partial.attach(incremental.asOutput(kUnitScale));
+    complete.attach(reference.asOutput(kUnitScale));
+    auto both = [&](auto action) {
+      action(partial);
+      action(complete);
+    };
+    auto compare = [&] {
+      complete.damage({0, 0, 160, 130});
+      (void)partial.composite();
+      (void)complete.composite();
+      check("window fade damage matches full composition", incremental.pixels == reference.pixels);
+    };
+    both([&](TestScene &scene) {
+      scene.place(1, {0, 0, 160, 130}, {0, 0, 160, 130});
+      scene.show(1, lower.asBuffer(kUnitScale));
+      scene.setEffects(true);
+      desktop::compositor::Rectangle frame{40, 30, 60, 60};
+      scene.place(2, frame, scene.frame().content(frame), surface);
+      scene.decorate(2, Chrome{.active = true});
+    });
+    compare();
+    check("a window without a buffer does not animate", !partial.animating());
+    both([&](TestScene &scene) {
+      auto buffer = owner->asBuffer(kUnitScale);
+      buffer.keep = owner;
+      scene.show(2, buffer);
+      scene.advance(1'000'000);
+    });
+    compare();
+    check("the first window frame starts transparent", incremental.at(60, 70) == kBlue);
+    both([](TestScene &scene) { scene.advance(1'060'000); });
+    compare();
+    auto middle = incremental.at(60, 70);
+    check("the window content blends with the lower window", middle != kRed && middle != kBlue);
+    check("the window frame shares the fade", incremental.at(40, 30) != kBlue);
+    owner->put(20, 20, kGreen);
+    both([&](TestScene &scene) { scene.damageWindow(2, {20, 20, 1, 1}); });
+    compare();
+    both([](TestScene &scene) { scene.advance(1'120'000); });
+    compare();
+    check("opening settles at full opacity",
+          incremental.at(60, 70) == kRed && !partial.animating());
+    both([](TestScene &scene) { scene.forget(2, 1'120'000); });
+    owner.reset();
+    check("closing retains the backing resources", !retained.expired());
+    checkValue("closing removes the live window immediately", partial.windows(), 1);
+    both([&](TestScene &scene) {
+      scene.show(2, replacement.asBuffer(kUnitScale));
+      scene.place(2, {120, 100, 20, 20}, {120, 100, 20, 20}, Surface::kPanel);
+      scene.show(2, replacement.asBuffer(kUnitScale));
+      scene.raise(1);
+      scene.raise(2);
+    });
+    compare();
+    check("a reused identifier is an independent live window", incremental.at(125, 105) == kGreen);
+    check("arranging live windows preserves a closing image", incremental.at(60, 70) == kRed);
+    both([](TestScene &scene) { scene.advance(1'180'000); });
+    compare();
+    auto closing = incremental.at(60, 70);
+    check("closing blends the last image with the lower window",
+          closing != kRed && closing != kBlue);
+    both([](TestScene &scene) { scene.advance(1'240'000); });
+    compare();
+    check("closing releases its backing resources", retained.expired());
+    check("closing restores the underlying window", incremental.at(60, 70) == kBlue);
+    check("completed fades stop scheduling frames", !partial.animating());
+    checkValue("the reused identifier survives the closing fade", partial.windows(), 2);
+    both([](TestScene &scene) { scene.forget(2, 1'240'000); });
+    compare();
+    check("the panel departs without a fade", !partial.animating());
+
+    // CPU fallback and reattachment drop closing images rather than sampling their textures
+    // with a new backend or replaying an entrance at a different output geometry.
+    for (bool fallback : {false, true}) {
+      owner = std::make_shared<Picture>(60, 60, kRed);
+      retained = owner;
+      both([&](TestScene &scene) {
+        scene.place(2, {40, 30, 60, 60}, {40, 30, 60, 60}, surface);
+        scene.show(2, Buffer{owner->asBuffer(kUnitScale).image, kUnitScale, owner});
+        scene.advance(2'000'000);
+        scene.advance(2'060'000);
+      });
+      compare();
+      auto before = incremental.pixels;
+      both([](TestScene &scene) { scene.forget(2, 2'060'000); });
+      compare();
+      check("closing during an entrance preserves current opacity", incremental.pixels == before);
+      owner.reset();
+      if (fallback) {
+        both([](TestScene &scene) { scene.setEffects(false); });
+      } else {
+        partial.attach(incremental.asOutput(kUnitScale));
+        complete.attach(reference.asOutput(kUnitScale));
+      }
+      compare();
+      check("finishing transitions discards closing resources", retained.expired());
+      check("finishing transitions leaves no closing animation", !partial.animating());
+      check("finishing transitions restores pixels below closing images",
+            incremental.at(60, 70) == kBlue);
+    }
+  }
+}
+
 int main() {
   scaledDamage();
   smoothResampling();
   dropHint();
   effectsDamage();
   focusAndModalEffects();
+  windowFades();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;
@@ -639,7 +765,7 @@ int main() {
     checkValue("the window on top", count(screen, kBlue), 16u * 16);
     checkValue("and what is left of the one under it", count(screen, kRed), 64u * 32 - 16u * 16);
 
-    scene.forget(2);
+    scene.forget(2, 3'400'000);
     check("losing a window is a change", scene.dirty());
     auto shown = scene.composite();
     checkValue("the rectangle it left", shown.size(), 1);

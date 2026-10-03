@@ -132,7 +132,8 @@ public:
   // to another backend. Damages nothing: the caller redraws everything.
   void reshow() {
     if (const auto *buffer = find(showing_)) {
-      scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_});
+      scene_.show(identifier_,
+                  {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep});
     }
   }
 
@@ -470,7 +471,7 @@ public:
     showing_ = wanted;
 
     showingScale_ = pending.context.params().getScale();
-    scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_});
+    scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep});
 
     // A window's first frame is shown in full. After that, a commit reports which pixels changed,
     // and a commit that changed none is answered without drawing anything.
