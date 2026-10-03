@@ -80,6 +80,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <filesystem>
+#include <font/font.h>
 #include <fstream>
 #include <gpu/native.h>
 #include <icons/cursors.h>
@@ -121,6 +122,7 @@
 #include <thread>
 #include <time.h>
 #include <typeinfo>
+#include <ui/fonts.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -6951,6 +6953,86 @@ static int followsSettings() {
   int failures = 0;
   executor.spawn(settingsCaller(executor, failures));
   executor.run();
+  return failures;
+}
+
+// Fonts on the user volume: a user file of a system font's name replaces it, a name only the user
+// volume has opens, a user font is a copy that outlives its file, a path is refused, and a family
+// that is not installed falls back to the default. Leaves no font files behind, since the user
+// volume keeps writes across boots. See library/font/README.md.
+static int useUserFonts() {
+  debugf("User fonts:\n");
+  int failures = 0;
+
+  auto readFile = [](const char *path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  auto writeFile = [](const char *path, const std::string &bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return bool(out.flush());
+  };
+  auto bytesOf = [](const desktop::font::Font &font) {
+    auto bytes = font.bytes();
+    return std::string(reinterpret_cast<const char *>(bytes.data), bytes.size);
+  };
+
+  // Noto Sans stands in for a user's font, under the name of a system font nothing draws with by
+  // default, so no other program picks the replacement up while this runs.
+  const auto noto = readFile("/Desktop/Fonts/NotoSans-Regular.ttf");
+  const auto cascadia = readFile("/Desktop/Fonts/CascadiaCode-Bold.ttf");
+  constexpr const char *kReplacement = "/User/Fonts/CascadiaCode-Bold.ttf";
+  constexpr const char *kOnlyUser = "/User/Fonts/TestOnlyUser-Regular.ttf";
+  if (noto.empty() || cascadia.empty() || (noto == cascadia)) {
+    debugf("  the system fonts could not be read.\n");
+    return 1;
+  }
+
+  ::mkdir("/User/Fonts", 0755);
+  if (!writeFile(kReplacement, noto) || !writeFile(kOnlyUser, noto)) {
+    debugf("  writing fonts to /User/Fonts said errno %d.\n", errno);
+    (void)std::remove(kReplacement);
+    (void)std::remove(kOnlyUser);
+    return 1;
+  }
+
+  if (auto font = desktop::font::Font::open("CascadiaCode-Bold"); !font || bytesOf(*font) != noto) {
+    debugf("  a user font did not replace the system font of its name.\n");
+    ++failures;
+  }
+
+  if (auto font = desktop::font::Font::open("TestOnlyUser-Regular")) {
+    // Removing the file must not take the bytes with it: a user font is copied, not mapped.
+    (void)std::remove(kOnlyUser);
+    if (bytesOf(*font) != noto) {
+      debugf("  a user font changed when its file was removed.\n");
+      ++failures;
+    }
+  } else {
+    debugf("  a font only the user volume has did not open.\n");
+    ++failures;
+  }
+
+  failures += desktop::font::Font::open("../Fonts/NotoSans-Regular") != nullptr;
+
+  (void)std::remove(kReplacement);
+  (void)std::remove(kOnlyUser);
+  if (auto font = desktop::font::Font::open("CascadiaCode-Bold");
+      !font || bytesOf(*font) != cascadia) {
+    debugf("  the system font did not come back when the user's was removed.\n");
+    ++failures;
+  }
+  (void)::rmdir("/User/Fonts");
+
+  auto missing = desktop::ui::Appearance{}.ui;
+  missing.family = "Not Installed";
+  if (auto font = desktop::ui::openInstalled(missing, desktop::ui::Appearance{}.ui);
+      !font || bytesOf(*font) != noto) {
+    debugf("  a family that is not installed did not fall back to the default.\n");
+    ++failures;
+  }
+
   return failures;
 }
 
@@ -18660,6 +18742,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("followsSettings", followsSettings)) {
+    return result;
+  }
+
+  if (auto result = runTest("useUserFonts", useUserFonts)) {
     return result;
   }
 

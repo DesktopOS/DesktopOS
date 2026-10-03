@@ -8,7 +8,8 @@
 | `CascadiaCode-Bold.ttf` | Installed for bold console text, which the Console does not draw yet |
 
 The system image installs these files under `/Desktop/Fonts`. The font library maps
-them read-only. Built font assets are committed directly; licenses and source
+them read-only; a font of the same name in `/User/Fonts` replaces one for every program
+(see [library/font/README.md](../library/font/README.md#where-fonts-are-found)). Built font assets are committed directly; licenses and source
 revisions are recorded below. The renderer currently does not apply shaping or
 Cascadia Code's ligature substitutions.
 

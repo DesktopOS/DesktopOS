@@ -79,9 +79,9 @@ private:
 // can also be shared across processes.
 class Export Font {
 public:
-  // Opens a font by its file name under /Desktop/Fonts, without extension: "NotoSans-Bold". Null if
-  // not installed, which callers must handle, since a program that cannot draw text is still a
-  // program.
+  // Opens a font by its file name without extension, "NotoSans-Bold", from /User/Fonts if it is
+  // there and /Desktop/Fonts otherwise. Null if neither has it, which callers must handle, since a
+  // program that cannot draw text is still a program. See library/font/README.md.
   static std::unique_ptr<Font> open(std::string_view name);
 
   ~Font();

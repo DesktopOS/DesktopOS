@@ -161,6 +161,7 @@ describes the pipeline.
   window's edge.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.
-- **Fonts by family.** The font library has no family lookup, so `fonts.*.family` accepts only
-  families the system installs.
+- **Fonts by family.** `fonts.*.family` names files by convention rather than reading families from
+  the fonts, and the Settings window offers a text field rather than a list of installed families
+  (see [library/font/README.md](../font/README.md#where-fonts-are-found)).
 - **Icons.** There is no 32-unit set, and no icons yet for the toolbar, menu and list controls.

@@ -1,6 +1,7 @@
 #include "screen.h"
 #include <base/log.h>
 #include <cstring>
+#include <ui/fonts.h>
 
 namespace desktop::console {
 void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
@@ -511,7 +512,7 @@ bool Screen::attach(desktop::window::Window &window, const desktop::ui::Font &fo
   // title.
   fontFile_ = font.file();
   fontSize_ = font.size;
-  font_ = desktop::font::Font::open(fontFile_);
+  font_ = desktop::ui::openInstalled(font, desktop::ui::Appearance{}.monospace);
   if (font_ == nullptr) {
     desktop::base::logError("Could not open the console font %s.", fontFile_.c_str());
     return false;

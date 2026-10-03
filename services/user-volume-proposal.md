@@ -1,18 +1,18 @@
 # Proposal: what the user volume holds
 
-Status: proposed. The user volume itself, `/User` and `/Home`, `user=` and
-`/User/Settings` are implemented and described in
-[storage.md](storage.md#the-system-and-user-volumes); the rest of this document is
-not.
+Status: partly implemented. The user volume itself, `/User` and `/Home`, `user=` and
+`/User/Settings` are described in [storage.md](storage.md#the-system-and-user-volumes),
+and user fonts in [library/font/README.md](../library/font/README.md#where-fonts-are-found).
+Applications, services, drivers and firmware are not implemented.
 
 DesktopOS has one user. Everything that belongs to that person, and not to the sealed
 system, lives on the user volume: their files, their settings, and software they add,
 such as applications, fonts and later services and drivers. This proposal settles how
 it is laid out and how what it holds combines with the system's.
 
-Today the VFS creates only `/User/Home`. Settings are read from `/User/Settings`,
-fonts are opened by file name from `/Desktop/Fonts`, and nothing else is read from the
-user volume.
+Today the VFS creates only `/User/Home`. Settings are read from `/User/Settings` and
+fonts from `/User/Fonts` before `/Desktop/Fonts`; nothing else is read from the user
+volume.
 
 ## Layout
 
@@ -38,8 +38,9 @@ do not walk the software in it.
 
 ## Combining with the system
 
-Each consumer searches the roots `/User` and `/Desktop` explicitly, through a small
-library helper that returns them in order, and knows which root a file came from. The
+Each consumer searches the roots `/User` and `/Desktop` explicitly, in the order
+[layers.h](../user-include/base/layers.h) gives them, and knows which root a file came
+from. The
 VFS does not union directories: a union would need rules for shadowing, deletion and
 watching, and would hide whether a file came from the sealed volume.
 
@@ -52,7 +53,7 @@ they add overrides what ships:
 | Settings schemas | A schema under `/User/Settings` declares a new domain. A system domain's schema cannot be replaced: the system's code is compiled against its keys and types |
 | Applications | A bare name resolves under `/User/Apps` first, then `/Desktop/Apps` |
 | Libraries | No shared user libraries. A bundle's own `Libraries/` comes before `/Desktop/Libraries` for that bundle's process only |
-| Fonts | A file name in `/User/Fonts` hides the same name in `/Desktop/Fonts` |
+| Fonts | A file name in `/User/Fonts` hides the same name in `/Desktop/Fonts` (implemented) |
 | Services and drivers | Later: a user service of a system service's name replaces it, and a user driver is offered a device before a system driver of equal specificity |
 | Firmware | Later: `/User/Firmware/<driver>` before `/Desktop/Firmware/<driver>` |
 
@@ -66,7 +67,7 @@ they add overrides what ships:
   no unbind or rebind (see [drivers/README.md](../drivers/README.md)), so a user driver
   can only take a device no system driver has bound; offering it devices first means
   deferring binding of the devices it claims until the user volume has been read. A font
-  already open stays open until its user reopens it.
+  already open stays open until an appearance change reopens it.
 - **Removal.** Withdrawing the user volume ends what was started from it. Nothing starts
   the system copy in its place.
 
@@ -91,10 +92,8 @@ signing are later work and should revisit this table rather than add exceptions 
 
 ## Order of work
 
-1. **The roots helper and fonts.** The helper that lists `/User` and `/Desktop`, and the
-   font catalog using it, including noticing `/User/Fonts` arriving and leaving.
-2. **Applications.** Bundles and bare-name resolution, in
+1. **Applications.** Bundles and bare-name resolution, in
    [the SDK proposal](../library/sdk-proposal.md).
-3. **Services, drivers and firmware**, when a third-party driver needs them: user
+2. **Services, drivers and firmware**, when a third-party driver needs them: user
    package manifests in the Loader's catalog and the Device Manager, deferred binding,
    and ending services on removal.

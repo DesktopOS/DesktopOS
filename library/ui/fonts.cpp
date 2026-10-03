@@ -1,24 +1,45 @@
 #include <base/log.h>
 #include <ui/fonts.h>
 
-// Kept apart from faces.cpp because opening an installed font needs /Desktop/Fonts, which the host
-// test build does not have.
+// Kept apart from faces.cpp because opening an installed font needs /User/Fonts or /Desktop/Fonts,
+// which the host test build does not have.
 namespace desktop::ui {
 namespace {
-std::string boldFile(const Appearance &appearance) {
-  return Font{appearance.ui.family, appearance.ui.size, true}.file();
-}
+std::string boldFile(const Font &font) { return Font{font.family, font.size, true}.file(); }
 } // namespace
+
+std::unique_ptr<font::Font> openInstalled(const Font &font, const Font &fallback) {
+  if (auto opened = font::Font::open(font.file())) {
+    return opened;
+  }
+  if (fallback.file() == font.file()) {
+    return nullptr;
+  }
+  base::logWarning("Using %s in place of %s.", fallback.file().c_str(), font.file().c_str());
+  return font::Font::open(fallback.file());
+}
 
 bool Fonts::open(const Appearance &appearance) {
   faces_.reset();
   size_ = appearance.ui.size;
+
+  // The family that opens, which is the default one when the appearance names a family that is not
+  // installed, decides the figures too. file_ stays the requested one, so a restyle to the same
+  // appearance does not try again.
+  const auto fallback = Appearance{}.ui;
   file_ = appearance.ui.file();
   text_ = font::Font::open(file_);
-  figures_ = font::Font::open(boldFile(appearance));
+  auto family = appearance.ui;
+  if (!text_ && (fallback.file() != file_)) {
+    base::logWarning("Using %s in place of %s.", fallback.file().c_str(), file_.c_str());
+    text_ = font::Font::open(fallback.file());
+    family = fallback;
+  }
+
+  figures_ = font::Font::open(boldFile(family));
   if (text_ && !figures_) {
     base::logError("Could not open the font %s; the battery will show no percentage.",
-                   boldFile(appearance).c_str());
+                   boldFile(family).c_str());
   }
   return bool(text_);
 }
@@ -36,7 +57,7 @@ void Fonts::restyle(const Appearance &appearance) {
     return;
   }
   text_ = std::move(reopened);
-  figures_ = font::Font::open(boldFile(appearance));
+  figures_ = font::Font::open(boldFile(appearance.ui));
   file_ = std::move(file);
 }
 

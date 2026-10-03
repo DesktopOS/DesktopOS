@@ -122,7 +122,7 @@
           "title": "Window text",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "enum": ["Noto Sans"], "default": "Noto Sans", "title": "Family"},
+            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "An installed family: its files are named without spaces, such as NotoSans-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Noto Sans."},
             "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
           }
         },
@@ -131,7 +131,7 @@
           "title": "Title bar text",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "enum": ["Noto Sans"], "default": "Noto Sans", "title": "Family"},
+            "family": {"type": "string", "minLength": 1, "default": "Noto Sans", "title": "Family", "description": "An installed family: its files are named without spaces, such as NotoSans-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Noto Sans."},
             "size": {"type": "integer", "minimum": 8, "maximum": 14, "default": 12, "title": "Size", "x-ui-unit": "units", "description": "At most 14, the largest that fits the 20-unit title bar at every scale (Frame::kLargestTitle)."},
             "bold": {"type": "boolean", "default": true, "title": "Bold"}
           }
@@ -142,7 +142,7 @@
           "description": "The fixed-width font the Console draws its cells in. A larger size gives fewer columns and rows in the same window.",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "enum": ["Cascadia Code"], "default": "Cascadia Code", "title": "Family"},
+            "family": {"type": "string", "minLength": 1, "default": "Cascadia Code", "title": "Family", "description": "An installed family: its files are named without spaces, such as CascadiaCode-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Cascadia Code."},
             "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
           }
         }

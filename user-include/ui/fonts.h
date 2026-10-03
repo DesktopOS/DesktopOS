@@ -47,6 +47,11 @@ private:
   int32_t figureTop_ = 0;
 };
 
+// Opens the installed file for `font`, or for `fallback` when that will not open, as when the
+// user's settings name a family that is not installed or has been removed. Null only if neither
+// opens. See library/font/README.md for where fonts are found.
+Export std::unique_ptr<font::Font> openInstalled(const Font &font, const Font &fallback);
+
 // The installed fonts an Appearance names, and the faces sized from them for a window's scale.
 class Export Fonts {
 public:

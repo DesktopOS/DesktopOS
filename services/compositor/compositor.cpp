@@ -68,6 +68,7 @@
 #include <touchpad.capnp.h>
 #include <touchpad.rpc.h>
 #include <ui/appearance.h>
+#include <ui/fonts.h>
 #include <utility>
 #include <vector>
 #include <window.capnp.h>
@@ -2016,7 +2017,7 @@ bool Screen::attach(desktop::ChannelHandle device) {
   // Before the display, since an unreadable font only means captions without text, not a failure;
   // Font::open has already logged which file failed. Opened once here rather than per mode, since a
   // resize only recreates the face.
-  font_ = desktop::font::Font::open(appearance_.caption.file());
+  font_ = desktop::ui::openInstalled(appearance_.caption, desktop::ui::Appearance{}.caption);
 
   // Likewise for the pictures: an unreadable set leaves frames without glyphs and no pointer, and
   // Icons::open has logged why.
