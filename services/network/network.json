@@ -1,0 +1,5 @@
+{
+  "program": "Network",
+  "services": ["network"],
+  "start": "boot"
+}

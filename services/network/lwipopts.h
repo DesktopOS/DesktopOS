@@ -1,0 +1,62 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   lwIP configuration
+ *   Desktop Network Service
+ **********************************************************/
+#pragma once
+
+// lwIP as the network service runs it: the raw callback API on the service's one executor thread,
+// with no operating system layer and no locking. Every option not set here keeps lwIP's default in
+// external/lwip/src/include/lwip/opt.h. See services/network.md.
+
+#define NO_SYS 1
+#define SYS_LIGHTWEIGHT_PROT 0
+#define LWIP_SOCKET 0
+#define LWIP_NETCONN 0
+
+// Memory and pools come from malloc rather than static arrays sized at build time, so nothing here
+// has to guess how many connections a desktop opens.
+#define MEM_LIBC_MALLOC 1
+#define MEMP_MEM_MALLOC 1
+#define MEM_ALIGNMENT 8
+
+#define LWIP_IPV4 1
+#define LWIP_IPV6 0
+#define LWIP_ARP 1
+#define LWIP_ETHERNET 1
+#define LWIP_ICMP 1
+#define LWIP_RAW 1
+#define LWIP_UDP 1
+#define LWIP_TCP 1
+#define LWIP_DHCP 1
+
+// Address conflict detection probes for seconds before a lease is used. Left for when there is a
+// network on which conflicts are worth the delay.
+#define LWIP_DHCP_DOES_ACD_CHECK 0
+
+// The service's own resolver list, per interface, is filled from the DHCP option hook below, so
+// lwIP's resolver and its single global list are not built.
+#define LWIP_DNS 0
+#define LWIP_HOOK_FILENAME "hooks.h"
+#define LWIP_HOOK_DHCP_PARSE_OPTION(netif, dhcp, state, msg, type, option, length, pbuf, offset)   \
+  desktopDhcpOption(netif, type, option, length, pbuf, offset)
+
+#define LWIP_NETIF_LOOPBACK 1
+#define LWIP_HAVE_LOOPIF 1
+#define LWIP_NETIF_STATUS_CALLBACK 1
+#define LWIP_NETIF_LINK_CALLBACK 1
+#define LWIP_NETIF_EXT_STATUS_CALLBACK 1
+
+// Received frames are pbufs over the driver's buffers, freed back to it; see interface.cpp.
+#define LWIP_SUPPORT_CUSTOM_PBUF 1
+
+#define TCP_MSS 1460
+#define TCP_WND (32 * TCP_MSS)
+#define TCP_SND_BUF (32 * TCP_MSS)
+#define TCP_SND_QUEUELEN (4 * TCP_SND_BUF / TCP_MSS)
+#define MEMP_NUM_TCP_SEG TCP_SND_QUEUELEN
+
+#define LWIP_STATS 1
+#define LWIP_STATS_DISPLAY 0

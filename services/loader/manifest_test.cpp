@@ -188,6 +188,30 @@ int main() {
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"class":"block"})", "together");
 
+  // A service the Loader starts without a caller. On demand is the default and may be said.
+  {
+    loader::Declaration started;
+    std::string startError;
+    if (!loader::parseManifest(R"({"program":"Program","services":["service"],"start":"boot"})",
+                               started, startError) ||
+        !started.startAtBoot) {
+      std::fprintf(stderr, "A boot-started manifest was not preserved: %s.\n", startError.c_str());
+      ++failures;
+    }
+
+    if (!loader::parseManifest(R"({"program":"Program","services":["service"],"start":"demand"})",
+                               started, startError) ||
+        started.startAtBoot) {
+      std::fprintf(stderr, "An on-demand manifest was started at boot: %s.\n", startError.c_str());
+      ++failures;
+    }
+  }
+
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"start":true})", "demand");
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"start":"later"})", "demand");
+
   std::vector<loader::Declaration> declarations;
   std::string error;
   if (!loader::addDeclaration(declaration("First", "first"), declarations, error)) {

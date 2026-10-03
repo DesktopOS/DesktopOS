@@ -1,8 +1,8 @@
 # Ethernet devices
 
 A driver of the `ethernet` class moves Ethernet II frames and reports link state.
-It knows nothing about IP; the [network service](../services/network.md) is meant
-to be its only client. The interface is [Ethernet](ethernet.capnp), and the one
+It knows nothing about IP; the [network service](../services/network.md#the-network-service)
+is its client. The interface is [Ethernet](ethernet.capnp), and the one
 driver is [VirtioNet](virtionet/virtionet.cpp), for QEMU's virtio network device
 over MMIO and PCI.
 
@@ -104,8 +104,10 @@ The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
 network: `virtio-net-pci` on the PC and `virtio-net-device` on the virt board. The
 hardware sets attach an e1000e, which has no driver. `tools/run.py test` passes
 `nettest=required` when the machine has a virtio network device, and the suite's
-`useEthernet` then claims the frame path, sends an ARP request for the user-mode
+`useEthernet` then takes the device from the network service by disabling its
+interface in the [network settings](../services/network.md#the-network-service),
+claims the frame path, sends an ARP request for the user-mode
 network's gateway at 10.0.2.2 and waits for its answer. It also checks single
 ownership, the release of a frame path by `close` and by disconnecting, refused
-buffer lists, and that the client cannot revoke the pool. See
-[network.cpp](../apps/testsuite/network.cpp).
+buffer lists, and that the client cannot revoke the pool, then enables the
+interface again. See [network.cpp](../apps/testsuite/network.cpp).

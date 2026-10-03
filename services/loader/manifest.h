@@ -54,6 +54,11 @@ struct Declaration {
   // memory.
   size_t dmaSize = kDefaultDmaSize;
 
+  // Whether the Loader starts this service once the system volume is mounted and drivers have been
+  // offered their devices, rather than when something first opens one of its names. For services
+  // whose work does not wait for a caller, such as acquiring network addresses.
+  bool startAtBoot = false;
+
   bool operator==(const Declaration &) const = default;
 };
 

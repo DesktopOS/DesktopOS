@@ -876,6 +876,14 @@ public:
                                   static_cast<long>(status));
       }
 
+      // Services with work of their own, started now rather than when first opened. Concurrently,
+      // since none of them is something the initial program has to wait for.
+      for (const auto &declaration : declarations_) {
+        if (declaration.startAtBoot) {
+          executor_.spawn(startService(declaration.services.front()));
+        }
+      }
+
       if (co_await startNamed(initialProgram, false, desktop::SystemRights::kNone, {}, {},
                               std::move(initialEnvironment))) {
         // Info level, since this is the line that says the system came up.
@@ -889,6 +897,20 @@ public:
     }
 
     co_return;
+  }
+
+  // Starts a service by opening one of its names, and closes the connection once it answers. The
+  // service runs on, as one does after its last caller leaves.
+  desktop::base::Task startService(std::string name) {
+    SystemCallError status = SystemCallError::kSuccess;
+    auto channel = co_await connectTo(name, status);
+    if (!channel.isValid()) {
+      desktop::base::logWarning("%s could not be started at boot: %ld.", name.c_str(),
+                                static_cast<long>(status));
+      co_return;
+    }
+
+    desktop::base::Channel opened(channel);
   }
 
   // Starts a program and keeps its session.

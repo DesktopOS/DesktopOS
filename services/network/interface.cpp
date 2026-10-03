@@ -1,0 +1,435 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   One network interface
+ *   Desktop Network Service
+ **********************************************************/
+#include "interface.h"
+
+#include <algorithm>
+#include <base/log.h>
+#include <cstring>
+#include <lwip/dhcp.h>
+#include <lwip/etharp.h>
+#include <lwip/ip.h>
+#include <lwip/prot/dhcp.h>
+#include <lwip/stats.h>
+#include <netif/ethernet.h>
+
+namespace desktop::network {
+namespace {
+// Counts a coroutine of an interface as running, so the interface is not destroyed under it.
+struct Running {
+  explicit Running(uint32_t &count) : count(count) { ++count; }
+  ~Running() { --count; }
+  uint32_t &count;
+};
+
+// At most this many DNS servers are kept from one lease.
+constexpr size_t kMaxDnsServers = 3;
+
+unsigned prefixLength(const ip4_addr_t &mask) { return __builtin_popcount(mask.addr); }
+
+std::string text(const ip4_addr_t &address) {
+  char buffer[IP4ADDR_STRLEN_MAX];
+  return ip4addr_ntoa_r(&address, buffer, sizeof(buffer)) ? buffer : "?";
+}
+} // namespace
+
+bool Configuration::operator==(const Configuration &other) const {
+  auto same = [](const std::vector<ip4_addr_t> &left, const std::vector<ip4_addr_t> &right) {
+    return std::equal(left.begin(), left.end(), right.begin(), right.end(),
+                      [](const auto &a, const auto &b) { return ip4_addr_cmp(&a, &b); });
+  };
+  return enabled == other.enabled && dhcp == other.dhcp && ip4_addr_cmp(&address, &other.address) &&
+         ip4_addr_cmp(&netmask, &other.netmask) && ip4_addr_cmp(&gateway, &other.gateway) &&
+         same(dns, other.dns);
+}
+
+Interface::Interface(Stack &stack, std::string name, base::Channel channel, Lookup lookup)
+    : stack_(stack), name_(std::move(name)), lookup_(std::move(lookup)),
+      channel_(std::move(channel)),
+      transport_(stack.executor(), channel_.handle(), rpc::Ethernet::kInterfaceId),
+      device_(transport_) {
+  transport_.start();
+}
+
+Interface::~Interface() { retire(); }
+
+base::Task Interface::run() {
+  Running running(running_);
+
+  auto described = co_await device_.infoRequest().send();
+  if (!described.ok() || described.results().getAddress().size() != sizeof(address_)) {
+    base::logWarning("%s could not be described (%ld).", name_.c_str(),
+                     static_cast<long>(described.status()));
+    stop();
+    co_return;
+  }
+
+  memcpy(address_, described.results().getAddress().begin(), sizeof(address_));
+  mtu_ = described.results().getMtu();
+  maxFrame_ = described.results().getMaxFrame();
+  headroom_ = described.results().getHeadroom();
+  described_ = true;
+
+  auto configuration = lookup_(address_);
+  if (!configuration.enabled) {
+    base::logInfo("%s is disabled in the network settings.", name_.c_str());
+    disable();
+    co_return;
+  }
+
+  auto opened = co_await device_.openRequest().send();
+  if (!opened.ok()) {
+    base::logWarning("%s's frames could not be claimed (%ld).", name_.c_str(),
+                     static_cast<long>(opened.status()));
+    stop();
+    co_return;
+  }
+
+  auto results = opened.results();
+  stride_ = results.getStride();
+  bufferSize_ = results.getBufferSize();
+  receiveBuffers_ = results.getReceiveBuffers();
+  transmitBuffers_ = results.getTransmitBuffers();
+  auto size = static_cast<size_t>(results.getSize());
+  if (!receiveBuffers_ || !transmitBuffers_ || bufferSize_ > stride_ ||
+      uint64_t{stride_} * (receiveBuffers_ + transmitBuffers_) > size ||
+      headroom_ + maxFrame_ > bufferSize_ || maxFrame_ > 0xffff) {
+    base::logWarning("%s's frame pool is inconsistent.", name_.c_str());
+    stop();
+    co_return;
+  }
+
+  try {
+    pages_ = base::Pageset(base::PagesetRef(opened.handles.pages, size));
+    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
+    pool_ = reinterpret_cast<uint8_t *>(mapping_.map(pages_, size, MemoryPermissions::kReadWrite,
+                                                     MemoryCache::kWriteBack, 0, mapping_.start()));
+  } catch (const std::exception &thrown) {
+    base::logWarning("%s's frame pool could not be mapped: %s.", name_.c_str(), thrown.what());
+    stop();
+    co_return;
+  }
+
+  received_.resize(receiveBuffers_);
+
+  if (!netif_add(&netif_, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4, this, initialize,
+                 ethernet_input)) {
+    base::logWarning("lwIP refused %s.", name_.c_str());
+    stop();
+    co_return;
+  }
+  added_ = true;
+
+  auto changed = [](netif *netif) { static_cast<Interface *>(netif->state)->statusChanged(); };
+  netif_set_status_callback(&netif_, changed);
+  netif_set_link_callback(&netif_, changed);
+  netif_set_up(&netif_);
+  // Differs from any configuration that asks for DHCP, so apply starts it.
+  configuration_.dhcp = false;
+  apply(configuration);
+  stack_.poke();
+  stack_.changed();
+
+  base::logInfo("%s is interface %c%c%u, address %02x:%02x:%02x:%02x:%02x:%02x.", name_.c_str(),
+                netif_.name[0], netif_.name[1], netif_.num, address_[0], address_[1], address_[2],
+                address_[3], address_[4], address_[5]);
+
+  stack_.executor().spawn(acquire());
+  stack_.executor().spawn(followLink());
+  stack_.executor().spawn(receive());
+}
+
+void Interface::retire() {
+  if (added_) {
+    added_ = false;
+    dhcpRunning_ = false;
+    dhcp_cleanup(&netif_);
+    netif_remove(&netif_);
+    stack_.chooseDefault();
+    stack_.changed();
+  }
+
+  // Closing the channel is what tells the driver the frame path is free; see drivers/ethernet.md.
+  finished_ = true;
+  transport_.stop();
+  channel_ = {};
+}
+
+void Interface::apply(const Configuration &configuration) {
+  if (!added_ || configuration == configuration_) {
+    return;
+  }
+
+  if (configuration.dhcp) {
+    if (!dhcpRunning_) {
+      netif_set_addr(&netif_, IP4_ADDR_ANY4, IP4_ADDR_ANY4, IP4_ADDR_ANY4);
+      if (dhcp_start(&netif_) == ERR_OK) {
+        dhcpRunning_ = true;
+      } else {
+        base::logWarning("DHCP could not start on %s.", name_.c_str());
+      }
+    }
+  } else {
+    if (dhcpRunning_) {
+      dhcp_release_and_stop(&netif_);
+      dhcpRunning_ = false;
+    }
+    netif_set_addr(&netif_, &configuration.address, &configuration.netmask, &configuration.gateway);
+  }
+
+  configuration_ = configuration;
+  statusChanged();
+  stack_.poke();
+}
+
+void Interface::disable() {
+  disabled_ = true;
+  retire();
+}
+
+void Interface::stop() {
+  if (!finished_ && !disabled_) {
+    base::logInfo("%s is no longer in use.", name_.c_str());
+  }
+  retire();
+}
+
+err_t Interface::initialize(netif *netif) {
+  auto &self = *static_cast<Interface *>(netif->state);
+  netif->hwaddr_len = sizeof(self.address_);
+  memcpy(netif->hwaddr, self.address_, sizeof(self.address_));
+  netif->mtu = static_cast<u16_t>(std::min<uint32_t>(self.mtu_, 0xffff));
+  netif->flags = NETIF_FLAG_BROADCAST | NETIF_FLAG_ETHARP | NETIF_FLAG_ETHERNET;
+  netif->name[0] = 'e';
+  netif->name[1] = 'n';
+  netif->output = etharp_output;
+  netif->linkoutput = linkOutput;
+  return ERR_OK;
+}
+
+// Copies a frame into a transmit buffer already acquired, and queues it to be sent with whatever
+// else this turn of the executor produces. With no buffer to hand the frame is dropped, as a full
+// transmit ring drops one; TCP sends it again.
+err_t Interface::linkOutput(netif *netif, pbuf *packet) {
+  auto &self = *static_cast<Interface *>(netif->state);
+  if (self.finished_ || self.stash_.empty() || packet->tot_len > self.maxFrame_) {
+    LINK_STATS_INC(link.drop);
+    return ERR_MEM;
+  }
+
+  auto buffer = self.stash_.back();
+  self.stash_.pop_back();
+  pbuf_copy_partial(packet, self.pool_ + size_t{buffer} * self.stride_ + self.headroom_,
+                    packet->tot_len, 0);
+  self.outgoing_.emplace_back(buffer, packet->tot_len);
+  LINK_STATS_INC(link.xmit);
+
+  if (!self.flushing_) {
+    self.stack_.executor().spawn(self.flushTransmit());
+  }
+  return ERR_OK;
+}
+
+base::Task Interface::flushTransmit() {
+  Running running(running_);
+  flushing_ = true;
+  while (!outgoing_.empty() && !finished_) {
+    auto batch = std::exchange(outgoing_, {});
+    auto request = device_.transmitRequest();
+    auto frames = request.initFrames(static_cast<unsigned>(batch.size()));
+    for (size_t index = 0; index < batch.size(); ++index) {
+      frames[index].setBuffer(batch[index].first);
+      frames[index].setOffset(headroom_);
+      frames[index].setLength(batch[index].second);
+    }
+
+    auto sent = co_await request.send();
+    if (!sent.ok()) {
+      base::logWarning("%s refused frames (%ld).", name_.c_str(), static_cast<long>(sent.status()));
+      break;
+    }
+  }
+  flushing_ = false;
+}
+
+// Keeps transmit buffers in hand, so sending never waits for the driver. The call waits until at
+// least one is free, which once every buffer is here means until one has been sent.
+base::Task Interface::acquire() {
+  Running running(running_);
+  while (!finished_) {
+    auto request = device_.acquireRequest();
+    request.setCount(transmitBuffers_);
+    auto acquired = co_await request.send();
+    if (!acquired.ok() || finished_) {
+      break;
+    }
+
+    for (auto buffer : acquired.results().getBuffers()) {
+      stash_.push_back(buffer);
+    }
+  }
+}
+
+base::Task Interface::receive() {
+  Running running(running_);
+  while (!finished_) {
+    auto request = device_.receiveRequest();
+    auto list = request.initReturned(static_cast<unsigned>(returned_.size()));
+    for (size_t index = 0; index < returned_.size(); ++index) {
+      list.set(static_cast<unsigned>(index), returned_[index]);
+    }
+    returned_.clear();
+
+    auto result = co_await request.send();
+    if (!result.ok() || finished_) {
+      break;
+    }
+
+    delivering_ = true;
+    for (auto frame : result.results().getFrames()) {
+      auto buffer = frame.getBuffer();
+      if (buffer >= receiveBuffers_ ||
+          uint64_t{frame.getOffset()} + frame.getLength() > bufferSize_) {
+        base::logWarning("%s delivered a frame outside its pool.", name_.c_str());
+        finished_ = true;
+        break;
+      }
+
+      auto &held = received_[buffer];
+      held.custom.custom_free_function = freeReceived;
+      held.owner = this;
+      held.buffer = buffer;
+      ++lent_;
+
+      auto length = static_cast<u16_t>(frame.getLength());
+      auto packet =
+          pbuf_alloced_custom(PBUF_RAW, length, PBUF_REF, &held.custom,
+                              pool_ + size_t{buffer} * stride_ + frame.getOffset(), length);
+      LINK_STATS_INC(link.recv);
+      if (netif_.input(packet, &netif_) != ERR_OK) {
+        pbuf_free(packet);
+      }
+    }
+    delivering_ = false;
+    stack_.poke();
+  }
+
+  stop();
+}
+
+void Interface::freeReceived(pbuf *packet) {
+  auto held = reinterpret_cast<Received *>(packet);
+  held->owner->returned(held->buffer);
+}
+
+// lwIP freed a received frame. Inside the receive loop it goes back with the next receive;
+// otherwise, as when TCP drops a segment it had queued, a release returns it now.
+void Interface::returned(uint32_t buffer) {
+  --lent_;
+  if (finished_) {
+    return;
+  }
+
+  returned_.push_back(buffer);
+  if (!delivering_ && !releasing_) {
+    stack_.executor().spawn(flushReleases());
+  }
+}
+
+base::Task Interface::flushReleases() {
+  Running running(running_);
+  releasing_ = true;
+  while (!returned_.empty() && !finished_ && !delivering_) {
+    auto batch = std::exchange(returned_, {});
+    auto request = device_.releaseRequest();
+    auto list = request.initBuffers(static_cast<unsigned>(batch.size()));
+    for (size_t index = 0; index < batch.size(); ++index) {
+      list.set(static_cast<unsigned>(index), batch[index]);
+    }
+
+    if (!(co_await request.send()).ok()) {
+      break;
+    }
+  }
+  releasing_ = false;
+}
+
+base::Task Interface::followLink() {
+  Running running(running_);
+  uint64_t since = 0;
+  while (!finished_) {
+    auto request = device_.linkStateRequest();
+    request.setSince(since);
+    auto link = co_await request.send();
+    if (!link.ok() || finished_) {
+      break;
+    }
+
+    since = link.results().getGeneration();
+    auto up = link.results().getState() == ::Ethernet::Link::UP;
+    auto identity = link.results().getIdentity();
+
+    // A new identity on a link that stayed up means a different network may be behind it, which
+    // lwIP learns as the link going down and up: DHCP starts again.
+    if (up && netif_is_link_up(&netif_) && identity != linkIdentity_) {
+      netif_set_link_down(&netif_);
+    }
+    linkIdentity_ = identity;
+
+    if (up) {
+      netif_set_link_up(&netif_);
+    } else {
+      netif_set_link_down(&netif_);
+    }
+    stack_.poke();
+  }
+}
+
+void Interface::dhcpOption(uint8_t option, uint8_t length, pbuf *packet, uint16_t offset) {
+  if (option != DHCP_OPTION_DNS_SERVER) {
+    return;
+  }
+
+  offeredDns_.clear();
+  for (size_t index = 0; index < length / 4 && index < kMaxDnsServers; ++index) {
+    ip4_addr_t server;
+    if (pbuf_copy_partial(packet, &server.addr, 4, static_cast<u16_t>(offset + index * 4)) == 4) {
+      offeredDns_.push_back(server);
+    }
+  }
+}
+
+void Interface::statusChanged() {
+  auto leased = dhcpRunning_ && dhcp_supplied_address(&netif_);
+  dnsServers_ = leased ? offeredDns_ : std::vector<ip4_addr_t>{};
+
+  // Once per address, since the callbacks also report link changes.
+  auto address = *netif_ip4_addr(&netif_);
+  if (!ip4_addr_cmp(&address, &announced_)) {
+    announced_ = address;
+    if (!ip4_addr_isany_val(address)) {
+      base::logInfo("%s has %s/%u%s, gateway %s.", name_.c_str(), text(address).c_str(),
+                    prefixLength(*netif_ip4_netmask(&netif_)), leased ? " from DHCP" : "",
+                    text(*netif_ip4_gw(&netif_)).c_str());
+    }
+  }
+
+  stack_.chooseDefault();
+  stack_.changed();
+}
+} // namespace desktop::network
+
+// lwIP passes the netif that accepted the packet, which for a reply to an interface with no address
+// yet can be another, such as loopback. The one it arrived on is the one being configured.
+extern "C" void desktopDhcpOption(netif *, u8_t, u8_t option, u8_t length, pbuf *packet,
+                                  u16_t offset) {
+  auto *netif = ip_current_input_netif();
+  if (netif && netif->state && (netif->flags & NETIF_FLAG_ETHARP)) {
+    static_cast<desktop::network::Interface *>(netif->state)
+        ->dhcpOption(option, length, packet, offset);
+  }
+}

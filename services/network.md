@@ -2,9 +2,10 @@
 
 This is a proposal for the path from a virtio network device in QEMU to DNS,
 HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
-later addition rather than a redesign. Phase 1 is implemented: the `ethernet`
-device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md).
-Everything else here is proposed.
+later addition rather than a redesign. Two parts are implemented: the `ethernet`
+device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md),
+and the IPv4 half of the network service, described in
+[The network service](#the-network-service). Everything else here is proposed.
 
 ## Shape
 
@@ -35,11 +36,51 @@ Three boundaries carry the design:
    `Socket` channel. Data moves through shared memory; waiting happens on a
    kernel object, never inside an RPC held under the descriptor table lock.
 
+## The network service
+
+[services/network](network/network.cpp) hosts lwIP 2.2.1 (`external/lwip`) with
+`NO_SYS=1` on its one executor thread; [lwipopts.h](network/lwipopts.h) is its
+configuration. It speaks [Network](network/network.capnp) on the name `network`,
+and its manifest's `"start": "boot"` has the Loader start it once drivers have been
+offered their devices, so interfaces get addresses without waiting for a caller.
+
+- **Interfaces.** The service follows the `ethernet` class through
+  `DeviceRegistry.watch` and gives each device a netif ([interface.cpp](network/interface.cpp)).
+  It claims the device's frame path, wraps each received frame in a custom pbuf
+  over the driver's buffer, and returns the buffer when lwIP frees the pbuf, with
+  the next `receive` or in a `release` of its own. It keeps the device's transmit
+  buffers acquired ahead of time and copies each outgoing frame into one, so
+  sending never waits on the driver; a frame with no buffer to hand is dropped.
+  A withdrawn device's netif is removed. A loopback interface always exists.
+- **Addressing.** Each interface uses DHCPv4 unless the `system.network` settings
+  ([settings.json](network/settings.json)) say otherwise. Entries under
+  `interfaces` are keyed by hardware address, such as
+  `[interfaces."52:54:00:12:34:56"]`, and can disable an interface, which leaves
+  its device for other programs, give it a static address, prefix length and
+  gateway, or name DNS servers in place of DHCP's. Changes apply while the
+  service runs. Address conflict detection is off, since it delays every lease
+  by seconds.
+- **Routing.** lwIP routes to each interface's subnet, then through one default
+  interface. The service makes the first interface with a gateway the default,
+  or else the first with an address.
+- **DNS servers.** Recorded per interface from DHCP's option 6 through lwIP's
+  option hook; lwIP's resolver is not built. `configuration` lists them with the
+  default interface's first.
+- **`configuration(since)`** reports interfaces, addresses and their origin,
+  routes and DNS servers, and waits for a change with the generation pattern.
+  **`echo`** sends an ICMP echo request from the service and waits for the reply.
+
+The suite's `useNetwork` checks the lease of 10.0.2.15/24 from QEMU's DHCP
+server, the default route through 10.0.2.2, the DNS server 10.0.2.3, loopback,
+echoes over loopback and to the gateway, and a switch to static addressing with a
+DNS override and back. `useEthernet` disables its interface in these settings to
+test the driver directly; see [Ethernet devices](../drivers/ethernet.md#testing).
+
 ## Library choices
 
 | Need | Proposed | Why | Alternatives set aside |
 |---|---|---|---|
-| TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND, loopback, SNTP. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
+| TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` (in use) | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND, loopback, SNTP. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
 | TLS and crypto | OpenSSL 3 | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
 | HTTP | libcurl and the `curl` tool | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
@@ -101,9 +142,9 @@ both architectures, unless noted.
 [Ethernet devices](../drivers/ethernet.md) describes the contract and VirtioNet.
 The decisions later phases build on:
 
-- One connection at a time owns the frame path, and the network service is meant
-  to be that connection. Other connections can read the description and follow
-  the link.
+- One connection at a time owns the frame path, and the network service is that
+  connection for every enabled interface. Other connections can read the
+  description and follow the link.
 - Frames stay in a driver-owned pool shared with the client; RPC carries batches
   of buffer numbers, offsets and lengths. Received buffers are the client's until
   released, so the service can wrap them in pbufs and read them in place. If
@@ -114,23 +155,14 @@ The decisions later phases build on:
 - The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
   network, and the hardware sets an e1000e that no driver takes.
 
-### 2. The network service
+### 2. The network service (IPv4 implemented)
 
-- `services/network`: lwIP with `NO_SYS=1` on one executor thread. Timers come
-  from an executor timer driving `sys_check_timeouts`. Received frames become
-  custom pbufs referencing the driver's pool, so the stack reads them in place
-  and the lease returns when the pbuf is freed.
-- One lwIP `netif` per bound `ethernet` device, found through the Device
-  Registry and followed as devices come and go. Loopback always exists.
-- Per-interface configuration from a `network` settings domain keyed by MAC
-  address: DHCP by default, or static addresses, plus DNS overrides. See
-  [settings](../library/settings.md).
-- DHCPv4 first; IPv6 link-local and SLAAC once IPv4 works. Interface and protocol
-  counters through the [Stats service](stats.md).
+[The network service](#the-network-service) describes what exists. Remaining:
+
+- IPv6 link-local addresses and SLAAC.
+- Interface and protocol counters through the [Stats service](stats.md).
 - A `net` tool in `apps/`, like [`battery`](../apps/power/battery.cpp), that
   prints interfaces, addresses, routes and DNS servers.
-- Test: the interface reaches `10.0.2.15` from QEMU's DHCP server, and an echo
-  request from the service to `10.0.2.2` is answered.
 
 ### 3. Sockets
 

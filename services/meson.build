@@ -508,6 +508,64 @@ program_schemas += {'Audio': ['playback', 'audio', 'device', 'service_registry',
 service_programs += ['Audio']
 service_manifests += files('audio/audio.json')
 
+# Interfaces, addresses and the TCP/IP stack; see services/network.md. lwIP is upstream C compiled into
+# the program, configured by lwipopts.h and arch/cc.h beside the service, and is the one copy in the
+# system: nothing else links it.
+lwip_root = src_root / 'external' / 'lwip'
+if not fs.exists(lwip_root / 'src' / 'core' / 'init.c')
+  error(
+    'The lwip submodule is empty.\n' + 'Populate it with:  git submodule update --init external/lwip',
+  )
+endif
+lwip_sources = files(
+  lwip_root / 'src' / 'core' / 'def.c',
+  lwip_root / 'src' / 'core' / 'inet_chksum.c',
+  lwip_root / 'src' / 'core' / 'init.c',
+  lwip_root / 'src' / 'core' / 'ip.c',
+  lwip_root / 'src' / 'core' / 'mem.c',
+  lwip_root / 'src' / 'core' / 'memp.c',
+  lwip_root / 'src' / 'core' / 'netif.c',
+  lwip_root / 'src' / 'core' / 'pbuf.c',
+  lwip_root / 'src' / 'core' / 'raw.c',
+  lwip_root / 'src' / 'core' / 'stats.c',
+  lwip_root / 'src' / 'core' / 'sys.c',
+  lwip_root / 'src' / 'core' / 'tcp.c',
+  lwip_root / 'src' / 'core' / 'tcp_in.c',
+  lwip_root / 'src' / 'core' / 'tcp_out.c',
+  lwip_root / 'src' / 'core' / 'timeouts.c',
+  lwip_root / 'src' / 'core' / 'udp.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'acd.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'dhcp.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'etharp.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'icmp.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'igmp.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'ip4.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'ip4_addr.c',
+  lwip_root / 'src' / 'core' / 'ipv4' / 'ip4_frag.c',
+  lwip_root / 'src' / 'netif' / 'ethernet.c',
+)
+lwip_include = [
+  '-I' + meson.current_source_dir() / 'network',
+  '-I' + lwip_root / 'src' / 'include',
+]
+capnp_schemas += {'network': 'services/network/network.capnp'}
+program_sources += {
+  'Network': files(
+    'network/network.cpp',
+    'network/stack.cpp',
+    'network/interface.cpp',
+  ),
+}
+program_upstream_sources += {'Network': lwip_sources}
+program_libraries += {'Network': ['settings']}
+program_extra_c_flags += {'Network': lwip_include}
+program_extra_flags += {'Network': lwip_include}
+program_schemas += {
+  'Network': ['network', 'ethernet', 'device', 'service_registry', 'logger'],
+}
+service_programs += ['Network']
+service_manifests += files('network/network.json')
+
 mixer_test = executable(
   'mixer-test',
   files('audio/mixer_test.cpp', 'audio/mixer.cpp'),

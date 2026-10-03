@@ -1,0 +1,49 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Network",
+  "description": "Network interfaces and how each gets its addresses.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "interfaces": {
+      "type": "object",
+      "title": "Interfaces",
+      "description": "Settings for each interface, keyed by its hardware address in lowercase hexadecimal separated by colons, such as 52:54:00:12:34:56. An interface with no entry is enabled and uses DHCP.",
+      "default": {},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Enabled",
+            "description": "Whether the network service uses this interface. A disabled interface's device is left for other programs.",
+            "default": true
+          },
+          "method": {
+            "enum": ["dhcp", "static"],
+            "title": "Addressing",
+            "description": "How the interface gets its IPv4 address: from a DHCP server, or from the address and gateway below.",
+            "default": "dhcp"
+          },
+          "address": {
+            "type": "string",
+            "title": "Address",
+            "description": "The IPv4 address and prefix length when addressing is static, such as 192.168.1.20/24."
+          },
+          "gateway": {
+            "type": "string",
+            "title": "Gateway",
+            "description": "The IPv4 router when addressing is static. Absent for a network with no way off it."
+          },
+          "dns": {
+            "type": "array",
+            "title": "DNS servers",
+            "description": "IPv4 addresses of DNS servers to use in place of any DHCP names.",
+            "items": {"type": "string"}
+          }
+        }
+      }
+    }
+  }
+}

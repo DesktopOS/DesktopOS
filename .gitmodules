@@ -64,3 +64,6 @@
 [submodule "external/doomgeneric"]
 	path = external/doomgeneric
 	url = https://github.com/ozkl/doomgeneric.git
+[submodule "external/lwip"]
+	path = external/lwip
+	url = https://git.savannah.nongnu.org/git/lwip.git

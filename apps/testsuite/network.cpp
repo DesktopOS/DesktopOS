@@ -5,6 +5,7 @@
 #include <base/channel.h>
 #include <base/commandline.h>
 #include <base/executor.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
@@ -17,6 +18,10 @@
 #include <ethernet.capnp.h>
 #include <ethernet.rpc.h>
 #include <functional>
+#include <network.capnp.h>
+#include <network.rpc.h>
+#include <settings/registry.h>
+#include <string>
 #include <vector>
 
 namespace desktop::network_test {
@@ -86,8 +91,9 @@ struct Test {
   std::function<void()> abandon;
 
   void check(bool okay, const char *message) {
+    // Logged rather than printed, so a headless run's console says which check failed.
     if (!okay) {
-      printf("Ethernet: %s\n", message);
+      base::logError("Network check failed: %s.", message);
       ++failures;
     }
   }
@@ -212,6 +218,104 @@ base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint
   co_return true;
 }
 
+// Waits until the network service's configuration satisfies `wanted`. False if the connection
+// failed, as it does when the watchdog abandons the wait.
+template <typename Wanted>
+base::Async<bool> waitForConfiguration(rpc::Network::Client &network, Wanted wanted) {
+  uint64_t since = 0;
+  for (;;) {
+    auto request = network.configurationRequest();
+    request.setSince(since);
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      co_return false;
+    }
+    if (wanted(response.results())) {
+      co_return true;
+    }
+    since = response.results().getGeneration();
+  }
+}
+
+bool listsInterface(::Network::ConfigurationResults::Reader configuration,
+                    const std::string &name) {
+  for (auto interface : configuration.getInterfaces()) {
+    if (name == interface.getName().cStr()) {
+      return true;
+    }
+  }
+  return false;
+}
+
+std::string settingsKey(const uint8_t *address) {
+  char key[32];
+  snprintf(key, sizeof(key), "interfaces.%02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1],
+           address[2], address[3], address[4], address[5]);
+  return key;
+}
+
+// Claims and releases the frame path every way a client can, with one ARP exchange in between.
+base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
+                                    rpc::Ethernet::Client &two,
+                                    std::unique_ptr<base::rpc::Client> &secondTransport,
+                                    base::Channel &second, const uint8_t *address,
+                                    uint32_t headroom) {
+  // The previous owner's disconnect reaches the driver on its own schedule.
+  auto timer = base::Timer::create();
+  for (unsigned attempt = 0; attempt < 100; ++attempt) {
+    auto free = co_await one.openRequest().send();
+    if (free.ok()) {
+      base::Pageset pages{base::PagesetRef(free.handles.pages)};
+      test.check((co_await one.closeRequest().send()).ok(), "close of a free frame path failed");
+      break;
+    }
+    if (free.status() != SystemCallError::kNotReady) {
+      break;
+    }
+    timer.set(kSystemCallTimerRelative, 10'000);
+    (void)co_await base::Awaitable(test.executor, timer.handle());
+  }
+
+  // One owner at a time: the second connection is refused while the first holds the frame path,
+  // and gets it once the first closes.
+  auto opened = co_await one.openRequest().send();
+  test.check(opened.ok(), "first open failed");
+  if (opened.ok()) {
+    base::Pageset pages{base::PagesetRef(opened.handles.pages)};
+    test.check((co_await two.openRequest().send()).status() == SystemCallError::kNotReady,
+               "second owner accepted");
+    test.check((co_await one.closeRequest().send()).ok(), "close failed");
+  }
+
+  (void)co_await exchange(test, two, address, headroom);
+
+  // Disconnecting must release the frame path without a close. Release is asynchronous to the
+  // disconnect, so the first connection asks until it is free.
+  auto held = co_await two.openRequest().send();
+  test.check(held.ok(), "reopen after close failed");
+  if (held.ok()) {
+    base::Pageset pages{base::PagesetRef(held.handles.pages)};
+    secondTransport->stop();
+    secondTransport.reset();
+    second = {};
+
+    auto status = SystemCallError::kNotReady;
+    for (unsigned attempt = 0; attempt < 100 && status == SystemCallError::kNotReady; ++attempt) {
+      auto reopened = co_await one.openRequest().send();
+      status = reopened.status();
+      if (reopened.ok()) {
+        base::Pageset reopenedPages{base::PagesetRef(reopened.handles.pages)};
+        test.check((co_await one.closeRequest().send()).ok(), "close after reopen failed");
+        break;
+      }
+      timer.set(kSystemCallTimerRelative, 10'000);
+      (void)co_await base::Awaitable(test.executor, timer.handle());
+    }
+    test.check(status == SystemCallError::kSuccess, "disconnect did not release the frame path");
+  }
+  co_return true;
+}
+
 base::Task exercise(Test &test) {
   auto finish = [&] {
     test.done = true;
@@ -298,43 +402,48 @@ base::Task exercise(Test &test) {
     }
     test.check(link.ok() && link.results().getGeneration(), "link did not come up");
 
-    // One owner at a time: the second connection is refused while the first holds the frame path,
-    // and gets it once the first closes.
-    auto opened = co_await one.openRequest().send();
-    test.check(opened.ok(), "first open failed");
-    if (opened.ok()) {
-      base::Pageset pages{base::PagesetRef(opened.handles.pages)};
-      test.check((co_await two.openRequest().send()).status() == SystemCallError::kNotReady,
-                 "second owner accepted");
-      test.check((co_await one.closeRequest().send()).ok(), "close failed");
-    }
+    // The network service claims every enabled interface, so this one is disabled in its settings
+    // for the length of the check and given back at the end. The service is waited for both ways,
+    // since it starts at boot alongside the suite and follows settings asynchronously.
+    auto networkOpened = co_await base::openService(test.executor, "network");
+    if (!networkOpened.ok()) {
+      test.check(false, "network service did not open");
+    } else {
+      base::Channel networkChannel{base::ChannelRef(networkOpened.handles.service)};
+      base::rpc::Client networkTransport(test.executor, networkChannel.handle(),
+                                         rpc::Network::kInterfaceId);
+      rpc::Network::Client network(networkTransport);
+      networkTransport.start();
+      auto abandonDevice = test.abandon;
+      test.abandon = [&] {
+        abandonDevice();
+        networkTransport.stop();
+      };
 
-    (void)co_await exchange(test, two, address, headroom);
+      test.check(
+          co_await waitForConfiguration(
+              network, [&](auto configuration) { return listsInterface(configuration, name); }),
+          "network service did not take the interface");
 
-    // Disconnecting must release the frame path without a close. Release is asynchronous to the
-    // disconnect, so the first connection asks until it is free.
-    auto held = co_await two.openRequest().send();
-    test.check(held.ok(), "reopen after close failed");
-    if (held.ok()) {
-      base::Pageset pages{base::PagesetRef(held.handles.pages)};
-      secondTransport->stop();
-      secondTransport.reset();
-      second = {};
-
-      auto timer = base::Timer::create();
-      auto status = SystemCallError::kNotReady;
-      for (unsigned attempt = 0; attempt < 100 && status == SystemCallError::kNotReady; ++attempt) {
-        auto reopened = co_await one.openRequest().send();
-        status = reopened.status();
-        if (reopened.ok()) {
-          base::Pageset reopenedPages{base::PagesetRef(reopened.handles.pages)};
-          test.check((co_await one.closeRequest().send()).ok(), "close after reopen failed");
-          break;
-        }
-        timer.set(kSystemCallTimerRelative, 10'000);
-        (void)co_await base::Awaitable(test.executor, timer.handle());
+      settings::Diagnostic error;
+      auto store = settings::domain::open({}, "system.network", error);
+      auto key = settingsKey(address);
+      auto disabled = store && store->set(key + ".enabled", settings::Value(false), error) &&
+                      store->save(error);
+      test.check(disabled, "interface could not be disabled in the network settings");
+      if (disabled) {
+        test.check(
+            co_await waitForConfiguration(
+                network, [&](auto configuration) { return !listsInterface(configuration, name); }),
+            "network service did not let the interface go");
+        (void)co_await exerciseFramePath(test, one, two, secondTransport, second, address,
+                                         headroom);
+        test.check(store->reset(key, error) && store->save(error),
+                   "interface could not be enabled again in the network settings");
       }
-      test.check(status == SystemCallError::kSuccess, "disconnect did not release the frame path");
+
+      test.abandon = abandonDevice;
+      networkTransport.stop();
     }
   }
 
@@ -344,6 +453,158 @@ base::Task exercise(Test &test) {
   }
   firstTransport.stop();
   registryTransport.stop();
+  finish();
+}
+// The network service's view, once QEMU's DHCP server has answered: the lease, the routes and DNS
+// server it implies, loopback, and echoes over both.
+base::Task exerciseService(Test &test) {
+  auto finish = [&] {
+    test.done = true;
+    test.timer.set(kSystemCallTimerRelative, 0);
+  };
+
+  auto opened = co_await base::openService(test.executor, "network");
+  if (!opened.ok()) {
+    test.check(false, "network service did not open");
+    finish();
+    co_return;
+  }
+
+  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client transport(test.executor, channel.handle(), rpc::Network::kInterfaceId);
+  rpc::Network::Client network(transport);
+  transport.start();
+  test.abandon = [&] { transport.stop(); };
+
+  auto isAddress = [](::Network::Address::Reader address, const uint8_t (&expected)[4]) {
+    return address.isIpv4() && address.getIpv4().size() == 4 &&
+           !memcmp(address.getIpv4().begin(), expected, 4);
+  };
+
+  // The lease is checked only where the machine has the user-mode network.
+  auto required = base::commandLineOption("nettest") == "required";
+  if (required) {
+    auto leased = co_await waitForConfiguration(network, [&](auto configuration) {
+      for (auto interface : configuration.getInterfaces()) {
+        for (auto address : interface.getAddresses()) {
+          if (isAddress(address.getAddress(), kGuest) &&
+              address.getOrigin() == ::Network::Origin::DHCP && address.getPrefixLength() == 24) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+    test.check(leased, "no interface was leased 10.0.2.15/24");
+  }
+
+  auto now = network.configurationRequest();
+  auto configuration = co_await now.send();
+  if (!configuration.ok()) {
+    test.check(false, "configuration failed");
+  } else {
+    auto results = configuration.results();
+    constexpr uint8_t kLoopback[4] = {127, 0, 0, 1};
+    constexpr uint8_t kResolver[4] = {10, 0, 2, 3};
+    constexpr uint8_t kAny[4] = {0, 0, 0, 0};
+
+    auto loopback = false;
+    for (auto interface : results.getInterfaces()) {
+      for (auto address : interface.getAddresses()) {
+        loopback |= isAddress(address.getAddress(), kLoopback) &&
+                    address.getOrigin() == ::Network::Origin::LOOPBACK;
+      }
+    }
+    test.check(loopback, "loopback is missing");
+
+    if (required) {
+      auto routed = false;
+      for (auto route : results.getRoutes()) {
+        routed |= isAddress(route.getDestination(), kAny) && !route.getPrefixLength() &&
+                  route.isGateway() && isAddress(route.getGateway(), kGateway);
+      }
+      test.check(routed, "no default route through 10.0.2.2");
+
+      auto resolver = false;
+      for (auto server : results.getDnsServers()) {
+        resolver |= isAddress(server, kResolver);
+      }
+      test.check(resolver, "DHCP's DNS server 10.0.2.3 is missing");
+    }
+  }
+
+  auto echo = [&](const uint8_t (&to)[4], uint32_t milliseconds) {
+    auto request = network.echoRequest();
+    auto bytes = request.initDestination().initIpv4(4);
+    memcpy(bytes.begin(), to, 4);
+    request.setTimeoutMilliseconds(milliseconds);
+    return request.send();
+  };
+
+  constexpr uint8_t kLoopback[4] = {127, 0, 0, 1};
+  test.check((co_await echo(kLoopback, 2000)).ok(), "echo over loopback was not answered");
+  test.check((co_await echo(kLoopback, 0)).status() == SystemCallError::kInvalid,
+             "echo with no time to wait accepted");
+  if (required) {
+    test.check((co_await echo(kGateway, 5000)).ok(), "echo to 10.0.2.2 was not answered");
+
+    // The same address set statically, with a DNS server of the settings' own in place of DHCP's,
+    // then DHCP again.
+    std::string key;
+    for (auto interface : configuration.results().getInterfaces()) {
+      if (interface.getHardwareAddress().size() == 6) {
+        key = settingsKey(interface.getHardwareAddress().begin());
+      }
+    }
+
+    settings::Diagnostic error;
+    auto store = settings::domain::open({}, "system.network", error);
+    settings::Value::Array dns;
+    dns.emplace_back("10.0.2.4");
+    auto configured = store && !key.empty() &&
+                      store->setMany({{key + ".method", settings::Value("static")},
+                                      {key + ".address", settings::Value("10.0.2.15/24")},
+                                      {key + ".gateway", settings::Value("10.0.2.2")},
+                                      {key + ".dns", settings::Value(std::move(dns))}},
+                                     error) &&
+                      store->save(error);
+    test.check(configured, "static addressing could not be set");
+    if (configured) {
+      constexpr uint8_t kOverride[4] = {10, 0, 2, 4};
+      auto applied = co_await waitForConfiguration(network, [&](auto configuration) {
+        auto addressed = false;
+        for (auto interface : configuration.getInterfaces()) {
+          for (auto address : interface.getAddresses()) {
+            addressed |= isAddress(address.getAddress(), kGuest) &&
+                         address.getOrigin() == ::Network::Origin::STATIC;
+          }
+        }
+        auto servers = configuration.getDnsServers();
+        return addressed && servers.size() == 1 && isAddress(servers[0], kOverride);
+      });
+      test.check(applied, "static address and DNS server were not applied");
+      test.check((co_await echo(kGateway, 5000)).ok(),
+                 "echo to 10.0.2.2 was not answered with a static address");
+
+      test.check(store->reset(key, error) && store->save(error), "addressing could not be reset");
+      test.check(
+          co_await waitForConfiguration(network,
+                                        [&](auto configuration) {
+                                          for (auto interface : configuration.getInterfaces()) {
+                                            for (auto address : interface.getAddresses()) {
+                                              if (address.getOrigin() == ::Network::Origin::DHCP) {
+                                                return true;
+                                              }
+                                            }
+                                          }
+                                          return false;
+                                        }),
+          "DHCP did not resume after the settings were reset");
+    }
+  }
+
+  test.abandon = {};
+  transport.stop();
   finish();
 }
 } // namespace
@@ -359,6 +620,21 @@ int useEthernet() {
   desktop::network_test::Test test{executor, failures};
   executor.spawn(desktop::network_test::watchdog(test));
   executor.spawn(desktop::network_test::exercise(test));
+  executor.run();
+  executor.drain();
+  return failures;
+}
+
+int useNetwork() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::network_test::Test test{executor, failures};
+  executor.spawn(desktop::network_test::watchdog(test));
+  executor.spawn(desktop::network_test::exerciseService(test));
   executor.run();
   executor.drain();
   return failures;

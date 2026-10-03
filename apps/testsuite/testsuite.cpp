@@ -18261,6 +18261,7 @@ static int useUsbHotplug() {
 
 int useAudio();
 int useEthernet();
+int useNetwork();
 
 static int finishSuite();
 
@@ -18649,6 +18650,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useEthernet", useEthernet)) {
+    return result;
+  }
+
+  if (auto result = runTest("useNetwork", useNetwork)) {
     return result;
   }
 

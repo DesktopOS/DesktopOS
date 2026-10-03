@@ -233,6 +233,7 @@ program_schemas += {
     'device',
     'entropy',
     'ethernet',
+    'network',
     'block',
     'volume',
     'filesystem',

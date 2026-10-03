@@ -1265,6 +1265,7 @@ settings_schemas = {
   'system.audio': files('services/audio/volume.json')[0],
   'system.display': files('services/compositor/display.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
+  'system.network': files('services/network/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],
   'system.log': log_configuration,
 }

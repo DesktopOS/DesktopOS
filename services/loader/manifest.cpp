@@ -19,7 +19,8 @@ namespace {
 // rather than leaving the author to discover it had no effect.
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
-         (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma");
+         (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
+         (key == "start");
 }
 
 bool isProgramName(std::string_view name) {
@@ -291,6 +292,17 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     }
 
     declaration.dmaSize = static_cast<size_t>(size);
+  }
+
+  auto start = object->if_contains("start");
+  if (start) {
+    if (!start->is_string() ||
+        ((start->get_string() != "demand") && (start->get_string() != "boot"))) {
+      error = "\"start\" is \"demand\" or \"boot\"";
+      return false;
+    }
+
+    declaration.startAtBoot = start->get_string() == "boot";
   }
 
   if (declaration.bus && declaration.devices.empty()) {

@@ -1,0 +1,169 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   One network interface
+ *   Desktop Network Service
+ **********************************************************/
+#pragma once
+#include "stack.h"
+
+#include <base/channel.h>
+#include <base/pageset.h>
+#include <base/rpc/client.h>
+#include <base/vmar.h>
+#include <ethernet.capnp.h>
+#include <ethernet.rpc.h>
+#include <functional>
+#include <lwip/ip4_addr.h>
+#include <lwip/netif.h>
+#include <lwip/pbuf.h>
+#include <string>
+#include <vector>
+
+namespace desktop::network {
+
+// What the system.network settings say about one interface. See settings.json beside this file.
+struct Configuration {
+  bool enabled = true;
+  bool dhcp = true;
+
+  // The static address, when `dhcp` is false. All zero when the settings named none or one that did
+  // not parse, which leaves the interface without an address.
+  ip4_addr_t address{};
+  ip4_addr_t netmask{};
+  ip4_addr_t gateway{};
+
+  // Used in place of what DHCP supplies, when not empty.
+  std::vector<ip4_addr_t> dns;
+
+  bool operator==(const Configuration &other) const;
+};
+
+// An lwIP netif over one device of the ethernet class: it claims the device's frame path, gives
+// received frames to lwIP in place, copies transmitted ones into the device's pool, follows the
+// link and runs DHCP. See drivers/ethernet.md for the device's side.
+class Interface {
+public:
+  using Lookup = std::function<Configuration(const uint8_t *hardwareAddress)>;
+
+  // `lookup` gives the interface's settings once the device has said what its address is.
+  Interface(Stack &stack, std::string name, base::Channel channel, Lookup lookup);
+  ~Interface();
+  Interface(const Interface &) = delete;
+  Interface &operator=(const Interface &) = delete;
+
+  // Describes the device and, unless its settings disable it, claims it and adds the netif.
+  base::Task run();
+
+  // Applies changed settings to an interface in use: addressing and DNS servers.
+  void apply(const Configuration &configuration);
+
+  // Lets the device go because the settings disable it. The interface stays, so the service does
+  // not claim the device again until they enable it.
+  void disable();
+  bool disabled() const { return disabled_; }
+
+  // Marks a disabled or withdrawn interface for removal once idle, so the device can have a new
+  // one.
+  void forget() { forgotten_ = true; }
+  bool forgotten() const { return forgotten_; }
+
+  // Whether the device has described itself, so `hardwareAddress` is known.
+  bool described() const { return described_; }
+  const uint8_t *hardwareAddress() const { return address_; }
+
+  // The device was withdrawn: take the netif out of lwIP and stop asking the device for anything.
+  // The object stays until `idle`, since lwIP may still hold received frames.
+  void retire();
+  bool idle() const { return finished_ && !lent_ && !running_; }
+
+  const std::string &name() const { return name_; }
+  const netif &lwip() const { return netif_; }
+  bool added() const { return added_; }
+
+  // The servers the settings name, or else those the current DHCP lease named.
+  const std::vector<ip4_addr_t> &dnsServers() const {
+    return configuration_.dns.empty() ? dnsServers_ : configuration_.dns;
+  }
+
+  // From the DHCP option hook.
+  void dhcpOption(uint8_t option, uint8_t length, pbuf *packet, uint16_t offset);
+
+  // From lwIP's status callbacks.
+  void statusChanged();
+
+private:
+  // A received frame as lwIP sees it: a pbuf over the driver's buffer, whose free returns the
+  // buffer.
+  struct Received {
+    pbuf_custom custom;
+    Interface *owner;
+    uint32_t buffer;
+  };
+
+  static err_t initialize(netif *netif);
+  static err_t linkOutput(netif *netif, pbuf *packet);
+  static void freeReceived(pbuf *packet);
+
+  base::Task receive();
+  base::Task acquire();
+  base::Task followLink();
+  base::Task flushTransmit();
+  base::Task flushReleases();
+  void returned(uint32_t buffer);
+  void stop();
+
+  Stack &stack_;
+  std::string name_;
+  Lookup lookup_;
+  Configuration configuration_;
+  bool dhcpRunning_ = false;
+  bool described_ = false;
+  bool disabled_ = false;
+  bool forgotten_ = false;
+  base::Channel channel_;
+  base::rpc::Client transport_;
+  rpc::Ethernet::Client device_;
+
+  uint8_t address_[6] = {};
+  uint32_t mtu_ = 0;
+  uint32_t maxFrame_ = 0;
+  uint32_t headroom_ = 0;
+
+  base::Pageset pages_;
+  base::Vmar mapping_;
+  uint8_t *pool_ = nullptr;
+  uint32_t stride_ = 0;
+  uint32_t bufferSize_ = 0;
+  uint32_t receiveBuffers_ = 0;
+  uint32_t transmitBuffers_ = 0;
+
+  std::vector<Received> received_;
+  // Receive buffers lwIP has freed, returned with the next receive or release.
+  std::vector<uint32_t> returned_;
+  // How many receive buffers lwIP holds.
+  uint32_t lent_ = 0;
+  // Whether the receive loop is handing frames to lwIP, during which freed buffers wait for its
+  // next call rather than a release of their own.
+  bool delivering_ = false;
+  bool releasing_ = false;
+
+  // Transmit buffers acquired and not yet written, and frames written and not yet sent.
+  std::vector<uint32_t> stash_;
+  std::vector<std::pair<uint32_t, uint32_t>> outgoing_;
+  bool flushing_ = false;
+
+  netif netif_{};
+  bool added_ = false;
+  bool finished_ = false;
+  uint64_t linkIdentity_ = 0;
+  ip4_addr_t announced_{};
+
+  // Coroutines of this interface still running, which keep it from being destroyed.
+  uint32_t running_ = 0;
+
+  std::vector<ip4_addr_t> offeredDns_;
+  std::vector<ip4_addr_t> dnsServers_;
+};
+} // namespace desktop::network
