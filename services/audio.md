@@ -103,12 +103,20 @@ are clamped to 0–100; NaN and infinity return `kInvalid`. Muting still consume
 input. Per-stream `volume(gain)` remains independent of master volume.
 
 The service reads and follows `system.audio.volume`, declared by its
-[settings schema](audio/volume.json), with a default of 100. A changed RPC value
+[settings schema](audio/volume.json), with a default of 25. A changed RPC value
 updates the setting in memory and rearms a one-second timer; the service writes
 the user file after that delay without another change. Settings load and save
 failures are logged; playback and RPC controls remain available with the current
 volume (100 when settings cannot be opened). Changes written through Settings
 also update the service and its waiting clients.
+
+`stepMasterVolume(up)` moves the current percentage to the next multiple of 10
+above or below it, bounded to 0–100. Values within rounding slack of a multiple
+count as on it. The service applies each step without yielding, in request order,
+so callers need no read before stepping and concurrent controls use the current
+value. A step has the same playback, generation, and persistence behavior as
+`setMasterVolume`; a step at the limit leaves the generation and save timer alone.
+The Compositor uses this call for [keyboard volume controls](windows.md#volume-keys).
 
 ## Drain, cancellation, and errors
 

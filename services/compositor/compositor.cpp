@@ -57,6 +57,8 @@
 #include <map>
 #include <memory>
 #include <optional>
+#include <playback.capnp.h>
+#include <playback.rpc.h>
 #include <pointer.capnp.h>
 #include <pointer.rpc.h>
 #include <service_registry.capnp.h>
@@ -354,6 +356,69 @@ private:
   std::unique_ptr<desktop::settings::Watcher> touchpadWatcher_;
 };
 
+// Opens audio on the first key, then sends steps one at a time in keyboard order. The service owns
+// the current value, so a repeat or a concurrent slider change cannot be lost to a stale read.
+class VolumeKeys {
+public:
+  explicit VolumeKeys(desktop::base::Executor &executor) : executor_(executor) {}
+
+  void press(bool up) {
+    // Bound input buffered while opening the service or waiting for a reply.
+    if (pending_.size() == 64) {
+      return;
+    }
+    pending_.push_back(up);
+    if (!sending_) {
+      sending_ = true;
+      executor_.spawn(send());
+    }
+  }
+
+private:
+  desktop::base::Task send() {
+    if (!client_) {
+      auto opened = co_await desktop::base::openService(executor_, "audio");
+      if (!opened.ok()) {
+        desktop::base::logWarning("Opening audio for the volume keys failed with %ld.",
+                                  static_cast<long>(opened.status()));
+        pending_.clear();
+        sending_ = false;
+        co_return;
+      }
+      channel_ = desktop::base::Channel{desktop::base::ChannelRef(opened.handles.service)};
+      transport_ = std::make_unique<desktop::base::rpc::Client>(executor_, channel_.handle(),
+                                                                desktop::rpc::Audio::kInterfaceId);
+      client_ = std::make_unique<desktop::rpc::Audio::Client>(*transport_);
+      transport_->start();
+    }
+    while (!pending_.empty()) {
+      auto request = client_->stepMasterVolumeRequest();
+      request.setUp(pending_.front());
+      pending_.pop_front();
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        desktop::base::logWarning("Stepping the volume failed with %ld.",
+                                  static_cast<long>(answered.status()));
+        pending_.clear();
+        // A later key can reopen audio. Do not replay a step whose completion is uncertain.
+        client_.reset();
+        transport_->stop();
+        transport_.reset();
+        channel_ = {};
+        break;
+      }
+    }
+    sending_ = false;
+  }
+
+  desktop::base::Executor &executor_;
+  std::deque<bool> pending_;
+  bool sending_ = false;
+  desktop::base::Channel channel_;
+  std::unique_ptr<desktop::base::rpc::Client> transport_;
+  std::unique_ptr<desktop::rpc::Audio::Client> client_;
+};
+
 // The window management shortcuts: Super with Page Down or Page Up steps through a stack's tabs,
 // Super with an arrow focuses the stack on that side, Super with Shift and an arrow moves a window
 // that way, Super+F enters and leaves focus mode, and Super+Space floats a window or puts it back.
@@ -611,6 +676,9 @@ public:
   void onBrightnessKey(std::function<void(bool up)> pressed) {
     brightnessKey_ = std::move(pressed);
   }
+
+  // Like brightness, volume keys are system controls and are kept from windows.
+  void onVolumeKey(std::function<void(bool up)> pressed) { volumeKey_ = std::move(pressed); }
 
   // Requests a composition pass. One pass runs at a time and repeats for anything that arrived
   // meanwhile, so calling this during a pass does nothing extra. On the GPU a pass that would draw
@@ -900,6 +968,7 @@ private:
   bool blanking_ = false;
 
   std::function<void(bool)> brightnessKey_;
+  std::function<void(bool)> volumeKey_;
 
   // Whether the display has a backlight, which is unknown until it answers the probe.
   enum class Backlight { kUnknown, kPresent, kAbsent };
@@ -1405,6 +1474,14 @@ void Screen::key(uint16_t code, uint8_t action) {
   if (up || (code == static_cast<uint16_t>(::Key::BRIGHTNESS_DOWN))) {
     if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && brightnessKey_) {
       brightnessKey_(up);
+    }
+    return;
+  }
+
+  up = code == static_cast<uint16_t>(::Key::VOLUME_UP);
+  if (up || (code == static_cast<uint16_t>(::Key::VOLUME_DOWN))) {
+    if ((action != static_cast<uint8_t>(::KeyAction::RELEASE)) && volumeKey_) {
+      volumeKey_(up);
     }
     return;
   }
@@ -3601,6 +3678,8 @@ int main(int, char *argv[], char *[]) {
     }
   };
   screen.onBrightnessKey(stepBrightness);
+  VolumeKeys volumeKeys(executor);
+  screen.onVolumeKey([&volumeKeys](bool up) { volumeKeys.press(up); });
   std::unique_ptr<desktop::base::rpc::Client> firmwareTransport;
   std::unique_ptr<desktop::rpc::Acpi::Client> firmwareClient;
   if (firmwareDevice.isValid()) {

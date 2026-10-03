@@ -1,7 +1,7 @@
 @0xbb07d8798ded861e;
 
 # Keys are named independently of any bus protocol. The virtio driver translates evdev codes into
-# these and the USB HID driver translates usages into them.
+# these, the PS/2 driver translates scan codes, and the USB HID driver translates usages.
 enum Key {
   unknown      @0;
   a            @1;
@@ -59,8 +59,7 @@ enum Key {
   rightShift   @53;
   capsLock     @54;
 
-  # What a line editor needs and a typewriter did not. Appended rather than placed among the names
-  # above, so that the ordinals already on the wire keep meaning what they meant.
+  # Editing keys and modifiers.
   leftControl  @55;
   rightControl @56;
   leftAlt      @57;
@@ -87,6 +86,10 @@ enum Key {
   # are its shortcuts for arranging windows. See services/windows.md.
   leftSuper      @72;
   rightSuper     @73;
+
+  # Master audio controls. The compositor acts on presses and repeats and keeps them from windows.
+  volumeDown     @74;
+  volumeUp       @75;
 }
 
 enum KeyAction {

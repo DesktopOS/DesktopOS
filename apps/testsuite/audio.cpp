@@ -322,6 +322,48 @@ base::Task exercise(base::Executor &executor, int &failures) {
     check((co_await setMaster(101)).ok(), "high master volume did not clamp");
     auto full = co_await audio.masterVolumeRequest().send();
     check(full.ok() && full.results().getPercent() == 100, "master volume did not clamp to unity");
+
+    auto stepMaster = [&](bool up) {
+      auto request = audio.stepMasterVolumeRequest();
+      request.setUp(up);
+      return request.send();
+    };
+    struct Step {
+      double from;
+      bool up;
+      double to;
+    };
+    for (auto step :
+         {Step{50, true, 60}, Step{50, false, 40}, Step{35, true, 40}, Step{35, false, 30},
+          Step{100, true, 100}, Step{0, false, 0}, Step{95, true, 100}, Step{5, false, 0},
+          Step{29.9999999, false, 20}, Step{30.0000001, true, 40}}) {
+      check((co_await setMaster(step.from)).ok(), "master step setup failed");
+      auto before = co_await audio.masterVolumeRequest().send();
+      check((co_await stepMaster(step.up)).ok(), "master step failed");
+      auto after = co_await audio.masterVolumeRequest().send();
+      check(after.ok() && after.results().getPercent() == step.to,
+            "master step did not reach the bounded next multiple");
+      if (before.ok() && after.ok()) {
+        check((before.results().getGeneration() == after.results().getGeneration()) ==
+                  (step.from == step.to),
+              "master step generation did not follow a value change");
+      }
+    }
+    check((co_await setMaster(35)).ok(), "rapid master step setup failed");
+    auto beforeSteps = co_await audio.masterVolumeRequest().send();
+    auto stepWatchRequest = audio.masterVolumeRequest();
+    stepWatchRequest.setSince(beforeSteps.results().getGeneration());
+    auto stepWatch = stepWatchRequest.send();
+    // Issue repeats without reading or awaiting in between: each uses the service's current value.
+    auto firstStep = stepMaster(true);
+    auto secondStep = stepMaster(true);
+    auto thirdStep = stepMaster(false);
+    check((co_await firstStep).ok() && (co_await secondStep).ok() && (co_await thirdStep).ok(),
+          "rapid master steps failed");
+    auto stepped = co_await audio.masterVolumeRequest().send();
+    check(stepped.ok() && stepped.results().getPercent() == 40,
+          "rapid master steps lost changes or changed order");
+    check((co_await stepWatch).ok(), "master step did not wake a volume follower");
     check((co_await setMaster(original)).ok(), "original master volume did not restore");
     (void)co_await pause(1200000);
 

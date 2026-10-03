@@ -341,6 +341,20 @@ public:
     }
     co_return;
   }
+  base::rpc::Handled stepMasterVolume(StepMasterVolumeContext context) override {
+    // Treat a value within rounding slack of a step as on it, as the brightness keys do.
+    constexpr double kStep = 10, kSlack = 1e-6;
+    auto steps = audio.volume / kStep;
+    auto next =
+        context.params().getUp() ? std::floor(steps + kSlack) + 1 : std::ceil(steps - kSlack) - 1;
+    auto percent = std::clamp(next * kStep, 0.0, 100.0);
+    if (percent != audio.volume) {
+      audio.setVolume(percent);
+      audio.keepVolume(percent);
+    }
+    context.reply();
+    co_return;
+  }
   base::rpc::Handled drain(DrainContext context) override {
     Active call(*this);
     auto status = ready();

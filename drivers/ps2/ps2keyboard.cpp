@@ -63,7 +63,7 @@ constexpr uint8_t kFakeRightShift = 0x36;
 constexpr size_t kCodeCount = 0x80;
 
 // The set 1 codes, which stay inside the driver; callers see the transport-independent Key enum
-// from keyboard.capnp. Codes not named here (function keys, keypad and later PC modifiers) have no
+// from keyboard.capnp. Codes not named here (function keys and keypad) have no
 // Key and are dropped rather than misreported.
 ::Key translateCode(uint8_t code) {
   switch (code) {
@@ -201,6 +201,11 @@ constexpr size_t kCodeCount = 0x80;
     return ::Key::ENTER;
   case 0x1d:
     return ::Key::RIGHT_CONTROL;
+  // Standard extended multimedia codes, with breaks e0 ae and e0 b0.
+  case 0x2e:
+    return ::Key::VOLUME_DOWN;
+  case 0x30:
+    return ::Key::VOLUME_UP;
   case 0x35:
     return ::Key::SLASH;
   case 0x38:

@@ -140,6 +140,7 @@ program_schemas += {
   # acpi and power for firmware/0, which reports some laptops' brightness keys.
   'Compositor': [
     'window',
+    'playback',
     'display',
     'acpi',
     'gpio',

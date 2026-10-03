@@ -752,6 +752,25 @@ the Compositor takes both:
   them as video notifications (see [acpi.md](acpi/acpi.md#brightness-keys)). These count as input
   and light a blank screen.
 
+### Volume keys
+
+The Compositor keeps `volumeUp` and `volumeDown` from windows and sends each press
+or repeat to `Audio.stepMasterVolume`. Releases do nothing. Like brightness keys,
+the press that lights an idle-blanked screen only wakes it. Volume and its saved
+setting belong to the [audio service](audio.md#master-volume); the shell slider
+follows the same service value. Volume keys work without a configured stream or
+an output device.
+
+The Compositor opens audio on the first volume key and sends steps one at a time
+in keyboard order, buffering up to 64 pending steps. Further input is dropped
+while that queue is full. A failed open or step is logged and discards pending
+steps; a later key tries opening audio again.
+
+The PS/2 driver maps the standard extended codes `e0 2e` (down) and `e0 30` (up).
+The virtio driver maps evdev codes 114 and 115. USB keyboards can report keyboard
+page usages `0x81` and `0x80`; separate HID Consumer Control reports are not
+supported.
+
 ### Cursors
 
 Cursors are named: the names are the icons in the Cursors set,
