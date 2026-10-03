@@ -25,10 +25,12 @@ interface Stream {
   # The terminal size in characters. 0x0 for a stream that is not a terminal.
   windowSize @4 () -> (columns :UInt16, rows :UInt16);
 
-  # Whether a read or write can complete without waiting. A level rather than a subscription: poll()
-  # queries, waits until its own deadline when neither is ready, and queries again. End of stream is
-  # readable, since a read returning zero completes immediately.
-  readiness @5 () -> (readable :Bool, writable :Bool);
+  # An event end reporting whether a read or write can complete without waiting, with the bits in
+  # user-include/base/readiness.h, which the service keeps current for as long as the end exists.
+  # End of stream is readable, since a read returning zero completes immediately. The service
+  # changes the bits before answering a call that changed them. No event means a stream that is
+  # always ready, such as one over a file.
+  readinessEvent @5 () -> (event :UInt32 $Rpc.handle(event));
 
   # Installs the user-space controller for the external command or pipeline currently in front of
   # this terminal. Ctrl-C is sent over that channel instead of becoming a read event. The claim is

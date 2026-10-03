@@ -163,10 +163,15 @@ struct FileOperations {
   // as readlink() requires.
   int (*readLink)(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
 
-  // Whether I/O on a descriptor can complete without waiting. Regular files are always ready;
-  // streams ask the service behind them. EBADF identifies a closed descriptor, and ENOSYS a
-  // descriptor kind for which readiness has no useful meaning yet.
-  int (*readiness)(int descriptor, bool *readable, bool *writable);
+  // The event end a descriptor's readiness is reported on, with the bits in <base/readiness.h>:
+  // what poll() binds to a port. `event` receives a new handle the caller owns, with
+  // kReadinessWatchRights, or an invalid handle for a descriptor that is always ready, such as a
+  // regular file. EBADF identifies a closed descriptor, and ENOSYS a descriptor kind for which
+  // readiness has no useful meaning yet.
+  //
+  // A handle of its own, so the caller can wait on it after releasing the descriptor table lock
+  // without another thread's close() reusing what it waits on.
+  int (*readinessEvent)(int descriptor, EventHandle *event);
 
   // Which of the process's initial streams (0, 1 or 2) a descriptor is, or -1 for a file. EBADF if
   // closed.

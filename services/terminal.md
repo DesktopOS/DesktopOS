@@ -14,8 +14,8 @@ For independent terminal windows and child environment handling, see
 
 ## Modes and reads
 
-`Stream.mode`, `setMode`, `windowSize` and `readiness` support terminal detection,
-`tcgetattr`/`tcsetattr`, `TIOCGWINSZ` and polling. Nonterminal streams report
+`Stream.mode`, `setMode`, `windowSize` and `readinessEvent` support terminal detection,
+`tcgetattr`/`tcsetattr`, `TIOCGWINSZ` and [polling](files.md#readiness-and-poll). Nonterminal streams report
 `terminal = false` and refuse terminal-mode changes.
 
 The mode is shared by all connections to one Console instance. It contains canonical mode,

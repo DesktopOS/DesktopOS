@@ -119,9 +119,10 @@ hangup, reported in ways a program can act on:
   the log.
 - A read reports end of input rather than an error, since a reader told `EIO`
   retries while a reader told the input ended stops.
-- Readiness reports both directions ready, since the read and the write both
+- `poll` reports both directions ready, since the read and the write both
   complete immediately; failing `poll` instead would leave a caller that polls
-  around a delay spinning without one.
+  around a delay spinning without one. See
+  [readiness](files.md#readiness-and-poll).
 
 Programs that keep drawing should stop when their terminal does: `top` exits when
 its terminal input ends, or on a failed write if the hangup arrives while it is

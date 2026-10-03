@@ -11,10 +11,14 @@
 #include <base/log.h>
 #include <base/memory.h>
 #include <base/pageset.h>
+#include <base/readiness.h>
 #include <base/signal.h>
 #include <base/spawn.h>
 #include <base/system/debug.h>
+#include <base/system/event.h>
 #include <base/system/futex.h>
+#include <base/system/object.h>
+#include <base/system/port.h>
 #include <base/system/process.h>
 #include <base/system/random.h>
 #include <base/system/system.h>
@@ -245,82 +249,278 @@ int Sysdeps<Pipe>::operator()(int *descriptors, int flags) {
   return (files && files->pipe) ? files->pipe(descriptors) : ENOSYS;
 }
 
-int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
-  if (timeout < -1) {
-    return EINVAL;
-  }
+namespace {
 
-  const auto *files = desktop::base::fileOperations();
-  if (!files || !files->readiness) {
-    return ENOSYS;
+// What one poll() entry asked for, as event bits: the readiness bits its events name, plus the two
+// that end every wait because the other side has gone.
+uint32_t pollMask(short events) {
+  uint32_t mask = desktop::base::kReadinessHangup | desktop::kEventPeerClosed;
+  if (events & POLLIN) {
+    mask |= desktop::base::kReadinessReadable;
   }
+  if (events & POLLOUT) {
+    mask |= desktop::base::kReadinessWritable;
+  }
+  return mask;
+}
 
-  time_t startedSeconds = 0;
-  long startedNanos = 0;
-  if (timeout > 0) {
-    if (auto error = sysdep<ClockGet>(CLOCK_MONOTONIC, &startedSeconds, &startedNanos)) {
-      return error;
+// revents from an end's bits. An owner that has gone (kEventPeerClosed) is ready both ways, since
+// the read reporting the end and the failing write both complete at once. POLLHUP is reported
+// whether or not it was asked for, as POSIX requires.
+short pollEvents(short events, uint32_t bits) {
+  bool gone = bits & desktop::kEventPeerClosed;
+  short revents = 0;
+  if ((events & POLLIN) && (gone || (bits & desktop::base::kReadinessReadable))) {
+    revents |= POLLIN;
+  }
+  if ((events & POLLOUT) && (gone || (bits & desktop::base::kReadinessWritable))) {
+    revents |= POLLOUT;
+  }
+  if (gone || (bits & desktop::base::kReadinessHangup)) {
+    revents |= POLLHUP;
+  }
+  return revents;
+}
+
+// The entries of one poll() call that have events to wait on. The handles are the call's own (see
+// FileOperations::readinessEvent), so another thread closing a descriptor cannot change what this
+// waits on. Closing them is also what ends their bindings.
+class PollWatch {
+public:
+  PollWatch(struct pollfd *fds, nfds_t count) : fds_(fds), count_(count) {}
+
+  PollWatch(const PollWatch &) = delete;
+  PollWatch &operator=(const PollWatch &) = delete;
+
+  ~PollWatch() {
+    for (nfds_t index = 0; index < count_; ++index) {
+      if (events_ && events_[index].isValid()) {
+        (void)desktop::base::handleClose(events_[index]);
+      }
+    }
+
+    // Closing an end with a binding queues one last packet for it. A port closed with packets still
+    // queued keeps itself and their bindings alive, so take them all first.
+    if (port_.isValid()) {
+      desktop::PortPacket packets[16];
+      size_t taken = 16;
+      while ((desktop::base::portWait(port_, packets, &taken, 0) == SystemCallError::kSuccess) &&
+             taken) {
+        taken = 16;
+      }
+      (void)desktop::base::handleClose(port_);
+    }
+
+    if (events_ != inline_) {
+      getAllocator().free(events_);
     }
   }
 
-  while (true) {
-    int readyCount = 0;
-    for (nfds_t index = 0; index < count; ++index) {
-      auto &entry = fds[index];
+  // Gets each descriptor's event and fills revents for those ready now. Returns an errno.
+  int start(const desktop::base::FileOperations &files, int *readyCount) {
+    if (count_ > kInline) {
+      events_ = static_cast<desktop::EventHandle *>(
+          getAllocator().allocate(sizeof(desktop::EventHandle) * count_));
+      if (!events_) {
+        return ENOMEM;
+      }
+    } else {
+      events_ = inline_;
+    }
+    for (nfds_t index = 0; index < count_; ++index) {
+      new (&events_[index]) desktop::EventHandle();
+    }
+
+    *readyCount = 0;
+    for (nfds_t index = 0; index < count_; ++index) {
+      auto &entry = fds_[index];
       entry.revents = 0;
       if (entry.fd < 0) {
         continue;
       }
 
-      bool readable = false;
-      bool writable = false;
-      auto error = files->readiness(entry.fd, &readable, &writable);
+      auto error = files.readinessEvent(entry.fd, &events_[index]);
       if (error == EBADF) {
         entry.revents = POLLNVAL;
       } else if (error) {
         return error;
+      } else if (!events_[index].isValid()) {
+        // Always ready.
+        entry.revents = entry.events & (POLLIN | POLLOUT);
       } else {
-        if (readable && (entry.events & POLLIN)) {
-          entry.revents |= POLLIN;
+        watching_ = true;
+      }
+
+      if (entry.revents) {
+        ++*readyCount;
+      }
+    }
+
+    return 0;
+  }
+
+  // Whether any entry has an event to wait on.
+  bool watching() const { return watching_; }
+
+  // Reads every watched end's bits and fills revents. Returns the number of ready entries, counting
+  // those already ready without an event, or a negative errno.
+  int check() {
+    int readyCount = 0;
+    for (nfds_t index = 0; index < count_; ++index) {
+      auto &entry = fds_[index];
+      if (events_[index].isValid()) {
+        uint32_t bits = 0;
+        if (auto error = desktop::base::eventRead(events_[index], &bits);
+            error != SystemCallError::kSuccess) {
+          return -static_cast<int>(error);
         }
-        if (writable && (entry.events & POLLOUT)) {
-          entry.revents |= POLLOUT;
-        }
+        entry.revents = pollEvents(entry.events, bits);
       }
 
       if (entry.revents) {
         ++readyCount;
       }
     }
+    return readyCount;
+  }
 
-    if (readyCount || !timeout) {
-      *numEvents = readyCount;
-      return 0;
+  // Binds every watched end to a port of this call's own. An end already ready reports at once, so
+  // a change between check() and this is not lost.
+  int bind() {
+    if (auto error = desktop::base::portCreate(&port_); error != SystemCallError::kSuccess) {
+      return static_cast<int>(error);
     }
 
-    long waitNanos = 1000000;
-    if (timeout > 0) {
-      time_t nowSeconds = 0;
-      long nowNanos = 0;
-      if (auto error = sysdep<ClockGet>(CLOCK_MONOTONIC, &nowSeconds, &nowNanos)) {
-        return error;
+    for (nfds_t index = 0; index < count_; ++index) {
+      if (!events_[index].isValid()) {
+        continue;
       }
+      if (auto error = desktop::base::objectWaitAsync(events_[index], port_, index,
+                                                      pollMask(fds_[index].events));
+          error != SystemCallError::kSuccess) {
+        return static_cast<int>(error);
+      }
+    }
+    return 0;
+  }
 
-      auto elapsedNanos = static_cast<int64_t>(nowSeconds - startedSeconds) * 1000000000ll +
-                          (nowNanos - startedNanos);
-      auto leftNanos = static_cast<int64_t>(timeout) * 1000000ll - elapsedNanos;
-      if (leftNanos <= 0) {
+  // Waits for any bound end to report, or until `timeout` microseconds pass (-1 for no limit).
+  // Returns false when the time ran out.
+  bool wait(int64_t timeout, int *error) {
+    desktop::PortPacket packets[16];
+    size_t taken = 16;
+    auto waited = desktop::base::portWait(port_, packets, &taken, timeout);
+    if (waited == SystemCallError::kNotReady) {
+      return false;
+    }
+    if (waited != SystemCallError::kSuccess) {
+      *error = static_cast<int>(waited);
+    }
+    return true;
+  }
+
+private:
+  // Calls with few descriptors, which is nearly all of them, need no allocation.
+  static constexpr nfds_t kInline = 16;
+
+  struct pollfd *fds_;
+  nfds_t count_;
+  desktop::EventHandle inline_[kInline];
+  desktop::EventHandle *events_ = nullptr;
+  desktop::PortHandle port_;
+  bool watching_ = false;
+};
+
+// Microseconds from now until a deadline on the monotonic clock, or zero if it has passed.
+int64_t remainingMicroseconds(int64_t deadline) {
+  time_t seconds = 0;
+  long nanos = 0;
+  if (sysdep<ClockGet>(CLOCK_MONOTONIC, &seconds, &nanos)) {
+    return 0;
+  }
+
+  auto now = static_cast<int64_t>(seconds) * 1000000ll + nanos / 1000;
+  return (deadline > now) ? (deadline - now) : 0;
+}
+} // namespace
+
+// poll(): every descriptor that can be not ready reports through an event end, so waiting is one
+// portWait on a port of this call's own with each end bound to it. Nothing here sleeps and checks
+// again: the thread blocks until an end changes or the timeout passes. See services/files.md and
+// <base/readiness.h>.
+//
+// The descriptor table lock is not held while waiting: the ends are this call's own handles.
+int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int *numEvents) {
+  if (timeout < -1) {
+    return EINVAL;
+  }
+
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->readinessEvent) {
+    return ENOSYS;
+  }
+
+  int64_t deadline = -1;
+  if (timeout > 0) {
+    time_t seconds = 0;
+    long nanos = 0;
+    if (auto error = sysdep<ClockGet>(CLOCK_MONOTONIC, &seconds, &nanos)) {
+      return error;
+    }
+    deadline = static_cast<int64_t>(seconds) * 1000000ll + nanos / 1000 + timeout * 1000ll;
+  }
+
+  PollWatch watch(fds, count);
+  int readyCount = 0;
+  if (auto error = watch.start(*files, &readyCount)) {
+    return error;
+  }
+
+  // Ready now, or asked not to wait: either answers without a port.
+  if (watch.watching()) {
+    readyCount = watch.check();
+    if (readyCount < 0) {
+      return -readyCount;
+    }
+  }
+  if (readyCount || !timeout) {
+    *numEvents = readyCount;
+    return 0;
+  }
+
+  // With nothing bound, the port only times the wait: poll() of no descriptors is a sleep.
+  if (auto error = watch.bind()) {
+    return error;
+  }
+
+  // A packet says an end changed, which may be back by the time it is read, so readiness is read
+  // again after each and the wait resumes with what remains of the timeout.
+  while (true) {
+    int64_t left = -1;
+    if (deadline >= 0) {
+      left = remainingMicroseconds(deadline);
+      if (!left) {
         *numEvents = 0;
         return 0;
       }
-      if (leftNanos < waitNanos) {
-        waitNanos = static_cast<long>(leftNanos);
-      }
     }
 
-    time_t seconds = 0;
-    if (auto error = sysdep<Sleep>(&seconds, &waitNanos)) {
+    int error = 0;
+    if (!watch.wait(left, &error)) {
+      *numEvents = 0;
+      return 0;
+    }
+    if (error) {
       return error;
+    }
+
+    readyCount = watch.check();
+    if (readyCount < 0) {
+      return -readyCount;
+    }
+    if (readyCount) {
+      *numEvents = readyCount;
+      return 0;
     }
   }
 }

@@ -55,25 +55,22 @@ our protocol.
 
 ## Prerequisites outside networking
 
-These are gaps in existing architecture that sockets would expose. Each is its
-own phase and commit, testable without a network.
+Sockets build on descriptor readiness, which exists, and need two changes that do
+not. Each is its own phase and commit, testable without a network.
 
-### Readiness without polling
+### Readiness for sockets
 
-`poll()` and `select()` today ask each descriptor's `readiness` and sleep 1 ms
-between rounds ([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)), and a stream's
-readiness is an RPC round trip. That is acceptable for a shell and wrong for an
-SSH session or a server with many connections.
+`poll()` and `select()` wait on [event pairs](../common-include/base/system/event.h)
+rather than checking on a timer; see [readiness](files.md#readiness-and-poll). A
+socket fits that contract: the client holds the watched end of a pair whose bits the
+network service sets (readable, writable, hang-up), and the service holds an end
+whose bits the client sets with `eventSignalPeer` to say it wrote into a ring. The
+ring indices live in shared memory, so the order in `event.h` applies: publish the
+data, then set the bit; clear the bit, then check the ring again before waiting.
 
-Proposal: a kernel **Event** object carrying a small set of signal bits that any
-holder with the right can set and clear, observable through `objectWaitAsync` as
-a level source with a signal mask (the call's `options` is currently required to
-be zero). A socket's event carries bits such as readable, writable, error and
-hang-up set by the service, and bits set by the client to ring the service's
-doorbell. `poll()` binds each descriptor's event to a per-call port and waits
-with the timeout. Pipes and console streams can adopt the same object, removing
-the 1 ms loop for every descriptor kind. This is also the base that an
-`epoll`-like interface for libuv or Chromium would build on later.
+`poll()` rebinds every descriptor on each call. A server with many connections
+needs a persistent watch set like `epoll`, which would keep bindings on one port
+between calls.
 
 ### Waiting outside the descriptor table lock
 
@@ -82,8 +79,8 @@ on one process-wide lock and executor. Pipe waits release it; a blocking read of
 an RPC-backed stream does not, so one thread blocked reading stalls every other
 thread's file operations. A thread blocked in `recv()` while another sends on the
 same socket is normal for threaded programs, Python included. Socket data paths
-therefore wait on the socket's event after releasing the table lock, as pipes do,
-and do no RPC on the data path at all.
+therefore wait on the socket's event through a port after releasing the table
+lock, as `poll()` does, and do no RPC on the data path at all.
 
 ### Setting the wall clock
 

@@ -13,14 +13,19 @@
 #include <base/system/object.h>
 #include <base/system/port.h>
 #include <base/system/timer.h>
+#include <poll.h>
 #include <stdint.h>
+#include <sys/select.h>
 #include <thread>
+#include <time.h>
+#include <unistd.h>
 
 // What an event pair reports through a port: masks, the level behavior that keeps a binding
 // reporting while its bits are set, coalescing, rights, and the kernel's peer-closed bit. See
 // common-include/base/system/event.h.
 namespace desktop {
 int testEvents();
+int testPoll();
 
 namespace {
 
@@ -244,6 +249,136 @@ int testEvents() {
 
   base::handleClose(mine);
   base::handleClose(port);
+  return failures;
+}
+
+namespace {
+
+int64_t microsecondsSince(const timespec &start) {
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return (now.tv_sec - start.tv_sec) * 1000000ll + (now.tv_nsec - start.tv_nsec) / 1000;
+}
+
+// A pipe's ends from poll()'s side: write end ready at once, read end not until written, the wait
+// woken by another thread rather than found by checking again, and a timeout that elapses.
+int checkPipeWaits() {
+  int failures = 0;
+
+  int ends[2] = {-1, -1};
+  if (pipe(ends)) {
+    return report("a pipe could not be made");
+  }
+
+  pollfd both[2] = {{.fd = ends[0], .events = POLLIN, .revents = 0},
+                    {.fd = ends[1], .events = POLLOUT, .revents = 0}};
+  if ((poll(both, 2, 0) != 1) || both[0].revents || (both[1].revents != POLLOUT)) {
+    failures += report("an empty pipe was not writable only");
+  }
+
+  // The timeout elapses with nothing written: the wait ends on time, not early.
+  timespec started{};
+  clock_gettime(CLOCK_MONOTONIC, &started);
+  pollfd reading = {.fd = ends[0], .events = POLLIN, .revents = 0};
+  if (poll(&reading, 1, 30) != 0) {
+    failures += report("a poll of an empty pipe did not time out");
+  }
+  if (microsecondsSince(started) < 30000) {
+    failures += report("a 30 ms poll returned early");
+  }
+
+  // Woken by a write from another thread while waiting with no limit.
+  std::thread writer([&] {
+    timespec pause = {0, 20000000};
+    nanosleep(&pause, nullptr);
+    (void)write(ends[1], "x", 1);
+  });
+  reading.revents = 0;
+  auto woken = poll(&reading, 1, -1);
+  writer.join();
+  if ((woken != 1) || (reading.revents != POLLIN)) {
+    failures += report("a waiting poll was not woken by a write");
+  }
+
+  // Draining clears it again before read() returns.
+  char byte = 0;
+  (void)read(ends[0], &byte, 1);
+  reading.revents = 0;
+  if (poll(&reading, 1, 0) != 0) {
+    failures += report("a drained pipe stayed readable");
+  }
+
+  // The last writer closing is readable (end of file) and a hangup, reported unasked.
+  close(ends[1]);
+  reading.revents = 0;
+  if ((poll(&reading, 1, 1000) != 1) || (reading.revents != (POLLIN | POLLHUP))) {
+    failures += report("a pipe whose writer closed was not readable and hung up");
+  }
+
+  // select() over the same machinery.
+  fd_set readable;
+  FD_ZERO(&readable);
+  FD_SET(ends[0], &readable);
+  timeval none = {0, 0};
+  if ((select(ends[0] + 1, &readable, nullptr, nullptr, &none) != 1) ||
+      !FD_ISSET(ends[0], &readable)) {
+    failures += report("select did not report a hung-up pipe readable");
+  }
+
+  close(ends[0]);
+  return failures;
+}
+
+// Many descriptors, past the count poll() handles without allocating, one of which becomes ready.
+int checkManyDescriptors() {
+  int failures = 0;
+  constexpr int kPipes = 24;
+  int ends[kPipes][2];
+  pollfd entries[kPipes];
+  for (int index = 0; index < kPipes; ++index) {
+    if (pipe(ends[index])) {
+      for (int made = 0; made < index; ++made) {
+        close(ends[made][0]);
+        close(ends[made][1]);
+      }
+      return report("pipes for the many-descriptor poll could not be made");
+    }
+    entries[index] = {.fd = ends[index][0], .events = POLLIN, .revents = 0};
+  }
+
+  std::thread writer([&] {
+    timespec pause = {0, 10000000};
+    nanosleep(&pause, nullptr);
+    (void)write(ends[kPipes - 1][1], "y", 1);
+  });
+  auto ready = poll(entries, kPipes, 2000);
+  writer.join();
+  if ((ready != 1) || (entries[kPipes - 1].revents != POLLIN)) {
+    failures += report("the last of many descriptors was not reported");
+  }
+
+  for (auto &pair : ends) {
+    close(pair[0]);
+    close(pair[1]);
+  }
+  return failures;
+}
+} // namespace
+
+int testPoll() {
+  int failures = checkPipeWaits();
+  failures += checkManyDescriptors();
+
+  // Nothing to watch but time.
+  timespec started{};
+  clock_gettime(CLOCK_MONOTONIC, &started);
+  if (poll(nullptr, 0, 20) != 0) {
+    failures += report("an empty poll did not reach its deadline");
+  }
+  if (microsecondsSince(started) < 20000) {
+    failures += report("an empty 20 ms poll returned early");
+  }
+
   return failures;
 }
 } // namespace desktop

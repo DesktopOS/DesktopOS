@@ -241,7 +241,46 @@ GPU resources; see [libgpu](../library/gpu/README.md).
 The process-wide file executor and descriptor table are serialized at the operations
 table entry points. Internal methods can call each other without recursively taking
 the lock. In-process pipe waits release the table lock so another thread can supply
-bytes or consume buffered output. This does not make a general Executor thread-safe.
+bytes or consume buffered output. A blocking read of a stream does not: the lock is
+held across the `Stream.read` call, so other threads' descriptor operations wait for
+it. This does not make a general Executor thread-safe.
+
+## Readiness and poll
+
+A descriptor that can be not ready reports its readiness on one end of an
+[event pair](../common-include/base/system/event.h), with the bits in
+[readiness.h](../user-include/base/readiness.h): readable, writable and hang-up.
+Whatever owns the state sets the bits, and the watched end's holder never changes
+them. `FileOperations.readinessEvent` returns a new handle to a descriptor's watched
+end, or no handle for a descriptor that is always ready (regular files and memory
+descriptors).
+
+- A pipe has a pair per end. Its reads, writes and the opening and closing of
+  descriptors on it set the bits under the pipe's lock, with the state they describe.
+- A stream asks its service once with `Stream.readinessEvent` and keeps the end.
+  The service sets the bits before it answers a call that changed them, so a caller
+  polling after a read returns sees the state after that read. A service with
+  several watchers of one state uses `ReadinessPublisher` from
+  [publisher.h](../user-include/base/publisher.h). A stream whose service gave no
+  event, or had already gone, is always ready.
+- `kEventPeerClosed` on a watched end means its owner is gone, which `poll` reports
+  as readable, writable and `POLLHUP`, since the read and the write both complete
+  at once.
+
+`poll` (and `select`, which converts to it) takes the events with the table lock
+held, then waits without it. It reads each end's bits and answers at once if any
+entry is ready or the timeout is zero. Otherwise it creates a port, binds each end
+with the bits its entry asked for plus the two hang-up bits, and waits once on the
+port. A packet means an end changed, so the bits are read again and the wait resumes
+with what remains of the timeout if nothing is ready. Closing the ends cancels their
+bindings; their last packets are taken before the port is closed, since a port
+closed with packets queued is never freed. Nothing checks readiness on a timer, and
+the only blocking call is `portWait`. See `Sysdeps<Poll>` in
+[sysdeps.cpp](../library/base/mlibc/sysdeps.cpp).
+
+Each call costs a handle duplicate and close per descriptor, and a port, its
+bindings and a drain when it has to wait. A persistent watch set like `epoll`
+would keep the bindings between calls; nothing provides one yet.
 
 ## Removal and limitations
 

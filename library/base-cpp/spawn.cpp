@@ -103,17 +103,16 @@ public:
     co_return;
   }
 
-  // Asked of the descriptor rather than answered yes, since it may be a pipe: a child polling its
-  // input must be told when nothing is there, or it spins.
-  base::rpc::Handled readiness(ReadinessContext context) override {
-    bool readable = true;
-    bool writable = true;
-    if (const auto *files = fileOperations(); files && files->readiness) {
-      (void)files->readiness(descriptor_, &readable, &writable);
+  // The descriptor's own event, since it may be a pipe: a child polling its input must be told
+  // when nothing is there, or it spins. The pipe sets the bits as this server reads and writes it,
+  // so the child watches the same state this thread acts on. No event (a file) is always ready.
+  base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    EventHandle event;
+    if (const auto *files = fileOperations(); files && files->readinessEvent) {
+      (void)files->readinessEvent(descriptor_, &event);
     }
 
-    context.results().setReadable(readable);
-    context.results().setWritable(writable);
+    context.handles.event = event;
     context.reply();
     co_return;
   }

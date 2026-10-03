@@ -80,8 +80,9 @@ service. A worker blocked on an unclosed, unwritten pipe may remain detached aft
 the child exits; cancellation of those waits is a remaining lifetime limitation.
 
 `threading` uses native threads and futexes. File operations serialize access to the
-shared descriptor table/executor; local pipe waits release that lock. `select` uses
-the existing readiness loop. `waitpid` supports specific children launched by this
+shared descriptor table/executor; local pipe waits release that lock. `select` and `poll`
+wait on descriptor readiness events; see
+[readiness](../../services/files.md#readiness-and-poll). `waitpid` supports specific children launched by this
 process, collecting each once; group and any-child waits are unsupported.
 
 ## Limits

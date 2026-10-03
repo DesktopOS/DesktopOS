@@ -1,0 +1,41 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Descriptor readiness
+ *   Desktop Base Library
+ **********************************************************/
+#pragma once
+#include <base/system/event.h>
+#include <base/system/handle.h>
+#include <stdint.h>
+
+// What poll() waits on. Every descriptor that can be not ready reports through an event end (see
+// <base/system/event.h>) carrying these bits, set by whatever owns the state: the pipe in this
+// process, or the service behind a stream. The holder of the watched end never changes them.
+//
+// The owner changes the bits before it answers a request that changed the state, so a caller that
+// polls after a read returns never sees the state from before that read. A service with several
+// watchers of one state uses ReadinessPublisher from <base/publisher.h>.
+namespace desktop::base {
+
+// A read would complete without waiting: data is buffered, or the read would report end of input.
+inline constexpr uint32_t kReadinessReadable = 1u << 0;
+
+// A write would complete without waiting, including one that would fail at once because nothing
+// reads the other end.
+inline constexpr uint32_t kReadinessWritable = 1u << 1;
+
+// The other end is gone: a pipe's last writer closed (for its read end) or last reader closed (for
+// its write end). kEventPeerClosed on the watched end, set when the owner itself is gone, means the
+// same.
+inline constexpr uint32_t kReadinessHangup = 1u << 2;
+
+inline constexpr uint32_t kReadinessBits =
+    kReadinessReadable | kReadinessWritable | kReadinessHangup;
+
+// The rights a watched end is handed out with: enough to watch, read and pass on, not to change the
+// bits the owner sets.
+inline constexpr EventRights kReadinessWatchRights =
+    EventRights::kDuplicate | EventRights::kTransfer | EventRights::kObserve;
+} // namespace desktop::base

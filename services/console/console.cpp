@@ -16,6 +16,7 @@
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/publisher.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
@@ -136,9 +137,9 @@ public:
     co_return;
   }
 
-  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(interruptPending_ || input_.readable());
-    context.results().setWritable(true);
+  // One state for every caller, since there is one keyboard. Writes never wait.
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.handles.event = readiness_.subscribe();
     context.reply();
     co_return;
   }
@@ -277,13 +278,24 @@ private:
       memcpy(result.begin(), data.data(), data.size());
     }
     context.results().setEvent(::ReadEvent::NONE);
+    publishReadiness();
     context.reply();
   }
 
   void replyEvent(ReadContext &context, ::ReadEvent event) {
     context.results().initData(0);
     context.results().setEvent(event);
+    publishReadiness();
     context.reply();
+  }
+
+  // Sets every caller's readiness bits from the input state. Called before any reply that consumed
+  // input, so a caller that polls after its read returns sees the state after that read; see
+  // <base/readiness.h>.
+  void publishReadiness() {
+    auto readable = interruptPending_ || input_.readable();
+    readiness_.publish(desktop::base::kReadinessWritable |
+                       (readable ? desktop::base::kReadinessReadable : 0));
   }
 
   // With no foreground controller yet, Ctrl-C answers a terminal read. If the shell is between
@@ -299,6 +311,7 @@ private:
 
     if (readers_.empty()) {
       interruptPending_ = true;
+      publishReadiness();
       co_return false;
     }
 
@@ -324,12 +337,15 @@ private:
                   [](const auto &connection) { return connection->transport->finished(); });
   }
 
+  // Also publishes readiness, since everything that can make input readable ends here: keys, a
+  // mode change, and the mode's owner going away.
   void answerReaders() {
     while (input_.readable() && !readers_.empty()) {
       auto context = std::move(readers_.front());
       readers_.pop_front();
       replyRead(context);
     }
+    publishReadiness();
   }
 
   desktop::base::Executor &executor_;
@@ -339,6 +355,7 @@ private:
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
   bool interruptPending_ = false;
+  desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessWritable};
   bool presentQueued_ = false;
   std::unique_ptr<ForegroundConnection> foreground_;
   std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;

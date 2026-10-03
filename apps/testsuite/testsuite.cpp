@@ -21,6 +21,7 @@
 #include <base/pageset.h>
 #include <base/pathwatch.h>
 #include <base/port.h>
+#include <base/publisher.h>
 #include <base/system/futex.h>
 #include <base/system/object.h>
 #include <base/system/system.h>
@@ -136,6 +137,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testEvents();
+int testPoll();
 int testGraphite(bool accelerated);
 int testSharedImage();
 int testGpuThreads(bool accelerated);
@@ -4657,9 +4659,8 @@ public:
     co_return;
   }
 
-  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(true);
-    context.results().setWritable(true);
+  // No event: always ready.
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
     context.reply();
     co_return;
   }
@@ -4690,9 +4691,8 @@ public:
     co_return;
   }
 
-  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(true);
-    context.results().setWritable(true);
+  // No event: always ready.
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
     context.reply();
     co_return;
   }
@@ -5165,9 +5165,9 @@ public:
     co_return;
   }
 
-  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(false);
-    context.results().setWritable(true);
+  // Never readable, since reads are held.
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.handles.event = readiness_.subscribe();
     context.reply();
     co_return;
   }
@@ -5175,6 +5175,7 @@ public:
 private:
   desktop::base::Executor &executor_;
   StreamHangup &ends_;
+  desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessWritable};
   std::vector<ReadContext> held_;
 };
 
@@ -5642,7 +5643,9 @@ public:
   TerminalStream(desktop::base::Executor &executor, std::string typed,
                  std::vector<unsigned> interruptClaims = {})
       : executor_(executor), typed_(std::move(typed)),
-        interruptClaims_(std::move(interruptClaims)) {}
+        interruptClaims_(std::move(interruptClaims)) {
+    publish();
+  }
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -5663,6 +5666,7 @@ public:
       ++position_;
       context.results().initData(0);
       context.results().setEvent(::ReadEvent::INTERRUPT);
+      publish();
       context.reply();
       co_return;
     }
@@ -5677,8 +5681,15 @@ public:
       ++emptyReads_;
     }
     context.results().setEvent(::ReadEvent::NONE);
+    publish();
     context.reply();
     co_return;
+  }
+
+  // Readable while any of the script is left, set before each reply that consumes some.
+  void publish() {
+    readiness_.publish(desktop::base::kReadinessWritable |
+                       ((position_ < typed_.size()) ? desktop::base::kReadinessReadable : 0));
   }
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
@@ -5711,9 +5722,8 @@ public:
     co_return;
   }
 
-  desktop::base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(position_ < typed_.size());
-    context.results().setWritable(true);
+  desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.handles.event = readiness_.subscribe();
     context.reply();
     co_return;
   }
@@ -5805,6 +5815,7 @@ private:
   unsigned foregroundGeneration_ = 0;
   unsigned foregroundClaims_ = 0;
   unsigned interruptReplies_ = 0;
+  desktop::base::ReadinessPublisher readiness_;
 };
 
 // Starts an interactive shell on that terminal. No -c and no script: the shell reads lines because
@@ -18335,6 +18346,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("events", desktop::testEvents)) {
+    return result;
+  }
+
+  if (auto result = runTest("poll", desktop::testPoll)) {
     return result;
   }
 

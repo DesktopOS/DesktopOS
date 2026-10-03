@@ -12,11 +12,13 @@
 #include <abi-bits/fcntl.h>
 #include <abi-bits/seek-whence.h>
 #include <algorithm>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
 #include <base/pageset.h>
 #include <base/process.h>
+#include <base/readiness.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/signal.h>
@@ -112,6 +114,10 @@ struct MemoryDescription {
 // Process-local pipe buffer with its own lock and wait state. Descriptor lookup
 // releases the table lock before waiting, so a blocked pipe leaves other descriptors
 // usable. Stream servers expose pipe ends to child processes.
+//
+// Each end reports its readiness on an event pair (see <base/readiness.h>): `watched` is what
+// poll() waits on, and `owned` sets it. The bits change under `lock` with the state they describe,
+// so they are never behind it.
 struct PipeDescription {
   // The same size ports/zsh/launcher.cpp gives pipeline stages, so pipes from either source buffer
   // the same amount before a writer waits.
@@ -126,6 +132,49 @@ struct PipeDescription {
   size_t readers = 0;
   size_t writers = 0;
 
+  // Indexed by end: zero for the read end and one for the write end, as a descriptor's `writer`.
+  base::Event watched[2];
+  base::Event owned[2];
+  uint32_t published[2] = {0, 0};
+
+  // Creates both ends' events and counts one descriptor on each. Returns an errno.
+  int start() {
+    for (int end = 0; end < 2; ++end) {
+      EventHandle mine;
+      EventHandle theirs;
+      if (auto error = base::eventCreate(&mine, &theirs); error != SystemCallError::kSuccess) {
+        return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
+      }
+      owned[end] = base::Event(mine);
+      watched[end] = base::Event(theirs);
+    }
+
+    std::lock_guard held(lock);
+    readers = 1;
+    writers = 1;
+    publish();
+    return 0;
+  }
+
+  // Sets each end's bits from the state. The lock must be held.
+  void publish() {
+    bool readable = false;
+    bool writable = false;
+
+    uint32_t bits[2] = {0, 0};
+    readiness(false, &readable, &writable);
+    bits[0] = (readable ? base::kReadinessReadable : 0) | (writers ? 0 : base::kReadinessHangup);
+    readiness(true, &readable, &writable);
+    bits[1] = (writable ? base::kReadinessWritable : 0) | (readers ? 0 : base::kReadinessHangup);
+
+    for (int end = 0; end < 2; ++end) {
+      if ((bits[end] != published[end]) && owned[end].valid()) {
+        (void)owned[end].signalPeer(base::kReadinessBits, bits[end]);
+        published[end] = bits[end];
+      }
+    }
+  }
+
   int read(void *into, size_t count, long *transferred) {
     std::unique_lock held(lock);
     changed.wait(held, [this] { return !bytes.empty() || !writers; });
@@ -139,6 +188,7 @@ struct PipeDescription {
 
     if (moved) {
       // Room is available, so a blocked writer can continue.
+      publish();
       changed.notify_all();
     }
 
@@ -175,6 +225,7 @@ struct PipeDescription {
       bytes.insert(bytes.end(), in + done, in + done + moved);
       done += moved;
 
+      publish();
       changed.notify_all();
     }
 
@@ -200,6 +251,7 @@ inline void attachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer
   }
   std::lock_guard held(pipe->lock);
   ++(writer ? pipe->writers : pipe->readers);
+  pipe->publish();
 }
 
 inline void detachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
@@ -213,6 +265,7 @@ inline void detachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer
     if (count) {
       --count;
     }
+    pipe->publish();
   }
 
   // The last writer closing turns a waiting read into end of file, and the last reader closing
@@ -334,7 +387,7 @@ public:
   int setTimes(int directory, const char *path, bool follow, bool updateModified,
                uint64_t modified);
   int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used);
-  int readiness(int descriptor, bool *readable, bool *writable);
+  int readinessEvent(int descriptor, EventHandle *event);
   int streamIndex(int descriptor, int *stream);
   int claimTerminalForeground(int descriptor, ChannelHandle controller);
   int releaseTerminalForeground(int descriptor);
@@ -461,6 +514,11 @@ private:
     // nothing.
     bool asked = false;
     bool terminal = false;
+
+    // The event the service reports readiness on, asked for once. Invalid after asking means the
+    // stream is always ready: the service gave none, or it had already gone.
+    bool readinessAsked = false;
+    base::Event readiness;
   };
 
   Stream streams_[kStandardStreams];
@@ -714,19 +772,17 @@ base::Task windowOfStream(base::Executor &executor, rpc::Stream::Client &stream,
   executor.stop();
 }
 
-base::Task readinessOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                             const base::rpc::Client &transport, bool &readable, bool &writable,
-                             int &error) {
-  auto answered = co_await stream.readinessRequest().send();
+base::Task readinessEventOfStream(base::Executor &executor, rpc::Stream::Client &stream,
+                                  const base::rpc::Client &transport, base::Event &event,
+                                  int &error) {
+  auto answered = co_await stream.readinessEventRequest().send();
   if (!answered.ok()) {
     // A stream that has gone is ready both ways, since the read reporting its end and the failing
-    // write both complete immediately. Returning an error would fail poll(), and a caller polling
-    // around a delay would lose the delay.
-    readable = writable = streamGone(answered.status(), transport);
-    error = readable ? 0 : EIO;
+    // write both complete immediately, so it is answered as one with no event. Returning an error
+    // would fail poll(), and a caller polling around a delay would lose the delay.
+    error = streamGone(answered.status(), transport) ? 0 : EIO;
   } else {
-    readable = answered.results().getReadable();
-    writable = answered.results().getWritable();
+    event = base::Event(answered.handles.event);
     error = 0;
   }
 
@@ -1451,8 +1507,11 @@ int Files::makePipe(int descriptors[2]) {
 
   // Counted only once both ends are placed, so the failure above leaves nothing thinking there is a
   // reader.
-  shared->readers = 1;
-  shared->writers = 1;
+  if (auto error = shared->start()) {
+    close(written);
+    close(read);
+    return error;
+  }
 
   descriptors[0] = read;
   descriptors[1] = written;
@@ -2644,45 +2703,54 @@ int Files::releaseTerminalForeground(int descriptor) {
   return error;
 }
 
-int Files::readiness(int descriptor, bool *readable, bool *writable) {
-  *readable = false;
-  *writable = false;
+int Files::readinessEvent(int descriptor, EventHandle *event) {
+  *event = EventHandle();
+  base::EventRef source;
 
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
-    auto *client = streamFor(stream);
-    auto *transport = transportFor(stream);
-    if (!client || !transport) {
-      return EIO;
+    auto &record = streams_[stream];
+    if (!record.readinessAsked) {
+      auto *client = streamFor(stream);
+      auto *transport = transportFor(stream);
+      if (!client || !transport) {
+        return EIO;
+      }
+
+      int error = EIO;
+      executor_.spawn(
+          readinessEventOfStream(executor_, *client, *transport, record.readiness, error));
+      executor_.run();
+      if (error) {
+        return error;
+      }
+      record.readinessAsked = true;
     }
 
-    int error = EIO;
-    executor_.spawn(readinessOfStream(executor_, *client, *transport, *readable, *writable, error));
-    executor_.run();
-    return error;
+    source = record.readiness;
+  } else {
+    auto *entry = find(descriptor);
+    if (!entry) {
+      return EBADF;
+    }
+
+    if (entry->pipe) {
+      source = entry->pipe->watched[entry->writer ? 1 : 0];
+    } else if (!entry->file && !entry->memory) {
+      return ENOSYS;
+    }
   }
 
-  auto *entry = find(descriptor);
-  if (!entry) {
-    return EBADF;
-  }
-
-  // Pipes are the only descriptors here that can be not ready. Checked without waiting, as poll()
-  // and select() need, under the pipe's own lock.
-  if (entry->pipe) {
-    std::lock_guard held(entry->pipe->lock);
-    entry->pipe->readiness(entry->writer, readable, writable);
+  // Regular files never wait, nor does a stream with no event. End of file counts as readable,
+  // since the read reporting it completes immediately.
+  if (!source.valid()) {
     return 0;
   }
 
-  if (!entry->file && !entry->memory) {
-    return ENOSYS;
+  if (auto error = base::handleDuplicate(source.handle(), base::kReadinessWatchRights, event);
+      error != SystemCallError::kSuccess) {
+    return (error == SystemCallError::kNoMemory) ? ENOMEM : EMFILE;
   }
-
-  // Regular files never wait. End of file counts as readable, since the read reporting it completes
-  // immediately.
-  *readable = true;
-  *writable = true;
   return 0;
 }
 
@@ -2960,9 +3028,9 @@ int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
   std::lock_guard held(tableLock());
   return files().windowSize(descriptor, columns, rows);
 }
-int fileReadiness(int descriptor, bool *readable, bool *writable) {
+int fileReadinessEvent(int descriptor, EventHandle *event) {
   std::lock_guard held(tableLock());
-  return files().readiness(descriptor, readable, writable);
+  return files().readinessEvent(descriptor, event);
 }
 int claimTerminalForeground(int descriptor, ChannelHandle controller) {
   std::lock_guard held(tableLock());
@@ -3004,7 +3072,7 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .setTerminalMode = setTerminalMode,
                                               .windowSize = terminalWindowSize,
                                               .readLink = readLink,
-                                              .readiness = fileReadiness,
+                                              .readinessEvent = fileReadinessEvent,
                                               .streamIndex = fileStreamIndex,
                                               .claimTerminalForeground = claimTerminalForeground,
                                               .releaseTerminalForeground =

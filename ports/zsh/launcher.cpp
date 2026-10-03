@@ -7,6 +7,7 @@
 #include <base/files.h>
 #include <base/handle.h>
 #include <base/process.h>
+#include <base/publisher.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
@@ -168,9 +169,9 @@ public:
     co_return;
   }
 
-  base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(!buffer_.empty() || !writerOpen_);
-    context.results().setWritable((buffer_.size() < kCapacity) && readerOpen_);
+  // Both endpoints watch one state: the reader asks about readable and the writer about writable.
+  base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    context.handles.event = readiness_.subscribe();
     context.reply();
     co_return;
   }
@@ -180,6 +181,7 @@ public:
 
   void closeWriter() {
     writerOpen_ = false;
+    publish();
     while (!writers_.empty()) {
       auto context = std::move(writers_.front());
       writers_.pop_front();
@@ -192,6 +194,7 @@ public:
   void closeReader() {
     readerOpen_ = false;
     buffer_.clear();
+    publish();
     while (!writers_.empty()) {
       auto context = std::move(writers_.front());
       writers_.pop_front();
@@ -213,6 +216,7 @@ private:
     auto moved = std::min(static_cast<size_t>(data.size()), kCapacity - buffer_.size());
     buffer_.insert(buffer_.end(), data.begin(), data.begin() + moved);
     context.results().setWritten(static_cast<uint32_t>(moved));
+    publish();
     context.reply();
   }
 
@@ -223,7 +227,17 @@ private:
       data[index] = buffer_.front();
       buffer_.pop_front();
     }
+    publish();
     context.reply();
+  }
+
+  // Sets the bits before the reply that changed them is sent; see <base/readiness.h>. A closed
+  // reader makes a write return at once, so it counts as writable.
+  void publish() {
+    bool readable = !buffer_.empty() || !writerOpen_;
+    bool writable = (buffer_.size() < kCapacity) || !readerOpen_;
+    readiness_.publish((readable ? base::kReadinessReadable : 0) |
+                       (writable ? base::kReadinessWritable : 0));
   }
 
   void answerReaders() {
@@ -249,6 +263,7 @@ private:
   std::deque<ReadContext> readers_;
   bool writerOpen_ = true;
   bool readerOpen_ = true;
+  base::ReadinessPublisher readiness_{base::kReadinessWritable};
 };
 
 // Serves a shell descriptor to a child as a Stream. Existing inherited streams pass their channels
@@ -310,11 +325,16 @@ public:
     co_return;
   }
 
-  // A file is always ready in both directions: reading and writing are copies to and from its
-  // pages, so there is nothing for poll() to wait on.
-  base::rpc::Handled readiness(ReadinessContext context) override {
-    context.results().setReadable(true);
-    context.results().setWritable(true);
+  // The descriptor's own event, which a pipe has. A file has none and is always ready: reading and
+  // writing are copies to and from its pages, so there is nothing for poll() to wait on.
+  base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
+    EventHandle event;
+    if (const auto *files = base::fileOperations();
+        files && files->readinessEvent && (descriptor_ >= 0)) {
+      (void)files->readinessEvent(descriptor_, &event);
+    }
+
+    context.handles.event = event;
     context.reply();
     co_return;
   }
