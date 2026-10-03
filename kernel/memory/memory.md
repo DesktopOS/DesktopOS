@@ -136,10 +136,17 @@ includes dirty cache pages that are not immediately reclaimable. Warning and
 critical levels have separate entry and exit thresholds to avoid rapid toggling.
 The sweep and fault-time reclamation reevaluate the level.
 
-`systemPressureObject` returns a level-triggered object watched through
-`objectWaitAsync`. Notifications mean the level changed; read `systemMemoryInfo`
-for its current value. Registrations persist across notifications. The object is
-created lazily when first requested.
+`systemPressureObject` returns an edge-triggered object watched through
+`objectWaitAsync`. A packet means the level changed since that binding's last
+packet; read `systemMemoryInfo` after taking it for the current value. Registrations
+persist across notifications, and a binding reports nothing while the level stays
+put. A change while a packet is still queued adds no second packet, since the read
+that follows the queued one sees it; a change after the packet is taken queues a new
+one. Nothing is acknowledged and no state is shared between watchers, so one
+program's read cannot hide a change from another. Bind before the first read: a
+binding reports only later changes. See `Kind::kEdge` in
+[object.h](../include/kernel/object.h). The object is created lazily when first
+requested.
 
 See [compression.md](compression.md) for anonymous-page compression,
 [files.md](../../services/files.md) for cache ownership and pager locking, and
@@ -175,7 +182,9 @@ moves them into the cache, and withdrawing the offer returns them unchanged.
 shortage it checks that the pressure level rose, that a watcher of the pressure object
 was notified, that the level settled afterwards, that the offered pageset was purged
 (each of its pages reading as it was or as zeroes, since a purge can stop partway), and
-that ordinary memory kept its contents.
+that ordinary memory kept its contents. `reportsEachPressureChangeOnce` checks that a
+persistent binding to the pressure object gets one packet per change and none while
+the level stays put.
 
 Fault-time reclaim is not tested. A test allocating against its initial free-page count
 cannot force it, because the background sweep can free enough memory first, so the

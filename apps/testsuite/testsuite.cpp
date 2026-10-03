@@ -832,9 +832,8 @@ static int purgesVolatileUnderPressure() {
   failures += desktop::base::handleClose(offered) != desktop::SystemCallError::kSuccess;
   failures += desktop::base::handleClose(kept) != desktop::SystemCallError::kSuccess;
 
-  // The watcher was notified. The level changed at least twice (up and back down), and a binding to
-  // a level object survives firing, so a packet is waiting whether or not this ran before the
-  // second change.
+  // The watcher was notified. The level changed at least twice (up and back down), and the packet
+  // for the first change stays queued until taken, so one is waiting whatever happened after it.
   desktop::PortPacket moved{};
   size_t delivered = 1;
   if (auto told = desktop::base::portWait(port, &moved, &delivered, 0);
@@ -855,6 +854,106 @@ static int purgesVolatileUnderPressure() {
       static_cast<unsigned long long>(before.cachedPages), survivors, kCachePages, sweeps,
       static_cast<int>(highest));
 
+  return failures;
+}
+
+// A persistent pressure binding gets one packet per change and none while the level stays put.
+//
+// Both changes are made by systemSimulateShortage, which reevaluates the level before returning, so
+// each packet is already queued when the call returns and nothing here waits on the sweep to move
+// the level. The timed waits span more than a sweep, which reevaluates without changing anything.
+static int reportsEachPressureChangeOnce() {
+  constexpr uintptr_t kPressureKey = 0x9e56;
+  constexpr int64_t kLongerThanASweep = 400 * 1000;
+  int failures = 0;
+
+  desktop::PressureHandle pressure;
+  desktop::PortHandle port;
+  auto watching = desktop::base::systemPressureObject(&pressure);
+  if (watching == desktop::SystemCallError::kSuccess) {
+    watching = desktop::base::portCreate(&port);
+  }
+  if (watching == desktop::SystemCallError::kSuccess) {
+    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey, 0);
+  }
+  if (watching != desktop::SystemCallError::kSuccess) {
+    debugf("  watching memory pressure failed with %ld.\n", static_cast<long>(watching));
+    return 1;
+  }
+
+  // Counts the packets a wait of `timeout` finds, taking one at a time so each is a separate
+  // dequeue and rearm.
+  auto packets = [&](int64_t timeout) {
+    int found = 0;
+    for (;;) {
+      desktop::PortPacket packet{};
+      size_t delivered = 1;
+      auto told = desktop::base::portWait(port, &packet, &delivered, found ? 0 : timeout);
+      if (told != desktop::SystemCallError::kSuccess) {
+        failures += told != desktop::SystemCallError::kNotReady;
+        return found;
+      }
+
+      failures += packet.key != kPressureKey;
+
+      // A busy loop would never stop; this is far past any real count.
+      if (++found > 16) {
+        return found;
+      }
+    }
+  };
+
+  auto level = [] {
+    desktop::SystemMemoryInfo info = {};
+    desktop::base::systemMemoryInfo(&info);
+    return info;
+  };
+
+  auto before = level();
+  if (before.pressure != desktop::MemoryPressure::kNormal) {
+    debugf("  pressure was %d before the test.\n", static_cast<int>(before.pressure));
+    ++failures;
+  }
+
+  // Earlier tests have changed the level, which must not leave a new binding owed a packet.
+  if (auto stale = packets(kLongerThanASweep)) {
+    debugf("  %d packet(s) arrived while the level stayed put.\n", stale);
+    ++failures;
+  }
+
+  // Everything the level counts as available, as in purgesVolatileUnderPressure.
+  auto shortage = before.freePages + before.cachedPages;
+  uint64_t restored = 0;
+  if (desktop::base::systemSimulateShortage(shortage, &restored) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  simulating a shortage failed.\n");
+    return failures + 1;
+  }
+
+  auto rose = packets(0);
+  auto during = level();
+  failures += during.pressure == desktop::MemoryPressure::kNormal;
+
+  // Read after the packet, which is what a watcher does; a busy loop shows up here.
+  auto rearmed = packets(0);
+
+  uint64_t pretended = 0;
+  failures +=
+      desktop::base::systemSimulateShortage(0, &pretended) != desktop::SystemCallError::kSuccess;
+  auto fell = packets(0);
+  auto after = level();
+  failures += after.pressure != desktop::MemoryPressure::kNormal;
+  auto settled = packets(kLongerThanASweep);
+
+  if ((rose != 1) || (rearmed != 0) || (fell != 1) || (settled != 0)) {
+    debugf("  packets: %d on rising, %d after reading, %d on falling, %d once settled; expected 1, "
+           "0, 1, 0.\n",
+           rose, rearmed, fell, settled);
+    ++failures;
+  }
+
+  failures += desktop::base::handleClose(port) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pressure) != desktop::SystemCallError::kSuccess;
   return failures;
 }
 
@@ -18665,6 +18764,10 @@ int main(int argc, char *argv[], char *[]) {
   // allow for either. Neither takes memory from anything else: one simulates a shortage and the
   // other limits a process of its own.
   if (auto result = runTest("purgesVolatileUnderPressure", purgesVolatileUnderPressure)) {
+    return result;
+  }
+
+  if (auto result = runTest("reportsEachPressureChangeOnce", reportsEachPressureChangeOnce)) {
     return result;
   }
 

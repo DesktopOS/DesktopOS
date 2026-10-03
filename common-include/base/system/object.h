@@ -20,9 +20,10 @@ namespace desktop::base {
 //
 // Broadcast sources (such as terminated processes) complete the binding after one packet.
 // Counting sources retain it and report while their count is nonzero, without consuming it.
-// Level sources retain it across state-change notifications. Events retain it and report while a
-// masked bit is set. Already-ready objects notify
-// immediately. Counting notifications may be stale by delivery; drain the source until empty.
+// Edge sources (the memory pressure object) retain it and report once per change made since the
+// binding's last packet was taken, and never just for being bound. Events retain it and report
+// while a masked bit is set. Other already-ready objects notify immediately. Counting notifications
+// may be stale by delivery; drain the source until empty.
 //
 // Closing or transferring the watched handle, or ending its process, cancels the binding
 // and produces a final kCanceled packet so the caller can release state associated with key.

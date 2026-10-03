@@ -92,14 +92,13 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
     return;
   }
 
-  // A level object wakes every waiter and keeps its watchers: what changed is a state, which nobody
-  // consumes, so the next change has the same watchers to notify.
-  if (kind_ == Kind::kLevel) {
+  // An edge object wakes every waiter and offers every watcher a packet, keeping its watchers for
+  // the next change. Its signal stays zero, so nothing reports this change again.
+  if (kind_ == Kind::kEdge) {
     if (count != 1) {
       throw InvalidParameterException();
     }
 
-    signal_ = 1;
     wake(INT_MAX, pending);
     return;
   }
@@ -122,7 +121,7 @@ void Object::signalLocked(int count, int maxCount, Notifications &pending) {
 
 // Object lock must already be held when calling this function!
 bool Object::isSignalledLocked() const {
-  if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel || kind_ == Kind::kBits) {
+  if (kind_ == Kind::kBroadcast || kind_ == Kind::kEdge || kind_ == Kind::kBits) {
     return signal_ != 0;
   }
 
@@ -144,7 +143,7 @@ uint64_t Object::signalCountLocked() const {
     return static_cast<uint32_t>(signal_);
   }
 
-  if (kind_ == Kind::kBroadcast || kind_ == Kind::kLevel) {
+  if (kind_ == Kind::kBroadcast || kind_ == Kind::kEdge) {
     return 1;
   }
 
@@ -199,7 +198,7 @@ uint32_t Object::bits() {
 }
 
 void Object::unsignal() {
-  if (kind_ != Kind::kBroadcast && kind_ != Kind::kLevel) {
+  if (kind_ != Kind::kBroadcast) {
     throw InvalidOperationException();
   }
 
@@ -260,7 +259,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     Spinlock::Region lock(objects[i]->lock_);
 
     bool signalled;
-    if (objects[i]->kind_ == Kind::kBroadcast || objects[i]->kind_ == Kind::kLevel) {
+    if (objects[i]->kind_ == Kind::kBroadcast || objects[i]->kind_ == Kind::kEdge) {
       // Read, not taken, so this wait leaves the state as it found it for other waiters.
       signalled = objects[i]->signal_ != 0;
     } else {
@@ -428,8 +427,9 @@ void Object::wake(int count, Notifications &pending) {
 
   // Waiters above have taken what they were given, so watchers only see what is left. If a counting
   // object gave everything to blocked threads, there is nothing to report, so no watcher tells a
-  // port about a message another thread already received.
-  if (observers_.empty() || !isSignalledLocked()) {
+  // port about a message another thread already received. An edge object is never left signalled,
+  // but every wake is a change its watchers are owed.
+  if (observers_.empty() || ((kind_ != Kind::kEdge) && !isSignalledLocked())) {
     return;
   }
 
@@ -438,7 +438,8 @@ void Object::wake(int count, Notifications &pending) {
 
     // A broadcast object's binding is finished after one packet: becoming signalled is the whole
     // event. A counting object is level-triggered and its binding outlives the packet: the packet
-    // means the count was nonzero, and the consumer drains until nothing is left.
+    // means the count was nonzero, and the consumer drains until nothing is left. An edge object's
+    // binding also outlives the packet, which reports this change and is not offered again.
     if (kind_ == Kind::kBroadcast) {
       itr = observers_.erase(itr);
 

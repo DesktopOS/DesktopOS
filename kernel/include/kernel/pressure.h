@@ -22,8 +22,8 @@ using PressureRef = boost::intrusive_ptr<Pressure>;
 //
 // It carries no level itself. It signals that the level changed, and systemMemoryInfo reports the
 // level, so a watcher woken late reads the current state rather than a backlog. That is also why it
-// is a level object rather than a counting one: nothing consumes a change, and every watcher sees
-// each one.
+// is an edge object rather than a counting one: nothing consumes a change, and every watcher sees
+// each one, as at most one packet until it takes the one it has.
 class Pressure : public Object {
 public:
   using Rights = PressureRights;
@@ -42,6 +42,6 @@ public:
   static void moved();
 
 private:
-  Pressure() : Object(Kind::kLevel) {}
+  Pressure() : Object(Kind::kEdge) {}
 };
 } // namespace desktop::kernel

@@ -132,14 +132,23 @@ protected:
     // packets, a semaphore.
     kCounting,
 
-    // A state that changes and is read rather than consumed. Every waiter and watcher is notified
-    // at each change; a packet means only "this changed", and the new state must be read elsewhere.
+    // A change to a state that is read rather than consumed. Each signal wakes the threads waiting
+    // at that moment and offers each watcher one packet, but leaves nothing set: a wait started
+    // afterwards blocks until the next change, and a watcher's binding reports again only after
+    // another one. A packet therefore means "this changed since the last packet", and the new
+    // state must be read elsewhere, after taking the packet.
+    //
+    // The binding's own claim is the per-watcher record. A change while a packet is still queued
+    // adds nothing, since the reader has not yet read; a change after the packet was taken offers a
+    // new one. No flag is shared between watchers, so no watcher's read can hide a change from
+    // another, and none has to acknowledge anything.
     //
     // Neither of the other kinds fits. A broadcast is signalled once and its registrations finish
     // with the first packet, so a watcher would have to re-register for every change. A counting
     // object counts arrivals, and nothing drains a state, so the count would grow forever and mean
-    // nothing.
-    kLevel,
+    // nothing. Staying signalled after a change would make every rearm report again, so a watcher
+    // would spin.
+    kEdge,
 
     // A set of independent signal bits, each set and cleared explicitly. A watcher names the bits
     // it
@@ -176,8 +185,7 @@ protected:
   // The bits of a kBits object.
   uint32_t bits();
 
-  // Clears a broadcast or level object's flag. Clearing a level after reading it means no watcher
-  // is owed a packet for it.
+  // Clears a broadcast object's flag.
   void unsignal();
 
   // Takes up to max of the signal count and returns how many it took: a wait with no timeout for

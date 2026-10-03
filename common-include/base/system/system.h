@@ -171,8 +171,12 @@ SystemCall SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info);
 
 // Returns a handle to the memory pressure object, which objectWaitAsync can watch.
 //
-// Every caller gets the same object. A notification means the level changed, not what it changed
-// to; read the level with systemMemoryInfo, so a watcher woken late sees the current state.
+// Every caller gets the same object. A notification means the level changed since the binding's
+// last packet, not what it changed to; read the level with systemMemoryInfo after taking the
+// packet, so a watcher woken late sees the current state. A binding persists across packets and
+// reports nothing while the level stays put. Bind before the first read: a binding reports only
+// changes made after it, and a change between binding and reading costs one packet that reads the
+// same level, not a missed change.
 //
 // Unprivileged, like systemMemoryInfo: a program willing to free memory under pressure should not
 // need a right to be told.
