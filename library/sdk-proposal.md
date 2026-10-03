@@ -1,18 +1,14 @@
-# Proposal: an SDK and app bundles for third-party software
+# Proposal: an SDK for third-party software
 
-Status: proposed; nothing here is implemented. Doom is built in this tree today, as
+Status: proposed; the SDK and the ports repository are not implemented. Application
+bundles, which this proposal's ports are installed as, are implemented and described
+in [loader.md](loader.md#application-bundles). Doom is built in this tree today, as
 described in [ports/doom/README.md](../ports/doom/README.md).
 
 Software that is not part of the OS, starting with Doom, should be built outside this
-repository and run without being on the sealed system volume. That takes two
-boundaries the tree does not have yet:
-
-- **An SDK**: headers, libraries and a compiler driver exported by an OS build, so
-  another tree can produce DesktopOS binaries without being part of this tree's
-  `meson.build`.
-- **App bundles**: self-contained directories outside `/Desktop` that the Loader runs
-  programs from, kept under `/User/Apps` on the user volume or carried on any other
-  volume.
+repository and installed as a bundle on the user volume. That needs an **SDK**:
+headers, libraries and a compiler driver exported by an OS build, so another tree can
+produce DesktopOS binaries without being part of this tree's `meson.build`.
 
 Third-party ports then live in a separate repository that consumes the SDK. Everything
 in this repository, including `ports/`, remains part of the OS.
@@ -22,9 +18,9 @@ it came from exports; a change to the OS that breaks a port is fixed in the port
 
 ## Current behavior
 
-**Building.** Meson never links. Every program is an archive linked by a custom target
-running [link-and-split.py](../tools/link-and-split.py), because clang's bare-metal
-driver on macOS delegates linking to the host's Mach-O toolchain (see
+Meson never links. Every program is an archive linked by a custom target running
+[link-and-split.py](../tools/link-and-split.py), because clang's bare-metal driver on
+macOS delegates linking to the host's Mach-O toolchain (see
 [cross/aarch64-elf.ini](../cross/aarch64-elf.ini)). The compile flags (`user_flags`,
 `user_program_flags`, `user_cxx_flags`, `user_include`) and the link order (schema
 archives, `libbase-dynamic`, the program's libraries, `libbase-cpp.so`, `libc++.so`,
@@ -32,72 +28,24 @@ archives, `libbase-dynamic`, the program's libraries, `libbase-cpp.so`, `libc++.
 [meson.build](../meson.build). A program can only be built by being added there, as
 [apps/meson.build](../apps/meson.build) adds Doom.
 
-**Running.** [The Loader](loader.md) resolves a bare name under `/Desktop/Apps`
-(`/Desktop/Services` for a service) once the system volume is active. An absolute path
-also works, and its install is found lexically: `<root>/Apps/<name>` takes its
-libraries from `<root>/Libraries`, and the launch fails if that directory is missing. A
-program launched from outside `/Desktop/Apps` and `/Desktop/Services` gets its full path
-as its application identity. Library directories are mapped once and cached for the
-life of the Loader, which is safe only because `/Desktop` is sealed.
+## Bundles
 
-**User volume.** `/User` links to the writable user volume, with `/Home` in its
-`Home` directory (see [storage.md](../services/storage.md#the-system-and-user-volumes)).
-How its contents are meant to override the system's is in
-[the user volume proposal](../services/user-volume-proposal.md); this one covers
-bundles and the SDK.
-
-## App bundles
-
-A bundle is a directory outside `/Desktop` holding one application and everything it
-needs beyond the system:
-
-```
-/User/Apps/Doom/              the bundle
-/User/Apps/Doom/Doom          its main executable, named after the bundle
-/User/Apps/Doom/Libraries/    its private libraries, optional
-```
-
-Bundles do not reach into each other. A library two bundles need is carried by both.
-The bundle is also the unit that is installed, moved and deleted, and the natural home
-for a manifest once application identity and sandboxing are designed. Until then the
-naming convention above stands in for one. Bundles are relocatable, so the same
+A bundle is the unit that is installed, moved and deleted, and the natural home for a
+manifest once application identity and sandboxing are designed. Until then, naming the
+program after its directory stands in for one. Bundles are relocatable, so the same
 directory runs as `/User/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
 
-### Loader changes
-
-1. **Bundle library scope.** A program outside `/Desktop` resolves `DT_NEEDED` against
-   `Libraries/` beside the program first, then `/Desktop/Libraries`. A soname found in
-   both binds to the bundle's copy for every object in that process, including system
-   libraries, and the Loader logs the shadowed file. That is how a patched system
-   library is tried with one application. Without ABI stability it is also how a
-   stale one breaks that application, which is why the ports tooling refuses it by
-   default. A missing `Libraries/` is an empty one. The system install keeps its own
-   `Apps`/`Libraries` layout, and a system program's scope never includes a bundle.
-   The Loader currently hands a launch one library `Source`, so this needs a chained
-   source.
-1. **No caching for bundles.** Only sealed library directories are cached. A bundle's
-   are walked and mapped per launch, so a library replaced between launches is seen. A
-   watch-invalidated cache can follow if the cost is measured to matter.
-2. **Bare names check `/User/Apps` first.** A bare application name resolves to
-   `/User/Apps/<name>/<name>` if that exists, then to `/Desktop/Apps/<name>`. A bundle
-   can therefore replace a system application by name, as the user volume proposal
-   intends; `/Desktop/Apps/<name>` still reaches the system one. Services are not
-   resolved from bundles until the user volume proposal's service phase.
-
-The shell bar's launch field uses the Loader's bare-name lookup and needs no change of
-its own. zsh searches `PATH` itself and skips directories, so bundles are launched from
-zsh by absolute path. A per-bundle `PATH` entry or a generated view of main executables
-can follow if that proves inconvenient.
+zsh searches `PATH` itself and skips directories, so bundles are launched from zsh by
+absolute path. A per-bundle `PATH` entry or a generated view of main executables can
+follow if that proves inconvenient.
 
 ### Limitations to keep in mind
 
-- **Replacing files under a running program.** Opens of an inode share one pageset,
-  and removing a file releases its storage (see
-  [services/files.md](../services/files.md#removal-and-limitations)). Overwriting or
-  deleting a bundle's executable or library while a process maps it changes or removes
-  that process's pages. Until desktopfs supports open-file lifetime, updating a bundle
-  means quitting what runs from it first. This is the gap to close before any installer
-  or updater exists.
+- **Replacing files under a running program.** Overwriting or deleting a bundle's
+  program or library while a process maps it changes or removes that process's pages
+  (see [loader.md](loader.md#application-bundles)). Until desktopfs supports open-file
+  lifetime, updating a bundle means quitting what runs from it first. This is the gap
+  to close before any installer or updater exists.
 - **Removing the medium.** Removal detaches pager-backed mappings, so a program run
   from a stick faults when the stick goes. The Loader should end sessions whose images
   came from a withdrawn volume, so that the failure is a clean exit rather than an
@@ -171,11 +119,10 @@ in `desktop-sdk.json`, reusing [check-toolchain.py](../tools/check-toolchain.py)
 ### Keeping it honest in this tree
 
 The ports repository is not part of this tree's test suite, so the SDK needs an
-in-tree consumer. A small fixture bundle, a C++ program using `libui` and Skia with a
-private shared library of its own, is built during `ninja` by invoking the SDK's driver
-and cross file, not Meson's program rules. The test build places it on the user volume
-under `Apps/`, and the suite launches it by bare name. That covers the driver,
-pkg-config files, bare-name lookup and the bundle library scope in one test.
+in-tree consumer. The suite's bundle fixture (`BundleFixture` and
+`libbundlefixture.so`, in [apps/testsuite/bundle.cpp](../apps/testsuite/bundle.cpp))
+would be built by invoking the SDK's driver and cross file rather than Meson's program
+rules, with a C++ program using `libui` and Skia added beside it.
 
 ## The ports repository
 
@@ -218,15 +165,12 @@ Each port's README records the OS commit it last built and ran against.
 
 Each phase is tested and committed separately.
 
-1. **App bundles.** The Loader's bundle library scope, uncached bundle libraries and
-   the bare-name fallback. Tested with an in-tree program and private library placed
-   as a bundle under `Apps/` on the test user volume.
-2. **The SDK.** `ninja sdk`, the driver, cross files and pkg-config files. The phase 1
+1. **The SDK.** `ninja sdk`, the driver, cross files and pkg-config files. The bundle
    fixture is rebuilt through the SDK instead of Meson's program rules.
-3. **The ports repository and Doom.** Create the repository, move DoomGeneric, the
+2. **The ports repository and Doom.** Create the repository, move DoomGeneric, the
    adapter in `apps/doom` and the overlay changes as patches, and delete `apps/doom`,
    `ports/doom`, `tools/doom-port.py` and the `external/doomgeneric` submodule here.
-4. **Ending sessions on media removal.** Independent of the others.
+3. **Ending sessions on media removal.** Independent of the others.
 
 Open-file lifetime in desktopfs, deduplication, application manifests and identity are
 outside this proposal.

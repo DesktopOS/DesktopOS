@@ -197,9 +197,11 @@ sealed system. `/User` links to its mount point under `/Volumes`, and `/Home`
 links to `/User/Home`, a directory the VFS creates if absent. User settings are
 under `/User/Settings` (see [library/settings.md](../library/settings.md)), and
 fonts in `/User/Fonts` replace or add to the system's (see
-[library/font/README.md](../library/font/README.md#where-fonts-are-found)). How
-applications and later services on it are meant to combine with the system's is
-proposed in [user-volume-proposal.md](user-volume-proposal.md).
+[library/font/README.md](../library/font/README.md#where-fonts-are-found)), as
+application bundles in `/User/Apps` do (see
+[library/loader.md](../library/loader.md#application-bundles)). How services and
+drivers on it are meant to combine with the system's is proposed in
+[user-volume-proposal.md](user-volume-proposal.md).
 
 The user volume is named by identity, a volume's format-qualified UUID or
 serial. The build names its own data volume as `userVolume` in the read-only

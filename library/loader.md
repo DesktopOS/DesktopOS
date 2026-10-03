@@ -10,12 +10,46 @@ in [the user-runtime proposal](../kernel/user-runtime-proposal.md).
 The boot archive supplies services needed to mount the system volume. After the
 installed catalog is available, applications and services are resolved through the
 namespace under `/Desktop/Apps` and `/Desktop/Services`, with shared libraries in
-`/Desktop/Libraries`. An absolute path names a program anywhere in the namespace;
-`<root>/Apps/<name>` takes its libraries from `<root>/Libraries`. Archive and namespace
-sources both provide pagesets and file windows to the same image-placement code.
+`/Desktop/Libraries`. An absolute path names a program anywhere in the namespace.
+Archive and namespace sources both provide pagesets and file windows to the same
+image-placement code.
 
-Running third-party programs from writable volumes is proposed in
-[sdk-proposal.md](sdk-proposal.md).
+## Application bundles
+
+A program outside `/Desktop` is in a **bundle**: a directory holding the program and,
+optionally, a `Libraries` directory of its own. Bundles do not use each other's
+libraries.
+
+```
+/User/Apps/Doom/              the bundle
+/User/Apps/Doom/Doom          its program, named after the bundle
+/User/Apps/Doom/Libraries/    its private libraries, optional
+```
+
+- **Bare names.** An application name resolves to `/User/Apps/<name>/<name>` if that
+  is there, then to `/Desktop/Apps/<name>`, so a bundle on the
+  [user volume](../services/storage.md#the-system-and-user-volumes) replaces a system
+  application of the same name. A candidate that is missing moves on to the next; one
+  that is there but cannot start fails the launch. `/Desktop/Apps/<name>` always
+  reaches the system's. Services resolve only from `/Desktop/Services`.
+- **Library scope.** A bundle's program resolves each `DT_NEEDED`, and each later
+  `dlopen` by soname, in the bundle's `Libraries` first and then `/Desktop/Libraries`.
+  A soname in both binds to the bundle's copy for every object in the process,
+  system libraries included, and the Loader logs it at info level. A missing
+  `Libraries` directory is an empty one. A program under `/Desktop` never sees a
+  bundle's libraries.
+- **No caching.** `/Desktop/Libraries` is walked and mapped once, since the sealed
+  volume cannot change. A bundle's `Libraries` is walked and mapped at each launch,
+  so a replaced library is used by the next launch.
+- **Identity.** A program launched from outside `/Desktop/Apps` and
+  `/Desktop/Services` is identified by its full path (see
+  [workspaces.md](../services/workspaces.md)).
+
+Bundles share the limits of any file on a writable volume: a bundle's program and
+libraries are mapped, not copied, so replacing or deleting them while a process runs
+changes or removes that process's pages, and removing the volume revokes them (see
+[files.md](../services/files.md#removal-and-limitations)). How bundles are built
+outside this tree is proposed in [sdk-proposal.md](sdk-proposal.md).
 
 ## Image placement and relocation
 

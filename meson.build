@@ -897,6 +897,67 @@ test_tls_rejected_library = custom_target(
   ],
 )
 
+#############################################################
+# The application bundle fixture
+#
+# One soname, libbundlefixture.so, built twice: the system's copy answers 1 and
+# the copy in the test bundle on the user volume answers 42. BundleFixture, in
+# apps/meson.build, links against it and exits with the answer, so the suite
+# can tell which copy the Loader bound. Test builds only. See
+# apps/testsuite/bundle.cpp.
+#############################################################
+
+bundle_fixture_libraries = {}
+if testing
+  foreach variant, answer : {'system': '1', 'bundled': '42'}
+    bundle_fixture_object = static_library(
+      'bundlefixture-' + variant,
+      files('apps/testsuite/bundle_library.cpp'),
+      cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags + [
+        '-DBUNDLE_FIXTURE_ANSWER=' + answer,
+      ],
+      pic: true,
+    )
+
+    bundle_fixture_libraries += {
+      variant: custom_target(
+        'libbundlefixture-' + variant + '.so',
+        output: ['libbundlefixture-' + variant + '.so', 'libbundlefixture-' + variant + '.so.dbg'],
+        input: [bundle_fixture_object, base_shared_library[0]],
+        build_by_default: true,
+        command: [
+          link_tool,
+          '--ld',
+          cross_tools['ld'],
+          '--objcopy',
+          cross_tools['objcopy'],
+          '--output',
+          '@OUTPUT0@',
+          '--debug-output',
+          '@OUTPUT1@',
+          '--style',
+          'shared',
+          '--',
+          '-shared',
+          '-soname',
+          'libbundlefixture.so',
+          '--no-undefined',
+          '--whole-archive',
+          '@INPUT0@',
+          '--no-whole-archive',
+          '@INPUT1@',
+          '-z',
+          'max-page-size=0x1000',
+          '--eh-frame-hdr',
+        ],
+      ),
+    }
+  endforeach
+
+  user_libraries += {'bundlefixture': bundle_fixture_libraries['system'][0]}
+  user_library_schemas += {'bundlefixture': []}
+endif
+
 # The link address: page-aligned, well above zero so null dereferences fault, and in the lower half.
 #
 # Given as the image base rather than .text's address, so it describes the whole image. Specifying
@@ -1182,6 +1243,11 @@ system_libraries = {
   'libui.so': ui_shared_library[0],
   'libsettings.so': settings_shared_library[0],
 }
+
+if testing
+  system_libraries += {'libbundlefixture.so': bundle_fixture_libraries['system'][0]}
+endif
+
 if mesa_radv
   system_libraries += {
     'libvulkan_radeon.so': mesa_icds[3],
@@ -1569,13 +1635,33 @@ boot_disk = custom_target(
 
 
 # Writable Data volume, the user volume named by system.boot.userVolume. Seed the user's .zshrc
-# in its Home directory when creating the image, plus a file for write tests.
+# in its Home directory when creating the image, plus a file for write tests and, in test builds,
+# the bundles below.
+
+# Test builds place two bundles of BundleFixture: one carrying its own libbundlefixture.so, and one
+# with no Libraries directory, which binds against the system's.
+data_bundle_entries = []
+data_bundle_inputs = []
+if testing
+  data_bundle_entries = [
+    '--entry',
+    '/Apps/BundleFixture/BundleFixture',
+    program_bin_map['BundleFixture'],
+    '--entry',
+    '/Apps/BundleFixture/Libraries/libbundlefixture.so',
+    bundle_fixture_libraries['bundled'][0],
+    '--entry',
+    '/Apps/BundleBare/BundleBare',
+    program_bin_map['BundleFixture'],
+  ]
+  data_bundle_inputs = [program_bin_map['BundleFixture'], bundle_fixture_libraries['bundled'][0]]
+endif
 
 data_image = custom_target(
   'Data.img',
   output: 'Data.img',
   depend_files: mkdisk_source,
-  input: zsh_default_zshrc,
+  input: [zsh_default_zshrc] + data_bundle_inputs,
   command: [
     mkdesktopfs_tool,
     '--output',
@@ -1592,7 +1678,7 @@ data_image = custom_target(
     '--fixture',
     '/Fixture.txt',
     '8',
-  ],
+  ] + data_bundle_entries,
   build_by_default: true,
 )
 

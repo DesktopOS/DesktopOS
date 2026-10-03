@@ -7036,6 +7036,57 @@ static int useUserFonts() {
   return failures;
 }
 
+// Application bundles on the user volume. The same BundleFixture image is installed in the system
+// and in two bundles, and exits with what its libbundlefixture.so answers: 1 from the system's
+// copy, 42 from the copy in the BundleFixture bundle. So the exit code says which bundle the Loader
+// chose for a bare name, and which libraries it bound. See library/sdk-proposal.md.
+static int useBundles() {
+  int failures = 0;
+
+  auto expect = [&](const std::vector<std::string> &command, long wanted, const char *what) {
+    long code = -1;
+    (void)runToybox(command, code, failures);
+    if (code != wanted) {
+      desktop::base::logError("  %s: %s exited %ld, wanted %ld.", what, command[0].c_str(), code,
+                              wanted);
+      ++failures;
+    }
+  };
+
+  expect({"BundleFixture"}, 42, "a bare name prefers the user volume's bundle and its library");
+  expect({"/User/Apps/BundleFixture/BundleFixture"}, 42, "a bundle launched by path");
+  expect({"/Desktop/Apps/BundleFixture"}, 1, "a system program never sees a bundle's library");
+  expect({"BundleBare"}, 1, "a bundle with no Libraries directory binds the system's");
+
+  // Bundle libraries are read at each launch, not kept: replacing the bundle's copy with the
+  // system's changes the next launch's answer. Put back afterwards, since the volume keeps writes.
+  constexpr const char *kBundled = "/User/Apps/BundleFixture/Libraries/libbundlefixture.so";
+  auto read = [](const char *path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+  };
+  auto write = [](const char *path, const std::string &bytes) {
+    std::ofstream out(path, std::ios::binary | std::ios::trunc);
+    out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+    return bool(out.flush());
+  };
+
+  const auto bundled = read(kBundled);
+  const auto system = read("/Desktop/Libraries/libbundlefixture.so");
+  if (bundled.empty() || system.empty() || !write(kBundled, system)) {
+    desktop::base::logError("  the bundle's library could not be replaced.");
+    return failures + 1;
+  }
+  expect({"BundleFixture"}, 1, "a replaced bundle library is read again");
+  if (!write(kBundled, bundled)) {
+    desktop::base::logError("  the bundle's library could not be put back.");
+    ++failures;
+  }
+  expect({"BundleFixture"}, 42, "the bundle's library put back");
+
+  return failures;
+}
+
 // Ends a run that has stopped waiting for the keyboard.
 //
 // A pager that cannot reach the terminal reads end of file instead of a keypress, and upstream's
@@ -18746,6 +18797,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUserFonts", useUserFonts)) {
+    return result;
+  }
+
+  if (auto result = runTest("useBundles", useBundles)) {
     return result;
   }
 

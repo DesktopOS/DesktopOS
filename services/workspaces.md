@@ -53,8 +53,8 @@ where, and a stack may be given a name.
 - **Floating is a toggle, not a role.** Moving between the tree and the floating layer is a new
   `configure`, which clients already handle. `panel` and `overlay` stay fixed at creation, and
   `overlay` goes back to meaning menus and popups only.
-- **Application identity comes from the Loader**, as the `/Desktop/Apps` name it launched, never
-  from the client, so a program cannot take another's place or session. Per-instance context, such
+- **Application identity comes from the Loader**, as the `/Desktop/Apps` name it launched or the
+  full path of anything else, such as a bundle, never from the client, so a program cannot take another's place or session. Per-instance context, such
   as a project directory, may come from the client, since it only refines placement within its own
   application.
 - **Window management stays in the compositor process.** A separate window manager would add a

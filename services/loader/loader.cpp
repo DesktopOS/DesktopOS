@@ -62,6 +62,14 @@ using desktop::SystemCallError;
 
 constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
+
+// The system install, whose programs use only its own libraries. A program anywhere else is in a
+// bundle; see library/sdk-proposal.md.
+constexpr std::string_view kSystemRoot = "/Desktop/";
+
+// Where application bundles on the user volume are, searched before kAppsDirectory for a bare name:
+// /User/Apps/<name>/<name>. See services/user-volume-proposal.md.
+constexpr std::string_view kUserAppsDirectory = "/User/Apps";
 constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packages";
 constexpr std::string_view kBootConfiguration = desktop::settings::archived::kBootDomain;
 
@@ -88,8 +96,8 @@ constexpr const char *kLoggerService = "logger";
 // services/output.md.
 constexpr std::string_view kConsoleService = "console";
 
-// The name of an install's libraries directory: the last component of kLibrariesDirectory, used to
-// build namespace paths.
+// The name of a bundle's private libraries directory, beside its program. The same name as the
+// last component of kLibrariesDirectory.
 constexpr std::string_view kLibrariesName = "Libraries";
 
 constexpr size_t kPageSize = 0x1000;
@@ -353,6 +361,39 @@ private:
   std::vector<std::unique_ptr<MappedImage>> files_;
 };
 
+// A bundle's private libraries ahead of the system's: the source for a program outside /Desktop.
+//
+// A soname in both binds to the bundle's copy, for every object in the process, system libraries
+// included, since a process has one copy of each name. That is how a patched system library is
+// tried with one application; it is also how a stale one breaks that application, so it is logged.
+// A bundle with no Libraries directory has no source of its own and finds everything in the
+// system's.
+class BundleSource : public loader::Source {
+public:
+  BundleSource(std::shared_ptr<const loader::Source> bundle,
+               std::shared_ptr<const loader::Source> system, std::string where)
+      : bundle_(std::move(bundle)), system_(std::move(system)), where_(std::move(where)) {}
+
+  bool find(const std::string &name, loader::Located &into) const override {
+    if (bundle_ && bundle_->find(name, into)) {
+      if (loader::Located shadowed; system_->find(name, shadowed)) {
+        desktop::base::logInfo("%s/%s is used in place of the system's.", bundle_->describe(),
+                               name.c_str());
+      }
+      return true;
+    }
+
+    return system_->find(name, into);
+  }
+
+  const char *describe() const override { return where_.c_str(); }
+
+private:
+  std::shared_ptr<const loader::Source> bundle_;
+  std::shared_ptr<const loader::Source> system_;
+  std::string where_;
+};
+
 desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
                                     desktop::ChannelHandle channel, MappedImage &into) {
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::File::kInterfaceId);
@@ -463,8 +504,9 @@ struct Launched {
   // from the archive, whose mapping is permanent.
   std::unique_ptr<MappedImage> program;
 
-  // Where further objects come from, shared by every process from the same install. Declared before
-  // the graph so it outlives what points into it.
+  // Where further objects come from: the system's libraries, shared by every process, behind a
+  // bundle's own for a program in one. Declared before the graph so it outlives what points into
+  // it.
   std::shared_ptr<const loader::Source> libraries;
 
   // Files openObject was given a path to, which are outside that directory and mapped individually.
@@ -1181,30 +1223,15 @@ public:
 
   // Starts a program from the namespace: the normal path once the system volume is mounted. The
   // archive supplies only what is needed before then.
+  //
+  // The first of `candidates` that exists is started; one that is missing moves on to the next, and
+  // one that is there but cannot be started fails the launch rather than quietly running the next.
+  // That is how a bare name prefers a bundle on the user volume to the system's program.
   desktop::base::Async<Session *>
-  startFromNamespace(const std::string &path, bool asService = false,
+  startFromNamespace(std::vector<std::string> candidates, bool asService = false,
                      desktop::SystemRights systemRights = desktop::SystemRights::kNone,
                      Streams streams = {}, std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
-    // The program's install is its path minus the program name and its directory, so
-    // /Desktop/Apps/Hello has its libraries in /Desktop/Libraries, the same layout the archive
-    // uses.
-    auto lastSlash = path.rfind('/');
-    if (!lastSlash || (lastSlash == std::string::npos)) {
-      desktop::base::logWarning("%s does not name a program inside a directory.", path.c_str());
-      co_return nullptr;
-    }
-
-    auto name = path.substr(lastSlash + 1);
-    auto directory = path.substr(0, lastSlash);
-    auto install = directory.rfind('/');
-    if (install == std::string::npos) {
-      desktop::base::logWarning("%s does not name a program inside an install.", path.c_str());
-      co_return nullptr;
-    }
-
-    auto librariesPath = directory.substr(0, install) + '/' + std::string(kLibrariesName);
-
     DESKTOP_TRACE_SCOPE(kTrace, "startFromNamespace");
 
     desktop::base::traceBegin(kTrace, "reachNamespace");
@@ -1234,14 +1261,57 @@ public:
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();
 
+    auto *session =
+        co_await startFromRoot(root, std::move(candidates), asService, systemRights,
+                               std::move(streams), std::move(arguments), std::move(environment));
+
+    rootTransport.stop();
+    namespaceTransport.stop();
+    desktop::base::handleClose(rooted.handles.root);
+    desktop::base::handleClose(service);
+    co_return session;
+  }
+
+  // startFromNamespace's work once the namespace root is reached.
+  desktop::base::Async<Session *> startFromRoot(desktop::rpc::Directory::Client &root,
+                                                std::vector<std::string> candidates, bool asService,
+                                                desktop::SystemRights systemRights, Streams streams,
+                                                std::vector<std::string> arguments,
+                                                std::vector<std::string> environment) {
+    std::string path;
+    desktop::vfs::Opened opened;
     desktop::base::traceBegin(kTrace, "walkToProgram");
-    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    for (auto &candidate : candidates) {
+      opened = co_await desktop::vfs::openPath(executor_, root, candidate);
+      if (opened.status != SystemCallError::kNotFound) {
+        path = std::move(candidate);
+        break;
+      }
+      desktop::base::logDebug("%s is not there.", candidate.c_str());
+    }
     desktop::base::traceEnd(kTrace, "walkToProgram");
-    if (!opened.ok() || !opened.file.isValid()) {
-      desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
-                              static_cast<long>(opened.status));
+
+    if (path.empty()) {
       co_return nullptr;
     }
+    if (!opened.ok() || !opened.file.isValid()) {
+      desktop::base::logWarning("%s could not be opened as a program: %ld.", path.c_str(),
+                                static_cast<long>(opened.status));
+      if (opened.directory.isValid()) {
+        desktop::base::handleClose(opened.directory);
+      }
+      co_return nullptr;
+    }
+
+    auto lastSlash = path.rfind('/');
+    if (!lastSlash || (lastSlash == std::string::npos)) {
+      desktop::base::logWarning("%s does not name a program inside a directory.", path.c_str());
+      desktop::base::handleClose(opened.file);
+      co_return nullptr;
+    }
+
+    auto name = path.substr(lastSlash + 1);
+    auto directory = path.substr(0, lastSlash);
 
     auto program = std::make_unique<MappedImage>();
     program->name = name;
@@ -1252,9 +1322,22 @@ public:
       co_return nullptr;
     }
 
-    auto libraries = co_await librariesAt(root, librariesPath);
+    // A system program uses the system's libraries and nothing else. Any other program is in a
+    // bundle, with its private libraries in a Libraries directory beside it, ahead of the system's.
+    auto libraries = co_await librariesAt(root, std::string(kLibrariesDirectory));
     if (!libraries) {
       co_return nullptr;
+    }
+
+    if (!path.starts_with(kSystemRoot)) {
+      auto where = directory + '/' + std::string(kLibrariesName);
+      std::shared_ptr<const loader::Source> bundle;
+      if (!co_await bundleLibrariesAt(root, where, bundle)) {
+        co_return nullptr;
+      }
+      libraries =
+          std::make_shared<BundleSource>(std::move(bundle), std::move(libraries),
+                                         where + " and " + std::string(kLibrariesDirectory));
     }
 
     loader::Located image{program->payload, program->pages};
@@ -1267,10 +1350,6 @@ public:
       session->application = path;
     }
 
-    rootTransport.stop();
-    namespaceTransport.stop();
-    desktop::base::handleClose(rooted.handles.root);
-    desktop::base::handleClose(service);
     co_return session;
   }
 
@@ -1303,7 +1382,7 @@ public:
     // can still launch an image outside the catalog's Apps directory.
     auto *session =
         requested.starts_with('/')
-            ? co_await startFromNamespace(requested, false, desktop::SystemRights::kNone,
+            ? co_await startFromNamespace({requested}, false, desktop::SystemRights::kNone,
                                           std::move(streams), std::move(arguments),
                                           std::move(environment))
             : co_await startNamed(requested, false, desktop::SystemRights::kNone,
@@ -1696,7 +1775,8 @@ private:
   // program from the volume, which later launches from the same install skip.
   //
   // Safe because /Desktop is mounted read-only and sealed (see services/storage.md), so these files
-  // cannot change.
+  // cannot change. Only the system's directory is kept this way; bundleLibrariesAt reads a bundle's
+  // each launch.
   desktop::base::Async<std::shared_ptr<const loader::Source>>
   librariesAt(desktop::rpc::Directory::Client &root, const std::string &path) {
     if (auto found = librarySources_.find(path); found != librarySources_.end()) {
@@ -1731,6 +1811,48 @@ private:
     // Checked again, since filling suspends and another launch may have finished the same walk
     // meanwhile. The first one stored is used; this one's mapping is released with the pointer.
     co_return librarySources_.emplace(path, std::move(source)).first->second;
+  }
+
+  // A bundle's Libraries directory at `path`, walked and mapped for this launch only: unlike the
+  // system's, it is on a writable volume and can change between launches. `into` is left null when
+  // the bundle has no such directory, which is not a failure. False if it is there but cannot be
+  // read.
+  desktop::base::Async<bool> bundleLibrariesAt(desktop::rpc::Directory::Client &root,
+                                               const std::string &path,
+                                               std::shared_ptr<const loader::Source> &into) {
+    desktop::base::traceBegin(kTrace, "walkToBundleLibraries");
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    desktop::base::traceEnd(kTrace, "walkToBundleLibraries");
+    if (opened.status == SystemCallError::kNotFound) {
+      co_return true;
+    }
+    if (!opened.ok() || !opened.directory.isValid()) {
+      desktop::base::logError("%s is not a directory of libraries: %ld.", path.c_str(),
+                              static_cast<long>(opened.status));
+      if (opened.file.isValid()) {
+        desktop::base::handleClose(opened.file);
+      }
+      co_return false;
+    }
+
+    desktop::base::rpc::Client transport(executor_, opened.directory,
+                                         desktop::rpc::Directory::kInterfaceId);
+    desktop::rpc::Directory::Client directory(transport);
+    transport.start();
+
+    auto source = std::make_shared<NamespaceSource>();
+    desktop::base::traceBegin(kTrace, "fillBundleLibraries");
+    auto filled = co_await source->fill(executor_, directory, path);
+    desktop::base::traceEnd(kTrace, "fillBundleLibraries");
+    transport.stop();
+    desktop::base::handleClose(opened.directory);
+
+    if (!filled) {
+      co_return false;
+    }
+
+    into = std::move(source);
+    co_return true;
   }
 
   // Lists the files directly in one installed directory. Subdirectories do not name programs or
@@ -1948,10 +2070,16 @@ private:
              Streams streams = {}, std::vector<std::string> arguments = {},
              std::vector<std::string> environment = {}) {
     if (catalogState_ == CatalogState::kInstalled) {
-      auto directory = service ? kServicesDirectory : kAppsDirectory;
-      auto path = std::string(directory) + '/' + name;
-      co_return co_await startFromNamespace(path, service, systemRights, std::move(streams),
-                                            std::move(arguments), std::move(environment));
+      // An application bundle on the user volume wins over the system's program of the same name.
+      // Services come only from the system install.
+      std::vector<std::string> candidates;
+      if (!service) {
+        candidates.push_back(std::string(kUserAppsDirectory) + '/' + name + '/' + name);
+      }
+      candidates.push_back(std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name);
+      co_return co_await startFromNamespace(std::move(candidates), service, systemRights,
+                                            std::move(streams), std::move(arguments),
+                                            std::move(environment));
     }
 
     co_return startBoot(name.c_str(), service, systemRights, std::move(streams),
