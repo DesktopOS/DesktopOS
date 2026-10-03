@@ -11,8 +11,8 @@ boundaries the tree does not have yet:
   another tree can produce DesktopOS binaries without being part of this tree's
   `meson.build`.
 - **App bundles**: self-contained directories outside `/Desktop` that the Loader runs
-  programs from, kept under a writable `/Apps` on the data volume or carried on any
-  other volume.
+  programs from, kept under `/User/Apps` on the user volume or carried on any other
+  volume.
 
 Third-party ports then live in a separate repository that consumes the SDK. Everything
 in this repository, including `ports/`, remains part of the OS.
@@ -40,24 +40,10 @@ program launched from outside `/Desktop/Apps` and `/Desktop/Services` gets its f
 as its application identity. Library directories are mapped once and cached for the
 life of the Loader, which is safe only because `/Desktop` is sealed.
 
-**Home volume.** The VFS links `/Home` to `/Volumes/<name>/Home` on the volume that
-`home=` or the build's `homeVolume` names, creates that directory at assembly if absent,
-and withdraws the link when the volume goes (see
-[services/storage.md](../services/storage.md#the-system-and-home-volumes)). Settings
-already have a writable layer there: `/Home/Settings` overrides `/Desktop/Settings` (see
-[settings.md](settings.md#domains)).
-
-## The data volume
-
-The volume behind `/Home` also holds `/Apps`, so it is renamed the **data volume**:
-`home=` becomes `data=`, `homeVolume` becomes `dataVolume`, and the documentation and
-`deploy.py` follow. Sticks already written with `home=` are rewritten. It stays one
-machine-wide volume per boot; per-user homes, if they come, would be directories on it.
-
-The VFS treats `Home` and `Apps` as one set of mutable roots on the data volume. Each is
-linked from the namespace root to the same-named directory on that volume, created at
-assembly if absent, and established and withdrawn together. There is no writable
-`/Libraries`: the system image holds the only shared libraries.
+**User volume.** The writable volume behind `/Home` becomes the user volume, mounted
+as `/User`, in [the user volume proposal](../services/user-volume-proposal.md). That
+document owns the layout and how the user volume's contents override the system's;
+this one covers bundles and the SDK.
 
 ## App bundles
 
@@ -65,35 +51,37 @@ A bundle is a directory outside `/Desktop` holding one application and everythin
 needs beyond the system:
 
 ```
-/Apps/Doom/              the bundle
-/Apps/Doom/Doom          its main executable, named after the bundle
-/Apps/Doom/Libraries/    its private libraries, optional
+/User/Apps/Doom/              the bundle
+/User/Apps/Doom/Doom          its main executable, named after the bundle
+/User/Apps/Doom/Libraries/    its private libraries, optional
 ```
 
 Bundles do not reach into each other. A library two bundles need is carried by both.
 The bundle is also the unit that is installed, moved and deleted, and the natural home
 for a manifest once application identity and sandboxing are designed. Until then the
 naming convention above stands in for one. Bundles are relocatable, so the same
-directory runs as `/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
+directory runs as `/User/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
 
 ### Loader changes
 
 1. **Bundle library scope.** A program outside `/Desktop` resolves `DT_NEEDED` against
-   `/Desktop/Libraries` first, then `Libraries/` beside the program. A soname found in
-   both binds to the system copy, and the Loader logs the shadowed file. One copy of a
-   library per process is the only arrangement that works without ABI stability: a
-   bundled `libskia.so` would be stale against the system `libui.so` that also needs
-   it. A missing `Libraries/` is an empty one. The system install keeps its own
+   `Libraries/` beside the program first, then `/Desktop/Libraries`. A soname found in
+   both binds to the bundle's copy for every object in that process, including system
+   libraries, and the Loader logs the shadowed file. That is how a patched system
+   library is tried with one application. Without ABI stability it is also how a
+   stale one breaks that application, which is why the ports tooling refuses it by
+   default. A missing `Libraries/` is an empty one. The system install keeps its own
    `Apps`/`Libraries` layout, and a system program's scope never includes a bundle.
    The Loader currently hands a launch one library `Source`, so this needs a chained
    source.
 2. **No caching for bundles.** Only sealed library directories are cached. A bundle's
    are walked and mapped per launch, so a library replaced between launches is seen. A
    watch-invalidated cache can follow if the cost is measured to matter.
-3. **Bare names fall back to `/Apps`.** A bare application name not under
-   `/Desktop/Apps` resolves to `/Apps/<name>/<name>`. System names win, so a bundle
-   cannot replace `ls` or `Settings` by name; an absolute path still reaches it.
-   Services are only ever resolved from `/Desktop/Services`.
+3. **Bare names check `/User/Apps` first.** A bare application name resolves to
+   `/User/Apps/<name>/<name>` if that exists, then to `/Desktop/Apps/<name>`. A bundle
+   can therefore replace a system application by name, as the user volume proposal
+   intends; `/Desktop/Apps/<name>` still reaches the system one. Services are not
+   resolved from bundles until the user volume proposal's service phase.
 
 The shell bar's launch field uses the Loader's bare-name lookup and needs no change of
 its own. zsh searches `PATH` itself and skips directories, so bundles are launched from
@@ -115,7 +103,7 @@ can follow if that proves inconvenient.
   arbitrary fault. Which component notices the withdrawal is left to the
   implementation.
 - **Identity.** An application outside `/Desktop/Apps` is identified by its path.
-  `/Apps/Doom/Doom` is stable, but a mount point name under `/Volumes` depends on
+  `/User/Apps/Doom/Doom` is stable, but a mount point name under `/Volumes` depends on
   discovery order, so the same bundle on a stick can arrive with a different identity,
   and workspace placement memory with it. Manifests, application identity and
   sandboxing are deliberately deferred.
@@ -184,9 +172,9 @@ in `desktop-sdk.json`, reusing [check-toolchain.py](../tools/check-toolchain.py)
 The ports repository is not part of this tree's test suite, so the SDK needs an
 in-tree consumer. A small fixture bundle, a C++ program using `libui` and Skia with a
 private shared library of its own, is built during `ninja` by invoking the SDK's driver
-and cross file, not Meson's program rules. The test build places it on the data volume
+and cross file, not Meson's program rules. The test build places it on the user volume
 under `Apps/`, and the suite launches it by bare name. That covers the driver,
-pkg-config files, the `/Apps` fallback and the bundle library scope in one test.
+pkg-config files, bare-name lookup and the bundle library scope in one test.
 
 ## The ports repository
 
@@ -205,10 +193,10 @@ out/<arch>/<Bundle>/            the staged bundles
 `ports.py build <port> --arch aarch64|x86_64|all` finds the SDK in
 `../DesktopOS/build-<arch>-production/sdk` by default (`--os` and `--build test` select
 another), copies the upstream source into a build directory, applies the patches,
-builds, and stages a bundle into `out/<arch>`. Copying a bundle into `Apps/` on a data
+builds, and stages a bundle into `out/<arch>`. Copying a bundle into `Apps/` on a user
 volume installs it, and one anywhere else on a volume runs by path. Staging refuses a
-bundled library whose soname the SDK exports, so a shadowed system library is found on
-the build machine rather than at launch. `ports.py build --all` is how an OS change that
+bundled library whose soname the SDK exports unless the recipe says it means to shadow
+it, so an accidental shadow is found on the build machine rather than at launch. `ports.py build --all` is how an OS change that
 breaks ports is found.
 
 **Upstream's build system first.** With the driver and cross files, a Meson or CMake
@@ -229,11 +217,11 @@ Each port's README records the OS commit it last built and ran against.
 
 Each phase is tested and committed separately.
 
-1. **The data volume.** Rename `home=` and `homeVolume`, and add the `/Apps` link
-   beside `/Home`.
+1. **The user volume.** Phase 1 of
+   [the user volume proposal](../services/user-volume-proposal.md).
 2. **App bundles.** The Loader's bundle library scope, uncached bundle libraries and
    the bare-name fallback. Tested with an in-tree program and private library placed
-   as a bundle under `Apps/` on the test data volume.
+   as a bundle under `Apps/` on the test user volume.
 3. **The SDK.** `ninja sdk`, the driver, cross files and pkg-config files. The phase 2
    fixture is rebuilt through the SDK instead of Meson's program rules.
 4. **The ports repository and Doom.** Create the repository, move DoomGeneric, the

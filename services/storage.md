@@ -193,7 +193,8 @@ volume.
 Only the chosen copy is mounted at boot, so only its seal is verified then.
 
 The **home volume** is where `/Home` links, to the `Home` directory on it, which
-the VFS creates if absent. It is named by identity, a volume's format-qualified
+the VFS creates if absent. Renaming it the user volume, mounted as `/User`, is
+proposed in [user-volume-proposal.md](user-volume-proposal.md). It is named by identity, a volume's format-qualified
 UUID or serial. The build names its own data volume as `homeVolume` in the
 read-only `system.boot` settings it writes into the boot archive (see
 [library/settings.md](../library/settings.md#read-only-domains)); `home=` on the
