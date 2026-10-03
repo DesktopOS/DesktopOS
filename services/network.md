@@ -1,9 +1,10 @@
 # Networking
 
-This is a proposal. Nothing in it is implemented yet. It covers the path from a
-virtio network device in QEMU to DNS, HTTP(S) and SSH on the laptop's wired
-Ethernet, and the decisions that keep Wi-Fi a later addition rather than a
-redesign.
+This is a proposal for the path from a virtio network device in QEMU to DNS,
+HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
+later addition rather than a redesign. Phase 1 is implemented: the `ethernet`
+device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md).
+Everything else here is proposed.
 
 ## Shape
 
@@ -95,25 +96,23 @@ granted through its manifest. Writing the time back to the RTC is optional.
 Each phase ends with something `tools/run.py test <arch> --headless` exercises on
 both architectures, unless noted.
 
-### 1. The `ethernet` device class and VirtioNet
+### 1. The `ethernet` device class and VirtioNet (implemented)
 
-- `drivers/ethernet.capnp`: `info` (MAC address, MTU, maximum frame, required
-  headroom, offload capabilities, medium), `linkState(since)` using the
-  generation pattern of the audio service's `masterVolume`, and the frame path.
-- Frame path: the driver owns a receive pool and a transmit pool in DMA-capable
-  pagesets and shares them read/write with its client, as the audio service
-  shares input pools. Receive delivers batches of (buffer, length) leases that the
-  client returns; transmit acquires a buffer, the client writes a frame and
-  submits it, and completion frees it. RPC carries metadata in batches, never
-  frame bytes. If measurement shows the batch RPC dominates, the same pools move
-  to shared descriptor rings with Event doorbells without changing ownership.
-- `drivers/virtionet`: virtio-net over `libvirtio` with one receive and one
-  transmit queue, MSI-X where available, no offloads at first. Advertises
-  `pci:1af4:1041` and the transitional `1000`.
-- QEMU runs get an explicit `-netdev user` with `virtio-net-pci` in the virtio
-  set, replacing the default NIC the x86_64 runs carry today.
-- Test: open `ethernet/0`, read the MAC, wait for link, send an ARP request for
-  QEMU's gateway `10.0.2.2` and receive the reply. This needs no stack.
+[Ethernet devices](../drivers/ethernet.md) describes the contract and VirtioNet.
+The decisions later phases build on:
+
+- One connection at a time owns the frame path, and the network service is meant
+  to be that connection. Other connections can read the description and follow
+  the link.
+- Frames stay in a driver-owned pool shared with the client; RPC carries batches
+  of buffer numbers, offsets and lengths. Received buffers are the client's until
+  released, so the service can wrap them in pbufs and read them in place. If
+  measurement shows the batch RPC dominates, the same pool can move to shared
+  descriptor rings with Event doorbells without changing ownership.
+- `info` reports headroom, MTU and medium from the first driver, and `linkState`
+  reports an identity as well as up and down; see [Keeping Wi-Fi open](#keeping-wi-fi-open).
+- The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
+  network, and the hardware sets an e1000e that no driver takes.
 
 ### 2. The network service
 
@@ -168,7 +167,7 @@ both architectures, unless noted.
 
 ### 5. The laptop's Ethernet
 
-This needs only phase 1's contract and can start once it is settled.
+This needs only phase 1's contract, so it does not wait for the phases between.
 
 - The HP EliteBook 745 G6 has a Realtek Ethernet function with four companion
   functions (see [drivers](../drivers/README.md#devices-with-no-driver)), which

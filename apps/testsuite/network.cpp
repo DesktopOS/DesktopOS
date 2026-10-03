@@ -1,0 +1,365 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ **********************************************************/
+#include <base/channel.h>
+#include <base/commandline.h>
+#include <base/executor.h>
+#include <base/pageset.h>
+#include <base/registry.h>
+#include <base/rpc/client.h>
+#include <base/timer.h>
+#include <base/vmar.h>
+#include <cstdio>
+#include <cstring>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <ethernet.capnp.h>
+#include <ethernet.rpc.h>
+#include <functional>
+#include <vector>
+
+namespace desktop::network_test {
+namespace {
+// QEMU's user-mode network: the gateway it answers ARP for, and the address its DHCP server would
+// give the guest. Nothing here needs DHCP; the gateway answers a request from any address on its
+// subnet.
+constexpr uint8_t kGateway[4] = {10, 0, 2, 2};
+constexpr uint8_t kGuest[4] = {10, 0, 2, 15};
+
+constexpr uint16_t kTypeArp = 0x0806;
+constexpr uint16_t kArpRequest = 1;
+constexpr uint16_t kArpReply = 2;
+
+// The shortest Ethernet frame without its check sequence. An ARP packet is shorter, and padding it
+// is the sender's job.
+constexpr uint32_t kMinimumFrame = 60;
+
+// How long the whole check may take before its waits are abandoned. QEMU answers at once; this only
+// turns a lost frame into a failure rather than a hung suite.
+constexpr uint64_t kDeadline = 20'000'000;
+
+void put16(uint8_t *at, uint16_t value) {
+  at[0] = static_cast<uint8_t>(value >> 8);
+  at[1] = static_cast<uint8_t>(value);
+}
+
+uint16_t get16(const uint8_t *at) { return static_cast<uint16_t>((at[0] << 8) | at[1]); }
+
+// A broadcast ARP request asking who has the gateway's address.
+void writeRequest(uint8_t *frame, const uint8_t *address) {
+  memset(frame, 0, kMinimumFrame);
+  memset(frame, 0xff, 6);
+  memcpy(frame + 6, address, 6);
+  put16(frame + 12, kTypeArp);
+
+  auto arp = frame + 14;
+  put16(arp, 1);
+  put16(arp + 2, 0x0800);
+  arp[4] = 6;
+  arp[5] = 4;
+  put16(arp + 6, kArpRequest);
+  memcpy(arp + 8, address, 6);
+  memcpy(arp + 14, kGuest, 4);
+  memcpy(arp + 24, kGateway, 4);
+}
+
+// Whether a frame is the gateway's answer to that request.
+bool isReply(const uint8_t *frame, uint32_t length, const uint8_t *address) {
+  if (length < 42 || get16(frame + 12) != kTypeArp || memcmp(frame, address, 6)) {
+    return false;
+  }
+
+  auto arp = frame + 14;
+  return get16(arp + 6) == kArpReply && !memcmp(arp + 14, kGateway, 4) &&
+         !memcmp(arp + 18, address, 6);
+}
+
+struct Test {
+  base::Executor &executor;
+  int &failures;
+  base::Timer timer = base::Timer::create();
+  bool done = false;
+  bool expired = false;
+
+  // Stops whichever connection is waiting, so an abandoned wait fails rather than hangs.
+  std::function<void()> abandon;
+
+  void check(bool okay, const char *message) {
+    if (!okay) {
+      printf("Ethernet: %s\n", message);
+      ++failures;
+    }
+  }
+};
+
+// Ends the executor once the test is done, or abandons the test's waits at the deadline first.
+base::Task watchdog(Test &test) {
+  test.timer.set(kSystemCallTimerRelative, kDeadline);
+  for (;;) {
+    (void)co_await base::Awaitable(test.executor, test.timer.handle());
+    if (test.done) {
+      test.executor.stop();
+      co_return;
+    }
+
+    if (!test.expired) {
+      test.expired = true;
+      test.check(false, "timed out");
+      if (test.abandon) {
+        test.abandon();
+      }
+    }
+  }
+}
+
+// Claims the frame path on `device`, asks the gateway for its address and waits for the answer,
+// then closes. False if it stopped early. Every buffer received is returned with the next receive.
+base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint8_t *address,
+                           uint32_t headroom) {
+  auto opened = co_await device.openRequest().send();
+  if (!opened.ok()) {
+    test.check(false, "open failed");
+    co_return false;
+  }
+
+  auto size = opened.results().getSize();
+  auto stride = opened.results().getStride();
+  auto bufferSize = opened.results().getBufferSize();
+  auto receiveBuffers = opened.results().getReceiveBuffers();
+  auto transmitBuffers = opened.results().getTransmitBuffers();
+  if (!receiveBuffers || !transmitBuffers || bufferSize > stride ||
+      uint64_t{stride} * (receiveBuffers + transmitBuffers) > size ||
+      headroom + kMinimumFrame > bufferSize) {
+    test.check(false, "pool layout is inconsistent");
+    co_return false;
+  }
+
+  base::Pageset pages{base::PagesetRef(opened.handles.pages)};
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
+  auto *pool = reinterpret_cast<uint8_t *>(
+      mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
+  test.check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
+             "client received revocation authority");
+
+  auto unheld = device.releaseRequest();
+  unheld.initBuffers(1).set(0, receiveBuffers);
+  test.check((co_await unheld.send()).status() == SystemCallError::kInvalid,
+             "release of a buffer the client does not hold accepted");
+
+  auto acquire = device.acquireRequest();
+  acquire.setCount(1);
+  auto acquired = co_await acquire.send();
+  if (!acquired.ok() || acquired.results().getBuffers().size() != 1) {
+    test.check(false, "acquire failed");
+    co_return false;
+  }
+
+  auto buffer = acquired.results().getBuffers()[0];
+  if (buffer < receiveBuffers || buffer >= receiveBuffers + transmitBuffers) {
+    test.check(false, "acquire granted a receive buffer");
+    co_return false;
+  }
+
+  writeRequest(pool + size_t{buffer} * stride + headroom, address);
+  auto transmit = device.transmitRequest();
+  auto frame = transmit.initFrames(1)[0];
+  frame.setBuffer(buffer);
+  frame.setOffset(headroom);
+  frame.setLength(kMinimumFrame);
+  if (!(co_await transmit.send()).ok()) {
+    test.check(false, "transmit failed");
+    co_return false;
+  }
+
+  // Other traffic can arrive first, so frames are read until the answer or the deadline.
+  std::vector<uint32_t> returned;
+  auto answered = false;
+  while (!answered) {
+    auto receive = device.receiveRequest();
+    auto list = receive.initReturned(static_cast<unsigned>(returned.size()));
+    for (size_t index = 0; index < returned.size(); ++index) {
+      list.set(static_cast<unsigned>(index), returned[index]);
+    }
+    returned.clear();
+
+    auto received = co_await receive.send();
+    if (!received.ok()) {
+      test.check(false, "receive failed");
+      co_return false;
+    }
+
+    for (auto frame : received.results().getFrames()) {
+      if (frame.getBuffer() >= receiveBuffers ||
+          uint64_t{frame.getOffset()} + frame.getLength() > bufferSize) {
+        test.check(false, "a received frame is outside its buffer");
+        co_return false;
+      }
+
+      auto bytes = pool + size_t{frame.getBuffer()} * stride + frame.getOffset();
+      answered |= isReply(bytes, frame.getLength(), address);
+      returned.push_back(frame.getBuffer());
+    }
+  }
+
+  auto release = device.releaseRequest();
+  auto list = release.initBuffers(static_cast<unsigned>(returned.size()));
+  for (size_t index = 0; index < returned.size(); ++index) {
+    list.set(static_cast<unsigned>(index), returned[index]);
+  }
+  test.check((co_await release.send()).ok(), "release of received buffers failed");
+  test.check((co_await device.closeRequest().send()).ok(), "close failed");
+  co_return true;
+}
+
+base::Task exercise(Test &test) {
+  auto finish = [&] {
+    test.done = true;
+    test.timer.set(kSystemCallTimerRelative, 0);
+  };
+
+  auto registryOpened = co_await base::openService(test.executor, "devices");
+  if (!registryOpened.ok()) {
+    test.check(false, "device registry did not open");
+    finish();
+    co_return;
+  }
+
+  base::Channel registryChannel{base::ChannelRef(registryOpened.handles.service)};
+  base::rpc::Client registryTransport(test.executor, registryChannel.handle(),
+                                      rpc::DeviceRegistry::kInterfaceId);
+  rpc::DeviceRegistry::Client devices(registryTransport);
+  registryTransport.start();
+
+  auto list = devices.listRequest();
+  list.setClass("ethernet");
+  auto listed = co_await list.send();
+  if (!listed.ok() || !listed.results().getDevices().size()) {
+    test.check(listed.ok() && base::commandLineOption("nettest") != "required",
+               "a network device was attached but no driver bound");
+    registryTransport.stop();
+    finish();
+    co_return;
+  }
+
+  std::string name = listed.results().getDevices()[0].cStr();
+  auto connect = [&]() -> base::Async<base::Channel> {
+    auto open = devices.openRequest();
+    open.setName(name);
+    auto opened = co_await open.send();
+    if (!opened.ok()) {
+      co_return base::Channel{};
+    }
+    co_return base::Channel{base::ChannelRef(opened.handles.device)};
+  };
+
+  auto first = co_await connect();
+  auto second = co_await connect();
+  if (!first.valid() || !second.valid()) {
+    test.check(false, "device did not open");
+    registryTransport.stop();
+    finish();
+    co_return;
+  }
+
+  base::rpc::Client firstTransport(test.executor, first.handle(), rpc::Ethernet::kInterfaceId);
+  rpc::Ethernet::Client one(firstTransport);
+  firstTransport.start();
+  auto secondTransport = std::make_unique<base::rpc::Client>(test.executor, second.handle(),
+                                                             rpc::Ethernet::kInterfaceId);
+  rpc::Ethernet::Client two(*secondTransport);
+  secondTransport->start();
+  test.abandon = [&] {
+    firstTransport.stop();
+    if (secondTransport) {
+      secondTransport->stop();
+    }
+  };
+
+  auto described = co_await one.infoRequest().send();
+  if (!described.ok() || described.results().getAddress().size() != 6) {
+    test.check(false, "info failed");
+  } else {
+    auto results = described.results();
+    uint8_t address[6];
+    memcpy(address, results.getAddress().begin(), sizeof(address));
+    test.check(!(address[0] & 1), "address is not unicast");
+    test.check(results.getMtu() >= 576 && results.getMaxFrame() >= results.getMtu() + 14,
+               "MTU or maximum frame is too small");
+    auto headroom = results.getHeadroom();
+
+    // The user-mode network's link is up from the start, but a driver may only learn so after
+    // binding, so this waits for the transition if it has not happened.
+    auto link = co_await one.linkStateRequest().send();
+    while (link.ok() && link.results().getState() != ::Ethernet::Link::UP) {
+      auto request = one.linkStateRequest();
+      request.setSince(link.results().getGeneration());
+      link = co_await request.send();
+    }
+    test.check(link.ok() && link.results().getGeneration(), "link did not come up");
+
+    // One owner at a time: the second connection is refused while the first holds the frame path,
+    // and gets it once the first closes.
+    auto opened = co_await one.openRequest().send();
+    test.check(opened.ok(), "first open failed");
+    if (opened.ok()) {
+      base::Pageset pages{base::PagesetRef(opened.handles.pages)};
+      test.check((co_await two.openRequest().send()).status() == SystemCallError::kNotReady,
+                 "second owner accepted");
+      test.check((co_await one.closeRequest().send()).ok(), "close failed");
+    }
+
+    (void)co_await exchange(test, two, address, headroom);
+
+    // Disconnecting must release the frame path without a close. Release is asynchronous to the
+    // disconnect, so the first connection asks until it is free.
+    auto held = co_await two.openRequest().send();
+    test.check(held.ok(), "reopen after close failed");
+    if (held.ok()) {
+      base::Pageset pages{base::PagesetRef(held.handles.pages)};
+      secondTransport->stop();
+      secondTransport.reset();
+      second = {};
+
+      auto timer = base::Timer::create();
+      auto status = SystemCallError::kNotReady;
+      for (unsigned attempt = 0; attempt < 100 && status == SystemCallError::kNotReady; ++attempt) {
+        auto reopened = co_await one.openRequest().send();
+        status = reopened.status();
+        if (reopened.ok()) {
+          base::Pageset reopenedPages{base::PagesetRef(reopened.handles.pages)};
+          test.check((co_await one.closeRequest().send()).ok(), "close after reopen failed");
+          break;
+        }
+        timer.set(kSystemCallTimerRelative, 10'000);
+        (void)co_await base::Awaitable(test.executor, timer.handle());
+      }
+      test.check(status == SystemCallError::kSuccess, "disconnect did not release the frame path");
+    }
+  }
+
+  test.abandon = {};
+  if (secondTransport) {
+    secondTransport->stop();
+  }
+  firstTransport.stop();
+  registryTransport.stop();
+  finish();
+}
+} // namespace
+} // namespace desktop::network_test
+
+int useEthernet() {
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::network_test::Test test{executor, failures};
+  executor.spawn(desktop::network_test::watchdog(test));
+  executor.spawn(desktop::network_test::exercise(test));
+  executor.run();
+  executor.drain();
+  return failures;
+}

@@ -935,6 +935,10 @@ def main() -> int:
     if arguments.mode == "test":
         if arguments.audio:
             line = (line + " audiotest=required").strip()
+        # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
+        # passing when a driver failed to bind.
+        if any(argument.startswith("virtio-net-") for argument in command):
+            line = (line + " nettest=required").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()

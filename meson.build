@@ -1943,6 +1943,13 @@ if machine == 'pc'
     'virtio-net-pci,netdev=net0,bootindex=0',
   ]
 
+  # A network on QEMU's user-mode stack, which answers at 10.0.2.2 and needs nothing from the host.
+  # See services/network.md. The hardware set has an e1000e, which no driver takes: QEMU emulates no
+  # part like the laptop's Realtek, and a function with no driver is what PciBus powers down (see
+  # drivers/README.md).
+  qemu_virtio_network_args = ['-netdev', 'user,id=net0', '-device', 'virtio-net-pci,netdev=net0']
+  qemu_hardware_network_args = ['-nic', 'user,model=e1000e']
+
   # A tablet rather than a mouse, so the pointer reports position rather than movement. In a virtual
   # machine this keeps the host and guest cursors aligned without a pointer grab, and lets a test
   # drive the pointer over VNC, whose PointerEvent carries an absolute position, and check where it
@@ -2069,6 +2076,10 @@ else
     'ide-hd,drive=data0,bus=ahci.2',
   ]
 
+  # The PC's two networks, the virtio one on this board's transport.
+  qemu_virtio_network_args = ['-netdev', 'user,id=net0', '-device', 'virtio-net-device,netdev=net0']
+  qemu_hardware_network_args = ['-nic', 'user,model=e1000e']
+
   # The same pair as the PC, on this board's transport, and absolute for the same reason.
   qemu_virtio_input_args = [
     '-device',
@@ -2131,10 +2142,10 @@ if qemu.found()
   ] + qemu_display_arguments + get_option('qemu_extra_args')
 
   qemu_common_arguments = (
-    qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_virtio_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+    qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_virtio_storage_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
   )
   qemu_hardware_arguments = (
-    qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_hardware_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+    qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_hardware_storage_args + qemu_hardware_network_args + qemu_hardware_input_args + qemu_tail_arguments
   )
   qemu_common = [qemu] + qemu_common_arguments
 
@@ -2173,7 +2184,7 @@ if qemu.found()
       'qemu-command-usb.txt',
       output: 'qemu-command-usb.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
-        qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_input_args + qemu_tail_arguments
+        qemu_hardware_machine_args + qemu_machine_args + qemu_hardware_display_args + qemu_usb_storage_args + qemu_hardware_network_args + qemu_hardware_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )
@@ -2184,7 +2195,7 @@ if qemu.found()
       'qemu-command-ramdisk.txt',
       output: 'qemu-command-ramdisk.txt',
       command: [write_qemu_command_tool, '@OUTPUT@', qemu.full_path()] + (
-        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_ram_disk_storage_args + qemu_virtio_input_args + qemu_tail_arguments
+        qemu_virtio_machine_args + qemu_machine_args + qemu_virtio_display_args + qemu_ram_disk_storage_args + qemu_virtio_network_args + qemu_virtio_input_args + qemu_tail_arguments
       ),
       build_by_default: true,
     )

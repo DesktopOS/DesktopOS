@@ -23,6 +23,9 @@ The [audio playback contract](audio.md) describes the `audio-output` device clas
 and the QEMU virtio sound driver. [HDA playback](hda.md) covers the HP laptop's
 AMD controller and Realtek analog codec.
 
+[Ethernet devices](ethernet.md) describes the `ethernet` device class and the QEMU
+virtio network driver.
+
 ## Enumeration and matching
 
 The kernel normalizes firmware descriptions into a versioned device table, exposed
@@ -109,11 +112,11 @@ functions, and the second USB controller. The Ryzen HDA function stays active
 when [Hda](hda.md) binds its analog codec. A link whose functions are all in D3hot can enter L1, which is where
 most of the saving is expected. That has not been measured.
 
-Every x86-64 test run powers down QEMU's driverless network function, in both
-device sets. On aarch64 that function has no power management capability and
-stays in D0. The suite never runs the wake path, since no driver is installed
-after the rescan. It was exercised once by idling, waking and idling the x86-64
-function in one temporary build (2026-10-01).
+Test runs in the hardware device sets on both architectures power down QEMU's
+e1000e network function, which is there because it has no driver; the virtio sets'
+network device has one. The suite never runs the wake path, since no driver is
+installed after the rescan. It was exercised once by idling, waking and idling the
+x86-64 function in one temporary build (2026-10-01).
 
 ## Authority and binding
 
@@ -255,7 +258,7 @@ is unsupported; QEMU runs with `virtio-mmio.force-legacy=false`. Device drivers
 select the transport at bind time and otherwise share device logic.
 
 Class schemas live beside this document: [Block](block.capnp), [Display](display.capnp),
-[GPU](gpu.md), [Entropy](entropy.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp),
+[GPU](gpu.md), [Entropy](entropy.capnp), [Ethernet](ethernet.capnp), [Keyboard](keyboard.capnp), [Pointer](pointer.capnp),
 [Touchpad](touchpad.capnp) and [GPIO](gpio.capnp). [USB](usb.capnp), [ATA](ata.capnp), [PS/2](ps2.capnp), [I2C](i2c.capnp)
 and [HID](hid.capnp) are transports rather than classes: each is what one driver gives the
 driver of a device it found. Small data travels in messages; bulk transfers use pagesets.

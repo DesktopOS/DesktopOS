@@ -1,0 +1,8 @@
+{
+  "program": "VirtioNet",
+  "services": ["driver.virtio-net"],
+  "devices": ["dt:virtio,mmio", "pci:1af4:1041", "pci:1af4:1000"],
+  "class": "ethernet",
+  "dma": 8192,
+  "system": ["scatter-memory"]
+}

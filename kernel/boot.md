@@ -194,7 +194,9 @@ none of as files; it adds about 11 MB to the transfer.
   command line, so a run never changes the command line `tools/netboot.py` is
   serving to a physical PC from `Netboot/`. That server grants 1428-byte blocks and no window, so this does not
   exercise windows or loss. The test suite checks the mounted volumes it finds,
-  since network boot needs no boot volume.
+  since network boot needs no boot volume. Once the system is up, VirtioNet resets
+  the same device and the suite's [ethernet check](../drivers/ethernet.md#testing)
+  runs over it.
 - `tools/netboot.py serve test` (or `production`) serves that build's directory to
   a physical PC with dnsmasq (`brew install dnsmasq`) as proxy DHCP and TFTP. Proxy
   DHCP names the boot file without assigning addresses, so it works beside the

@@ -37,6 +37,7 @@ public:
   static constexpr uint32_t kInterruptConfigurationChanged = 2;
 
   // Device types this tree has drivers for.
+  static constexpr uint32_t kDeviceNetwork = 1;
   static constexpr uint32_t kDeviceBlock = 2;
   static constexpr uint32_t kDeviceEntropy = 4;
   static constexpr uint32_t kDeviceGpu = 16;

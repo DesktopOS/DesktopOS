@@ -200,6 +200,7 @@ program_sources += {
   'TestSuite': files(
     'testsuite/testsuite.cpp',
     'testsuite/audio.cpp',
+    'testsuite/network.cpp',
     'testsuite/objects.cpp',
     'testsuite/events.cpp',
     'testsuite/window.cpp',
@@ -231,6 +232,7 @@ program_schemas += {
     'service_registry',
     'device',
     'entropy',
+    'ethernet',
     'block',
     'volume',
     'filesystem',
