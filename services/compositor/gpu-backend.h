@@ -61,6 +61,12 @@ public:
   // A buffer the client maps and the GPU samples, which the CPU can also read.
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why);
 
+  // Captures the current workspace (including an interrupted slide) into an independent GPU
+  // image. Submits the copy before any subsequent pass can release the sampled client buffers.
+  // No CPU readback or GPU wait. Allocation failure skips the optional transition; failed is
+  // set on recording/submission failure, which requires the usual CPU fallback.
+  sk_sp<SkImage> snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed);
+
   // Starts the thread that waits for presents, which resumes the executor through `port` with
   // kUser packets whose key is the waiting coroutine. See shown().
   bool start(desktop::PortHandle port);

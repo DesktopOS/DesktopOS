@@ -1226,6 +1226,10 @@ bool Screen::chooseCursor(uint32_t identifier, std::string_view name) {
 bool Screen::capturePointer(uint32_t identifier, bool enabled) {
   std::vector<Delivery> deliveries;
   auto accepted = seat_.setRelativePointer(identifier, enabled, deliveries);
+  if (accepted && enabled) {
+    scene_.settleWorkspace();
+    wake();
+  }
   deliver(deliveries);
   recursor();
   return accepted;
@@ -1277,6 +1281,10 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
 
 void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                      int32_t scrollVertical, int32_t scrollHorizontal) {
+  // Pointer interaction uses the destination's granted geometry, so make it stationary first.
+  if (button || scrollVertical || scrollHorizontal) {
+    scene_.settleWorkspace();
+  }
   if (button && !idle_.passButton(button, action)) {
     button = 0;
   }
@@ -1589,6 +1597,21 @@ bool Screen::showWorkspace(size_t position) {
     return true;
   }
 
+  auto forward = position > workspaces_.position();
+  auto now = onGpu() ? monotonicNow() : 0;
+  auto top = panel_ ? desktop::compositor::pixelsFor(kPanelHeight, scale_) : 0u;
+  top = std::min(top, scene_.output().height);
+  Rectangle area{0, top, scene_.output().width, scene_.output().height - top};
+  sk_sp<SkImage> outgoing;
+  if (onGpu() && !dark_) {
+    scene_.advance(now);
+    bool failed = false;
+    outgoing = gpu_->snapshotWorkspace(scene_, area, failed);
+    if (failed) {
+      fallBack("the workspace snapshot could not be submitted");
+    }
+  }
+
   if (auto &leaving = workspaces_.shown(); leaving.holds(seat_.focus())) {
     leaving.focus = seat_.focus();
   }
@@ -1613,6 +1636,7 @@ bool Screen::showWorkspace(size_t position) {
   if (next) {
     focus(next);
   }
+  scene_.slideWorkspace(std::move(outgoing), area, forward, now);
   answerWorkspaces();
   wake();
   return true;
@@ -1677,6 +1701,7 @@ bool Screen::deleteWorkspace(size_t position) {
     return false;
   }
 
+  scene_.settleWorkspace();
   // The windows that came over join the stack focused there as tabs. The one being typed at, if it
   // came, stays shown rather than hiding behind the newest of them.
   if (layout().holds(focused)) {
@@ -1696,6 +1721,7 @@ bool Screen::resetWorkspace(size_t position) {
   if (!workspaces_.reset(position)) {
     return false;
   }
+  scene_.settleWorkspace();
   arrange();
   return true;
 }
@@ -1734,6 +1760,7 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
     return;
   }
 
+  scene_.settleWorkspace();
   scene_.hint({}, 0);
   auto next = workspaces_.visible(seat_.focus()) ? seat_.focus() : focusIn(workspaces_.shown());
   arrange(next);
@@ -1920,7 +1947,8 @@ void Screen::arrange(uint32_t successor) {
                    : !tiled                                 ? Scene::Surface::kFloating
                                                             : Scene::Surface::kFlat;
     scene_.place(identifier, frame, content, surface,
-                 surface == Scene::Surface::kDialog ? entry.parent : 0);
+                 surface == Scene::Surface::kDialog ? entry.parent : 0,
+                 entry.parent && panel_ && rootOf(identifier) == panel_);
     auto tabs = tiled ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();

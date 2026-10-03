@@ -99,6 +99,16 @@ public:
     return Scene::composite(*surface_->getCanvas());
   }
 
+  sk_sp<SkImage> snapshotWorkspace(const desktop::compositor::Rectangle &area) {
+    auto info = SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
+                                  kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
+    auto surface = SkSurfaces::Raster(info);
+    auto *canvas = surface->getCanvas();
+    canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
+    paintWorkspace(*canvas, area);
+    return surface->makeImageSnapshot();
+  }
+
 private:
   sk_sp<SkSurface> surface_;
 };
@@ -651,6 +661,146 @@ void windowFades() {
   }
 }
 
+// Workspace motion preserves each surface's pixels, paints stationary UI separately, and retains
+// an independent outgoing image. Compare incremental damage with full redraws through retargets.
+void workspaceSlides() {
+  using desktop::compositor::Rectangle;
+  using Surface = desktop::compositor::Scene::Surface;
+  constexpr Rectangle area{0, 20, 200, 120};
+  for (uint32_t scale : {120u, 180u, 240u}) {
+    Picture incremental(200, 140, kNothing), reference(200, 140, kNothing);
+    Picture red(200, 120, kRed), blue(200, 120, kBlue), green(200, 140, kGreen);
+    TestScene partial, complete;
+    partial.attach(incremental.asOutput(scale));
+    complete.attach(reference.asOutput(scale));
+    auto both = [&](auto action) {
+      action(partial);
+      action(complete);
+    };
+    auto compare = [&] {
+      complete.damage({0, 0, 200, 140});
+      (void)partial.composite();
+      (void)complete.composite();
+      check("workspace slide damage matches full composition",
+            incremental.pixels == reference.pixels);
+    };
+    both([&](TestScene &scene) {
+      scene.place(6, area, area);
+      scene.show(6, blue.asBuffer(scale));
+      scene.place(6, {}, {});
+      scene.place(1, area, area);
+      scene.show(1, red.asBuffer(scale));
+      Rectangle frame{20, 35, 60, 80};
+      scene.place(3, frame, scene.frame().content(frame), Surface::kFloating);
+      scene.show(3, green.asBuffer(scale));
+      scene.place(7, {85, 120, 40, 20}, {85, 120, 40, 20});
+      scene.show(7, green.asBuffer(scale));
+      scene.place(2, {0, 0, 200, 20}, {0, 0, 200, 20}, Surface::kPanel);
+      scene.show(2, green.asBuffer(scale));
+      scene.place(4, {140, 30, 45, 40}, {140, 30, 45, 40}, Surface::kPopup);
+      scene.show(4, green.asBuffer(scale));
+      scene.place(5, {95, 50, 35, 60}, {95, 50, 35, 60}, Surface::kDialog, 0, true);
+      scene.show(5, green.asBuffer(scale));
+      scene.setCursor(arrow());
+      scene.placeCursor(5, 5);
+      scene.setEffects(true);
+      scene.forget(7, 1'000'000);
+    });
+    compare();
+    auto before = incremental.pixels;
+    both([&](TestScene &scene) {
+      auto leaving = scene.snapshotWorkspace(area);
+      scene.place(1, {}, {});
+      scene.place(3, {}, {});
+      scene.place(6, area, area);
+      scene.slideWorkspace(std::move(leaving), area, true, 1'000'000);
+    });
+    // Hidden clients may replace and reuse their buffers without changing the outgoing picture.
+    std::fill(red.pixels.begin(), red.pixels.end(), kNothing);
+    compare();
+    check("a workspace slide starts at the displayed picture", incremental.pixels == before);
+    check("a workspace slide schedules frames", partial.animating());
+    both([](TestScene &scene) { scene.advance(1'060'000); });
+    compare();
+    check("forward slides leave the old workspace on the left", incremental.at(10, 135) == kRed);
+    check("forward slides bring the destination from the right", incremental.at(190, 135) == kBlue);
+    check("closing windows remain in the outgoing view only", incremental.at(170, 135) == kBlue);
+    check("the panel stays fixed", incremental.at(190, 5) == kGreen);
+    check("the popup stays fixed", incremental.at(150, 40) == kGreen);
+    check("a panel dialog stays fixed", incremental.at(110, 80) == kGreen);
+    check("the cursor stays fixed", incremental.at(5, 5) == (before[5 * (200 + 7) + 5] & 0xffffff));
+
+    blue.put(100, 100, kGreen);
+    both([](TestScene &scene) {
+      scene.damageWindow(6, {100, 100, 1, 1});
+      scene.advance(1'060'000);
+    });
+    compare();
+    check("the incoming workspace uses live buffer commits", incremental.at(159, 120) == kGreen);
+
+    before = incremental.pixels;
+    both([&](TestScene &scene) {
+      // A reversal captures the current composition, including both moving planes, rather than
+      // waiting for the original destination or jumping back to the original source picture.
+      auto leaving = scene.snapshotWorkspace(area);
+      scene.place(6, {}, {});
+      scene.place(1, area, area);
+      scene.slideWorkspace(std::move(leaving), area, false, 1'060'000);
+    });
+    compare();
+    check("retargeting preserves the current picture", incremental.pixels == before);
+    both([](TestScene &scene) { scene.advance(1'120'000); });
+    compare();
+    check("backward slides bring the destination from the left",
+          incremental.at(10, 135) == kNothing);
+    both([](TestScene &scene) { scene.advance(1'240'000); });
+    compare();
+    check("a retargeted slide settles after 180 ms", !partial.animating());
+    check("a settled slide shows the live destination", incremental.at(190, 135) == kNothing);
+
+    for (int finish = 0; finish < 3; ++finish) {
+      both([&](TestScene &scene) {
+        scene.setEffects(true);
+        auto leaving = scene.snapshotWorkspace(area);
+        scene.place(1, {}, {});
+        scene.place(6, area, area);
+        scene.slideWorkspace(std::move(leaving), area, true, 2'000'000);
+        scene.advance(2'040'000);
+      });
+      compare();
+      if (finish == 0) {
+        both([](TestScene &scene) { scene.settleWorkspace(); });
+      } else if (finish == 1) {
+        both([](TestScene &scene) { scene.setEffects(false); });
+      } else {
+        partial.attach(incremental.asOutput(scale));
+        complete.attach(reference.asOutput(scale));
+      }
+      compare();
+      check("settling, CPU fallback and reattachment end workspace motion", !partial.animating());
+      check("ending workspace motion shows the destination immediately",
+            incremental.at(190, 135) == kBlue);
+      both([&](TestScene &scene) {
+        scene.place(6, {}, {});
+        scene.place(1, area, area);
+      });
+      compare();
+    }
+    both([&](TestScene &scene) {
+      scene.setEffects(false);
+      auto leaving = scene.snapshotWorkspace(area);
+      scene.place(1, {}, {});
+      scene.place(6, area, area);
+      scene.slideWorkspace(std::move(leaving), area, true, 3'000'000);
+    });
+    compare();
+    check("CPU workspace switching is immediate",
+          incremental.at(190, 135) == kBlue && !partial.animating());
+    partial.advance(3'060'000);
+    check("CPU workspace switching schedules no animation damage", !partial.dirty());
+  }
+}
+
 int main() {
   scaledDamage();
   smoothResampling();
@@ -658,6 +808,7 @@ int main() {
   effectsDamage();
   focusAndModalEffects();
   windowFades();
+  workspaceSlides();
   using desktop::compositor::Buffer;
   using desktop::compositor::kUnitScale;
   using desktop::compositor::logicalFor;

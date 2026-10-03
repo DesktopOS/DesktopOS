@@ -10,6 +10,7 @@
 #include <vector>
 
 #include "../../services/compositor/frame.h"
+#include "../../services/compositor/scene.h"
 
 #include "include/core/SkCanvas.h"
 #include "include/core/SkPaint.h"
@@ -89,6 +90,61 @@ void drawScene(SkCanvas &canvas) {
   compositor::Rectangle bounds{110, 180, 130, 60};
   frame.paint(canvas, bounds, compositor::Chrome{.active = true}, bounds, 0.4f);
 }
+
+// Captured workspace images stay drawable after their surfaces and Scene have been destroyed,
+// including a retarget that records a snapshot of another moving snapshot on the same recorder.
+bool drawWorkspaceSlide(SkCanvas &canvas) {
+  auto image = [&canvas](SkColor color) {
+    auto surface = canvas.makeSurface(SkImageInfo::MakeN32Premul(kSize, kSize));
+    if (!surface) {
+      return sk_sp<SkImage>{};
+    }
+    surface->getCanvas()->clear(color);
+    return surface->makeImageSnapshot();
+  };
+  compositor::Scene scene;
+  scene.attach({kSize, kSize, 120});
+  compositor::Rectangle area{0, 20, kSize, kSize - 20};
+  scene.place(2, area, area);
+  scene.show(2, {image(SK_ColorBLUE), 120});
+  scene.place(2, {}, {});
+  scene.place(1, area, area);
+  scene.show(1, {image(SK_ColorRED), 120});
+  scene.place(3, {0, 0, kSize, 20}, {0, 0, kSize, 20}, compositor::Scene::Surface::kPanel);
+  scene.show(3, {image(SK_ColorGREEN), 120});
+  scene.place(4, {170, 50, 30, 40}, {170, 50, 30, 40}, compositor::Scene::Surface::kFlat, 0, true);
+  scene.show(4, {image(SK_ColorGREEN), 120});
+  scene.setEffects(true);
+  auto capture = [&] {
+    auto surface = canvas.makeSurface(SkImageInfo::MakeN32Premul(area.width, area.height));
+    if (!surface) {
+      return sk_sp<SkImage>{};
+    }
+    auto *target = surface->getCanvas();
+    target->translate(0, -20);
+    scene.paintWorkspace(*target, area);
+    return surface->makeImageSnapshot();
+  };
+  auto leaving = capture();
+  if (!leaving) {
+    return false;
+  }
+  scene.place(1, {}, {});
+  scene.place(2, area, area);
+  scene.slideWorkspace(std::move(leaving), area, true, 1'000'000);
+  scene.advance(1'060'000);
+  leaving = capture();
+  if (!leaving) {
+    return false;
+  }
+  scene.place(2, {}, {});
+  scene.place(1, area, area);
+  scene.slideWorkspace(std::move(leaving), area, false, 1'060'000);
+  scene.advance(1'120'000);
+  (void)scene.composite(canvas);
+  return true;
+}
+
 } // namespace
 
 // Draws the same scene with the CPU and with Skia Graphite on Vulkan, and compares the pixels.
@@ -249,6 +305,23 @@ int testGraphite(bool accelerated) {
     return failures + 1;
   }
   compare("20 frames queued without waiting, then read back,", microsecondsSince(start));
+
+  {
+    auto slide = SkSurfaces::RenderTarget(recorder.get(), info);
+    if (!slide || !drawWorkspaceSlide(*raster->getCanvas()) ||
+        !drawWorkspaceSlide(*slide->getCanvas()) ||
+        !context->readPixels(*recorder, *slide, pixels)) {
+      base::logError("Graphite: capturing or reading workspace motion failed.");
+      return failures + 1;
+    }
+    if (cpu != gpu) {
+      base::logError(
+          "Graphite: workspace snapshots and retargeted motion differ from CPU drawing.");
+      ++failures;
+    } else {
+      base::logInfo("Graphite: workspace snapshots and retargeted motion match CPU drawing.");
+    }
+  }
 
   return failures;
 }

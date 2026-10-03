@@ -14,6 +14,7 @@
 
 namespace desktop::compositor {
 namespace {
+constexpr uint64_t kWorkspaceDuration = 180'000;
 constexpr uint64_t kFadeDuration = 120'000;
 constexpr uint64_t kHintDuration = 120'000;
 constexpr uint64_t kFocusDuration = 120'000;
@@ -69,6 +70,7 @@ void Scene::Transition::sample(uint64_t now) {
 }
 
 void Scene::finishTransitions() {
+  settleWorkspace();
   std::erase_if(windows_, [](const Window &window) { return window.closing; });
   for (auto &window : windows_) {
     window.opacity.set(1);
@@ -95,17 +97,25 @@ void Scene::setEffects(bool enabled) {
 }
 
 bool Scene::animating() const {
-  return effects_ &&
-         (hintMoving_ || dropFade_.start || std::ranges::any_of(windows_, [](const Window &window) {
-            return window.shown() && (window.opacity.value != window.opacity.target ||
-                                      (!window.closing && (window.focus.start || window.dim.start ||
-                                                           window.attention.start)));
-          }));
+  return effects_ && (workspaceImage_ || hintMoving_ || dropFade_.start ||
+                      std::ranges::any_of(windows_, [](const Window &window) {
+                        return window.shown() &&
+                               (window.opacity.value != window.opacity.target ||
+                                (!window.closing && (window.focus.start || window.dim.start ||
+                                                     window.attention.start)));
+                      }));
 }
 
 void Scene::advance(uint64_t now) {
   if (!effects_) {
     return;
+  }
+  if (workspaceImage_) {
+    workspaceSlide_.sample(now);
+    damage(workspaceArea_);
+    if (!workspaceSlide_.start) {
+      settleWorkspace();
+    }
   }
   for (auto &window : windows_) {
     if (!window.shown()) {
@@ -244,18 +254,20 @@ Scene::Window *Scene::find(uint32_t window) {
 }
 
 void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &content,
-                  Surface surface, uint32_t parent) {
+                  Surface surface, uint32_t parent, bool stationary) {
+  stationary |= surface == Surface::kPanel || surface == Surface::kPopup;
   auto *existing = find(window);
   if (existing == nullptr) {
     windows_.push_back(Window{window, frame, content, {}, {}});
     windows_.back().surface = surface;
     windows_.back().parent = parent;
+    windows_.back().stationary = stationary;
     damage(footprint(windows_.back()));
     return;
   }
 
   if (existing->frame == frame && existing->where == content && existing->surface == surface &&
-      existing->parent == parent) {
+      existing->parent == parent && existing->stationary == stationary) {
     return;
   }
 
@@ -265,6 +277,7 @@ void Scene::place(uint32_t window, const Rectangle &frame, const Rectangle &cont
   existing->where = content;
   existing->surface = surface;
   existing->parent = parent;
+  existing->stationary = stationary;
   if (frame.empty()) {
     existing->opacity.set(1);
     existing->focus.set(existing->chrome.active ? 1 : 0);
@@ -399,6 +412,13 @@ void Scene::damage(const Rectangle &what) {
   auto within = what.meet(Rectangle{0, 0, output_.width, output_.height});
   if (within.empty()) {
     return;
+  }
+
+  // Redraw the whole cursor when damage crosses it: splitting an antialiased path at a damage
+  // edge can rasterize its boundary differently. Expand before the backend records image ages.
+  auto arrow = cursor();
+  if (!within.meet(arrow).empty()) {
+    within = within.join(arrow);
   }
 
   for (auto &existing : damage_) {
@@ -699,78 +719,167 @@ void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
   arrow_->draw(canvas);
 }
 
+void Scene::settleWorkspace() {
+  if (workspaceImage_) {
+    damage(workspaceArea_);
+  }
+  workspaceImage_.reset();
+  workspaceArea_ = {};
+  workspaceSlide_.set(1);
+}
+
+void Scene::slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward,
+                           uint64_t now) {
+  settleWorkspace();
+  // Closing workspace windows belong to the captured outgoing view. They must not appear in
+  // the live destination, whereas closing global overlays remain stationary and keep fading.
+  std::erase_if(windows_, [this](const Window &window) {
+    if (!window.closing || window.stationary) {
+      return false;
+    }
+    damage(footprint(window));
+    return true;
+  });
+  auto within = area.meet({0, 0, output_.width, output_.height});
+  if (!effects_ || !outgoing || within.empty() || within != area ||
+      outgoing->width() != static_cast<int>(area.width) ||
+      outgoing->height() != static_cast<int>(area.height)) {
+    return;
+  }
+  workspaceImage_ = std::move(outgoing);
+  workspaceArea_ = area;
+  workspaceDirection_ = forward ? 1 : -1;
+  workspaceSlide_.set(0);
+  workspaceSlide_.to(1, now, kWorkspaceDuration);
+  // Drop geometry belongs to the workspace being left, not to its replacement.
+  hint({}, now);
+  damage(drop_);
+  drop_ = {};
+  dropFade_.set(0);
+  damage(workspaceArea_);
+}
+
+void Scene::paintWorkspace(SkCanvas &canvas, const Rectangle &area) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(area));
+  if (!workspaceImage_) {
+    drawWindows(canvas, area, false);
+    return;
+  }
+
+  auto part = area.meet(workspaceArea_);
+  canvas.clipRect(drawing::rectangle(part));
+  fill(canvas, part, background_);
+  // Integer offsets keep text sharp and both planes meet at exactly the same screen pixel.
+  auto traveled = std::lround(workspaceArea_.width * workspaceSlide_.value);
+  auto leaving = -workspaceDirection_ * traveled;
+  auto entering = leaving + workspaceDirection_ * workspaceArea_.width;
+  canvas.drawImage(workspaceImage_, static_cast<float>(workspaceArea_.x) + leaving,
+                   static_cast<float>(workspaceArea_.y));
+  canvas.translate(entering, 0);
+  canvas.clipRect(drawing::rectangle(workspaceArea_));
+  drawWindows(canvas, workspaceArea_, false);
+}
+
+void Scene::drawScene(SkCanvas &canvas, const Rectangle &what) {
+  if (!workspaceImage_) {
+    drawWindows(canvas, what);
+    return;
+  }
+  {
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(drawing::rectangle(workspaceArea_), SkClipOp::kDifference);
+    drawWindows(canvas, what);
+  }
+  paintWorkspace(canvas, what);
+  {
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(drawing::rectangle(workspaceArea_));
+    drawWindows(canvas, what, true, false);
+  }
+}
+
+void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<bool> stationary,
+                        bool paintBackground) {
+  auto selected = [stationary](const Window &window) {
+    return !stationary || window.stationary == *stationary;
+  };
+  // The lowest window covering this entire rectangle hides everything below it, so drawing starts
+  // there and the background is skipped.
+  size_t from = 0;
+  bool background = paintBackground;
+
+  for (size_t index = windows_.size(); index > 0; --index) {
+    const auto &window = windows_[index - 1];
+    if (selected(window) && window.shown() && window.opacity.value == 1 &&
+        window.frame.holds(what)) {
+      from = index - 1;
+      background = false;
+      break;
+    }
+  }
+
+  // Only opaque windows hide the background; fading surfaces blend with what is beneath.
+  if (background) {
+    SkRegion uncovered(SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
+                                         static_cast<int32_t>(what.width),
+                                         static_cast<int32_t>(what.height)));
+    for (const auto &window : windows_) {
+      if (selected(window) && window.shown() && window.opacity.value == 1) {
+        auto area = window.frame;
+        uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
+                                       static_cast<int32_t>(area.width),
+                                       static_cast<int32_t>(area.height)),
+                     SkRegion::kDifference_Op);
+      }
+    }
+
+    SkPaint paint;
+    paint.setColor(drawing::opaque(background_));
+    canvas.drawRegion(uncovered, paint);
+  }
+
+  for (auto index = from; index < windows_.size(); ++index) {
+    const auto &window = windows_[index];
+    if (!selected(window) || !window.shown() || window.opacity.value == 0) {
+      continue;
+    }
+
+    auto covered = footprint(window).meet(what);
+    if (covered.empty()) {
+      continue;
+    }
+
+    // Fade the frame, content, shadow and emphasis as one surface. Src draws inside the
+    // layer; the layer itself blends over the windows and background beneath it.
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(drawing::rectangle(what));
+    if (window.opacity.value < 1) {
+      auto bounds = drawing::rectangle(covered);
+      canvas.saveLayerAlphaf(&bounds, window.opacity.value);
+    }
+    auto area = window.frame;
+    if (effects_ && window.castsShadow()) {
+      auto shadow = shadowBounds(area).meet(what);
+      if (!shadow.empty()) {
+        drawShadow(canvas, area, shadow);
+      }
+    }
+    auto part = area.meet(what);
+    if (!part.empty()) {
+      draw(canvas, window, part);
+      if (effects_) {
+        drawEmphasis(canvas, window, part);
+      }
+    }
+  }
+}
+
 std::vector<Rectangle> Scene::composite(SkCanvas &canvas) {
   std::vector<Rectangle> shown;
 
   for (const auto &what : damage_) {
-    // The lowest window covering this entire rectangle hides everything below it, so drawing starts
-    // there and the background is skipped.
-    size_t from = 0;
-    bool background = true;
-
-    for (size_t index = windows_.size(); index > 0; --index) {
-      const auto &window = windows_[index - 1];
-      if (window.shown() && window.opacity.value == 1 && window.frame.holds(what)) {
-        from = index - 1;
-        background = false;
-        break;
-      }
-    }
-
-    // Only opaque windows hide the background; fading surfaces blend with what is beneath.
-    if (background) {
-      SkRegion uncovered(
-          SkIRect::MakeXYWH(static_cast<int32_t>(what.x), static_cast<int32_t>(what.y),
-                            static_cast<int32_t>(what.width), static_cast<int32_t>(what.height)));
-      for (const auto &window : windows_) {
-        if (window.shown() && window.opacity.value == 1) {
-          auto area = window.frame;
-          uncovered.op(SkIRect::MakeXYWH(static_cast<int32_t>(area.x), static_cast<int32_t>(area.y),
-                                         static_cast<int32_t>(area.width),
-                                         static_cast<int32_t>(area.height)),
-                       SkRegion::kDifference_Op);
-        }
-      }
-
-      SkPaint paint;
-      paint.setColor(drawing::opaque(background_));
-      canvas.drawRegion(uncovered, paint);
-    }
-
-    for (auto index = from; index < windows_.size(); ++index) {
-      const auto &window = windows_[index];
-      if (!window.shown() || window.opacity.value == 0) {
-        continue;
-      }
-
-      auto covered = footprint(window).meet(what);
-      if (covered.empty()) {
-        continue;
-      }
-
-      // Fade the frame, content, shadow and emphasis as one surface. Src draws inside the
-      // layer; the layer itself blends over the windows and background beneath it.
-      SkAutoCanvasRestore restore(&canvas, true);
-      canvas.clipRect(drawing::rectangle(what));
-      if (window.opacity.value < 1) {
-        auto bounds = drawing::rectangle(covered);
-        canvas.saveLayerAlphaf(&bounds, window.opacity.value);
-      }
-      auto area = window.frame;
-      if (effects_ && window.castsShadow()) {
-        auto shadow = shadowBounds(area).meet(what);
-        if (!shadow.empty()) {
-          drawShadow(canvas, area, shadow);
-        }
-      }
-      auto part = area.meet(what);
-      if (!part.empty()) {
-        draw(canvas, window, part);
-        if (effects_) {
-          drawEmphasis(canvas, window, part);
-        }
-      }
-    }
+    drawScene(canvas, what);
 
     if (!hintDrawn_.empty()) {
       auto part = hintDrawn_.meet(what);

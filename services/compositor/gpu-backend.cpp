@@ -6,6 +6,8 @@
  *   Desktop Core Program
  **********************************************************/
 #include "gpu-backend.h"
+#include "include/gpu/graphite/Recording.h"
+#include "include/gpu/graphite/Surface.h"
 #include <base/log.h>
 #include <base/port.h>
 #include <base/system/time.h>
@@ -153,6 +155,37 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
   memory.texture = shared->image->image();
   memory.keep = std::move(shared);
   return memory;
+}
+
+sk_sp<SkImage> GpuBackend::snapshotWorkspace(Scene &scene, const Rectangle &area, bool &failed) {
+  failed = false;
+  if (!display_ || area.empty()) {
+    return nullptr;
+  }
+  auto &recorder = display_->recorder();
+  auto info = SkImageInfo::Make(static_cast<int>(area.width), static_cast<int>(area.height),
+                                kBGRA_8888_SkColorType, kOpaque_SkAlphaType);
+  auto surface = SkSurfaces::RenderTarget(&recorder, info);
+  if (!surface) {
+    return nullptr;
+  }
+  auto *canvas = surface->getCanvas();
+  canvas->translate(-static_cast<float>(area.x), -static_cast<float>(area.y));
+  scene.paintWorkspace(*canvas, area);
+  auto image = surface->makeImageSnapshot();
+  auto recording = recorder.snap();
+  if (!recording) {
+    failed = true;
+    return nullptr;
+  }
+  skgpu::graphite::InsertRecordingInfo insertion;
+  insertion.fRecording = recording.get();
+  auto inserted =
+      context_->graphite().insertRecording(insertion) == skgpu::graphite::InsertStatus::kSuccess;
+  // The same queue executes this copy before later presents whose completion releases buffers.
+  auto submitted = context_->graphite().submit();
+  failed = !inserted || !submitted;
+  return failed ? nullptr : image;
 }
 
 bool GpuBackend::start(desktop::PortHandle port) {

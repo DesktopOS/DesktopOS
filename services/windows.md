@@ -102,8 +102,9 @@ Menus, dialogs, floating windows and tiled windows fade in over 120 ms with thei
 visible committed buffer, and fade out over 120 ms when their channel closes. Frame,
 content, shadow and emphasis share one opacity layer at the granted geometry; text is
 neither moved nor scaled. Configuration, focus and input routing take effect immediately.
-The panel appears and departs immediately. Switching tabs or workspaces hides and shows
-already displayed windows immediately without replaying their entrance.
+The panel appears and departs immediately. Selecting an already displayed tab does not
+replay its entrance. [Workspace slides](#workspace-transitions) move the workspace as a unit
+without restarting its windows' entrance fades.
 
 A closing window leaves the layout and input seat immediately. Scene retains its last
 image and backing resources until the fade completes, preserving its order relative to
@@ -111,6 +112,39 @@ surviving surfaces as arrangement raises them. Closing during an entrance sample
 current opacity before fading out. A window without a visible buffer leaves immediately.
 The retained image is removed when the fade completes, effects are disabled, or Scene is
 reattached. Client buffer release rules while a window is live remain unchanged.
+
+#### Workspace transitions
+
+Showing another workspace slides its content horizontally over 180 ms with cubic ease-out.
+A later workspace enters from the right while the outgoing view exits left; an earlier
+one reverses this. Jumps across several workspace positions take the same duration without
+showing intermediate workspaces. The desktop below the panel, including window frames and
+shadows, moves as one plane. The panel, global overlays, the panel's dialogs and the cursor
+stay fixed.
+
+Before switching placement, the GPU backend captures [Scene's workspace painting](compositor/scene.h)
+into an independent GPU image. It submits the copy on the presentation queue before any
+later present can release the sampled client buffers. There is no CPU pixel readback or
+wait for the GPU. The outgoing view stays frozen while the incoming workspace uses live
+commits. Closing windows in the outgoing workspace leave with that captured view; closing
+global overlays continue their fades at fixed positions. Retargeting samples the current
+transition at the switch's monotonic time and captures that composition, then immediately
+starts a new 180 ms slide to the requested workspace; transitions do not queue. Only the
+active outgoing image is retained by Scene; GPU work already submitted retains its own
+image references until completion.
+
+Workspace selection, focus and keyboard routing change immediately. Pointer button or
+scroll activity settles the slide before input is routed against the destination's granted
+geometry; enabling relative pointer capture also settles it. Deleting or resetting a
+workspace, restoring workspace settings, reattaching Scene or disabling effects ends the
+slide. Drop hints and confirmations are removed when a slide starts. Slides use the existing
+GPU presentation pacing and damage the workspace while active, then stop scheduling frames.
+
+CPU switching and switching while the GPU display is dark are immediate. Failure to allocate
+a snapshot also skips the optional slide; recording or submission failure invokes the normal
+CPU fallback. Hardware visual timing and snapshot costs have not been measured.
+
+#### Other desktop effects
 
 The placement hint fades in at its first target and eases between subsequent targets over
 120 ms. Changing target samples the previous transition at the input event's monotonic time
@@ -446,8 +480,8 @@ being seen. Workspaces are kept under `/Home` across restarts; see
 [Keeping workspaces](#keeping-workspaces). The panel's dialogs, such as the power prompt, move to each workspace as it is
 shown, since they are modal to the panel. A window in a hidden workspace is treated like a tab
 waiting behind another: it is not drawn, the pointer cannot reach it, and its commits are
-answered at most about once a second. Every workspace is laid out for the screen, so showing
-one is immediate.
+answered at most about once a second. Every workspace uses the screen's layout bounds;
+[GPU workspace transitions](#workspace-transitions) animate its presentation.
 
 Showing a workspace focuses the window focused there when it was left, or else its top
 floating window, or else its newest stack's window. Leaving a workspace ends a drag in
@@ -762,15 +796,19 @@ compare scaled partial composition against full redraws with padded strides.
 The host composition tests also compare incremental effect damage against full redraws
 at scales 120, 180 and 240, including screen-edge shadows, window fades, closure during
 an entrance, interrupted hint and focus motion, pending and visible nested dialogs,
-attention pulses, drop confirmations and CPU fallback. Closing-fade tests also verify
+attention pulses, drop confirmations and CPU fallback. Workspace motion checks cover
+fixed global surfaces and cursor, live destination commits, independent outgoing images,
+retargeting in both directions and transition cleanup. Closing-fade tests also verify
 retained buffer lifetime, identifier reuse and order around surviving windows. These use
 raster canvases to check Scene behavior; the [Graphite test](../apps/testsuite/graphite.cpp)
 separately compares the shadow filters and blended caption backgrounds on Vulkan with CPU drawing wherever
 a Vulkan device is available, including image lifetime after the caption cache is destroyed.
+It also compares workspace snapshots and interrupted slides against CPU drawing after the
+Scene and capture surfaces have been destroyed, before submission.
 On 2026-10-03, the host effect, placement, workspace and input-routing checks passed with
 `meson test -C build-aarch64 compositing 'window placement' workspaces 'input routing' --print-errorlogs`.
 The headless suites passed with `tools/run.py test aarch64 --headless` and its `x86_64`
-counterpart. Vulkan offscreen drawing was checked on 2026-10-02 with
+counterpart. Vulkan offscreen drawing was checked on 2026-10-03 with
 `tools/run.py test aarch64 --headless --graphics vulkan` through UTM's Venus device.
 Desktop GPU presentation, visual timing and performance on the AMD laptop still require
 hardware validation.

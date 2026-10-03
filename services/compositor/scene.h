@@ -81,9 +81,23 @@ public:
   // is the whole window including chrome, and `content` is where the client's buffer goes.
   // Identical rectangles mean an undecorated window.
   // `parent` is a dialog's direct parent, or zero. A shown child dims that parent's frame with
-  // effects; each parent is shaded once even when several children are shown.
+  // effects; each parent is shaded once even when several children are shown. stationary keeps
+  // a surface fixed during workspace slides; panels and popups are always stationary.
   void place(uint32_t window, const Rectangle &frame, const Rectangle &content,
-             Surface surface = Surface::kFlat, uint32_t parent = 0);
+             Surface surface = Surface::kFlat, uint32_t parent = 0, bool stationary = false);
+
+  // Paints the workspace without the panel, popups or other stationary surfaces, including
+  // any slide already in progress. Does not consume damage. Used to capture an independent
+  // outgoing image before hidden clients may reuse their buffers.
+  void paintWorkspace(SkCanvas &canvas, const Rectangle &area);
+
+  // Slides an independent outgoing image out and the live workspace in over 180 ms. The image
+  // covers area, in output pixels. Forward enters from the right; backward enters from the left.
+  // A caller captures paintWorkspace() at now before changing placement to retarget smoothly.
+  // Closing workspace images depart with the captured view. No image, empty area or disabled
+  // effects switches immediately. Input geometry stays granted.
+  void slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward, uint64_t now);
+  void settleWorkspace();
 
   // Removes the live window immediately. With effects, its last buffer and backing resources
   // remain drawable for a 120 ms fade at the same stack position. now is monotonic microseconds.
@@ -193,6 +207,7 @@ private:
     uint32_t fittedHeight = 0;
 
     Surface surface = Surface::kFlat;
+    bool stationary = false;
     Transition opacity{.value = 1, .from = 1, .target = 1};
     bool appeared = false;
     bool closing = false;
@@ -223,6 +238,11 @@ private:
   Window *find(uint32_t window);
   void appear(Window &window);
 
+  // A missing stationary selector draws the whole stack. Workspace and global passes select
+  // their respective surfaces; only the workspace pass fills the uncovered background.
+  void drawWindows(SkCanvas &canvas, const Rectangle &what,
+                   std::optional<bool> stationary = std::nullopt, bool background = true);
+  void drawScene(SkCanvas &canvas, const Rectangle &what);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
@@ -256,6 +276,12 @@ private:
   // Bottom to top. Later windows cover earlier ones; Layout decides the order.
   std::vector<Window> windows_;
   std::vector<Rectangle> damage_;
+
+  // Independent of live client buffers. Released on completion, retargeting or reattachment.
+  sk_sp<SkImage> workspaceImage_;
+  Rectangle workspaceArea_;
+  Transition workspaceSlide_;
+  float workspaceDirection_ = 1;
 
   // Shown where no window covers.
   uint32_t background_ = ui::Colors{}.desktop;
