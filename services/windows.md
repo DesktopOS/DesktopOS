@@ -363,6 +363,7 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
 | Super+F | Enter or leave focus mode |
 | Super+Space | Float the focused window, or put a floating one back in the tree |
+| Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
 
 The stack across a side is, of those along that edge, the one sharing most of it. A
 window moved while it shares its stack moves out into a new stack on that side; one

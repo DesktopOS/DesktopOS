@@ -16,6 +16,9 @@ namespace desktop::compositor {
 enum class Command {
   kNone,
 
+  // Ask the focused window to close, as its frame's close button does.
+  kClose,
+
   // Show the next or previous tab of the focused window's stack.
   kNextTab,
   kPreviousTab,

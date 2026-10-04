@@ -420,11 +420,7 @@ private:
   std::unique_ptr<desktop::rpc::Audio::Client> client_;
 };
 
-// The window management shortcuts: Super with Page Down or Page Up steps through a stack's tabs,
-// Super with an arrow focuses the stack on that side, Super with Shift and an arrow moves a window
-// that way, Super+F enters and leaves focus mode, and Super+Space floats a window or puts it back.
-// Super with a digit shows a workspace and with Shift sends a window there; with Control the arrows
-// go between workspaces. See services/windows.md.
+// The compositor's window management bindings. See services/windows.md for the keys and behavior.
 desktop::compositor::Shortcuts makeShortcuts() {
   using desktop::compositor::Command;
   using desktop::compositor::Modifier;
@@ -433,6 +429,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   desktop::compositor::Shortcuts shortcuts({code(::Key::LEFT_SUPER), code(::Key::RIGHT_SUPER)},
                                            {code(::Key::LEFT_SHIFT), code(::Key::RIGHT_SHIFT)},
                                            {code(::Key::LEFT_CONTROL), code(::Key::RIGHT_CONTROL)});
+  shortcuts.bind(code(::Key::Q), Modifier::kNone, Command::kClose);
+  shortcuts.bind(code(::Key::W), Modifier::kNone, Command::kClose);
   shortcuts.bind(code(::Key::PAGE_DOWN), Modifier::kNone, Command::kNextTab);
   shortcuts.bind(code(::Key::PAGE_UP), Modifier::kNone, Command::kPreviousTab);
   shortcuts.bind(code(::Key::LEFT), Modifier::kShift, Command::kMoveLeft);
@@ -1596,6 +1594,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     return;
   }
   case Command::kNone:
+    return;
+
+  case Command::kClose:
+    closeWindow(focused);
     return;
 
   case Command::kNextTab:
