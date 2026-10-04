@@ -4,8 +4,8 @@
 cross files and pkg-config files, so a tree outside this repository can build DesktopOS
 programs and shared libraries without being part of this tree's `meson.build`. Such
 programs are installed as application bundles (see
-[loader.md](loader.md#application-bundles)). The proposal this implements, and the
-ports repository that is to consume it, are in [sdk-proposal.md](sdk-proposal.md).
+[loader.md](loader.md#application-bundles)). The proposal this implements is
+[sdk-proposal.md](sdk-proposal.md), and its main consumer is the [ports repository](#ports).
 
 The SDK is whatever the OS build it came from exports. There is no compatibility promise
 in either direction: a program built against one SDK is rebuilt against the next.
@@ -126,3 +126,17 @@ The CMake toolchain file is not exercised by the suite. On 2026-10-03, with CMak
 `build-aarch64/sdk`, a project with a shared library and a program using `ui` through
 `pkg_check_modules` configured and linked, with the expected sonames and `DT_NEEDED`
 entries. Autotools and plain Makefiles have not been tried.
+
+## Ports
+
+Third-party software, starting with Doom, is built in a separate repository,
+`DesktopOS-Ports`, checked out beside this one. Its `ports.py` takes the SDK from
+`../DesktopOS/build-<arch>-production/sdk` by default, builds each port with upstream's
+own build system where it can, carrying changes to upstream as `git format-patch`
+files, and stages bundles into its `out/<arch>`. Its README describes the commands and
+the recipe interface; each port's README records the OS commit it last built and ran
+against. `tools/mkdesktopfs.py --update` copies a staged bundle onto a data volume
+image (see [storage.md](../services/storage.md#adding-files-from-the-host)).
+
+`ports.py build --all --arch all` is how an OS change that breaks a port is found. The
+suite does not build ports.

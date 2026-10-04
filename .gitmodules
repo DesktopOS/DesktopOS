@@ -61,9 +61,6 @@
 [submodule "external/libdrm"]
 	path = external/libdrm
 	url = https://gitlab.freedesktop.org/mesa/libdrm.git
-[submodule "external/doomgeneric"]
-	path = external/doomgeneric
-	url = https://github.com/ozkl/doomgeneric.git
 [submodule "external/lwip"]
 	path = external/lwip
 	url = https://git.savannah.nongnu.org/git/lwip.git

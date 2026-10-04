@@ -685,54 +685,6 @@ exporting_programs += ['python']
 
 app_programs += ['python']
 
-# DoomGeneric uses native windows, PCM effects and libc, with software rendering.
-# Source overlays are generated without modifying the submodule.
-doom_source_root = src_root / 'external' / 'doomgeneric' / 'doomgeneric'
-doom_port_root = src_root / 'ports' / 'doom'
-doom_port_tool = find_program(src_root / 'tools' / 'doom-port.py')
-if not fs.exists(doom_source_root / 'Makefile')
-  error('Populate DoomGeneric with: git submodule update --init external/doomgeneric')
-endif
-doom_sources_result = run_command(doom_port_tool, doom_source_root, '--sources', check: true)
-doom_upstream_sources = files(doom_sources_result.stdout().strip().split('\n'))
-doom_overlays = custom_target(
-  'doom-port-generated',
-  input: files(
-    doom_source_root / 'i_system.c',
-    doom_source_root / 'm_config.c',
-    doom_source_root / 'd_iwad.c',
-    doom_source_root / 'i_input.c',
-    doom_source_root / 'i_video.c',
-    doom_source_root / 'i_sound.c',
-  ),
-  depend_files: files('../tools/doom-port.py'),
-  output: ['doom-i_system.c', 'doom-m_config.c', 'doom-d_iwad.c', 'doom-i_input.c', 'doom-i_video.c', 'doom-i_sound.c'],
-  command: [doom_port_tool, doom_source_root, '@OUTPUT@'],
-)
-doom_flags = [
-  '-I' + doom_source_root,
-  '-I' + doom_port_root,
-  '-D_DEFAULT_SOURCE=1',
-  '-DFEATURE_SOUND=1',
-  '-DDOOMGENERIC_RESX=320',
-  '-DDOOMGENERIC_RESY=200',
-]
-program_sources += {'Doom': files('doom/main.cpp', 'doom/audio.cpp', 'doom/mixer.cpp')}
-program_upstream_sources += {'Doom': doom_upstream_sources + [doom_overlays]}
-program_libraries += {'Doom': ['window', 'skia', 'drawing']}
-program_schemas += {'Doom': ['keyboard', 'playback', 'service_registry']}
-program_extra_c_flags += {'Doom': doom_flags}
-program_extra_flags += {'Doom': doom_flags + skia_public_flags}
-app_programs += ['Doom']
-
-doom_mixer_test = executable(
-  'doom-mixer-test',
-  files('doom/mixer_test.cpp', 'doom/mixer.cpp'),
-  native: true,
-  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
-)
-test('Doom PCM mixing', doom_mixer_test)
-
 program_sources += {
   'ui-demo': files(
     'ui-demo/main.cpp',
