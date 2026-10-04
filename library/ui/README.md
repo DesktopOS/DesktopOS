@@ -8,7 +8,7 @@
 ## State and identity
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
-checkboxes, combo boxes and sliders using typed C++ builders. Every element has a nonempty ID unique within
+checkboxes, combo boxes, sliders and menus using typed C++ builders. Every element has a nonempty ID unique within
 the tree. `Tree::update` rejects duplicate IDs and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
 preserving caret and scroll positions for matching IDs and roles. Focus remains
@@ -74,6 +74,23 @@ or otherwise the window's default button, declared with `ui::defaultButton`. So 
 in a text field or on a checkbox presses the default rather than editing or toggling,
 and focusing another push button moves Enter, and the default's darker rule, to it.
 With no enabled default, Enter in a field is left to the caller. Repeats do nothing.
+
+A popup menu (`ui::menu`) accepts only `menuItem` and `separator` children. Its root uses
+`MenuMetrics::kInset` for outer padding, without gaps between its 22-unit rows and 8-unit
+separators. Items have a shared gutter for `MenuMark::Check` or `Radio`, left-aligned labels
+and optional right-aligned shortcut text. Shortcut strings are display labels; they do not
+register key bindings. `menuWidth` measures the widest label and shortcut pair; `menuHeight`
+includes all rows and the inset. Constrained menus scroll, with keyboard navigation revealing
+the selected row. Menu content reserves scrollbar space only while it does not fit.
+
+Up/Down wrap through enabled items, Home/End select the ends, and Enter/Space activate on press
+without repeats. A newly opened menu has no selection until keyboard navigation or pointer
+motion. Hover selects an enabled row; a press dragged between items activates the row under
+the release, including after leaving and returning. Disabled items and separators never
+activate. Escape and Tab invoke the menu's dismissal action. The application owns the popup
+window, dismisses it on focus loss, and closes it when an action requires it. The shell's power
+and workspace menus use these controls. Submenus and mnemonic/typeahead navigation remain
+future work.
 
 A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
 optional action when a choice changes it. A press on the box opens its list, and a press

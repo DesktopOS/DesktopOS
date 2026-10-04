@@ -678,6 +678,10 @@ private:
     // The dialogs are the panel's, which the compositor centers over the screen and frames; the
     // menus and the sliders are overlays the shell places and edges itself.
     auto dialog = kind == Surface::Dialog || kind == Surface::Rename;
+    if (kind == Surface::Menu || kind == Surface::Workspaces) {
+      auto menu = kind == Surface::Menu ? model_.menuView() : model_.workspacesView();
+      width = std::max(width, ui::menuWidth(menu, model_.measure));
+    }
     surface_ = std::make_unique<window::Window>(executor_);
     auto opened = dialog ? co_await window_.openDialog(*surface_, title)
                          : co_await surface_->open(title, window::Role::kOverlay);
@@ -870,7 +874,7 @@ private:
 
         // An overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
         // would be an unbounded patch of the panel's color. The dialogs have frames.
-        if (surfaceKind_ != Surface::Dialog && surfaceKind_ != Surface::Rename) {
+        if (surfaceKind_ == Surface::Brightness || surfaceKind_ == Surface::Volume) {
           SkPaint outline;
           outline.setColor(drawing::opaque(colors.shadow));
           outline.setStyle(SkPaint::kStroke_Style);

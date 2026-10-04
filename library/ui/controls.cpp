@@ -50,6 +50,45 @@ Element defaultButton(Id id, std::string name, Action action, bool available) {
   result.isDefault = true;
   return result;
 }
+Element menu(Id id, std::vector<Element> items, Action dismiss) {
+  auto result = column(std::move(id), std::move(items));
+  result.role = Role::Menu;
+  result.gap = 0;
+  result.action = std::move(dismiss);
+  return result;
+}
+Element menuItem(Id id, std::string name, Action action, bool available, MenuMark mark,
+                 std::string shortcut) {
+  auto result = button(std::move(id), std::move(name), std::move(action), available);
+  result.role = Role::MenuItem;
+  result.mark = mark;
+  result.shortcut = std::move(shortcut);
+  return result;
+}
+Element separator(Id id) {
+  auto result = label(std::move(id), {});
+  result.role = Role::Separator;
+  return result;
+}
+float menuHeight(const Element &menu) {
+  float height = 2 * MenuMetrics::kInset;
+  for (const auto &item : menu.children) {
+    height += item.role == Role::Separator ? MenuMetrics::kSeparator : MenuMetrics::kRow;
+  }
+  return height;
+}
+float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure) {
+  float width = 0;
+  for (const auto &item : menu.children) {
+    if (item.role == Role::MenuItem) {
+      width =
+          std::max(width, measure ? measure(item.label) +
+                                        (item.shortcut.empty() ? 0 : 20 + measure(item.shortcut))
+                                  : 0);
+    }
+  }
+  return std::ceil(width) + MenuMetrics::kGutter + 8 + 2 * MenuMetrics::kInset;
+}
 Element checkbox(Id id, std::string name, Binding<bool> value) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::Checkbox;
@@ -113,6 +152,7 @@ bool enabled(const Element &e) {
   case Role::Checkbox:
     return e.checked.valid();
   case Role::Button:
+  case Role::MenuItem:
   case Role::Icon:
     return e.action.valid();
   case Role::Slider:
@@ -144,6 +184,10 @@ template <typename F> void visit(Node &node, F &&fn) {
 // label, gap and field. Labels may reserve extra height for section spacing.
 float heightOf(const Node &node) {
   switch (node.element.role) {
+  case Role::Separator:
+    return MenuMetrics::kSeparator;
+  case Role::MenuItem:
+    return MenuMetrics::kRow;
   case Role::Label:
     return node.element.height > 0 ? node.element.height : 18;
   case Role::Checkbox:
@@ -165,6 +209,7 @@ float heightOf(const Node &node) {
     }
     return height;
   }
+  case Role::Menu:
   case Role::Column: {
     float height = 0;
     for (const auto &child : node.children) {
@@ -242,12 +287,14 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
   }
   auto share = flexible ? std::max(0.0f, bounds.height - fixed) / flexible : 0;
   node.contentHeight = fixed + share * flexible;
-  bool scrollable = node.element.role == Role::Scroll;
+  bool isMenu = node.element.role == Role::Menu;
+  bool scrollable = node.element.role == Role::Scroll || isMenu;
   node.offset =
       scrollable ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
                  : 0;
   float y = bounds.y - node.offset;
-  float width = std::max(0.0f, bounds.width - (scrollable ? ScrollBar::kWidth + kGap : 0));
+  bool bar = scrollable && (!isMenu || node.contentHeight > bounds.height);
+  float width = std::max(0.0f, bounds.width - (bar ? ScrollBar::kWidth + (isMenu ? 0 : kGap) : 0));
 
   // The aligned rows share one label column: the widest of their labels, plus 4.
   auto isAligned = [](const Node &child) {
@@ -295,7 +342,10 @@ Node *hit(Node &node, float x, float y, bool scrolling) {
       return found;
     }
   }
-  return (scrolling ? node.element.role == Role::Scroll : enabled(node.element)) ? &node : nullptr;
+  return (scrolling ? node.element.role == Role::Scroll || node.element.role == Role::Menu
+                    : enabled(node.element))
+             ? &node
+             : nullptr;
 }
 // What pressing Space on a control, or releasing the pointer on it, does. The action is copied
 // before it runs, since it may replace the tree and the node with it.
@@ -324,7 +374,7 @@ Node *barAt(Node &node, float x, float y) {
       return found;
     }
   }
-  if (node.element.role != Role::Scroll) {
+  if (node.element.role != Role::Scroll && node.element.role != Role::Menu) {
     return nullptr;
   }
   auto bar = ScrollBar::of(node);
@@ -353,10 +403,16 @@ bool Tree::update(Element root) {
       return false;
     }
     if (!e.children.empty() && e.role != Role::Row && e.role != Role::Column &&
-        e.role != Role::Scroll) {
+        e.role != Role::Scroll && e.role != Role::Menu) {
       return false;
     }
     for (const auto &child : e.children) {
+      if (e.role == Role::Menu && child.role != Role::MenuItem && child.role != Role::Separator) {
+        return false;
+      }
+      if ((child.role == Role::MenuItem || child.role == Role::Separator) && e.role != Role::Menu) {
+        return false;
+      }
       if (!self(self, child)) {
         return false;
       }
@@ -426,7 +482,7 @@ bool Tree::update(Element root) {
   return true;
 }
 void Tree::layout(float width, float height, float padding) {
-  padding_ = std::max(0.0f, padding);
+  padding_ = root_.element.role == Role::Menu ? MenuMetrics::kInset : std::max(0.0f, padding);
   width_ = std::max(0.0f, width);
   height_ = std::max(0.0f, height);
   Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
@@ -442,7 +498,7 @@ void Tree::revealFocus() {
   }
   for (size_t i = parents.size(); i > 1; --i) {
     auto &parent = *parents[i - 2];
-    if (parent.element.role != Role::Scroll) {
+    if (parent.element.role != Role::Scroll && parent.element.role != Role::Menu) {
       continue;
     }
     auto focused = findMutable(focus_);
@@ -456,9 +512,50 @@ void Tree::revealFocus() {
   }
 }
 void Tree::focusWindow(bool focused) { active_ = focused; }
+bool Tree::menuKey(Key key, bool repeat) {
+  if (key == Key::Escape || key == Key::Tab) {
+    cancel();
+    auto dismiss = root_.element.action;
+    dismiss.invoke();
+    return true;
+  }
+  if (key == Key::Enter || key == Key::Space) {
+    if (auto node = findMutable(focus_); node && enabled(node->element) && !repeat) {
+      activate(*node);
+      return true;
+    }
+    return false;
+  }
+  if (key != Key::Up && key != Key::Down && key != Key::Home && key != Key::End) {
+    return false;
+  }
+  std::vector<Id> order;
+  for (auto &child : root_.children) {
+    if (enabled(child.element)) {
+      order.push_back(child.element.id);
+    }
+  }
+  if (order.empty()) {
+    return false;
+  }
+  cancel();
+  hovered_.clear();
+  auto found = std::find(order.begin(), order.end(), focus_);
+  size_t index = key == Key::End || (key == Key::Up && found == order.end()) ? order.size() - 1 : 0;
+  if (found != order.end() && key != Key::Home && key != Key::End) {
+    index =
+        (size_t(found - order.begin()) + (key == Key::Up ? order.size() - 1 : 1)) % order.size();
+  }
+  focus_ = order[index];
+  revealFocus();
+  return true;
+}
 bool Tree::key(Key key, bool reverse, bool repeat) {
   if (!active_) {
     return false;
+  }
+  if (root_.element.role == Role::Menu) {
+    return menuKey(key, repeat);
   }
   // An open list takes the keys that move and choose in it; Tab closes it and moves on.
   if (!opened_.empty()) {
@@ -662,7 +759,7 @@ bool Tree::text(std::string value) {
   return true;
 }
 ScrollBar ScrollBar::of(const Node &region) {
-  if (region.element.role != Role::Scroll) {
+  if (region.element.role != Role::Scroll && region.element.role != Role::Menu) {
     return {};
   }
   return in(region.bounds, region.contentHeight, region.offset);
@@ -974,6 +1071,12 @@ bool Tree::press(float x, float y) {
     return true;
   }
   auto node = hit(root_, x, y, false);
+  if (root_.element.role == Role::Menu) {
+    menuDrag_ = root_.bounds.contains(x, y);
+    focus_ = node ? node->element.id : Id{};
+    exchangeHover(focus_);
+    return true;
+  }
   if (!node) {
     return cancel();
   }
@@ -1009,6 +1112,13 @@ bool Tree::release(float x, float y) {
   if (dropScroll()) {
     return true;
   }
+  if (std::exchange(menuDrag_, false)) {
+    if (auto node = hit(root_, x, y, false)) {
+      activate(*node);
+    }
+    hover(x, y);
+    return true;
+  }
   // A release on a row of an open list chooses it, including one ending a drag from the box, as in
   // Windows. A release anywhere else leaves the list open.
   if (!opened_.empty()) {
@@ -1036,7 +1146,8 @@ bool Tree::release(float x, float y) {
   return true;
 }
 bool Tree::cancel() {
-  bool dropped = dropScroll();
+  bool dropped = std::exchange(menuDrag_, false);
+  dropped = dropScroll() || dropped;
   dropped = close() || dropped;
   if (pressed_.empty()) {
     return dropped;
@@ -1120,13 +1231,22 @@ bool Tree::hover(float x, float y) {
   if (!opened_.empty() && id != opened_) {
     id.clear();
   }
-  return exchangeHover(std::move(id)) || barChanged || listChanged || sunkChanged || slid;
+  bool menuChanged = root_.element.role == Role::Menu && focus_ != id;
+  if (menuChanged) {
+    focus_ = id;
+  }
+  return exchangeHover(std::move(id)) || menuChanged || barChanged || listChanged || sunkChanged ||
+         slid;
 }
 bool Tree::unhover() {
-  bool dropped = !pressedByKey_ && cancel();
+  bool menuChanged = root_.element.role == Role::Menu && !focus_.empty();
+  if (menuChanged) {
+    focus_.clear();
+  }
+  bool dropped = root_.element.role != Role::Menu && !pressedByKey_ && cancel();
   bool barChanged = !scrollPointed_.empty();
   scrollPointed_.clear();
-  return exchangeHover({}) || dropped || barChanged;
+  return exchangeHover({}) || menuChanged || dropped || barChanged;
 }
 std::string_view Tree::cursor() const {
   const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);

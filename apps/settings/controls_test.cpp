@@ -30,6 +30,74 @@ bool click(ui::Tree &tree, float x, float y) {
   return tree.release(x, y) && pressed;
 }
 
+void menus() {
+  ui::Lifetime owner;
+  int chosen = 0, dismissed = 0;
+  ui::Tree tree;
+  auto view = [&] {
+    return ui::menu(
+        "menu",
+        {ui::menuItem("first", "First", {owner.token(), [&] { chosen = 1; }}, true,
+                      ui::MenuMark::Check, "Ctrl+F"),
+         ui::separator("separator"),
+         ui::menuItem("disabled", "Disabled", {owner.token(), [&] { chosen = 2; }}, false),
+         ui::menuItem("last", "Last", {owner.token(), [&] { chosen = 3; }}, true,
+                      ui::MenuMark::Radio)},
+        {owner.token(), [&] { ++dismissed; }});
+  };
+  auto menu = view();
+  check(ui::menuHeight(menu) == 80, "menu height includes its rows, separator and inset");
+  check(ui::menuWidth(menu, [](std::string_view text) { return text.size() * 6; }) == 122,
+        "menu width reserves the gutter and shortcut gap");
+  check(tree.update(std::move(menu)), "menu declarations accepted");
+  tree.layout(160, 80);
+  check(tree.key(ui::Key::Down) && tree.focus() == "first", "Down selects the first menu item");
+  tree.key(ui::Key::Down);
+  check(tree.focus() == "last", "menu navigation skips separators and disabled rows");
+  tree.key(ui::Key::Down);
+  check(tree.focus() == "first", "Down wraps in a menu");
+  tree.key(ui::Key::Up);
+  check(tree.focus() == "last", "Up wraps in a menu");
+  check(!tree.key(ui::Key::Enter, false, true) && chosen == 0, "menu key repeat never activates");
+  check(tree.key(ui::Key::Enter) && chosen == 3, "Enter activates the highlighted menu item");
+  auto first = tree.find("first")->bounds, last = tree.find("last")->bounds;
+  tree.press(first.x + 2, first.y + 2);
+  tree.hover(last.x + 2, last.y + 2);
+  check(tree.focus() == "last", "menu drag highlights the release candidate");
+  tree.unhover();
+  tree.hover(last.x + 2, last.y + 2);
+  chosen = 0;
+  tree.release(last.x + 2, last.y + 2);
+  check(chosen == 3, "menu drag survives leaving and returning before release");
+  auto disabled = tree.find("disabled")->bounds;
+  tree.press(first.x + 2, first.y + 2);
+  chosen = 0;
+  tree.release(disabled.x + 2, disabled.y + 2);
+  check(chosen == 0, "disabled release row never activates");
+  tree.key(ui::Key::Escape);
+  tree.key(ui::Key::Tab);
+  check(dismissed == 2, "Escape and Tab dismiss a menu");
+  tree.layout(160, 40);
+  check(ui::ScrollBar::of(tree.root()).shown, "constrained menus have a scroll bar");
+  tree.key(ui::Key::End);
+  check(tree.find("last")->clip.height == ui::MenuMetrics::kRow,
+        "keyboard menu navigation reveals the entire row");
+  tree.key(ui::Key::Home);
+  tree.wheel(10, 10, 40);
+  check(tree.root().offset == 40, "wheel input scrolls menu content");
+  auto invalid = ui::menu("bad", {ui::button("button", "Button", {owner.token(), [] {}})});
+  check(!tree.update(std::move(invalid)) && tree.root().element.id == "menu",
+        "invalid menu children preserve the current view");
+  // Actions may replace the tree, including the selected node, during activation.
+  tree.update(ui::menu("reentrant", {ui::menuItem("replace", "Replace", {owner.token(), [&] {
+                                                                           tree.update(ui::column(
+                                                                               "replacement", {}));
+                                                                         }})}));
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Space);
+  check(tree.root().element.id == "replacement", "menu actions safely replace their tree");
+}
+
 // A schema tree this test owns. Its domains are fixtures, not proposed settings: what is being
 // checked is that each schema shape produces the control it should, so one of each shape has to
 // exist somewhere, and the installed tree declares only what the system actually has.
@@ -828,7 +896,7 @@ int tests(const char *output) {
     menu.update(model.menuView());
     menu.layout(shell::Model::kMenuWidth, shell::Model::kMenuHeight, 8);
     check(menu.find("shutdown") && menu.find("restart"), "the menu offers both actions");
-    check(menu.find("cancel") == nullptr, "and no way out, because clicking away is the way out");
+    check(menu.find("cancel") == nullptr, "menu dismissal is separate from its action rows");
     check(click(menu, menu.find("restart")->bounds.x + 2, menu.find("restart")->bounds.y + 2) &&
               (restarted == 1),
           "a menu item does what it says");
@@ -1302,6 +1370,7 @@ int tests(const char *output) {
     check(ui::Trackbar::of(*tree.find("level")).thumb.y == tree.find("level")->bounds.y,
           "a thumb at the maximum is at the top");
   }
+  menus();
   controls();
   fixedFooter();
   cursors();

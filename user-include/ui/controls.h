@@ -71,7 +71,28 @@ struct Action {
   }
 };
 
-enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon, ComboBox, Slider };
+enum class Role {
+  Row,
+  Column,
+  Scroll,
+  Label,
+  TextField,
+  Button,
+  Checkbox,
+  Icon,
+  ComboBox,
+  Slider,
+  Menu,
+  MenuItem,
+  Separator
+};
+enum class MenuMark { None, Check, Radio };
+struct MenuMetrics {
+  static constexpr float kInset = 3;
+  static constexpr float kRow = 22;
+  static constexpr float kSeparator = 8;
+  static constexpr float kGutter = 22;
+};
 enum class LabelStyle { Normal, Heading, Secondary };
 
 // The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
@@ -127,6 +148,10 @@ struct Element {
   float value = 0;
   Supply supply = Supply::Battery;
 
+  // Menu items reserve a shared gutter for selection marks and align shortcut text at the right.
+  MenuMark mark = MenuMark::None;
+  std::string shortcut;
+
   Binding<std::string> text;
   Binding<bool> checked;
   Action action;
@@ -154,6 +179,17 @@ Export Element button(Id id, std::string name, Action action, bool enabled = tru
 // else that is not another push button, and it is drawn with the darker rule until focus moves to
 // another push button. If a tree declares several, the first in declaration order is the default.
 Export Element defaultButton(Id id, std::string name, Action action, bool enabled = true);
+// A flat popup menu. Only MenuItem and Separator children are accepted. Escape or Tab invokes
+// `dismiss`; Up/Down wrap through enabled items, Home/End select the ends, Enter/Space activate.
+// Pointer hover selects a row, and dragging a press between rows activates the release row.
+// A root menu uses MenuMetrics::kInset instead of layout's padding and scrolls when constrained.
+Export Element menu(Id id, std::vector<Element> items, Action dismiss = {});
+Export Element menuItem(Id id, std::string name, Action action, bool enabled = true,
+                        MenuMark mark = MenuMark::None, std::string shortcut = {});
+Export Element separator(Id id);
+// Preferred popup dimensions, including its border/inset, from the declared rows and text measure.
+Export float menuHeight(const Element &menu);
+Export float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure);
 Export Element checkbox(Id id, std::string name, Binding<bool> value);
 
 // A drop-down list: a field showing `value`, which is one of `choices`, and a button that drops the
@@ -402,6 +438,7 @@ private:
   bool choose(Node &combo, size_t index);
   void revealHighlight();
   bool comboKey(Key key);
+  bool menuKey(Key key, bool repeat);
   bool dropScroll();
   bool exchangeHover(Id id);
   Node root_;
@@ -409,6 +446,7 @@ private:
   Id hovered_;
   Id pressed_;
   bool pressedByKey_ = false;
+  bool menuDrag_ = false;
   Id opened_;
   size_t highlight_ = 0;
   size_t first_ = 0; // the first choice the open list shows

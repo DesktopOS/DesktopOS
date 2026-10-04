@@ -200,8 +200,15 @@ public:
     return ui::row("bar", std::move(children));
   }
 
-  // The menu the power icon opens: the two actions, stacked.
-  ui::Element menuView() { return ui::column("menu", actions(false, kMenuWidth)); }
+  // The power icon's menu shares its actions with the confirmation dialog.
+  ui::Element menuView() {
+    auto items = actions(false, kMenuWidth);
+    for (auto &item : items) {
+      item.role = ui::Role::MenuItem;
+      item.width = 0;
+    }
+    return ui::menu("menu", std::move(items), {lifetime.token(), dismiss});
+  }
 
   // The dialog the power button raises: the same two actions plus Cancel. The button prompts rather
   // than acting, since it may have been pressed accidentally.
@@ -244,42 +251,43 @@ public:
     std::vector<ui::Element> children;
     for (const auto &workspace : workspaces) {
       auto shown = workspace.identifier == shownWorkspace;
-      children.push_back(ui::button("workspace-" + std::to_string(workspace.identifier),
-                                    (shown ? "\u2022 " : "") + workspace.name,
-                                    {lifetime.token(), [this, identifier = workspace.identifier] {
-                                       if (showWorkspace) {
-                                         showWorkspace(identifier);
-                                       }
-                                     }}));
+      children.push_back(ui::menuItem("workspace-" + std::to_string(workspace.identifier),
+                                      workspace.name,
+                                      {lifetime.token(),
+                                       [this, identifier = workspace.identifier] {
+                                         if (showWorkspace) {
+                                           showWorkspace(identifier);
+                                         }
+                                       }},
+                                      true, shown ? ui::MenuMark::Radio : ui::MenuMark::None));
     }
-    children.push_back(ui::button("new", "New Workspace", {lifetime.token(), [this] {
-                                                             if (newWorkspace) {
-                                                               newWorkspace();
-                                                             }
-                                                           }}));
-    children.push_back(ui::button("rename", "Rename\u2026", {lifetime.token(), [this] {
-                                                               if (renameWorkspace) {
-                                                                 renameWorkspace();
+    children.push_back(ui::separator("workspace-actions"));
+    children.push_back(ui::menuItem("new", "New Workspace", {lifetime.token(), [this] {
+                                                               if (newWorkspace) {
+                                                                 newWorkspace();
                                                                }
                                                              }}));
+    children.push_back(ui::menuItem("rename", "Rename\u2026", {lifetime.token(), [this] {
+                                                                 if (renameWorkspace) {
+                                                                   renameWorkspace();
+                                                                 }
+                                                               }}));
     // The last workspace cannot be deleted, since every window must be in one.
-    children.push_back(ui::button("delete", "Delete Workspace",
-                                  {lifetime.token(),
-                                   [this] {
-                                     if (deleteWorkspace) {
-                                       deleteWorkspace();
-                                     }
-                                   }},
-                                  workspaces.size() > 1));
-    children.push_back(ui::button("reset", "Reset Arrangement", {lifetime.token(), [this] {
-                                                                   if (resetWorkspace) {
-                                                                     resetWorkspace();
-                                                                   }
-                                                                 }}));
-    for (auto &child : children) {
-      child.width = kWorkspacesWidth - 2 * kPadding;
-    }
-    return ui::column("workspaces", std::move(children));
+    children.push_back(ui::menuItem("delete", "Delete Workspace",
+                                    {lifetime.token(),
+                                     [this] {
+                                       if (deleteWorkspace) {
+                                         deleteWorkspace();
+                                       }
+                                     }},
+                                    workspaces.size() > 1));
+    children.push_back(ui::separator("arrangement-actions"));
+    children.push_back(ui::menuItem("reset", "Reset Arrangement", {lifetime.token(), [this] {
+                                                                     if (resetWorkspace) {
+                                                                       resetWorkspace();
+                                                                     }
+                                                                   }}));
+    return ui::menu("workspaces", std::move(children), {lifetime.token(), dismiss});
   }
 
   // The dialog Rename opens: the name, and Rename, the default, so Enter in the field renames.
@@ -303,12 +311,12 @@ public:
   }
 
   // Each surface's preferred size in logical units. The framework measures heights and divides
-  // widths, but does not decide how large a window holding a column should be. Each is laid out
-  // with kPadding on every side: 22-unit buttons and the slider surfaces' 18-unit label, 4
+  // widths, but does not decide how large a window holding a column should be. Non-menu surfaces
+  // use kPadding on every side: 22-unit buttons and the slider surfaces' 18-unit label, 4
   // apart. The dialog's title is in the caption the compositor draws around it.
   static constexpr float kPadding = 8;
   static constexpr float kMenuWidth = 160;
-  static constexpr float kMenuHeight = 2 * kPadding + 2 * 22 + 4;
+  static constexpr float kMenuHeight = 2 * ui::MenuMetrics::kInset + 2 * ui::MenuMetrics::kRow;
   static constexpr float kDialogWidth = 260;
   static constexpr float kDialogHeight = 2 * kPadding + 3 * 22 + 2 * 4;
 
@@ -318,11 +326,11 @@ public:
   static constexpr float kLevelWidth = 60;
   static constexpr float kLevelHeight = 2 * kPadding + 18 + 4 + kSliderHeight;
 
-  // The workspace menu: a 22-unit button per workspace and four for the actions, 4 apart.
+  // Menu rows share a selection gutter; two separators group workspace and arrangement actions.
   static constexpr float kWorkspacesWidth = 180;
   static float workspacesHeight(size_t count) {
-    auto buttons = static_cast<float>(count + 4);
-    return 2 * kPadding + buttons * 22 + (buttons - 1) * 4;
+    return 2 * ui::MenuMetrics::kInset + static_cast<float>(count + 4) * ui::MenuMetrics::kRow +
+           2 * ui::MenuMetrics::kSeparator;
   }
 
   // The rename dialog: the field over a row of buttons.
@@ -330,7 +338,7 @@ public:
   static constexpr float kRenameHeight = 2 * kPadding + 22 + 4 + 22;
 
 private:
-  // Each action spans the surface, as a menu's items do, rather than being as wide as its label.
+  // The confirmation dialog uses full-width push buttons.
   std::vector<ui::Element> actions(bool cancellable, float surface) {
     std::vector<ui::Element> children;
     children.push_back(ui::button("shutdown", "Shut Down", {lifetime.token(), [this] {

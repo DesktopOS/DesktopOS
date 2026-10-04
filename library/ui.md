@@ -61,7 +61,7 @@ contracts rather than adding a separate display path for each toolkit.
 | Foundation | Native toolkit use | Later Chromium/Electron use |
 |---|---|---|
 | Surfaces and presentation | Render a window and submit damaged regions; pace updates and retire buffers. | Ozone/Viz software output initially; GPU-backed presentation later. |
-| Window roles and state | Tiled stacks, floating windows, focus mode, the desktop panel, client-placed overlays, parent-modal dialogs and client-selected cursors exist; there are no minimize/maximize buttons. | BrowserWindow integration, menus, tooltips and browser popups. |
+| Window roles and state | Tiled stacks, floating windows, focus mode, the desktop panel, client-placed overlays, native menu controls, parent-modal dialogs and client-selected cursors exist; there are no minimize/maximize buttons. | BrowserWindow integration, submenus, tooltips and browser popups. |
 | Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) exists. Toolkit capture outside gameplay, keyboard navigation, layout-aware text, IME composition, selection and caret geometry remain framework work. | Chromium event and input-method adapters. |
 | Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | Typed data exchange between applications. | Browser clipboard and drag adapters with permission policy. |
@@ -200,10 +200,9 @@ The next increments are proposals:
    buttons, checkboxes, scrolling, keyboard operation, preserved focus and canceled
    async completion. Add width-dependent measurement, richer layout, incremental
    invalidation and actual preference services beyond the in-window preview.
-2. **Native integration:** a menu is a window now -- the compositor has an overlay
-   role and the shell's power menu is built from it -- but the toolkit has no menu
-   control, so each one is a column of buttons its author lays out. Add that, and
-   robust text editing, a clipboard, a file dialog and an accessibility provider.
+2. **Native integration:** [native menus](ui/README.md#layout-and-interaction) use
+   shared controls in compositor overlays. Add submenus, robust text editing, a
+   clipboard, a file dialog and an accessibility provider.
    Implement services independently of the toolkit so other clients can consume
    them.
 3. **Second client:** exercise those protocols from a small client without the

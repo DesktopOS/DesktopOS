@@ -242,6 +242,39 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
   // A held control's contents move one unit down and right, so it reads as pushed in.
   float shift = held ? 1 : 0;
   switch (e.role) {
+  case Role::MenuItem: {
+    bool selected = available && focused;
+    auto ink = selected ? colors.selectionText : available ? colors.text : colors.grayText;
+    if (selected) {
+      box(canvas, b, colors.selection);
+    }
+    Rect mark{b.x + 3, b.y + (b.height - 14) / 2, 14, 14};
+    if (e.mark == MenuMark::Check && pictures.check) {
+      picture(canvas, *pictures.check, mark, palette(ink, colors));
+    } else if (e.mark == MenuMark::Radio) {
+      SkPaint dot;
+      dot.setColor(drawing::opaque(ink));
+      dot.setAntiAlias(true);
+      canvas.drawCircle(mark.x + 7, mark.y + 7, 2.5f, dot);
+    }
+    auto textRight = b.x + b.width - 4;
+    if (!e.shortcut.empty()) {
+      auto x = textRight - writer.width(e.shortcut);
+      writer.draw(e.shortcut, x, b.y, b.height, ink);
+      textRight = x - 20;
+    }
+    SkAutoCanvasRestore labelRestore(&canvas, true);
+    canvas.clipRect(rect({b.x + MenuMetrics::kGutter, b.y,
+                          std::max(0.0f, textRight - b.x - MenuMetrics::kGutter), b.height}));
+    writer.draw(e.label, b.x + MenuMetrics::kGutter, b.y, b.height, ink);
+    break;
+  }
+  case Role::Separator: {
+    Rect rule{b.x + MenuMetrics::kGutter, b.y + std::floor(b.height / 2),
+              std::max(0.0f, b.width - MenuMetrics::kGutter - 4), 1};
+    box(canvas, rule, colors.shadow);
+    break;
+  }
   case Role::Label: {
     auto &text = e.labelStyle == LabelStyle::Heading ? writer.faces.heading() : writer.text;
     Writer labelWriter{canvas, text, writer.faces, colors, writer.scale};
@@ -414,10 +447,11 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
   case Role::Row:
   case Role::Column:
   case Role::Scroll:
+  case Role::Menu:
     for (const auto &child : node.children) {
       drawNode(canvas, tree, child, writer, pictures, colors, entered);
     }
-    if (e.role == Role::Scroll) {
+    if (e.role == Role::Scroll || e.role == Role::Menu) {
       drawScrollBar(canvas, tree, ScrollBar::of(node), e.id, colors);
     }
     break;
@@ -442,6 +476,12 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
   Writer writer{canvas, faces.text(), faces, colors, scale};
+  if (tree.root().element.role == Role::Menu) {
+    ring(canvas,
+         {0, 0, tree.root().bounds.width + 2 * MenuMetrics::kInset,
+          tree.root().bounds.height + 2 * MenuMetrics::kInset},
+         colors.shadow, colors.shadow);
+  }
   drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
 
   // An open combo box's list, over everything else: a one-unit rule in the text color around
