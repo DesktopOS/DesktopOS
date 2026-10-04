@@ -17,6 +17,11 @@ another shows its settings instead. The schema chooses each control:
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
 
+The category selector stays at the top. Settings scroll in the space between it and a fixed
+footer: Restore defaults on the left, Apply on the right, followed by status and quieter keyboard
+help. Object and array headings use bold text and extra space around their rows. The viewport
+grows with the window; arrays retain their own bounded scrolling inside it.
+
 Each setting is one line: its label, then its control. The labels share a column as
 wide as the domain's widest, so the controls line up, and a check box sits in the
 control column with its title after it. A label is the schema's `title` followed by
@@ -54,8 +59,10 @@ Use Tab/Shift+Tab to move focus, Space to toggle a checkbox, and Enter or Space 
 activate a button. Apply is the default button, so Enter anywhere but on another
 button applies the form. Text fields accept printable ASCII and support arrow keys,
 Home/End, Backspace and Delete. Wheel or Up/Down/Page Up/Page Down scroll the list;
-Tab also brings focused controls into view. The whole form scrolls in a short
-window. The scroll bar's arrows, channel and thumb work with the pointer.
+Tab also brings focused controls into the settings viewport. In a short window the settings
+body scrolls while the selector and footer stay visible, provided the window has room for their
+fixed heights. The scroll bar's arrows, channel and thumb work with the pointer. Labels clip
+rather than wrap, including status and help text in narrow windows.
 
 `Settings --smoke` presents one frame and closes with a preview update queued. The
 target integration suite separately checks shutdown while an update is awaiting

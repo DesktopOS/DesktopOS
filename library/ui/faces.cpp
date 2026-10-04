@@ -13,6 +13,10 @@ std::unique_ptr<Faces> Faces::open(font::Bytes text, font::Bytes figures, uint32
   }
   faces->text_ = std::make_unique<drawing::Text>(*faces->textFace_);
   if (figures.data) {
+    faces->headingFace_ = font::Face::open(figures, window::pixelsFor(size, scale));
+    if (faces->headingFace_) {
+      faces->heading_ = std::make_unique<drawing::Text>(*faces->headingFace_);
+    }
     faces->figuresFace_ = font::Face::open(figures, window::pixelsFor(kFigureSize, scale));
   }
   if (faces->figuresFace_) {

@@ -30,6 +30,11 @@
           "title": "Disabled text",
           "description": "Text and glyphs of a disabled control."
         },
+        "secondaryText": {
+          "type": "string", "format": "color", "default": "#595650",
+          "title": "Secondary text",
+          "description": "Supporting labels and keyboard help."
+        },
         "highlight": {
           "type": "string", "format": "color", "default": "#FFFFFF",
           "title": "Highlight",

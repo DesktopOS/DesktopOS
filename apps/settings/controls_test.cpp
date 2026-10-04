@@ -483,7 +483,7 @@ void appearance() {
         "a family and weight name an installed font file");
 }
 
-// Unequal, flexible button positions exercise pixel phases at fractional DPI. Opposite edges
+// Flexible button positions exercise pixel phases at fractional DPI. Opposite edges
 // must have the same width even when their logical bounds fall between device pixels.
 void outlines(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
   ui::Lifetime lifetime;
@@ -545,6 +545,7 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
       }
       Form form;
       form.build(*registry);
+      form.select("apps.example");
       ui::Tree tree;
       tree.update(form.view());
       tree.layout(width, height);
@@ -557,6 +558,8 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
         if (!faces) {
           return;
         }
+        tree.measure([&](std::string_view value) { return faces->measure(value); });
+        tree.layout(width, height);
         check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{}),
               "Settings raster painted");
         SkPictureRecorder recorder;
@@ -599,6 +602,47 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
       }
     }
   }
+  removeTree(root);
+}
+
+void fixedFooter() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  Form form;
+  form.build(*registry);
+  form.select("apps.example");
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.measure([](std::string_view value) { return float(value.size()) * 6; });
+  tree.layout(400, 220);
+  auto category = tree.find("domain")->bounds;
+  auto apply = tree.find("apply")->bounds;
+  auto status = tree.find("status")->bounds;
+  auto viewport = tree.find("settings")->bounds;
+  auto footer = tree.find("footer")->bounds;
+  check(ui::ScrollBar::of(*tree.find("settings")).shown &&
+            viewport.y > category.y + category.height && viewport.y + viewport.height < footer.y &&
+            footer.y + footer.height <= 212,
+        "a short Settings window reserves its selector and footer around the scroll viewport");
+  tree.wheel(viewport.x + 1, viewport.y + 1, 10000);
+  check(tree.find("settings")->offset > 0, "the settings body scrolls");
+  tree.update(form.view());
+  auto same = [](ui::Rect a, ui::Rect b) {
+    return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
+  };
+  check(same(category, tree.find("domain")->bounds) && same(apply, tree.find("apply")->bounds) &&
+            same(status, tree.find("status")->bounds),
+        "scrolling and rebuilding keep the selector, Apply and status fixed");
+  tree.key(ui::Key::Tab);
+  tree.key(ui::Key::Tab);
+  auto field = tree.find("apps.example.name")->bounds;
+  check(tree.focus() == "apps.example.name" && field.y >= viewport.y &&
+            field.y + field.height <= viewport.y + viewport.height,
+        "Tab reveals a field within the body without moving the footer");
+  tree.layout(400, 360);
+  check(tree.find("settings")->bounds.height > viewport.height &&
+            tree.find("footer")->bounds.y + tree.find("footer")->bounds.height <= 352,
+        "resizing grows the settings viewport and keeps the footer in the window");
   removeTree(root);
 }
 } // namespace
@@ -1259,6 +1303,7 @@ int tests(const char *output) {
           "a thumb at the maximum is at the top");
   }
   controls();
+  fixedFooter();
   cursors();
   appearance();
   auto read = [](const char *path) {

@@ -218,16 +218,17 @@ public:
 
   ui::Element view() {
     using namespace ui;
+    std::vector<Element> header;
     std::vector<Element> body;
     if (groups_.empty()) {
-      body.push_back(label("empty", "No settings schemas are installed."));
+      header.push_back(label("empty", "No settings schemas are installed."));
     } else {
       std::vector<std::string> headings;
       for (const auto &group : groups_) {
         headings.push_back(group.heading);
       }
-      body.push_back(labelled("domain-row", label("domain-label", "Settings for"),
-                              {comboBox("domain", std::move(headings), shown_.bind())}));
+      header.push_back(labelled("domain-row", label("domain-label", "Settings for"),
+                                {comboBox("domain", std::move(headings), shown_.bind())}));
     }
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
@@ -250,19 +251,27 @@ public:
       }
     }
     // Apply is the default, so Enter in a field applies the form.
-    body.push_back(defaultButton("apply", busy ? "Applying..." : "Apply",
-                                 {lifetime.token(),
-                                  [this] {
-                                    if (save) {
-                                      save();
-                                    }
-                                  }},
-                                 !busy && complete()));
-    body.push_back(button("reset", "Restore defaults",
-                          {lifetime.token(), [this] { restoreDefaults(); }}, !busy));
-    body.push_back(label("status", status));
-    body.push_back(label("help", "Tab / Shift+Tab: focus. Space: toggle. Arrows: edit or scroll."));
-    return scroll("settings", std::move(body));
+    auto apply = defaultButton("apply", busy ? "Applying..." : "Apply",
+                               {lifetime.token(),
+                                [this] {
+                                  if (save) {
+                                    save();
+                                  }
+                                }},
+                               !busy && complete());
+    auto reset = button("reset", "Restore defaults",
+                        {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
+    auto settings = scroll("settings", std::move(body));
+    settings.expand = true;
+    header.push_back(std::move(settings));
+    header.push_back(column(
+        "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
+                   label("status", status),
+                   label("help", "Tab / Shift+Tab: focus. Space: toggle. Arrows: edit or scroll.",
+                         LabelStyle::Secondary)}));
+    auto root = column("window", std::move(header));
+    root.gap = 8;
+    return root;
   }
 
 private:
@@ -506,7 +515,9 @@ private:
     using namespace ui;
     auto &field = *fields_[index];
     if (field.type == "object") {
-      into.push_back(label(field.key, field.title));
+      auto heading = label(field.key, field.title, LabelStyle::Heading);
+      heading.height = 26;
+      into.push_back(std::move(heading));
       return;
     }
     // Each setting is one line: its label in the column the form's labels share, then its control.

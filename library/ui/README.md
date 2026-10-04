@@ -32,10 +32,17 @@ completion callbacks; it does not cancel I/O or make captured pointers thread sa
 
 Coordinates are logical units, and the sizes are [the visual style's](style.md): buttons,
 fields and icons are 22 tall, labels and check boxes 18, and a captioned field is its caption,
-a gap and the field. Columns stack children with a four-unit gap. Rows use the same gap
+a gap and the field. Containers use `Element::gap`, four units by default. Rows apply it
 horizontally: positive element widths reserve that space, and zero-width children share the
 remainder. Fixed widths shrink proportionally when space is insufficient. Row children use the
-row height. Labels clip rather than wrap.
+row height. Labels clip rather than wrap and may declare a taller `height`.
+
+In a column, children with `Element::expand` share the height left after the fixed children and
+gaps, down to zero when space is insufficient. This lets a scroll viewport fill the space
+between a header and footer. Scroll regions keep their contents' preferred heights rather than
+expanding them. `ui::label` accepts a `LabelStyle`: normal text, a same-sized bold heading, or
+secondary text in `colors.secondaryText`. Headings fall back to regular text when bold is
+unavailable.
 
 A button whose width is zero is as wide as its label plus 8 either side, and at least 72, in a
 row or a column alike, once the application gives the tree a text measure with `Tree::measure`;
@@ -177,8 +184,8 @@ accessibility provider and semantic change delivery remain future work.
 
 ## Drawing and shutdown
 
-`ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws text with, which
-also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
+`ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws regular text, headings and
+figures with, which also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
 to draw in. It requires no pixel mapping or
 presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and

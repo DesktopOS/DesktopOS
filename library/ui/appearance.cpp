@@ -62,6 +62,7 @@ Appearance Appearance::from(const Store &store) {
   color(store, "face", c.face);
   color(store, "window", c.window);
   color(store, "text", c.text);
+  color(store, "secondaryText", c.secondaryText);
   color(store, "grayText", c.grayText);
   color(store, "highlight", c.highlight);
   color(store, "shadow", c.shadow);

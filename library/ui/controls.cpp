@@ -24,10 +24,11 @@ Element scroll(Id id, std::vector<Element> children, float height) {
   result.height = height;
   return result;
 }
-Element label(Id id, std::string text) {
+Element label(Id id, std::string text, LabelStyle style) {
   Element result;
   result.id = std::move(id);
   result.label = std::move(text);
+  result.labelStyle = style;
   return result;
 }
 Element field(Id id, std::string name, Binding<std::string> value, bool compact) {
@@ -121,7 +122,7 @@ bool enabled(const Element &e) {
   }
 }
 namespace {
-// Between neighbouring controls, in rows and columns alike. See library/ui/style.md.
+// Inside captioned fields and between scroll content and its bar. Containers declare their gap.
 constexpr float kGap = 4;
 
 // How far an arrow, a key or a line of text scrolls: one 18-unit row.
@@ -139,11 +140,12 @@ template <typename F> void visit(Node &node, F &&fn) {
     visit(child, fn);
   }
 }
-// Heights from the style: every control 22, a text or check row 18, a captioned field its caption's
-// row, a gap and the field.
+// Preferred heights from the style: controls 22, labels/check rows 18, and a captioned field's
+// label, gap and field. Labels may reserve extra height for section spacing.
 float heightOf(const Node &node) {
   switch (node.element.role) {
   case Role::Label:
+    return node.element.height > 0 ? node.element.height : 18;
   case Role::Checkbox:
     return 18;
   case Role::TextField:
@@ -166,9 +168,9 @@ float heightOf(const Node &node) {
   case Role::Column: {
     float height = 0;
     for (const auto &child : node.children) {
-      height += heightOf(child) + kGap;
+      height += heightOf(child) + node.element.gap;
     }
-    return std::max(0.0f, height - kGap);
+    return std::max(0.0f, height - node.element.gap);
   }
   }
   return 0;
@@ -203,8 +205,9 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
     return;
   }
   node.contentHeight = 0;
+  auto gap = node.element.gap;
   if (node.element.role == Role::Row) {
-    float available = std::max(0.0f, bounds.width - kGap * (node.children.size() - 1));
+    float available = std::max(0.0f, bounds.width - gap * (node.children.size() - 1));
     auto declared = [&](const Node &child) {
       if (child.assigned) {
         return child.assigned;
@@ -223,15 +226,22 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
       float own = declared(child);
       float width = own ? own * (fixed > available ? available / fixed : 1) : share;
       arrange(child, {x, bounds.y, width, bounds.height}, node.clip, measure);
-      x += width + kGap;
+      x += width + gap;
     }
     node.offset = 0;
     return;
   }
+  size_t flexible = 0;
+  float fixed = gap * (node.children.size() - 1);
   for (const auto &child : node.children) {
-    node.contentHeight += heightOf(child) + kGap;
+    if (node.element.role == Role::Column && child.element.expand) {
+      ++flexible;
+    } else {
+      fixed += heightOf(child);
+    }
   }
-  node.contentHeight -= kGap;
+  auto share = flexible ? std::max(0.0f, bounds.height - fixed) / flexible : 0;
+  node.contentHeight = fixed + share * flexible;
   bool scrollable = node.element.role == Role::Scroll;
   node.offset =
       scrollable ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
@@ -257,11 +267,12 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
     }
   }
   for (auto &child : node.children) {
-    float height = heightOf(child);
+    float height =
+        node.element.role == Role::Column && child.element.expand ? share : heightOf(child);
     float own = child.element.width ? std::min(child.element.width, width)
                                     : std::min(natural(child.element, measure), width);
     arrange(child, {bounds.x, y, own ? own : width, height}, node.clip, measure);
-    y += height + kGap;
+    y += height + gap;
   }
 }
 template <typename N> N *lookup(N &node, const Id &id) {
@@ -338,7 +349,7 @@ bool Tree::update(Element root) {
   std::unordered_set<Id> ids;
   auto validate = [&](auto &&self, const Element &e) -> bool {
     if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0 ||
-        !std::isfinite(e.width) || e.width < 0) {
+        !std::isfinite(e.width) || e.width < 0 || !std::isfinite(e.gap) || e.gap < 0) {
       return false;
     }
     if (!e.children.empty() && e.role != Role::Row && e.role != Role::Column &&

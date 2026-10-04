@@ -24,7 +24,8 @@ and the schema holds their defaults.
   One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
   frames. Every side of an outline uses that width; see
   [pixel alignment](../drawing/README.md#pixel-alignment). Vector glyphs and arrows are antialiased.
-- **One height, one grid.** Every control is 22 units tall. Spacing is 4 between related controls
+- **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check rows
+  are 18. Spacing is 4 between related controls
   and 8 for margins and between groups.
 - **State isn't color alone.** Focus is a dotted rectangle, a latched button is sunken, and a
   selection turns grey when its window loses focus.
@@ -45,10 +46,15 @@ is not used.
 
 ## Type
 
-Noto Sans at 12 units for window text (`fonts.ui`). Title bars use the same face and size in bold
-(`fonts.caption`), so the title never reads smaller than the text below it. Single-line text is
+The defaults use Noto Sans at 12 units for window text (`fonts.ui`) and the same face and size in
+bold for title bars (`fonts.caption`). The two settings can be customized independently. Single-line text is
 centred in its row: 22 for controls, 18 for list and check rows. The Console draws its cells in
 Cascadia Code at 12 units (`fonts.monospace`).
+
+Section headings use the UI family and size in bold, with regular text as a fallback. Settings
+reserves a 26-unit heading row, adding space above and below the ink between groups. Supporting
+labels use `colors.secondaryText`; status messages use normal text. Text baselines and horizontal
+centering round once at the UI's device scale.
 
 ## Controls
 

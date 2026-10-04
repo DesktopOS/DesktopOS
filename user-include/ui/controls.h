@@ -72,6 +72,7 @@ struct Action {
 };
 
 enum class Role { Row, Column, Scroll, Label, TextField, Button, Checkbox, Icon, ComboBox, Slider };
+enum class LabelStyle { Normal, Heading, Secondary };
 
 // The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
 // share the behavior (a fixed hit-tested square that hovers and activates like a button), which is
@@ -105,6 +106,7 @@ struct Element {
   std::string label;
   bool enabled = true;
   bool compact = false; // Text fields use the label as a hint instead of a caption.
+  LabelStyle labelStyle = LabelStyle::Normal;
 
   // A push button Enter activates when focus is not on another push button. See Tree::key.
   bool isDefault = false;
@@ -112,6 +114,10 @@ struct Element {
   // A row whose first child is a label, aligned with the other such rows in its column: every
   // aligned row's label takes the width of the widest of them. See labelled().
   bool aligned = false;
+  // In a column, share the height left after its fixed children and gaps. Scroll content does
+  // not expand; it keeps its natural height and scrolls when necessary.
+  bool expand = false;
+  float gap = 4; // Spacing between children of a row, column or scroll region.
   float height = 0;
   float width = 0; // Rows share remaining width among children whose width is zero.
 
@@ -140,7 +146,7 @@ struct Element {
 Export Element row(Id id, std::vector<Element> children);
 Export Element column(Id id, std::vector<Element> children);
 Export Element scroll(Id id, std::vector<Element> children, float height = 0);
-Export Element label(Id id, std::string text);
+Export Element label(Id id, std::string text, LabelStyle style = LabelStyle::Normal);
 Export Element field(Id id, std::string name, Binding<std::string> value, bool compact = false);
 Export Element button(Id id, std::string name, Action action, bool enabled = true);
 

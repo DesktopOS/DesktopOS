@@ -24,8 +24,8 @@ bool Fonts::open(const Appearance &appearance) {
   size_ = appearance.ui.size;
 
   // The family that opens, which is the default one when the appearance names a family that is not
-  // installed, decides the figures too. file_ stays the requested one, so a restyle to the same
-  // appearance does not try again.
+  // installed, decides the headings and figures too. file_ stays the requested one, so a restyle to
+  // the same appearance does not try again.
   const auto fallback = Appearance{}.ui;
   file_ = appearance.ui.file();
   text_ = font::Font::open(file_);
@@ -38,7 +38,8 @@ bool Fonts::open(const Appearance &appearance) {
 
   figures_ = font::Font::open(boldFile(family));
   if (text_ && !figures_) {
-    base::logError("Could not open the font %s; the battery will show no percentage.",
+    base::logError("Could not open the font %s; headings use regular text and the battery shows no "
+                   "percentage.",
                    boldFile(family).c_str());
   }
   return bool(text_);

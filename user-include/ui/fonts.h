@@ -10,21 +10,22 @@
 
 namespace desktop::ui {
 
-// The faces ui::paint draws with at one scale: `text` for every control's label, and `figures`, the
-// same family in bold, for numbers drawn inside a picture, such as the battery's percentage.
+// The faces ui::paint draws with at one scale: regular labels, same-sized bold headings, and
+// smaller bold figures for numbers inside pictures, such as the battery's percentage.
 class Export Faces {
 public:
   // The figures' size in logical units. Fixed rather than an appearance setting, because it is the
   // size the battery's picture (icons/controls/battery.svg) is drawn to hold.
   static constexpr uint32_t kFigureSize = 11;
 
-  // Faces over caller-owned font data, which must outlive them. `size` is Appearance::ui's, in
-  // logical units, and `scale` is in 120ths. Null if the text face cannot be sized. Figures that
-  // cannot be, as with empty `figures`, are left out, and paint draws none.
+  // Faces over caller-owned regular and bold font data, which must outlive them. `size` is
+  // Appearance::ui's, in logical units, and `scale` is in 120ths. Null if regular text cannot
+  // be sized. With no usable bold data, headings use regular text and figures are omitted.
   static std::unique_ptr<Faces> open(font::Bytes text, font::Bytes figures, uint32_t size,
                                      uint32_t scale);
 
   drawing::Text &text() { return *text_; }
+  drawing::Text &heading() { return heading_ ? *heading_ : *text_; }
   drawing::Text *figures() { return figures_.get(); }
   uint32_t scale() const { return scale_; }
 
@@ -40,8 +41,10 @@ private:
 
   // Each Text reads its face, so the faces are declared first and destroyed last.
   std::unique_ptr<font::Face> textFace_;
+  std::unique_ptr<font::Face> headingFace_;
   std::unique_ptr<font::Face> figuresFace_;
   std::unique_ptr<drawing::Text> text_;
+  std::unique_ptr<drawing::Text> heading_;
   std::unique_ptr<drawing::Text> figures_;
   uint32_t scale_ = 0;
   int32_t figureTop_ = 0;
@@ -55,8 +58,8 @@ Export std::unique_ptr<font::Font> openInstalled(const Font &font, const Font &f
 // The installed fonts an Appearance names, and the faces sized from them for a window's scale.
 class Export Fonts {
 public:
-  // Opens Appearance::ui and the same family in bold. False if the UI font will not open, since
-  // then there is nothing to draw text with; a bold that will not open only leaves figures out.
+  // Opens Appearance::ui and the same family in bold. False if the UI font will not open.
+  // Without bold, headings use regular text and figures are omitted.
   bool open(const Appearance &appearance);
 
   // Follows a changed appearance. A new family reopens both fonts, keeping the old ones if the new

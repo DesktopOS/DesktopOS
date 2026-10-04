@@ -26,6 +26,7 @@ struct Colors {
   uint32_t face = 0x00d4d0c8;
   uint32_t window = 0x00ffffff;
   uint32_t text = 0x00000000;
+  uint32_t secondaryText = 0x00595650;
   uint32_t grayText = 0x00808080;
   uint32_t highlight = 0x00ffffff;
   uint32_t shadow = 0x00808080;

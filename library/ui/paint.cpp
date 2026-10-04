@@ -182,7 +182,7 @@ struct Writer {
   float baseline(float top, float height) const {
     const auto &metrics = text.metrics();
     float ink = static_cast<float>(metrics.ascent + metrics.descent) / scale;
-    return std::round(top + (height - ink) / 2) + static_cast<float>(metrics.ascent) / scale;
+    return top + (height - ink) / 2 + static_cast<float>(metrics.ascent) / scale;
   }
   void draw(std::string_view value, float x, float top, float height, uint32_t color) {
     SkAutoCanvasRestore restore(&canvas, true);
@@ -242,9 +242,13 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
   // A held control's contents move one unit down and right, so it reads as pushed in.
   float shift = held ? 1 : 0;
   switch (e.role) {
-  case Role::Label:
-    writer.write(e.label, b.x, b.y, b.height, true);
+  case Role::Label: {
+    auto &text = e.labelStyle == LabelStyle::Heading ? writer.faces.heading() : writer.text;
+    Writer labelWriter{canvas, text, writer.faces, colors, writer.scale};
+    labelWriter.draw(e.label, b.x, b.y, b.height,
+                     e.labelStyle == LabelStyle::Secondary ? colors.secondaryText : colors.text);
     break;
+  }
   case Role::Button: {
     // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press
     // has a darkShadow rule instead, with the raise or sink one unit inside it.
@@ -264,7 +268,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     } else if (edge.width == b.width) {
       ring(canvas, b, colors.shadow, colors.shadow);
     }
-    float x = b.x + std::round((b.width - writer.width(e.label)) / 2);
+    float x = b.x + (b.width - writer.width(e.label)) / 2;
     writer.write(e.label, x + shift, b.y + shift, b.height, available);
     if (focused) {
       dotted(canvas, inset(b, 4), colors.text);
@@ -460,6 +464,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
     }
     drawScrollBar(canvas, tree, shown.bar, tree.opened(), colors);
   }
-  return faces.text().valid() && (!faces.figures() || faces.figures()->valid());
+  return faces.text().valid() && faces.heading().valid() &&
+         (!faces.figures() || faces.figures()->valid());
 }
 } // namespace desktop::ui
