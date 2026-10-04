@@ -135,8 +135,9 @@ Third-party software, starting with Doom, is built in a separate repository,
 own build system where it can, carrying changes to upstream as `git format-patch`
 files, and stages bundles into its `out/<arch>`. Its README describes the commands and
 the recipe interface; each port's README records the OS commit it last built and ran
-against. `tools/mkdesktopfs.py --update` copies a staged bundle onto a data volume
-image (see [storage.md](../services/storage.md#adding-files-from-the-host)).
+against. `ports.py install` replaces a bundle in the data volume image of the OS build
+it used, through `tools/mkdesktopfs.py --update` (see
+[storage.md](../services/storage.md#adding-files-from-the-host)).
 
 `ports.py build --all --arch all` is how an OS change that breaks a port is found. The
 suite does not build ports.

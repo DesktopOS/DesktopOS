@@ -417,6 +417,18 @@ class UpdateTest(unittest.TestCase):
         self.assertTrue(self.flags(volume, "/Apps/Doom")["Doom"] & desktopfs.FLAG_EXECUTABLE)
         self.assertFalse(self.flags(volume, "/Apps/Doom")["Libraries"] & desktopfs.FLAG_EXECUTABLE)
 
+    def test_removal_leaves_nothing_of_the_old_copy(self) -> None:
+        self.source("bundle/Doom", b"new")
+        self.run_tool(
+            "--update", str(self.image),
+            "--remove", "/apps/old", "--remove", "/Apps/Missing/Thing",
+            "--tree", "/Apps/Old", str(self.root / "bundle"),
+        )  # fmt: skip
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual(sorted(self.flags(volume, "/Apps/Old")), ["Doom"])
+        self.assertEqual(volume.file("/Home/.zshrc"), b"setopt")
+
     def test_a_directory_is_not_replaced_by_a_file(self) -> None:
         self.run_tool("--update", str(self.image), "--entry", "/Home", str(self.root / "zshrc"), expect=1)
         self.assertEqual(self.volume().file("/Home/.zshrc"), b"setopt")

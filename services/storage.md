@@ -234,7 +234,10 @@ tools/mkdesktopfs.py --update build-aarch64-production/Data.img \
 ```
 
 `--tree` places a directory's files, keeping each one's executable bit, and
-`--entry` one file. The build regenerates `Data.img`, discarding what was added,
+`--entry` one file. `--remove` takes a file or directory out first, so a bundle
+replaced with `--remove /Apps/Doom --tree /Apps/Doom ...` keeps none of its old
+copy's files; `ports.py install` in the ports repository does that (see
+[library/sdk.md](../library/sdk.md#ports)). The build regenerates `Data.img`, discarding what was added,
 only when the image's own inputs change.
 
 ### A persistent user volume

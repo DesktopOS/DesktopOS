@@ -167,6 +167,20 @@ def place(root: Entry, path: str, entry: Entry, replace: bool = False) -> str | 
     return None
 
 
+def remove(root: Entry, path: str) -> None:
+    """Takes whatever is at `path` out of the tree, matching names as the volume does. Nothing there is not an
+    error."""
+    at = root
+    components = path.split("/")[1:]
+    for component in components[:-1]:
+        existing = matching(at.children, component)
+        if existing is None or at.children[existing].kind != TYPE_DIRECTORY:
+            return
+        at = at.children[existing]
+    if (existing := matching(at.children, components[-1])) is not None:
+        del at.children[existing]
+
+
 class SparseImage:
     """A volume's blocks, keeping only those written.
 
@@ -950,6 +964,14 @@ def main() -> int:
         help="the same, marked executable",
     )
     parser.add_argument(
+        "--remove",
+        action="append",
+        default=[],
+        metavar="IMAGE_PATH",
+        help="with --update, remove the file or directory at IMAGE_PATH, if there is one, before placing entries."
+        " Replacing a bundle this way leaves none of the old copy's files behind",
+    )
+    parser.add_argument(
         "--tree",
         nargs=2,
         action="append",
@@ -1026,6 +1048,9 @@ def main() -> int:
     ):
         sys.stderr.write("mkdesktopfs: --update keeps the volume's layout, identity and seal\n")
         return 1
+    if options.remove and not options.update:
+        sys.stderr.write("mkdesktopfs: --remove needs --update\n")
+        return 1
 
     # What an update starts from: the volume's live tree, and where in the file the volume is.
     existing = None
@@ -1078,6 +1103,12 @@ def main() -> int:
 
     when = int(os.environ.get("SOURCE_DATE_EPOCH", FIXED_TIMESTAMP))
     root = existing.tree() if existing else Entry(TYPE_DIRECTORY)
+
+    for image_path in options.remove:
+        if error := path_error(image_path):
+            sys.stderr.write(f"mkdesktopfs: {error}: {image_path}\n")
+            return 1
+        remove(root, image_path)
 
     named: list[tuple[str, Entry]] = []
 
