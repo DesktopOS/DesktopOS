@@ -5,6 +5,7 @@
  *   Input routing tests
  *   Desktop Core Program
  **********************************************************/
+#include "popup.h"
 #include "seat.h"
 
 #include <icons/cursors.h>
@@ -93,6 +94,22 @@ constexpr uint8_t kPress = 1;
 } // namespace
 
 int main() {
+  {
+    using desktop::compositor::popupArea;
+    desktop::compositor::Rectangle screen{0, 0, 400, 300};
+    auto below = popupArea(screen, 20, 30, 22, 100, 80);
+    check("popup prefers below the anchor",
+          below == desktop::compositor::Rectangle{20, 52, 100, 80});
+    auto above = popupArea(screen, 390, 270, 22, 100, 80);
+    check("popup flips above and holds horizontally",
+          above == desktop::compositor::Rectangle{300, 190, 100, 80});
+    auto constrained = popupArea(screen, 20, 140, 22, 500, 250);
+    check("popup uses the larger side and shrinks",
+          constrained == desktop::compositor::Rectangle{0, 0, 400, 140});
+    auto filling = popupArea(screen, -20, 0, 300, 500, 400);
+    check("screen-sized anchors still grant a bounded popup", filling == screen);
+  }
+
   using desktop::compositor::Placement;
   using desktop::compositor::Rectangle;
   using desktop::compositor::Seat;

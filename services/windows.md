@@ -908,8 +908,9 @@ these at every leaf, and the compositor draws a frame around the one shown.
 [desktop shell](../apps/shell/README.md#compositor-integration) owns. Panel input
 is client input even along its top edge. A second request for one is refused.
 
-**overlay** is a client-positioned surface with no frame: a menu or a popup. A
-dialog is not an overlay but a window's; see [Dialogs](#dialogs).
+**overlay** is an undecorated surface outside the layout. A client creates an
+independently positioned one with `createWindow`, or an owner-anchored one with
+[`Window.popup`](#anchored-popups). A dialog is a framed window owned by another window; see [Dialogs](#dialogs).
 
 An overlay is outside the layout, so it takes room from nothing and moves nothing
 -- a tiled window beside one is configured as though it were not there. It is
@@ -917,8 +918,8 @@ drawn last and pointed at first, in the order the overlays were created, which t
 compositor re-establishes on every arrangement: a window made after an overlay
 would otherwise be on top of it.
 
-`Window.setGeometry` says where one goes, in logical units, and answers with what
-was granted. A rectangle is held inside the output -- moved first, and shrunk only
+`Window.setGeometry` says where an independently positioned overlay goes, in logical units,
+and answers with what was granted. A rectangle is held inside the output -- moved first, and shrunk only
 if it still will not fit -- rather than refused, because a menu that would not fit
 is still a menu and a client doing that arithmetic would be doing it against a
 screen size it learned a moment ago. A screen that changes size holds every overlay
@@ -926,13 +927,44 @@ again. A content size change advances the configuration generation, so the clien
 learns it through `configure`; moving without resizing does not. Placement damages
 the old and new footprints and schedules composition of the retained buffer without
 requiring another client commit. The geometry reply acknowledges placement, not
-presentation. `setGeometry` is `kNoCall` on the other two roles.
+presentation. `setGeometry` is `kNoCall` on tiled windows, the panel and owner-anchored popups.
 
-**Dismissal is the focus rules and nothing new.** A press elsewhere makes that
-window the focus, so an overlay is told it was unfocused and its client closes the
+**Independently positioned overlay dismissal** belongs to the client. A press elsewhere
+makes that window the focus, so an overlay is told it was unfocused and its client closes the
 channel. The dismissing click also reaches whatever is under it; swallowing it
-would need a pointer grab, which does not exist here.
+would need a popup-specific pointer grab, which is not implemented.
 
 At most eight overlays exist at once, and a ninth is refused with `kNoMemory`. Any
 client may ask for one, which is the stance the panel already has -- restricting
 either to a desktop capability is the same future access-control work.
+
+## Anchored popups
+
+`Window.popup` opens an undecorated overlay owned by the requesting window, with its own
+channel. [`Window::openPopup`](../user-include/window/window.h) is the library wrapper.
+The anchor and granted placement are in the owner's logical content coordinates. The
+compositor prefers below the anchor, then above; when neither side fits, it uses the larger
+side and shrinks the popup. Horizontal placement is held inside the output. An anchor spanning
+the entire output leaves no side, so placement is held over it. The popup's `configure` gives
+its drawable size and scale; acquired frame leases and commits follow the ordinary window
+contract. The popup draws its own border and cannot call `setGeometry` or `setSize`.
+
+One popup may be active per owner. Creating a new popup withdraws the previous popup and
+requests its closure. The owner must have keyboard focus, or own the focused popup, and must be visible.
+Creation takes focus; closing the focused popup returns focus to its visible owner. Clicking
+another window preserves that new focus. Focus loss, owner removal/hiding, owner placement
+changes, and output scale changes withdraw the popup from drawing and input and post `close`.
+The client remains responsible for stopping, draining and closing its channel. A popup is
+non-modal: dismissing clicks reach the underlying window. A press begun in the owner still
+sends drag motion and release to the owner; the combo host translates popup input back to the
+same owner coordinates.
+
+The RPC reports `kNoCall` for an overlay owner, `kNotReady` for an unfocused/hidden owner,
+`kInvalid` for zero/oversized dimensions or an anchor not intersecting owner content, and
+`kNoMemory` when channel creation or the overlay limit refuses the request. Partially clipped
+anchors are accepted. The compositor's existing overlay limit includes owned popups. Nested
+popups/submenus, swallowing dismissing clicks, and repositioning a live popup remain future work.
+
+The shell's menus and level sliders use anchored popups; Settings hosts combo-box lists with
+[`ui::ComboPopup`](../user-include/ui/popup.h). Toolkit interaction and painting are documented
+in [declarative controls](../library/ui/README.md#layout-and-interaction).

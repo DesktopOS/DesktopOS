@@ -773,13 +773,13 @@ program_generated_headers += {
   'TestSuite': program_generated_headers.get('TestSuite', []) + icon_headers,
 }
 
-ui_input_source = files('../library/ui/input.cpp')
-program_sources += {'Settings': files('settings/main.cpp') + ui_input_source}
+ui_window_sources = files('../library/ui/input.cpp', '../library/ui/popup.cpp')
+program_sources += {'Settings': files('settings/main.cpp') + ui_window_sources}
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'font', 'skia', 'drawing']}
 program_schemas += {'Settings': ['keyboard', 'pointer']}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Console']
-program_sources += {'TestSuite': program_sources['TestSuite'] + ui_input_source}
+program_sources += {'TestSuite': program_sources['TestSuite'] + ui_window_sources}
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
 # The settings sources are needed because the Settings form is generated from a schema, so the test
@@ -806,7 +806,7 @@ ui_test = executable(
 )
 test('declarative controls', ui_test)
 
-program_sources += {'Shell': files('shell/main.cpp') + ui_input_source}
+program_sources += {'Shell': files('shell/main.cpp') + ui_window_sources}
 program_libraries += {'Shell': ['settings', 'ui', 'window', 'font', 'skia', 'drawing']}
 program_schemas += {
   'Shell': ['playback', 'loader', 'service_registry', 'keyboard', 'pointer', 'power', 'window'],

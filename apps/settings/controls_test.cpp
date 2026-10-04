@@ -98,6 +98,39 @@ void menus() {
   check(tree.root().element.id == "replacement", "menu actions safely replace their tree");
 }
 
+void popupLists() {
+  ui::State<std::string> value("First");
+  ui::Tree tree;
+  tree.update(ui::column(
+      "root", {ui::comboBox("combo", {"First", "Second", "Third", "Fourth"}, value.bind())}));
+  tree.layout(100, 32);
+  tree.key(ui::Key::Tab);
+  tree.key(ui::Key::Space);
+  tree.listViewport({-20, -58, 100, 56});
+  auto list = tree.dropDown();
+  check(list.shown && list.count == 3 && list.list.x == -20 && list.list.y == -58,
+        "popup lists use the granted viewport beyond the parent bounds");
+  tree.unhover();
+  check(tree.opened() == "combo", "leaving the owner does not close a popup list");
+  tree.key(ui::Key::End);
+  check(tree.highlighted() == 3 && tree.dropDown().first == 1,
+        "popup navigation reveals choices in its own viewport");
+  auto row = tree.dropDown().row(1);
+  tree.hover(row.x + 2, row.y + 2);
+  tree.release(row.x + 2, row.y + 2);
+  check(value.get() == "Third" && tree.opened().empty(),
+        "a release outside the owner chooses a popup row");
+  tree.key(ui::Key::Space);
+  tree.listViewport({0, 30, 100, 10});
+  check(tree.dropDown().row(0).height == 8,
+        "a tiny popup clips its row's hit area inside the border");
+  tree.release(5, 45);
+  check(!tree.opened().empty(), "a release below a tiny popup never chooses its clipped row");
+  tree.cancel();
+  tree.listViewport({});
+  check(!tree.listInPopup(), "closing the host restores inline list layout");
+}
+
 // A schema tree this test owns. Its domains are fixtures, not proposed settings: what is being
 // checked is that each schema shape produces the control it should, so one of each shape has to
 // exist somewhere, and the installed tree declares only what the system actually has.
@@ -1371,6 +1404,7 @@ int tests(const char *output) {
           "a thumb at the maximum is at the top");
   }
   menus();
+  popupLists();
   controls();
   fixedFooter();
   cursors();

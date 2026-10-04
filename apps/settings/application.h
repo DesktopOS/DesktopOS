@@ -7,6 +7,7 @@
 #include <settings/watcher.h>
 #include <ui/input.h>
 #include <ui/paint.h>
+#include <ui/popup.h>
 #include <utility>
 
 namespace desktop::settings {
@@ -30,7 +31,7 @@ class Application {
     Application &owner;
     explicit Work(Application &owner) : owner(owner) { ++owner.work; }
     ~Work() {
-      if (--owner.work == 0 && !owner.running_) {
+      if (--owner.work == 0 && !owner.running_ && owner.popup_.idle()) {
         owner.executor_.stop();
       }
     }
@@ -39,6 +40,19 @@ class Application {
 public:
   explicit Application(base::Executor &executor, Registry registry, bool smoke = false)
       : registry_(std::move(registry)), executor_(executor), window_(executor),
+        popup_(
+            executor, window_, tree,
+            [this](SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
+              auto *faces = fonts_.at(config.scale);
+              return faces &&
+                     ui::paintDropDown(canvas, view, *faces, pictures_, appearance_.colors);
+            },
+            [this] { invalidate(); },
+            [this] {
+              if (!running_ && work == 0 && popup_.idle()) {
+                executor_.stop();
+              }
+            }),
         changed_{executor, false, {}}, smoke_(smoke) {
     form.save = [this] {
       if (!running_ || form.busy) {
@@ -84,11 +98,12 @@ public:
     running_ = false;
     watchers_.clear();
     form.lifetime.cancel();
+    popup_.stop();
     window_.stop();
     timer_.close();
     repeatTimer_.close();
     changed_.set();
-    if (!work) {
+    if (!work && popup_.idle()) {
       executor_.stop();
     }
   }
@@ -108,6 +123,7 @@ private:
       fail("Invalid Settings declaration.");
       return;
     }
+    popup_.refresh();
     dirty_ = true;
     changed_.set();
   }
@@ -171,7 +187,7 @@ private:
           stop();
           co_return;
         }
-        if (input_.accept(tree, event)) {
+        if (popup_.accept(event)) {
           invalidate();
         }
       }
@@ -213,6 +229,8 @@ private:
         co_return;
       }
       if (running_) {
+        tree.cancel();
+        popup_.refresh();
         invalidate();
       }
     }
@@ -332,11 +350,11 @@ private:
   std::vector<std::unique_ptr<Watcher>> watchers_;
   base::Executor &executor_;
   window::Window window_;
+  ui::ComboPopup popup_;
   Wake changed_;
   base::Timer timer_;
   base::Timer repeatTimer_;
   bool repeatHeld_ = false, repeatWaiting_ = false;
-  ui::Input input_;
   std::string_view cursor_;
   ui::Appearance appearance_;
   ui::Fonts fonts_;

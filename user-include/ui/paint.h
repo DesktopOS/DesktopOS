@@ -32,4 +32,8 @@ struct Export Pictures {
 // caller-owned.
 Export bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
                   const Colors &colors);
+// Paints only the open combo list at its viewport's local origin. The host owns its window,
+// scale and presentation, as for paint(). listViewport supplies the owner-relative placement.
+Export bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces,
+                          const Pictures &pictures, const Colors &colors);
 } // namespace desktop::ui

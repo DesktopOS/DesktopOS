@@ -131,6 +131,12 @@ private:
 
 enum class CommitResult { kPresented, kReconfigured, kFailed };
 
+// A popup's anchor or granted area, in its owner's logical content coordinates.
+struct PopupArea {
+  int32_t x = 0, y = 0;
+  uint32_t width = 0, height = 0;
+};
+
 // Owned by one executor thread. Only one acquisition/lease/commit may be active at a
 // time; input and configuration watches may run concurrently. See services/windows.md.
 class Export Window {
@@ -166,6 +172,12 @@ public:
   // to it until it closes. `dialog` must not be open. Size it with setSize. False if this window
   // is not open, is an overlay, or the compositor refused.
   base::Async<bool> openDialog(Window &dialog, const char *title);
+
+  // Opens an undecorated popup anchored to this window. `popup` must not be open. Placement
+  // prefers below, then above, and is constrained to the output. `granted` is owner-relative.
+  // Focus loss or owner movement/hiding requests closure; see services/windows.md.
+  base::Async<bool> openPopup(Window &popup, PopupArea anchor, uint32_t width, uint32_t height,
+                              PopupArea *granted = nullptr);
 
   // Asks for this window's content size in logical units while it floats, and returns what the
   // compositor granted in `granted`. A floating window or dialog takes it at once, which arrives

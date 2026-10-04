@@ -272,6 +272,8 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
   case Role::Separator: {
     Rect rule{b.x + MenuMetrics::kGutter, b.y + std::floor(b.height / 2),
               std::max(0.0f, b.width - MenuMetrics::kGutter - 4), 1};
+    drawing::PixelGrid grid(canvas);
+    rule.height = grid.height();
     box(canvas, rule, colors.shadow);
     break;
   }
@@ -457,6 +459,38 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     break;
   }
 }
+void drawDropDown(SkCanvas &canvas, const Tree &tree, Writer &writer, const Colors &colors,
+                  bool local = false) {
+  // An open combo box's list, over everything else: a one-unit rule in the text color around
+  // 18-unit rows, the highlighted one in the selection colors.
+  if (auto shown = tree.dropDown(); shown.shown) {
+    if (local) {
+      float x = shown.list.x, y = shown.list.y;
+      shown.list.x = shown.list.y = 0;
+      for (auto *part :
+           {&shown.bar.bar, &shown.bar.up, &shown.bar.down, &shown.bar.channel, &shown.bar.thumb}) {
+        part->x -= x;
+        part->y -= y;
+      }
+    }
+    const auto &choices = tree.find(tree.opened())->element.choices;
+    box(canvas, shown.list, colors.window);
+    ring(canvas, shown.list, colors.text, colors.text);
+    for (size_t row = 0; row < shown.count; ++row) {
+      auto where = shown.row(row);
+      auto index = shown.first + row;
+      bool lit = index == tree.highlighted();
+      if (lit) {
+        box(canvas, where, colors.selection);
+      }
+      SkAutoCanvasRestore rowRestore(&canvas, true);
+      canvas.clipRect(rect(where));
+      writer.draw(choices[index], where.x + 3, where.y, where.height,
+                  lit ? colors.selectionText : colors.text);
+    }
+    drawScrollBar(canvas, tree, shown.bar, tree.opened(), colors);
+  }
+}
 } // namespace
 
 Pictures::Pictures(const drawing::Icons &set)
@@ -484,27 +518,24 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   }
   drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
 
-  // An open combo box's list, over everything else: a one-unit rule in the text color around
-  // 18-unit rows, the highlighted one in the selection colors.
-  if (auto shown = tree.dropDown(); shown.shown) {
-    const auto &choices = tree.find(tree.opened())->element.choices;
-    box(canvas, shown.list, colors.window);
-    ring(canvas, shown.list, colors.text, colors.text);
-    for (size_t row = 0; row < shown.count; ++row) {
-      auto where = shown.row(row);
-      auto index = shown.first + row;
-      bool lit = index == tree.highlighted();
-      if (lit) {
-        box(canvas, where, colors.selection);
-      }
-      SkAutoCanvasRestore rowRestore(&canvas, true);
-      canvas.clipRect(rect(where));
-      writer.draw(choices[index], where.x + 3, where.y, where.height,
-                  lit ? colors.selectionText : colors.text);
-    }
-    drawScrollBar(canvas, tree, shown.bar, tree.opened(), colors);
+  if (!tree.listInPopup()) {
+    drawDropDown(canvas, tree, writer, colors);
   }
   return faces.text().valid() && faces.heading().valid() &&
          (!faces.figures() || faces.figures()->valid());
+}
+bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &,
+                   const Colors &colors) {
+  auto shown = tree.dropDown();
+  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
+  if (!shown.shown || scale <= 0) {
+    return false;
+  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clear(drawing::opaque(colors.window));
+  canvas.scale(scale, scale);
+  Writer writer{canvas, faces.text(), faces, colors, scale};
+  drawDropDown(canvas, tree, writer, colors, true);
+  return faces.text().valid();
 }
 } // namespace desktop::ui

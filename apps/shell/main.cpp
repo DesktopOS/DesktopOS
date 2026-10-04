@@ -88,6 +88,9 @@ public:
     running_ = false;
     model_.lifetime.cancel();
     window_.stop();
+    if (surfaceTimer_) {
+      surfaceTimer_->close();
+    }
     if (surface_) {
       surface_->stop();
     }
@@ -676,27 +679,15 @@ private:
     }
 
     // The dialogs are the panel's, which the compositor centers over the screen and frames; the
-    // menus and the sliders are overlays the shell places and edges itself.
+    // menus and sliders are anchored popups whose contents draw their own edges.
     auto dialog = kind == Surface::Dialog || kind == Surface::Rename;
     if (kind == Surface::Menu || kind == Surface::Workspaces) {
       auto menu = kind == Surface::Menu ? model_.menuView() : model_.workspacesView();
       width = std::max(width, ui::menuWidth(menu, model_.measure));
     }
-    surface_ = std::make_unique<window::Window>(executor_);
-    auto opened = dialog ? co_await window_.openDialog(*surface_, title)
-                         : co_await surface_->open(title, window::Role::kOverlay);
-    if (!opened) {
-      surface_.reset();
-      status_ = std::string("Could not open the ") + title;
-      invalidate();
-      co_return;
-    }
-
-    // The power menu below its icon and right-aligned to it, the sliders below their icons
-    // and centered on them, and the workspace menu below its button and left-aligned to it. The
-    // compositor clamps the requested rectangle to the screen, so none needs the screen size.
+    // Owner-relative anchors keep popups attached to the panel and give dismissal/focus
+    // restoration the same compositor contract as combo lists.
     int32_t x = 0;
-    int32_t y = static_cast<int32_t>(kBarHeight);
     const char *anchor = kind == Surface::Menu         ? "power"
                          : kind == Surface::Workspaces ? "workspace"
                          : kind == Surface::Volume     ? "volume"
@@ -707,20 +698,33 @@ private:
                                    ? node->bounds.x
                                    : std::round(node->bounds.x + (node->bounds.width - width) / 2));
     }
-
-    auto sized = dialog ? co_await surface_->setSize(static_cast<uint32_t>(width),
-                                                     static_cast<uint32_t>(height))
-                        : co_await surface_->setGeometry(x, y, static_cast<uint32_t>(width),
-                                                         static_cast<uint32_t>(height));
-    if (!sized) {
-      // No loop has started to release it.
+    surface_ = std::make_unique<window::Window>(executor_);
+    auto opened = dialog
+                      ? co_await window_.openDialog(*surface_, title)
+                      : co_await window_.openPopup(
+                            *surface_,
+                            {x, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(kBarHeight)},
+                            static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    if (opened && dialog) {
+      opened =
+          co_await surface_->setSize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    }
+    if (!opened) {
       surface_->stop();
+      if (surfaceTimer_) {
+        surfaceTimer_->close();
+      }
       surface_->close();
       surface_.reset();
       releasedSurface();
+      status_ = std::string("Could not open the ") + title;
+      invalidate();
       co_return;
     }
 
+    ++surfaceRevision_;
+    surfaceRepeatHeld_ = surfaceRepeatWaiting_ = false;
+    surfaceTimer_ = std::make_shared<base::Timer>(base::Timer::create());
     surfaceKind_ = kind;
     surfaceTree_.update(surfaceView());
 
@@ -751,6 +755,9 @@ private:
     }
 
     surface_->stop();
+    if (surfaceTimer_) {
+      surfaceTimer_->close();
+    }
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
     }
@@ -803,6 +810,24 @@ private:
     void await_resume() const {}
   };
 
+  base::Task surfaceRepeat(uint64_t revision, std::shared_ptr<base::Timer> timer) {
+    Work held(*this);
+    while (running_ && surface_ && revision == surfaceRevision_ && surfaceTree_.repeating()) {
+      auto status = co_await base::Awaitable(executor_, timer->handle());
+      if (!running_ || !surface_ || revision != surfaceRevision_ ||
+          status != SystemCallError::kSuccess || !surfaceTree_.repeating()) {
+        break;
+      }
+      if (surfaceTree_.repeat()) {
+        invalidateSurface();
+      }
+      timer->set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatInterval);
+    }
+    if (revision == surfaceRevision_) {
+      surfaceRepeatWaiting_ = false;
+    }
+  }
+
   base::Task surfaceInputLoop() {
     Work held(*this);
     auto *surface = surface_.get();
@@ -828,6 +853,14 @@ private:
           invalidateSurface();
         }
       }
+      if (surfaceTree_.repeating() && !surfaceRepeatHeld_) {
+        surfaceTimer_->set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatDelay);
+        if (!surfaceRepeatWaiting_) {
+          surfaceRepeatWaiting_ = true;
+          executor_.spawn(surfaceRepeat(surfaceRevision_, surfaceTimer_));
+        }
+      }
+      surfaceRepeatHeld_ = surfaceTree_.repeating();
     }
 
     if (surface_.get() == surface) {
@@ -909,6 +942,9 @@ private:
     // The second loop to finish releases the surface. Each holds the pointer it started with, so a
     // surface replaced while one waited is not closed by either.
     if (surface_.get() == surface) {
+      if (surfaceTimer_) {
+        surfaceTimer_->close();
+      }
       surface_->close();
       surface_.reset();
       releasedSurface();
@@ -1037,6 +1073,9 @@ private:
   // overlays, surfaces above the tiled windows that take no space, and the dialogs are the
   // panel's. See services/windows.md.
   std::unique_ptr<window::Window> surface_;
+  std::shared_ptr<base::Timer> surfaceTimer_;
+  uint64_t surfaceRevision_ = 0;
+  bool surfaceRepeatHeld_ = false, surfaceRepeatWaiting_ = false;
   ui::Tree surfaceTree_;
   ui::Input surfaceInput_;
   std::coroutine_handle<> surfaceWaiter_;

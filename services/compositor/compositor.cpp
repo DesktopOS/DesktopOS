@@ -14,6 +14,7 @@
 #include "idle.h"
 #include "layout.h"
 #include "pacing.h"
+#include "popup.h"
 #include "scene.h"
 #include "seat.h"
 #include "shortcuts.h"
@@ -544,9 +545,15 @@ public:
   // Creates a window and returns its channel, or an invalid handle on failure. The title is shown
   // only in the window's frame. `application` is the Loader's name for the program the window is
   // for, which decides where it opens; see Workspaces::open. A `parent` makes the window a dialog
-  // of it: floating, centered over it, and modal to it. See Window.dialog.
+  // of it: floating, centered over it, and modal to it. `popupOwner` instead links an undecorated
+  // overlay to its anchor owner, without making it modal. See Window.dialog and Window.popup.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
-                                      uint32_t parent = 0);
+                                      uint32_t parent = 0, uint32_t popupOwner = 0,
+                                      Rectangle popup = {});
+
+  desktop::ChannelHandle openPopup(uint32_t owner, std::string application, int32_t &x, int32_t &y,
+                                   uint32_t aw, uint32_t ah, uint32_t &width, uint32_t &height,
+                                   desktop::SystemCallError &error);
 
   // The dialog that takes a window's presses and focus, the newest open over it and then the newest
   // over that, or zero if it has none.
@@ -836,6 +843,11 @@ private:
 
     // The window this is a dialog of, or zero.
     uint32_t parent = 0;
+    // Popup ownership is distinct from dialog modality; withdrawn popups have no scene/seat area.
+    uint32_t popupOwner = 0;
+    Rectangle content, popupOwnerContent;
+    uint32_t popupScale = 0;
+    bool withdrawn = false;
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
@@ -1079,7 +1091,8 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 Screen::~Screen() = default;
 
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
-                                            std::string application, uint32_t parent) {
+                                            std::string application, uint32_t parent,
+                                            uint32_t popupOwner, Rectangle popup) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1104,7 +1117,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   auto identifier = nextWindow_++;
   WindowService::Reposition placer;
-  if (overlay) {
+  if (overlay && !popupOwner) {
     placer = [this, identifier](int32_t &x, int32_t &y, uint32_t &width, uint32_t &height) {
       return reposition(identifier, x, y, width, height);
     };
@@ -1112,10 +1125,16 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
 
   // Only a window with a frame has a floating size, and an overlay has no dialogs: a menu's choices
   // are made in the menu.
+  WindowService::Popup popper;
   WindowService::Dialog dialog;
   WindowService::Resize resize;
   WindowService::Capture capture;
   if (!overlay) {
+    popper = [this, identifier, application](int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
+                                             uint32_t &width, uint32_t &height,
+                                             desktop::SystemCallError &error) {
+      return openPopup(identifier, application, x, y, aw, ah, width, height, error);
+    };
     dialog = [this, identifier, application](std::string title, desktop::SystemCallError &error) {
       reap();
       error = desktop::SystemCallError::kNoMemory;
@@ -1132,7 +1151,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto service = std::make_unique<WindowService>(
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
-      std::move(dialog), std::move(resize), std::move(capture));
+      std::move(dialog), std::move(resize), std::move(capture), std::move(popper));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 
@@ -1147,6 +1166,12 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   (void)pair.first.release();
 
   windows_.push_back(Entry{std::move(service), std::move(server)});
+  if (popupOwner) {
+    auto &entry = windows_.back();
+    entry.popupOwner = popupOwner;
+    entry.popupOwnerContent = entryFor(popupOwner)->content;
+    entry.popupScale = scale_;
+  }
   if (parent) {
     // A dialog starts at a small size centered over its parent, which setSize changes once its
     // client has measured its content. A dialog of the panel is centered over the screen.
@@ -1165,10 +1190,11 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   } else if (panel) {
     panel_ = identifier;
   } else if (overlay) {
-    // Outside the layout, so it takes no space from other windows. Until setGeometry is called it
-    // is a small rectangle at the top left: the client has not measured its content yet, and the
-    // first frame needs somewhere to go.
-    overlays_.push_back(Overlay{identifier, {0, 0, kOverlayStartExtent, kOverlayStartExtent}});
+    // Outside the layout, so it takes no space from other windows. Owned popups start at their
+    // granted placement. Independent overlays start small at the top left until setGeometry.
+    overlays_.push_back(
+        Overlay{identifier,
+                popupOwner ? popup : Rectangle{0, 0, kOverlayStartExtent, kOverlayStartExtent}});
   } else {
     // Where its application's last window was, or a tab of the stack being typed at, so opening a
     // window moves nothing else. Always in the workspace shown, which is where it is being typed.
@@ -1194,6 +1220,40 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   return pair.second.release();
 }
 
+desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, int32_t &x,
+                                         int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
+                                         uint32_t &height, desktop::SystemCallError &error) {
+  auto *entry = entryFor(owner);
+  auto *focused = entryFor(seat_.focus());
+  if (!entry || (seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
+      entry->content.empty() || (workspaces_.holding(owner) && !workspaces_.visible(owner))) {
+    error = desktop::SystemCallError::kNotReady;
+    return {};
+  }
+  auto content = entry->content;
+  auto cw = desktop::compositor::logicalFor(content.width, scale_);
+  auto ch = desktop::compositor::logicalFor(content.height, scale_);
+  if (int64_t(x) + aw <= 0 || int64_t(y) + ah <= 0 || x >= int64_t(cw) || y >= int64_t(ch)) {
+    error = desktop::SystemCallError::kInvalid;
+    return {};
+  }
+  auto ox = desktop::compositor::logicalFor(content.x, scale_);
+  auto oy = desktop::compositor::logicalFor(content.y, scale_);
+  Rectangle output{0, 0, desktop::compositor::logicalFor(scene_.output().width, scale_),
+                   desktop::compositor::logicalFor(scene_.output().height, scale_)};
+  auto area =
+      desktop::compositor::popupArea(output, int32_t(ox) + x, int32_t(oy) + y, ah, width, height);
+  error = desktop::SystemCallError::kNoMemory;
+  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), 0, owner, area);
+  if (channel.isValid()) {
+    x = int32_t(area.x) - int32_t(ox);
+    y = int32_t(area.y) - int32_t(oy);
+    width = area.width;
+    height = area.height;
+  }
+  return channel;
+}
+
 void Screen::reap() {
   uint32_t successor = 0;
   for (auto entry = windows_.begin(); entry != windows_.end();) {
@@ -1203,6 +1263,9 @@ void Screen::reap() {
     }
 
     auto identifier = entry->service->identifier();
+    if (entry->popupOwner && seat_.focus() == identifier && entryFor(entry->popupOwner)) {
+      successor = entry->popupOwner;
+    }
     if (panel_ == identifier) {
       panel_ = 0;
     }
@@ -1342,6 +1405,12 @@ void Screen::deliver(std::vector<Delivery> &deliveries) {
   for (const auto &delivery : deliveries) {
     if (auto *service = windowFor(delivery.window)) {
       service->post(delivery.event);
+      if (delivery.event.kind == desktop::compositor::Input::kUnfocused) {
+        if (auto *entry = entryFor(delivery.window); entry && entry->popupOwner) {
+          entry->withdrawn = true;
+          service->close();
+        }
+      }
     }
   }
 
@@ -2004,6 +2073,24 @@ void Screen::arrange(uint32_t successor) {
     // draws its own edge, and a frame would add a second border.
     auto content =
         (identifier == panel_) || overlayFor(identifier) ? frame : scene_.frame().content(frame);
+
+    if (entry.popupOwner) {
+      auto *owner = entryFor(entry.popupOwner);
+      if (!owner || owner->content != entry.popupOwnerContent || entry.popupScale != scale_ ||
+          (workspaces_.holding(entry.popupOwner) && !workspaces_.visible(entry.popupOwner))) {
+        entry.withdrawn = true;
+        entry.service->close();
+      }
+    }
+    entry.content = content;
+    if (entry.withdrawn) {
+      if (seat_.focus() == identifier && entry.popupOwner && entryFor(entry.popupOwner) &&
+          (!workspaces_.holding(entry.popupOwner) || workspaces_.visible(entry.popupOwner))) {
+        successor = entry.popupOwner;
+      }
+      scene_.place(identifier, {}, {});
+      continue;
+    }
 
     // Converted back to logical units for the client, rounded down by logicalFor so a window is
     // never told it is larger than the memory it is about to receive. A tab waiting behind another

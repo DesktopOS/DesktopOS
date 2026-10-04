@@ -37,8 +37,12 @@ The [Power service](../../services/power.md) does the work; the shell only
 requests and displays, and makes no shutdown decisions itself.
 
 The power icon opens a menu offering Shut Down and Restart. The menu is an
-[overlay](../../services/windows.md#window-roles) anchored under the icon, and it
-closes when it loses focus, which pressing anywhere else causes.
+[anchored popup](../../services/windows.md#anchored-popups) anchored under the icon, and it
+closes when it loses focus, which pressing anywhere else causes. Both menus use the
+[shared menu controls](../../library/ui/README.md#layout-and-interaction): hover selects a row;
+Up/Down wrap through enabled rows, Home/End select the ends, Enter/Space activate, and Escape
+or Tab dismiss. The selected workspace has a radio mark in the gutter. Menus scroll if the
+output constrains their height.
 
 The machine's power button shows the same two choices with a Cancel button, in a
 [dialog](../../services/windows.md#dialogs) of the panel, which the compositor centers
@@ -59,12 +63,12 @@ The first control on the bar is a button showing the name of the
 [workspace](../../services/windows.md#workspaces) shown, once the compositor has answered
 `Compositor.workspaces`, which the shell follows so the name changes with Super shortcuts too.
 Pressing it opens a menu below it: every workspace, the one shown marked with a bullet, then
-New Workspace, Rename…, Delete Workspace, which is disabled while there is only one, and Reset
-Arrangement. Choosing a workspace shows it, New Workspace makes one with a default name and shows
+a separator, New Workspace, Rename…, Delete Workspace, which is disabled while there is only
+one, another separator, and Reset Arrangement. Choosing a workspace shows it, New Workspace makes one with a default name and shows
 it, Delete Workspace deletes the one shown, its windows joining the workspace before it, and Reset
 Arrangement forgets where applications' windows go back to in the one shown
 ([windows.md](../../services/windows.md#where-windows-go-back-to)). Like the
-power menu, it is an overlay and closes when it loses focus.
+power menu, it is an anchored popup and closes when it loses focus.
 
 Rename… opens a dialog of the panel with the shown workspace's name in a field that has focus,
 and Rename, the default button, so Enter renames; it is disabled while the field is empty.
@@ -76,7 +80,7 @@ was, with a message beside the field.
 
 The brightness icon, a sun, is on the bar only when the compositor answers
 `Compositor.brightness`, which it does for a display with a backlight; only the AMD
-driver's panel has one. Pressing it opens an overlay centred below it: the brightness
+driver's panel has one. Pressing it opens an anchored popup centred below it: the brightness
 as a percentage over a vertical slider from 0 to 100. The slider has focus as it opens,
 so the arrow keys move it a step and Page Up and Down move it ten, the step the
 brightness keys take; the pointer drags it or moves it to a press beside the thumb, and

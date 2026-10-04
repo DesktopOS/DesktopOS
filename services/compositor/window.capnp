@@ -313,4 +313,18 @@ interface Window {
   # revocation, queue ordering and device limitations. kNoCall for panel/overlay; kNotReady
   # if capture cannot be granted. Releasing is idempotent. State arrives through input.
   setRelativePointer @9 (enabled :Bool) -> ();
+  # Opens an undecorated popup anchored to a rectangle in this window's content coordinates.
+  # The requested size is in logical units. Placement prefers below, then above, then shrinks
+  # to the larger available side; horizontal placement is held inside the output. The reply's
+  # rectangle is relative to this window's content. The popup has its own Window channel.
+  #
+  # One popup per owner. It takes keyboard focus; closing it returns focus to its owner only
+  # while it still has focus. Focus loss, owner removal/hiding or placement changes request
+  # closure and withdraw it from drawing/input. A new popup dismisses the previous one.
+  # kNoCall for an overlay, kNotReady for an unfocused/hidden owner, kInvalid for invalid dimensions or
+  # an anchor outside the owner, and kNoMemory if its channel cannot be created.
+  popup @10 (x :Int32, y :Int32, anchorWidth :UInt32, anchorHeight :UInt32,
+             width :UInt32, height :UInt32)
+      -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
+
 }

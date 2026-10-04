@@ -1,4 +1,5 @@
 #pragma once
+#include <algorithm>
 #include <cstdint>
 #include <desktop/export.h>
 #include <functional>
@@ -179,10 +180,11 @@ Export Element button(Id id, std::string name, Action action, bool enabled = tru
 // else that is not another push button, and it is drawn with the darker rule until focus moves to
 // another push button. If a tree declares several, the first in declaration order is the default.
 Export Element defaultButton(Id id, std::string name, Action action, bool enabled = true);
-// A flat popup menu. Only MenuItem and Separator children are accepted. Escape or Tab invokes
-// `dismiss`; Up/Down wrap through enabled items, Home/End select the ends, Enter/Space activate.
-// Pointer hover selects a row, and dragging a press between rows activates the release row.
-// A root menu uses MenuMetrics::kInset instead of layout's padding and scrolls when constrained.
+// A flat popup menu used as the tree root. Only MenuItem and Separator children are accepted.
+// Escape or Tab invokes `dismiss`; Up/Down wrap through enabled items, Home/End select the ends,
+// Enter/Space activate. Pointer hover selects a row, and dragging a press between rows activates
+// the release row. A root menu uses MenuMetrics::kInset instead of layout's padding and scrolls
+// when constrained.
 Export Element menu(Id id, std::vector<Element> items, Action dismiss = {});
 Export Element menuItem(Id id, std::string name, Action action, bool enabled = true,
                         MenuMark mark = MenuMark::None, std::string shortcut = {});
@@ -280,10 +282,10 @@ struct Export Trackbar {
 // What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
 enum class ScrollPart : uint8_t { None, Up, Down, Thumb, PageUp, PageDown };
 
-// An open combo box's list, below its field and as wide: a one-unit rule around 18-unit rows,
-// `count` of them from choice `first`, as many as fit in the tree below the field. When that is
-// fewer than there are choices, a scroll bar inside the rule scrolls them, a row at a time. Drawn
-// over everything else in the window.
+// An open combo list: a one-unit rule around 18-unit rows, `count` from choice `first`.
+// Inline lists fit below the field; hosted lists use listViewport in owner-relative coordinates.
+// When that is fewer than there are choices, a scroll bar inside the rule scrolls them, a row at a
+// time. Drawn over everything else in the window.
 struct DropDown {
   static constexpr float kRow = 18;
 
@@ -295,8 +297,10 @@ struct DropDown {
 
   // The row showing choice `first + index`, beside the bar when there is one.
   Rect row(size_t index) const {
-    float width = list.width - 2 - (bar.shown ? ScrollBar::kWidth : 0);
-    return {list.x + 1, list.y + 1 + static_cast<float>(index) * kRow, width, kRow};
+    float width = std::max(0.0f, list.width - 2 - (bar.shown ? ScrollBar::kWidth : 0));
+    float top = list.y + 1 + static_cast<float>(index) * kRow;
+    float height = std::clamp(list.y + list.height - 1 - top, 0.0f, kRow);
+    return {list.x + 1, top, width, height};
   }
 };
 enum class Key {
@@ -342,8 +346,8 @@ public:
   // control and dropped when the pointer reaches another.
   bool wheel(float x, float y, float distance);
 
-  // The left button. A press focuses the control under it; a text field takes the caret there, a
-  // slider's thumb is taken hold of, jumping to the pointer if the press was beside it, and any
+  // The left button. A press focuses the control under it; a text field puts the caret at its end,
+  // a slider's thumb is taken hold of, jumping to the pointer if the press was beside it, and any
   // other control is held. A held thumb follows the pointer's motion through hover() until the
   // release. The release activates the held control only if it is over that same
   // control, so a press dragged off a button and released elsewhere does nothing. Each returns
@@ -388,6 +392,10 @@ public:
   const Id &opened() const { return opened_; }
   size_t highlighted() const { return highlight_; }
   DropDown dropDown() const;
+  // A popup host supplies the list's owner-relative viewport. An empty area restores inline
+  // layout. Input still uses owner-relative coordinates; painting the popup translates them.
+  void listViewport(Rect area);
+  bool listInPopup() const { return listArea_.width > 0 && listArea_.height > 0; }
 
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
@@ -449,6 +457,7 @@ private:
   bool menuDrag_ = false;
   Id opened_;
   size_t highlight_ = 0;
+  Rect listArea_;
   size_t first_ = 0; // the first choice the open list shows
   Id wheeled_;       // the list or slider the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;

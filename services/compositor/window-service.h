@@ -81,6 +81,9 @@ public:
 
   // Asks for a floating content size in logical units, changed to what is granted; false for a
   // window with no frame.
+  using Popup =
+      std::function<desktop::ChannelHandle(int32_t &, int32_t &, uint32_t, uint32_t, uint32_t &,
+                                           uint32_t &, desktop::SystemCallError &)>;
   using Resize = std::function<bool(uint32_t &, uint32_t &)>;
   using Capture = std::function<bool(bool)>;
 
@@ -92,11 +95,11 @@ public:
   // outlive the service.
   WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
                 std::string title, Reposition reposition = {}, Recursor recursor = {},
-                Dialog dialog = {}, Resize resize = {}, Capture capture = {})
+                Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {})
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
-        identifier_(identifier), title_(std::move(title)) {}
+        popup_(std::move(popup)), identifier_(identifier), title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -267,6 +270,34 @@ public:
     }
 
     configuring_.push_back(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled popup(PopupContext context) override {
+    if (!popup_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto x = context.params().getX(), y = context.params().getY();
+    auto aw = context.params().getAnchorWidth(), ah = context.params().getAnchorHeight();
+    auto width = context.params().getWidth(), height = context.params().getHeight();
+    if (!aw || !ah || !width || !height || aw > kMaximumExtent || ah > kMaximumExtent ||
+        width > kMaximumExtent || height > kMaximumExtent) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    auto error = desktop::SystemCallError::kNoMemory;
+    auto channel = popup_(x, y, aw, ah, width, height, error);
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+    context.handles.window = channel;
+    context.results().setX(x);
+    context.results().setY(y);
+    context.results().setWidth(width);
+    context.results().setHeight(height);
+    context.reply();
     co_return;
   }
 
@@ -560,6 +591,7 @@ private:
   Dialog dialog_;
   Resize resize_;
   Capture capture_;
+  Popup popup_;
   uint32_t identifier_;
   std::string title_;
 

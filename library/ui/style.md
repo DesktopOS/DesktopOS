@@ -103,11 +103,11 @@ contents start 4 below the legend's line.
 **Menu bar.** 20 tall, items 18 tall with 6 either side of the label. Pointed at, an item raises;
 while its menu is open, it sinks.
 
-**Menu.** A rule, 2 units of padding, 22-unit rows, and a 22 × 22 gutter with the icon 3 in; the
-label starts 6 after the gutter and the shortcut 20 after the label. The highlighted row's label,
-shortcut and submenu arrow sit on `selection` in `selectionText`, and its icon raises in the gutter.
-A checked item's gutter sinks on `latched` and shows a tick or, for a radio item, a bullet.
-Separators are two-unit etched lines with 3 above and below.
+**Menu.** A one-unit rule, 2 units of padding and 22-unit rows. A 22-unit gutter reserves
+space for a tick or radio mark. Labels start at its right edge; shortcut text is right-aligned,
+4 units from the row's right edge, with at least 20 units between it and the label. Highlighted
+rows use `selection` and `selectionText`, including the mark. Separators use a one-unit `shadow`
+rule in an 8-unit row. Menu icons and submenu arrows remain proposals.
 
 **List view.** Header 20 tall, its items raising when pointed at. Rows 18 tall with a 16-unit icon
 4 in; the Name header's text also starts 4 in. A selected row is `selectionRow` with its label on
@@ -161,15 +161,13 @@ describes the pipeline.
   rather than sharing one 3-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
 - **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, combo boxes,
-  scroll regions and vertical trackbars. Radio buttons, spin boxes, group boxes, menus, toolbars,
-  list views and status bars are still to come; a menu is currently a column of buttons in an
-  overlay window.
+  scroll regions, vertical trackbars and flat popup menus. Radio buttons, spin boxes, group boxes,
+  menu bars, submenus, toolbars, list views and status bars remain future work.
 - **Trackbar.** Only vertical, and without ticks, so its thumb is square-ended rather than pointed,
   as Windows draws a trackbar with ticks on neither side. The thumb raises while the pointer is
   anywhere on the trackbar, not only on the thumb.
-- **Combo box list.** The list is drawn inside the window, so it shows only as many rows as fit
-  below the box, with a scroll bar for the rest. An overlay window would let it extend past the
-  window's edge.
+- **Popup interaction.** Settings combo lists extend beyond their owner through anchored popups.
+  Tracking an owner that moves, nested popups and swallowing dismissing clicks remain future work.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** `fonts.*.family` names files by convention rather than reading families from

@@ -9,7 +9,8 @@
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
 checkboxes, combo boxes, sliders and menus using typed C++ builders. Every element has a nonempty ID unique within
-the tree. `Tree::update` rejects duplicate IDs and invalid container declarations
+the tree. Menus are roots; menu items and separators belong directly to them.
+`Tree::update` rejects duplicate IDs and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
 preserving caret and scroll positions for matching IDs and roles. Focus remains
 on an enabled control with the same ID and role; removing, disabling or changing
@@ -88,7 +89,8 @@ without repeats. A newly opened menu has no selection until keyboard navigation 
 motion. Hover selects an enabled row; a press dragged between items activates the row under
 the release, including after leaving and returning. Disabled items and separators never
 activate. Escape and Tab invoke the menu's dismissal action. The application owns the popup
-window, dismisses it on focus loss, and closes it when an action requires it. The shell's power
+window and closes it when an action requires it; the compositor withdraws an anchored popup
+on focus loss or owner placement changes. The shell's power
 and workspace menus use these controls. Submenus and mnemonic/typeahead navigation remain
 future work.
 
@@ -100,11 +102,17 @@ as in Windows. The row under the pointer is highlighted. From the keyboard, Spac
 the list; Up, Down, Page Up, Page Down, Home and End move the highlight; Enter or Space
 chooses it; Escape closes the list without choosing; and Tab closes it and moves on. On
 a closed, focused box, the arrows, Home and End choose at once. The list is drawn over
-the rest of the window, below the box and as wide, with as many 18-unit rows as fit
-(`Tree::dropDown`), scrolling to keep the highlight in view. When some choices do not fit,
+the rest of the window for clients using inline lists. A client may instead host it through
+[`ComboPopup`](../../user-include/ui/popup.h), as Settings does. The host uses the compositor's
+[owner-anchored popup](../../services/windows.md#anchored-popups), requesting up to twelve
+18-unit rows beyond the parent window; longer lists scroll. `Tree::listViewport` supplies the
+owner-relative granted area, `Tree::dropDown` lays out the visible rows, and `paintDropDown`
+paints them at the popup's local origin. Parent painting omits the hosted list. The tree reveals
+the highlighted choice in either viewport. When some choices do not fit,
 the list has a scroll bar inside its rule that works as a scroll region's does, a row at a
-time, without moving the highlight or closing the list; the wheel scrolls it too. Losing window focus or
-input closes it. A box with no choices cannot be focused, and a button-sized natural
+time, without moving the highlight or closing the list; the wheel scrolls it too. Losing popup
+focus or input closes a hosted list; the owner yielding focus to its popup keeps it open. Losing
+window focus or input closes an inline list. A box with no choices cannot be focused, and a button-sized natural
 width (its widest choice plus its inset, drop button and ring, at least 72) applies once
 the tree has a text measure. Up/Down and Page Up/Down scroll the
 nearest enclosing region. Wheel input targets the innermost region under the
@@ -207,6 +215,15 @@ to draw in. It requires no pixel mapping or
 presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle.
+
+`ComboPopup` is compiled with the client's input schemas alongside `Input`. The owner sends
+parent events through `accept` and calls `refresh` after declaration updates. Its paint callback
+supplies faces/colors to `paintDropDown`, and its changed callback schedules the parent redraw.
+The host owns its window, input/render coroutines and scroll-repeat timer, counts scheduled
+work before spawning it, and keeps all resources alive until those coroutines finish. `stop`
+cancels interaction and transport; the owner must wait for `idle`/the idle callback or drain
+before destruction. Settings includes this work in its executor shutdown condition. Popup
+placement changes dismiss the list rather than tracking an owner that moves.
 
 The colors and fonts come from the `system.appearance` settings; [the visual style](style.md)
 says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the

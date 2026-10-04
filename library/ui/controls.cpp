@@ -396,6 +396,9 @@ bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
 } // namespace
 
 bool Tree::update(Element root) {
+  if (root.role == Role::MenuItem || root.role == Role::Separator) {
+    return false;
+  }
   std::unordered_set<Id> ids;
   auto validate = [&](auto &&self, const Element &e) -> bool {
     if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0 ||
@@ -407,6 +410,9 @@ bool Tree::update(Element root) {
       return false;
     }
     for (const auto &child : e.children) {
+      if (child.role == Role::Menu) {
+        return false;
+      }
       if (e.role == Role::Menu && child.role != Role::MenuItem && child.role != Role::Separator) {
         return false;
       }
@@ -915,18 +921,24 @@ DropDown Tree::dropDown() const {
   }
   const auto &b = combo->bounds;
   const size_t total = combo->element.choices.size();
-  const float top = b.y + b.height;
-  const float room = height_ - top - 2;
+  const float top = listInPopup() ? listArea_.y : b.y + b.height;
+  const float room = listInPopup() ? listArea_.height - 2 : height_ - top - 2;
   const size_t fits = room >= DropDown::kRow ? static_cast<size_t>(room / DropDown::kRow) : 1;
   result.count = std::min(total, fits);
   result.first = std::min(first_, total - result.count);
-  result.list = {b.x, top, b.width, static_cast<float>(result.count) * DropDown::kRow + 2};
-  result.bar = ScrollBar::in({result.list.x + 1, result.list.y + 1, result.list.width - 2,
-                              static_cast<float>(result.count) * DropDown::kRow},
-                             static_cast<float>(total) * DropDown::kRow,
-                             static_cast<float>(result.first) * DropDown::kRow);
+  result.list = {listInPopup() ? listArea_.x : b.x, top, listInPopup() ? listArea_.width : b.width,
+                 listInPopup() ? listArea_.height
+                               : static_cast<float>(result.count) * DropDown::kRow + 2};
+  result.bar = ScrollBar::in(
+      {result.list.x + 1, result.list.y + 1, result.list.width - 2, result.list.height - 2},
+      static_cast<float>(total) * DropDown::kRow,
+      static_cast<float>(result.first) * DropDown::kRow);
   result.shown = true;
   return result;
+}
+void Tree::listViewport(Rect area) {
+  listArea_ = area;
+  revealHighlight();
 }
 bool Tree::open(Node &combo) {
   auto &choices = combo.element.choices;
@@ -1243,7 +1255,7 @@ bool Tree::unhover() {
   if (menuChanged) {
     focus_.clear();
   }
-  bool dropped = root_.element.role != Role::Menu && !pressedByKey_ && cancel();
+  bool dropped = root_.element.role != Role::Menu && !listInPopup() && !pressedByKey_ && cancel();
   bool barChanged = !scrollPointed_.empty();
   scrollPointed_.clear();
   return exchangeHover({}) || menuChanged || dropped || barChanged;

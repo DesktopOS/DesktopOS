@@ -300,6 +300,30 @@ base::Async<bool> Window::openDialog(Window &dialog, const char *title) {
   co_return co_await dialog.attach(base::Channel(base::ChannelRef(made.handles.window)));
 }
 
+base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t width,
+                                    uint32_t height, PopupArea *granted) {
+  if (!state_ || popup.state_ || popup.acquiring_) {
+    co_return false;
+  }
+  auto request = state_->window.popupRequest();
+  request.setX(anchor.x);
+  request.setY(anchor.y);
+  request.setAnchorWidth(anchor.width);
+  request.setAnchorHeight(anchor.height);
+  request.setWidth(width);
+  request.setHeight(height);
+  auto made = co_await request.send();
+  if (!made.ok()) {
+    base::logWarning("The compositor refused a popup with %ld.", static_cast<long>(made.status()));
+    co_return false;
+  }
+  if (granted) {
+    *granted = {made.results().getX(), made.results().getY(), made.results().getWidth(),
+                made.results().getHeight()};
+  }
+  co_return co_await popup.attach(base::Channel(base::ChannelRef(made.handles.window)));
+}
+
 base::Async<bool> Window::setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth,
                                   uint32_t *grantedHeight) {
   if (!state_) {

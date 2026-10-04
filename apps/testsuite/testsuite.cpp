@@ -123,6 +123,7 @@
 #include <time.h>
 #include <typeinfo>
 #include <ui/fonts.h>
+#include <ui/popup.h>
 #include <unistd.h>
 #include <utility>
 #include <vector>
@@ -10418,6 +10419,154 @@ static int useDialogs() {
   return failures;
 }
 
+// Owner-relative popup placement, focus, dismissal, and the shared combo host's shutdown.
+static int usePopups() {
+  debugf("Opening anchored popups:\n");
+  using desktop::window::Input;
+  using desktop::window::PopupArea;
+  using desktop::window::Window;
+  desktop::base::Executor executor;
+  Window parent(executor), popup(executor), replacement(executor), dialog(executor),
+      refused(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, Window &parent, Window &popup,
+                    Window &replacement, Window &dialog, Window &refused,
+                    int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        debugf("  %s\n", what);
+        ++failures;
+      }
+    };
+    std::vector<desktop::window::Event> events;
+    auto has = [&](Input kind) {
+      return std::ranges::any_of(events, [kind](const auto &event) { return event.kind == kind; });
+    };
+    auto waitFor = [&](Window &window, Input kind) -> desktop::base::Async<bool> {
+      while (co_await window.input(events)) {
+        if (has(kind)) {
+          co_return true;
+        }
+      }
+      co_return false;
+    };
+    if (!co_await parent.open("Popup owner")) {
+      check(false, "popup owner did not open");
+      executor.stop();
+      co_return;
+    }
+    check(co_await waitFor(parent, Input::kFocused), "owner starts focused");
+    auto config = parent.configuration();
+    PopupArea anchor{int32_t(config.width) - 10, int32_t(config.height) - 22, 10, 22};
+    PopupArea granted;
+    if (!co_await parent.openPopup(popup, anchor, 100, 80, &granted)) {
+      check(false, "anchored popup did not open");
+      executor.stop();
+      co_return;
+    }
+    check(granted.width == 100 && granted.height == 80 && granted.y + 80 <= anchor.y,
+          "a popup near the bottom opens above its anchor");
+    check(granted.x < anchor.x, "a popup near the right edge moves horizontally to fit");
+    check(popup.configuration().width == granted.width &&
+              popup.configuration().height == granted.height,
+          "popup configuration agrees with placement");
+    check(co_await waitFor(popup, Input::kFocused), "popup receives keyboard focus");
+    check(co_await waitFor(parent, Input::kUnfocused), "owner yields keyboard focus to popup");
+    check(!co_await popup.setGeometry(0, 0, 10, 10), "owned popup cannot independently reposition");
+    check(!co_await popup.openPopup(refused, {0, 0, 10, 10}, 40, 40),
+          "overlay cannot own another popup");
+    check(co_await parent.openPopup(replacement, {8, 8, 40, 22}, 100, 80),
+          "owner replaces an existing popup");
+    check(co_await waitFor(popup, Input::kClose), "replacement dismisses previous popup");
+    popup.stop();
+    popup.close();
+    check(co_await waitFor(replacement, Input::kFocused), "replacement takes focus");
+    replacement.stop();
+    replacement.close();
+    check(co_await waitFor(parent, Input::kFocused),
+          "closing the focused popup restores owner focus");
+    check(!co_await parent.openPopup(refused, {0, int32_t(config.height) + 1, 20, 20}, 40, 40),
+          "anchor outside owner content is refused");
+    check(!co_await parent.openPopup(refused, {0, 0, 20, 20}, 0, 40), "zero-size popup is refused");
+    if (!co_await parent.openDialog(dialog, "Combo owner")) {
+      check(false, "combo owner dialog did not open");
+      executor.stop();
+      co_return;
+    }
+    check(co_await dialog.setSize(200, 50) && co_await dialog.reconfigured(),
+          "combo owner is sized");
+    check(co_await waitFor(dialog, Input::kFocused), "combo owner starts focused");
+    check(co_await dialog.openPopup(popup, {8, 8, 100, 22}, 100, 74), "dialog owns a popup");
+    check(co_await dialog.setSize(240, 80), "owner resizes while popup is open");
+    check(co_await waitFor(popup, Input::kClose), "owner placement change dismisses its popup");
+    popup.stop();
+    popup.close();
+    check(co_await waitFor(dialog, Input::kFocused), "resized owner regains focus");
+    check(co_await dialog.reconfigured(), "resized owner configuration arrives");
+    // The popup host owns rendering/input coroutines separately from the parent's loop.
+    desktop::ui::State<std::string> value("First");
+    desktop::ui::Tree tree;
+    tree.update(desktop::ui::column(
+        "root",
+        {desktop::ui::comboBox("combo", {"First", "Second", "Third", "Fourth"}, value.bind())}));
+    tree.layout(200, 50);
+    tree.key(desktop::ui::Key::Tab);
+    for (bool cancel : {false, true}) {
+      struct Signal {
+        desktop::base::Executor &executor;
+        bool ready = false;
+        std::coroutine_handle<> waiter;
+        bool await_ready() const { return ready; }
+        void await_suspend(std::coroutine_handle<> next) { waiter = next; }
+        void await_resume() {}
+        void set() {
+          ready = true;
+          if (waiter) {
+            executor.ready(std::exchange(waiter, {}));
+          }
+        }
+      } painted{executor}, idle{executor};
+      desktop::ui::ComboPopup host(
+          executor, dialog, tree,
+          [&](SkCanvas &canvas, const desktop::ui::Tree &view,
+              const desktop::window::Configuration &) {
+            check(view.listInPopup() && view.dropDown().count == 4,
+                  "combo host uses its popup viewport");
+            canvas.clear(0xffeeeeee);
+            painted.set();
+            return true;
+          },
+          [] {}, [&] { idle.set(); });
+      tree.key(desktop::ui::Key::Space);
+      host.refresh();
+      co_await painted;
+      if (cancel) {
+        host.stop();
+      } else {
+        tree.key(desktop::ui::Key::End);
+        tree.key(desktop::ui::Key::Enter);
+        host.refresh();
+      }
+      co_await idle;
+      check(host.idle() && !tree.listInPopup(),
+            "combo host drains before destroying popup resources");
+      check(value.get() == "Fourth", "combo selection is bound and cancellation preserves it");
+      check(co_await waitFor(dialog, Input::kFocused),
+            "combo host closure returns focus to its owner");
+    }
+    executor.stop();
+  }(executor, parent, popup, replacement, dialog, refused, failures));
+  executor.run();
+  for (auto *window : {&refused, &dialog, &replacement, &popup, &parent}) {
+    window->stop();
+  }
+  executor.drain();
+  for (auto *window : {&refused, &dialog, &replacement, &popup, &parent}) {
+    window->close();
+  }
+  return failures;
+}
+
 // Workspaces: made, renamed, shown and deleted through the Compositor interface, with focus leaving
 // a window whose workspace is hidden and coming back with it, and the refusals. Leaves the
 // workspaces as it found them. See services/windows.md, Workspaces.
@@ -18886,6 +19035,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("usePopups", usePopups)) {
+    return result;
+  }
   if (auto result = runTest("useDialogs", useDialogs)) {
     return result;
   }
