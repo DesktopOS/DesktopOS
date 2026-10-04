@@ -24,7 +24,8 @@
 // BSD sockets over the network service, for files.cpp's descriptor table. A socket is two objects:
 // the data side, which sends and receives through the shared rings and waits on the event without
 // the table lock, and the control side, whose calls go to the service on the file executor and so
-// are made only with the lock held. See services/network.md#sockets.
+// are made only from an entry point holding the lock and the executor (Entry in files.cpp). See
+// services/network.md#sockets.
 namespace desktop::files {
 
 // The rings, the event and what the C library keeps beside them. Descriptors share it, and a thread
@@ -109,7 +110,7 @@ private:
   std::mutex transmitLock_;
 };
 
-// The Socket channel. Used only with the table lock held, on the file executor.
+// The Socket channel. Used only with the table lock and the file executor held.
 class SocketControl {
 public:
   SocketControl(base::Executor &executor, base::Channel channel, std::shared_ptr<SocketData> data);

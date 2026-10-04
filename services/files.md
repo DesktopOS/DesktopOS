@@ -238,14 +238,24 @@ with its duplicates, and `readHandle` gives back a new handle to the object with
 rights it was wrapped with. The last close closes the handle. libgpu uses it to export
 GPU resources; see [libgpu](../library/gpu/README.md).
 
-The process-wide file executor and descriptor table are serialized at the operations
-table entry points. Internal methods can call each other without recursively taking
-the lock. In-process pipe waits release the table lock so another thread can supply
-bytes or consume buffered output, and so do sockets' sends, receives and waits for a
+The descriptor table is serialized at the operations table entry points by one
+process-wide lock. Internal methods can call each other without recursively taking
+the lock. In-process pipe waits release it so another thread can supply bytes or
+consume buffered output, and so do sockets' sends, receives and waits for a
 connection, which use shared memory and an event rather than the executor (see
-[Sockets](network.md#sockets)). A blocking read of a stream does not: the lock is
-held across the `Stream.read` call, so other threads' descriptor operations wait for
-it. This does not make a general Executor thread-safe.
+[Sockets](network.md#sockets)).
+
+A read of a standard stream also waits without the lock, since the service holds
+`Stream.read` until input arrives. The process's one file executor is driven by one
+thread at a time: every entry point taking the table lock also takes the executor,
+and a thread waiting on a stream read drives it without the lock. When another
+thread needs it, a user packet on the executor's port makes the reader step down
+until that thread gives it back, so other threads' descriptor operations, including
+writes and mode queries on the stream being read, proceed while the read is pending.
+Each such operation costs the reader two wakeups. A read that finishes on another
+thread's turn wakes its own thread through a futex. See `Files::awaitRead` in
+[files.cpp](../library/base-cpp/files.cpp). This does not make a general Executor
+thread-safe.
 
 `fcntl(F_SETFL)` changes only a socket's `O_NONBLOCK`; other descriptors accept and
 ignore it, and none but sockets can be nonblocking.

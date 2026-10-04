@@ -18,6 +18,7 @@
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
 #include <base/readiness.h>
@@ -26,6 +27,7 @@
 #include <base/signal.h>
 #include <base/stats.h>
 #include <base/system/debug.h>
+#include <base/system/futex.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
 #include <condition_variable>
@@ -34,6 +36,7 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <limits.h>
+#include <limits>
 #include <memory>
 #include <mutex>
 #include <service_registry.capnp.h>
@@ -345,14 +348,51 @@ struct Descriptor {
   std::string path;
 };
 
+// One read of a standard stream, started under the table lock and waited for without it. The
+// service holds the call until input arrives, which may be never, so other threads' descriptor
+// operations must not wait for it.
+struct StreamRead {
+  bool started = false;
+  long read = 0;
+  int error = EIO;
+  // A terminal event that ended the read, owed to the program as a signal. See Files::read.
+  int signal = 0;
+
+  // Set last, by the read's task on whichever thread is driving the executor. The reader may return
+  // as soon as it sees this, so nothing touches the read afterwards.
+  int done = 0;
+
+  bool finished() const { return __atomic_load_n(&done, __ATOMIC_ACQUIRE); }
+};
+
 // Everything the process holds for its descriptors.
 //
 // Uses its own executor rather than the program's. System dependencies are synchronous calls from
 // inside the C library, so each message must be waited for immediately; this runs its own loop, on
 // its own port, so it takes nothing from a program running its own executor.
+//
+// The executor is driven by one thread at a time, which is not always the one holding the table
+// lock. Every entry point that takes the lock also takes the executor (see Entry), and so does a
+// stream read waiting without the lock (awaitRead()). A reader driving it steps down when another
+// thread asks, which a user packet on the executor's port tells it, and takes it back once nothing
+// else wants it. A task finishing on another thread's turn is found by its own thread rather than
+// stopping that thread's loop: see finishRead().
 class Files {
 public:
   Files();
+
+  // Takes the executor for a thread holding the table lock, waiting for a reader driving it to step
+  // down, and gives it back.
+  void takeExecutor();
+  void giveExecutor();
+
+  // Drives the executor without the table lock until `read` ends, stepping down whenever another
+  // thread asks to take it.
+  void awaitRead(StreamRead &read);
+
+  // Ends `read`, on the thread driving the executor. Stops the loop only if that thread is the
+  // reader's own.
+  void finishRead(StreamRead &read);
 
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
@@ -364,10 +404,9 @@ public:
   // lock; see PipeDescription.
   std::shared_ptr<PipeDescription> pipeFor(int descriptor, bool *writer);
   int openAt(int directory, const char *path, int flags, int *descriptor);
-  // A terminal read ended by a window change or interrupt returns the signal owed rather than
-  // delivering it: the handler is the program's code and runs after the table lock is released. See
-  // readFile.
-  int read(int descriptor, void *buffer, size_t count, long *transferred, int *raised);
+  // A stream read is started rather than finished: `stream.started` is set and the caller waits
+  // for it with awaitRead() after releasing the table lock. See readFile.
+  int read(int descriptor, void *buffer, size_t count, long *transferred, StreamRead &stream);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
@@ -494,7 +533,34 @@ private:
     return (stream >= 0) ? streamFor(stream) : nullptr;
   }
 
+  // A user packet's key on the executor's port, asking a reader driving it to step down.
+  static constexpr uintptr_t kStepDown = 1;
+
+  // Ends the loop of a reader driving the executor when another thread asks for it. Packets reach
+  // whoever is driving, so one arriving on a turn under the table lock is ignored.
+  static void stepDown(const PortPacket &packet);
+
   base::Executor executor_;
+
+  // Who drives the executor. Guards the fields below it, up to epoch_.
+  std::mutex turnLock_;
+  bool driving_ = false;
+  // Threads holding the table lock and waiting to drive. Readers waiting to drive yield to them.
+  uint32_t wanted_ = 0;
+  // Whether a step-down packet has been sent since the executor last changed hands, so a burst of
+  // requests sends one.
+  bool asked_ = false;
+  // Threads waiting on epoch_, so giving the executor back costs nothing when nobody waits.
+  uint32_t waiting_ = 0;
+
+  // Changed whenever the executor is given back or a read ends, which is what a waiting thread
+  // waits for.
+  int epoch_ = 0;
+
+  // The read whose thread is driving, or null for a thread holding the table lock. Used only by the
+  // driving thread.
+  StreamRead *reading_ = nullptr;
+
   bool reached_ = false;
 
   // Opened on the first socket().
@@ -578,12 +644,158 @@ Files &files() {
   return instance;
 }
 
-// Serializes the descriptor table and its executor at FileOperations entry points.
-// Internal Files methods may call each other without recursively taking this lock.
-// Local pipe waits release it so another descriptor operation can make progress.
+// Serializes the descriptor table at FileOperations entry points. Internal Files methods may call
+// each other without recursively taking this lock. Pipe, socket and stream waits happen without it
+// so another descriptor operation can make progress.
 std::mutex &tableLock() {
   static std::mutex lock;
   return lock;
+}
+
+// The table lock and the executor, which is what an entry point takes when it may send a message,
+// start or stop a transport, or drop the last reference to something holding one. Only the lookups
+// that hand a pipe or a socket's data side to a wait outside the lock take the table lock alone.
+class Entry {
+public:
+  Entry() : held_(tableLock()) { files().takeExecutor(); }
+  ~Entry() { files().giveExecutor(); }
+  Entry(const Entry &) = delete;
+  Entry &operator=(const Entry &) = delete;
+
+private:
+  std::lock_guard<std::mutex> held_;
+};
+
+void Files::takeExecutor() {
+  auto ask = false;
+  {
+    std::lock_guard held(turnLock_);
+    if (!driving_) {
+      driving_ = true;
+      asked_ = false;
+      return;
+    }
+
+    ++wanted_;
+    ask = !std::exchange(asked_, true);
+  }
+
+  // Only a reader drives while this thread holds the table lock, and it is either in its loop,
+  // where the packet ends the wait, or about to check wanted_ before entering it.
+  if (ask) {
+    PortPacket packet{};
+    packet.key = kStepDown;
+    packet.type = PortPacket::Type::kUser;
+    if (auto status = base::portSend(executor_.port(), &packet);
+        status != SystemCallError::kSuccess) {
+      base::logError("Asking a stream reader for the file executor failed with %ld.",
+                     static_cast<long>(status));
+      std::terminate();
+    }
+  }
+
+  for (;;) {
+    // Read first, so a change after the check below ends the wait.
+    auto epoch = __atomic_load_n(&epoch_, __ATOMIC_ACQUIRE);
+    {
+      std::lock_guard held(turnLock_);
+      if (!driving_) {
+        driving_ = true;
+        asked_ = false;
+        --wanted_;
+        return;
+      }
+      ++waiting_;
+    }
+
+    base::futexWait(&epoch_, epoch, -1);
+
+    std::lock_guard held(turnLock_);
+    --waiting_;
+  }
+}
+
+void Files::giveExecutor() {
+  auto waiting = false;
+  {
+    std::lock_guard held(turnLock_);
+    driving_ = false;
+    waiting = waiting_ != 0;
+  }
+
+  if (waiting) {
+    __atomic_fetch_add(&epoch_, 1, __ATOMIC_RELEASE);
+    base::futexWake(&epoch_, std::numeric_limits<size_t>::max());
+  }
+}
+
+void Files::stepDown(const PortPacket &packet) {
+  if ((packet.type != PortPacket::Type::kUser) || (packet.key != kStepDown)) {
+    return;
+  }
+
+  auto &owner = files();
+  if (owner.reading_) {
+    owner.executor_.stop();
+  }
+}
+
+void Files::awaitRead(StreamRead &read) {
+  for (;;) {
+    auto epoch = __atomic_load_n(&epoch_, __ATOMIC_ACQUIRE);
+    if (read.finished()) {
+      return;
+    }
+
+    // Taken only when no thread holding the table lock wants it, so one that asked is not overtaken
+    // by the reader it asked.
+    auto leading = false;
+    {
+      std::lock_guard held(turnLock_);
+      if (!driving_ && !wanted_) {
+        driving_ = true;
+        asked_ = false;
+        leading = true;
+      } else {
+        ++waiting_;
+      }
+    }
+
+    if (!leading) {
+      base::futexWait(&epoch_, epoch, -1);
+      std::lock_guard held(turnLock_);
+      --waiting_;
+      continue;
+    }
+
+    reading_ = &read;
+    while (!read.finished()) {
+      {
+        std::lock_guard held(turnLock_);
+        if (wanted_) {
+          break;
+        }
+      }
+      executor_.run(stepDown);
+    }
+    reading_ = nullptr;
+
+    giveExecutor();
+  }
+}
+
+void Files::finishRead(StreamRead &read) {
+  auto mine = reading_ == &read;
+  __atomic_store_n(&read.done, 1, __ATOMIC_RELEASE);
+  if (mine) {
+    executor_.stop();
+    return;
+  }
+
+  // The reader is waiting for its turn or for this. Wake every waiter, since the reader cannot be
+  // told apart from the others.
+  __atomic_fetch_add(&epoch_, 1, __ATOMIC_RELEASE);
+  base::futexWake(&epoch_, std::numeric_limits<size_t>::max());
 }
 
 // Finds the namespace's channel, the only non-file message this library sends.
@@ -696,10 +908,11 @@ base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console
 }
 
 // One stream read. Unlike a file read this sends a message, since a stream has no pages; the
-// service holds the request until input is available.
-base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
+// service holds the request until input is available. Ends the read rather than stopping the
+// executor, since it may finish on another thread's turn.
+base::Task readFromStream(Files &owner, rpc::Stream::Client &stream,
                           const base::rpc::Client &transport, void *buffer, size_t count,
-                          long &read, int &error, int &signal) {
+                          StreamRead &into) {
   auto request = stream.readRequest();
   request.setCount(static_cast<uint32_t>(count > UINT32_MAX ? UINT32_MAX : count));
 
@@ -707,18 +920,18 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
   if (!received.ok()) {
     // A terminal that has gone means the end of its input, reported as zero bytes. EIO would make a
     // reader retry; end of input makes it stop, which is what closing the window meant.
-    error = streamGone(received.status(), transport) ? 0 : EIO;
+    into.error = streamGone(received.status(), transport) ? 0 : EIO;
   } else {
     switch (received.results().getEvent()) {
     case ::ReadEvent::WINDOW_CHANGED:
-      signal = SIGWINCH;
-      error = EINTR;
-      executor.stop();
+      into.signal = SIGWINCH;
+      into.error = EINTR;
+      owner.finishRead(into);
       co_return;
     case ::ReadEvent::INTERRUPT:
-      signal = SIGINT;
-      error = EINTR;
-      executor.stop();
+      into.signal = SIGINT;
+      into.error = EINTR;
+      owner.finishRead(into);
       co_return;
     case ::ReadEvent::NONE:
       break;
@@ -726,15 +939,15 @@ base::Task readFromStream(base::Executor &executor, rpc::Stream::Client &stream,
 
     auto data = received.results().getData();
     if (data.size() > count) {
-      error = EIO;
+      into.error = EIO;
     } else {
       memcpy(buffer, data.begin(), data.size());
-      read = static_cast<long>(data.size());
-      error = 0;
+      into.read = static_cast<long>(data.size());
+      into.error = 0;
     }
   }
 
-  executor.stop();
+  owner.finishRead(into);
 }
 
 // The terminal's mode and size. Three messages because they are three questions: what the caller
@@ -1609,9 +1822,8 @@ int Files::streamOf(int descriptor) {
   return entry ? entry->stream : -1;
 }
 
-int Files::read(int descriptor, void *buffer, size_t count, long *transferred, int *raised) {
-  *raised = 0;
-
+int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
+                StreamRead &pending) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
     // Any of the three, in either direction: a terminal is one object read and written through the
@@ -1629,27 +1841,10 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
       return EIO;
     }
 
-    long read = 0;
-    int error = EIO;
-    int signal = 0;
-    executor_.spawn(
-        readFromStream(executor_, *client, *transport, buffer, count, read, error, signal));
-    executor_.run();
-
-    // These terminal events are returned rather than delivered inside the coroutine: the handler is
-    // the program's own code and may call the C library, which would spawn work on this executor,
-    // and a SIGWINCH handler immediately asks for the window size, which takes the table lock this
-    // call holds. So the caller delivers it after releasing the lock. This is synchronous read
-    // handling, not asynchronous signal delivery.
-    if ((error == EINTR) && signal) {
-      *raised = signal;
-      return EINTR;
-    }
-
-    if (!error) {
-      *transferred = read;
-    }
-    return error;
+    // Only started: the caller waits for it after releasing the table lock.
+    executor_.spawn(readFromStream(*this, *client, *transport, buffer, count, pending));
+    pending.started = true;
+    return 0;
   }
 
   auto *entry = find(descriptor);
@@ -2849,47 +3044,47 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
 }
 
 int resizeFile(int descriptor, const char *path, uint64_t length) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().resize(descriptor, path, length);
 }
 
 int removePath(int directory, const char *path, bool isDirectory) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().remove(directory, path, isDirectory);
 }
 
 int makeDirectoryAt(int directory, const char *path) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().makeDirectory(directory, path);
 }
 
 int renamePath(int fromDirectory, const char *from, int toDirectory, const char *to) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().rename(fromDirectory, from, toDirectory, to);
 }
 
 int syncFile(int descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().sync(descriptor);
 }
 
 int setFileTimes(int directory, const char *path, bool follow, bool updateModified,
                  uint64_t modified) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().setTimes(directory, path, follow, updateModified, modified);
 }
 
 int openFile(const char *path, int flags, int *descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().open(path, flags, descriptor);
 }
 
 int openMemoryFile(const void *bytes, size_t length, int *descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().openMemory(bytes, length, descriptor);
 }
 int openFileAt(int directory, const char *path, int flags, int *descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().openAt(directory, path, flags, descriptor);
 }
 
@@ -2936,20 +3131,30 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
     return pipe->read(buffer, count, transferred);
   }
 
-  int raised = 0;
-  int error = 0;
+  StreamRead stream;
   {
-    std::lock_guard held(tableLock());
-    error = files().read(descriptor, buffer, count, transferred, &raised);
+    Entry held;
+    if (auto error = files().read(descriptor, buffer, count, transferred, stream);
+        error || !stream.started) {
+      return error;
+    }
   }
 
-  // Outside the lock, since the handler is program code: zsh's SIGWINCH handler asks for the window
-  // size, another call into this table.
-  if (raised) {
-    base::deliverSignal(raised);
+  // A stream read waits without the table lock, since the service may hold it indefinitely.
+  files().awaitRead(stream);
+
+  // A terminal event is delivered here rather than in the read's task, since the handler is the
+  // program's own code and may call back into this table: zsh's SIGWINCH handler asks for the
+  // window size at once. This is synchronous read handling, not asynchronous signal delivery.
+  if ((stream.error == EINTR) && stream.signal) {
+    base::deliverSignal(stream.signal);
+    return EINTR;
   }
 
-  return error;
+  if (!stream.error) {
+    *transferred = stream.read;
+  }
+  return stream.error;
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
@@ -2972,86 +3177,86 @@ int writeFile(int descriptor, const void *buffer, size_t count, long *transferre
     return pipe->write(buffer, count, transferred);
   }
 
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().write(descriptor, buffer, count, transferred);
 }
 
 int wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().wrapHandle(handle, rights, descriptor);
 }
 int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().readHandle(descriptor, duplicate, rights);
 }
 
 int makePipe(int descriptors[2]) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().makePipe(descriptors);
 }
 
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().seek(descriptor, offset, whence, position);
 }
 
 int closeFile(int descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().close(descriptor);
 }
 
 int measureFile(int descriptor, const char *path, bool follow, base::FileInformation *into) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().measure(descriptor, path, follow, into);
 }
 
 int measureFileAt(int directory, const char *path, bool follow, base::FileInformation *into) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().measureAt(directory, path, follow, into);
 }
 
 int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().readLink(directory, path, buffer, capacity, used);
 }
 
 int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().pages(descriptor, pages, offset, size);
 }
 
 int openDirectory(const char *path, int *descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().openDirectory(path, descriptor);
 }
 
 int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().readEntries(descriptor, buffer, capacity, used);
 }
 
 int accessPath(const char *path, int mode) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().access(path, mode);
 }
 int getCwd(char *buffer, size_t size) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().getCwd(buffer, size);
 }
 int changeDirectory(const char *path) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().chdir(path);
 }
 int duplicateFile(int descriptor, int minimum, int *copy) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().duplicate(descriptor, minimum, copy);
 }
 int duplicateFileTo(int descriptor, int copy) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().duplicateTo(descriptor, copy);
 }
 int fileStatusFlags(int descriptor, int *flags) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().statusFlags(descriptor, flags);
 }
 // The mount containing a path: the longest mount point covering it.
@@ -3131,46 +3336,46 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
 }
 
 int fileSpace(int descriptor, const char *path, base::FileSpace *into) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().space(descriptor, path, into);
 }
 
 int fileStreamIndex(int descriptor, int *stream) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().streamIndex(descriptor, stream);
 }
 int terminalMode(int descriptor, base::TerminalSettings *mode) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().terminalMode(descriptor, mode);
 }
 int setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().setTerminalMode(descriptor, mode);
 }
 int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().windowSize(descriptor, columns, rows);
 }
 int fileReadinessEvent(int descriptor, EventHandle *event) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().readinessEvent(descriptor, event);
 }
 int claimTerminalForeground(int descriptor, ChannelHandle controller) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().claimTerminalForeground(descriptor, controller);
 }
 int releaseTerminalForeground(int descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().releaseTerminalForeground(descriptor);
 }
 
 int openSocket(int family, int type, int protocol, int *descriptor) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().makeSocket(family, type, protocol, descriptor);
 }
 
 int bindSocket(int descriptor, const sockaddr *address, socklen_t length) {
-  std::lock_guard held(tableLock());
+  Entry held;
   SocketControl *socket = nullptr;
   if (auto error = files().socketFor(descriptor, &socket)) {
     return error;
@@ -3182,7 +3387,7 @@ int bindSocket(int descriptor, const sockaddr *address, socklen_t length) {
 int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
   std::shared_ptr<SocketData> data;
   {
-    std::lock_guard held(tableLock());
+    Entry held;
     SocketControl *socket = nullptr;
     if (auto error = files().socketFor(descriptor, &socket)) {
       return error;
@@ -3196,7 +3401,7 @@ int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
 }
 
 int listenSocket(int descriptor, int backlog) {
-  std::lock_guard held(tableLock());
+  Entry held;
   SocketControl *socket = nullptr;
   if (auto error = files().socketFor(descriptor, &socket)) {
     return error;
@@ -3216,7 +3421,7 @@ int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length
   for (;;) {
     std::shared_ptr<SocketData> data;
     {
-      std::lock_guard held(tableLock());
+      Entry held;
       SocketControl *socket = nullptr;
       if (auto error = files().socketFor(descriptor, &socket)) {
         return error;
@@ -3277,7 +3482,7 @@ int receiveSocketMessage(int descriptor, msghdr *message, int flags, ssize_t *re
 }
 
 int shutdownSocket(int descriptor, int how) {
-  std::lock_guard held(tableLock());
+  Entry held;
   SocketControl *socket = nullptr;
   if (auto error = files().socketFor(descriptor, &socket)) {
     return error;
@@ -3287,7 +3492,7 @@ int shutdownSocket(int descriptor, int how) {
 
 int socketName(int descriptor, bool peer, sockaddr *address, socklen_t capacity,
                socklen_t *length) {
-  std::lock_guard held(tableLock());
+  Entry held;
   SocketControl *socket = nullptr;
   if (auto error = files().socketFor(descriptor, &socket)) {
     return error;
@@ -3296,7 +3501,7 @@ int socketName(int descriptor, bool peer, sockaddr *address, socklen_t capacity,
 }
 
 int getSocketOption(int descriptor, int level, int name, void *value, socklen_t *length) {
-  std::lock_guard held(tableLock());
+  Entry held;
   SocketControl *socket = nullptr;
   if (auto error = files().socketFor(descriptor, &socket)) {
     return error;
@@ -3305,7 +3510,7 @@ int getSocketOption(int descriptor, int level, int name, void *value, socklen_t 
 }
 
 int setSocketOption(int descriptor, int level, int name, const void *value, socklen_t length) {
-  std::lock_guard held(tableLock());
+  Entry held;
   SocketControl *socket = nullptr;
   if (auto error = files().socketFor(descriptor, &socket)) {
     return error;
@@ -3314,7 +3519,7 @@ int setSocketOption(int descriptor, int level, int name, const void *value, sock
 }
 
 int setFileStatusFlags(int descriptor, int flags) {
-  std::lock_guard held(tableLock());
+  Entry held;
   return files().setStatusFlags(descriptor, flags);
 }
 
@@ -3400,7 +3605,7 @@ const Install kInstalled;
 
 namespace desktop::vfs {
 SystemCallError openRoot(ChannelHandle &root, uint64_t &device) {
-  std::lock_guard held(files::tableLock());
+  files::Entry held;
   return files::files().openRoot(root, device);
 }
 } // namespace desktop::vfs

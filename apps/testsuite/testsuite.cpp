@@ -57,7 +57,9 @@
 #include <block.rpc.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <chrono>
 #include <cmath>
+#include <condition_variable>
 #include <console.capnp.h>
 #include <console.rpc.h>
 #include <desktop/boot_archive.h>
@@ -5407,6 +5409,205 @@ static int useStreamHangup() {
   executor.run();
 
   transport.stop();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
+// Holds every read until a write of "release" answers them, and reports how many it holds as the
+// window width, which the child can ask while one of its threads waits on a read.
+class HeldReadStream : public desktop::rpc::Stream::Service {
+public:
+  desktop::base::rpc::Handled read(ReadContext context) override {
+    held_.push_back(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled write(WriteContext context) override {
+    auto data = context.params().getData();
+    std::string_view text(reinterpret_cast<const char *>(data.begin()), data.size());
+    context.results().setWritten(static_cast<uint32_t>(data.size()));
+    context.reply();
+
+    if (text == "release") {
+      auto waiting = std::move(held_);
+      held_.clear();
+      for (auto &held : waiting) {
+        held.results().initData(1)[0] = 'r';
+        held.results().setEvent(::ReadEvent::NONE);
+        held.reply();
+      }
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled windowSize(WindowSizeContext context) override {
+    context.results().setColumns(static_cast<uint16_t>(held_.size()));
+    context.results().setRows(1);
+    context.reply();
+    co_return;
+  }
+
+private:
+  std::vector<ReadContext> held_;
+};
+
+// The held-read test's child. One thread reads standard input, which the parent holds unanswered,
+// while this one makes descriptor calls that must not wait for it. A regression would block them
+// until the read is answered, which only this thread can ask for, so a watchdog ends the process
+// rather than letting the suite hang.
+static int heldStreamReadChild() {
+  int failures = 0;
+
+  std::mutex lock;
+  std::condition_variable changed;
+  bool checked = false;
+  std::thread watchdog([&] {
+    std::unique_lock held(lock);
+    if (!changed.wait_for(held, std::chrono::seconds(10), [&] { return checked; })) {
+      desktop::base::logError("Descriptor calls waited for another thread's pending stream read.");
+      _exit(1);
+    }
+  });
+
+  char byte = 0;
+  std::atomic<long> got{-2};
+  std::thread reader([&] { got.store(read(STDIN_FILENO, &byte, 1)); });
+
+  // Until the service holds the read, so the calls below overlap it.
+  const auto *files = desktop::base::fileOperations();
+  for (;;) {
+    uint16_t columns = 0;
+    uint16_t rows = 0;
+    if (auto error = files->windowSize(STDOUT_FILENO, &columns, &rows)) {
+      desktop::base::logError("Asking for the window size failed with %d.", error);
+      ++failures;
+      break;
+    }
+    if (columns) {
+      break;
+    }
+    sched_yield();
+  }
+
+  // A message to the namespace, a message on the stream being read, and a table change.
+  struct stat about = {};
+  if (stat("/", &about)) {
+    desktop::base::logError("stat(\"/\") during a pending read failed with errno %d.", errno);
+    ++failures;
+  }
+  if (write(STDOUT_FILENO, "probe", 5) != 5) {
+    desktop::base::logError("Writing during a pending read failed with errno %d.", errno);
+    ++failures;
+  }
+  auto copy = dup(STDOUT_FILENO);
+  if ((copy < 0) || close(copy)) {
+    desktop::base::logError("Duplicating during a pending read failed with errno %d.", errno);
+    ++failures;
+  }
+  if (got.load() != -2) {
+    desktop::base::logError("The held read returned %ld before it was answered.", got.load());
+    ++failures;
+  }
+
+  {
+    std::lock_guard held(lock);
+    checked = true;
+  }
+  changed.notify_one();
+  watchdog.join();
+
+  if (write(STDOUT_FILENO, "release", 7) != 7) {
+    desktop::base::logError("Writing the release failed with errno %d.", errno);
+    ++failures;
+  }
+  reader.join();
+  if ((got.load() != 1) || (byte != 'r')) {
+    desktop::base::logError("The released read returned %ld with '%c'.", got.load(), byte);
+    ++failures;
+  }
+
+  return failures;
+}
+
+static desktop::base::Task heldStreamReadLauncher(desktop::base::Executor &executor,
+                                                  desktop::rpc::Loader::Client &loader,
+                                                  desktop::ChannelHandle input,
+                                                  desktop::ChannelHandle output, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("TestSuite");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "TestSuite");
+  arguments.set(1, "--held-stream-read");
+  request.handles.standardIn = desktop::base::ChannelRef(input);
+  request.handles.standardOut = desktop::base::ChannelRef(output);
+
+  auto launched = co_await request.send();
+  if (!launched.ok()) {
+    desktop::base::logError("Launching the held-read child failed with %ld.",
+                            static_cast<long>(launched.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
+      status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Waiting for the held-read child failed with %ld.",
+                            static_cast<long>(status));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  long code = -1;
+  child.tryExitCode(&code);
+  if (code) {
+    desktop::base::logError("The held-read child failed %ld of its check(s).", code);
+    failures += (code > 0) ? static_cast<int>(code) : 1;
+  }
+
+  executor.stop();
+}
+
+// A thread blocked reading a stream leaves the process's other descriptor calls free. See
+// services/files.md.
+static int useHeldStreamRead() {
+  debugf("Making descriptor calls while another thread waits to read a stream:\n");
+
+  desktop::ChannelHandle channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  auto input = desktop::base::Channel::create();
+  auto output = desktop::base::Channel::create();
+
+  HeldReadStream serving;
+  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), serving);
+  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), serving);
+  inputServer.start();
+  outputServer.start();
+
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  executor.spawn(heldStreamReadLauncher(executor, loader, input.second.release(),
+                                        output.second.release(), failures));
+  executor.run();
+
+  transport.stop();
+  inputServer.stop();
+  outputServer.stop();
+  executor.drain();
   desktop::base::handleClose(channel);
   return failures;
 }
@@ -18666,6 +18867,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--hung-up-streams")) {
     return hungUpStreamsChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--held-stream-read")) {
+    return heldStreamReadChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--concurrent-fills")) {
     return concurrentFillsChild();
   }
@@ -18930,6 +19134,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStreamHangup", useStreamHangup)) {
+    return result;
+  }
+
+  if (auto result = runTest("useHeldStreamRead", useHeldStreamRead)) {
     return result;
   }
 
