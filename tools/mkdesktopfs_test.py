@@ -5,6 +5,8 @@ from __future__ import annotations
 
 import importlib.util
 import os
+import subprocess
+import sys
 import tempfile
 import unittest
 from pathlib import Path
@@ -345,6 +347,79 @@ class CheckerTest(ImageTest):
     def test_something_that_is_not_a_volume_is_refused(self) -> None:
         with self.assertRaises(SystemExit):
             writer.Volume(bytes(self.SIZE))
+
+
+class UpdateTest(unittest.TestCase):
+    """--update, run as the command line runs it, on a disk image with a master boot record."""
+
+    OFFSET = 1024 * 1024
+    SIZE = 4 * 1024 * 1024
+
+    def setUp(self) -> None:
+        self.directory = tempfile.TemporaryDirectory()
+        self.root = Path(self.directory.name)
+        self.addCleanup(self.directory.cleanup)
+        self.image = self.root / "Data.img"
+        self.source("zshrc", b"setopt")
+        self.run_tool(
+            "--output", str(self.image), "--label", "Data", "--uuid", "00000000-0000-0000-0000-000000000005",
+            "--size", str(self.SIZE), "--partition-offset", str(self.OFFSET),
+            "--entry", "/Home/.zshrc", str(self.root / "zshrc"),
+            "--entry", "/Apps/Old/Old", str(self.root / "zshrc"),
+        )  # fmt: skip
+
+    def source(self, name: str, data: bytes) -> Path:
+        path = self.root / name
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_bytes(data)
+        return path
+
+    def run_tool(self, *arguments: str, expect: int = 0) -> None:
+        tool = Path(__file__).with_name("mkdesktopfs.py")
+        result = subprocess.run([sys.executable, str(tool), *arguments], capture_output=True, text=True)
+        self.assertEqual(result.returncode, expect, result.stderr)
+
+    def volume(self) -> writer.Volume:
+        return writer.Volume(self.image.read_bytes()[self.OFFSET :])
+
+    def flags(self, volume: writer.Volume, path: str) -> dict[str, int]:
+        """The record flags of each name in the directory at `path`."""
+        number = desktopfs.OBJECT_ROOT
+        for part in path.split("/")[1:]:
+            number = {name: obj for name, obj, _, _ in volume.entries(number)}[part]
+        return {name: flags for name, _, _, flags in volume.entries(number)}
+
+    def test_entries_join_what_the_volume_held(self) -> None:
+        boot = self.image.read_bytes()[: self.OFFSET]
+        program = self.source("bundle/Doom", b"program")
+        program.chmod(0o755)
+        self.source("bundle/Libraries/libdoom.so", b"library")
+        self.source("wad", b"IWAD")
+
+        self.run_tool(
+            "--update", str(self.image),
+            "--tree", "/Apps/Doom", str(self.root / "bundle"),
+            "--entry", "/Home/Doom/doom1.wad", str(self.root / "wad"),
+            "--entry", "/Home/.zshrc", str(program),
+        )  # fmt: skip
+
+        volume = self.volume()
+        self.assertEqual(volume.check(), [])
+        self.assertEqual((volume.label, volume.uuid.int), ("Data", 5))
+        self.assertEqual(self.image.stat().st_size, self.OFFSET + self.SIZE)
+        self.assertEqual(self.image.read_bytes()[: self.OFFSET], boot)
+        self.assertEqual(volume.file("/Apps/Old/Old"), b"setopt")
+        self.assertEqual(volume.file("/Apps/Doom/Doom"), b"program")
+        self.assertEqual(volume.file("/Apps/Doom/Libraries/libdoom.so"), b"library")
+        self.assertEqual(volume.file("/Home/Doom/doom1.wad"), b"IWAD")
+        self.assertEqual(volume.file("/Home/.zshrc"), b"program", "an entry replaces a file at its path")
+
+        self.assertTrue(self.flags(volume, "/Apps/Doom")["Doom"] & desktopfs.FLAG_EXECUTABLE)
+        self.assertFalse(self.flags(volume, "/Apps/Doom")["Libraries"] & desktopfs.FLAG_EXECUTABLE)
+
+    def test_a_directory_is_not_replaced_by_a_file(self) -> None:
+        self.run_tool("--update", str(self.image), "--entry", "/Home", str(self.root / "zshrc"), expect=1)
+        self.assertEqual(self.volume().file("/Home/.zshrc"), b"setopt")
 
 
 if __name__ == "__main__":

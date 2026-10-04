@@ -1,6 +1,8 @@
 #!/usr/bin/env python3
 """Build or check a desktopfs volume image.
 Write a directory tree with sequential allocation and an initial checkpoint.
+--update writes an existing image's live tree again with entries added, which is how files reach a
+user volume from the host.
 --check validates checksums, records, object headers, reachability and allocation.
 Allocation follows input order; timestamps use SOURCE_DATE_EPOCH.
 See services/storage.md and tools/desktopfs.py for the format."""
@@ -130,8 +132,9 @@ def matching(children: dict[str, Entry], name: str) -> str | None:
     return None
 
 
-def place(root: Entry, path: str, entry: Entry) -> str | None:
-    """Puts `entry` at `path`, creating the directories above it."""
+def place(root: Entry, path: str, entry: Entry, replace: bool = False) -> str | None:
+    """Puts `entry` at `path`, creating the directories above it. With `replace`, a file or symbolic link already at
+    `path` gives way to it; a directory does not."""
     components = path.split("/")[1:]
     at = root
     walked = ""
@@ -152,6 +155,9 @@ def place(root: Entry, path: str, entry: Entry) -> str | None:
 
     name = components[-1]
     existing = matching(at.children, name)
+    if existing == name and replace and at.children[name].kind != TYPE_DIRECTORY and entry.kind != TYPE_DIRECTORY:
+        at.children[name] = entry
+        return None
     if existing == name:
         return f"duplicate path: {path}"
     if existing is not None:
@@ -797,6 +803,26 @@ class Volume:
 
         return self.read(header)
 
+    def tree(self) -> Entry:
+        """The volume's live tree, as entries the builder can write again. Snapshots are not carried."""
+
+        def descend(number: int) -> Entry:
+            directory = Entry(TYPE_DIRECTORY)
+            for name, obj, kind, flags in self.entries(number):
+                if kind == TYPE_DIRECTORY:
+                    directory.children[name] = descend(obj)
+                    continue
+                header = self.header(obj)
+                (_, object_flags, _, _, _, _, _, _, _, _) = OBJECT_HEADER.unpack(header)
+                if object_flags & FLAG_COMPRESSED:
+                    raise SystemExit(f"mkdesktopfs: {name} is compressed, which this does not read")
+                entry = Entry(kind, executable=bool(flags & FLAG_EXECUTABLE))
+                entry.data = self.read(header)
+                directory.children[name] = entry
+            return directory
+
+        return descend(OBJECT_ROOT)
+
     def show(self) -> None:
         print(f"{self.label or '(no label)'}  {self.uuid}  {self.blocks} blocks of {BLOCK_SIZE}")
         print(f"generation {self.generation}, {self.blocks_used} blocks used, {self.next_object - 1} objects")
@@ -846,6 +872,13 @@ def device_size(path: str) -> int:
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__, formatter_class=argparse.RawDescriptionHelpFormatter)
     parser.add_argument("--output", help="image to produce")
+    parser.add_argument(
+        "--update",
+        metavar="IMAGE",
+        help="rewrite an existing image, a bare volume or a disk this tool wrote, with the entries added. A file"
+        " already at an entry's path is replaced. The volume keeps its label, identity and size, and loses its"
+        " snapshots",
+    )
     parser.add_argument("--check", metavar="IMAGE", help="verify an image instead of writing one")
     parser.add_argument("--list", metavar="IMAGE", help="print an image's tree instead of writing one")
     parser.add_argument(
@@ -859,8 +892,8 @@ def main() -> int:
         type=int,
         default=None,
         metavar="BYTES",
-        help="where the volume begins in what --check, --list or --read was given, for looking inside a"
-        " disk rather than at a volume of its own",
+        help="where the volume begins in what --check, --list, --read or --update was given, for looking inside"
+        " a disk rather than at a volume of its own",
     )
     parser.add_argument(
         "--size",
@@ -915,6 +948,14 @@ def main() -> int:
         default=[],
         metavar=("IMAGE_PATH", "FILE"),
         help="the same, marked executable",
+    )
+    parser.add_argument(
+        "--tree",
+        nargs=2,
+        action="append",
+        default=[],
+        metavar=("IMAGE_PATH", "DIRECTORY"),
+        help="every file and symbolic link under DIRECTORY, placed under IMAGE_PATH, executable where the file is",
     )
     parser.add_argument(
         "--symlink",
@@ -972,13 +1013,45 @@ def main() -> int:
         print(f"{name}: {volume.blocks_used} of {volume.blocks} blocks, generation {volume.generation}{held}, sound")
         return 0
 
-    if not options.output:
-        sys.stderr.write("mkdesktopfs: --output, --check or --list is required\n")
+    if bool(options.output) == bool(options.update):
+        sys.stderr.write("mkdesktopfs: one of --output, --update, --check or --list is required\n")
         return 1
 
     if options.seal_output and not options.seal:
         sys.stderr.write("mkdesktopfs: --seal-output needs --seal\n")
         return 1
+
+    if options.update and (
+        options.partition_offset is not None or options.seal or options.uuid != parser.get_default("uuid")
+    ):
+        sys.stderr.write("mkdesktopfs: --update keeps the volume's layout, identity and seal\n")
+        return 1
+
+    # What an update starts from: the volume's live tree, and where in the file the volume is.
+    existing = None
+    base = 0
+    if options.update:
+        if not os.path.isfile(options.update):
+            sys.stderr.write(f"mkdesktopfs: {options.update} is not an image file\n")
+            return 1
+        with open(options.update, "rb") as handle:
+            data = handle.read()
+        if options.offset is not None:
+            base = options.offset
+        elif data[:8] != MAGIC and len(data) > DEFAULT_PARTITION_OFFSET:
+            base = DEFAULT_PARTITION_OFFSET
+        existing = Volume(data[base:])
+        if complaints := existing.check():
+            for complaint in complaints:
+                sys.stderr.write(f"mkdesktopfs: {options.update}: {complaint}\n")
+            return 1
+        if existing.sealed:
+            sys.stderr.write(f"mkdesktopfs: {options.update} is sealed, and may not be written to\n")
+            return 1
+        options.output = options.update
+        options.uuid = str(existing.uuid)
+        options.label = existing.label
+        options.size = existing.blocks * BLOCK_SIZE
 
     try:
         identity = uuidlib.uuid4() if options.uuid == "random" else uuidlib.UUID(options.uuid)
@@ -1004,7 +1077,7 @@ def main() -> int:
         return 1
 
     when = int(os.environ.get("SOURCE_DATE_EPOCH", FIXED_TIMESTAMP))
-    root = Entry(TYPE_DIRECTORY)
+    root = existing.tree() if existing else Entry(TYPE_DIRECTORY)
 
     named: list[tuple[str, Entry]] = []
 
@@ -1020,6 +1093,24 @@ def main() -> int:
             entry.data = handle.read()
         named.append((image_path, entry))
 
+    for image_path, directory in options.tree:
+        if not os.path.isdir(directory):
+            sys.stderr.write(f"mkdesktopfs: missing directory: {directory}\n")
+            return 1
+        for parent, directories, files in os.walk(directory):
+            directories.sort()
+            for name in sorted(files) + [name for name in directories if os.path.islink(os.path.join(parent, name))]:
+                source = os.path.join(parent, name)
+                relative = os.path.relpath(source, directory).replace(os.sep, "/")
+                if os.path.islink(source):
+                    entry = Entry(TYPE_SYMLINK)
+                    entry.data = os.readlink(source).encode()
+                else:
+                    entry = Entry(TYPE_FILE, executable=os.access(source, os.X_OK))
+                    with open(source, "rb") as handle:
+                        entry.data = handle.read()
+                named.append((image_path.rstrip("/") + "/" + relative, entry))
+
     for image_path, target in options.symlink:
         entry = Entry(TYPE_SYMLINK)
         entry.data = target.encode()
@@ -1034,7 +1125,7 @@ def main() -> int:
         if error := path_error(image_path):
             sys.stderr.write(f"mkdesktopfs: {error}: {image_path}\n")
             return 1
-        if error := place(root, image_path, entry):
+        if error := place(root, image_path, entry, replace=existing is not None):
             sys.stderr.write(f"mkdesktopfs: {error}\n")
             return 1
 
@@ -1047,7 +1138,13 @@ def main() -> int:
         sys.stderr.write("mkdesktopfs: the layout did not settle, which is a bug in this tool\n")
         return 1
 
-    if device:
+    if existing:
+        # Everything before the volume, such as a disk's master boot record, is kept as it was.
+        with open(options.output, "r+b") as handle:
+            handle.truncate(base)
+            image.write_to(handle, base)
+            handle.truncate(base + options.size)
+    elif device:
         with open(options.output, "r+b", buffering=0) as handle:
             image.write_to(handle, 0)
             os.fsync(handle.fileno())

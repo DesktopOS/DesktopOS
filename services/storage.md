@@ -218,6 +218,25 @@ boot command line names another, or none (see
   open on it fail with `kCanceled`, and a later volume with the user identity
   establishes them again.
 
+### Adding files from the host
+
+`tools/mkdesktopfs.py --update` writes an image's live tree again with files
+added, replacing any already at the same path, and keeps its label, identity and
+size. It drops the volume's snapshots, refuses a sealed or damaged volume, and
+reads a disk image's volume at the 1 MiB offset the build writes it at. This is
+how a bundle or game data reaches the data volume a QEMU run uses, with the
+machine stopped:
+
+```sh
+tools/mkdesktopfs.py --update build-aarch64-production/Data.img \
+    --tree /Apps/Doom ../DesktopOS-Ports/out/aarch64/Doom \
+    --entry /Home/Doom/doom1.wad doom1.wad
+```
+
+`--tree` places a directory's files, keeping each one's executable bit, and
+`--entry` one file. The build regenerates `Data.img`, discarding what was added,
+only when the image's own inputs change.
+
 ### A persistent user volume
 
 The build's data volume has the same UUID in every build and on every medium
