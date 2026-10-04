@@ -15,15 +15,20 @@
 #include <stdint.h>
 #include <stdlib.h>
 
-// The program's entry point, as crt1.S calls it. Declared here because -ffreestanding treats main
-// as an ordinary function, without the hosted special treatment, including not being left
-// unmangled, so the library and program must agree on the signature.
+// The program's entry point, as crt1.S calls it. Declared here because the tree compiles
+// -ffreestanding, which treats main as an ordinary function, without the hosted special treatment,
+// including not being left unmangled, so the library and program must agree on the signature.
 //
 // The parameters are what the C library passes: argument count, argument vector and environment.
 // They must be spelled out: a definition with different parameters is a different, mangled function
 // the extern "C" does not reach, and the link fails on an undefined main. Programs not using them
 // omit the names.
+//
+// Programs built with the SDK are hosted (see library/sdk.md), where main is already the C
+// library's entry point and declaring it extern "C" is an error.
+#if !__STDC_HOSTED__
 extern "C" int main(int argc, char *argv[], char *envp[]);
+#endif
 
 namespace desktop::base {
 

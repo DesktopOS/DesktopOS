@@ -1,0 +1,23 @@
+# The in-tree consumer of the SDK: a project built the way one outside this tree is, with nothing
+# from the tree's meson.build but the SDK's cross file. The top-level meson.build builds it through
+# tools/build-with-sdk.py and installs what it makes, so a test build cannot pass with an SDK that
+# cannot build a program. See library/sdk.md.
+project(
+  'sdk-fixtures',
+  'cpp',
+  default_options: ['buildtype=plain', 'warning_level=2', 'werror=true'],
+)
+
+# One soname, libbundlefixture.so, built twice, in two directories since a project cannot name two
+# targets the same: the system's copy answers 1 and the bundle's 42. See bundle.cpp.
+subdir('system')
+subdir('bundled')
+
+executable('BundleFixture', 'bundle.cpp', link_with: bundle_fixture_system)
+
+# Native libraries through pkg-config, as a port written against them finds them.
+executable(
+  'UiFixture',
+  'ui.cpp',
+  dependencies: [dependency('ui'), dependency('skia')],
+)

@@ -1,0 +1,441 @@
+#!/usr/bin/env python3
+"""Exports the SDK: headers, libraries, the compiler driver, cross files and pkg-config files,
+written into one relocatable directory. The top-level meson.build passes everything from the
+variables in-tree programs are built with; see library/sdk.md for the layout.
+
+Copies only what changed, keeping each file's modification time, so a build consuming the SDK
+recompiles only what an OS change actually reached. Files the export no longer produces are
+removed. Writes a depfile naming every header copied, since Meson knows the include roots
+only as directories."""
+
+from __future__ import annotations
+
+import argparse
+import json
+import os
+import shutil
+import subprocess
+import sys
+
+HEADER_SUFFIXES = (".h", ".hh", ".hpp", ".hxx", ".inc", ".def", ".ipp", ".tcc", ".modulemap")
+SKIPPED_FILES = {"CMakeLists.txt", "OWNERS", "LICENSE"}
+
+
+def wanted_header(path: str) -> bool:
+    """Header files, including libc++'s extensionless ones, and nothing else from a tree
+    that also holds sources, build files, test data or objects."""
+    name = os.path.basename(path)
+    if name.startswith(".") or name in SKIPPED_FILES or not os.path.isfile(path):
+        return False
+    if name.endswith(HEADER_SUFFIXES):
+        return True
+    if "." in name:
+        return False
+    # An extensionless file is a header only if it reads like one, which tells libc++'s <vector>
+    # from an OWNERS file or capnp's binary test data.
+    with open(path, "rb") as handle:
+        start = handle.read(4096)
+    return any(marker in start for marker in (b"#include", b"#ifndef", b"#pragma", b"#define", b"-*- C++ -*-"))
+
+
+def skipped_directory(name: str) -> bool:
+    # Meson's per-target object directories and private state, which share build trees with
+    # generated headers.
+    return name.startswith((".", "meson-")) or name.endswith(".p")
+
+
+class Export:
+    def __init__(self, root: str):
+        self.root = root
+        self.written: set[str] = set()
+        self.sources: list[str] = []
+
+    def copy(self, source: str, destination: str) -> None:
+        """Copies one file, keeping its time, unless an identical copy is already there."""
+        target = os.path.join(self.root, destination)
+        self.written.add(os.path.normpath(target))
+        self.sources.append(source)
+        try:
+            existing = os.stat(target)
+            current = os.stat(source)
+            if existing.st_size == current.st_size and existing.st_mtime_ns == current.st_mtime_ns:
+                return
+        except OSError:
+            pass
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.lexists(target):
+            os.unlink(target)
+        shutil.copy2(source, target)
+
+    def write(self, destination: str, text: str, executable: bool = False) -> None:
+        """Writes generated text, leaving the file untouched when it already says the same."""
+        target = os.path.join(self.root, destination)
+        self.written.add(os.path.normpath(target))
+        try:
+            with open(target, encoding="utf-8") as handle:
+                unchanged = handle.read() == text
+        except OSError:
+            unchanged = False
+        if not unchanged:
+            os.makedirs(os.path.dirname(target), exist_ok=True)
+            if os.path.lexists(target):
+                os.unlink(target)
+            with open(target, "w", encoding="utf-8") as handle:
+                handle.write(text)
+        if executable:
+            os.chmod(target, 0o755)
+
+    def symlink(self, destination: str, pointee: str) -> None:
+        target = os.path.join(self.root, destination)
+        self.written.add(os.path.normpath(target))
+        if os.path.islink(target) and os.readlink(target) == pointee:
+            return
+        os.makedirs(os.path.dirname(target), exist_ok=True)
+        if os.path.lexists(target):
+            os.unlink(target)
+        os.symlink(pointee, target)
+
+    def tree(self, source: str, destination: str) -> None:
+        for directory, subdirectories, names in os.walk(source):
+            subdirectories[:] = sorted(name for name in subdirectories if not skipped_directory(name))
+            relative = os.path.relpath(directory, source)
+            for name in sorted(names):
+                if wanted_header(os.path.join(directory, name)):
+                    self.copy(
+                        os.path.join(directory, name), os.path.normpath(os.path.join(destination, relative, name))
+                    )
+
+    def remove_stale(self) -> None:
+        for directory, _, names in os.walk(self.root, topdown=False):
+            for name in names:
+                path = os.path.normpath(os.path.join(directory, name))
+                if path not in self.written:
+                    os.unlink(path)
+            if directory != self.root and not os.listdir(directory):
+                os.rmdir(directory)
+
+
+def run(command: list[str]) -> None:
+    result = subprocess.run(command)
+    if result.returncode != 0:
+        sys.stderr.write(f"mksdk: command failed ({result.returncode:d}): {' '.join(command)}\n")
+        raise SystemExit(result.returncode)
+
+
+def copy_archive(export: Export, ar: str, source: str, destination: str) -> None:
+    """Meson writes thin archives, which name their members by path in the build tree. The
+    SDK's are ordinary archives, rewritten whenever the thin one or a member is newer."""
+    target = os.path.join(export.root, destination)
+    export.written.add(os.path.normpath(target))
+    export.sources.append(source)
+    members = subprocess.run([ar, "t", source], capture_output=True, text=True, check=True).stdout.split()
+    base = os.path.dirname(source)
+    newest = max(
+        [os.stat(source).st_mtime_ns] + [os.stat(os.path.join(base, member)).st_mtime_ns for member in members]
+    )
+    if os.path.exists(target) and os.stat(target).st_mtime_ns >= newest:
+        return
+    os.makedirs(os.path.dirname(target), exist_ok=True)
+    if os.path.exists(target):
+        os.unlink(target)
+    run([ar, "--format=gnu", "qcLs", target, source])
+
+
+def include_name(path: str, source_root: str, build_root: str) -> str:
+    """Names an include root by where it came from, so include/ says what each tree is."""
+    path = os.path.normpath(path)
+    if path == build_root or path.startswith(build_root + os.sep):
+        relative = os.path.relpath(path, build_root)
+        return "build" if relative == "." else "build." + relative.replace(os.sep, ".")
+    return os.path.relpath(path, source_root).replace(os.sep, ".")
+
+
+def rewrite_include(flag: str, trees: list[tuple[str, str]]) -> str:
+    """Points an -I flag naming a directory in the tree at its exported copy under include/."""
+    if not flag.startswith("-I"):
+        return flag
+    path = os.path.normpath(flag[2:])
+    for destination, source in trees:
+        if path == source or path.startswith(source + os.sep):
+            return "-I${includedir}/" + os.path.normpath(os.path.join(destination, os.path.relpath(path, source)))
+        relative = os.path.relpath(source, path)
+        if not relative.startswith("..") and destination.endswith(relative):
+            return "-I${includedir}/" + destination[: -len(relative)].rstrip("/")
+    raise SystemExit(f"mksdk: {flag} names nothing the SDK exports")
+
+
+def library_flag(name: str) -> str:
+    stem = name[3:] if name.startswith("lib") else name
+    for suffix in (".so", ".a"):
+        if stem.endswith(suffix):
+            stem = stem[: -len(suffix)]
+    return "-l" + stem
+
+
+def pairs(values: list[str]) -> list[tuple[str, str]]:
+    result = []
+    for value in values:
+        key, _, rest = value.partition("=")
+        result.append((key, rest))
+    return result
+
+
+def commit(source_root: str) -> str:
+    result = subprocess.run(
+        ["git", "-C", source_root, "describe", "--always", "--dirty", "--abbrev=12"],
+        capture_output=True,
+        text=True,
+    )
+    return result.stdout.strip() if result.returncode == 0 else "unknown"
+
+
+def meson_cross(description: dict) -> str:
+    return f"""# Meson cross file for DesktopOS {description["architecture"]}, written by `ninja sdk`.
+#
+#   meson setup build --cross-file <sdk>/share/meson-cross.ini
+#
+# Paths are relative to this file, so the SDK can be moved. The compilers are the SDK's
+# driver, which supplies the target, include and link arguments itself. See library/sdk.md.
+
+[constants]
+sdk = '@DIRNAME@' / '..'
+
+[binaries]
+c = sdk / 'bin' / 'desktop-cc'
+cpp = sdk / 'bin' / 'desktop-c++'
+ar = sdk / 'bin' / 'ar'
+ranlib = sdk / 'bin' / 'ranlib'
+strip = sdk / 'bin' / 'strip'
+objcopy = sdk / 'bin' / 'objcopy'
+pkg-config = 'pkg-config'
+
+[properties]
+pkg_config_libdir = sdk / 'lib' / 'pkgconfig'
+
+[built-in options]
+b_pie = false
+
+[host_machine]
+system = 'desktopos'
+cpu_family = '{description["architecture"]}'
+cpu = '{description["architecture"]}'
+endian = 'little'
+"""
+
+
+def cmake_toolchain(description: dict) -> str:
+    return f"""# CMake toolchain file for DesktopOS {description["architecture"]}, written by `ninja sdk`.
+#
+#   cmake -B build -DCMAKE_TOOLCHAIN_FILE=<sdk>/share/toolchain.cmake
+#
+# Paths are relative to this file, so the SDK can be moved. The platform's settings are in
+# cmake/Platform/DesktopOS.cmake beside it. See library/sdk.md.
+
+set(CMAKE_SYSTEM_NAME DesktopOS)
+set(CMAKE_SYSTEM_PROCESSOR {description["architecture"]})
+
+get_filename_component(DESKTOP_SDK "${{CMAKE_CURRENT_LIST_DIR}}/.." ABSOLUTE)
+list(APPEND CMAKE_MODULE_PATH "${{DESKTOP_SDK}}/share/cmake")
+
+set(CMAKE_C_COMPILER "${{DESKTOP_SDK}}/bin/desktop-cc")
+set(CMAKE_CXX_COMPILER "${{DESKTOP_SDK}}/bin/desktop-c++")
+set(CMAKE_AR "${{DESKTOP_SDK}}/bin/ar")
+set(CMAKE_RANLIB "${{DESKTOP_SDK}}/bin/ranlib")
+set(CMAKE_STRIP "${{DESKTOP_SDK}}/bin/strip")
+set(CMAKE_OBJCOPY "${{DESKTOP_SDK}}/bin/objcopy")
+
+set(CMAKE_FIND_ROOT_PATH "${{DESKTOP_SDK}}")
+set(CMAKE_FIND_ROOT_PATH_MODE_PROGRAM NEVER)
+set(CMAKE_FIND_ROOT_PATH_MODE_LIBRARY ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_INCLUDE ONLY)
+set(CMAKE_FIND_ROOT_PATH_MODE_PACKAGE ONLY)
+
+set(ENV{{PKG_CONFIG_LIBDIR}} "${{DESKTOP_SDK}}/lib/pkgconfig")
+set(ENV{{PKG_CONFIG_PATH}} "")
+"""
+
+
+# CMake reads Platform/<CMAKE_SYSTEM_NAME>.cmake after the toolchain file, and has none for DesktopOS.
+# These are the ELF settings a Unix platform file supplies, without run paths, which the Loader
+# does not read.
+CMAKE_PLATFORM = """# CMake platform settings for DesktopOS, written by `ninja sdk`. See library/sdk.md.
+
+set(UNIX 1)
+set_property(GLOBAL PROPERTY TARGET_SUPPORTS_SHARED_LIBS TRUE)
+
+set(CMAKE_EXECUTABLE_SUFFIX "")
+set(CMAKE_STATIC_LIBRARY_PREFIX "lib")
+set(CMAKE_STATIC_LIBRARY_SUFFIX ".a")
+set(CMAKE_SHARED_LIBRARY_PREFIX "lib")
+set(CMAKE_SHARED_LIBRARY_SUFFIX ".so")
+set(CMAKE_SHARED_MODULE_PREFIX "lib")
+set(CMAKE_SHARED_MODULE_SUFFIX ".so")
+set(CMAKE_FIND_LIBRARY_PREFIXES "lib")
+set(CMAKE_FIND_LIBRARY_SUFFIXES ".so" ".a")
+set(CMAKE_DL_LIBS "")
+
+foreach(language C CXX)
+  set(CMAKE_SHARED_LIBRARY_${language}_FLAGS "-fPIC")
+  set(CMAKE_SHARED_LIBRARY_CREATE_${language}_FLAGS "-shared")
+  set(CMAKE_SHARED_MODULE_CREATE_${language}_FLAGS "-shared")
+  set(CMAKE_SHARED_LIBRARY_SONAME_${language}_FLAG "-Wl,-soname,")
+  set(CMAKE_${language}_COMPILE_OPTIONS_PIC "-fPIC")
+  set(CMAKE_${language}_COMPILE_OPTIONS_PIE "")
+  set(CMAKE_${language}_LINK_OPTIONS_PIE "")
+  set(CMAKE_${language}_LINK_OPTIONS_NO_PIE "")
+endforeach()
+"""
+
+
+def package(name: str, library: str | None, requires: list[str], cflags: list[str]) -> str:
+    lines = [
+        "prefix=${pcfiledir}/../..",
+        "includedir=${prefix}/include",
+        "libdir=${prefix}/lib",
+        "",
+        f"Name: {name}",
+        f"Description: DesktopOS {name}",
+        "Version: 0",
+    ]
+    if requires:
+        lines.append("Requires: " + " ".join(requires))
+    lines.append("Cflags: " + " ".join(cflags))
+    lines.append("Libs: " + (f"-L${{libdir}} {library_flag(library)}" if library else ""))
+    return "\n".join(lines) + "\n"
+
+
+def depfile_escape(path: str) -> str:
+    return path.replace("\\", "\\\\").replace(" ", "\\ ").replace("#", "\\#").replace("$", "$$")
+
+
+def main() -> int:
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument("--source-root", required=True)
+    parser.add_argument("--build-root", required=True)
+    parser.add_argument("--output", required=True, help="the SDK directory")
+    parser.add_argument("--stamp", required=True)
+    parser.add_argument("--depfile", required=True)
+    parser.add_argument("--architecture", required=True)
+    parser.add_argument("--build-mode", required=True)
+    parser.add_argument("--emulation", required=True, help="ld.lld's -m for this architecture")
+    parser.add_argument("--tool", action="append", default=[], help="NAME=PATH of a build tool")
+    parser.add_argument("--driver", required=True)
+    parser.add_argument("--link-tool", required=True)
+    parser.add_argument("--compile-flag", action="append", default=[])
+    parser.add_argument("--c-flag", action="append", default=[])
+    parser.add_argument("--cxx-flag", action="append", default=[])
+    parser.add_argument("--program-flag", action="append", default=[])
+    parser.add_argument("--include", action="append", default=[], help="an -I flag of the global path, in order")
+    parser.add_argument("--tree", action="append", default=[], help="DEST=SRC: headers not on the global path")
+    parser.add_argument("--header", action="append", default=[], help="DEST=SRC: a generated header")
+    parser.add_argument("--shared-library", action="append", default=[])
+    parser.add_argument("--archive", action="append", default=[], help="NAME=PATH")
+    parser.add_argument("--program-link-arg", action="append", default=[])
+    parser.add_argument("--program-library", action="append", default=[])
+    parser.add_argument("--shared-link-arg", action="append", default=[])
+    parser.add_argument("--shared-library-input", action="append", default=[])
+    parser.add_argument("--package", action="append", default=[], help="NAME=LIBRARY, LIBRARY may be empty")
+    parser.add_argument("--package-requires", action="append", default=[], help="NAME=REQUIRED")
+    parser.add_argument("--package-cflag", action="append", default=[], help="NAME=FLAG")
+    options = parser.parse_args()
+
+    source_root = os.path.normpath(options.source_root)
+    build_root = os.path.normpath(options.build_root)
+    export = Export(os.path.normpath(options.output))
+    os.makedirs(export.root, exist_ok=True)
+    tools = dict(pairs(options.tool))
+
+    # Headers. The global roots keep their order and stay separate trees, since libc++ finds
+    # mlibc's headers with #include_next and the override directory shadows libc++ itself.
+    includes = []
+    for flag in options.include:
+        path = os.path.normpath(flag[2:])
+        name = include_name(path, source_root, build_root)
+        export.tree(path, os.path.join("include", name))
+        includes.append("include/" + name)
+    for destination, source in pairs(options.header):
+        export.copy(source, os.path.join("include", "build-generated", destination))
+    includes.append("include/build-generated")
+    trees = [(destination, os.path.normpath(source)) for destination, source in pairs(options.tree)]
+    for destination, source in trees:
+        export.tree(source, os.path.join("include", destination))
+
+    # Libraries.
+    for path in options.shared_library:
+        export.copy(path, os.path.join("lib", os.path.basename(path)))
+    for name, path in pairs(options.archive):
+        copy_archive(export, tools["ar"], path, os.path.join("lib", name))
+
+    # The driver, and the link step it shares with the tree.
+    export.copy(options.driver, os.path.join("bin", "desktop-cc"))
+    export.symlink(os.path.join("bin", "desktop-c++"), "desktop-cc")
+    export.copy(options.link_tool, os.path.join("share", "link-and-split.py"))
+    # GNU format for the reason cross/aarch64-elf.ini gives.
+    # ranlib is llvm-ar's s operation: a host ranlib cannot index bitcode members either.
+    wrappers = (
+        ("ar", tools["ar"], " --format=gnu"),
+        ("ranlib", tools["ar"], " --format=gnu s"),
+        ("objcopy", tools["objcopy"], ""),
+        ("strip", tools["strip"], ""),
+    )
+    for name, tool, extra in wrappers:
+        export.write(os.path.join("bin", name), f'#!/bin/sh\nexec "{tool}"{extra} "$@"\n', executable=True)
+
+    description = {
+        "architecture": options.architecture,
+        "buildMode": options.build_mode,
+        "commit": commit(source_root),
+        "emulation": options.emulation,
+        "tools": {name: {"path": path, "resolved": os.path.realpath(path)} for name, path in sorted(tools.items())},
+        "compile": {
+            "common": options.compile_flag,
+            "c": options.c_flag,
+            "c++": options.cxx_flag,
+            "program": options.program_flag,
+        },
+        "includes": includes,
+        "link": {
+            "program": {
+                "arguments": options.program_link_arg,
+                "libraries": ["lib/" + name for name in options.program_library],
+            },
+            "shared": {
+                "arguments": options.shared_link_arg,
+                "libraries": [
+                    entry if entry.startswith("-") else "lib/" + entry for entry in options.shared_library_input
+                ],
+            },
+        },
+    }
+    export.write(os.path.join("share", "desktop-sdk.json"), json.dumps(description, indent=2) + "\n")
+    export.write(os.path.join("share", "meson-cross.ini"), meson_cross(description))
+    export.write(os.path.join("share", "toolchain.cmake"), cmake_toolchain(description))
+    export.write(os.path.join("share", "cmake", "Platform", "DesktopOS.cmake"), CMAKE_PLATFORM)
+
+    # pkg-config.
+    requires: dict[str, list[str]] = {}
+    for name, required in pairs(options.package_requires):
+        requires.setdefault(name, []).append(required)
+    cflags: dict[str, list[str]] = {}
+    for name, flag in pairs(options.package_cflag):
+        cflags.setdefault(name, []).append(rewrite_include(flag, trees))
+    for name, library in pairs(options.package):
+        export.write(
+            os.path.join("lib", "pkgconfig", name + ".pc"),
+            package(name, library or None, requires.get(name, []), cflags.get(name, [])),
+        )
+
+    export.remove_stale()
+
+    with open(options.depfile, "w", encoding="utf-8") as handle:
+        handle.write(depfile_escape(options.stamp) + ":")
+        for source in sorted(set(export.sources)):
+            handle.write(" \\\n  " + depfile_escape(source))
+        handle.write("\n")
+    with open(options.stamp, "w", encoding="utf-8") as handle:
+        handle.write(description["commit"] + "\n")
+    return 0
+
+
+if __name__ == "__main__":
+    sys.exit(main())

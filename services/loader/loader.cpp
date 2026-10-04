@@ -64,7 +64,7 @@ constexpr std::string_view kAppsDirectory = "/Desktop/Apps";
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 
 // The system install, whose programs use only its own libraries. A program anywhere else is in a
-// bundle; see library/sdk-proposal.md.
+// bundle; see library/loader.md.
 constexpr std::string_view kSystemRoot = "/Desktop/";
 
 // Where application bundles on the user volume are, searched before kAppsDirectory for a bare name:

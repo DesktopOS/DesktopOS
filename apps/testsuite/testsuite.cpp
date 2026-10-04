@@ -7034,7 +7034,8 @@ static int useUserFonts() {
 // Application bundles on the user volume. The same BundleFixture image is installed in the system
 // and in two bundles, and exits with what its libbundlefixture.so answers: 1 from the system's
 // copy, 42 from the copy in the BundleFixture bundle. So the exit code says which bundle the Loader
-// chose for a bare name, and which libraries it bound. See library/sdk-proposal.md.
+// chose for a bare name, and which libraries it bound. Every program here is built with the SDK
+// (apps/testsuite/sdk), so this also shows that what the SDK builds runs. See library/sdk.md.
 static int useBundles() {
   int failures = 0;
 
@@ -7052,6 +7053,7 @@ static int useBundles() {
   expect({"/User/Apps/BundleFixture/BundleFixture"}, 42, "a bundle launched by path");
   expect({"/Desktop/Apps/BundleFixture"}, 1, "a system program never sees a bundle's library");
   expect({"BundleBare"}, 1, "a bundle with no Libraries directory binds the system's");
+  expect({"UiFixture"}, 0, "a bundle built with the SDK against libui and Skia");
 
   // Bundle libraries are read at each launch, not kept: replacing the bundle's copy with the
   // system's changes the next launch's answer. Put back afterwards, since the volume keeps writes.

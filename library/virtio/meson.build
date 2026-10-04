@@ -56,6 +56,7 @@ virtio_shared_library = custom_target(
 
 user_libraries += {'virtio': virtio_shared_library[0]}
 user_library_schemas += {'virtio': []}
+user_library_requires += {'virtio': ['pci']}
 
 virtio_pci_test = executable(
   'virtio-pci-test',

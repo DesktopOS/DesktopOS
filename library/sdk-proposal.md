@@ -1,32 +1,17 @@
-# Proposal: an SDK for third-party software
+# Proposal: building third-party software outside the tree
 
-Status: proposed; the SDK and the ports repository are not implemented. Application
-bundles, which this proposal's ports are installed as, are implemented and described
-in [loader.md](loader.md#application-bundles). Doom is built in this tree today, as
-described in [ports/doom/README.md](../ports/doom/README.md).
+Status: partly implemented. Application bundles, which ports are installed as, are
+described in [loader.md](loader.md#application-bundles), and the SDK that builds them in
+[sdk.md](sdk.md). The ports repository is proposed and not implemented. Doom is built in
+this tree today, as described in [ports/doom/README.md](../ports/doom/README.md).
 
 Software that is not part of the OS, starting with Doom, should be built outside this
-repository and installed as a bundle on the user volume. That needs an **SDK**:
-headers, libraries and a compiler driver exported by an OS build, so another tree can
-produce DesktopOS binaries without being part of this tree's `meson.build`.
-
-Third-party ports then live in a separate repository that consumes the SDK. Everything
-in this repository, including `ports/`, remains part of the OS.
+repository against the SDK and installed as a bundle on the user volume. Third-party
+ports then live in a separate repository that consumes the SDK. Everything in this
+repository, including `ports/`, remains part of the OS.
 
 There is no compatibility promise in either direction. The SDK is whatever the OS build
 it came from exports; a change to the OS that breaks a port is fixed in the port.
-
-## Current behavior
-
-Meson never links. Every program is an archive linked by a custom target running
-[link-and-split.py](../tools/link-and-split.py), because clang's bare-metal driver on
-macOS delegates linking to the host's Mach-O toolchain (see
-[cross/aarch64-elf.ini](../cross/aarch64-elf.ini)). The compile flags (`user_flags`,
-`user_program_flags`, `user_cxx_flags`, `user_include`) and the link order (schema
-archives, `libbase-dynamic`, the program's libraries, `libbase-cpp.so`, `libc++.so`,
-`libbase.so`, compiler-rt) exist only as variables in the top-level
-[meson.build](../meson.build). A program can only be built by being added there, as
-[apps/meson.build](../apps/meson.build) adds Doom.
 
 ## Bundles
 
@@ -76,54 +61,6 @@ What is duplicated is little: read-only pages of position-independent libraries 
 shareable part, and relocated data is private to each process either way. Measure
 before building either.
 
-## The SDK
-
-`ninja sdk` in a build directory writes `sdk/` beside the images. It is generated from
-the same Meson variables the in-tree programs use, so the two cannot drift:
-
-| Path | Contents |
-|---|---|
-| `include/` | `common-include`, `user-include`, libc++/libc++abi/libunwind and mlibc headers, the public headers of every user-space library, Skia's public headers, and the generated Cap'n Proto headers for every schema |
-| `lib/` | The shared libraries installed in `/Desktop/Libraries`, `libbase-dynamic.a`, compiler-rt builtins, and the per-schema archives |
-| `bin/` | `desktop-cc`, `desktop-c++`, plus `ar`, `objcopy` and `strip` pointing at the build's LLVM |
-| `share/desktop-sdk.json` | Architecture, LLVM directory, OS commit and build type, compile flags per language, and the program and shared-library link arguments |
-| `share/meson-cross.ini`, `share/toolchain.cmake` | Cross files naming the wrappers |
-| `lib/pkgconfig/` | One `.pc` per library: `skia` carries Skia's public defines, `ui`, `window`, `drawing`, `settings`, `font`, `base-cpp`, and `capnp-<schema>` for a schema archive and its headers |
-
-Every library is exported, including Skia and libui. A port written against the native
-APIs, like Doom's adapter, uses the same headers and pkg-config names as one written
-against libc alone.
-
-### The compiler driver
-
-`desktop-cc` and `desktop-c++` read `desktop-sdk.json` and present an ordinary cross
-compiler to a build system:
-
-- **Compiling** (`-c`, `-E`, `-S`, `-M*`) runs the recorded clang with the target,
-  freestanding, include and language flags prepended.
-- **Linking** runs ld.lld through `link-and-split.py`'s logic, with `-shared` choosing
-  the shared style and anything else the program style: fixed image base, `_start`,
-  `--gc-sections`, `--eh-frame-hdr`, the base libraries in the in-tree order and
-  compiler-rt last. `-L`, `-l`, `-Wl,` and object inputs are passed through, and source
-  inputs are compiled to temporary objects first. Each image gets a `.dbg` companion.
-
-Programs are linked at a fixed address and compiled `-fno-pic`, as in-tree programs
-are; a port's own shared libraries are PIC. The driver keeps
-`-ftype-visibility=default` so exception types and RTTI keep one identity across
-objects, and leaves symbol visibility at upstream's default.
-
-The tree's objects are ThinLTO bitcode, and compiler, linker and `llvm-project` must
-be one LLVM. The driver refuses to run when the clang it finds is not the one recorded
-in `desktop-sdk.json`, reusing [check-toolchain.py](../tools/check-toolchain.py).
-
-### Keeping it honest in this tree
-
-The ports repository is not part of this tree's test suite, so the SDK needs an
-in-tree consumer. The suite's bundle fixture (`BundleFixture` and
-`libbundlefixture.so`, in [apps/testsuite/bundle.cpp](../apps/testsuite/bundle.cpp))
-would be built by invoking the SDK's driver and cross file rather than Meson's program
-rules, with a C++ program using `libui` and Skia added beside it.
-
 ## The ports repository
 
 A sibling repository, for example `DesktopOS-Ports`, holds third-party ports:
@@ -138,7 +75,7 @@ external/<upstream>             one submodule per upstream, never modified
 out/<arch>/<Bundle>/            the staged bundles
 ```
 
-`ports.py build <port> --arch aarch64|x86_64|all` finds the SDK in
+`ports.py build <port> --arch aarch64|x86_64|all` finds the SDK ([sdk.md](sdk.md)) in
 `../DesktopOS/build-<arch>-production/sdk` by default (`--os` and `--build test` select
 another), copies the upstream source into a build directory, applies the patches,
 builds, and stages a bundle into `out/<arch>`. Copying a bundle into `Apps/` on a user
@@ -165,12 +102,10 @@ Each port's README records the OS commit it last built and ran against.
 
 Each phase is tested and committed separately.
 
-1. **The SDK.** `ninja sdk`, the driver, cross files and pkg-config files. The bundle
-   fixture is rebuilt through the SDK instead of Meson's program rules.
-2. **The ports repository and Doom.** Create the repository, move DoomGeneric, the
+1. **The ports repository and Doom.** Create the repository, move DoomGeneric, the
    adapter in `apps/doom` and the overlay changes as patches, and delete `apps/doom`,
    `ports/doom`, `tools/doom-port.py` and the `external/doomgeneric` submodule here.
-3. **Ending sessions on media removal.** Independent of the others.
+2. **Ending sessions on media removal.** Independent of the other.
 
 Open-file lifetime in desktopfs, deduplication, application manifests and identity are
 outside this proposal.

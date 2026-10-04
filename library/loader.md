@@ -48,8 +48,8 @@ libraries.
 Bundles share the limits of any file on a writable volume: a bundle's program and
 libraries are mapped, not copied, so replacing or deleting them while a process runs
 changes or removes that process's pages, and removing the volume revokes them (see
-[files.md](../services/files.md#removal-and-limitations)). How bundles are built
-outside this tree is proposed in [sdk-proposal.md](sdk-proposal.md).
+[files.md](../services/files.md#removal-and-limitations)). Bundles are built outside
+this tree with the SDK ([sdk.md](sdk.md)).
 
 ## Image placement and relocation
 

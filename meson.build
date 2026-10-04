@@ -476,6 +476,12 @@ test(
 )
 
 test(
+  'SDK driver and export',
+  libc_python,
+  args: files('tools/sdk_test.py'),
+)
+
+test(
   'trace decoding and reporting',
   libc_python,
   args: files('tools/trace_report_test.py'),
@@ -738,6 +744,9 @@ base_cpp_schemas = [
 # link, and the interfaces it already includes so a program naming one does not link a second copy.
 user_libraries = {}
 user_library_schemas = {}
+# The other libraries in user_libraries a library's public headers use, which its pkg-config
+# package in the SDK requires.
+user_library_requires = {}
 
 # The libraries, which link against the base library and the interfaces they use. After the three
 # subdirectories and the schemas, since services/, drivers/ and apps/ declare the interfaces, and a
@@ -897,73 +906,226 @@ test_tls_rejected_library = custom_target(
   ],
 )
 
-#############################################################
-# The application bundle fixture
-#
-# One soname, libbundlefixture.so, built twice: the system's copy answers 1 and
-# the copy in the test bundle on the user volume answers 42. BundleFixture, in
-# apps/meson.build, links against it and exits with the answer, so the suite
-# can tell which copy the Loader bound. Test builds only. See
-# apps/testsuite/bundle.cpp.
-#############################################################
-
-bundle_fixture_libraries = {}
-if testing
-  foreach variant, answer : {'system': '1', 'bundled': '42'}
-    bundle_fixture_object = static_library(
-      'bundlefixture-' + variant,
-      files('apps/testsuite/bundle_library.cpp'),
-      cpp_args: test_plugin_flags + user_cxx_flags + first_party_warning_flags + [
-        '-DBUNDLE_FIXTURE_ANSWER=' + answer,
-      ],
-      pic: true,
-    )
-
-    bundle_fixture_libraries += {
-      variant: custom_target(
-        'libbundlefixture-' + variant + '.so',
-        output: ['libbundlefixture-' + variant + '.so', 'libbundlefixture-' + variant + '.so.dbg'],
-        input: [bundle_fixture_object, base_shared_library[0]],
-        build_by_default: true,
-        command: [
-          link_tool,
-          '--ld',
-          cross_tools['ld'],
-          '--objcopy',
-          cross_tools['objcopy'],
-          '--output',
-          '@OUTPUT0@',
-          '--debug-output',
-          '@OUTPUT1@',
-          '--style',
-          'shared',
-          '--',
-          '-shared',
-          '-soname',
-          'libbundlefixture.so',
-          '--no-undefined',
-          '--whole-archive',
-          '@INPUT0@',
-          '--no-whole-archive',
-          '@INPUT1@',
-          '-z',
-          'max-page-size=0x1000',
-          '--eh-frame-hdr',
-        ],
-      ),
-    }
-  endforeach
-
-  user_libraries += {'bundlefixture': bundle_fixture_libraries['system'][0]}
-  user_library_schemas += {'bundlefixture': []}
-endif
-
 # The link address: page-aligned, well above zero so null dereferences fault, and in the lower half.
 #
 # Given as the image base rather than .text's address, so it describes the whole image. Specifying
 # .text alone would leave the ELF headers and read-only segment before it at the linker's default
 # base, a lower address nothing here chose.
 program_load_address = '0x400000'
+
+#############################################################
+# The SDK
+#
+# Headers, libraries, the compiler driver, cross files and pkg-config files for
+# building programs outside this tree, written to sdk/ by `ninja sdk` from the
+# same variables the programs above are built with. Not built by default, except
+# that test builds build its in-tree consumer below. See library/sdk.md.
+#############################################################
+
+mksdk_tool = find_program(src_root / 'tools' / 'mksdk.py')
+sdk_directory = meson.current_build_dir() / 'sdk'
+
+# Hosted rather than -ffreestanding, so a port's main is the C library's entry point whatever its
+# signature, and the compiler may use the C library's functions as builtins. Nothing in the exported
+# headers depends on __STDC_HOSTED__. -Wall is the tree's warning policy, not part of the ABI.
+sdk_compile_flags = []
+foreach flag : user_flags + user_type_visibility_flags + capnp_defines
+  if flag != '-ffreestanding'
+    sdk_compile_flags += flag
+  endif
+endforeach
+sdk_cxx_flags = []
+foreach flag : user_cxx_flags
+  if flag != '-Wall'
+    sdk_cxx_flags += flag
+  endif
+endforeach
+
+sdk_command = [
+  mksdk_tool,
+  '--source-root',
+  src_root,
+  '--build-root',
+  meson.project_build_root(),
+  '--output',
+  sdk_directory,
+  '--stamp',
+  '@OUTPUT@',
+  '--depfile',
+  '@DEPFILE@',
+  '--architecture',
+  arch,
+  '--build-mode',
+  build_mode,
+  '--emulation',
+  {'x86_64': 'elf_x86_64', 'aarch64': 'aarch64elf'}[arch],
+  '--tool=clang=' + meson.get_compiler('c').cmd_array()[0],
+  '--tool=clang++=' + meson.get_compiler('cpp').cmd_array()[0],
+  '--tool=ld=' + cross_tools['ld'].full_path(),
+  '--tool=ar=' + find_program('ar').full_path(),
+  '--tool=objcopy=' + cross_tools['objcopy'].full_path(),
+  '--tool=strip=' + find_program('strip').full_path(),
+  '--driver',
+  src_root / 'tools' / 'desktop-cc.py',
+  '--link-tool',
+  src_root / 'tools' / 'link-and-split.py',
+  # In-tree programs are -fno-pic, since they are linked at a fixed address; a build system asks for
+  # -fPIC for a shared library's objects, and the caller's flags come last.
+  '--program-flag=-fno-pic',
+]
+foreach flag : sdk_compile_flags
+  sdk_command += '--compile-flag=' + flag
+endforeach
+foreach flag : sdk_cxx_flags
+  sdk_command += '--cxx-flag=' + flag
+endforeach
+foreach flag : user_include + capnp_include
+  sdk_command += '--include=' + flag
+endforeach
+
+# Generated headers outside the include roots: every interface's, and the icon names. Exported into
+# one directory, since in-tree code finds both through the build root.
+sdk_inputs = []
+sdk_depends = system_call_generated_headers + icon_headers
+foreach name, schema : capnp_schemas
+  sdk_depends += [capnp_generated[name], capnp_rpc_generated[name]]
+  sdk_command += [
+    '--header=' + fs.name(schema) + '.h=' + capnp_generated[name][0].full_path(),
+    '--header=' + fs.stem(fs.name(schema)) + '.rpc.h=' + capnp_rpc_generated[name].full_path(),
+  ]
+endforeach
+foreach header : icon_headers
+  sdk_command += '--header=icons/' + fs.name(header.full_path()) + '=' + header.full_path()
+endforeach
+
+# Skia's public headers, which are found as "include/core/...", so they keep that directory.
+sdk_command += '--tree=skia/include=' + skia_root / 'include'
+
+# The program and shared-library links, in the order the program loop below uses.
+foreach argument : [
+  '-z',
+  'max-page-size=0x1000',
+  '--image-base=' + program_load_address,
+  '--gc-sections',
+  '--eh-frame-hdr',
+  '--undefined',
+  '_start',
+]
+  sdk_command += '--program-link-arg=' + argument
+endforeach
+foreach argument : ['-shared', '-z', 'max-page-size=0x1000', '--eh-frame-hdr']
+  sdk_command += '--shared-link-arg=' + argument
+endforeach
+foreach library : ['libbase-dynamic.a', 'libbase-cpp.so', 'libc++.so', 'libbase.so', 'libclang_rt.builtins.a']
+  sdk_command += '--program-library=' + library
+endforeach
+foreach entry : ['--as-needed', 'libbase-cpp.so', 'libc++.so', 'libbase.so', '--no-as-needed', 'libclang_rt.builtins.a']
+  sdk_command += '--shared-library-input=' + entry
+endforeach
+
+# Every shared object a program can link: the system's libraries but the fixtures and drivers.
+sdk_shared_libraries = [
+  base_shared_library[0],
+  cxx_shared_library[0],
+  base_cpp_shared_library[0],
+  vulkan_loader_shared_library[0],
+]
+foreach name, library : user_libraries
+  sdk_shared_libraries += library
+endforeach
+foreach library : sdk_shared_libraries
+  sdk_command += '--shared-library=' + library.full_path()
+  sdk_inputs += library
+endforeach
+
+sdk_command += [
+  '--archive=libbase-dynamic.a=' + base_dynamic_library.full_path(),
+  '--archive=libclang_rt.builtins.a=' + compiler_rt_library.full_path(),
+]
+sdk_inputs += [base_dynamic_library, compiler_rt_library]
+
+# pkg-config. Every library has a package of its own name requiring the libraries its headers use.
+# base-cpp names nothing to link, since every program links it already.
+sdk_command += '--package=base-cpp='
+foreach name, library : user_libraries
+  sdk_command += '--package=' + name + '=' + fs.name(library.full_path())
+  foreach required : user_library_requires.get(name, [])
+    sdk_command += '--package-requires=' + name + '=' + required
+  endforeach
+endforeach
+foreach flag : skia_public_flags
+  sdk_command += '--package-cflag=skia=' + flag
+endforeach
+
+# One package per interface, capnp-<schema>. A schema inside a shared object is used from there, as
+# a program in the tree resolves it, so its package requires that library; any other links its
+# archive.
+foreach name, schema : capnp_schemas
+  carrier = base_cpp_schemas.contains(name) ? 'base-cpp' : ''
+  foreach library, schemas : user_library_schemas
+    if carrier == '' and schemas.contains(name)
+      carrier = library
+    endif
+  endforeach
+  if carrier == ''
+    sdk_command += [
+      '--package=capnp-' + name + '=libcapnp-' + name + '.a',
+      '--package-requires=capnp-' + name + '=base-cpp',
+      '--archive=libcapnp-' + name + '.a=' + schema_libraries[name].full_path(),
+    ]
+    sdk_inputs += schema_libraries[name]
+  else
+    sdk_command += ['--package=capnp-' + name + '=', '--package-requires=capnp-' + name + '=' + carrier]
+  endif
+endforeach
+
+sdk_export = custom_target(
+  'sdk-export',
+  output: 'sdk.stamp',
+  depfile: 'sdk.d',
+  input: sdk_inputs,
+  depends: sdk_depends,
+  depend_files: files('tools/desktop-cc.py', 'tools/link-and-split.py'),
+  command: sdk_command,
+  build_by_default: false,
+)
+alias_target('sdk', sdk_export)
+
+# The SDK's in-tree consumer, built only for tests: the application bundle fixture and a program
+# using libui and Skia, built by Meson from the SDK's cross file alone. libbundlefixture.so is built
+# twice with one soname: the system's copy answers 1 and the bundle's 42, so BundleFixture's exit
+# code says which copy the Loader bound. See apps/testsuite/sdk/meson.build.
+if testing
+  sdk_fixtures = custom_target(
+    'sdk-fixtures',
+    output: ['BundleFixture', 'libbundlefixture-system.so', 'libbundlefixture-bundled.so', 'UiFixture'],
+    input: sdk_export,
+    depend_files: files(
+      'apps/testsuite/sdk/meson.build',
+      'apps/testsuite/sdk/system/meson.build',
+      'apps/testsuite/sdk/bundled/meson.build',
+      'apps/testsuite/sdk/bundle.cpp',
+      'apps/testsuite/sdk/bundle_library.cpp',
+      'apps/testsuite/sdk/ui.cpp',
+    ),
+    command: [
+      find_program(src_root / 'tools' / 'build-with-sdk.py'),
+      '--sdk',
+      sdk_directory,
+      '--stamp',
+      '@INPUT@',
+      '--source',
+      src_root / 'apps' / 'testsuite' / 'sdk',
+      '--build',
+      meson.current_build_dir() / 'sdk-fixtures',
+      'BundleFixture=@OUTPUT0@',
+      'system/libbundlefixture.so=@OUTPUT1@',
+      'bundled/libbundlefixture.so=@OUTPUT2@',
+      'UiFixture=@OUTPUT3@',
+    ],
+    build_by_default: true,
+  )
+endif
 
 program_bin_map = {}
 
@@ -1245,7 +1407,7 @@ system_libraries = {
 }
 
 if testing
-  system_libraries += {'libbundlefixture.so': bundle_fixture_libraries['system'][0]}
+  system_libraries += {'libbundlefixture.so': sdk_fixtures[1]}
 endif
 
 if mesa_radv
@@ -1318,6 +1480,13 @@ foreach name : app_programs
   desktop_command += ['--entry', '/Apps/' + name, program_bin_map[name]]
   desktop_inputs += program_bin_map[name]
 endforeach
+
+# Built through the SDK rather than the program rules above, and run from the system install as
+# well as from bundles; see apps/testsuite/sdk.
+if testing
+  desktop_command += ['--entry', '/Apps/BundleFixture', sdk_fixtures[0]]
+  desktop_inputs += sdk_fixtures[0]
+endif
 
 # The settings schemas, the contract the GUI, CLI and automation read rather than embedding copies,
 # carrying the shipped defaults. Each entry maps a domain name to its owner's schema; the installed
@@ -1638,23 +1807,27 @@ boot_disk = custom_target(
 # in its Home directory when creating the image, plus a file for write tests and, in test builds,
 # the bundles below.
 
-# Test builds place two bundles of BundleFixture: one carrying its own libbundlefixture.so, and one
-# with no Libraries directory, which binds against the system's.
+# Test builds place three bundles, all built through the SDK: BundleFixture carrying its own
+# libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
+# UiFixture, which links libui and Skia.
 data_bundle_entries = []
 data_bundle_inputs = []
 if testing
   data_bundle_entries = [
     '--entry',
     '/Apps/BundleFixture/BundleFixture',
-    program_bin_map['BundleFixture'],
+    sdk_fixtures[0],
     '--entry',
     '/Apps/BundleFixture/Libraries/libbundlefixture.so',
-    bundle_fixture_libraries['bundled'][0],
+    sdk_fixtures[2],
     '--entry',
     '/Apps/BundleBare/BundleBare',
-    program_bin_map['BundleFixture'],
+    sdk_fixtures[0],
+    '--entry',
+    '/Apps/UiFixture/UiFixture',
+    sdk_fixtures[3],
   ]
-  data_bundle_inputs = [program_bin_map['BundleFixture'], bundle_fixture_libraries['bundled'][0]]
+  data_bundle_inputs = [sdk_fixtures[0], sdk_fixtures[2], sdk_fixtures[3]]
 endif
 
 data_image = custom_target(

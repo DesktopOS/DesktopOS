@@ -282,14 +282,6 @@ program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_ind
 
 app_programs += ['TestSuite', 'Hello', 'zsh']
 
-# Run from the system install and from bundles on the test user volume; its library is in the
-# top-level meson.build, which also places the bundles. See testsuite/bundle.cpp.
-if testing
-  program_sources += {'BundleFixture': files('testsuite/bundle.cpp')}
-  program_libraries += {'BundleFixture': ['bundlefixture']}
-  app_programs += ['BundleFixture']
-endif
-
 #############################################################
 #   The statistics utilities
 #

@@ -2,7 +2,7 @@
 
 The build separates the C ABI, C++ runtime and service clients from domain libraries.
 See [loader.md](loader.md) for dynamic linking and process startup, and
-[sdk-proposal.md](sdk-proposal.md) for the proposed SDK that exports these libraries.
+[sdk.md](sdk.md) for the SDK that exports them to builds outside the tree.
 
 | Library | Contents | Shared dependencies |
 |---|---|---|

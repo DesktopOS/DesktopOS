@@ -19,6 +19,41 @@ def run(command: list[str]) -> None:
         raise SystemExit(result.returncode)
 
 
+def link_and_split(ld: str, objcopy: str, output: str, debug_output: str, style: str, ld_args: list[str]) -> None:
+    """Links `ld_args` into `output` and moves its debug data into `debug_output`. The SDK's
+    compiler driver imports this, so its images are linked the way the tree's are."""
+    for path in (output, debug_output):
+        directory = os.path.dirname(path)
+        if directory:
+            os.makedirs(directory, exist_ok=True)
+
+    run([ld, *ld_args, "-o", output])
+
+    # objcopy embeds only the basename of the path given to --add-gnu-debuglink;
+    # gdb then resolves it relative to the stripped binary.
+    run([objcopy, "--only-keep-debug", output, debug_output])
+
+    if style == "kernel":
+        run(
+            [
+                objcopy,
+                "--strip-debug",
+                "--strip-unneeded",
+                "--add-gnu-debuglink=" + debug_output,
+                output,
+            ]
+        )
+    else:
+        run([objcopy, "--strip-debug", "--strip-unneeded", output])
+        run(
+            [
+                objcopy,
+                "--add-gnu-debuglink=" + debug_output,
+                output,
+            ]
+        )
+
+
 def main() -> int:
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument("--ld", required=True)
@@ -40,37 +75,7 @@ def main() -> int:
     if not ld_args:
         parser.error("no linker arguments given")
 
-    for path in (options.output, options.debug_output):
-        directory = os.path.dirname(path)
-        if directory:
-            os.makedirs(directory, exist_ok=True)
-
-    run([options.ld, *ld_args, "-o", options.output])
-
-    # objcopy embeds only the basename of the path given to --add-gnu-debuglink;
-    # gdb then resolves it relative to the stripped binary.
-    run([options.objcopy, "--only-keep-debug", options.output, options.debug_output])
-
-    if options.style == "kernel":
-        run(
-            [
-                options.objcopy,
-                "--strip-debug",
-                "--strip-unneeded",
-                "--add-gnu-debuglink=" + options.debug_output,
-                options.output,
-            ]
-        )
-    else:
-        run([options.objcopy, "--strip-debug", "--strip-unneeded", options.output])
-        run(
-            [
-                options.objcopy,
-                "--add-gnu-debuglink=" + options.debug_output,
-                options.output,
-            ]
-        )
-
+    link_and_split(options.ld, options.objcopy, options.output, options.debug_output, options.style, ld_args)
     return 0
 
 

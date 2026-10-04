@@ -23,7 +23,7 @@ The user volume mirrors the parts of `/Desktop` that a person can add to or chan
 /User
   Home/                 the person's own files and Unix dotfiles; /Home links here
   Settings/             the user settings layer
-  Apps/<Bundle>/        application bundles (see library/sdk-proposal.md)
+  Apps/<Bundle>/        application bundles (see library/loader.md)
   Fonts/                font files, usable by every process
   Services/<Bundle>/    later: services and drivers, each carrying its package manifest
   Firmware/             later: firmware for system or user drivers

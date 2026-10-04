@@ -46,3 +46,4 @@ drawing_shared_library = custom_target(
 )
 user_libraries += {'drawing': drawing_shared_library[0]}
 user_library_schemas += {'drawing': []}
+user_library_requires += {'drawing': ['font', 'skia']}

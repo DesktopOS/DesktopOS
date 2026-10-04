@@ -1,0 +1,128 @@
+# The SDK
+
+`ninja sdk` in a build directory writes `sdk/`: headers, libraries, a compiler driver,
+cross files and pkg-config files, so a tree outside this repository can build DesktopOS
+programs and shared libraries without being part of this tree's `meson.build`. Such
+programs are installed as application bundles (see
+[loader.md](loader.md#application-bundles)). The proposal this implements, and the
+ports repository that is to consume it, are in [sdk-proposal.md](sdk-proposal.md).
+
+The SDK is whatever the OS build it came from exports. There is no compatibility promise
+in either direction: a program built against one SDK is rebuilt against the next.
+
+[tools/mksdk.py](../tools/mksdk.py) writes it, from arguments the top-level
+[meson.build](../meson.build) assembles out of the same variables in-tree programs are
+compiled and linked with (`user_flags`, `user_cxx_flags`, `user_include`, the link order
+of the program loop), so the two describe one build. It is not built by default, except
+that a test build builds its in-tree consumer (below).
+
+## Layout
+
+| Path | Contents |
+|---|---|
+| `include/<root>/` | One directory per root of the user-space include path, in the same order, named after where it came from (`user-include`, `external.llvm-project.libcxx.include`, `build.common-include`, ...). They stay separate because libc++ reaches mlibc's headers with `#include_next`. |
+| `include/build-generated/` | Generated headers outside those roots: every interface's `<schema>.capnp.h` and `<schema>.rpc.h`, and the icon names as `icons/<set>.h` |
+| `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
+| `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so.1` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, and `libcapnp-<schema>.a` for each interface no shared library carries |
+| `lib/pkgconfig/` | A package per library and per interface; see below |
+| `bin/` | `desktop-cc`, `desktop-c++`, and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
+| `share/desktop-sdk.json` | Architecture, build mode, OS commit, the build's tools, compile flags per language, the include roots, and both link styles |
+| `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers |
+| `share/link-and-split.py` | The link step, shared with the tree |
+
+Everything inside is found relative to the SDK directory, so it can be moved. The tools
+it names are not copied: `bin/` and the driver run the build's LLVM and binutils where
+they are installed.
+
+The export copies only files that changed, keeping their modification times, so a
+project built against the SDK recompiles only what an OS change reached, and removes
+files it no longer produces. Archives are rewritten as ordinary archives, since Meson's
+are thin archives naming members in the build tree. Headers are filtered by name, and an
+extensionless file is taken only if it reads like a header, which keeps libc++'s
+`<vector>` and leaves out `OWNERS` files and capnp's test data. Include roots that are
+build directories are copied whole, so a few unrelated generated headers come along.
+
+## The compiler driver
+
+[tools/desktop-cc.py](../tools/desktop-cc.py), installed as `bin/desktop-cc` and, by
+link, `bin/desktop-c++`, presents an ordinary cross compiler to a build system.
+
+- **Compiling** (`-c`, `-E`, `-S`, `-M`, `-MM`, `-fsyntax-only`) and queries
+  (`--version`, `-dumpmachine`, `-print-*`) run the recorded clang, or clang++ for
+  `desktop-c++`, with the SDK's flags and include roots before the caller's arguments,
+  so the caller's own `-O`, `-std` or `-fPIC` wins.
+- **Linking** is anything else. Sources among the inputs are compiled to temporary
+  objects first. ld.lld then links in the program style (fixed image base `0x400000`,
+  `--gc-sections`, `--eh-frame-hdr`, `_start`) or, with `-shared`, the shared style. The
+  caller's objects, archives, `-L`, `-l` and `-Wl,` arguments keep their order, and the
+  base libraries follow: `libbase-dynamic.a`, `libbase-cpp.so`, `libc++.so`, `libbase.so`
+  and compiler-rt for a program, and the three shared ones under `--as-needed` plus
+  compiler-rt for a shared library. `-nostdlib` leaves them out. Each image gets a `.dbg`
+  companion and is stripped, as in-tree images are.
+- `-Wl,--version` prints ld.lld's version, which is how Meson identifies the linker.
+
+Differences from the tree, each deliberate:
+
+- **Hosted.** The tree compiles `-ffreestanding`; the SDK does not, so `main` is the C
+  library's entry point whatever its signature, and the compiler may treat C library
+  functions as builtins. Nothing in the exported headers depends on `__STDC_HOSTED__`;
+  [base/process.h](../user-include/base/process.h) declares `main` only for freestanding
+  code.
+- **Visibility.** Symbols keep upstream's default visibility.
+  `-ftype-visibility=default` is kept, so exception types and RTTI have one identity
+  across objects.
+- **No `-Wall`.** The tree's warning policy is the tree's.
+- **Programs are `-fno-pic`**, since they are linked at a fixed address. A build system
+  asks for `-fPIC` for a shared library's objects, and the driver adds it when it
+  compiles a shared library's sources itself.
+- **A shared library without `-soname`** is given its output's file name, since the
+  Loader resolves `DT_NEEDED` by soname and ld.lld would otherwise record the path it
+  was linked from.
+- **Run paths are dropped.** The Loader finds libraries in the program's bundle and
+  `/Desktop/Libraries` and reads no run path, so the build directory paths Meson adds
+  would only carry a build machine's path into the image.
+- **No static programs.** `-static` is refused: every program links the base libraries.
+
+The tree's objects, and so `libbase-dynamic.a`, compiler-rt and the interface archives,
+are ThinLTO bitcode, and compiler, linker and those archives must be one LLVM. Configuring
+the tree checks that ([check-toolchain.py](../tools/check-toolchain.py)); the driver
+records each tool's resolved path at export and refuses to run when one has changed, as a
+package upgrade at the same path does, asking for the OS to be rebuilt and the SDK
+exported again.
+
+## pkg-config
+
+Each `.pc` file locates the SDK through `${pcfiledir}`.
+
+- **A library's package** has the library's name (`ui`, `window`, `drawing`, `font`,
+  `settings`, `skia`, `gpu`, `filesystem`, `pci`, `virtio`) and requires the libraries
+  its public headers use, which each library declares beside its link in
+  `user_library_requires`. `skia` carries Skia's public defines and include directories.
+- **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.
+- **`capnp-<schema>`** is each interface's package. Its headers are on the global path
+  already. An interface a shared library includes is used from there, as in the tree,
+  so its package requires that library (`base-cpp` for the registry, logger, file system
+  and the other interfaces of [base_cpp_schemas](../meson.build)); any other links its
+  archive.
+
+## Keeping it honest
+
+[apps/testsuite/sdk](../apps/testsuite/sdk/meson.build) is a Meson project built the
+way one outside the tree is, with nothing from the tree but the SDK's cross file. A
+test build builds it through [build-with-sdk.py](../tools/build-with-sdk.py), which
+configures it once and cleans it whenever the SDK was exported again, since nothing in
+the project's own build tracks the base libraries the driver adds. Its products are the
+test bundles the suite's `useBundles` runs:
+
+- `BundleFixture` and `libbundlefixture.so`, built twice with one soname: the system's
+  copy answers 1 and the bundle's 42, so the exit code says which copy the Loader bound.
+- `UiFixture`, which finds `ui` and `skia` through pkg-config, lays out and paints a
+  button into a raster surface, and exits 0 only if something was drawn.
+
+`tools/sdk_test.py` checks the driver's reading of command lines and the export's
+rewriting of include flags without a toolchain.
+
+The CMake toolchain file is not exercised by the suite. On 2026-10-03, with CMake 4 and
+`build-aarch64/sdk`, a project with a shared library and a program using `ui` through
+`pkg_check_modules` configured and linked, with the expected sonames and `DT_NEEDED`
+entries. Autotools and plain Makefiles have not been tried.

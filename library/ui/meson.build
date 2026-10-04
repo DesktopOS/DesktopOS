@@ -59,3 +59,4 @@ ui_shared_library = custom_target(
 )
 user_libraries += {'ui': ui_shared_library[0]}
 user_library_schemas += {'ui': []}
+user_library_requires += {'ui': ['settings', 'drawing', 'font', 'skia']}
