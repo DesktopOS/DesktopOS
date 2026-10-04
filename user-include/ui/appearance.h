@@ -43,11 +43,11 @@ struct Colors {
 
   struct Caption {
     uint32_t activeStart = 0x000a246a;
-    uint32_t activeEnd = 0x00a6caf0;
+    uint32_t activeEnd = 0x00456791;
     uint32_t activeText = 0x00ffffff;
-    uint32_t inactiveStart = 0x00808080;
-    uint32_t inactiveEnd = 0x00c0c0c0;
-    uint32_t inactiveText = 0x00d4d0c8;
+    uint32_t inactiveStart = 0x00b0ada6;
+    uint32_t inactiveEnd = 0x00d4d0c8;
+    uint32_t inactiveText = 0x003c3b38;
 
     bool operator==(const Caption &) const = default;
   } caption;

@@ -39,6 +39,19 @@ buffer until its release boundary. A GPU path will need imported resources and
 render/release fences rather than retaining these borrowed CPU views. See the
 [UI architecture](../ui.md#rendering-and-text).
 
+## Pixel alignment
+
+[`drawing::PixelGrid` and `drawing::edge`](../../user-include/drawing/pixels.h) align rectangular
+fills and inside outlines under positive axis-aligned canvas scale and translation. Bounds snap
+to the nearest device-pixel edge. Strokes use the nearest whole device-pixel width, at least one
+pixel, and the same width on opposite sides. A one-unit rule is one pixel at 125%, two at 150%,
+and two at 200%. Window extents still round outward through `window::pixelsFor`; a frame's
+three-unit border is sized as one extent rather than a multiple of its rounded rule.
+
+Rotation, skew, perspective and nonpositive scales retain logical geometry. Alignment records
+ordinary canvas drawing commands and requires no CPU mapping. Antialiased vector glyphs keep
+their continuous geometry. Controls use the same stroke width for carets and focus dots.
+
 ## Vulkan
 
 [`drawing::VulkanContext`](../../user-include/drawing/vulkan.h) owns a Vulkan instance, a

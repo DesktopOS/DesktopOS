@@ -483,6 +483,50 @@ void appearance() {
         "a family and weight name an installed font file");
 }
 
+// Unequal, flexible button positions exercise pixel phases at fractional DPI. Opposite edges
+// must have the same width even when their logical bounds fall between device pixels.
+void outlines(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
+  ui::Lifetime lifetime;
+  ui::Colors colors;
+  for (auto [scale, thickness] :
+       {std::pair{90u, 1u}, {120u, 1u}, {150u, 1u}, {180u, 2u}, {240u, 2u}, {300u, 3u}}) {
+    constexpr uint32_t width = 101, height = 48;
+    auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
+    std::vector<uint32_t> pixels(size_t(pw) * ph);
+    auto surface = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
+    auto faces =
+        ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+    check(surface && faces, "outline resources opened");
+    if (!surface || !faces) {
+      continue;
+    }
+    ui::Tree tree;
+    tree.update(ui::column(
+        "root", {ui::row("buttons", {ui::button("first", "", {lifetime.token(), [] {}}),
+                                     ui::button("second", "", {lifetime.token(), [] {}})})}));
+    tree.layout(width, height);
+    auto &canvas = *surface->getCanvas();
+    canvas.translate(0.25f, 0.75f);
+    check(ui::paint(canvas, tree, *faces, controlPictures(), colors), "outline controls painted");
+    auto factor = static_cast<float>(scale) / window::kUnitScale;
+    for (auto id : {"first", "second"}) {
+      auto b = tree.find(id)->bounds;
+      auto left = static_cast<uint32_t>(std::lround(b.x * factor + 0.25f));
+      auto top = static_cast<uint32_t>(std::lround(b.y * factor + 0.75f));
+      auto right = static_cast<uint32_t>(std::lround((b.x + b.width) * factor + 0.25f));
+      auto bottom = static_cast<uint32_t>(std::lround((b.y + b.height) * factor + 0.75f));
+      auto at = [&](uint32_t x, uint32_t y) { return pixels[size_t(y) * pw + x] & 0xffffff; };
+      auto cx = (left + right) / 2, cy = (top + bottom) / 2;
+      for (uint32_t i = 0; i <= thickness; ++i) {
+        auto expected = i < thickness ? colors.shadow : colors.face;
+        check(at(left + i, cy) == expected && at(right - 1 - i, cy) == expected &&
+                  at(cx, top + i) == expected && at(cx, bottom - 1 - i) == expected,
+              "all four button edges have the chosen device-pixel thickness");
+      }
+    }
+  }
+}
+
 void raster(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold,
             const char *output) {
   const auto root = scratchRoot();
@@ -1226,6 +1270,7 @@ int tests(const char *output) {
   check(!regular.empty() && !bold.empty(), "font fixtures opened");
   if (!regular.empty() && !bold.empty()) {
     icons(regular, bold);
+    outlines(regular, bold);
     raster(regular, bold, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);

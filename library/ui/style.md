@@ -20,9 +20,10 @@ and the schema holds their defaults.
 - **Fill says what a control is.** `colors.window` (white) takes typing or a choice;
   `colors.face` (grey) is pressed.
 - **Flat color.** The title bar's left-to-right gradient is the only gradient.
-- **Glyphs on whole pixels.** Wherever a glyph is centred, the box's size minus the glyph's is even
-  on both axes. Arrows are pixel triangles: 7 × 4 is rows of 7, 5, 3 and 1. Lines are one unit,
-  snapped to device pixels at every scale.
+- **Crisp edges, smooth glyphs.** Axis-aligned fills and outlines snap to device pixels.
+  One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
+  frames. Every side of an outline uses that width; see
+  [pixel alignment](../drawing/README.md#pixel-alignment). Vector glyphs and arrows are antialiased.
 - **One height, one grid.** Every control is 22 units tall. Spacing is 4 between related controls
   and 8 for margins and between groups.
 - **State isn't color alone.** Focus is a dotted rectangle, a latched button is sunken, and a
@@ -39,7 +40,8 @@ Every control's outline is one of these, drawn inside its bounds.
 | Sink | `raiseShadow` | `highlight` |
 | Etched line | `shadow` | `highlight` |
 
-A raise or sink is one unit. The Windows 2000 two-unit bevel is not used.
+A raise or sink is one logical unit, with the pixel width above. The Windows 2000 two-unit bevel
+is not used.
 
 ## Type
 
@@ -115,10 +117,13 @@ radio button.
 
 ## Windows and the panel
 
-A window's border is 3 units, the outer one a rule. The title bar is 20 tall: a 16-unit icon 2 in
+A window's border is 3 units, rounded outward as one extent, with a rule at the outside. The title
+bar is 20 tall: a 16-unit icon 2 in
 and centered, the title in `fonts.caption`, and a 16 × 14 close button 2 from the right edge, drawn
 like a push button. Its glyph is 8 × 8, so it sits 4 and 3 in. The bar is a gradient from
 `caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is unfocused.
+The default active gradient uses white text over dark blues; the inactive gradient uses dark
+text over light greys. User-selected colors are drawn as supplied.
 Neighboring tiles share one 3-unit splitter with etched edges and a grip, rather than each drawing a
 full border.
 

@@ -130,9 +130,8 @@ by default.
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
 fixed cell that is hit-tested and behaves as a toolbar button. The cell is 22 units
-square, except the battery's, which is 30 wide because the battery lies on its side. Three
-glyphs exist: a battery, filled in proportion to `Element::value`, a power symbol, and a
-sun for brightness.
+square, except the battery's, which is 30 wide because the battery lies on its side. Available
+glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
 The battery's middle shows what `Element::supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a plug for a full battery on mains
 power. It is drawn in the fill's color over the empty part and knocked out of the filled

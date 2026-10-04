@@ -1,7 +1,7 @@
 #include "include/core/SkPathBuilder.h"
-#include "include/effects/SkDashPathEffect.h"
 #include <algorithm>
 #include <cmath>
+#include <drawing/pixels.h>
 #include <icons/controls.h>
 #include <span>
 #include <string>
@@ -18,19 +18,12 @@ Rect inset(Rect r, float by) {
 void box(SkCanvas &canvas, Rect r, uint32_t color) {
   SkPaint p;
   p.setColor(drawing::opaque(color));
-  canvas.drawRect(rect(r), p);
+  canvas.drawRect(drawing::PixelGrid(canvas).rect(rect(r)), p);
 }
-// A one-unit ring inside `r`, light along the top and left and dark along the bottom and right:
-// raised as given, sunken with the colors swapped, a rule with both the same. Every edge is drawn
-// in the same ring, so a control changes state without moving or changing size.
+// A pixel-aligned ring inside `r`, light along the top/left and dark along the bottom/right:
+// raised as given, sunken with the colors swapped, a rule with both the same.
 void ring(SkCanvas &canvas, Rect r, uint32_t light, uint32_t dark) {
-  if (r.width <= 1 || r.height <= 1) {
-    return;
-  }
-  box(canvas, {r.x, r.y, r.width, 1}, light);
-  box(canvas, {r.x, r.y, 1, r.height}, light);
-  box(canvas, {r.x, r.y + r.height - 1, r.width, 1}, dark);
-  box(canvas, {r.x + r.width - 1, r.y, 1, r.height}, dark);
+  drawing::edge(canvas, rect(r), light, dark);
 }
 void raise(SkCanvas &canvas, Rect r, const Colors &colors) {
   ring(canvas, r, colors.highlight, colors.raiseShadow);
@@ -38,18 +31,26 @@ void raise(SkCanvas &canvas, Rect r, const Colors &colors) {
 void sink(SkCanvas &canvas, Rect r, const Colors &colors) {
   ring(canvas, r, colors.raiseShadow, colors.highlight);
 }
-// Focus: a one-unit dotted rectangle.
+// Focus dots use the same device-pixel width as outlines, with one dot-sized gap.
 void dotted(SkCanvas &canvas, Rect r, uint32_t color) {
-  if (r.width <= 1 || r.height <= 1) {
+  drawing::PixelGrid grid(canvas);
+  auto bounds = grid.rect(rect(r));
+  auto dx = grid.width(), dy = grid.height();
+  if (bounds.width() <= dx || bounds.height() <= dy) {
     return;
   }
   SkPaint p;
   p.setColor(drawing::opaque(color));
-  p.setStyle(SkPaint::kStroke_Style);
-  p.setStrokeWidth(1);
-  const SkScalar intervals[] = {1, 1};
-  p.setPathEffect(SkDashPathEffect::Make(intervals, 0));
-  canvas.drawRect(SkRect::MakeXYWH(r.x + 0.5f, r.y + 0.5f, r.width - 1, r.height - 1), p);
+  for (float x = bounds.left(); x < bounds.right(); x += 2 * dx) {
+    auto right = std::min(x + dx, bounds.right());
+    canvas.drawRect(SkRect::MakeLTRB(x, bounds.top(), right, bounds.top() + dy), p);
+    canvas.drawRect(SkRect::MakeLTRB(x, bounds.bottom() - dy, right, bounds.bottom()), p);
+  }
+  for (float y = bounds.top(); y < bounds.bottom(); y += 2 * dy) {
+    auto bottom = std::min(y + dy, bounds.bottom());
+    canvas.drawRect(SkRect::MakeLTRB(bounds.left(), y, bounds.left() + dx, bottom), p);
+    canvas.drawRect(SkRect::MakeLTRB(bounds.right() - dx, y, bounds.right(), bottom), p);
+  }
 }
 // The colors for the Controls set's roles. `ink` is the text role's color: the normal text color,
 // or the greyed one for a disabled control.
@@ -251,7 +252,10 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     auto edge = b;
     if (entered == e.id) {
       ring(canvas, b, colors.darkShadow, colors.darkShadow);
-      edge = inset(b, 1);
+      drawing::PixelGrid grid(canvas);
+      auto inner = grid.rect(rect(b));
+      inner.inset(grid.width(), grid.height());
+      edge = {inner.x(), inner.y(), inner.width(), inner.height()};
     }
     if (held) {
       sink(canvas, edge, colors);
@@ -310,7 +314,8 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
       writer.draw(value, x, field.y, field.height, available ? colors.text : colors.grayText);
     }
     if (focused) {
-      box(canvas, {x + std::round(caret), field.y + 4, 1, 14}, colors.text);
+      drawing::PixelGrid grid(canvas);
+      box(canvas, {grid.x(x + caret), field.y + 4, grid.width(), 14}, colors.text);
     }
     break;
   }

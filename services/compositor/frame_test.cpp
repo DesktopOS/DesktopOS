@@ -387,6 +387,24 @@ uint32_t glyphInk(uint32_t scale) {
 }
 
 void scaling() {
+  // At 125% the entire three-unit border is four pixels; its outer rule and the close
+  // button's rule are one pixel on every side.
+  Frame fractional(150);
+  check("125% rounds the full border once", fractional.border() == 4);
+  Picture picture(400, 300, kNothing);
+  auto raster = picture.asRaster();
+  Rectangle whole{0, 0, 400, 300};
+  Chrome chrome;
+  paint(fractional, raster, whole, chrome, whole);
+  auto close = fractional.buttonOf(whole, Part::kClose);
+  auto cx = close.x + close.width / 2, cy = close.y + close.height / 2;
+  check("125% close rules are one pixel",
+        picture.at(close.x, cy) == kFlat && picture.at(close.x + 1, cy) == kFace &&
+            picture.at(close.right() - 1, cy) == kFlat &&
+            picture.at(close.right() - 2, cy) == kFace && picture.at(cx, close.y) == kFlat &&
+            picture.at(cx, close.y + 1) == kFace && picture.at(cx, close.bottom() - 1) == kFlat &&
+            picture.at(cx, close.bottom() - 2) == kFace);
+
   // The glyphs are paths, so scale 1.5 draws them at 1.5. A bitmap could only scale by whole
   // numbers, making 1.5 and 2.0 identical.
   auto single = glyphInk(120);

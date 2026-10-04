@@ -102,11 +102,11 @@
           "additionalProperties": false,
           "properties": {
             "activeStart": {"type": "string", "format": "color", "default": "#0A246A", "title": "Focused, left"},
-            "activeEnd": {"type": "string", "format": "color", "default": "#A6CAF0", "title": "Focused, right"},
+            "activeEnd": {"type": "string", "format": "color", "default": "#456791", "title": "Focused, right"},
             "activeText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Focused title"},
-            "inactiveStart": {"type": "string", "format": "color", "default": "#808080", "title": "Unfocused, left"},
-            "inactiveEnd": {"type": "string", "format": "color", "default": "#C0C0C0", "title": "Unfocused, right"},
-            "inactiveText": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused title"}
+            "inactiveStart": {"type": "string", "format": "color", "default": "#B0ADA6", "title": "Unfocused, left"},
+            "inactiveEnd": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused, right"},
+            "inactiveText": {"type": "string", "format": "color", "default": "#3C3B38", "title": "Unfocused title"}
           }
         }
       }

@@ -11,6 +11,7 @@
 #include "include/effects/SkGradient.h"
 #include <algorithm>
 #include <cmath>
+#include <drawing/pixels.h>
 #include <font/font.h>
 #include <font/utf8.h>
 #include <icons/window.h>
@@ -77,8 +78,9 @@ Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *p
       text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
       close_(find(pictures, icons::window::kClose)),
       program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
-  ring_ = atLeastOne(pixelsFor(kRing, scale_));
-  border_ = ring_ * kRings;
+  ring_ =
+      static_cast<uint32_t>(drawing::strokePixels(kRing, static_cast<float>(scale_) / kUnitScale));
+  border_ = std::max(ring_, pixelsFor(kRing * kRings, scale_));
   caption_ = atLeastOne(pixelsFor(kCaptionHeight, scale_));
   buttonInset_ = atLeastOne(pixelsFor(kButtonInset, scale_));
   buttonWidth_ = atLeastOne(pixelsFor(kButtonWidth, scale_));
@@ -237,14 +239,9 @@ void Frame::fill(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip,
 
 void Frame::bevel(SkCanvas &canvas, const Rectangle &what, const Rectangle &clip, uint32_t light,
                   uint32_t dark) const {
-  if (what.width <= ring_ || what.height <= ring_) {
-    return;
-  }
-
-  fill(canvas, {what.x, what.y, what.width, ring_}, clip, light);
-  fill(canvas, {what.x, what.y, ring_, what.height}, clip, light);
-  fill(canvas, {what.x, what.bottom() - ring_, what.width, ring_}, clip, dark);
-  fill(canvas, {what.right() - ring_, what.y, ring_, what.height}, clip, dark);
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(drawing::rectangle(clip));
+  drawing::edge(canvas, drawing::rectangle(what), light, dark, ring_);
 }
 
 namespace {
@@ -505,16 +502,10 @@ void Frame::paint(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(clip));
 
-  // Outside in: a one-unit rule, then two rings of face as the grab margin, as flat as the
-  // controls inside. No rule separates frame and caption, since it would box in the caption; the
-  // area around the client is the client's to draw.
+  // One rule around the face-colored grab margin. The complete border is sized once, so its
+  // thickness is independent of the rule's rounding. The client area is never filled here.
+  drawing::edge(canvas, drawing::rectangle(frame), colors_.face, colors_.face, border_);
   bevel(canvas, frame, clip, colors_.shadow, colors_.shadow);
-
-  auto face = frame;
-  for (uint32_t ring = 1; ring < kRings; ++ring) {
-    face = {face.x + ring_, face.y + ring_, face.width - 2 * ring_, face.height - 2 * ring_};
-    bevel(canvas, face, clip, colors_.face, colors_.face);
-  }
 
   paintCaption(canvas, frame, chrome, clip,
                focus < 0 ? (chrome.active ? 1 : 0) : std::clamp(focus, 0.0f, 1.0f));
