@@ -498,7 +498,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application) != "My Desktop"; }),
              "Settings processes input following overflow");
-  test.check(desktopName(application) == "My Desktopa",
+  test.check(desktopName(application) == "aMy Desktop",
              "input loss clears held Shift before editing");
   test.check(application.tree.focus() == "apps.example.name",
              "Settings binding refresh preserves focus");

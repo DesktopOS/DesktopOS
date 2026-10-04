@@ -30,6 +30,95 @@ bool click(ui::Tree &tree, float x, float y) {
   return tree.release(x, y) && pressed;
 }
 
+void editing() {
+  ui::State<std::string> value("one two_three, four");
+  ui::Tree tree;
+  auto view = [&] { return ui::field("edit", "Name", value.bind(), true); };
+  tree.update(view());
+  tree.measure([](std::string_view text) { return float(text.size()) * 8; });
+  tree.layout(240, 40, 4);
+  auto x = [](size_t at) { return 8 + float(at) * 8; };
+  click(tree, x(2), 12);
+  check(tree.find("edit")->caret == 2, "pointer places caret by measured glyph advances");
+  tree.press(x(1), 12);
+  tree.hover(x(3), 12);
+  tree.unhover();
+  tree.release(x(3), 12);
+  check(tree.textTarget()->selected() == "ne", "selection drag survives leaving the window");
+  tree.key(ui::Key::Right);
+  check(tree.find("edit")->caret == 3 && tree.find("edit")->anchor == 3,
+        "an arrow collapses selection toward its direction");
+  tree.key(ui::Key::Right, true, false, true);
+  check(tree.textTarget()->selected() == " ", "Ctrl Shift moves the active end by a word");
+  tree.key(ui::Key::Right, true, false, true);
+  check(tree.textTarget()->selected() == " two_three", "word navigation includes underscores");
+  tree.text("X");
+  tree.text("Y");
+  check(value.get() == "oneXY, four", "typing replaces selection then inserts at the caret");
+  tree.key(ui::Key::Undo);
+  check(value.get() == "oneX, four", "selection replacement is its own undo step");
+  tree.key(ui::Key::Undo);
+  check(value.get() == "one two_three, four" && tree.textTarget()->selected() == " two_three",
+        "undo restores the text and selection");
+  tree.key(ui::Key::Redo);
+  tree.key(ui::Key::Redo);
+  tree.key(ui::Key::Home);
+  tree.text("A");
+  tree.update(view());
+  tree.text("B");
+  tree.key(ui::Key::Undo);
+  check(value.get() == "oneXY, four", "typing groups survive declaration updates");
+  tree.key(ui::Key::Home);
+  tree.key(ui::Key::Delete, false, false, true);
+  check(value.get() == ", four", "Ctrl Delete removes a word at the caret");
+  tree.key(ui::Key::End);
+  tree.key(ui::Key::Backspace, false, false, true);
+  check(value.get() == ", ", "Ctrl Backspace removes the previous word");
+  value.set("one two_three, four");
+  tree.update(view());
+  check(!tree.key(ui::Key::Undo), "external bound values discard stale edit history");
+  tree.press(x(5), 12, false, 2);
+  tree.release(x(5), 12);
+  check(tree.textTarget()->selected() == "two_three", "double click selects a word");
+  tree.press(x(5), 12, false, 3);
+  tree.release(x(5), 12);
+  check(tree.textTarget()->selected() == value.get(), "triple click selects the whole field");
+  tree.key(ui::Key::Home);
+  tree.press(x(3), 12, true);
+  tree.release(x(3), 12);
+  check(tree.textTarget()->selected() == "one", "Shift click extends the existing anchor");
+  auto target = *tree.textTarget();
+  tree.update(view());
+  check(tree.replace(target, "first"), "clipboard edit tokens survive unchanged declarations");
+  check(!tree.replace(target, "late"), "clipboard edit tokens reject changed values");
+  target = *tree.textTarget();
+  tree.update(ui::column("root", {}));
+  tree.update(view());
+  tree.key(ui::Key::Tab);
+  check(!tree.replace(target, "late"), "removed and recreated IDs reject old clipboard edits");
+  tree.key(ui::Key::SelectAll);
+  tree.text("01234567890123456789");
+  tree.layout(60, 40, 4);
+  float offset = tree.find("edit")->textOffset;
+  tree.key(ui::Key::Left);
+  check(tree.find("edit")->textOffset == offset, "moving inside the viewport keeps it stable");
+  tree.key(ui::Key::Home);
+  check(tree.find("edit")->textOffset == 0, "Home reveals the beginning of a long value");
+  tree.key(ui::Key::End, true);
+  auto limited = view();
+  limited.maxLength = 3;
+  tree.update(std::move(limited));
+  check(tree.text("abc") && value.get() == "abc",
+        "selection replacement observes the resulting length");
+  check(!tree.text("d"), "field limit rejects an insertion without changing the value");
+  tree.key(ui::Key::SelectAll);
+  check(tree.text("abc") && tree.textTarget()->selected().empty(),
+        "typing an identical value still collapses its selection");
+  tree.focusWindow(false);
+  check(!tree.textTarget() && !tree.text("x"),
+        "inactive fields reject editing and clipboard capture");
+}
+
 void menus() {
   ui::Lifetime owner;
   int chosen = 0, dismissed = 0;
@@ -433,7 +522,9 @@ void controls() {
   check(!binding.valid() && binding.get().empty() && calls == 1 && !*pending && !tree.text("late"),
         "expired state and canceled owners reject callbacks and edits");
   ui::State<std::string> value(std::string(64, 'a'));
-  tree.update(ui::column("root", {ui::field("edit", "Name", value.bind())}));
+  auto limited = ui::field("edit", "Name", value.bind());
+  limited.maxLength = 64;
+  tree.update(ui::column("root", {std::move(limited)}));
   tree.key(ui::Key::Tab);
   check(!tree.text("b") && value.get().size() == 64, "field enforces its input limit");
   tree.key(ui::Key::Home);
@@ -651,6 +742,8 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
       tree.update(form.view());
       tree.layout(width, height);
       tree.key(ui::Key::Tab);
+      tree.key(ui::Key::Tab);
+      tree.key(ui::Key::SelectAll);
       sk_sp<SkPicture> picture;
       {
         auto faces = ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()},
@@ -1413,6 +1506,7 @@ int tests(const char *output) {
     check(ui::Trackbar::of(*tree.find("level")).thumb.y == tree.find("level")->bounds.y,
           "a thumb at the maximum is at the top");
   }
+  editing();
   menus();
   popupLists();
   controls();

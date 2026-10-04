@@ -428,37 +428,41 @@ bool Tree::update(Element root) {
   if (!validate(validate, root)) {
     return false;
   }
-  struct Kept {
-    Role role;
-    size_t caret;
-    float offset;
-  };
-  std::unordered_map<Id, Kept> kept;
-  visit(root_,
-        [&](Node &n) { kept.emplace(n.element.id, Kept{n.element.role, n.caret, n.offset}); });
+  std::unordered_map<Id, Node *> kept;
+  visit(root_, [&](Node &n) { kept.emplace(n.element.id, &n); });
   auto build = [&](auto &&self, Element e) -> Node {
     Node node;
     auto children = std::move(e.children);
     e.children.clear();
     node.element = std::move(e);
     auto previous = kept.find(node.element.id);
-    if (previous != kept.end() && previous->second.role == node.element.role) {
-      node.caret = previous->second.caret;
-      node.offset = previous->second.offset;
+    if (previous != kept.end() && previous->second->element.role == node.element.role) {
+      auto &old = *previous->second;
+      node.caret = old.caret;
+      node.anchor = old.anchor;
+      node.offset = old.offset;
+      node.textOffset = old.textOffset;
+      if (old.element.text.same(node.element.text) &&
+          old.element.maxLength == node.element.maxLength) {
+        node.editing = std::move(old.editing);
+      }
     } else {
-      node.caret = node.element.text.get().size();
+      node.caret = node.anchor = node.element.text.get().size();
     }
-    node.caret = std::min(node.caret, node.element.text.get().size());
+    if (node.element.role == Role::TextField) {
+      syncText(node);
+    }
     for (auto &child : children) {
       node.children.push_back(self(self, std::move(child)));
     }
     return node;
   };
   auto previous = kept.find(focus_);
+  auto previousRole = previous == kept.end() ? Role::Label : previous->second->element.role;
   root_ = build(build, std::move(root));
   auto focused = findMutable(focus_);
   if (!focused || !enabled(focused->element) || previous == kept.end() ||
-      previous->second.role != focused->element.role) {
+      previousRole != focused->element.role) {
     focus_.clear();
   }
   auto pointed = findMutable(hovered_);
@@ -484,6 +488,10 @@ bool Tree::update(Element root) {
   if (!findMutable(scrollPointed_)) {
     scrollPointed_.clear();
   }
+  if (auto dragging = findMutable(textDrag_);
+      !dragging || !enabled(dragging->element) || dragging->element.role != Role::TextField) {
+    textDrag_.clear();
+  }
   layout(width_, height_, padding_);
   return true;
 }
@@ -494,6 +502,12 @@ void Tree::layout(float width, float height, float padding) {
   Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
               std::max(0.0f, height_ - 2 * padding_)};
   arrange(root_, bounds, bounds, measure_);
+  visit(root_, [&](Node &node) {
+    if (node.element.role == Role::TextField) {
+      syncText(node);
+      revealCaret(node);
+    }
+  });
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
 const Node *Tree::find(const Id &id) const { return lookup(root_, id); }
@@ -517,7 +531,15 @@ void Tree::revealFocus() {
     layout(width_, height_, padding_);
   }
 }
-void Tree::focusWindow(bool focused) { active_ = focused; }
+void Tree::focusWindow(bool focused) {
+  active_ = focused;
+  if (!focused) {
+    textDrag_.clear();
+    if (auto node = findMutable(focus_)) {
+      node->editing.group = TextEdit::None;
+    }
+  }
+}
 bool Tree::menuKey(Key key, bool repeat) {
   if (key == Key::Escape || key == Key::Tab) {
     cancel();
@@ -556,9 +578,18 @@ bool Tree::menuKey(Key key, bool repeat) {
   revealFocus();
   return true;
 }
-bool Tree::key(Key key, bool reverse, bool repeat) {
+bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   if (!active_) {
     return false;
+  }
+  textDrag_.clear();
+  if (control) {
+    auto node = findMutable(focus_);
+    return node && enabled(node->element) && node->element.role == Role::TextField &&
+           textKey(*node, key, shift, true);
+  }
+  if (auto node = findMutable(focus_); node && key == Key::Tab) {
+    node->editing.group = TextEdit::None;
   }
   if (root_.element.role == Role::Menu) {
     return menuKey(key, repeat);
@@ -591,8 +622,8 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
     auto found = std::find(order.begin(), order.end(), focus_);
     size_t index =
         found == order.end()
-            ? (reverse ? order.size() - 1 : 0)
-            : (size_t(found - order.begin()) + (reverse ? order.size() - 1 : 1)) % order.size();
+            ? (shift ? order.size() - 1 : 0)
+            : (size_t(found - order.begin()) + (shift ? order.size() - 1 : 1)) % order.size();
     focus_ = order[index];
     revealFocus();
     return true;
@@ -676,40 +707,9 @@ bool Tree::key(Key key, bool reverse, bool repeat) {
   if (role != Role::TextField) {
     return false;
   }
-  auto value = node->element.text.get();
-  auto &caret = node->caret;
-  caret = std::min(caret, value.size());
-  switch (key) {
-  case Key::Left:
-    if (caret) {
-      --caret;
-    }
-    break;
-  case Key::Right:
-    caret = std::min(caret + 1, value.size());
-    break;
-  case Key::Home:
-    caret = 0;
-    break;
-  case Key::End:
-    caret = value.size();
-    break;
-  case Key::Backspace:
-    if (caret) {
-      value.erase(--caret, 1);
-    }
-    break;
-  case Key::Delete:
-    if (caret < value.size()) {
-      value.erase(caret, 1);
-    }
-    break;
-  default:
-    return false;
-  }
-  node->element.text.set(std::move(value));
-  return true;
+  return textKey(*node, key, shift, false);
 }
+
 Id Tree::entered() const {
   // A pressable icon is a toolbar button, so it takes Enter itself too.
   if (const auto *focused = find(focus_);
@@ -747,22 +747,260 @@ bool Tree::keyUp(Key key) {
   return true;
 }
 bool Tree::text(std::string value) {
-  auto node = findMutable(focus_);
-  if (!active_ || !node || !enabled(node->element) || node->element.role != Role::TextField ||
-      value.empty() || !std::all_of(value.begin(), value.end(), [](unsigned char c) {
-        return c >= 32 && c <= 126;
-      })) {
+  auto target = textTarget();
+  if (!target || value.empty()) {
     return false;
   }
-  auto current = node->element.text.get();
-  if (current.size() + value.size() > 64) {
+  auto node = findMutable(target->id);
+  textDrag_.clear();
+  return edit(*node, std::min(node->caret, node->anchor), std::max(node->caret, node->anchor),
+              std::move(value), TextEdit::Insert);
+}
+Rect Tree::textBox(const Node &node) {
+  auto b = node.bounds;
+  return {b.x, node.element.compact ? b.y : b.y + b.height - 22, b.width, 22};
+}
+void Tree::syncText(Node &node) {
+  auto value = node.element.text.get();
+  if (!node.editing.identity || value != node.editing.value) {
+    auto revision = node.editing.revision + 1;
+    node.editing = {};
+    node.editing.identity = nextTextIdentity_++;
+    node.editing.revision = revision;
+    node.editing.value = std::move(value);
+  }
+  node.caret = std::min(node.caret, node.editing.value.size());
+  node.anchor = std::min(node.anchor, node.editing.value.size());
+}
+void Tree::revealCaret(Node &node) {
+  auto width = [&](std::string_view text) {
+    return measure_ ? measure_(text) : static_cast<float>(text.size()) * 8;
+  };
+  auto value = std::string_view(node.editing.value);
+  float visible = std::max(0.0f, textBox(node).width - 9);
+  float caret = width(value.substr(0, node.caret));
+  // Keep the viewport stable until the active end crosses an edge, including after resize.
+  node.textOffset = std::clamp(node.textOffset, 0.0f, std::max(0.0f, width(value) - visible));
+  node.textOffset = std::max(0.0f, std::clamp(node.textOffset, caret - visible, caret));
+}
+size_t Tree::caretAt(const Node &node, float x) const {
+  auto value = std::string_view(node.editing.value);
+  auto width = [&](size_t count) {
+    return measure_ ? measure_(value.substr(0, count)) : static_cast<float>(count) * 8;
+  };
+  float along = x - textBox(node).x - 4 + node.textOffset;
+  size_t first = 0, last = value.size();
+  while (first < last) {
+    size_t middle = first + (last - first) / 2;
+    if (along < (width(middle) + width(middle + 1)) / 2) {
+      last = middle;
+    } else {
+      first = middle + 1;
+    }
+  }
+  return first;
+}
+namespace {
+int wordClass(unsigned char c) {
+  if (c == ' ') {
+    return 0;
+  }
+  return (c >= 'a' && c <= 'z') || (c >= 'A' && c <= 'Z') || (c >= '0' && c <= '9') || c == '_' ? 1
+                                                                                                : 2;
+}
+std::pair<size_t, size_t> wordRange(std::string_view value, size_t at) {
+  if (value.empty()) {
+    return {0, 0};
+  }
+  at = std::min(at, value.size() - 1);
+  int kind = wordClass(value[at]);
+  size_t first = at, last = at + 1;
+  while (first && wordClass(value[first - 1]) == kind) {
+    --first;
+  }
+  while (last < value.size() && wordClass(value[last]) == kind) {
+    ++last;
+  }
+  return {first, last};
+}
+size_t wordLeft(std::string_view value, size_t at) {
+  while (at && value[at - 1] == ' ') {
+    --at;
+  }
+  if (at) {
+    int kind = wordClass(value[at - 1]);
+    while (at && wordClass(value[at - 1]) == kind) {
+      --at;
+    }
+  }
+  return at;
+}
+size_t wordRight(std::string_view value, size_t at) {
+  if (at < value.size()) {
+    int kind = wordClass(value[at]);
+    while (at < value.size() && wordClass(value[at]) == kind) {
+      ++at;
+    }
+  }
+  while (at < value.size() && value[at] == ' ') {
+    ++at;
+  }
+  return at;
+}
+void remember(std::vector<TextSnapshot> &history, TextSnapshot snapshot) {
+  constexpr size_t kMaximumHistory = 100;
+  if (history.size() == kMaximumHistory) {
+    history.erase(history.begin());
+  }
+  history.push_back(std::move(snapshot));
+}
+} // namespace
+bool Tree::edit(Node &node, size_t first, size_t last, std::string value, TextEdit kind) {
+  if (!std::all_of(value.begin(), value.end(),
+                   [](unsigned char c) { return c >= 32 && c <= 126; })) {
     return false;
   }
-  node->caret = std::min(node->caret, current.size());
-  current.insert(node->caret, value);
-  node->caret += value.size();
-  node->element.text.set(std::move(current));
+  auto &state = node.editing;
+  auto next = state.value;
+  next.replace(first, last - first, value);
+  if (!value.empty() && next.size() > node.element.maxLength) {
+    return false;
+  }
+  if (next == state.value) {
+    bool changed = node.caret != first + value.size() || node.anchor != first + value.size();
+    node.caret = node.anchor = first + value.size();
+    state.group = TextEdit::None;
+    revealCaret(node);
+    return changed;
+  }
+  bool grouped = kind != TextEdit::None && kind == state.group && node.caret == node.anchor;
+  // Bulk insertions and selection replacements are separate undo steps.
+  if (kind == TextEdit::Insert && (value.size() != 1 || first != last)) {
+    grouped = false;
+    kind = TextEdit::None;
+  }
+  if (!grouped) {
+    remember(state.undo, {state.value, node.caret, node.anchor});
+  }
+  state.redo.clear();
+  state.group = kind;
+  state.value = std::move(next);
+  ++state.revision;
+  node.caret = node.anchor = first + value.size();
+  node.element.text.set(state.value);
+  revealCaret(node);
   return true;
+}
+bool Tree::textKey(Node &node, Key key, bool shift, bool control) {
+  syncText(node);
+  auto &state = node.editing;
+  size_t first = std::min(node.caret, node.anchor), last = std::max(node.caret, node.anchor);
+  if (key == Key::Undo || key == Key::Redo) {
+    state.group = TextEdit::None;
+    auto &from = key == Key::Undo ? state.undo : state.redo;
+    auto &to = key == Key::Undo ? state.redo : state.undo;
+    if (from.empty()) {
+      return false;
+    }
+    remember(to, {state.value, node.caret, node.anchor});
+    auto snapshot = std::move(from.back());
+    from.pop_back();
+    state.value = std::move(snapshot.value);
+    node.caret = snapshot.caret;
+    node.anchor = snapshot.anchor;
+    ++state.revision;
+    node.element.text.set(state.value);
+    revealCaret(node);
+    return true;
+  }
+  if (key == Key::Backspace || key == Key::Delete) {
+    if (first == last) {
+      if (key == Key::Backspace) {
+        first = control ? wordLeft(state.value, first) : (first ? first - 1 : 0);
+      } else {
+        last = control ? wordRight(state.value, last) : std::min(last + 1, state.value.size());
+      }
+    }
+    return edit(node, first, last, {},
+                control || node.caret != node.anchor ? TextEdit::None
+                : key == Key::Backspace              ? TextEdit::Backspace
+                                                     : TextEdit::Delete);
+  }
+  size_t next = node.caret;
+  switch (key) {
+  case Key::Left:
+    next = !shift && first != last ? first
+           : control               ? wordLeft(state.value, next)
+                                   : (next ? next - 1 : 0);
+    break;
+  case Key::Right:
+    next = !shift && first != last ? last
+           : control               ? wordRight(state.value, next)
+                                   : std::min(next + 1, state.value.size());
+    break;
+  case Key::Home:
+    next = 0;
+    break;
+  case Key::End:
+    next = state.value.size();
+    break;
+  case Key::SelectAll:
+    node.anchor = 0;
+    next = state.value.size();
+    shift = true;
+    break;
+  default:
+    state.group = TextEdit::None;
+    return false;
+  }
+  state.group = TextEdit::None;
+  node.caret = next;
+  if (!shift) {
+    node.anchor = next;
+  }
+  revealCaret(node);
+  return true;
+}
+std::optional<TextTarget> Tree::textTarget() {
+  auto node = findMutable(focus_);
+  if (!active_ || !node || !enabled(node->element) || node->element.role != Role::TextField) {
+    return {};
+  }
+  syncText(*node);
+  return TextTarget{focus_,
+                    node->editing.identity,
+                    node->editing.revision,
+                    {node->editing.value, node->caret, node->anchor}};
+}
+bool Tree::replace(const TextTarget &target, std::string value) {
+  auto current = textTarget();
+  if (!current || current->id != target.id || current->identity != target.identity ||
+      current->revision != target.revision || current->state.value != target.state.value ||
+      current->state.caret != target.state.caret || current->state.anchor != target.state.anchor) {
+    return false;
+  }
+  auto node = findMutable(target.id);
+  textDrag_.clear();
+  return edit(*node, std::min(node->caret, node->anchor), std::max(node->caret, node->anchor),
+              std::move(value), TextEdit::None);
+}
+bool Tree::dragText(float x) {
+  auto node = findMutable(textDrag_);
+  if (!node) {
+    return false;
+  }
+  syncText(*node);
+  size_t previous = node->caret;
+  auto at = caretAt(*node, x);
+  if (textClicks_ == 2) {
+    auto range = wordRange(node->editing.value, at);
+    node->anchor = at < textFirst_ ? textLast_ : textFirst_;
+    node->caret = at < textFirst_ ? range.first : std::max(textLast_, range.second);
+  } else if (textClicks_ == 1) {
+    node->caret = at;
+  }
+  revealCaret(*node);
+  return previous != node->caret;
 }
 ScrollBar ScrollBar::of(const Node &region) {
   if (region.element.role != Role::Scroll && region.element.role != Role::Menu) {
@@ -1062,7 +1300,7 @@ bool Tree::comboKey(Key key) {
   revealHighlight();
   return true;
 }
-bool Tree::press(float x, float y) {
+bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   pointerX_ = x;
   pointerY_ = y;
   // With a list open, a press on the list is chosen by its release, a press on the box closes the
@@ -1092,6 +1330,10 @@ bool Tree::press(float x, float y) {
   if (!node) {
     return cancel();
   }
+  bool sameFocus = focus_ == node->element.id;
+  if (auto previous = findMutable(focus_)) {
+    previous->editing.group = TextEdit::None;
+  }
   focus_ = node->element.id;
   if (node->element.role == Role::ComboBox) {
     return open(*node);
@@ -1111,8 +1353,26 @@ bool Tree::press(float x, float y) {
     return true;
   }
   if (node->element.role == Role::TextField) {
-    node->caret = node->element.text.get().size();
-    cancel();
+    syncText(*node);
+    node->editing.group = TextEdit::None;
+    node->caret = caretAt(*node, x);
+    if (!extend || !sameFocus) {
+      node->anchor = node->caret;
+    }
+    textClicks_ = std::clamp(clicks, 1u, 3u);
+    if (textClicks_ == 2) {
+      auto range = wordRange(node->editing.value, node->caret);
+      node->anchor = range.first;
+      node->caret = range.second;
+    } else if (textClicks_ == 3) {
+      node->anchor = 0;
+      node->caret = node->editing.value.size();
+    }
+    textFirst_ = std::min(node->caret, node->anchor);
+    textLast_ = std::max(node->caret, node->anchor);
+    textDrag_ = node->element.id;
+    hovered_ = textDrag_;
+    revealCaret(*node);
   } else {
     pressed_ = node->element.id;
     pressedByKey_ = false;
@@ -1121,6 +1381,12 @@ bool Tree::press(float x, float y) {
   return true;
 }
 bool Tree::release(float x, float y) {
+  if (!textDrag_.empty()) {
+    dragText(x);
+    textDrag_.clear();
+    hover(x, y);
+    return true;
+  }
   if (dropScroll()) {
     return true;
   }
@@ -1158,7 +1424,9 @@ bool Tree::release(float x, float y) {
   return true;
 }
 bool Tree::cancel() {
-  bool dropped = std::exchange(menuDrag_, false);
+  bool dropped = !textDrag_.empty();
+  textDrag_.clear();
+  dropped = std::exchange(menuDrag_, false) || dropped;
   dropped = dropScroll() || dropped;
   dropped = close() || dropped;
   if (pressed_.empty()) {
@@ -1169,6 +1437,11 @@ bool Tree::cancel() {
   return true;
 }
 bool Tree::hover(float x, float y) {
+  if (!textDrag_.empty()) {
+    pointerX_ = x;
+    pointerY_ = y;
+    return dragText(x);
+  }
   // A held arrow sinks and repeats only while the pointer is over it, so moving on or off it
   // repaints.
   bool wasSunk = arrowSunk();
@@ -1255,7 +1528,8 @@ bool Tree::unhover() {
   if (menuChanged) {
     focus_.clear();
   }
-  bool dropped = root_.element.role != Role::Menu && !listInPopup() && !pressedByKey_ && cancel();
+  bool dropped = root_.element.role != Role::Menu && !listInPopup() && !pressedByKey_ &&
+                 textDrag_.empty() && cancel();
   bool barChanged = !scrollPointed_.empty();
   scrollPointed_.clear();
   return exchangeHover({}) || menuChanged || dropped || barChanged;

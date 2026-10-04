@@ -334,7 +334,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     // 22 tall: a two-unit ring of face around the white field, so at rest no rule shows. Under the
     // pointer or with the caret, the ring's outer unit sinks.
-    Rect field{b.x, e.compact ? b.y : b.y + b.height - 22, b.width, 22};
+    Rect field = Tree::textBox(node);
     box(canvas, field, colors.face);
     box(canvas, inset(field, 2), colors.window);
     if (pointed || focused) {
@@ -344,13 +344,26 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     canvas.clipRect(rect(inset(field, 2)));
     auto value = e.text.get();
     float caret = writer.width(std::string_view(value).substr(0, node.caret));
-    float offset = std::max(0.0f, caret - std::max(0.0f, field.width - 9));
     // Text starts 4 in. An empty compact field shows its label as a grey hint.
-    float x = field.x + 4 - offset;
+    float x = field.x + 4 - node.textOffset;
+    size_t first = std::min(node.caret, node.anchor), last = std::max(node.caret, node.anchor);
+    Rect selection{x + writer.width(std::string_view(value).substr(0, first)), field.y + 4,
+                   writer.width(std::string_view(value).substr(0, last)) -
+                       writer.width(std::string_view(value).substr(0, first)),
+                   14};
+    bool selected = first != last && tree.focus() == e.id && available;
+    if (selected) {
+      box(canvas, selection, focused ? colors.selection : colors.inactiveSelectionRow);
+    }
     if (e.compact && value.empty()) {
       writer.draw(e.label, x, field.y, field.height, colors.grayText);
     } else {
       writer.draw(value, x, field.y, field.height, available ? colors.text : colors.grayText);
+    }
+    if (selected && focused) {
+      SkAutoCanvasRestore selectionRestore(&canvas, true);
+      canvas.clipRect(rect(selection));
+      writer.draw(value, x, field.y, field.height, colors.selectionText);
     }
     if (focused) {
       drawing::PixelGrid grid(canvas);

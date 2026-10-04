@@ -122,14 +122,15 @@ An open list moves a row for each row's height and a slider a step for each dete
 adding up the fractions until they make one; what is left over carries to the next
 scroll over the same control.
 
-A pointer press focuses the control under it. A text field takes the caret, placed at
-the end. Any other control is held: `Tree::release` activates it only if the pointer
+A pointer press focuses the control under it. Text fields place the caret using their
+measured glyph advances and drag to select (see [text editing](#text-editing)). Any other control is held: `Tree::release` activates it only if the pointer
 is still over it, so a press dragged off a button and released elsewhere does nothing,
 and dragging back before releasing still counts. The compositor sends a window the
 motion and release that follow a press in it even outside its bounds (see
 [grabs](../../services/windows.md#layout-and-decorations)), so the release is not lost by leaving
-mid-press. The pointer leaving, the window losing keyboard focus, lost input and the
-held control being removed or disabled each drop the press without activating it,
+mid-press. Leaving cancels ordinary control presses; text-selection drags continue through the
+compositor grab. Window focus loss, lost input and the held control being removed
+or disabled drop the press without activating it,
 so a press cannot stay stuck.
 
 `Tree::hover` records the enabled control under the pointer and answers whether that
@@ -192,13 +193,40 @@ A row shares its remaining width among zero-width children, so `spacer` (an empt
 label) provides right alignment without an alignment property. The desktop bar uses
 one to put its launcher on the left and its clock and icons on the right.
 
+### Text editing
+
 Compact fields use their label as an empty-field hint and omit the separate caption.
-The initial field accepts printable ASCII input up to 64 bytes, with insertion,
-Backspace/Delete and Left/Right/Home/End. Applications must bind printable ASCII
-values. The US physical-key adapter handles Shift and Caps Lock; Control/Alt
-combinations do not insert text. `Tree::text` is separate from physical key
-navigation, but there is no composition protocol, selection, clipboard, grapheme
-editing, pointer caret placement or international layout support yet.
+Single-line fields accept printable ASCII, replacing any selection on insertion or
+Backspace/Delete. `Element::maxLength` limits the resulting edited value (4096 bytes
+by default); deletion remains possible for an externally supplied longer value.
+Applications must bind printable ASCII values. Settings caps its fields to declared
+schema limits, and Shell explicitly limits launcher and workspace names to 64 bytes.
+
+Left/Right collapse a selection toward that edge, or move one character. Home/End go
+to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and
+Ctrl+Backspace/Delete move or delete by word. Words contain ASCII letters, digits and
+underscores; punctuation runs form separate units. Ctrl+A selects the whole value.
+Ctrl+Z undoes and Ctrl+Y or Ctrl+Shift+Z redoes. Adjacent typing and repeated ordinary
+deletions group into undo steps; selection replacement and bulk insertion are separate
+steps. History retains at most 100 steps and survives matching declaration updates,
+while a different binding, externally changed value or changed length limit clears it.
+
+A click places the caret at the nearest measured boundary, Shift+click extends the
+selection, double-click selects a word and triple-click selects the whole field.
+Double-click drag extends by words. The physical adapter groups clicks within 500 ms
+and four logical units. Selection drags continue outside the window until release,
+focus loss or input reset. Motion past an edge reveals the active end; there is no
+stationary-pointer auto-scroll timer. The retained horizontal viewport moves only
+when needed to reveal the caret or accommodate layout/text changes.
+
+`Tree::measure` must use the same face as painting for accurate pointer placement;
+without a measure, interaction assumes eight logical units per character. Selection
+uses the active selection colors while the field has keyboard focus and a muted
+fill on window focus loss. Caret rules align to the drawing target's device pixels.
+`Tree::text` is separate from physical key navigation. The US physical-key adapter
+handles Shift and Caps Lock; other Control/Alt combinations do not insert text.
+There is no composition protocol, grapheme editing, international layout or clipboard
+integration yet.
 
 The adapter clears modifier state on focus transitions and on the window
 protocol's [input reset](../../services/windows.md#input-and-current-limits).

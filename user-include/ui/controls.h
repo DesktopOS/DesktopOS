@@ -4,6 +4,7 @@
 #include <desktop/export.h>
 #include <functional>
 #include <memory>
+#include <optional>
 #include <string>
 #include <string_view>
 #include <vector>
@@ -18,6 +19,9 @@ public:
   Binding() = default;
   explicit Binding(std::weak_ptr<T> value) : value_(std::move(value)) {}
   bool valid() const { return !value_.expired(); }
+  bool same(const Binding &other) const {
+    return !value_.owner_before(other.value_) && !other.value_.owner_before(value_);
+  }
   T get() const {
     auto value = value_.lock();
     return value ? *value : T{};
@@ -152,6 +156,8 @@ struct Element {
   MenuMark mark = MenuMark::None;
   std::string shortcut;
 
+  // Single-line fields accept at most this many printable ASCII bytes per edited value.
+  size_t maxLength = 4096;
   Binding<std::string> text;
   Binding<bool> checked;
   Action action;
@@ -226,10 +232,32 @@ struct Export Rect {
   float x = 0, y = 0, width = 0, height = 0;
   bool contains(float px, float py) const;
 };
+struct TextSnapshot {
+  std::string value;
+  size_t caret = 0, anchor = 0;
+};
+enum class TextEdit { None, Insert, Backspace, Delete };
+struct TextHistory {
+  std::string value;
+  std::vector<TextSnapshot> undo, redo;
+  TextEdit group = TextEdit::None;
+  uint64_t identity = 0, revision = 0;
+};
+struct TextTarget {
+  Id id;
+  uint64_t identity = 0, revision = 0;
+  TextSnapshot state;
+  std::string selected() const {
+    auto first = std::min(state.caret, state.anchor);
+    return state.value.substr(first, std::max(state.caret, state.anchor) - first);
+  }
+};
 struct Node {
   Element element;
   Rect bounds, clip;
-  size_t caret = 0;
+  size_t caret = 0, anchor = 0;
+  float textOffset = 0;
+  TextHistory editing;
   float offset = 0, contentHeight = 0;
   float assigned = 0; // a width layout gave an aligned row's label; see Element::aligned
   std::vector<Node> children;
@@ -316,7 +344,10 @@ enum class Key {
   Down,
   PageUp,
   PageDown,
-  Escape
+  Escape,
+  SelectAll,
+  Undo,
+  Redo
 };
 
 // Global IDs preserve caret, focus and scroll state only while the role also matches.
@@ -335,9 +366,14 @@ public:
   // step down, Page Up and Page Down a page, and Home and End go to the minimum and maximum. Enter
   // activates, at once, the push button entered() names; with none it is left to the caller, which
   // is how a field without a default button can still submit. Any other key drops a Space hold.
-  bool key(Key key, bool reverse = false, bool repeat = false);
+  bool key(Key key, bool shift = false, bool repeat = false, bool control = false);
   bool keyUp(Key key);
   bool text(std::string value);
+  // Capture a field edit for asynchronous clipboard work. Replacement succeeds only while the
+  // same binding, value, selection and focused field still match; empty text deletes selection.
+  std::optional<TextTarget> textTarget();
+  bool replace(const TextTarget &target, std::string value);
+  static Rect textBox(const Node &node);
   // Scrolls the innermost region under the pointer by `distance` units, up for a negative distance.
   // A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region moves by
   // exactly. What moves in steps adds them up first: an open list a row for each row's height, and
@@ -345,8 +381,9 @@ public:
   // control and dropped when the pointer reaches another.
   bool wheel(float x, float y, float distance);
 
-  // The left button. A press focuses the control under it; a text field puts the caret at its end,
-  // a slider's thumb is taken hold of, jumping to the pointer if the press was beside it, and any
+  // The left button. A press focuses the control under it; a text field places its caret by
+  // measured glyph widths, Shift extends selection, and dragging keeps selecting until release. A
+  // slider's thumb is taken hold of, jumping to the pointer if the press was beside it, and any
   // other control is held. A held thumb follows the pointer's motion through hover() until the
   // release. The release activates the held control only if it is over that same
   // control, so a press dragged off a button and released elsewhere does nothing. Each returns
@@ -354,7 +391,7 @@ public:
   //
   // The compositor keeps sending a window the pointer's motion and the release after a press that
   // began in it, including outside it, so a release is not lost by leaving the window mid-press.
-  bool press(float x, float y);
+  bool press(float x, float y, bool extend = false, unsigned clicks = 1);
   bool release(float x, float y);
 
   // Drops a held press, by pointer or Space, without activating it: the window stopped being typed
@@ -376,8 +413,8 @@ public:
   // press, only the held control can be hovered, so nothing else lights up under a pointer dragged
   // off it. While a combo box's list is open, only that box can be hovered, so nothing the list
   // covers or the next press would only close it over lights up or sets the cursor; hover returns
-  // with the pointer's next move after the list closes. Leaving also cancels a press the pointer
-  // holds.
+  // with the pointer's next move after the list closes. Leaving cancels ordinary control presses;
+  // text selection continues through the compositor's pointer grab.
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
@@ -434,6 +471,12 @@ public:
 
 private:
   Node *findMutable(const Id &id);
+  void syncText(Node &node);
+  void revealCaret(Node &node);
+  size_t caretAt(const Node &node, float x) const;
+  bool edit(Node &node, size_t first, size_t last, std::string value, TextEdit kind);
+  bool textKey(Node &node, Key key, bool shift, bool control);
+  bool dragText(float x);
   bool slide(Node &slider, float value);
   void revealFocus();
   bool pressBar(float x, float y);
@@ -450,6 +493,10 @@ private:
   bool exchangeHover(Id id);
   Node root_;
   Id focus_;
+  Id textDrag_;
+  unsigned textClicks_ = 1;
+  size_t textFirst_ = 0, textLast_ = 0;
+  uint64_t nextTextIdentity_ = 1;
   Id hovered_;
   Id pressed_;
   bool pressedByKey_ = false;

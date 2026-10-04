@@ -564,7 +564,13 @@ private:
 
   // A field without its own caption, since its label is beside it: compact, with no hint.
   static ui::Element field_(Field &item) {
-    return ui::field(item.key + suffix(item), "", item.content.bind(), true);
+    auto field = ui::field(item.key + suffix(item), "", item.content.bind(), true);
+    const auto *schema = item.array && item.node ? item.node->find("items") : item.node;
+    const auto *maximum = schema ? schema->find("maxLength") : nullptr;
+    if (maximum && maximum->isInteger() && maximum->asInteger() >= 0) {
+      field.maxLength = std::min(field.maxLength, static_cast<size_t>(maximum->asInteger()));
+    }
+    return field;
   }
 
   // Held by pointer since ui::State can be neither copied nor moved, and a field's address must

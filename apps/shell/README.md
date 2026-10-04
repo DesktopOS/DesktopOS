@@ -19,8 +19,8 @@ one program name, not a command line with arguments or shell expansion. Empty
 input does nothing, and launch failures appear beside the field.
 
 The shell launches every name directly through Loader without classifying apps.
-It uses the native UI field's editing and focus behavior, including its current
-64-byte input limit. The clock wakes at minute boundaries and is an element of the
+It uses the [native field editing and focus behavior](../../library/ui/README.md#text-editing)
+with an explicit 64-byte input limit. The clock wakes at minute boundaries and is an element of the
 bar rather than text drawn beside it. Closing applications leaves the bar
 available for another launch.
 

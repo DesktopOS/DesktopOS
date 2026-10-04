@@ -142,6 +142,7 @@ public:
                                       !name.get().empty());
 
     auto field = ui::field("app", "App name", name.bind(), true);
+    field.maxLength = 64;
     field.width = 184;
 
     auto time = ui::label("clock", clockNow());
@@ -305,9 +306,11 @@ public:
                                                       dismiss();
                                                     }
                                                   }});
-    return ui::column("rename", {ui::field("name", "Workspace name", draft.bind(), true),
-                                 ui::row("buttons", {ui::spacer("before"), std::move(renaming),
-                                                     std::move(cancel)})});
+    auto field = ui::field("name", "Workspace name", draft.bind(), true);
+    field.maxLength = 64;
+    return ui::column(
+        "rename", {std::move(field), ui::row("buttons", {ui::spacer("before"), std::move(renaming),
+                                                         std::move(cancel)})});
   }
 
   // Each surface's preferred size in logical units. The framework measures heights and divides

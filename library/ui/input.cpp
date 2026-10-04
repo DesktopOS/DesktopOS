@@ -1,3 +1,5 @@
+#include <cmath>
+#include <ctime>
 #include <keyboard.capnp.h>
 #include <pointer.capnp.h>
 #include <ui/input.h>
@@ -6,6 +8,7 @@ namespace desktop::ui {
 bool Input::accept(Tree &tree, const window::Event &event) {
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
+    clicks_ = 0;
     leftShift_ = rightShift_ = caps_ = false;
     leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
     tree.focusWindow(event.kind == window::Input::kFocused);
@@ -23,6 +26,9 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   // from hover() says. Window focus is left alone: the pointer is over what it is over whether or
   // not this window is the one being typed at.
   if (event.kind == window::Input::kMotion || event.kind == window::Input::kEnter) {
+    if (std::abs(event.x - clickX_) > 4 || std::abs(event.y - clickY_) > 4) {
+      clicks_ = 0;
+    }
     return tree.hover(event.x, event.y);
   }
   if (event.kind == window::Input::kLeave) {
@@ -31,7 +37,19 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::LEFT)) {
     if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
-      return tree.press(event.x, event.y);
+      timespec time{};
+      bool timed = clock_gettime(CLOCK_MONOTONIC, &time) == 0;
+      uint64_t now = uint64_t(time.tv_sec) * 1000000 + time.tv_nsec / 1000;
+      bool adjacent = !leftShift_ && !rightShift_ && timed && clicks_ && now >= clickTime_ &&
+                      now - clickTime_ <= 500000 && std::abs(event.x - clickX_) <= 4 &&
+                      std::abs(event.y - clickY_) <= 4 && tree.focus() == clickField_;
+      clicks_ = adjacent ? clicks_ % 3 + 1 : 1;
+      clickTime_ = now;
+      clickX_ = event.x;
+      clickY_ = event.y;
+      bool changed = tree.press(event.x, event.y, leftShift_ || rightShift_, clicks_);
+      clickField_ = tree.focus();
+      return changed;
     }
     if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::RELEASE)) {
       return tree.release(event.x, event.y);
@@ -78,11 +96,37 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   if (physical == ::Key::SPACE && !press) {
     return tree.keyUp(Key::Space);
   }
-  if (!press || leftControl_ || rightControl_ || leftAlt_ || rightAlt_) {
+  if (!press || leftAlt_ || rightAlt_) {
     return false;
   }
+  clicks_ = 0;
   bool shift = leftShift_ || rightShift_;
-  auto key = [&](Key value) { return tree.key(value, shift, repeat); };
+  bool control = leftControl_ || rightControl_;
+  auto key = [&](Key value) { return tree.key(value, shift, repeat, control); };
+  if (control) {
+    switch (physical) {
+    case ::Key::A:
+      return key(Key::SelectAll);
+    case ::Key::Z:
+      return key(shift ? Key::Redo : Key::Undo);
+    case ::Key::Y:
+      return key(Key::Redo);
+    case ::Key::LEFT:
+      return key(Key::Left);
+    case ::Key::RIGHT:
+      return key(Key::Right);
+    case ::Key::HOME:
+      return key(Key::Home);
+    case ::Key::END:
+      return key(Key::End);
+    case ::Key::BACKSPACE:
+      return key(Key::Backspace);
+    case ::Key::DELETE:
+      return key(Key::Delete);
+    default:
+      return false;
+    }
+  }
   switch (physical) {
   case ::Key::TAB:
     return key(Key::Tab);
