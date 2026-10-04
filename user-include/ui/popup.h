@@ -19,6 +19,8 @@ public:
              std::function<void()> changed, std::function<void()> idleCallback = {});
   ~ComboPopup();
   bool accept(const window::Event &event);
+  bool clipboardPending() const { return parentInput_.clipboardPending(); }
+  base::Async<bool> clipboard() { return parentInput_.clipboard(tree_, parent_); }
   void refresh();
   void stop();
   bool idle() const { return !session_; }

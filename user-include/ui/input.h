@@ -7,8 +7,20 @@ namespace desktop::ui {
 class Input {
 public:
   bool accept(Tree &tree, const window::Event &event);
+  // The owning input coroutine services clipboard work after each event. The answer reports
+  // whether editing changed (copy returns false). No detached tasks are created. Keep this Input,
+  // Tree and Window alive until the call completes or drains.
+  bool clipboardPending() const { return clipboard_.has_value(); }
+  base::Async<bool> clipboard(Tree &tree, window::Window &window);
 
 private:
+  enum class Clipboard { Copy, Cut, Paste };
+  struct ClipboardRequest {
+    Clipboard kind;
+    TextTarget target;
+  };
+  std::optional<ClipboardRequest> clipboard_;
+  uint64_t clipboardGeneration_ = 0;
   uint64_t clickTime_ = 0;
   int32_t clickX_ = 0, clickY_ = 0;
   unsigned clicks_ = 0;

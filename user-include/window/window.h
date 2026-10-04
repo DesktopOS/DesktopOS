@@ -13,8 +13,10 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <memory>
+#include <string>
 #include <string_view>
 #include <vector>
+#include <window/clipboard.h>
 #include <window/geometry.h>
 
 // The client side of services/compositor/window.capnp: connecting to the compositor, creating
@@ -193,6 +195,11 @@ public:
   // Requests relative pointer capture. Observe kCaptureChanged on input for its lifetime.
   // False on refusal; see services/windows.md for capture policy and motion units.
   base::Async<bool> setRelativePointer(bool enabled);
+  // Shared plain-text clipboard, scoped to this compositor session. writeClipboard rejects
+  // values larger than kMaximumClipboardBytes. readClipboard leaves `into` unchanged on failure.
+  // Stop cancels pending calls; keep this Window alive until the executor has drained.
+  base::Async<bool> writeClipboard(std::string_view text);
+  base::Async<bool> readClipboard(std::string &into);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
   bool valid() const;

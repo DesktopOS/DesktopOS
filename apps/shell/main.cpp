@@ -219,7 +219,14 @@ private:
           stop();
           co_return;
         }
-        if (input_.accept(tree_, event)) {
+        bool changed = input_.accept(tree_, event);
+        if (input_.clipboardPending()) {
+          changed = co_await input_.clipboard(tree_, window_) || changed;
+          if (!running_) {
+            co_return;
+          }
+        }
+        if (changed) {
           status_.clear();
           invalidate();
         }
@@ -849,7 +856,14 @@ private:
           co_return;
         }
 
-        if (surfaceInput_.accept(surfaceTree_, event)) {
+        bool changed = surfaceInput_.accept(surfaceTree_, event);
+        if (surfaceInput_.clipboardPending()) {
+          changed = co_await surfaceInput_.clipboard(surfaceTree_, *surface) || changed;
+          if (!running_ || surface_.get() != surface) {
+            co_return;
+          }
+        }
+        if (changed) {
           invalidateSurface();
         }
       }

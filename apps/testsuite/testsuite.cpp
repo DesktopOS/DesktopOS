@@ -10421,6 +10421,50 @@ static int useDialogs() {
   return failures;
 }
 
+// Clipboard access uses the Window capability and persists independently of its writer.
+static int useClipboard() {
+  debugf("Sharing clipboard text:\n");
+  desktop::base::Executor executor;
+  desktop::window::Window first(executor), second(executor);
+  int failures = 0;
+  executor.spawn([](desktop::base::Executor &executor, desktop::window::Window &first,
+                    desktop::window::Window &second, int &failures) -> desktop::base::Task {
+    auto check = [&](bool result, const char *what) {
+      if (!result) {
+        debugf("  %s\n", what);
+        ++failures;
+      }
+    };
+    if (!co_await first.open("Clipboard writer") || !co_await second.open("Clipboard reader")) {
+      check(false, "clipboard windows did not open");
+      executor.stop();
+      co_return;
+    }
+    std::string original, read;
+    check(co_await first.readClipboard(original), "read initial clipboard");
+    std::string text(desktop::window::kMaximumClipboardBytes, 'a');
+    text.replace(0, 6, "text\n\t");
+    check(co_await first.writeClipboard(text), "write maximum clipboard payload");
+    check(co_await second.readClipboard(read) && read == text,
+          "another window reads the same bytes");
+    first.stop();
+    check(co_await second.readClipboard(read) && read == text,
+          "writer closure preserves clipboard text");
+    check(!co_await second.writeClipboard(
+              std::string(desktop::window::kMaximumClipboardBytes + 1, 'x')),
+          "oversized clipboard payload is refused");
+    check(co_await second.writeClipboard(original), "restore session clipboard");
+    executor.stop();
+  }(executor, first, second, failures));
+  executor.run();
+  first.stop();
+  second.stop();
+  executor.drain();
+  first.close();
+  second.close();
+  return failures;
+}
+
 // Owner-relative popup placement, focus, dismissal, and the shared combo host's shutdown.
 static int usePopups() {
   debugf("Opening anchored popups:\n");
@@ -19034,6 +19078,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("hideTabs", hideTabs)) {
+    return result;
+  }
+
+  if (auto result = runTest("useClipboard", useClipboard)) {
     return result;
   }
 

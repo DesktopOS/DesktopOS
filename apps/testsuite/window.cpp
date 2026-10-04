@@ -41,16 +41,27 @@ struct Harness {
   sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
   compositor::RasterBuffers buffers;
+  std::string clipboard;
+  bool clipboardHosted = true;
   bool hold = false;
   Signal submitted{executor, false, {}};
-  compositor::WindowService service{scene, buffers,
+  compositor::WindowService service{scene,
+                                    buffers,
                                     [this] {
                                       submitted.set();
                                       if (!hold) {
                                         present();
                                       }
                                     },
-                                    1, "Presentation test"};
+                                    1,
+                                    "Presentation test",
+                                    {},
+                                    {},
+                                    {},
+                                    {},
+                                    {},
+                                    {},
+                                    clipboardHosted ? &clipboard : nullptr};
   base::ChannelPair rawPair = base::Channel::create();
   base::ChannelPair libraryPair = base::Channel::create();
   rpc::Window::Server rawServer{executor, rawPair.first.release(), service};
@@ -60,7 +71,7 @@ struct Harness {
   window::Window window{executor};
   int failures = 0;
 
-  Harness() {
+  explicit Harness(bool hostClipboard = true) : clipboardHosted(hostClipboard) {
     scene.attach({128, 96, 120});
     scene.place(1, {0, 0, 128, 96}, {0, 0, 128, 96});
     service.reconfigure(40, 30, 120);
@@ -165,6 +176,105 @@ void paint(window::Frame &frame, uint32_t color) {
       surface.rowAt(y)[x] = color;
     }
   }
+}
+
+base::Task clipboardTests(Harness &test, bool hosted) {
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach clipboard channel");
+  std::string read = "unchanged";
+  if (!hosted) {
+    test.check(!co_await test.window.readClipboard(read) && read == "unchanged",
+               "unsupported clipboard reads preserve the caller's value");
+    test.check(!co_await test.window.writeClipboard("refused"),
+               "unsupported clipboard writes fail");
+    test.executor.stop();
+    co_return;
+  }
+  test.check(co_await test.window.readClipboard(read) && read.empty(), "new clipboard is empty");
+  std::string text("bytes\0preserved", 15);
+  test.check(co_await test.window.writeClipboard(text),
+             "clipboard write preserves embedded NUL bytes");
+  auto copied = co_await test.raw.readClipboardRequest().send();
+  test.check(copied.ok() && std::string(copied.results().getText().begin(),
+                                        copied.results().getText().size()) == text,
+             "clipboard storage is shared between dedicated channels");
+  std::string maximum(window::kMaximumClipboardBytes, 'x');
+  test.check(co_await test.window.writeClipboard(maximum) &&
+                 co_await test.window.readClipboard(read) && read == maximum,
+             "clipboard limit fits complete request and reply messages");
+  maximum.push_back('x');
+  test.check(!co_await test.window.writeClipboard(maximum),
+             "client refuses oversized clipboard text");
+  auto request = test.raw.writeClipboardRequest();
+  request.setText(maximum.c_str());
+  auto refused = co_await request.send();
+  test.check(!refused.ok() && refused.status() == SystemCallError::kInvalid &&
+                 co_await test.window.readClipboard(read) &&
+                 read.size() == window::kMaximumClipboardBytes,
+             "server independently rejects oversized writes and keeps existing text");
+
+  ui::State<std::string> value("alpha beta");
+  ui::Tree tree;
+  tree.update(ui::field("field", "", value.bind(), true));
+  tree.layout(160, 40);
+  tree.key(ui::Key::Tab);
+  ui::Input input;
+  window::Event event;
+  event.kind = window::Input::kKey;
+  auto key = [&](::Key physical, ::KeyAction action = ::KeyAction::PRESS) {
+    event.kind = window::Input::kKey;
+    event.key = static_cast<uint16_t>(physical);
+    event.keyAction = static_cast<uint8_t>(action);
+    return input.accept(tree, event);
+  };
+  key(::Key::LEFT_CONTROL);
+  key(::Key::A);
+  key(::Key::C);
+  test.check(input.clipboardPending(), "Ctrl C queues a clipboard copy");
+  (void)co_await input.clipboard(tree, test.window);
+  test.check(test.clipboard == "alpha beta" && value.get() == "alpha beta",
+             "copy preserves selected text");
+  key(::Key::X);
+  test.check(co_await input.clipboard(tree, test.window) && value.get().empty(),
+             "cut copies then deletes selection");
+  key(::Key::Z);
+  test.check(value.get() == "alpha beta", "Ctrl Z restores a cut selection");
+  test.check(co_await test.window.writeClipboard("new\tvalue\r\nignored"),
+             "set multiline clipboard fixture");
+  key(::Key::V);
+  test.check(co_await input.clipboard(tree, test.window) && value.get() == "new value",
+             "paste replaces selection with the first line and normalized tabs");
+  key(::Key::Z);
+  test.check(value.get() == "alpha beta", "paste is an independent undo step");
+  key(::Key::V);
+  tree.key(ui::Key::Left);
+  test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",
+             "paste completion does not replace a changed selection");
+  key(::Key::V);
+  auto pending = input.clipboard(tree, test.window);
+  event.kind = window::Input::kReset;
+  input.accept(tree, event);
+  event.kind = window::Input::kFocused;
+  input.accept(tree, event);
+  test.check(!co_await pending && value.get() == "alpha beta",
+             "input reset invalidates in-flight clipboard work even after focus returns");
+  test.check(co_await test.window.writeClipboard("\xc3\xa9"), "clipboard can hold non-ASCII text");
+  key(::Key::LEFT_CONTROL);
+  key(::Key::A);
+  key(::Key::V);
+  test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",
+             "ASCII fields reject unsupported paste without deleting selection");
+  test.check(co_await test.window.writeClipboard(""), "empty text clears the clipboard");
+  key(::Key::V);
+  test.check(!co_await input.clipboard(tree, test.window) &&
+                 tree.textTarget()->selected() == "alpha beta",
+             "empty clipboard paste preserves selection");
+  test.window.stop();
+  read = "unchanged";
+  test.check(!co_await test.window.readClipboard(read) && read == "unchanged" &&
+                 !co_await test.window.writeClipboard("late"),
+             "stopped windows refuse clipboard calls");
+  test.executor.stop();
 }
 
 base::Task watch(Harness &test, bool &finished) {
@@ -502,6 +612,31 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
              "input loss clears held Shift before editing");
   test.check(application.tree.focus() == "apps.example.name",
              "Settings binding refresh preserves focus");
+  auto seed = test.raw.writeClipboardRequest();
+  seed.setText("Pasted name");
+  test.check((co_await seed.send()).ok(), "seed Settings clipboard input");
+  event.kind = compositor::Input::kKey;
+  event.action = static_cast<uint8_t>(::KeyAction::PRESS);
+  for (auto key : {::Key::LEFT_CONTROL, ::Key::A, ::Key::V}) {
+    event.code = static_cast<uint16_t>(key);
+    test.service.post(event);
+  }
+  test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),
+             "Settings services paste through the combo host's parent input adapter");
+  event.code = static_cast<uint16_t>(::Key::A);
+  test.service.post(event);
+  event.code = static_cast<uint16_t>(::Key::X);
+  test.service.post(event);
+  test.check(co_await eventually(test, [&] { return desktopName(application).empty(); }) &&
+                 test.clipboard == "Pasted name",
+             "Settings cut copies its current selection");
+  event.code = static_cast<uint16_t>(::Key::Z);
+  test.service.post(event);
+  test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),
+             "Settings undo restores a cut through the physical keyboard adapter");
+  event.code = static_cast<uint16_t>(::Key::LEFT_CONTROL);
+  event.action = static_cast<uint8_t>(::KeyAction::RELEASE);
+  test.service.post(event);
   frames = application.frames;
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,
@@ -532,6 +667,15 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
 
 int testWindowPresentation() {
   int failures = 0;
+  for (bool hosted : {false, true}) {
+    Harness test(hosted);
+    test.executor.spawn(clipboardTests(test, hosted));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
   {
     Harness test;
     test.executor.spawn(rawTests(test));

@@ -64,7 +64,7 @@ contracts rather than adding a separate display path for each toolkit.
 | Window roles and state | Tiled stacks, floating windows, focus mode, the desktop panel, client-placed overlays, owner-anchored popups, native menu controls, parent-modal dialogs and client-selected cursors exist; there are no minimize/maximize buttons. | BrowserWindow integration, submenus, tooltips and browser popups. |
 | Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) exists. [Single-line ASCII editing](ui/README.md#text-editing) supports measured pointer placement, selection, word navigation and undo. Layout-aware text and IME composition remain framework work. | Chromium event and input-method adapters. |
 | Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
-| Clipboard and drag-and-drop | Typed data exchange between applications. | Browser clipboard and drag adapters with permission policy. |
+| Clipboard and drag-and-drop | [Session plain-text clipboard](../services/windows.md#clipboard) is shared through Window capabilities. Typed formats and drag-and-drop remain proposals. | Browser clipboard and drag adapters with permission policy. |
 | Accessibility | Semantic roles, names, values, states, actions and focus changes. | Export Chromium's accessibility tree through the same OS protocol. |
 | Desktop services and preferences | File dialogs, notifications, URL launching, theme metrics, contrast, text scale and reduced motion. | Electron/Chromium platform integration with consistent OS behavior. |
 
@@ -201,8 +201,9 @@ The next increments are proposals:
    async completion. Add width-dependent measurement, richer layout, incremental
    invalidation and actual preference services beyond the in-window preview.
 2. **Native integration:** [native menus](ui/README.md#layout-and-interaction) use
-   shared controls in [owner-anchored popups](../services/windows.md#anchored-popups). Add submenus, Unicode text editing, a
-   clipboard, a file dialog and an accessibility provider.
+   shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
+   [text editing](ui/README.md#text-editing) uses the shared clipboard. Add submenus,
+   Unicode text editing, typed clipboard formats, a file dialog and an accessibility provider.
    Implement services independently of the toolkit so other clients can consume
    them.
 3. **Second client:** exercise those protocols from a small client without the

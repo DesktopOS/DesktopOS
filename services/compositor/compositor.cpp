@@ -913,6 +913,7 @@ private:
   const Overlay *overlayFor(uint32_t identifier) const;
 
   Scene scene_;
+  std::string clipboard_;
 
   // Every window with a frame, in the tree or floating in one of these, and which is shown. See
   // services/windows.md, Workspaces.
@@ -1149,7 +1150,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto service = std::make_unique<WindowService>(
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
-      std::move(dialog), std::move(resize), std::move(capture), std::move(popper));
+      std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_);
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 

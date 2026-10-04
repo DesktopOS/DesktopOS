@@ -16,6 +16,7 @@
 #include <vector>
 #include <window.capnp.h>
 #include <window.rpc.h>
+#include <window/clipboard.h>
 
 namespace desktop::compositor {
 
@@ -92,14 +93,17 @@ public:
   static constexpr size_t kMaximumCursorName = 64;
 
   // `buffers` makes this window's buffers and chooses which image of each the Scene draws. It must
-  // outlive the service.
+  // outlive the service. `clipboard`, when supplied, is shared session storage and must also
+  // outlive every service that references it.
   WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
                 std::string title, Reposition reposition = {}, Recursor recursor = {},
-                Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {})
+                Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {},
+                std::string *clipboard = nullptr)
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
-        popup_(std::move(popup)), identifier_(identifier), title_(std::move(title)) {}
+        popup_(std::move(popup)), clipboard_(clipboard), identifier_(identifier),
+        title_(std::move(title)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -270,6 +274,30 @@ public:
     }
 
     configuring_.push_back(std::move(context));
+    co_return;
+  }
+
+  desktop::base::rpc::Handled writeClipboard(WriteClipboardContext context) override {
+    if (!clipboard_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto text = context.params().getText();
+    if (text.size() > window::kMaximumClipboardBytes) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    clipboard_->assign(text.begin(), text.size());
+    context.reply();
+    co_return;
+  }
+  desktop::base::rpc::Handled readClipboard(ReadClipboardContext context) override {
+    if (!clipboard_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    context.results().setText(capnp::Text::Reader(clipboard_->data(), clipboard_->size()));
+    context.reply();
     co_return;
   }
 
@@ -592,6 +620,7 @@ private:
   Resize resize_;
   Capture capture_;
   Popup popup_;
+  std::string *clipboard_;
   uint32_t identifier_;
   std::string title_;
 

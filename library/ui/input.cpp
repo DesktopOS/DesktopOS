@@ -3,11 +3,14 @@
 #include <keyboard.capnp.h>
 #include <pointer.capnp.h>
 #include <ui/input.h>
+#include <utility>
 
 namespace desktop::ui {
 bool Input::accept(Tree &tree, const window::Event &event) {
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
+    ++clipboardGeneration_;
+    clipboard_.reset();
     clicks_ = 0;
     leftShift_ = rightShift_ = caps_ = false;
     leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;
@@ -105,6 +108,19 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   auto key = [&](Key value) { return tree.key(value, shift, repeat, control); };
   if (control) {
     switch (physical) {
+    case ::Key::C:
+    case ::Key::X:
+    case ::Key::V: {
+      auto target = tree.textTarget();
+      if (clipboard_ || !target || (physical != ::Key::V && target->selected().empty())) {
+        return false;
+      }
+      auto kind = physical == ::Key::C   ? Clipboard::Copy
+                  : physical == ::Key::X ? Clipboard::Cut
+                                         : Clipboard::Paste;
+      clipboard_ = ClipboardRequest{kind, std::move(*target)};
+      return false;
+    }
     case ::Key::A:
       return key(Key::SelectAll);
     case ::Key::Z:
@@ -173,5 +189,30 @@ bool Input::accept(Tree &tree, const window::Event &event) {
     character = shift ? "~_+{}|:\"<>?"[index] : "`-=[]\\;',./"[index];
   }
   return character && tree.text(std::string(1, character));
+}
+base::Async<bool> Input::clipboard(Tree &tree, window::Window &window) {
+  auto generation = clipboardGeneration_;
+  auto pending = std::exchange(clipboard_, {});
+  if (!pending) {
+    co_return false;
+  }
+  if (pending->kind != Clipboard::Paste) {
+    bool copied = co_await window.writeClipboard(pending->target.selected());
+    bool removed = copied && generation == clipboardGeneration_ &&
+                   pending->kind == Clipboard::Cut && tree.replace(pending->target, {});
+    co_return removed;
+  }
+  std::string text;
+  if (!co_await window.readClipboard(text) || generation != clipboardGeneration_) {
+    co_return false;
+  }
+  // A single-line field takes the first line and treats tabs as spaces. Unsupported bytes or
+  // a value above the field limit reject the entire insertion in Tree::replace.
+  auto end = text.find_first_of("\r\n");
+  if (end != std::string::npos) {
+    text.resize(end);
+  }
+  std::replace(text.begin(), text.end(), '\t', ' ');
+  co_return !text.empty() && tree.replace(pending->target, std::move(text));
 }
 } // namespace desktop::ui

@@ -187,7 +187,14 @@ private:
           stop();
           co_return;
         }
-        if (popup_.accept(event)) {
+        bool changed = popup_.accept(event);
+        if (popup_.clipboardPending()) {
+          changed = co_await popup_.clipboard() || changed;
+          if (!running_) {
+            co_return;
+          }
+        }
+        if (changed) {
           invalidate();
         }
       }

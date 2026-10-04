@@ -225,8 +225,19 @@ uses the active selection colors while the field has keyboard focus and a muted
 fill on window focus loss. Caret rules align to the drawing target's device pixels.
 `Tree::text` is separate from physical key navigation. The US physical-key adapter
 handles Shift and Caps Lock; other Control/Alt combinations do not insert text.
-There is no composition protocol, grapheme editing, international layout or clipboard
-integration yet.
+Ctrl+C/X/V copy, cut and paste through the [session clipboard](../../services/windows.md#clipboard).
+Copy and cut use the selection; with none, they leave the clipboard unchanged. Cut
+deletes only after a successful write. Paste takes the first line, changes tabs to
+spaces, and rejects unsupported bytes or an over-limit resulting value atomically.
+An empty paste preserves selection. Edit completions check the same binding,
+value, selection and focused field, and are discarded after input reset or window
+focus transitions. Cut and paste are separate undo steps.
+
+The input coroutine calls `Input::clipboard` whenever `clipboardPending()` is true
+after an event; its result reports whether editing changed. This uses the existing
+Window lifetime rather than spawning detached tasks. A `ComboPopup` host exposes
+the same methods for its parent input. Settings and Shell service these requests.
+There is no composition protocol, grapheme editing or international layout support.
 
 The adapter clears modifier state on focus transitions and on the window
 protocol's [input reset](../../services/windows.md#input-and-current-limits).

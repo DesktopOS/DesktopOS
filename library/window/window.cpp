@@ -400,6 +400,34 @@ base::Async<bool> Window::setRelativePointer(bool enabled) {
   co_return answer.ok();
 }
 
+base::Async<bool> Window::writeClipboard(std::string_view text) {
+  if (!valid() || text.size() > kMaximumClipboardBytes) {
+    co_return false;
+  }
+  auto request = state_->window.writeClipboardRequest();
+  // Cap'n Proto requires storage terminated at size(), including for a sliced string_view.
+  std::string owned(text);
+  request.setText(capnp::Text::Reader(owned.data(), owned.size()));
+  auto answer = co_await request.send();
+  co_return answer.ok() && valid();
+}
+base::Async<bool> Window::readClipboard(std::string &into) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.readClipboardRequest();
+  auto answer = co_await request.send();
+  if (!answer.ok() || !valid()) {
+    co_return false;
+  }
+  auto text = answer.results().getText();
+  if (text.size() > kMaximumClipboardBytes) {
+    co_return false;
+  }
+  into.assign(text.begin(), text.size());
+  co_return true;
+}
+
 namespace {
 
 Input kindOf(::InputKind kind) {

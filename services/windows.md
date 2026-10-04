@@ -595,6 +595,27 @@ and the caption icon come from the Window [icon set](../icons/README.md). The po
 supports relative and absolute motion; the default QEMU configuration supplies a
 tablet. Key repeats are forwarded from the device.
 
+### Clipboard
+
+`Window.writeClipboard` and `Window.readClipboard` share plain text across windows
+in one compositor session. A Window channel grants access, including while its window
+is unfocused. The compositor owns the stored value; closing the writer leaves it
+available, while restarting the compositor clears it. Empty text clears the value.
+The latest successful write replaces the whole value. Bytes are preserved without
+encoding validation or line-ending normalization, including embedded NULs.
+
+Writes above [`window::kMaximumClipboardBytes`](../user-include/window/clipboard.h)
+(32 KiB) return `kInvalid` and leave the stored value unchanged. This bound leaves
+space for RPC framing in a channel message. A service without shared clipboard
+storage returns `kNoCall`. There are no alternate formats, lazy ownership callbacks,
+history, persistence or drag-and-drop support.
+
+The client helpers [`Window::writeClipboard` and `Window::readClipboard`](../user-include/window/window.h)
+return false on refusal, transport failure or stopping the Window. Reads leave the
+caller's string unchanged on failure. Pending calls follow Window's stop/drain/close
+lifetime. Toolkit integration and single-line paste policy are described in
+[text editing](../library/ui/README.md#text-editing).
+
 ### Relative pointer capture
 
 `Window.setRelativePointer(enabled)` requests exclusive pointer input for a focused,

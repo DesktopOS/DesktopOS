@@ -328,4 +328,10 @@ interface Window {
              width :UInt32, height :UInt32)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 
+  # Shared, session-scoped plain text. Empty text clears it. Bytes are preserved without
+  # normalization; there are no formats, ownership callbacks, history or persistence.
+  # kInvalid above window::kMaximumClipboardBytes (32 KiB), kNoCall without a clipboard host.
+  writeClipboard @11 (text :Text) -> ();
+  readClipboard @12 () -> (text :Text);
+
 }
