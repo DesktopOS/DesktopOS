@@ -318,8 +318,9 @@ interface Window {
   # to the larger available side; horizontal placement is held inside the output. The reply's
   # rectangle is relative to this window's content. The popup has its own Window channel.
   #
-  # One popup per owner. It takes keyboard focus; closing it returns focus to its owner only
-  # while it still has focus. Focus loss, owner removal/hiding or placement changes request
+  # One popup per owner. It takes keyboard focus while its owner's caption stays active;
+  # closing it returns focus to its owner only while it still has focus.
+  # Focus loss, owner removal/hiding or placement changes request
   # closure and withdraw it from drawing/input. A new popup dismisses the previous one.
   # kNoCall for an overlay, kNotReady for an unfocused/hidden owner, kInvalid for invalid dimensions or
   # an anchor outside the owner, and kNoMemory if its channel cannot be created.

@@ -2119,8 +2119,8 @@ void Screen::arrange(uint32_t successor) {
     if (tabs.size() < 2) {
       tabs.clear();
     }
-    placements.push_back(
-        {identifier, frame, content, scale_, std::move(tabs), dialogOf(identifier)});
+    placements.push_back({identifier, frame, content, scale_, std::move(tabs), dialogOf(identifier),
+                          entry.popupOwner});
   }
 
   // Floating windows go above the tree, in the order they were raised, and overlays above them.
@@ -2158,12 +2158,13 @@ void Screen::arrange(uint32_t successor) {
 
 void Screen::redecorate() {
   auto now = onGpu() ? monotonicNow() : 0;
+  auto active = seat_.active();
   for (auto &entry : windows_) {
     auto identifier = entry.service->identifier();
 
     Chrome chrome;
     chrome.title = entry.service->title();
-    chrome.active = identifier == seat_.focus();
+    chrome.active = identifier == active;
     chrome.hovered = identifier == drawn_.window ? drawn_.hovered : Part::kNone;
     chrome.pressed = identifier == drawn_.window ? drawn_.pressed : Part::kNone;
     chrome.tab = identifier == drawn_.window ? drawn_.tab : 0;

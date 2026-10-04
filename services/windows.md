@@ -952,7 +952,9 @@ contract. The popup draws its own border and cannot call `setGeometry` or `setSi
 
 One popup may be active per owner. Creating a new popup withdraws the previous popup and
 requests its closure. The owner must have keyboard focus, or own the focused popup, and must be visible.
-Creation takes focus; closing the focused popup returns focus to its visible owner. Clicking
+Creation takes keyboard focus while the owner's caption stays active. A popup owned by a
+dialog activates that dialog's caption, without activating its modal parent. Closing the
+focused popup returns keyboard focus to its visible owner. Clicking
 another window preserves that new focus. Focus loss, owner removal/hiding, owner placement
 changes, and output scale changes withdraw the popup from drawing and input and post `close`.
 The client remains responsible for stopping, draining and closing its channel. A popup is

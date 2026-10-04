@@ -66,6 +66,14 @@ const Placement *Seat::placementOf(uint32_t window) const {
   return nullptr;
 }
 
+uint32_t Seat::active() const {
+  if (const auto *focused = placementOf(focus_);
+      focused && focused->popupOwner && placementOf(focused->popupOwner)) {
+    return focused->popupOwner;
+  }
+  return focus_;
+}
+
 uint32_t Seat::windowAt(int32_t x, int32_t y) const {
   if (x < 0 || y < 0) {
     return 0;

@@ -114,6 +114,40 @@ int main() {
   using desktop::compositor::Rectangle;
   using desktop::compositor::Seat;
 
+  // Popup keyboard focus keeps its owner's caption active, including a dialog owner.
+  {
+    Seat seat;
+    seat.attach(400, 300, 120);
+    std::vector<Delivery> out;
+    Placement owner{1, {0, 0, 200, 300}, {0, 0, 200, 300}, 120};
+    Placement other{2, {200, 0, 200, 300}, {200, 0, 200, 300}, 120};
+    Placement popup{3, {20, 40, 100, 80}, {20, 40, 100, 80}, 120, {}, 0, 1};
+    checkValue("an empty seat has no active caption", seat.active(), 0);
+    seat.place({owner, other, popup}, out);
+    seat.focusOn(3, out);
+    checkValue("the popup receives keyboard focus", seat.focus(), 3);
+    checkValue("the popup owner's caption stays active", seat.active(), 1);
+    out.clear();
+    seat.key(7, kPress, out);
+    checkValue("popup focus sends one key delivery", static_cast<long>(out.size()), 1);
+    checkDelivery("keys still reach the popup", out, 0, 3, Input::kKey);
+    seat.focusOn(2, out);
+    checkValue("another focused window activates its own caption", seat.active(), 2);
+    seat.focusOn(3, out);
+    seat.place({owner, other}, out, 1);
+    checkValue("closing the popup restores owner keyboard focus", seat.focus(), 1);
+    checkValue("closing the popup keeps the owner caption active", seat.active(), 1);
+
+    owner.modal = 2;
+    popup.popupOwner = 2;
+    seat.place({owner, other, popup}, out);
+    seat.focusOn(3, out);
+    checkValue("a dialog's popup activates the dialog, not its modal parent", seat.active(), 2);
+    popup.popupOwner = 0;
+    seat.place({owner, other, popup}, out);
+    checkValue("an independent overlay activates only itself", seat.active(), 3);
+  }
+
   // An absolute device's range is scaled onto the screen, and the cursor is kept inside it.
   {
     Seat seat;
