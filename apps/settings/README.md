@@ -13,6 +13,7 @@ another shows its settings instead. The schema chooses each control:
 | anything under `"readOnly": true` | a label showing the value |
 | `"type": "boolean"` | checkbox |
 | a property with `enum` | a column of radio buttons bound to the selected value |
+| `"type": "string", "format": "color"` | a color picker with a swatch and hex field |
 | `"type": "object"` | a heading, and the properties below it |
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
@@ -60,10 +61,13 @@ Use Tab/Shift+Tab to move focus, Space to toggle a checkbox or select a radio, a
 arrows to select within a radio group. Each group has one Tab stop. Enter or Space
 activates a push button. See
 [choice controls](../../library/ui/README.md#checkboxes-and-radio-groups). Apply is
-the default button, so Enter anywhere but on another button applies the form. Text
+the default button. Enter applies the form unless another push button or an open
+list or color panel handles it. Appearance colors use the
+[native color picker](../../library/ui/README.md#color-picking); its changes stay in
+the form until Apply, and Restore defaults resets its bound value. Text
 fields use the [native editing contract](../../library/ui/README.md#text-editing).
 Wheel and Page Up/Page Down scroll the list; Up/Down scroll when focus is outside
-a radio group or combo box. Tab also brings focused controls into the settings
+a radio group, combo box or open color panel. Tab also brings focused controls into the settings
 viewport. In a short window the settings
 body scrolls while the selector and footer stay visible, provided the window has room for their
 fixed heights. The scroll bar's arrows, channel and thumb work with the pointer. Labels clip

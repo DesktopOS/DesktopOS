@@ -1,4 +1,5 @@
 #include "include/core/SkPathBuilder.h"
+#include "include/effects/SkGradient.h"
 #include <algorithm>
 #include <cmath>
 #include <drawing/pixels.h>
@@ -400,6 +401,30 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
+  case Role::ColorPicker: {
+    bool open = tree.colorOpened() == e.id;
+    box(canvas, b, colors.face);
+    if (open) {
+      sink(canvas, b, colors);
+    } else if (pointed) {
+      raise(canvas, b, colors);
+    } else {
+      ring(canvas, b, colors.shadow, colors.shadow);
+    }
+    Rect swatch{b.x + 4, b.y + 4, std::max(0.0f, b.width - 18), std::max(0.0f, b.height - 8)};
+    auto rgb = parseColor(e.text.get());
+    box(canvas, swatch, available && rgb ? *rgb : colors.face);
+    ring(canvas, swatch, colors.shadow, colors.shadow);
+    if (!rgb) {
+      writer.draw("?", swatch.x + 3, swatch.y, swatch.height, colors.grayText);
+    }
+    dropArrow(canvas, b.x + b.width - 11, b.y + (b.height - 4) / 2,
+              available ? colors.text : colors.grayText);
+    if (focused && !open) {
+      dotted(canvas, inset(b, 2), colors.text);
+    }
+    break;
+  }
   case Role::ComboBox: {
     // Office 2000's: the field's two-unit ring of face, which sinks under the pointer, with focus
     // or while the list is open; and an 11 x 18 drop button flush inside it, whose one-unit edge is
@@ -501,6 +526,65 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     break;
   }
 }
+void drawColorPanel(SkCanvas &canvas, const Tree &tree, Writer &writer, const Colors &colors) {
+  auto shown = tree.colorPanel();
+  if (!shown.shown) {
+    return;
+  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(rect(shown.panel));
+  box(canvas, shown.panel, colors.face);
+  ring(canvas, shown.panel, colors.shadow, colors.shadow);
+  auto gradient = [&](Rect area, std::span<const SkColor4f> stops, bool vertical) {
+    if (area.width <= 0 || area.height <= 0) {
+      return;
+    }
+    const SkPoint points[] = {
+        {area.x, area.y},
+        {area.x + (vertical ? 0 : area.width), area.y + (vertical ? area.height : 0)}};
+    SkPaint paint;
+    paint.setShader(SkShaders::LinearGradient(points, SkGradient({stops, SkTileMode::kClamp}, {})));
+    canvas.drawRect(rect(area), paint);
+  };
+  auto pure = ColorHSV{shown.color.hue, 1, 1}.rgb();
+  const SkColor4f saturation[] = {SkColor4f::FromColor(0xffffffff),
+                                  SkColor4f::FromColor(drawing::opaque(pure))};
+  gradient(shown.spectrum, saturation, false);
+  const SkColor4f brightness[] = {SkColor4f::FromColor(0x00000000),
+                                  SkColor4f::FromColor(0xff000000)};
+  gradient(shown.spectrum, brightness, true);
+  const SkColor4f hues[] = {SkColor4f::FromColor(0xffff0000), SkColor4f::FromColor(0xffffff00),
+                            SkColor4f::FromColor(0xff00ff00), SkColor4f::FromColor(0xff00ffff),
+                            SkColor4f::FromColor(0xff0000ff), SkColor4f::FromColor(0xffff00ff),
+                            SkColor4f::FromColor(0xffff0000)};
+  gradient(shown.hue, hues, false);
+  // Fixed white and black markers stay visible independently of the selected appearance colors.
+  if (shown.spectrum.width > 0 && shown.spectrum.height > 0) {
+    SkAutoCanvasRestore markerRestore(&canvas, true);
+    canvas.clipRect(rect(shown.spectrum));
+    float x = shown.spectrum.x + shown.color.saturation * shown.spectrum.width;
+    float y = shown.spectrum.y + (1 - shown.color.brightness) * shown.spectrum.height;
+    SkPaint marker;
+    marker.setAntiAlias(true);
+    marker.setStyle(SkPaint::kStroke_Style);
+    marker.setStrokeWidth(1);
+    marker.setColor(0xff000000);
+    canvas.drawCircle(x, y, 4, marker);
+    marker.setColor(0xffffffff);
+    canvas.drawCircle(x, y, 3, marker);
+  }
+  if (shown.hue.width > 0 && shown.hue.height > 0) {
+    SkAutoCanvasRestore markerRestore(&canvas, true);
+    canvas.clipRect(rect(shown.hue));
+    float x = shown.hue.x + shown.color.hue * shown.hue.width;
+    ring(canvas, {x - 2, shown.hue.y, 5, shown.hue.height}, 0, 0);
+    ring(canvas, {x - 1, shown.hue.y + 1, 3, std::max(0.0f, shown.hue.height - 2)}, 0xffffff,
+         0xffffff);
+  }
+  float help = shown.hue.y + shown.hue.height + 6;
+  writer.draw("Arrows: saturation / brightness", shown.panel.x + 8, help, 18, colors.text);
+  writer.draw("Ctrl+Left/Right: hue", shown.panel.x + 8, help + 18, 18, colors.text);
+}
 void drawDropDown(SkCanvas &canvas, const Tree &tree, Writer &writer, const Colors &colors,
                   bool local = false) {
   // An open combo box's list, over everything else: a one-unit rule in the text color around
@@ -563,6 +647,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   if (!tree.listInPopup()) {
     drawDropDown(canvas, tree, writer, colors);
   }
+  drawColorPanel(canvas, tree, writer, colors);
   return faces.text().valid() && faces.heading().valid() &&
          (!faces.figures() || faces.figures()->valid());
 }

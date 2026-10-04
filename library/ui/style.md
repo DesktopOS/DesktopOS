@@ -19,7 +19,7 @@ and the schema holds their defaults.
   except that a pressed control's contents shift one unit down and right.
 - **Fill says what a control is.** `colors.window` (white) takes typing or a choice;
   `colors.face` (grey) is pressed.
-- **Flat color.** The title bar's left-to-right gradient is the only gradient.
+- **Flat color.** Gradients are used for title bars and the color picker's spectrum and hue strip.
 - **Crisp edges, smooth glyphs.** Axis-aligned fills and outlines snap to device pixels.
   One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
   frames. Every side of an outline uses that width; see
@@ -77,6 +77,12 @@ edge.
 height. At rest the button is `face` with a one-unit `window` edge. Pointed at, that edge becomes a
 raise; while the list is open, a sink. The arrow is a smooth 7 × 4 triangle, 2 in from each side
 and 7 from top and bottom. The list opens below with a one-unit black rule and 18-unit rows.
+
+**Color picker.** A 22-unit swatch button beside a hex field. The button has a rule at rest,
+raises under the pointer and sinks while its panel is open. Keyboard focus is dotted inside
+its outline. The inline panel draws a saturation/brightness spectrum and a hue strip; fixed
+black and white markers remain visible against the chosen colors. See
+[color picking](README.md#color-picking) for interaction and window constraints.
 
 **Spin box.** A field with two 11 × 9 buttons stacked at its right, drawn like the combo's button,
 with 5 × 3 arrows 3 in on every side.
@@ -161,8 +167,7 @@ describes the pipeline.
 - **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
   rather than sharing one 3-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
-- **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, radio buttons, combo boxes,
-  scroll regions, vertical trackbars and flat popup menus. Spin boxes, group boxes,
+- **Missing controls.** See the [implemented controls](README.md). Spin boxes, group boxes,
   menu bars, submenus, toolbars, list views and status bars remain future work.
 - **Trackbar.** Only vertical, and without ticks, so its thumb is square-ended rather than pointed,
   as Windows draws a trackbar with ticks on neither side. The thumb raises while the pointer is

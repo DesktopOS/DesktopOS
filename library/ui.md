@@ -4,7 +4,7 @@ DesktopOS owns its native UI framework and uses Skia for general drawing. The
 framework owns controls, layout, state, interaction, theme and accessibility;
 Skia supplies drawing. The compositor uses GPU rendering where supported, while clients
 draw on the CPU. The initial [declarative controls](ui/README.md) and
-[Settings preview](../apps/settings/README.md) are implemented.
+[Settings app](../apps/settings/README.md) are implemented.
 
 Presentation leases, the Console migration and the resizable drawing demo are
 implemented. The demo and Console use the pinned CPU Skia port; the compositor selects
@@ -190,16 +190,17 @@ be a separate application framework, not support for existing Electron apps.
 
 The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
 resizing, clipping and paced updates through Skia. The Console and compositor
-use the same drawing engine. Settings exercises the first declarative controls.
+use the same drawing engine. Settings exercises schema-generated declarative controls
+and persists edits through the settings registry.
 Text composition, richer layout, an accessibility service and GPU drawing inside clients
 remain future work.
 
 The next increments are proposals:
 
-1. **Extend declarative controls:** the Settings preview now has a bound field,
-   buttons, checkboxes, scrolling, keyboard operation, preserved focus and canceled
-   async completion. Add width-dependent measurement, richer layout, incremental
-   invalidation and actual preference services beyond the in-window preview.
+1. **Extend declarative controls:** [Settings](../apps/settings/README.md) uses the
+   schema-generated form and persistent preferences. Add width-dependent measurement,
+   richer layout, incremental invalidation and a shared anchored host for inline overlays
+   such as the [color picker](ui/README.md#color-picking).
 2. **Native integration:** [native menus](ui/README.md#layout-and-interaction) use
    shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
    [text editing](ui/README.md#text-editing) uses the shared clipboard. Add submenus,

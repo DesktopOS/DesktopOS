@@ -15,8 +15,9 @@ namespace desktop::settings {
 // a domain are kept while another is shown, and Apply writes every domain's edits.
 //
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
-// `enum` is a column of radio buttons, and anything else is a text field. Each setting has its
-// label -- the title, range and unit the schema declares -- in a column the form's labels share,
+// `enum` is a column of radio buttons, a string with `format: "color"` is a color picker,
+// and anything else is a text field. Each setting has its label -- the title, range and unit the
+// schema declares -- in a column the form's labels share,
 // and its control beside it. Objects become headed groups, and arrays of booleans become groups of
 // checkboxes. Adding a schema property is enough to add a setting here; this file names none.
 //
@@ -553,6 +554,16 @@ private:
                             {column(id + "-options", std::move(choices))});
       group.alignTop = true;
       into.push_back(std::move(group));
+      return;
+    }
+    const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
+    const auto *format = schema ? schema->find("format") : nullptr;
+    if (field.type == "string" && format && format->isString() && format->asString() == "color") {
+      into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
+                              {colorPicker(id, title(field), field.content.bind(),
+                                           {lifetime.token(), [this] {
+                                              status = "Preview updated; not yet applied.";
+                                            }})}));
       return;
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));

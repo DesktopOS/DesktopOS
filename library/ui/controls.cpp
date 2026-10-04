@@ -127,6 +127,95 @@ Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> v
   result.action = std::move(changed);
   return result;
 }
+Element colorPicker(Id id, std::string name, Binding<std::string> value, Action changed) {
+  auto picker = label(id, name);
+  picker.role = Role::ColorPicker;
+  picker.text = value;
+  picker.action = std::move(changed);
+  picker.width = 44;
+  auto hex = field(id + "-hex", std::move(name), value, true);
+  hex.maxLength = 7;
+  hex.width = 90;
+  return row(id + "-color", {std::move(picker), std::move(hex)});
+}
+std::optional<uint32_t> parseColor(std::string_view hex) {
+  if (hex.size() != 7 || hex.front() != '#') {
+    return {};
+  }
+  uint32_t rgb = 0;
+  for (char c : hex.substr(1)) {
+    int digit = c >= '0' && c <= '9'   ? c - '0'
+                : c >= 'a' && c <= 'f' ? c - 'a' + 10
+                : c >= 'A' && c <= 'F' ? c - 'A' + 10
+                                       : -1;
+    if (digit < 0) {
+      return {};
+    }
+    rgb = (rgb << 4) | static_cast<uint32_t>(digit);
+  }
+  return rgb;
+}
+std::string formatColor(uint32_t rgb) {
+  std::string hex = "#000000";
+  constexpr char digits[] = "0123456789ABCDEF";
+  for (size_t i = 1; i < hex.size(); ++i) {
+    hex[i] = digits[(rgb >> ((6 - i) * 4)) & 15];
+  }
+  return hex;
+}
+ColorHSV ColorHSV::fromRGB(uint32_t rgb) {
+  float r = ((rgb >> 16) & 255) / 255.0f;
+  float g = ((rgb >> 8) & 255) / 255.0f;
+  float b = (rgb & 255) / 255.0f;
+  float high = std::max({r, g, b}), low = std::min({r, g, b}), delta = high - low;
+  ColorHSV color{0, high > 0 ? delta / high : 0, high};
+  if (delta > 0) {
+    float sector = high == r   ? (g - b) / delta
+                   : high == g ? (b - r) / delta + 2
+                               : (r - g) / delta + 4;
+    color.hue = sector / 6;
+    if (color.hue < 0) {
+      color.hue += 1;
+    }
+  }
+  return color;
+}
+uint32_t ColorHSV::rgb() const {
+  float h = std::clamp(hue, 0.0f, 1.0f) * 6;
+  float s = std::clamp(saturation, 0.0f, 1.0f), v = std::clamp(brightness, 0.0f, 1.0f);
+  float chroma = v * s, x = chroma * (1 - std::abs(std::fmod(h, 2.0f) - 1)), m = v - chroma;
+  float r = 0, g = 0, b = 0;
+  switch (static_cast<int>(h) % 6) {
+  case 0:
+    r = chroma;
+    g = x;
+    break;
+  case 1:
+    r = x;
+    g = chroma;
+    break;
+  case 2:
+    g = chroma;
+    b = x;
+    break;
+  case 3:
+    g = x;
+    b = chroma;
+    break;
+  case 4:
+    r = x;
+    b = chroma;
+    break;
+  case 5:
+    r = chroma;
+    b = x;
+    break;
+  }
+  auto byte = [m](float channel) {
+    return static_cast<uint32_t>(std::lround((channel + m) * 255));
+  };
+  return (byte(r) << 16) | (byte(g) << 8) | byte(b);
+}
 Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::Icon;
@@ -168,6 +257,7 @@ bool enabled(const Element &e) {
   }
   switch (e.role) {
   case Role::TextField:
+  case Role::ColorPicker:
     return e.text.valid();
   case Role::ComboBox:
     return e.text.valid() && !e.choices.empty();
@@ -222,6 +312,7 @@ float heightOf(const Node &node) {
   case Role::Button:
   case Role::Icon:
   case Role::ComboBox:
+  case Role::ColorPicker:
     return 22;
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;
@@ -564,6 +655,15 @@ bool Tree::update(Element root) {
       !dragging || !enabled(dragging->element) || dragging->element.role != Role::TextField) {
     textDrag_.clear();
   }
+  if (!colorOpened_.empty()) {
+    auto picker = find(colorOpened_);
+    if (!picker || picker->element.role != Role::ColorPicker || !enabled(picker->element) ||
+        !picker->element.text.same(colorBinding_)) {
+      closeColor();
+    } else {
+      syncColor();
+    }
+  }
   layout(width_, height_, padding_);
   return true;
 }
@@ -606,6 +706,7 @@ void Tree::revealFocus() {
 void Tree::focusWindow(bool focused) {
   active_ = focused;
   if (!focused) {
+    closeColor();
     textDrag_.clear();
     if (auto node = findMutable(focus_)) {
       node->editing.group = TextEdit::None;
@@ -655,6 +756,12 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     return false;
   }
   textDrag_.clear();
+  if (!colorOpened_.empty()) {
+    if (key != Key::Tab) {
+      return colorKey(key, control, repeat);
+    }
+    closeColor();
+  }
   if (control) {
     auto node = findMutable(focus_);
     return node && enabled(node->element) && node->element.role == Role::TextField &&
@@ -740,6 +847,9 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     // Activation runs last: its callback can replace the tree.
     activate(*findMutable(focus_));
     return true;
+  }
+  if (role == Role::ColorPicker && key == Key::Space) {
+    return !repeat && openColor(*node);
   }
   if (role == Role::Slider) {
     auto &e = node->element;
@@ -1400,9 +1510,137 @@ bool Tree::comboKey(Key key) {
   revealHighlight();
   return true;
 }
+bool Tree::openColor(Node &picker) {
+  close();
+  colorOpened_ = picker.element.id;
+  colorBinding_ = picker.element.text;
+  colorValue_.clear();
+  color_ = {};
+  colorDrag_ = ColorDrag::None;
+  syncColor();
+  hovered_ = colorOpened_;
+  return true;
+}
+bool Tree::closeColor() {
+  if (colorOpened_.empty()) {
+    return false;
+  }
+  colorOpened_.clear();
+  colorBinding_ = {};
+  colorDrag_ = ColorDrag::None;
+  hovered_.clear();
+  return true;
+}
+void Tree::syncColor() {
+  auto value = colorBinding_.get();
+  if (value != colorValue_) {
+    colorValue_ = value;
+    color_ = ColorHSV::fromRGB(parseColor(value).value_or(0));
+  }
+}
+ColorPanel Tree::colorPanel() const {
+  ColorPanel result;
+  auto picker = find(colorOpened_);
+  if (!picker || !enabled(picker->element)) {
+    return result;
+  }
+  float width = std::min(220.0f, width_), height = std::min(206.0f, height_);
+  float x = std::clamp(picker->bounds.x, 0.0f, width_ - width);
+  float below = picker->bounds.y + picker->bounds.height;
+  float y = below + height <= height_ ? below : picker->bounds.y - height;
+  y = std::clamp(y, 0.0f, height_ - height);
+  result.shown = true;
+  result.panel = {x, y, width, height};
+  float inside = std::max(0.0f, width - 16), spectrumHeight = std::max(0.0f, height - 78);
+  result.spectrum = {x + 8, y + 8, inside, spectrumHeight};
+  result.hue = {x + 8, y + 16 + spectrumHeight, inside,
+                std::clamp(height - spectrumHeight - 24, 0.0f, 16.0f)};
+  result.color = color_;
+  return result;
+}
+bool Tree::writeColor() {
+  auto picker = findMutable(colorOpened_);
+  if (!picker || !enabled(picker->element)) {
+    return closeColor();
+  }
+  auto value = formatColor(color_.rgb());
+  if (value == colorBinding_.get()) {
+    return false;
+  }
+  colorValue_ = value;
+  colorBinding_.set(std::move(value));
+  auto action = picker->element.action;
+  action.invoke();
+  return true;
+}
+bool Tree::dragColor(float x, float y) {
+  if (colorDrag_ == ColorDrag::None) {
+    return false;
+  }
+  auto panel = colorPanel();
+  auto area = colorDrag_ == ColorDrag::Hue ? panel.hue : panel.spectrum;
+  if (!panel.shown || area.width <= 0 || area.height <= 0) {
+    return false;
+  }
+  auto before = color_;
+  float along = std::clamp((x - area.x) / area.width, 0.0f, 1.0f);
+  if (colorDrag_ == ColorDrag::Hue) {
+    color_.hue = along;
+  } else {
+    color_.saturation = along;
+    color_.brightness = 1 - std::clamp((y - area.y) / area.height, 0.0f, 1.0f);
+  }
+  bool changed = before.hue != color_.hue || before.saturation != color_.saturation ||
+                 before.brightness != color_.brightness;
+  return writeColor() || changed;
+}
+bool Tree::colorKey(Key key, bool control, bool repeat) {
+  if (key == Key::Escape || key == Key::Enter || key == Key::Space) {
+    return !repeat && closeColor();
+  }
+  auto before = color_;
+  if (control && (key == Key::Left || key == Key::Right)) {
+    color_.hue = std::fmod(color_.hue + (key == Key::Left ? -1.0f : 1.0f) / 360 + 1, 1.0f);
+  } else if (!control) {
+    switch (key) {
+    case Key::Left:
+      color_.saturation = std::max(0.0f, color_.saturation - 0.01f);
+      break;
+    case Key::Right:
+      color_.saturation = std::min(1.0f, color_.saturation + 0.01f);
+      break;
+    case Key::Down:
+      color_.brightness = std::max(0.0f, color_.brightness - 0.01f);
+      break;
+    case Key::Up:
+      color_.brightness = std::min(1.0f, color_.brightness + 0.01f);
+      break;
+    default:
+      return false;
+    }
+  } else {
+    return false;
+  }
+  bool changed = before.hue != color_.hue || before.saturation != color_.saturation ||
+                 before.brightness != color_.brightness;
+  return writeColor() || changed;
+}
 bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   pointerX_ = x;
   pointerY_ = y;
+  if (!colorOpened_.empty()) {
+    auto panel = colorPanel();
+    if (panel.spectrum.contains(x, y)) {
+      colorDrag_ = ColorDrag::Spectrum;
+      dragColor(x, y);
+    } else if (panel.hue.contains(x, y)) {
+      colorDrag_ = ColorDrag::Hue;
+      dragColor(x, y);
+    } else if (!panel.panel.contains(x, y)) {
+      closeColor();
+    }
+    return true;
+  }
   // With a list open, a press on the list is chosen by its release, a press on the box closes the
   // list again, and a press anywhere else only closes it.
   if (!opened_.empty()) {
@@ -1435,6 +1673,9 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
     previous->editing.group = TextEdit::None;
   }
   focus_ = node->element.id;
+  if (node->element.role == Role::ColorPicker) {
+    return openColor(*node);
+  }
   if (node->element.role == Role::ComboBox) {
     return open(*node);
   }
@@ -1481,6 +1722,12 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   return true;
 }
 bool Tree::release(float x, float y) {
+  if (!colorOpened_.empty()) {
+    bool dragged = colorDrag_ != ColorDrag::None;
+    bool changed = dragColor(x, y);
+    colorDrag_ = ColorDrag::None;
+    return dragged || changed;
+  }
   if (!textDrag_.empty()) {
     dragText(x);
     textDrag_.clear();
@@ -1529,6 +1776,7 @@ bool Tree::cancel() {
   dropped = std::exchange(menuDrag_, false) || dropped;
   dropped = dropScroll() || dropped;
   dropped = close() || dropped;
+  dropped = closeColor() || dropped;
   if (pressed_.empty()) {
     return dropped;
   }
@@ -1537,6 +1785,14 @@ bool Tree::cancel() {
   return true;
 }
 bool Tree::hover(float x, float y) {
+  if (!colorOpened_.empty()) {
+    pointerX_ = x;
+    pointerY_ = y;
+    bool changed = dragColor(x, y);
+    auto picker = find(colorOpened_);
+    Id hovered = picker && picker->clip.contains(x, y) ? colorOpened_ : Id{};
+    return exchangeHover(std::move(hovered)) || changed;
+  }
   if (!textDrag_.empty()) {
     pointerX_ = x;
     pointerY_ = y;
@@ -1629,7 +1885,7 @@ bool Tree::unhover() {
     focus_.clear();
   }
   bool dropped = root_.element.role != Role::Menu && !listInPopup() && !pressedByKey_ &&
-                 textDrag_.empty() && cancel();
+                 textDrag_.empty() && colorDrag_ == ColorDrag::None && cancel();
   bool barChanged = !scrollPointed_.empty();
   scrollPointed_.clear();
   return exchangeHover({}) || menuChanged || dropped || barChanged;
@@ -1647,6 +1903,10 @@ bool Tree::exchangeHover(Id id) {
   return true;
 }
 bool Tree::wheel(float x, float y, float distance) {
+  if (!colorOpened_.empty()) {
+    // Dismiss before scrolling so the panel cannot drift away from its swatch.
+    return closeColor();
+  }
   // Adds the distance to what the same control was given before, and returns how many whole steps
   // of `step` units that makes, keeping the rest.
   auto steps = [this, distance](const Id &target, float step) {

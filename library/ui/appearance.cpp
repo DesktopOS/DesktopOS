@@ -1,5 +1,6 @@
 #include <settings/store.h>
 #include <ui/appearance.h>
+#include <ui/controls.h>
 
 namespace desktop::ui {
 namespace {
@@ -13,23 +14,9 @@ void color(const Store &store, const std::string &key, uint32_t &into) {
   if (!value || !value->isString()) {
     return;
   }
-  const auto &text = value->asString();
-  if (text.size() != 7 || text[0] != '#') {
-    return;
+  if (auto parsed = parseColor(value->asString())) {
+    into = *parsed;
   }
-  uint32_t parsed = 0;
-  for (size_t i = 1; i < text.size(); ++i) {
-    char c = text[i];
-    uint32_t digit = c >= '0' && c <= '9'   ? c - '0'
-                     : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                     : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                                            : 16;
-    if (digit == 16) {
-      return;
-    }
-    parsed = parsed << 4 | digit;
-  }
-  into = parsed;
 }
 
 void font(const Store &store, const std::string &key, Font &into) {

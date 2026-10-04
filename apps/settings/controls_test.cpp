@@ -339,7 +339,8 @@ const char *kExampleSchema = R"json(
     "rotation": {"type": "integer", "title": "Rotation", "enum": [0, 90, 180, 270], "default": 0},
     "flags": {"type": "array", "title": "Flags", "minItems": 8, "maxItems": 8,
               "items": {"type": "boolean"},
-              "default": [true, true, true, false, false, false, false, false]}
+              "default": [true, true, true, false, false, false, false, false]},
+    "color": {"type": "string", "format": "color", "title": "Accent", "default": "#123456"}
   }
 }
 )json";
@@ -413,6 +414,142 @@ std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
   check(registry->load(diagnostics) && diagnostics.empty(), "the form test schema tree loaded");
   return registry;
 }
+void colorPicker() {
+  for (uint32_t rgb :
+       {0u, 0xffffffu, 0xff0000u, 0x00ff00u, 0x0000ffu, 0x808080u, 0x123456u, 0xa5f013u}) {
+    check(ui::ColorHSV::fromRGB(rgb).rgb() == rgb && ui::parseColor(ui::formatColor(rgb)) == rgb,
+          "color conversion round-trips RGB bytes");
+  }
+  check(ui::parseColor("#aAbBcC") == 0xaabbcc && !ui::parseColor("#fff") &&
+            !ui::parseColor("123456") && !ui::parseColor("#GG0000") && !ui::parseColor("#12345678"),
+        "colors accept six hex digits and reject malformed or alpha values");
+  ui::Lifetime owner;
+  ui::State<std::string> value("#FF0000");
+  ui::Tree tree;
+  int changes = 0;
+  bool available = true;
+  auto view = [&] {
+    auto picker = ui::colorPicker(
+        "color", "Color", value.bind(),
+        {owner.token(), [&] {
+           ++changes;
+           check(bool(ui::parseColor(value.get())),
+                 "picker writes a valid color before its action");
+           tree.update(ui::column("root", {ui::colorPicker("color", "Color", value.bind())}));
+         }});
+    // Disabling the swatch is independent of the row and its separately editable hex field.
+    picker.children.front().enabled = available;
+    return ui::column("root", {std::move(picker)});
+  };
+  tree.update(view());
+  tree.layout(320, 260);
+  check(tree.key(ui::Key::Tab) && tree.focus() == "color" && tree.key(ui::Key::Space),
+        "Tab and Space open the color panel");
+  check(!tree.key(ui::Key::Space, false, true) && tree.colorPanel().shown,
+        "a repeating open key leaves the panel open");
+  auto panel = tree.colorPanel();
+  check(panel.panel.x >= 0 && panel.panel.y >= 0 && panel.panel.x + panel.panel.width <= 320 &&
+            panel.panel.y + panel.panel.height <= 260,
+        "color panel stays inside its window");
+  tree.press(panel.hue.x + panel.hue.width / 2, panel.hue.y + 2);
+  check(value.get() == "#00FFFF" && changes == 1 && tree.colorPanel().shown,
+        "hue selection writes the binding and permits a callback to rebuild the tree");
+  tree.release(panel.hue.x + panel.hue.width / 2, panel.hue.y + 2);
+  tree.update(view());
+  tree.press(panel.spectrum.x + panel.spectrum.width - 1, panel.spectrum.y + 20);
+  tree.hover(panel.spectrum.x + panel.spectrum.width + 200, panel.spectrum.y + 1000);
+  check(value.get() == "#000000", "a spectrum drag clamps outside the panel");
+  tree.update(view());
+  // Hue stays meaningful at zero brightness, where RGB alone cannot recover it.
+  check(tree.colorPanel().color.hue == 0.5f && tree.colorPanel().color.saturation == 1,
+        "declaration updates retain hue and saturation at black");
+  tree.unhover();
+  check(tree.colorPanel().shown, "leaving the window keeps an active color drag");
+  tree.release(panel.spectrum.x + panel.spectrum.width + 20, panel.spectrum.y - 20);
+  check(value.get() == "#00FFFF", "release applies the final clamped drag position");
+  auto released = value.get();
+  tree.hover(panel.spectrum.x, panel.spectrum.y);
+  check(value.get() == released, "pointer motion after release does not edit a color");
+  check(tree.key(ui::Key::Left) && value.get() != released, "arrows adjust saturation");
+  auto hue = tree.colorPanel().color.hue;
+  check(tree.key(ui::Key::Right, false, false, true) && tree.colorPanel().color.hue != hue,
+        "Control arrows adjust hue");
+  tree.key(ui::Key::Tab);
+  check(!tree.colorPanel().shown && tree.focus() == "color-hex",
+        "Tab dismisses the panel and reaches its hex field");
+  tree.key(ui::Key::SelectAll);
+  check(tree.text("#abcdef") && value.get() == "#abcdef" && !tree.text("0"),
+        "the shared hex field accepts direct input and enforces seven bytes");
+  tree.update(view());
+  auto swatch = tree.find("color")->bounds;
+  tree.press(swatch.x + 2, swatch.y + 2);
+  check(tree.colorPanel().color.rgb() == 0xabcdef, "opening resynchronizes from edited hex");
+  tree.key(ui::Key::Escape);
+  check(!tree.colorPanel().shown && value.get() == "#abcdef", "Escape keeps the chosen color");
+  tree.key(ui::Key::Space);
+  value.set("#00FF00");
+  tree.update(view());
+  check(tree.colorPanel().color.rgb() == 0x00ff00, "external binding changes update an open panel");
+  tree.focusWindow(false);
+  check(!tree.colorPanel().shown, "window focus loss dismisses the color panel");
+  tree.focusWindow(true);
+  tree.key(ui::Key::Space);
+  available = false;
+  tree.update(view());
+  check(!tree.colorPanel().shown && tree.focus().empty(),
+        "disabling the swatch drops panel and focus");
+  available = true;
+  tree.update(view());
+  tree.press(swatch.x + 2, swatch.y + 2);
+  tree.press(319, 259);
+  check(!tree.colorPanel().shown, "an outside press dismisses the panel");
+  tree.press(swatch.x + 2, swatch.y + 2);
+  ui::State<std::string> other("#112233");
+  tree.update(ui::colorPicker("color", "Color", other.bind()));
+  check(!tree.colorPanel().shown, "replacing the binding dismisses its panel");
+  tree.press(swatch.x + 2, swatch.y + 2);
+  check(tree.cancel() && !tree.colorPanel().shown, "input reset cancels color interaction");
+  {
+    ui::State<std::string> transient("#000000");
+    tree.update(ui::colorPicker("expired", "Expired", transient.bind()));
+  }
+  check(!ui::enabled(tree.find("expired")->element),
+        "an expired color binding disables its swatch");
+
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  Form form;
+  form.build(*registry);
+  form.select("apps.example");
+  tree.update(form.view());
+  tree.layout(400, 660);
+  const auto *control = tree.find("apps.example.color");
+  auto *field = form.field("apps.example.color");
+  check(control && field && control->element.role == ui::Role::ColorPicker,
+        "a schema color string produces a picker");
+  if (control && field) {
+    auto bounds = control->bounds;
+    tree.press(bounds.x + 2, bounds.y + 2);
+    panel = tree.colorPanel();
+    tree.press(panel.spectrum.x, panel.spectrum.y);
+    tree.release(panel.spectrum.x, panel.spectrum.y);
+    check(field->content.get() == "#FFFFFF" && form.status == "Preview updated; not yet applied.",
+          "Settings picker edits the form's preview binding");
+    Diagnostic error;
+    check(form.apply(*registry, error) &&
+              registry->get("apps.example.color")->asString() == "#FFFFFF",
+          "Apply persists a picked color through schema validation");
+    field->content.set("#XYZ123");
+    check(!form.apply(*registry, error) && error.path == "apps.example.color",
+          "invalid direct hex input is rejected by Apply");
+    form.restoreDefaults();
+    tree.update(form.view());
+    check(field->content.get() == "#123456" && tree.colorPanel().color.rgb() == 0x123456,
+          "Restore defaults updates the shared color binding and open panel");
+  }
+  removeTree(root);
+}
+
 void controls() {
   const auto root = scratchRoot();
   auto registry = scratchRegistry(root);
@@ -949,6 +1086,63 @@ void raster(const std::vector<unsigned char> &regular, const std::vector<unsigne
     }
   }
   removeTree(root);
+}
+
+void colorPainting(const std::vector<unsigned char> &regular,
+                   const std::vector<unsigned char> &bold, const char *output) {
+  for (uint32_t scale : {120u, 150u, 240u}) {
+    for (uint32_t width : {1u, 100u, 320u}) {
+      constexpr uint32_t height = 280;
+      uint32_t pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
+      std::vector<uint32_t> pixels(size_t(pw) * ph + 32, 0x12abcdef);
+      auto target = drawing::wrapRaster({pixels.data() + 16, pw, ph, pw * 4});
+      ui::State<std::string> value("#3A6EA5");
+      ui::Tree tree;
+      tree.update(ui::column("root", {ui::label("title", "Choose a color", ui::LabelStyle::Heading),
+                                      ui::colorPicker("color", "Color", value.bind())}));
+      tree.layout(width, height);
+      tree.key(ui::Key::Tab);
+      tree.key(ui::Key::Space);
+      sk_sp<SkPicture> picture;
+      {
+        auto faces = ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()},
+                                     12, scale);
+        check(bool(target) && bool(faces), "color picker drawing resources opened");
+        if (!target || !faces) {
+          return;
+        }
+        check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{}),
+              "color picker and panel paint at narrow and scaled sizes");
+        SkPictureRecorder recorder;
+        ui::paint(*recorder.beginRecording(pw, ph), tree, *faces, controlPictures(), ui::Colors{});
+        picture = recorder.finishRecordingAsPicture();
+      }
+      auto expected = pixels;
+      target->getCanvas()->clear(0);
+      target->getCanvas()->drawPicture(picture);
+      check(pixels == expected, "color picker gradients and labels survive recorded playback");
+      bool intact = true;
+      for (size_t i = 0; i < 16; ++i) {
+        intact &= pixels[i] == 0x12abcdef && pixels[pixels.size() - 1 - i] == 0x12abcdef;
+      }
+      check(intact, "color panel preserves raster guards");
+      if (output && scale == 120 && width == 320) {
+        auto path = std::string(output) + ".color.ppm";
+        auto file = std::fopen(path.c_str(), "wb");
+        check(bool(file), "color preview opened");
+        if (file) {
+          std::fprintf(file, "P6\n%u %u\n255\n", pw, ph);
+          for (size_t i = 16; i < pixels.size() - 16; ++i) {
+            unsigned char rgb[] = {static_cast<unsigned char>(pixels[i] >> 16),
+                                   static_cast<unsigned char>(pixels[i] >> 8),
+                                   static_cast<unsigned char>(pixels[i])};
+            std::fwrite(rgb, 1, 3, file);
+          }
+          std::fclose(file);
+        }
+      }
+    }
+  }
 }
 
 void fixedFooter() {
@@ -1662,6 +1856,7 @@ int tests(const char *output) {
   choices();
   menus();
   popupLists();
+  colorPicker();
   controls();
   fixedFooter();
   cursors();
@@ -1677,6 +1872,7 @@ int tests(const char *output) {
     icons(regular, bold);
     outlines(regular, bold);
     choicePainting(regular, bold);
+    colorPainting(regular, bold, output);
     raster(regular, bold, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);

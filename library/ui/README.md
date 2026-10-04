@@ -8,7 +8,8 @@
 ## State and identity
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
-checkboxes, radio buttons, combo boxes, sliders and menus using typed C++ builders.
+checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using typed
+C++ builders.
 Every element has a nonempty ID unique within the tree. Menus are roots; menu items
 and separators belong directly to them.
 `Tree::update` rejects duplicate IDs, duplicate radio choices within a shared binding,
@@ -195,6 +196,33 @@ minimum and maximum; Space does nothing. The wheel over it moves a step a detent
 runs after each change, however it was made. It is as tall as it declares, 100 units
 by default.
 
+### Color picking
+
+`ui::colorPicker` builds a compact swatch and an ordinary hex field sharing one string
+binding. It edits opaque colors written as `#RRGGBB`; both cases of hex digits are
+accepted, and picker gestures write uppercase. The swatch uses the supplied ID, the
+field adds `-hex`, and their row adds `-color`, so those IDs must also be unique.
+
+Pressing the swatch or Space on its keyboard focus opens a panel over the window's
+controls. Drag the hue strip to choose a hue, and the spectrum to choose saturation
+horizontally and brightness vertically. Drags clamp at the edges and continue outside
+the panel and window until release. Arrows adjust saturation and brightness by .01;
+Ctrl+Left/Right moves hue by one degree. Hue and saturation remain selected at black
+through matching declaration updates. A changed external binding resynchronizes the
+panel; replacing its binding, removing or disabling its swatch dismisses it.
+
+Enter, Space, Escape, an outside press, window focus loss and input reset dismiss the
+panel, retaining edits. Tab dismisses it and advances to the hex field. Wheel input
+dismisses it without scrolling. The panel fits within the client window; it does not
+use the combo box's anchored popup host, and small windows clip the panel's help.
+
+Picker gestures write the binding before the optional guarded change action runs;
+changing hue at black only moves the marker until brightness changes. Direct hex
+editing uses the ordinary [text editing](#text-editing) contract, including clipboard
+and undo, and does not invoke the picker's action. An incomplete or invalid hex value
+shows a question mark on the swatch; opening it starts from black. The caller owns
+validation of direct edits before saving, as Settings does through its schema.
+
 ## Icons and alignment
 
 `Icon` is a single role with a glyph, since every picture behaves the same way: a
@@ -328,7 +356,8 @@ provide cross-thread posting or a worker pool.
 checks for bindings, owner cancellation, identity, focus, hover, editing, scrolling
 and raster clipping at narrow widths and multiple scales. Recorded pictures are
 replayed after destroying the font face and glyph cache and compared with direct
-painting. The host executable also accepts a PPM output path for visual inspection.
+painting. The host executable also accepts a PPM output path for visual inspection,
+with a color panel preview at `<path>.color.ppm`.
 
 The target window tests exercise Settings through the window RPC path: input
 queue recovery, bound editing, focus through resize, idle frame counts, normal

@@ -87,6 +87,7 @@ enum class Role {
   RadioButton,
   Icon,
   ComboBox,
+  ColorPicker,
   Slider,
   Menu,
   MenuItem,
@@ -222,6 +223,22 @@ Export Element radioButton(Id id, std::string name, std::string choice, Binding<
 Export Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
                         Action changed = {});
 
+// A compact swatch and hex field sharing a #RRGGBB binding. The swatch opens an inline HSV
+// panel confined to the window. The picker has `id`, its field `id + "-hex"`, and the row
+// `id + "-color"`. Picker gestures write uppercase hex before invoking changed; direct hex
+// editing uses the ordinary text-field contract. Alpha is not supported.
+Export Element colorPicker(Id id, std::string name, Binding<std::string> value,
+                           Action changed = {});
+
+// Opaque RGB expressed as hue (0..1), saturation (0..1) and brightness (0..1).
+struct Export ColorHSV {
+  float hue = 0, saturation = 0, brightness = 0;
+  static ColorHSV fromRGB(uint32_t rgb);
+  uint32_t rgb() const;
+};
+Export std::optional<uint32_t> parseColor(std::string_view hex);
+Export std::string formatColor(uint32_t rgb);
+
 // A vertical trackbar: a thumb on a channel, `maximum` at the top and `minimum` at the bottom, in
 // whole steps of `step`. `changed` runs after the value changes, from any of the ways Tree lets it
 // be moved. `name` describes it but is not drawn. As tall as `Element::height`, 100 by default; the
@@ -347,6 +364,12 @@ struct DropDown {
     return {list.x + 1, top, width, height};
   }
 };
+struct ColorPanel {
+  bool shown = false;
+  Rect panel, spectrum, hue;
+  ColorHSV color;
+};
+
 enum class Key {
   Tab,
   Enter,
@@ -437,6 +460,12 @@ public:
   bool unhover();
   const Id &hovered() const { return hovered_; }
 
+  // An inline color panel. Space or a pointer press opens it; Escape, Enter and Space close
+  // it, retaining edits. Arrows move saturation/brightness by .01; Ctrl+Left/Right changes hue
+  // by one degree. Tab closes it and advances focus. Focus/input loss dismiss it.
+  const Id &colorOpened() const { return colorOpened_; }
+  ColorPanel colorPanel() const;
+
   // A combo box's list. A press on the box opens it or closes it again, and while it is open the
   // pointer highlights a row and a release on a row chooses it; a press elsewhere closes it. Up,
   // Down, Page Up, Page Down, Home and End move the highlight, Enter or Space chooses it, and
@@ -496,6 +525,12 @@ private:
   bool textKey(Node &node, Key key, bool shift, bool control);
   bool dragText(float x);
   bool slide(Node &slider, float value);
+  bool openColor(Node &picker);
+  bool closeColor();
+  void syncColor();
+  bool writeColor();
+  bool dragColor(float x, float y);
+  bool colorKey(Key key, bool control, bool repeat);
   void revealFocus();
   bool pressBar(float x, float y);
   bool pressListBar(float x, float y);
@@ -519,6 +554,12 @@ private:
   Id pressed_;
   bool pressedByKey_ = false;
   bool menuDrag_ = false;
+  Id colorOpened_;
+  Binding<std::string> colorBinding_;
+  std::string colorValue_;
+  ColorHSV color_;
+  enum class ColorDrag { None, Spectrum, Hue };
+  ColorDrag colorDrag_ = ColorDrag::None;
   Id opened_;
   size_t highlight_ = 0;
   Rect listArea_;
