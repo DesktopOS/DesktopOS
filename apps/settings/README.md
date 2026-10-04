@@ -12,7 +12,7 @@ another shows its settings instead. The schema chooses each control:
 |---|---|
 | anything under `"readOnly": true` | a label showing the value |
 | `"type": "boolean"` | checkbox |
-| a property with `enum` | a button per choice, the current one disabled |
+| a property with `enum` | a column of radio buttons bound to the selected value |
 | `"type": "object"` | a heading, and the properties below it |
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
@@ -22,8 +22,9 @@ footer: Restore defaults on the left, Apply on the right, followed by status and
 help. Object and array headings use bold text and extra space around their rows. The viewport
 grows with the window; arrays retain their own bounded scrolling inside it.
 
-Each setting is one line: its label, then its control. The labels share a column as
-wide as the domain's widest, so the controls line up, and a check box sits in the
+Each setting has its label, then its control; radio choices form a column whose
+caption aligns with the first option. The labels share a column as wide as the
+domain's widest, so the controls line up, and a check box sits in the
 control column with its title after it. A label is the schema's `title` followed by
 any `minimum`, `maximum` and `x-ui-unit` it declares, so the range is visible before
 it is enforced. Adding
@@ -55,11 +56,15 @@ the same domains, with fully-qualified keys: `Settings get system.display.scale`
 and likewise `Settings set`, `Settings reset`, `Settings describe` and
 `Settings list`.
 
-Use Tab/Shift+Tab to move focus, Space to toggle a checkbox, and Enter or Space to
-activate a button. Apply is the default button, so Enter anywhere but on another
-button applies the form. Text fields accept printable ASCII and support arrow keys,
-Home/End, Backspace and Delete. Wheel or Up/Down/Page Up/Page Down scroll the list;
-Tab also brings focused controls into the settings viewport. In a short window the settings
+Use Tab/Shift+Tab to move focus, Space to toggle a checkbox or select a radio, and
+arrows to select within a radio group. Each group has one Tab stop. Enter or Space
+activates a push button. See
+[choice controls](../../library/ui/README.md#checkboxes-and-radio-groups). Apply is
+the default button, so Enter anywhere but on another button applies the form. Text
+fields use the [native editing contract](../../library/ui/README.md#text-editing).
+Wheel and Page Up/Page Down scroll the list; Up/Down scroll when focus is outside
+a radio group or combo box. Tab also brings focused controls into the settings
+viewport. In a short window the settings
 body scrolls while the selector and footer stay visible, provided the window has room for their
 fixed heights. The scroll bar's arrows, channel and thumb work with the pointer. Labels clip
 rather than wrap, including status and help text in narrow windows.

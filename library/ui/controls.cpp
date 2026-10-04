@@ -89,10 +89,32 @@ float menuWidth(const Element &menu, const std::function<float(std::string_view)
   }
   return std::ceil(width) + MenuMetrics::kGutter + 8 + 2 * MenuMetrics::kInset;
 }
-Element checkbox(Id id, std::string name, Binding<bool> value) {
+Element checkbox(Id id, std::string name, Binding<bool> value, Action changed) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::Checkbox;
   result.checked = std::move(value);
+  result.action = std::move(changed);
+  return result;
+}
+Element checkbox(Id id, std::string name, Binding<CheckState> value, Action changed) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::Checkbox;
+  result.checkState = std::move(value);
+  result.action = std::move(changed);
+  return result;
+}
+CheckState checkboxState(const Element &element) {
+  return element.checkState.valid() ? element.checkState.get()
+         : element.checked.get()    ? CheckState::On
+                                    : CheckState::Off;
+}
+Element radioButton(Id id, std::string name, std::string choice, Binding<std::string> value,
+                    Action changed) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::RadioButton;
+  result.choice = std::move(choice);
+  result.text = std::move(value);
+  result.action = std::move(changed);
   return result;
 }
 Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
@@ -150,7 +172,9 @@ bool enabled(const Element &e) {
   case Role::ComboBox:
     return e.text.valid() && !e.choices.empty();
   case Role::Checkbox:
-    return e.checked.valid();
+    return e.checked.valid() || e.checkState.valid();
+  case Role::RadioButton:
+    return e.text.valid();
   case Role::Button:
   case Role::MenuItem:
   case Role::Icon:
@@ -180,8 +204,8 @@ template <typename F> void visit(Node &node, F &&fn) {
     visit(child, fn);
   }
 }
-// Preferred heights from the style: controls 22, labels/check rows 18, and a captioned field's
-// label, gap and field. Labels may reserve extra height for section spacing.
+// Preferred heights from the style: controls 22, labels/check/radio rows 18, and a captioned
+// field's label, gap and field. Labels may reserve extra height for section spacing.
 float heightOf(const Node &node) {
   switch (node.element.role) {
   case Role::Separator:
@@ -191,6 +215,7 @@ float heightOf(const Node &node) {
   case Role::Label:
     return node.element.height > 0 ? node.element.height : 18;
   case Role::Checkbox:
+  case Role::RadioButton:
     return 18;
   case Role::TextField:
     return node.element.compact ? 22 : 18 + kGap + 22;
@@ -220,13 +245,18 @@ float heightOf(const Node &node) {
   }
   return 0;
 }
-// A control's own width when it declares none, and at least 72: a button's label with 8 either
-// side, or a combo box's widest choice with room for its text inset, its drop button and its ring.
+// A control's own width when it declares none: a check/radio indicator and label, a button's
+// label with 8 either side, or a combo box's widest choice with room for its text inset, its
+// drop button and its ring.
+// Buttons and combo boxes have a minimum of 72.
 // Zero for other controls, and when there is nothing to measure with, which leaves them taking the
 // width they are given.
 float natural(const Element &element, const Measure &measure) {
   if (element.width != 0 || !measure) {
     return 0;
+  }
+  if (element.role == Role::Checkbox || element.role == Role::RadioButton) {
+    return std::ceil(measure(element.label)) + 22; // Leave room for the label focus rule.
   }
   if (element.role == Role::Button) {
     return std::max(72.0f, std::ceil(measure(element.label)) + 16);
@@ -270,7 +300,9 @@ void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
     for (auto &child : node.children) {
       float own = declared(child);
       float width = own ? own * (fixed > available ? available / fixed : 1) : share;
-      arrange(child, {x, bounds.y, width, bounds.height}, node.clip, measure);
+      float height =
+          node.element.alignTop ? std::min(heightOf(child), bounds.height) : bounds.height;
+      arrange(child, {x, bounds.y, width, height}, node.clip, measure);
       x += width + gap;
     }
     node.offset = 0;
@@ -347,12 +379,40 @@ Node *hit(Node &node, float x, float y, bool scrolling) {
              ? &node
              : nullptr;
 }
+std::vector<Node *> radioGroup(Node &root, const Element &element) {
+  std::vector<Node *> members;
+  visit(root, [&](Node &node) {
+    if (node.element.role == Role::RadioButton && enabled(node.element) &&
+        node.element.text.same(element.text)) {
+      members.push_back(&node);
+    }
+  });
+  return members;
+}
+Node *radioStop(const std::vector<Node *> &members) {
+  for (auto member : members) {
+    if (member->element.choice == member->element.text.get()) {
+      return member;
+    }
+  }
+  return members.empty() ? nullptr : members.front();
+}
 // What pressing Space on a control, or releasing the pointer on it, does. The action is copied
 // before it runs, since it may replace the tree and the node with it.
 void activate(Node &node) {
   auto action = node.element.action;
   if (node.element.role == Role::Checkbox) {
-    node.element.checked.set(!node.element.checked.get());
+    if (node.element.checkState.valid()) {
+      node.element.checkState.set(checkboxState(node.element) == CheckState::On ? CheckState::Off
+                                                                                : CheckState::On);
+    } else {
+      node.element.checked.set(!node.element.checked.get());
+    }
+  } else if (node.element.role == Role::RadioButton) {
+    if (node.element.text.get() == node.element.choice) {
+      return;
+    }
+    node.element.text.set(node.element.choice);
   }
   action.invoke();
 }
@@ -400,10 +460,22 @@ bool Tree::update(Element root) {
     return false;
   }
   std::unordered_set<Id> ids;
+  std::vector<const Element *> radios;
   auto validate = [&](auto &&self, const Element &e) -> bool {
     if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0 ||
         !std::isfinite(e.width) || e.width < 0 || !std::isfinite(e.gap) || e.gap < 0) {
       return false;
+    }
+    if (e.role == Role::Checkbox && e.checked.valid() && e.checkState.valid()) {
+      return false;
+    }
+    if (e.role == Role::RadioButton) {
+      for (auto other : radios) {
+        if (e.text.same(other->text) && e.choice == other->choice) {
+          return false;
+        }
+      }
+      radios.push_back(&e);
     }
     if (!e.children.empty() && e.role != Role::Row && e.role != Role::Column &&
         e.role != Role::Scroll && e.role != Role::Menu) {
@@ -612,14 +684,29 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   if (key == Key::Tab) {
     std::vector<Id> order;
     visit(root_, [&](Node &n) {
-      if (enabled(n.element)) {
+      if (!enabled(n.element)) {
+        return;
+      }
+      if (n.element.role == Role::RadioButton) {
+        auto members = radioGroup(root_, n.element);
+        if (members.front() == &n) {
+          order.push_back(radioStop(members)->element.id);
+        }
+      } else {
         order.push_back(n.element.id);
       }
     });
     if (order.empty()) {
       return false;
     }
-    auto found = std::find(order.begin(), order.end(), focus_);
+    auto current = focus_;
+    if (auto focused = findMutable(focus_); focused && focused->element.role == Role::RadioButton) {
+      auto stop = radioStop(radioGroup(root_, focused->element));
+      if (stop) {
+        current = stop->element.id;
+      }
+    }
+    auto found = std::find(order.begin(), order.end(), current);
     size_t index =
         found == order.end()
             ? (shift ? order.size() - 1 : 0)
@@ -641,6 +728,19 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     return false;
   }
   auto role = node->element.role;
+  if (role == Role::RadioButton &&
+      (key == Key::Left || key == Key::Right || key == Key::Up || key == Key::Down)) {
+    auto members = radioGroup(root_, node->element);
+    auto found = std::find(members.begin(), members.end(), node);
+    bool previous = key == Key::Left || key == Key::Up;
+    auto index =
+        (size_t(found - members.begin()) + (previous ? members.size() - 1 : 1)) % members.size();
+    focus_ = members[index]->element.id;
+    revealFocus();
+    // Activation runs last: its callback can replace the tree.
+    activate(*findMutable(focus_));
+    return true;
+  }
   if (role == Role::Slider) {
     auto &e = node->element;
     auto value = e.number.get();

@@ -543,13 +543,14 @@ void removeSettingsTree(const std::string &root) {
 
 settings::Registry settingsRegistry(const std::string &root, bool &ready) {
   // A fixture rather than a real domain: what these tests drive is the window -- input, focus,
-  // presentation and shutdown -- and all they need from settings is a text field to type into.
+  // presentation and shutdown -- using a text field, checkbox and radio group.
   ready = writeFile(root + "/System/Apps/Example.json", R"json(
     {
       "type": "object",
       "properties": {
         "name": {"type": "string", "default": "My Desktop"},
-        "enabled": {"type": "boolean", "default": true}
+        "enabled": {"type": "boolean", "default": true},
+        "rotation": {"type": "integer", "enum": [0, 90, 180, 270], "default": 0}
       }
     }
   )json");
@@ -659,6 +660,39 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   event.code = static_cast<uint16_t>(::Key::LEFT_CONTROL);
   event.action = static_cast<uint8_t>(::KeyAction::RELEASE);
   test.service.post(event);
+  event.code = static_cast<uint16_t>(::Key::TAB);
+  event.action = static_cast<uint8_t>(::KeyAction::PRESS);
+  test.service.post(event);
+  auto *enabled = application.form.field("apps.example.enabled");
+  bool before = enabled->flag.get();
+  event.code = static_cast<uint16_t>(::Key::SPACE);
+  test.service.post(event);
+  event.action = static_cast<uint8_t>(::KeyAction::RELEASE);
+  test.service.post(event);
+  test.check(co_await eventually(test, [&] { return enabled->flag.get() != before; }),
+             "Settings checkbox toggles through the physical keyboard adapter");
+  event.code = static_cast<uint16_t>(::Key::TAB);
+  event.action = static_cast<uint8_t>(::KeyAction::PRESS);
+  test.service.post(event);
+  event.code = static_cast<uint16_t>(::Key::RIGHT);
+  test.service.post(event);
+  test.check(
+      co_await eventually(
+          test,
+          [&] { return application.form.field("apps.example.rotation")->content.get() == "90"; }),
+      "Settings radio group arrows select the next choice through physical input");
+  auto nameBox = application.tree.find("apps.example.name")->bounds;
+  event.kind = compositor::Input::kButton;
+  event.code = static_cast<uint16_t>(::Button::LEFT);
+  event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
+  event.x = nameBox.x + 4;
+  event.y = nameBox.y + nameBox.height / 2;
+  test.service.post(event);
+  event.action = static_cast<uint8_t>(::ButtonAction::RELEASE);
+  test.service.post(event);
+  test.check(
+      co_await eventually(test, [&] { return application.tree.focus() == "apps.example.name"; }),
+      "Settings returns focus to the field after operating choice controls");
   frames = application.frames;
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,

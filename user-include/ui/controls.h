@@ -84,6 +84,7 @@ enum class Role {
   TextField,
   Button,
   Checkbox,
+  RadioButton,
   Icon,
   ComboBox,
   Slider,
@@ -91,6 +92,7 @@ enum class Role {
   MenuItem,
   Separator
 };
+enum class CheckState { Off, On, Mixed };
 enum class MenuMark { None, Check, Radio };
 struct MenuMetrics {
   static constexpr float kInset = 3;
@@ -139,6 +141,9 @@ struct Element {
   // A row whose first child is a label, aligned with the other such rows in its column: every
   // aligned row's label takes the width of the widest of them. See labelled().
   bool aligned = false;
+  // A row can keep its children at their preferred heights, aligned at the top, when one
+  // contains several rows (such as a column of radio options).
+  bool alignTop = false;
   // In a column, share the height left after its fixed children and gaps. Scroll content does
   // not expand; it keeps its natural height and scrolls when necessary.
   bool expand = false;
@@ -160,6 +165,8 @@ struct Element {
   size_t maxLength = 4096;
   Binding<std::string> text;
   Binding<bool> checked;
+  Binding<CheckState> checkState; // Alternative to checked for a mixed-state checkbox.
+  std::string choice;             // A radio button selects this value in its shared text binding.
   Action action;
   std::vector<Element> children;
 
@@ -197,7 +204,17 @@ Export Element separator(Id id);
 // Preferred popup dimensions, including its border/inset, from the declared rows and text measure.
 Export float menuHeight(const Element &menu);
 Export float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure);
-Export Element checkbox(Id id, std::string name, Binding<bool> value);
+// Checkboxes toggle on release and invoke changed after writing the binding. A mixed checkbox
+// becomes On when activated; subsequent activations toggle On/Off.
+Export Element checkbox(Id id, std::string name, Binding<bool> value, Action changed = {});
+Export Element checkbox(Id id, std::string name, Binding<CheckState> value, Action changed = {});
+Export CheckState checkboxState(const Element &element);
+// Radio buttons with the same binding form one group, in declaration order. Choices must be
+// unique within a group. Activation selects choice, never deselects, and invokes changed only
+// when the value changes. Tab visits the selected enabled member (or first enabled member);
+// arrows wrap through enabled members and select immediately, Space selects on release.
+Export Element radioButton(Id id, std::string name, std::string choice, Binding<std::string> value,
+                           Action changed = {});
 
 // A drop-down list: a field showing `value`, which is one of `choices`, and a button that drops the
 // list below it to choose another. `changed` runs after a choice changes the value, whether from
@@ -361,11 +378,12 @@ public:
   // whose declared width is zero is as wide as its label plus 8 either side, and at least 72,
   // instead of taking the remaining width. Laid out again on the next layout().
   void measure(std::function<float(std::string_view)> width) { measure_ = std::move(width); }
-  // A key press on the focused control. Space holds a button, checkbox or icon, which the matching
-  // keyUp activates, as Windows does. On a slider, Up and Right move a step up and Down and Left a
-  // step down, Page Up and Page Down a page, and Home and End go to the minimum and maximum. Enter
-  // activates, at once, the push button entered() names; with none it is left to the caller, which
-  // is how a field without a default button can still submit. Any other key drops a Space hold.
+  // A key press on the focused control. Space holds a button, checkbox, radio button or icon, which
+  // the matching keyUp activates, as Windows does. On a slider, Up and Right move a step up and
+  // Down and Left a step down, Page Up and Page Down a page, and Home and End go to the minimum and
+  // maximum. Enter activates, at once, the push button entered() names; with none it is left to the
+  // caller, which is how a field without a default button can still submit. Any other key drops a
+  // Space hold.
   bool key(Key key, bool shift = false, bool repeat = false, bool control = false);
   bool keyUp(Key key);
   bool text(std::string value);

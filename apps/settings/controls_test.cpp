@@ -119,6 +119,102 @@ void editing() {
         "inactive fields reject editing and clipboard capture");
 }
 
+void choices() {
+  ui::Lifetime owner;
+  ui::State<std::string> value("second"), other("second");
+  ui::State<bool> flag(false);
+  ui::State<ui::CheckState> mixed(ui::CheckState::Mixed);
+  ui::Tree tree;
+  int changes = 0, toggles = 0;
+  auto changed =
+      ui::Action{owner.token(), [&] {
+                   ++changes;
+                   tree.update(ui::column(
+                       "root", {ui::radioButton("first", "First", "first", value.bind()),
+                                ui::radioButton("second", "Second", "second", value.bind())}));
+                 }};
+  auto view = [&] {
+    auto disabled = ui::radioButton("disabled", "Disabled", "disabled", value.bind());
+    disabled.enabled = false;
+    return ui::column(
+        "root",
+        {ui::checkbox("before", "Before", flag.bind(), {owner.token(), [&] { ++toggles; }}),
+         ui::column("options",
+                    {ui::radioButton("first", "First", "first", value.bind()), std::move(disabled),
+                     ui::radioButton("second", "Second", "second", value.bind())}),
+         ui::radioButton("other", "Other", "second", other.bind()),
+         ui::checkbox("mixed", "Mixed", mixed.bind())});
+  };
+  tree.update(view());
+  tree.layout(200, 160);
+  tree.key(ui::Key::Tab);
+  check(tree.focus() == "before", "Tab visits an independent checkbox");
+  tree.key(ui::Key::Space);
+  check(!flag.get() && toggles == 0, "checkbox press does not change its binding");
+  tree.keyUp(ui::Key::Space);
+  check(flag.get() && toggles == 1, "checkbox change callback follows the binding update");
+  tree.key(ui::Key::Tab);
+  check(tree.focus() == "second", "Tab enters the selected radio group member");
+  tree.key(ui::Key::Right);
+  check(tree.focus() == "first" && value.get() == "first",
+        "radio arrows wrap and skip disabled choices");
+  tree.key(ui::Key::Down);
+  check(tree.focus() == "second" && value.get() == "second",
+        "Down selects the next enabled choice");
+  tree.key(ui::Key::Tab);
+  check(tree.focus() == "other" && other.get() == "second",
+        "a different binding is a separate radio group");
+  tree.key(ui::Key::Tab, true);
+  check(tree.focus() == "second", "Shift Tab enters the previous group's selected member");
+  auto first = tree.find("first")->bounds;
+  click(tree, first.x + 25, first.y + 8);
+  check(value.get() == "first", "clicking a radio label selects its shared value");
+  tree.key(ui::Key::Space);
+  tree.keyUp(ui::Key::Space);
+  check(value.get() == "first", "Space does not deselect a selected radio");
+  value.set("absent");
+  tree.update(view());
+  click(tree, first.x + 25, first.y + 8);
+  tree.key(ui::Key::Tab);
+  check(tree.focus() == "other", "Tab leaves a clicked radio through the group's single stop");
+  tree.key(ui::Key::Tab);
+  tree.key(ui::Key::Space);
+  tree.keyUp(ui::Key::Space);
+  check(mixed.get() == ui::CheckState::On, "mixed checkbox activates to checked");
+  tree.key(ui::Key::Space);
+  tree.keyUp(ui::Key::Space);
+  check(mixed.get() == ui::CheckState::Off, "a checked mixed-capable checkbox toggles off");
+  value.set("absent");
+  tree.update(view());
+  tree.key(ui::Key::Tab);
+  tree.key(ui::Key::Tab);
+  check(tree.focus() == "first", "a group with no selected member enters its first enabled choice");
+  auto duplicate = ui::column("bad", {ui::radioButton("a", "A", "same", value.bind()),
+                                      ui::radioButton("b", "B", "same", value.bind())});
+  check(!tree.update(std::move(duplicate)) && tree.root().element.id == "root",
+        "duplicate radio values reject the declaration atomically");
+  auto ambiguous = ui::checkbox("bad", "Bad", flag.bind());
+  ambiguous.checkState = mixed.bind();
+  check(!tree.update(std::move(ambiguous)), "checkboxes cannot bind two state sources");
+  tree.update(
+      ui::column("root", {ui::radioButton("first", "First", "first", value.bind(), changed),
+                          ui::radioButton("second", "Second", "second", value.bind(), changed)}));
+  value.set("second");
+  tree.layout(200, 70);
+  first = tree.find("first")->bounds;
+  click(tree, first.x + 2, first.y + 2);
+  check(value.get() == "first" && changes == 1 && tree.focus() == "first",
+        "radio callbacks can safely rebuild their tree after changing the binding");
+  tree.update(ui::radioButton("first", "First", "first", value.bind(), changed));
+  click(tree, 10, 10);
+  check(changes == 1, "selecting the current radio does not invoke change callbacks");
+  owner.cancel();
+  tree.update(ui::checkbox("before", "Before", flag.bind(), {owner.token(), [&] { ++toggles; }}));
+  tree.layout(200, 40);
+  click(tree, 10, 10);
+  check(!flag.get() && toggles == 1, "canceled checkbox callbacks are not invoked");
+}
+
 void menus() {
   ui::Lifetime owner;
   int chosen = 0, dismissed = 0;
@@ -377,11 +473,16 @@ void controls() {
   check(tree.find("apps.example.name") && !tree.find("system.display.scale"),
         "and the chosen domain replaces the last");
 
-  // The schema chose each control: a string is a field, a boolean a checkbox, and an enum a row of
-  // buttons.
-  check(tree.find("apps.example.rotation-90"), "an enum property produced a button per choice");
-  check(!ui::enabled(tree.find("apps.example.rotation-0")->element),
-        "the chosen enum value is the one that cannot be chosen again");
+  // The schema chooses a field, checkbox or radio group for each leaf value.
+  check(tree.find("apps.example.rotation-90")->element.role == ui::Role::RadioButton,
+        "an enum property produces a radio button per choice");
+  check(ui::enabled(tree.find("apps.example.rotation-0")->element) &&
+            tree.find("apps.example.rotation-0")->element.text.get() == "0",
+        "the selected enum choice remains enabled");
+  check(tree.find("apps.example.rotation-name")->bounds.y ==
+                tree.find("apps.example.rotation-0")->bounds.y &&
+            tree.find("apps.example.rotation-name")->bounds.height == 18,
+        "the radio group caption keeps its row height and aligns with the first choice");
   check(tree.key(ui::Key::Tab) && tree.focus() == "apps.example.name",
         "the domain's fields follow the drop-down");
   tree.key(ui::Key::Home);
@@ -403,11 +504,11 @@ void controls() {
   tree.update(form.view());
   check(tree.focus() == "apps.example.enabled", "checkbox focus survives state update");
 
-  // Pressing an enum button is the schema-driven way to set that property.
+  // Selecting an enum radio button is the schema-driven way to set that property.
   check(click(tree, tree.find("apps.example.rotation-90")->bounds.x + 2,
               tree.find("apps.example.rotation-90")->bounds.y + 2),
-        "an enum button takes a click");
-  check(rotation->content.get() == "90", "the enum button set its property");
+        "an enum radio button takes a click");
+  check(rotation->content.get() == "90", "the enum radio button set its property");
 
   // The array's elements scroll on their own, so a long array does not push the rest of the form
   // off the window.
@@ -716,6 +817,57 @@ void outlines(const std::vector<unsigned char> &regular, const std::vector<unsig
               "all four button edges have the chosen device-pixel thickness");
       }
     }
+  }
+}
+
+void choicePainting(const std::vector<unsigned char> &regular,
+                    const std::vector<unsigned char> &bold) {
+  ui::Colors colors;
+  ui::State<ui::CheckState> mixed(ui::CheckState::Mixed);
+  ui::State<std::string> value("first"), disabledValue("disabled");
+  for (uint32_t scale : {120u, 150u, 180u, 240u}) {
+    constexpr uint32_t width = 180, height = 100;
+    auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
+    std::vector<uint32_t> pixels(size_t(pw) * ph);
+    auto target = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
+    auto faces =
+        ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+    check(target && faces, "choice painting resources opened");
+    if (!target || !faces) {
+      continue;
+    }
+    auto disabled = ui::radioButton("disabled", "Disabled", "disabled", disabledValue.bind());
+    disabled.enabled = false;
+    ui::Tree tree;
+    tree.update(ui::column("root", {ui::checkbox("mixed", "Mixed", mixed.bind()),
+                                    ui::radioButton("first", "First", "first", value.bind()),
+                                    ui::radioButton("second", "Second", "second", value.bind()),
+                                    std::move(disabled)}));
+    tree.measure([&](std::string_view text) { return faces->measure(text); });
+    tree.layout(width, height);
+    tree.key(ui::Key::Tab);
+    check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), colors),
+          "choice states painted");
+    auto atCentre = [&](const char *id) {
+      auto bounds = tree.find(id)->bounds;
+      float factor = float(scale) / window::kUnitScale;
+      auto x = size_t((bounds.x + 7) * factor), y = size_t((bounds.y + 9) * factor);
+      return pixels[y * pw + x] & 0xffffff;
+    };
+    check(atCentre("mixed") == colors.text, "mixed checkbox draws its mark at fractional scale");
+    check(atCentre("first") == colors.text && atCentre("second") == colors.window &&
+              atCentre("disabled") == colors.grayText,
+          "selected, unselected and disabled radio states remain distinct");
+    SkPictureRecorder recorder;
+    check(ui::paint(*recorder.beginRecording(pw, ph), tree, *faces, controlPictures(), colors),
+          "choice states recorded");
+    auto picture = recorder.finishRecordingAsPicture();
+    auto expected = pixels;
+    faces.reset();
+    target->getCanvas()->clear(0xff000000);
+    target->getCanvas()->drawPicture(picture);
+    check(pixels == expected,
+          "radio and mixed checkbox recordings retain resources after face destruction");
   }
 }
 
@@ -1507,6 +1659,7 @@ int tests(const char *output) {
           "a thumb at the maximum is at the top");
   }
   editing();
+  choices();
   menus();
   popupLists();
   controls();
@@ -1523,6 +1676,7 @@ int tests(const char *output) {
   if (!regular.empty() && !bold.empty()) {
     icons(regular, bold);
     outlines(regular, bold);
+    choicePainting(regular, bold);
     raster(regular, bold, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);

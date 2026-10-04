@@ -310,16 +310,45 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
-  case Role::Checkbox: {
-    // A 14-unit box on the row's centre line: a rule, which is the pointed rule under the pointer,
-    // and a face fill while held. The label starts 6 after it.
-    Rect square{b.x, b.y + std::floor((b.height - 14) / 2), 14, 14};
-    box(canvas, square, held ? colors.face : colors.window);
+  case Role::Checkbox:
+  case Role::RadioButton: {
+    // A 14-unit indicator on an 18-unit row; its label starts six units after it.
+    Rect indicator{b.x, b.y + std::floor((b.height - 14) / 2), 14, 14};
+    auto fill = held || !available ? colors.face : colors.window;
     auto rule = pointed ? colors.pointedRule : colors.shadow;
-    ring(canvas, square, rule, rule);
-    if (e.checked.get() && pictures.check) {
-      picture(canvas, *pictures.check, square,
-              palette(available ? colors.text : colors.grayText, colors));
+    auto ink = available ? colors.text : colors.grayText;
+    if (e.role == Role::RadioButton) {
+      drawing::PixelGrid grid(canvas);
+      // Filled nested ovals keep the ring inside its bounds with the shared pixel-snapped rule.
+      // All radio indicators use the same rounded diameter, independent of their position.
+      auto outer = SkRect::MakeXYWH(grid.x(indicator.x), grid.y(indicator.y), grid.width(14),
+                                    grid.height(14));
+      SkPaint paint;
+      paint.setAntiAlias(true);
+      paint.setColor(drawing::opaque(rule));
+      canvas.drawOval(outer, paint);
+      auto inner = outer;
+      inner.inset(grid.width(), grid.height());
+      paint.setColor(drawing::opaque(fill));
+      canvas.drawOval(inner, paint);
+      if (e.text.get() == e.choice) {
+        auto dot =
+            SkRect::MakeXYWH(outer.centerX() - grid.width(6) / 2,
+                             outer.centerY() - grid.height(6) / 2, grid.width(6), grid.height(6));
+        paint.setColor(drawing::opaque(ink));
+        canvas.drawOval(dot, paint);
+      }
+    } else {
+      box(canvas, indicator, fill);
+      ring(canvas, indicator, rule, rule);
+      auto state = checkboxState(e);
+      if (state == CheckState::On && pictures.check) {
+        picture(canvas, *pictures.check, indicator, palette(ink, colors));
+      } else if (state == CheckState::Mixed) {
+        drawing::PixelGrid grid(canvas);
+        box(canvas,
+            {grid.x(indicator.x + 3), grid.y(indicator.y + 6), grid.width(8), grid.height(2)}, ink);
+      }
     }
     float x = b.x + 20;
     writer.write(e.label, x, b.y, b.height, available);

@@ -24,7 +24,7 @@ and the schema holds their defaults.
   One-unit rules use the nearest whole pixel width, at least one pixel, shared by controls and
   frames. Every side of an outline uses that width; see
   [pixel alignment](../drawing/README.md#pixel-alignment). Vector glyphs and arrows are antialiased.
-- **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check rows
+- **Compact metrics, one grid.** Buttons, fields and icon cells are 22 units tall; check and radio rows
   are 18. Spacing is 4 between related controls
   and 8 for margins and between groups.
 - **State isn't color alone.** Focus is a dotted rectangle, a latched button is sunken, and a
@@ -83,7 +83,8 @@ with 5 × 3 arrows 3 in on every side.
 
 **Check box and radio button.** 14 units on 18-unit rows, label 6 after. `window` with a rule; the
 rule is `pointedRule` under the pointer, and the fill is `face` while pressed. The tick is 8 × 8, 3
-in; the radio dot is 6, 4 in.
+in; the radio dot is 6, 4 in. Mixed checkboxes show an 8 × 2 horizontal mark.
+Disabled indicators use `face` with gray marks and text; keyboard focus surrounds the label.
 
 **Scroll bar.** 15 wide, in `latched`. Each end has a 15 × 16 arrow area holding a 13 × 14
 button in `face`, inset one unit so the channel shows around it. The button's arrow is a smooth
@@ -160,8 +161,8 @@ describes the pipeline.
 - **Splitter.** Tiles each draw a full border, so neighbours have 6 units of border between them
   rather than sharing one 3-unit splitter.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
-- **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, combo boxes,
-  scroll regions, vertical trackbars and flat popup menus. Radio buttons, spin boxes, group boxes,
+- **Missing controls.** The toolkit has labels, fields, push buttons, check boxes, radio buttons, combo boxes,
+  scroll regions, vertical trackbars and flat popup menus. Spin boxes, group boxes,
   menu bars, submenus, toolbars, list views and status bars remain future work.
 - **Trackbar.** Only vertical, and without ticks, so its thumb is square-ended rather than pointed,
   as Windows draws a trackbar with ticks on neither side. The thumb raises while the pointer is

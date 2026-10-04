@@ -8,9 +8,11 @@
 ## State and identity
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
-checkboxes, combo boxes, sliders and menus using typed C++ builders. Every element has a nonempty ID unique within
-the tree. Menus are roots; menu items and separators belong directly to them.
-`Tree::update` rejects duplicate IDs and invalid container declarations
+checkboxes, radio buttons, combo boxes, sliders and menus using typed C++ builders.
+Every element has a nonempty ID unique within the tree. Menus are roots; menu items
+and separators belong directly to them.
+`Tree::update` rejects duplicate IDs, duplicate radio choices within a shared binding,
+ambiguous checkbox bindings and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
 preserving caret and scroll positions for matching IDs and roles. Focus remains
 on an enabled control with the same ID and role; removing, disabling or changing
@@ -32,8 +34,8 @@ completion callbacks; it does not cancel I/O or make captured pointers thread sa
 ## Layout and interaction
 
 Coordinates are logical units, and the sizes are [the visual style's](style.md): buttons,
-fields and icons are 22 tall, labels and check boxes 18, and a captioned field is its caption,
-a gap and the field. Containers use `Element::gap`, four units by default. Rows apply it
+fields and icons are 22 tall, labels, check boxes and radio buttons 18, and a captioned
+field is its caption, a gap and the field. Containers use `Element::gap`, four units by default. Rows apply it
 horizontally: positive element widths reserve that space, and zero-width children share the
 remainder. Fixed widths shrink proportionally when space is insufficient. Row children use the
 row height. Labels clip rather than wrap and may declare a taller `height`.
@@ -66,15 +68,49 @@ and `kRepeatInterval` while `Tree::repeating` is true, as
 so it does not reflow when the bar appears. Virtualization remains future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
-new focus through enclosing scroll regions. Space holds the focused button, checkbox
-or icon, drawn pressed, and activates it on the key's release, as Windows does; any
+new focus through enclosing scroll regions. Radio groups contribute one stop, as
+described below. Space holds the focused button, checkbox, radio button or icon,
+drawn pressed, and activates it on the key's release, as Windows does; any
 other key, a pointer press, or the window losing focus drops the hold first.
 
 Enter, on the key press, activates `Tree::entered`: the focused push button or icon,
 or otherwise the window's default button, declared with `ui::defaultButton`. So Enter
-in a text field or on a checkbox presses the default rather than editing or toggling,
-and focusing another push button moves Enter, and the default's darker rule, to it.
+in a text field, checkbox or radio button presses the default rather than editing or
+toggling, and focusing another push button moves Enter, and the default's darker rule, to it.
 With no enabled default, Enter in a field is left to the caller. Repeats do nothing.
+
+### Checkboxes and radio groups
+
+`ui::checkbox` binds a boolean, or a `CheckState` value (`Off`, `On`, `Mixed`). A
+checkbox has exactly one state binding. Pointer and Space activation occur on release;
+Off becomes On, On becomes Off, and Mixed becomes On. Applications can supply Mixed
+for an aggregate or indeterminate value; user activation does not cycle back to Mixed.
+The optional change action runs after writing the binding and uses the same guarded
+lifetime as other controls. Labels are part of the hit area. Disabled or expired
+bindings cannot be focused or changed.
+
+`ui::radioButton` declares a label, a choice string and a shared string binding. The
+binding stores the group's selected value, so selecting one cannot leave another
+selected. Group membership follows binding identity across containers, and choice
+strings must be unique within a group. Selecting the current value keeps it selected
+and does not invoke the change action. State writes precede callbacks, which may
+replace the tree.
+
+Tab enters the selected enabled member, or the first enabled member when the current
+value has no enabled option. Each group has one Tab stop in declaration order, at its
+first enabled member's position. Left/Up and Right/Down wrap backward and forward
+through enabled members, selecting immediately and revealing the new focus. Pointer
+and Space select on release. Enter follows the normal default-button contract.
+
+Both controls use 14-unit indicators on 18-unit rows and six units before the label.
+The Controls icon set supplies the checkbox tick; Mixed uses a horizontal mark.
+Radio buttons use a six-unit dot. Hover changes the rule, a held press uses the face
+fill, disabled controls use face fill and gray marks/text, and keyboard focus draws
+around the label. Outlines use the drawing target's device-pixel grid, including
+radio diameters and ring thickness. Text measurement sizes check/radio labels and
+hit areas to their content. A row's `alignTop` flag keeps children at their preferred
+heights, aligned at the top; Settings uses it to align a radio group's caption with
+its first option.
 
 A popup menu (`ui::menu`) accepts only `menuItem` and `separator` children. Its root uses
 `MenuMetrics::kInset` for outer padding, without gaps between its 22-unit rows and 8-unit
@@ -143,7 +179,7 @@ hovered: the list covers what is below it and a press anywhere else only closes 
 there lights up or sets the cursor until the pointer moves after the list closes. Buttons draw a flat outline at rest, a raised
 bevel while hovered and a sunken one while held by Space or by the pointer over them, all the
 same width, so a button does not move or change size; a held button's label moves one
-unit down and right. Checkboxes and text fields darken their outline instead of raising,
+unit down and right. Checkboxes, radio buttons and text fields darken their outline instead of raising,
 since their fill is the highlight color and a bevel's light half would be invisible
 against it, and a held checkbox fills with the face color. [The visual style](style.md)
 describes the look these controls are moving to.

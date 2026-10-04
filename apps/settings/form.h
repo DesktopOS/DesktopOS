@@ -15,9 +15,9 @@ namespace desktop::settings {
 // a domain are kept while another is shown, and Apply writes every domain's edits.
 //
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
-// `enum` is a row of buttons, and anything else is a text field. Each is one line, its label --
-// the title, range and unit the schema declares -- in a column the form's labels share, and its
-// control beside it. Objects become headed groups, and arrays of booleans become groups of
+// `enum` is a column of radio buttons, and anything else is a text field. Each setting has its
+// label -- the title, range and unit the schema declares -- in a column the form's labels share,
+// and its control beside it. Objects become headed groups, and arrays of booleans become groups of
 // checkboxes. Adding a schema property is enough to add a setting here; this file names none.
 //
 // The only presentation annotation read is `x-ui-unit`, shown in the label. Everything else the
@@ -265,10 +265,12 @@ public:
     settings.expand = true;
     header.push_back(std::move(settings));
     header.push_back(column(
-        "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
-                   label("status", status),
-                   label("help", "Tab / Shift+Tab: focus. Space: toggle. Arrows: edit or scroll.",
-                         LabelStyle::Secondary)}));
+        "footer",
+        {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
+         label("status", status),
+         label("help",
+               "Tab / Shift+Tab: focus. Space: toggle/select. Arrows: choose, edit or scroll.",
+               LabelStyle::Secondary)}));
     auto root = column("window", std::move(header));
     root.gap = 8;
     return root;
@@ -533,26 +535,24 @@ private:
     // and the box lines up with the other controls.
     if (field.type == "boolean") {
       into.push_back(labelled(id + "-row", label(id + "-label", ""),
-                              {checkbox(id, title(field), field.flag.bind())}));
+                              {checkbox(id, title(field), field.flag.bind(),
+                                        {lifetime.token(), [this] {
+                                           status = "Preview updated; not yet applied.";
+                                         }})}));
       return;
     }
     if (!field.choices.empty()) {
-      std::vector<Element> buttons;
+      std::vector<Element> choices;
       for (const auto &choice : field.choices) {
         auto spelling = text::format(choice);
-        // By index rather than by reference, since the element tree outlives this call, and a
-        // rebuild would move the field a captured pointer refers to.
-        buttons.push_back(button(field.key + "-" + spelling, spelling,
-                                 {lifetime.token(),
-                                  [this, index, spelling] {
-                                    fields_[index]->content.set(spelling);
-                                    status = "Preview updated; not yet applied.";
-                                  }},
-                                 field.content.get() != spelling));
+        choices.push_back(radioButton(
+            id + "-" + spelling, spelling, spelling, field.content.bind(),
+            {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
       }
-      into.push_back(labelled(field.key + "-choices",
-                              label(field.key + "-name", title(field) + ": " + field.content.get()),
-                              std::move(buttons)));
+      auto group = labelled(id + "-choices", label(id + "-name", title(field)),
+                            {column(id + "-options", std::move(choices))});
+      group.alignTop = true;
+      into.push_back(std::move(group));
       return;
     }
     into.push_back(labelled(id + "-row", label(id + "-label", title(field)), {field_(field)}));
