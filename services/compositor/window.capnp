@@ -59,6 +59,12 @@ enum InputKind {
   reset     @9;
   relativeMotion @10;
   captureChanged @11;
+
+  # Standard editing requests from Super+C/X/V, delivered to the focused window.
+  # Ordered with other input and discarded on queue overflow like key events.
+  copy @12;
+  cut @13;
+  paste @14;
 }
 
 # One input event.

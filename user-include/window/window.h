@@ -54,6 +54,11 @@ enum class Input {
   kReset,
   kRelativeMotion,
   kCaptureChanged,
+
+  // Standard editing requests from Super+C/X/V, ordered with other input.
+  kCopy,
+  kCut,
+  kPaste,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.

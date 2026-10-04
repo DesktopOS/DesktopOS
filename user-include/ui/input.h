@@ -3,7 +3,8 @@
 #include <window/window.h>
 
 namespace desktop::ui {
-// Temporary US physical-key adapter. Text composition is a separate future protocol.
+// Window input and standard editing requests, with US physical-key text entry.
+// Text composition needs a separate protocol.
 class Input {
 public:
   bool accept(Tree &tree, const window::Event &event);

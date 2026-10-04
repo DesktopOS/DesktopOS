@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Window management shortcut tests
+ *   Desktop shortcut tests
  *   Desktop Core Program
  **********************************************************/
 #include "shortcuts.h"
@@ -18,6 +18,9 @@ using desktop::compositor::Shortcuts;
 constexpr uint16_t kLeftSuper = 72;
 constexpr uint16_t kRightSuper = 73;
 constexpr uint16_t kA = 1;
+constexpr uint16_t kC = 3;
+constexpr uint16_t kX = 24;
+constexpr uint16_t kV = 22;
 constexpr uint16_t kShift = 52;
 constexpr uint16_t kRightShift = 53;
 constexpr uint16_t kControl = 55;
@@ -51,6 +54,9 @@ void command(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t acti
 
 Shortcuts make() {
   Shortcuts shortcuts({kLeftSuper, kRightSuper}, {kShift, kRightShift}, {kControl});
+  shortcuts.bind(kC, Modifier::kNone, Command::kCopy);
+  shortcuts.bind(kX, Modifier::kNone, Command::kCut);
+  shortcuts.bind(kV, Modifier::kNone, Command::kPaste);
   shortcuts.bind(kPageDown, Modifier::kNone, Command::kNextTab);
   shortcuts.bind(kLeft, Modifier::kShift, Command::kMoveLeft);
   shortcuts.bind(kLeft, Modifier::kControl, Command::kPreviousWorkspace);
@@ -144,6 +150,28 @@ int main() {
     shortcuts.take(kLeft, kRelease);
     shortcuts.take(kControl, kRelease);
     command("Shift alone gives Shift's", shortcuts, kLeft, kPress, Command::kMoveLeft);
+  }
+  for (auto super : {kLeftSuper, kRightSuper}) {
+    for (auto [code, wanted] :
+         {std::pair{kC, Command::kCopy}, {kX, Command::kCut}, {kV, Command::kPaste}}) {
+      auto shortcuts = make();
+      expect("editing key without Super reaches windows", shortcuts, code, kPress, true);
+      shortcuts.take(code, kRelease);
+      shortcuts.take(super, kPress);
+      command("Super editing chord gives a window request", shortcuts, code, kPress, wanted);
+      command("held editing chord repeats its request", shortcuts, code, kRepeat, wanted);
+      expect("Super may come up before the editing key", shortcuts, super, kRelease, false);
+      command("editing key release does not repeat the request", shortcuts, code, kRelease,
+              Command::kNone);
+      expect("typing resumes without Super", shortcuts, code, kPress, true);
+      shortcuts.take(code, kRelease);
+      shortcuts.take(kControl, kPress);
+      expect("Control editing chord remains ordinary input", shortcuts, code, kPress, true);
+      shortcuts.take(code, kRelease);
+      shortcuts.take(super, kPress);
+      command("extra Control does not match the Super editing chord", shortcuts, code, kPress,
+              Command::kNone);
+    }
   }
   return failures ? 1 : 0;
 }

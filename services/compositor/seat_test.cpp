@@ -62,6 +62,12 @@ const char *nameOf(Input kind) {
     return "relativeMotion";
   case Input::kCaptureChanged:
     return "captureChanged";
+  case Input::kCopy:
+    return "copy";
+  case Input::kCut:
+    return "cut";
+  case Input::kPaste:
+    return "paste";
   }
 
   return "?";

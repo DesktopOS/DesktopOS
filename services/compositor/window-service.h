@@ -60,6 +60,12 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::RELATIVE_MOTION;
     case desktop::compositor::Input::kCaptureChanged:
       return ::InputKind::CAPTURE_CHANGED;
+    case desktop::compositor::Input::kCopy:
+      return ::InputKind::COPY;
+    case desktop::compositor::Input::kCut:
+      return ::InputKind::CUT;
+    case desktop::compositor::Input::kPaste:
+      return ::InputKind::PASTE;
     }
 
     return ::InputKind::MOTION;

@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Window management shortcuts
+ *   Desktop shortcuts
  *   Desktop Core Program
  **********************************************************/
 #pragma once
@@ -12,9 +12,15 @@
 
 namespace desktop::compositor {
 
-// What a shortcut asks the compositor to do. See services/windows.md for the keys.
+// What a shortcut asks the compositor to do or request from the focused window. See
+// services/windows.md for the keys.
 enum class Command {
   kNone,
+
+  // Standard editing requests delivered to the focused window on its input queue.
+  kCopy,
+  kCut,
+  kPaste,
 
   // Ask the focused window to close, as its frame's close button does.
   kClose,

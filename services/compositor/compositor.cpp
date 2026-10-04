@@ -420,7 +420,8 @@ private:
   std::unique_ptr<desktop::rpc::Audio::Client> client_;
 };
 
-// The compositor's window management bindings. See services/windows.md for the keys and behavior.
+// The compositor's window management and editing bindings. See services/windows.md for the keys and
+// behavior.
 desktop::compositor::Shortcuts makeShortcuts() {
   using desktop::compositor::Command;
   using desktop::compositor::Modifier;
@@ -429,6 +430,9 @@ desktop::compositor::Shortcuts makeShortcuts() {
   desktop::compositor::Shortcuts shortcuts({code(::Key::LEFT_SUPER), code(::Key::RIGHT_SUPER)},
                                            {code(::Key::LEFT_SHIFT), code(::Key::RIGHT_SHIFT)},
                                            {code(::Key::LEFT_CONTROL), code(::Key::RIGHT_CONTROL)});
+  shortcuts.bind(code(::Key::C), Modifier::kNone, Command::kCopy);
+  shortcuts.bind(code(::Key::X), Modifier::kNone, Command::kCut);
+  shortcuts.bind(code(::Key::V), Modifier::kNone, Command::kPaste);
   shortcuts.bind(code(::Key::Q), Modifier::kNone, Command::kClose);
   shortcuts.bind(code(::Key::W), Modifier::kNone, Command::kClose);
   shortcuts.bind(code(::Key::PAGE_DOWN), Modifier::kNone, Command::kNextTab);
@@ -1595,6 +1599,18 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
     return;
   }
   case Command::kNone:
+    return;
+
+  case Command::kCopy:
+  case Command::kCut:
+  case Command::kPaste:
+    if (auto *window = windowFor(focused)) {
+      desktop::compositor::Event event;
+      event.kind = command == Command::kCopy  ? desktop::compositor::Input::kCopy
+                   : command == Command::kCut ? desktop::compositor::Input::kCut
+                                              : desktop::compositor::Input::kPaste;
+      window->post(event);
+    }
     return;
 
   case Command::kClose:

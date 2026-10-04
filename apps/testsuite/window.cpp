@@ -227,30 +227,48 @@ base::Task clipboardTests(Harness &test, bool hosted) {
     event.keyAction = static_cast<uint8_t>(action);
     return input.accept(tree, event);
   };
+  auto edit = [&](window::Input kind) -> base::Async<bool> {
+    test.service.post({static_cast<compositor::Input>(kind)});
+    std::vector<window::Event> events;
+    if (!co_await test.window.input(events)) {
+      test.check(false, "read standard editing request");
+      co_return false;
+    }
+    test.check(events.size() == 1 && events.front().kind == kind,
+               "editing request survives Window protocol delivery");
+    for (const auto &delivered : events) {
+      input.accept(tree, delivered);
+    }
+    co_return input.clipboardPending();
+  };
   key(::Key::LEFT_CONTROL);
   key(::Key::A);
-  key(::Key::C);
-  test.check(input.clipboardPending(), "Ctrl C queues a clipboard copy");
+  for (auto physical : {::Key::C, ::Key::X, ::Key::V}) {
+    key(physical);
+    test.check(!input.clipboardPending(), "Ctrl C/X/V do not queue clipboard work");
+  }
+  (void)co_await edit(window::Input::kCopy);
+  test.check(input.clipboardPending(), "Super copy request queues clipboard work");
   (void)co_await input.clipboard(tree, test.window);
   test.check(test.clipboard == "alpha beta" && value.get() == "alpha beta",
              "copy preserves selected text");
-  key(::Key::X);
+  (void)co_await edit(window::Input::kCut);
   test.check(co_await input.clipboard(tree, test.window) && value.get().empty(),
              "cut copies then deletes selection");
   key(::Key::Z);
   test.check(value.get() == "alpha beta", "Ctrl Z restores a cut selection");
   test.check(co_await test.window.writeClipboard("new\tvalue\r\nignored"),
              "set multiline clipboard fixture");
-  key(::Key::V);
+  (void)co_await edit(window::Input::kPaste);
   test.check(co_await input.clipboard(tree, test.window) && value.get() == "new value",
              "paste replaces selection with the first line and normalized tabs");
   key(::Key::Z);
   test.check(value.get() == "alpha beta", "paste is an independent undo step");
-  key(::Key::V);
+  (void)co_await edit(window::Input::kPaste);
   tree.key(ui::Key::Left);
   test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",
              "paste completion does not replace a changed selection");
-  key(::Key::V);
+  (void)co_await edit(window::Input::kPaste);
   auto pending = input.clipboard(tree, test.window);
   event.kind = window::Input::kReset;
   input.accept(tree, event);
@@ -261,11 +279,11 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   test.check(co_await test.window.writeClipboard("\xc3\xa9"), "clipboard can hold non-ASCII text");
   key(::Key::LEFT_CONTROL);
   key(::Key::A);
-  key(::Key::V);
+  (void)co_await edit(window::Input::kPaste);
   test.check(!co_await input.clipboard(tree, test.window) && value.get() == "alpha beta",
              "ASCII fields reject unsupported paste without deleting selection");
   test.check(co_await test.window.writeClipboard(""), "empty text clears the clipboard");
-  key(::Key::V);
+  (void)co_await edit(window::Input::kPaste);
   test.check(!co_await input.clipboard(tree, test.window) &&
                  tree.textTarget()->selected() == "alpha beta",
              "empty clipboard paste preserves selection");
@@ -617,19 +635,23 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.check((co_await seed.send()).ok(), "seed Settings clipboard input");
   event.kind = compositor::Input::kKey;
   event.action = static_cast<uint8_t>(::KeyAction::PRESS);
-  for (auto key : {::Key::LEFT_CONTROL, ::Key::A, ::Key::V}) {
+  for (auto key : {::Key::LEFT_CONTROL, ::Key::A}) {
     event.code = static_cast<uint16_t>(key);
     test.service.post(event);
   }
+  event.kind = compositor::Input::kPaste;
+  test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),
-             "Settings services paste through the combo host's parent input adapter");
+             "Settings services Super paste through the combo host's parent input adapter");
+  event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::A);
   test.service.post(event);
-  event.code = static_cast<uint16_t>(::Key::X);
+  event.kind = compositor::Input::kCut;
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application).empty(); }) &&
                  test.clipboard == "Pasted name",
              "Settings cut copies its current selection");
+  event.kind = compositor::Input::kKey;
   event.code = static_cast<uint16_t>(::Key::Z);
   test.service.post(event);
   test.check(co_await eventually(test, [&] { return desktopName(application) == "Pasted name"; }),

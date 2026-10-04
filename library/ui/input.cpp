@@ -25,6 +25,19 @@ bool Input::accept(Tree &tree, const window::Event &event) {
     }
     return true;
   }
+  if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
+      event.kind == window::Input::kPaste) {
+    auto target = tree.textTarget();
+    if (clipboard_ || !target ||
+        (event.kind != window::Input::kPaste && target->selected().empty())) {
+      return false;
+    }
+    auto kind = event.kind == window::Input::kCopy  ? Clipboard::Copy
+                : event.kind == window::Input::kCut ? Clipboard::Cut
+                                                    : Clipboard::Paste;
+    clipboard_ = ClipboardRequest{kind, std::move(*target)};
+    return false;
+  }
   // A crossing repaints and a report inside the same control does not, which is what the answer
   // from hover() says. Window focus is left alone: the pointer is over what it is over whether or
   // not this window is the one being typed at.
@@ -108,19 +121,6 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   auto key = [&](Key value) { return tree.key(value, shift, repeat, control); };
   if (control) {
     switch (physical) {
-    case ::Key::C:
-    case ::Key::X:
-    case ::Key::V: {
-      auto target = tree.textTarget();
-      if (clipboard_ || !target || (physical != ::Key::V && target->selected().empty())) {
-        return false;
-      }
-      auto kind = physical == ::Key::C   ? Clipboard::Copy
-                  : physical == ::Key::X ? Clipboard::Cut
-                                         : Clipboard::Paste;
-      clipboard_ = ClipboardRequest{kind, std::move(*target)};
-      return false;
-    }
     case ::Key::A:
       return key(Key::SelectAll);
     case ::Key::Z:

@@ -581,6 +581,12 @@ The Windows keys (Super) belong to the compositor: they, and every key pressed w
 one is held, are kept from windows along with those keys' repeats and releases
 ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
 held when Super goes down was seen by its window and is released to it.
+Super+C/X/V send `copy`, `cut` and `paste` requests to the focused window on the same
+input queue. Presses and repeats issue requests; releases do not. These bindings
+match only without Shift or Control. Requests follow the current keyboard focus,
+including popup focus, and queue overflow discards them like key events. Clients
+implement the requested operation; the compositor does not edit application state.
+
 `Window.input` waits for events. When its 256-event queue fills, the service clears
 the backlog and queues `reset`, the current `focused` or `unfocused` state,
 `captureChanged` with the current capture state, and the new event.

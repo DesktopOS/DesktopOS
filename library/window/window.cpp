@@ -456,6 +456,12 @@ Input kindOf(::InputKind kind) {
     return Input::kRelativeMotion;
   case ::InputKind::CAPTURE_CHANGED:
     return Input::kCaptureChanged;
+  case ::InputKind::COPY:
+    return Input::kCopy;
+  case ::InputKind::CUT:
+    return Input::kCut;
+  case ::InputKind::PASTE:
+    return Input::kPaste;
   }
 
   return Input::kMotion;

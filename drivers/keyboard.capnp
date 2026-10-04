@@ -83,7 +83,7 @@ enum Key {
 
   # The keys beside the space bar that carry a Windows logo, called GUI keys by USB and Meta by
   # evdev. The compositor keeps them, and every key pressed while one is held, from windows: they
-  # are its shortcuts for arranging windows. See services/windows.md.
+  # are its shortcuts for window management and standard editing requests. See services/windows.md.
   leftSuper      @72;
   rightSuper     @73;
 
