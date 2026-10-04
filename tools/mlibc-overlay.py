@@ -125,6 +125,22 @@ def overlay_unistd(source: str) -> str:
     return source
 
 
+def overlay_netdb(source: str) -> str:
+    """Ask only for IPv4 addresses in gethostbyname().
+
+    gethostbyname() returns addresses of one family, and its callers predate IPv6 and copy four bytes from each. mlibc
+    asks for both families and keeps whichever comes first, which is IPv6 wherever the resolver prefers it.
+    """
+    call = "ret = mlibc::lookup_name_dns(buf, name, canon, AF_UNSPEC);"
+    if source.count(call) != 1:
+        raise RuntimeError("mlibc overlay could not find gethostbyname's DNS lookup")
+    hosts = "if ((ret = mlibc::lookup_name_hosts(buf, name, canon, AF_UNSPEC)) <= 0)"
+    if source.count(hosts) != 1:
+        raise RuntimeError("mlibc overlay could not find gethostbyname's hosts lookup")
+    source = source.replace(call, call.replace("AF_UNSPEC", "AF_INET"))
+    return source.replace(hosts, hosts.replace("AF_UNSPEC", "AF_INET"))
+
+
 def overlay_rtld_main(source: str) -> str:
     declaration = "static constinit Tcb earlyTcb{};"
     replacement = """alignas(64) static constinit unsigned char earlyTcbStorage[8192 + sizeof(Tcb)]{};
@@ -181,6 +197,7 @@ def main() -> None:
         choices=[
             "stdlib",
             "unistd",
+            "netdb",
             "rtld-main",
             "mimalloc-prim",
             "mimalloc-alloc",
@@ -196,6 +213,8 @@ def main() -> None:
         source = overlay_stdlib(source)
     elif args.kind == "unistd":
         source = overlay_unistd(source)
+    elif args.kind == "netdb":
+        source = overlay_netdb(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
     elif args.kind == "mimalloc-prim":

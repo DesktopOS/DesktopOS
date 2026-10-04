@@ -563,6 +563,7 @@ program_sources += {
     'network/network.cpp',
     'network/stack.cpp',
     'network/interface.cpp',
+    'network/resolver.cpp',
     'network/socket.cpp',
   ),
 }

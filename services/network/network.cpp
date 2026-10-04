@@ -6,6 +6,7 @@
  *   Desktop Network Service
  **********************************************************/
 #include "interface.h"
+#include "resolver.h"
 #include "socket.h"
 #include "stack.h"
 
@@ -58,6 +59,27 @@ void setAddress(::Network::Address::Builder builder, const ip_addr_t &address) {
   } else {
     setAddress(builder, *ip_2_ip4(&address));
   }
+}
+
+void setServer(::Network::DnsServer::Builder builder, const DnsServer &server) {
+  setAddress(builder.initAddress(), server.address);
+  builder.setPort(server.port);
+}
+
+// An Address as lwIP's, false if it is neither four nor sixteen bytes.
+bool getAddress(::Network::Address::Reader reader, ip_addr_t &address) {
+  address = {};
+  if (reader.isIpv4() && reader.getIpv4().size() == 4) {
+    IP_SET_TYPE_VAL(address, IPADDR_TYPE_V4);
+    memcpy(&ip_2_ip4(&address)->addr, reader.getIpv4().begin(), 4);
+    return true;
+  }
+  if (reader.isIpv6() && reader.getIpv6().size() == 16) {
+    IP_SET_TYPE_VAL(address, IPADDR_TYPE_V6);
+    memcpy(ip_2_ip6(&address)->addr, reader.getIpv6().begin(), 16);
+    return true;
+  }
+  return false;
 }
 
 // Parses "a.b.c.d/length". False if it is not one.
@@ -146,6 +168,23 @@ public:
 
   const std::vector<std::unique_ptr<Interface>> &all() const { return interfaces_; }
 
+  // Every interface's DNS servers, once each, the default interface's first, since that is where
+  // traffic for the rest of the world leaves.
+  std::vector<DnsServer> dnsServers() const {
+    std::vector<DnsServer> servers;
+    auto add = [&](const Interface *interface) {
+      for (const auto &server : interface ? interface->dnsServers() : std::vector<DnsServer>{}) {
+        if (std::find(servers.begin(), servers.end(), server) == servers.end()) {
+          servers.push_back(server);
+        }
+      }
+    };
+    add(of(netif_default));
+    netif *each = nullptr;
+    NETIF_FOREACH(each) { add(of(each)); }
+    return servers;
+  }
+
   // The interface an lwIP netif belongs to, or null for loopback.
   const Interface *of(const netif *netif) const {
     for (const auto &interface : interfaces_) {
@@ -200,11 +239,12 @@ private:
 
     if (const auto *dns = entry->find("dns"); dns && dns->isArray()) {
       for (const auto &server : dns->asArray()) {
-        ip4_addr_t parsed;
-        if (server.isString() && ip4addr_aton(server.asString().c_str(), &parsed)) {
+        DnsServer parsed;
+        if (server.isString() && parseDnsServer(server.asString(), parsed)) {
           configuration.dns.push_back(parsed);
         } else {
-          base::logWarning("%s names a DNS server that is not an address.", key);
+          base::logWarning("%s names a DNS server that is not an address, with or without a port.",
+                           key);
         }
       }
     }
@@ -290,8 +330,8 @@ private:
 // One caller's connection.
 class NetworkService : public rpc::Network::Service {
 public:
-  NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets)
-      : stack_(stack), interfaces_(interfaces), sockets_(sockets) {}
+  NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver)
+      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     Active call(*this);
@@ -323,18 +363,12 @@ public:
     auto destination = context.params().getDestination();
     auto milliseconds = context.params().getTimeoutMilliseconds();
     ip_addr_t address{};
-    auto valid = milliseconds && milliseconds <= kMaxEchoMilliseconds;
-    if (destination.isIpv4() && destination.getIpv4().size() == 4) {
-      IP_SET_TYPE_VAL(address, IPADDR_TYPE_V4);
-      memcpy(&ip_2_ip4(&address)->addr, destination.getIpv4().begin(), 4);
-    } else if (destination.isIpv6() && destination.getIpv6().size() == 16) {
-      IP_SET_TYPE_VAL(address, IPADDR_TYPE_V6);
-      memcpy(ip_2_ip6(&address)->addr, destination.getIpv6().begin(), 16);
-      // A link-local address names a link only together with an interface, which Address has no
-      // way to say.
-      valid &= !ip6_addr_has_scope(ip_2_ip6(&address), IP6_UNKNOWN);
-    } else {
-      valid = false;
+    auto valid =
+        milliseconds && milliseconds <= kMaxEchoMilliseconds && getAddress(destination, address);
+    // A link-local address names a link only together with an interface, which Address has no way
+    // to say.
+    if (valid && IP_IS_V6_VAL(address)) {
+      valid = !ip6_addr_has_scope(ip_2_ip6(&address), IP6_UNKNOWN);
     }
 
     if (!valid) {
@@ -394,6 +428,44 @@ public:
     co_return;
   }
 
+  base::rpc::Handled resolve(ResolveContext context) override {
+    Active call(*this);
+    std::string name = context.params().getName();
+    Resolver::Found found;
+    auto status = co_await resolver_.resolve(std::move(name), context.params().getIpv4(),
+                                             context.params().getIpv6(), found);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    context.results().setCanonicalName(found.canonicalName);
+    auto addresses = context.results().initAddresses(static_cast<unsigned>(found.addresses.size()));
+    for (unsigned index = 0; index < addresses.size(); ++index) {
+      setAddress(addresses[index], found.addresses[index]);
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled resolveAddress(ResolveAddressContext context) override {
+    Active call(*this);
+    ip_addr_t address;
+    if (!getAddress(context.params().getAddress(), address)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    std::string name;
+    auto status = co_await resolver_.resolveAddress(address, name);
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    context.results().setName(name);
+    context.reply();
+  }
+
   base::rpc::Handled socket(SocketContext context) override {
     Handed handed;
     auto status =
@@ -440,21 +512,7 @@ private:
     netif *each = nullptr;
     NETIF_FOREACH(each) { netifs.push_back(each); }
 
-    // The default interface's servers first, since that is where traffic for the rest of the
-    // world leaves.
-    std::vector<ip4_addr_t> dns;
-    auto addDns = [&](const Interface *interface) {
-      for (const auto &server : interface ? interface->dnsServers() : std::vector<ip4_addr_t>{}) {
-        if (std::none_of(dns.begin(), dns.end(),
-                         [&](const auto &known) { return ip4_addr_cmp(&known, &server); })) {
-          dns.push_back(server);
-        }
-      }
-    };
-    addDns(interfaces_.of(netif_default));
-    for (auto *netif : netifs) {
-      addDns(interfaces_.of(netif));
-    }
+    auto dns = interfaces_.dnsServers();
 
     struct Assigned {
       ip_addr_t address;
@@ -565,7 +623,7 @@ private:
       auto servers = entry.initDnsServers(
           interface ? static_cast<unsigned>(interface->dnsServers().size()) : 0);
       for (unsigned server = 0; interface && server < servers.size(); ++server) {
-        setAddress(servers[server], interface->dnsServers()[server]);
+        setServer(servers[server], interface->dnsServers()[server]);
       }
     }
 
@@ -584,27 +642,28 @@ private:
 
     auto servers = results.initDnsServers(static_cast<unsigned>(dns.size()));
     for (unsigned server = 0; server < servers.size(); ++server) {
-      setAddress(servers[server], dns[server]);
+      setServer(servers[server], dns[server]);
     }
   }
 
   Stack &stack_;
   Interfaces &interfaces_;
   Sockets &sockets_;
+  Resolver &resolver_;
   bool waiting_ = false;
 };
 
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(Stack &stack, Interfaces &interfaces, Sockets &sockets)
-      : stack_(stack), interfaces_(interfaces), sockets_(sockets) {}
+  ProviderImplementation(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver)
+      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && !caller->service.active;
     });
 
-    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_);
+    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_);
     caller->channel = base::Channel{base::ChannelRef(context.paramHandles.client)};
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), caller->channel.handle(), caller->service);
@@ -618,8 +677,8 @@ public:
 
 private:
   struct Caller {
-    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets)
-        : service(stack, interfaces, sockets) {}
+    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver)
+        : service(stack, interfaces, sockets, resolver) {}
     NetworkService service;
     base::Channel channel;
     std::unique_ptr<rpc::Network::Server> server;
@@ -628,6 +687,7 @@ private:
   Stack &stack_;
   Interfaces &interfaces_;
   Sockets &sockets_;
+  Resolver &resolver_;
   std::vector<std::unique_ptr<Caller>> callers_;
 };
 } // namespace
@@ -652,7 +712,8 @@ int main(int, char *[], char *[]) {
     network::Stack stack(executor);
     network::Interfaces interfaces(stack);
     network::Sockets sockets(stack);
-    network::ProviderImplementation provided(stack, interfaces, sockets);
+    network::Resolver resolver(stack, [&interfaces] { return interfaces.dnsServers(); });
+    network::ProviderImplementation provided(stack, interfaces, sockets, resolver);
     rpc::Provider::Server server(executor, provider, provided);
     server.start();
     executor.spawn(interfaces.follow());

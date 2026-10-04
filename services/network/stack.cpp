@@ -26,6 +26,7 @@
 #include <lwip/prot/icmp6.h>
 #include <lwip/prot/ip4.h>
 #include <lwip/prot/ip6.h>
+#include <lwip/prot/nd6.h>
 #include <lwip/raw.h>
 #include <lwip/timeouts.h>
 #include <string>
@@ -110,11 +111,81 @@ u8_t receivedIcmp(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
   return receivedEcho(*static_cast<Stack *>(state), packet, IPH_HL_BYTES(header), ICMP_ER);
 }
 
-// IPv6 packets reach a raw socket with their fixed header. An echo reply carries no extension
-// headers, so anything else is not one.
+uint32_t get32(const uint8_t *at) {
+  return (uint32_t{at[0]} << 24) | (uint32_t{at[1]} << 16) | (uint32_t{at[2]} << 8) | at[3];
+}
+
+// Reads the DNS servers a router advertisement's RDNSS options name (RFC 8106) and gives them to
+// the interface it arrived on. lwIP handles the rest of the advertisement after this; its own
+// RDNSS support feeds only its resolver, which is not built. The raw socket sees the packet before
+// lwIP has checked it, so this checks what RFC 4861 asks of an advertisement itself.
+void receivedAdvertisement(pbuf *packet) {
+  auto *netif = ip_current_input_netif();
+  if (!netif || !netif->state || !(netif->flags & NETIF_FLAG_ETHARP)) {
+    return;
+  }
+
+  ip6_hdr header;
+  if (pbuf_copy_partial(packet, &header, IP6_HLEN, 0) != IP6_HLEN || IP6H_HOPLIM(&header) != 255 ||
+      !ip6_addr_islinklocal(ip6_current_src_addr())) {
+    return;
+  }
+
+  // The ICMPv6 checksum covers a pseudo-header of the addresses, the length and the next header.
+  auto length = IP6H_PLEN(&header);
+  if (length < sizeof(ra_header) || IP6_HLEN + length > packet->tot_len) {
+    return;
+  }
+  std::vector<uint8_t> summed(40 + length);
+  memcpy(&summed[0], &header.src, 16);
+  memcpy(&summed[16], &header.dest, 16);
+  summed[34] = static_cast<uint8_t>(length >> 8);
+  summed[35] = static_cast<uint8_t>(length);
+  summed[39] = IP6_NEXTH_ICMP6;
+  pbuf_copy_partial(packet, &summed[40], length, IP6_HLEN);
+  if (inet_chksum(summed.data(), static_cast<u16_t>(summed.size()))) {
+    return;
+  }
+
+  const auto *message = &summed[40];
+  if (message[1]) {
+    return;
+  }
+
+  std::vector<std::pair<ip6_addr_t, uint32_t>> servers;
+  for (size_t offset = sizeof(ra_header); offset + 2 <= length;) {
+    size_t size = size_t{message[offset + 1]} * 8;
+    if (!size || offset + size > length) {
+      return;
+    }
+    if (message[offset] == ND6_OPTION_TYPE_RDNSS && size >= 24) {
+      auto lifetime = get32(&message[offset + 4]);
+      for (size_t at = offset + 8; at + 16 <= offset + size; at += 16) {
+        ip6_addr_t server;
+        memcpy(server.addr, &message[at], 16);
+        ip6_addr_clear_zone(&server);
+        ip6_addr_assign_zone(&server, IP6_UNKNOWN, netif);
+        servers.emplace_back(server, lifetime);
+      }
+    }
+    offset += size;
+  }
+
+  if (!servers.empty()) {
+    static_cast<Interface *>(netif->state)->advertisedDns(servers);
+  }
+}
+
+// IPv6 packets reach a raw socket with their fixed header. An echo reply or a router
+// advertisement carries no extension headers, so anything else is neither.
 u8_t receivedIcmp6(void *state, raw_pcb *, pbuf *packet, const ip_addr_t *) {
-  if (packet->len < IP6_HLEN ||
+  if (packet->len < IP6_HLEN + 1 ||
       IP6H_NEXTH(static_cast<const ip6_hdr *>(packet->payload)) != IP6_NEXTH_ICMP6) {
+    return 0;
+  }
+
+  if (static_cast<const uint8_t *>(packet->payload)[IP6_HLEN] == ICMP6_TYPE_RA) {
+    receivedAdvertisement(packet);
     return 0;
   }
 

@@ -20,7 +20,8 @@
 //
 // The five from PrepareStack implement thread creation, which is also optional. The socket tags at
 // the end go to the descriptor table's socket entries; mlibc builds send(), sendto(), recv() and
-// recvfrom() on MsgSend and MsgRecv.
+// recvfrom() on MsgSend and MsgRecv. InetConfigured answers getaddrinfo()'s AI_ADDRCONFIG from the
+// network service.
 namespace mlibc {
 
 struct DesktopSysdepTags : LibcPanic,
@@ -120,13 +121,14 @@ struct DesktopSysdepTags : LibcPanic,
                            SetSockopt,
                            Shutdown,
                            Sockname,
-                           Peername {};
+                           Peername,
+                           InetConfigured {};
 
 template <typename Tag> using Sysdeps = SysdepOf<DesktopSysdepTags, Tag>;
 
 struct SysdepTraits {
-  // Netlink is Linux's interface to its network stack. Ours is the network service, reached through
-  // the descriptor table; the flag tells mlibc's resolver not to use netlink.
+  // Netlink is Linux's interface to its network stack. Ours is the network service; the flag tells
+  // mlibc's interface-name functions, such as if_nameindex(), not to use netlink.
   static constexpr bool usesRtNetlink = false;
 };
 } // namespace mlibc

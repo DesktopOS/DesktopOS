@@ -522,6 +522,20 @@ base::Task exerciseService(Test &test) {
       return linkLocal && advertised;
     });
     test.check(autoconfigured, "no link-local and autoconfigured fec0::/64 addresses");
+
+    // QEMU's router advertisements name its DNS forwarder's IPv6 address.
+    constexpr uint8_t kResolver6[16] = {0xfe, 0xc0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 0, 3};
+    auto advertised = co_await waitForConfiguration(network, [&](auto configuration) {
+      for (auto server : configuration.getDnsServers()) {
+        auto address = server.getAddress();
+        if (address.isIpv6() && address.getIpv6().size() == 16 &&
+            !memcmp(address.getIpv6().begin(), kResolver6, 16) && server.getPort() == 53) {
+          return true;
+        }
+      }
+      return false;
+    });
+    test.check(advertised, "the router advertisement's DNS server fec0::3 is missing");
   }
 
   auto now = network.configurationRequest();
@@ -553,7 +567,7 @@ base::Task exerciseService(Test &test) {
 
       auto resolver = false;
       for (auto server : results.getDnsServers()) {
-        resolver |= isAddress(server, kResolver);
+        resolver |= isAddress(server.getAddress(), kResolver) && server.getPort() == 53;
       }
       test.check(resolver, "DHCP's DNS server 10.0.2.3 is missing");
     }
@@ -612,7 +626,7 @@ base::Task exerciseService(Test &test) {
           }
         }
         auto servers = configuration.getDnsServers();
-        return addressed && servers.size() == 1 && isAddress(servers[0], kOverride);
+        return addressed && servers.size() == 1 && isAddress(servers[0].getAddress(), kOverride);
       });
       test.check(applied, "static address and DNS server were not applied");
       test.check((co_await echo(kGateway, 5000)).ok(),

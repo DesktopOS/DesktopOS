@@ -1070,6 +1070,13 @@ mlibc_unistd_overlay = custom_target(
   command: [mlibc_overlay_tool, 'unistd', '@INPUT@', '@OUTPUT@'],
 )
 
+mlibc_netdb_overlay = custom_target(
+  'mlibc-netdb-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'netdb.cpp',
+  output: 'mlibc-netdb.cpp',
+  command: [mlibc_overlay_tool, 'netdb', '@INPUT@', '@OUTPUT@'],
+)
+
 mlibc_rtld_main_overlay = custom_target(
   'mlibc-rtld-main-overlay',
   input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',
@@ -1123,15 +1130,24 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
     # cxa_virtual.cpp also defines, better (it reports through abort_message rather than failing an
     # assertion), and two definitions in one library would be a duplicate symbol. The static guards
     # the file is named for come from libc++abi's cxa_guard.cpp.
+    #
+    # lookup.cpp is replaced by library/base/mlibc/lookup.cpp, which libbase_port builds: host name
+    # lookups go to the network service's resolver.
     if path == 'options/internal/generic/allocator.cpp'
       sources += files(src_root / 'library' / 'base' / 'mlibc' / 'allocator.cpp')
+    elif path == 'options/posix/generic/netdb.cpp'
+      sources += mlibc_netdb_overlay
     elif path == 'options/ansi/generic/stdlib.cpp'
       sources += mlibc_stdlib_overlay
     elif path == 'options/posix/generic/unistd.cpp'
       sources += mlibc_unistd_overlay
     elif path == 'options/rtld/generic/main.cpp'
       sources += mlibc_rtld_main_overlay
-    elif path != 'options/internal/gcc-extra/cxxabi.cpp' and path != 'options/internal/gcc/guard-abi.cpp'
+    elif path not in [
+      'options/internal/gcc-extra/cxxabi.cpp',
+      'options/internal/gcc/guard-abi.cpp',
+      'options/posix/generic/lookup.cpp',
+    ]
       sources += files(mlibc / path)
     endif
   endforeach

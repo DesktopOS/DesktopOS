@@ -15,6 +15,12 @@ interface Network {
     }
   }
 
+  # A DNS server: where it is and the port it answers on, 53 unless the settings named another.
+  struct DnsServer {
+    address @0 :Address;
+    port @1 :UInt16;
+  }
+
   # Where an interface address came from.
   enum Origin {
     loopback @0;
@@ -45,7 +51,7 @@ interface Network {
     link @3 :Link;
     addresses @4 :List(InterfaceAddress);
     # What this interface's own configuration supplied, in preference order.
-    dnsServers @5 :List(Address);
+    dnsServers @5 :List(DnsServer);
   }
 
   struct Route {
@@ -88,7 +94,7 @@ interface Network {
   # wait per connection.
   configuration @0 (since :UInt64)
     -> (generation :UInt64, interfaces :List(Interface), routes :List(Route),
-        dnsServers :List(Address));
+        dnsServers :List(DnsServer));
 
   # Sends an ICMP or ICMPv6 echo request from the service and waits for the reply. kTimedOut if
   # none came, kNotFound if no route reaches the destination, kInvalid for a link-local IPv6
@@ -117,6 +123,19 @@ interface Network {
   socket @3 (family :Family, type :SocketType)
     -> (socket :UInt32 $Rpc.handle(channel), pages :UInt32 $Rpc.handle(pageset), size :UInt64,
         event :UInt32 $Rpc.handle(event));
+
+  # A host name's addresses of the families asked for, in the order to try them, and the name they
+  # belong to after any aliases. The service asks the DNS servers `configuration` lists and keeps
+  # answers for as long as their records allow; localhost and the names under it are this
+  # machine's loopback addresses. kNotFound when the name does not exist or has no address of
+  # those families, kInvalid when it cannot be a name or no family was asked for, kNotReady when
+  # there are no DNS servers, kTimedOut when none answered, kUnexpected when every one that
+  # answered failed, kNoMemory when too many lookups are outstanding.
+  resolve @4 (name :Text, ipv4 :Bool, ipv6 :Bool)
+    -> (canonicalName :Text, addresses :List(Address));
+
+  # The name an address's reverse (PTR) record gives, with resolve's failures.
+  resolveAddress @5 (address :Address) -> (name :Text);
 }
 
 # One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves

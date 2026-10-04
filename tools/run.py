@@ -26,6 +26,7 @@ import re
 import selectors
 import signal
 import socket
+import struct
 import subprocess
 import sys
 import tempfile
@@ -445,6 +446,122 @@ def start_echo_server() -> int:
 
     threading.Thread(target=serve, daemon=True).start()
     return listener.getsockname()[1]
+
+
+def dns_name(name: str) -> bytes:
+    """A name in DNS's wire form, uncompressed."""
+    return b"".join(bytes([len(label)]) + label.encode() for label in name.split(".") if label) + b"\0"
+
+
+def dns_record(name: str, kind: int, ttl: int, data: bytes) -> bytes:
+    return dns_name(name) + struct.pack(">HHIH", kind, 1, ttl, len(data)) + data
+
+
+def dns_reply(query: bytes, counter: list[int]) -> bytes | None:
+    """Answers one query from the suite's fixture zone, or None for one too malformed to answer.
+
+    Names live under .test, which RFC 6761 keeps out of the real DNS. host.test has an address of each family;
+    alias.test is an alias whose answer carries its target's records, and partial.test one whose answer does not, so
+    the resolver has to ask again; v4only.test has no IPv6 address; broken.test fails; many.test has more addresses
+    than fit in 512 bytes, though few enough for the 1232 the resolver offers; counted.test answers with a new address
+    each time it is asked and a long TTL, and uncached.test the same with a TTL of zero, which shows what the resolver
+    keeps. Anything else does not exist. The reverse records of host.test's addresses name it.
+    """
+    a, aaaa, cname, ptr, soa = 1, 28, 5, 12, 6
+    if len(query) < 12:
+        return None
+    identifier, _, questions = struct.unpack(">HHH", query[:6])
+    if questions != 1:
+        return None
+
+    labels = []
+    at = 12
+    while at < len(query) and query[at]:
+        length = query[at]
+        labels.append(query[at + 1 : at + 1 + length].decode(errors="replace").lower())
+        at += 1 + length
+    if at + 5 > len(query):
+        return None
+    question = query[12 : at + 5]
+    kind = struct.unpack(">H", query[at + 1 : at + 3])[0]
+    name = ".".join(labels)
+
+    host4 = socket.inet_pton(socket.AF_INET, "192.0.2.10")
+    host6 = socket.inet_pton(socket.AF_INET6, "2001:db8::10")
+    reverse4 = "10.2.0.192.in-addr.arpa"
+    reverse6 = ".".join(reversed(host6.hex())) + ".ip6.arpa"
+
+    code = 0
+    answers: list[bytes] = []
+    authority: list[bytes] = []
+
+    def addresses(owner: str) -> list[bytes]:
+        if owner == "host.test":
+            if kind == a:
+                return [dns_record(owner, a, 300, host4)]
+            if kind == aaaa:
+                return [dns_record(owner, aaaa, 300, host6)]
+        return []
+
+    if name == "host.test":
+        answers = addresses(name)
+    elif name == "v4only.test":
+        if kind == a:
+            answers = [dns_record(name, a, 300, socket.inet_pton(socket.AF_INET, "192.0.2.11"))]
+    elif name == "alias.test":
+        answers = [dns_record(name, cname, 300, dns_name("host.test")), *addresses("host.test")]
+    elif name == "partial.test":
+        answers = [dns_record(name, cname, 300, dns_name("host.test"))]
+    elif name == "many.test":
+        if kind == a:
+            answers = [dns_record(name, a, 300, bytes([198, 51, 100, index])) for index in range(1, 41)]
+    elif name in ("counted.test", "uncached.test"):
+        if kind == a:
+            counter[0] = counter[0] % 250 + 1
+            answers = [dns_record(name, a, 300 if name == "counted.test" else 0, bytes([203, 0, 113, counter[0]]))]
+    elif name == "broken.test":
+        code = 2
+    elif name in (reverse4, reverse6) and kind == ptr:
+        answers = [dns_record(name, ptr, 300, dns_name("host.test"))]
+    else:
+        code = 3
+
+    # A name that does not exist, or has no records of the type asked, says how long that may be remembered.
+    if not answers and code in (0, 3):
+        zone = dns_name("ns.test") + dns_name("admin.test") + struct.pack(">IIIII", 1, 3600, 600, 86400, 60)
+        authority = [dns_record("test", soa, 60, zone)]
+
+    # Too large for 512 bytes: truncated unless the query carried EDNS's record.
+    extended = struct.unpack(">H", query[10:12])[0] > 0
+    flags = 0x8180 | code
+    body = b"".join(answers) + b"".join(authority)
+    if not extended and 12 + len(question) + len(body) > 512:
+        flags |= 0x0200
+        answers, authority, body = [], [], b""
+    header = struct.pack(">HHHHHH", identifier, flags, 1, len(answers), len(authority), 0)
+    return header + question + body
+
+
+def start_dns_server() -> int:
+    """Serves the fixture zone in dns_reply over UDP on this machine's loopback for the suite's useNameResolution, and
+    returns the port.
+
+    The guest reaches it at 10.0.2.2, as it does the echo server. The thread is a daemon, so the server ends with this
+    program.
+    """
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+    counter = [0]
+
+    def serve() -> None:
+        while True:
+            query, sender = server.recvfrom(4096)
+            reply = dns_reply(query, counter)
+            if reply:
+                server.sendto(reply, sender)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1]
 
 
 def set_memory(command: list[str], size: str) -> None:
@@ -965,9 +1082,10 @@ def main() -> int:
         if arguments.audio:
             line = (line + " audiotest=required").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
-        # passing when a driver failed to bind. With a network, it also gets an echo server on this machine to reach.
+        # passing when a driver failed to bind. With a network, it also gets an echo server and a DNS server on this
+        # machine to reach.
         if any(argument.startswith("virtio-net-") for argument in command):
-            line = (line + " nettest=required netecho=" + str(start_echo_server())).strip()
+            line = (line + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()

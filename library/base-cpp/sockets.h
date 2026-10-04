@@ -138,6 +138,14 @@ private:
   std::shared_ptr<SocketData> data_;
 };
 
+// Host name lookups through the network service, the FileOperations entries of the same names. Each
+// makes its own connection and takes no lock. See names.cpp.
+int resolveName(const char *name, int family,
+                void (*found)(void *context, int family, const uint8_t *address), void *context,
+                char *canonical, size_t capacity);
+int resolveAddress(int family, const uint8_t *address, char *name, size_t capacity);
+int addressesConfigured(bool *ipv4, bool *ipv6);
+
 // The process's connection to the network service, opened on first use. Used with the table lock
 // held.
 class NetworkConnection {

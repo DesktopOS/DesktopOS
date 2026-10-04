@@ -1818,6 +1818,16 @@ int Sysdeps<Peername>::operator()(int fd, struct sockaddr *address, socklen_t ca
   return files ? files->socketName(fd, true, address, capacity, length) : ENOTSOCK;
 }
 
+int Sysdeps<InetConfigured>::operator()(bool *ipv4, bool *ipv6) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files || !files->addressesConfigured) {
+    *ipv4 = false;
+    *ipv6 = false;
+    return 0;
+  }
+  return files->addressesConfigured(ipv4, ipv6);
+}
+
 int Sysdeps<Sigaction>::operator()(int signal, const struct sigaction *action,
                                    struct sigaction *oldAction) {
   // Recorded rather than armed. The kernel raises no signals; only two things deliver them here:

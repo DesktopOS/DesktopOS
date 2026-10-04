@@ -253,6 +253,26 @@ struct FileOperations {
   // FIONREAD: the bytes a read would return without waiting. ENOTTY for a descriptor that cannot
   // say.
   int (*readableBytes)(int descriptor, int *bytes);
+
+  // Name resolution through the network service, for getaddrinfo(), gethostbyname() and
+  // getnameinfo(). Each call has its own connection and waits without the table lock, since a
+  // lookup can take seconds. Results are zero or an EAI_ value. See
+  // services/network.md#name-resolution.
+  //
+  // resolveName passes each address of `family` (AF_INET, AF_INET6 or AF_UNSPEC for both) to
+  // `found`, in the order to try them, and writes the name they belong to after any aliases to
+  // `canonical`, truncated to fit. EAI_NONAME when the name does not exist or has no such address.
+  int (*resolveName)(const char *name, int family,
+                     void (*found)(void *context, int family, const uint8_t *address),
+                     void *context, char *canonical, size_t capacity);
+
+  // The name an address's reverse record gives. `address` is four bytes for AF_INET and sixteen
+  // for AF_INET6. EAI_OVERFLOW when the name does not fit in `capacity` with its terminator.
+  int (*resolveAddress)(int family, const uint8_t *address, char *name, size_t capacity);
+
+  // Whether an interface has an IPv4 address, or an IPv6 address that is not link-local, other
+  // than loopback's: what AI_ADDRCONFIG asks. An errno value.
+  int (*addressesConfigured)(bool *ipv4, bool *ipv6);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.

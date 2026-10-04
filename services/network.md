@@ -2,10 +2,11 @@
 
 This is a proposal for the path from a virtio network device in QEMU to DNS,
 HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
-later addition rather than a redesign. Three parts are implemented: the `ethernet`
+later addition rather than a redesign. Four parts are implemented: the `ethernet`
 device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md),
-the network service, described in [The network service](#the-network-service), and
-BSD sockets over it, described in [Sockets](#sockets). Everything else here is proposed.
+the network service, described in [The network service](#the-network-service), BSD
+sockets over it, described in [Sockets](#sockets), and host name lookups, described in
+[Name resolution](#name-resolution). Everything else here is proposed.
 
 ## Shape
 
@@ -16,7 +17,7 @@ applications (curl, ssh, python)
         | per-socket shared rings + readiness event (data)
         v
 network service                        lwIP, one executor thread
-  interfaces, routing, DHCP, SLAAC, ARP/ND, loopback, DNS server list, SNTP
+  interfaces, routing, DHCP, SLAAC, ARP/ND, loopback, DNS resolver, SNTP
         | Ethernet channel per device (control, Cap'n Proto)
         | driver-owned shared frame pools (data)
         v
@@ -57,21 +58,27 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   `interfaces` are keyed by hardware address, such as
   `[interfaces."52:54:00:12:34:56"]`, and can disable an interface, which leaves
   its device for other programs, give it a static address, prefix length and
-  gateway, or name DNS servers in place of DHCP's. Changes apply while the
-  service runs. Address conflict detection is off, since it delays every lease
+  gateway, or name DNS servers in place of DHCP's, IPv4 or IPv6 and each with an
+  optional port, such as `192.0.2.53:5353` or `[2001:db8::53]:5353`. Changes apply
+  while the service runs. Address conflict detection is off, since it delays every lease
   by seconds.
 - **IPv6.** Each interface takes a link-local address from its hardware address
   and autoconfigures addresses in the prefixes routers advertise (SLAAC), after
-  duplicate address detection. There is no DHCPv6, and DNS servers in router
-  advertisements are not recorded, since lwIP reads them only into its own
+  duplicate address detection. There is no DHCPv6. DNS servers that router
+  advertisements name in RDNSS options (RFC 8106) are recorded per interface, at
+  most three, until their lifetime ends or the link goes down. The service reads
+  them from advertisements itself, since lwIP's RDNSS support only feeds its own
   resolver.
 - **Routing.** lwIP routes IPv4 to each interface's subnet, then through one
   default interface; the service makes the first interface with a gateway the
   default, or else the first with an address. IPv6 goes to advertised on-link
   prefixes, then to an advertised router.
 - **DNS servers.** Recorded per interface from DHCP's option 6 through lwIP's
-  option hook; lwIP's resolver is not built. `configuration` lists them with the
-  default interface's first.
+  option hook and from router advertisements, DHCP's first, or taken from the
+  settings in place of both. `configuration` lists them, each with
+  its port, with the default interface's first, and the service's own
+  [resolver](#name-resolution) asks them in that order; lwIP's resolver is not
+  built.
 - **`configuration(since)`** reports interfaces, addresses and their origin,
   routes and DNS servers, and waits for a change with the generation pattern.
   **`echo`** sends an ICMP or ICMPv6 echo request from the service and waits for
@@ -80,13 +87,15 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   lwIP's protocol counters, which the [Stats service](stats.md#network) relays to
   `sysctl net.*`.
 - **`net`** ([apps/network/net.cpp](../apps/network/net.cpp)) prints the
-  configuration, and `net ping ADDRESS` sends echoes through the service.
+  configuration, `net ping HOST` sends echoes through the service, and
+  `net lookup HOST` shows what the resolver answers for a name or an address.
 
 The suite's `useNetwork` checks the lease of 10.0.2.15/24 from QEMU's DHCP
 server, the default route through 10.0.2.2, the DNS server 10.0.2.3, link-local
-and autoconfigured `fec0::/64` addresses, loopback, echoes over loopback and to
+and autoconfigured `fec0::/64` addresses, the DNS server `fec0::3` QEMU's router
+advertisements name, loopback, echoes over loopback and to
 10.0.2.2 and `fec0::2`, and a switch to static addressing with a DNS override and
-back. `useNetworkUtilities` runs `net`, `net ping` and `sysctl net.*`. `useEthernet` disables its interface in these settings to
+back. `useNetworkUtilities` runs `net`, `net ping`, `net lookup` and `sysctl net.*`. `useEthernet` disables its interface in these settings to
 test the driver directly; see [Ethernet devices](../drivers/ethernet.md#testing).
 
 ## Sockets
@@ -181,6 +190,89 @@ timeouts and the end of a stream, UDP with and without `connect` including a tru
 `tools/run.py` starts a TCP echo server on the host's loopback and passes its port as
 `netecho=`; the suite sends it 256 KiB through `10.0.2.2` and checks what comes back.
 
+## Name resolution
+
+Programs look names up with `getaddrinfo()`, `gethostbyname()` and `getnameinfo()`, and
+the network service answers them: it knows the DNS servers as they change, and one cache
+there serves every program.
+
+```text
+getaddrinfo()  -> a numeric address is converted in the C library
+               -> Network.resolve(name, ipv4, ipv6)  -> addresses, canonical name
+getnameinfo()  -> Network.resolveAddress(address)    -> name
+```
+
+**In the C library.** [library/base/mlibc/lookup.cpp](../library/base/mlibc/lookup.cpp)
+replaces mlibc's own lookups and calls the descriptor table's resolver entries
+([files.h](../user-include/base/files.h)), which [names.cpp](../library/base-cpp/names.cpp)
+implements. Each lookup opens its own connection to the service on an executor of its own
+on the calling thread and holds no lock, so a lookup waiting on a slow server holds back
+neither another thread's lookup nor any descriptor. There is no hosts file. `gethostbyname()`
+asks for IPv4 addresses only, since its callers copy four bytes from each.
+`getnameinfo()` writes the numeric address when there is no name, including when no
+server answered, unless `NI_NAMEREQD` asks for a name. `AI_ADDRCONFIG` counts addresses
+other than loopback's and IPv6 link-local ones.
+
+**The resolver.** [resolver.cpp](network/resolver.cpp) runs on the service's executor
+over lwIP's UDP:
+
+- **Names** are lowercased and lose one trailing dot. There are no search domains, so a
+  single-label name is asked about as it is. `localhost` and the names under it are the
+  loopback addresses and are never sent to a server (RFC 6761), and loopback addresses
+  are named `localhost`.
+- **Servers** are asked in the order `configuration` lists them, two rounds over the
+  list with two seconds for each reply, and a lookup gives up after ten seconds whatever
+  remains. A lookup for both families asks both questions at once.
+- **Queries** offer EDNS(0) with a 1232-byte payload and carry a random identifier from
+  a random source port. A reply counts only if it comes from the server's address and
+  port and repeats the question. A server that answers with a format error is asked
+  again without EDNS; one that answers with any other failure, such as `SERVFAIL`, is
+  passed over for the next.
+- **Aliases** are followed through the answer, and when it ends at an alias whose
+  records it does not hold, the alias is asked about in turn, eight aliases at most.
+  The name they end at is the canonical name.
+- **The cache** keeps each question's answer for its records' least TTL, at most an
+  hour. A name that does not exist, or has no records of the type asked, is kept for the
+  negative TTL its zone's SOA gives (RFC 2308), at most five minutes, or not at all when
+  the reply carried no SOA. Failures are not kept. Programs asking a question already
+  being asked share its query. The cache is emptied when the list of servers changes and
+  holds about a thousand answers.
+- **Order.** IPv4 addresses come first, unless an interface has a global IPv6 address
+  and an IPv6 router, when IPv6 comes first. That is RFC 6724's preference for native
+  IPv6, without its per-address rules for scope and prefix.
+
+Failures reach the C library as `getaddrinfo()` reports them:
+
+| `Network.resolve` | `getaddrinfo()` | When |
+|---|---|---|
+| `kNotFound` | `EAI_NONAME` | The name does not exist, or has no address of the families asked |
+| `kInvalid` | `EAI_NONAME` | It cannot be a DNS name: an empty or over-long label, or a space |
+| `kNotReady` | `EAI_AGAIN` | No interface has a DNS server |
+| `kTimedOut` | `EAI_AGAIN` | No server answered |
+| `kUnexpected` | `EAI_AGAIN` | Every server that answered failed |
+| `kNoMemory` | `EAI_MEMORY` | 256 questions are already being asked |
+
+**Limitations.**
+
+- No TCP: a truncated reply is used as far as it goes, and one holding no answers counts
+  as the server failing.
+- No DNSSEC validation. Answers are trusted as the configured server gives them; the
+  random identifier and port are the only defense against forged replies.
+- No search domains: DHCP's domain options are not read.
+- No hosts file, and no services file, so `getaddrinfo()` with a service name such as
+  `"http"` fails with `EAI_SERVICE`; numeric ports work. `gethostbyaddr()` and
+  `gethostbyname2()` are mlibc's, which return nothing.
+
+The suite's `useNameResolution` ([apps/testsuite/names.cpp](../apps/testsuite/names.cpp))
+checks localhost both ways, `gethostbyname()` and a malformed name. With a network
+attached, `tools/run.py` serves a fixture zone under `.test` on the host's loopback over
+UDP and passes its port as `netdns=`; the suite names `10.0.2.2` and that port as the
+interface's DNS server, then checks each family, aliases with and without their target's
+records, a name with only IPv4, one that does not exist, a failing server, an answer
+larger than 512 bytes, that a TTL is honored and a zero one is not, and reverse lookups of
+both families. Lookups through QEMU's own forwarder at `10.0.2.3` depend on the host's
+connection to the internet, so they are a manual check.
+
 ## Library choices
 
 | Need | Proposed | Why | Alternatives set aside |
@@ -189,7 +281,7 @@ timeouts and the end of a stream, UDP with and without `connect` including a tru
 | TLS and crypto | OpenSSL 3 | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
 | HTTP | libcurl and the `curl` tool | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
-| Name resolution | mlibc's resolver first | Already in the C library: `/etc/hosts`-style lookups and DNS over UDP through our sockets. | c-ares, or a caching resolver service, if mlibc's proves too limited (no TCP fallback, minimal caching). |
+| Name resolution | The network service's own resolver (in use) | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
 | Compression | zlib | curl, OpenSSH and Python's `zlib`, which is missing today. | |
 | Trust store | Mozilla's CA bundle as distributed by curl | One PEM file in the system volume that OpenSSL is configured to read. | |
 
@@ -248,18 +340,18 @@ The decisions later phases build on:
 - Sockets are descriptors like any other, so `poll()`, `select()`, `dup()` and
   `read`/`write` need nothing of their own.
 
-### 4. Name resolution
+### 4. Name resolution (implemented)
 
-- mlibc's `getaddrinfo` runs as is over our UDP sockets. An overlay in
-  [tools/mlibc-overlay.py](../tools/mlibc-overlay.py) replaces its read of
-  `/etc/resolv.conf` with the DNS servers `Network.configuration` reports, so the
-  servers follow DHCP and interface changes with no file to rewrite. A hosts file
-  for `localhost` lives in the system volume. IPv6-only networks need the DNS
-  servers router advertisements carry (RDNSS), which the service does not record
-  yet.
-- Test: lookups against a fixture DNS server on the host, selected by a test-only
-  setting. Lookups through QEMU's forwarder at `10.0.2.3` depend on the host's
-  internet connection, so they are a manual check.
+[Name resolution](#name-resolution) describes the result. The decisions later phases
+build on:
+
+- The resolver is the network service's, not each program's, so a lookup is one call,
+  the cache is shared, and the servers follow DHCP and the settings with no file to
+  rewrite.
+- A DNS server is an address and a port, which is how the suite points the interface at
+  its fixture with an ordinary setting.
+- DNS servers come from DHCP, router advertisements or the settings, per interface, so an
+  IPv6-only network has servers too.
 
 ### 5. The laptop's Ethernet
 

@@ -39,7 +39,7 @@
           "dns": {
             "type": "array",
             "title": "DNS servers",
-            "description": "IPv4 addresses of DNS servers to use in place of any DHCP names.",
+            "description": "DNS servers to use in place of those DHCP and router advertisements name: IPv4 or IPv6 addresses, each optionally with a port, such as 192.0.2.53, 192.0.2.53:5353, 2001:db8::53 or [2001:db8::53]:5353.",
             "items": {"type": "string"}
           }
         }

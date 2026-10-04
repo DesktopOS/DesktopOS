@@ -10,11 +10,13 @@
 #include <algorithm>
 #include <base/log.h>
 #include <cstring>
+#include <ctime>
 #include <lwip/dhcp.h>
 #include <lwip/etharp.h>
 #include <lwip/ethip6.h>
 #include <lwip/ip.h>
 #include <lwip/prot/dhcp.h>
+#include <lwip/timeouts.h>
 #include <netif/ethernet.h>
 
 namespace desktop::network {
@@ -26,8 +28,17 @@ struct Running {
   uint32_t &count;
 };
 
-// At most this many DNS servers are kept from one lease.
+// At most this many DNS servers are kept from one lease, and as many from router advertisements.
 constexpr size_t kMaxDnsServers = 3;
+
+// The longest lwIP timeout armed for an advertised server's expiry; a longer lifetime rearms it.
+constexpr uint64_t kLongestDnsWait = 86'400'000'000;
+
+uint64_t microseconds() {
+  timespec now{};
+  clock_gettime(CLOCK_MONOTONIC, &now);
+  return uint64_t(now.tv_sec) * 1'000'000 + uint64_t(now.tv_nsec) / 1000;
+}
 
 unsigned prefixLength(const ip4_addr_t &mask) { return __builtin_popcount(mask.addr); }
 
@@ -38,13 +49,9 @@ std::string text(const ip4_addr_t &address) {
 } // namespace
 
 bool Configuration::operator==(const Configuration &other) const {
-  auto same = [](const std::vector<ip4_addr_t> &left, const std::vector<ip4_addr_t> &right) {
-    return std::equal(left.begin(), left.end(), right.begin(), right.end(),
-                      [](const auto &a, const auto &b) { return ip4_addr_cmp(&a, &b); });
-  };
   return enabled == other.enabled && dhcp == other.dhcp && ip4_addr_cmp(&address, &other.address) &&
          ip4_addr_cmp(&netmask, &other.netmask) && ip4_addr_cmp(&gateway, &other.gateway) &&
-         same(dns, other.dns);
+         dns == other.dns;
 }
 
 Interface::Interface(Stack &stack, std::string name, base::Channel channel, Lookup lookup)
@@ -150,6 +157,8 @@ base::Task Interface::run() {
 }
 
 void Interface::retire() {
+  sys_untimeout(expireDns, this);
+  advertisedDns_.clear();
   if (added_) {
     added_ = false;
     dhcpRunning_ = false;
@@ -406,16 +415,79 @@ void Interface::dhcpOption(uint8_t option, uint8_t length, pbuf *packet, uint16_
 
   offeredDns_.clear();
   for (size_t index = 0; index < length / 4 && index < kMaxDnsServers; ++index) {
-    ip4_addr_t server;
-    if (pbuf_copy_partial(packet, &server.addr, 4, static_cast<u16_t>(offset + index * 4)) == 4) {
+    DnsServer server;
+    IP_SET_TYPE_VAL(server.address, IPADDR_TYPE_V4);
+    if (pbuf_copy_partial(packet, &ip_2_ip4(&server.address)->addr, 4,
+                          static_cast<u16_t>(offset + index * 4)) == 4) {
       offeredDns_.push_back(server);
     }
   }
 }
 
+void Interface::advertisedDns(const std::vector<std::pair<ip6_addr_t, uint32_t>> &servers) {
+  auto now = microseconds();
+  for (const auto &[address, lifetime] : servers) {
+    DnsServer server;
+    ip_addr_copy_from_ip6(server.address, address);
+    auto known = std::find_if(advertisedDns_.begin(), advertisedDns_.end(),
+                              [&](const auto &held) { return held.server == server; });
+    if (!lifetime) {
+      if (known != advertisedDns_.end()) {
+        advertisedDns_.erase(known);
+      }
+      continue;
+    }
+
+    auto expires = lifetime == 0xffffffffu ? 0 : now + uint64_t{lifetime} * 1'000'000;
+    if (known != advertisedDns_.end()) {
+      known->expires = expires;
+    } else if (advertisedDns_.size() < kMaxDnsServers) {
+      advertisedDns_.push_back({server, expires});
+    }
+  }
+  refreshDns();
+}
+
+void Interface::expireDns(void *state) { static_cast<Interface *>(state)->refreshDns(); }
+
+void Interface::refreshDns() {
+  auto now = microseconds();
+  std::erase_if(advertisedDns_,
+                [&](const auto &held) { return held.expires && held.expires <= now; });
+
+  auto servers = leasedDns_;
+  uint64_t next = 0;
+  for (const auto &held : advertisedDns_) {
+    if (std::find(servers.begin(), servers.end(), held.server) == servers.end()) {
+      servers.push_back(held.server);
+    }
+    if (held.expires && (!next || held.expires < next)) {
+      next = held.expires;
+    }
+  }
+
+  sys_untimeout(expireDns, this);
+  if (next) {
+    auto wait = std::min(next - now, kLongestDnsWait);
+    sys_timeout(static_cast<u32_t>(wait / 1000 + 1), expireDns, this);
+    stack_.poke();
+  }
+
+  if (servers != dnsServers_) {
+    dnsServers_ = std::move(servers);
+    stack_.changed();
+  }
+}
+
 void Interface::statusChanged() {
   auto leased = dhcpRunning_ && dhcp_supplied_address(&netif_);
-  dnsServers_ = leased ? offeredDns_ : std::vector<ip4_addr_t>{};
+  leasedDns_ = leased ? offeredDns_ : std::vector<DnsServer>{};
+
+  // A link that went down may come back on another network, whose routers advertise again.
+  if (!netif_is_link_up(&netif_)) {
+    advertisedDns_.clear();
+  }
+  refreshDns();
 
   // Once per address, since the callbacks also report link changes.
   auto address = *netif_ip4_addr(&netif_);

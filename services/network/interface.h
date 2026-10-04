@@ -6,6 +6,7 @@
  *   Desktop Network Service
  **********************************************************/
 #pragma once
+#include "resolver.h"
 #include "stack.h"
 
 #include <base/channel.h>
@@ -34,8 +35,8 @@ struct Configuration {
   ip4_addr_t netmask{};
   ip4_addr_t gateway{};
 
-  // Used in place of what DHCP supplies, when not empty.
-  std::vector<ip4_addr_t> dns;
+  // Used in place of what DHCP and router advertisements supply, when not empty.
+  std::vector<DnsServer> dns;
 
   bool operator==(const Configuration &other) const;
 };
@@ -82,8 +83,9 @@ public:
   const netif &lwip() const { return netif_; }
   bool added() const { return added_; }
 
-  // The servers the settings name, or else those the current DHCP lease named.
-  const std::vector<ip4_addr_t> &dnsServers() const {
+  // The servers the settings name, or else those the current DHCP lease named followed by those
+  // router advertisements named.
+  const std::vector<DnsServer> &dnsServers() const {
     return configuration_.dns.empty() ? dnsServers_ : configuration_.dns;
   }
 
@@ -100,6 +102,10 @@ public:
 
   // From the DHCP option hook.
   void dhcpOption(uint8_t option, uint8_t length, pbuf *packet, uint16_t offset);
+
+  // From a router advertisement's RDNSS options (RFC 8106): servers and their lifetimes in
+  // seconds, where zero withdraws a server and 0xffffffff never expires.
+  void advertisedDns(const std::vector<std::pair<ip6_addr_t, uint32_t>> &servers);
 
   // From lwIP's status callbacks.
   void statusChanged();
@@ -124,6 +130,11 @@ private:
   base::Task flushReleases();
   void returned(uint32_t buffer);
   void stop();
+
+  // Drops expired advertised servers, rebuilds dnsServers_, and arms an lwIP timeout for the next
+  // expiry.
+  void refreshDns();
+  static void expireDns(void *state);
 
   Stack &stack_;
   std::string name_;
@@ -175,7 +186,14 @@ private:
   uint32_t running_ = 0;
 
   Counters counters_;
-  std::vector<ip4_addr_t> offeredDns_;
-  std::vector<ip4_addr_t> dnsServers_;
+  std::vector<DnsServer> offeredDns_;
+  std::vector<DnsServer> leasedDns_;
+  struct Advertised {
+    DnsServer server;
+    // Monotonic microseconds, or zero for never.
+    uint64_t expires;
+  };
+  std::vector<Advertised> advertisedDns_;
+  std::vector<DnsServer> dnsServers_;
 };
 } // namespace desktop::network

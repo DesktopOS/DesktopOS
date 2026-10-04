@@ -6566,9 +6566,9 @@ static int usePython() {
 // toybox commands. This covers what the host test cannot: that each program links, starts, reaches
 // the service and prints what was asked. Output is not compared exactly, since the figures come
 // from a running machine, so the checks target the stable parts.
-// The network utilities, run after useNetwork has seen the lease: net's summary and ping, and the
-// counters sysctl reads through the Stats service. Failures are logged rather than debugf'd, as in
-// usePython, so a headless run says which.
+// The network utilities, run after useNetwork has seen the lease: net's summary, ping and lookup,
+// and the counters sysctl reads through the Stats service. Failures are logged rather than
+// debugf'd, as in usePython, so a headless run says which.
 static int useNetworkUtilities() {
   int failures = 0;
   long code = 0;
@@ -6598,7 +6598,9 @@ static int useNetworkUtilities() {
   expect({"net"}, 0, {"loopback", "127.0.0.1/8  loopback", "Routes", "DNS servers"});
   expect({"net", "ping", "127.0.0.1", "-c", "1"}, 0, {"1 sent, 1 answered"});
   expect({"net", "--bogus"}, 1, {"usage"});
-  expect({"net", "ping", "not-an-address"}, 1, {"not an IPv4 or IPv6 address"});
+  expect({"net", "ping", "bad..name"}, 1, {"not a host name"});
+  expect({"net", "lookup", "localhost"}, 0, {"127.0.0.1", "::1"});
+  expect({"net", "lookup", "127.0.0.1"}, 0, {"localhost"});
   expect({"net", "ping", "192.0.2.1", "-c", "1"}, 1, {"1 sent, 0 answered"});
 
   // useNetwork pinged, so ICMP has sent something.
@@ -18650,6 +18652,7 @@ int useEthernet();
 int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
+int useNameResolution();
 
 static int finishSuite();
 
@@ -19058,6 +19061,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useSockets", useSockets)) {
+    return result;
+  }
+
+  if (auto result = runTest("useNameResolution", useNameResolution)) {
     return result;
   }
 
