@@ -18,7 +18,9 @@ image-placement code.
 
 A program outside `/Desktop` is in a **bundle**: a directory holding the program and,
 optionally, a `Libraries` directory of its own. Bundles do not use each other's
-libraries.
+libraries. A bundle is the unit that is installed, moved and deleted, and naming the
+program after its directory stands in for a manifest. Bundles are relocatable, so the
+same directory runs as `/User/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
 
 ```
 /User/Apps/Doom/              the bundle
@@ -43,13 +45,54 @@ libraries.
   so a replaced library is used by the next launch.
 - **Identity.** A program launched from outside `/Desktop/Apps` and
   `/Desktop/Services` is identified by its full path (see
-  [workspaces.md](../services/workspaces.md)).
+  [workspaces.md](../services/workspaces.md)). `/User/Apps/Doom/Doom` is stable, but a
+  mount point name under `/Volumes` depends on discovery order, so the same bundle on
+  a stick can arrive with a different identity, and workspace placement memory with
+  it. There are no application manifests, identities or sandboxing.
+- **Launching from zsh.** zsh searches `PATH` itself and skips directories, so a
+  bundle is launched from a shell by its absolute path. The desktop panel's launcher
+  goes through the Loader and resolves a bare name.
 
-Bundles share the limits of any file on a writable volume: a bundle's program and
-libraries are mapped, not copied, so replacing or deleting them while a process runs
-changes or removes that process's pages, and removing the volume revokes them (see
-[files.md](../services/files.md#removal-and-limitations)). Bundles are built outside
-this tree with the SDK ([sdk.md](sdk.md)).
+Bundles are built outside this tree with the SDK ([sdk.md](sdk.md)).
+
+### Limitations
+
+A bundle's program and libraries are mapped, not copied, so they share the limits of
+any mapped file on a writable volume (see
+[files.md](../services/files.md#removal-and-limitations)):
+
+- **Replacing files under a running program.** Overwriting or deleting a bundle's
+  program or library while a process maps it changes or removes that process's pages.
+  desktopfs has no open-file lifetime, so updating a bundle means quitting what runs
+  from it first. This is the gap to close before any installer or updater exists.
+- **Removing the medium.** Removing a volume discards its cached pages and detaches
+  its files' pagesets, so a program running from it faults the next time it needs a
+  page it does not hold: at once if it is running, or when it next wakes if it is
+  idle. Its windows stay until then. This is accepted rather than handled, since
+  media holding running programs is not expected to be pulled. Ending such a program
+  at removal would make no difference to what is lost; if a tidier ending is ever
+  wanted, the cheap route is for the kernel to signal a pager-backed pageset when it
+  is detached and for the Loader to watch the pagesets of each session's images from
+  outside `/Desktop`, which costs nothing until a volume goes.
+
+### Duplicate libraries (proposal)
+
+Bundling trades sharing for isolation. Two optimizations could recover some of it, and
+neither is needed yet:
+
+- **On disk**, desktopfs could share identical blocks between files. That saves space
+  only: the page cache belongs to an inode, so two identical files still occupy memory
+  twice.
+- **In memory**, the Loader could map one copy for every bundle carrying an identical
+  library. That needs a trusted content identity. The ELF build ID is cheap but
+  unauthenticated: one bundle could ship a library carrying another's build ID, load
+  first, and have the other run its code, which matters once bundles are sandboxed. A
+  per-file digest computed by the file system when the file is written would be safe;
+  desktopfs computes SHA-256 only for whole-volume seals today.
+
+What is duplicated is little: read-only pages of position-independent libraries are the
+shareable part, and relocated data is private to each process either way. Measure
+before building either.
 
 ## Image placement and relocation
 

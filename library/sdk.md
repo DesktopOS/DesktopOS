@@ -4,8 +4,8 @@
 cross files and pkg-config files, so a tree outside this repository can build DesktopOS
 programs and shared libraries without being part of this tree's `meson.build`. Such
 programs are installed as application bundles (see
-[loader.md](loader.md#application-bundles)). The proposal this implements is
-[sdk-proposal.md](sdk-proposal.md), and its main consumer is the [ports repository](#ports).
+[loader.md](loader.md#application-bundles)). Its main consumer is the
+[ports repository](#ports).
 
 The SDK is whatever the OS build it came from exports. There is no compatibility promise
 in either direction: a program built against one SDK is rebuilt against the next.
@@ -128,6 +128,10 @@ The CMake toolchain file is not exercised by the suite. On 2026-10-03, with CMak
 entries. Autotools and plain Makefiles have not been tried.
 
 ## Ports
+
+Software that is not part of the OS is built outside this repository against the SDK
+and installed as a bundle on the user volume. Everything in this repository, including
+`ports/`, remains part of the OS.
 
 Third-party software, starting with Doom, is built in a separate repository,
 `DesktopOS-Ports`, checked out beside this one. Its `ports.py` takes the SDK from
