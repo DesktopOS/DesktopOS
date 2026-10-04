@@ -883,12 +883,22 @@ int tests(const char *output) {
     tree.update(model.view());
     check(model.charge() < 0, "255 percent is no reading, not an empty battery");
 
-    // The middle of the icon: the plug is for a full battery on mains power, and only a full one.
+    // The adapter's state decides the plug independently of charge level; charging shows the bolt.
     model.reading.percent = 90;
     model.mains = true;
-    check(model.supply() == ui::Supply::Battery, "a battery short of full shows its percentage");
+    tree.update(model.view());
+    check(tree.find("battery")->element.supply == ui::Supply::Mains,
+          "a battery short of full on mains power shows the plug");
+    check(model.batteryName() == "Battery: 90%, plugged in",
+          "the battery label reports mains power below full charge");
     model.reading.percent = 100;
     check(model.supply() == ui::Supply::Mains, "a full battery on mains power shows the plug");
+    model.mains = false;
+    check(model.supply() == ui::Supply::Battery,
+          "a full battery without mains shows its percentage");
+    model.reading.percent = 90;
+    check(model.supply() == ui::Supply::Battery, "a battery without mains shows its percentage");
+    model.mains = true;
     model.reading.charging = true;
     check(model.supply() == ui::Supply::Charging, "a charging battery shows the bolt");
   }

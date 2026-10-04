@@ -85,14 +85,14 @@ public:
     return (reading.percent > 100) ? -1.0f : (static_cast<float>(reading.percent) / 100.0f);
   }
 
-  // What the battery icon shows in its middle. The plug is for a battery that is full, not merely
-  // one on mains power that has stopped charging short of full, which shows its percentage.
+  // What the battery icon shows in its middle. Charging takes priority; otherwise an online AC
+  // adapter shows the plug regardless of the battery's charge level.
   ui::Supply supply() const {
     if (reading.charging) {
       return ui::Supply::Charging;
     }
 
-    return (mains && reading.percent == 100) ? ui::Supply::Mains : ui::Supply::Battery;
+    return mains ? ui::Supply::Mains : ui::Supply::Battery;
   }
 
   // The battery icon's label. Not drawn, but it names the element.

@@ -52,10 +52,10 @@ than acting immediately, since it may have been pressed accidentally and shuttin
 down would lose whatever was open.
 
 The battery is shown only when present, with its percentage in the middle. While
-it charges, a bolt takes the percentage's place, and once it is full on mains power, a
-plug does; a battery on mains power that has stopped charging short of full still shows
-its percentage. A battery whose last full charge the firmware does not report is drawn
-as an empty outline, not as a flat battery.
+it charges, a bolt takes the percentage's place. On mains power without charging,
+a plug takes its place regardless of charge level. A battery whose last full charge
+the firmware does not report is drawn without a fill or percentage; the bolt or plug
+can still show its power state.
 
 ## Workspaces
 

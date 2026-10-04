@@ -165,9 +165,10 @@ fixed cell that is hit-tested and behaves as a toolbar button. The cell is 22 un
 square, except the battery's, which is 30 wide because the battery lies on its side. Available
 glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
 The battery's middle shows what `Element::supply` names: the percentage `value` stands
-for, in the faces' bold figures, or a charging bolt, or a plug for a full battery on mains
-power. It is drawn in the fill's color over the empty part and knocked out of the filled
-part, so it reads across both. The pictures and the checkbox's tick come from the Controls
+for, in the faces' bold figures, or a charging bolt, or a mains-power plug. The caller
+selects the symbol; the [shell's policy](../../apps/shell/README.md#power) uses the charging
+and AC-adapter states. It is drawn in the fill's color over the empty part and knocked out
+of the filled part, so it reads across both. The pictures and the checkbox's tick come from the Controls
 [icon set](../../icons/README.md), which callers load once with
 `ui::Pictures::installed()` and pass to `ui::paint`. The battery's level is filled by
 code across the `level` anchor its picture declares, which reaches the outline, and the

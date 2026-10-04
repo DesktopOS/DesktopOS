@@ -116,9 +116,8 @@ enum class Icon : uint8_t {
   Volume,
 };
 
-// What a battery icon shows in its middle: the percentage `value` stands for while the machine
-// runs from it, a bolt while it charges, and a plug when it is full and the machine runs from
-// mains power.
+// What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,
+// or a mains-power plug. The caller selects which to show independently of the charge level.
 enum class Supply : uint8_t { Battery, Charging, Mains };
 
 using Id = std::string;
