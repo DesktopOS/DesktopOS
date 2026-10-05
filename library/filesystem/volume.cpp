@@ -1318,7 +1318,7 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offse
   if (fresh < to) {
     auto scratch = co_await reader->claim();
     for (auto at = fresh; scratch && (at < to);) {
-      auto run = std::min<uint64_t>(to - at, reader->bufferSize());
+      auto run = std::min<uint64_t>(to - at, reader->claimSize());
       memset(scratch.data(), 0, run);
       if (!supplyPages(file, at, scratch, 0, run)) {
         break;
@@ -1483,8 +1483,8 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
       }
 
       auto want = run.length - done;
-      if (want > reader->bufferSize()) {
-        want = reader->bufferSize();
+      if (want > reader->claimSize()) {
+        want = reader->claimSize();
       }
 
       // What the kernel actually returns is a subset of what was granted: pages collected by an

@@ -72,8 +72,12 @@ constexpr size_t kConfigurationCapacity = 0;
 // File system reads are page faults, and a faulting thread cannot be told to retry, so a request
 // that finds every slot taken waits for one rather than being refused, and there are several slots
 // so waiting is rare.
+//
+// A slot holds as much as the file system asks for in one request (kPieceSize in
+// library/filesystem/reader.cpp): a request costs about the same however much it moves, so a
+// smaller slot would split each one in two. virtioblock.json's 512 KB pool holds seven.
 constexpr size_t kMaxSlots = 8;
-constexpr size_t kSlotSize = 8 * kPageSize;
+constexpr size_t kSlotSize = 16 * kPageSize;
 
 // Three descriptors per request, so slots bound the number of transfers in flight and this only
 // ensures offer() never runs out of descriptors. The rings must fit in the first kRequestOffset

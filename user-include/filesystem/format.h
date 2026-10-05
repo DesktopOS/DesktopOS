@@ -110,6 +110,9 @@ public:
   uint8_t *data() const;
   const base::PagesetRef &pages() const;
 
+  // How many bytes the buffer holds, which depends on the pool it came from.
+  size_t size() const;
+
 private:
   Reader *reader_;
   unsigned pool_;
@@ -138,8 +141,13 @@ public:
   // (the system volume is), but nothing can be writable if the device is not.
   bool readOnly() const { return readOnly_; }
 
-  // The buffer size, which large reads are split around.
+  // The size of a buffer read() returns, which large reads are split around. Every buffer is at
+  // least this large.
   size_t bufferSize() const;
+
+  // The size of a buffer claim() returns, which is larger: writeback collects into one, and sends
+  // what it collected to the device at once.
+  size_t claimSize() const;
 
   // The executor every transfer runs on, for a format that needs its own AsyncMutex.
   base::Executor &executor() const;
@@ -165,7 +173,7 @@ public:
                               uint64_t offset);
 
   // Writes one of this reader's buffers, as a format updating its metadata does (read, modify,
-  // write back). `count` blocks must fit in bufferSize().
+  // write back). `count` blocks must fit in the buffer.
   base::Async<bool> write(uint64_t block, uint32_t count, const Held &held);
 
   // Waits until everything already written is on the medium.
@@ -202,6 +210,10 @@ private:
   // One transfer in either direction; the two functions above are views of it.
   base::Async<bool> transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
                              uint64_t offset, bool writing);
+
+  // One piece of a transfer, asked of the device again for whatever it leaves short.
+  base::Async<bool> transferPiece(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
+                                  uint64_t offset, bool writing);
 
   uint32_t blockSize_ = 0;
   uint64_t blockCount_ = 0;

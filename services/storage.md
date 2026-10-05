@@ -141,6 +141,11 @@ failed barrier must prevent commit. Explicit file flushes, a volume-wide
 volume-wide flush is what `Vfs.flush` reaches on every mount, and the Power service
 is its caller; see [power.md](power.md).
 
+Mount reads the checkpoint slots and selects the highest generation with a valid
+checksum. Torn checkpoint writes can fall back to the preceding committed state.
+Pointer checksums detect damaged referenced blocks; they do not provide recovery
+from every form of corruption. The host tool's `--check` validates images.
+
 ### Write throughput
 
 Writing a new file costs, per `write()`, one `File.allocate` round trip, which grows
@@ -149,6 +154,10 @@ already granted, so the store into them does not fault to the filesystem. Growin
 file writes nothing back unless the old end was inside a page, whose grant the
 format must then extend. The data reaches the device when the file is written back:
 on the writeback timer, `fsync`, or the last writable descriptor's `close`.
+Writeback collects up to 256 KB of a file's dirty pages at a time, and the reader
+sends that to the block device as 64 KB requests all at once, since a request
+costs about the same however much it moves; see `Reader::transfer` in
+[reader.cpp](../library/filesystem/reader.cpp).
 
 `tools/run.py test aarch64 --headless --command-line measure=writes` writes a 32 MB
 file to `/Home` in writes of three sizes and logs each one's rate; see
@@ -157,18 +166,14 @@ with QEMU's interpreter (TCG) on an Apple M1 Pro and a freshly built `Data.img`:
 
 | Writes of | Writing | Closing | Overall |
 |---|---:|---:|---:|
-| 4 KB | 7.0 s | 0.23 s | 4.5 MB/s |
-| 64 KB | 0.57 s | 0.99 s | 21 MB/s |
-| 1 MB | 0.26 s | 0.97 s | 26.5 MB/s |
+| 4 KB | 7.0 s | 0.11 s | 4.6 MB/s |
+| 64 KB | 0.57 s | 0.34 s | 36 MB/s |
+| 1 MB | 0.28 s | 0.33 s | 53 MB/s |
 
-Writes of 4 KB, which toybox's `cp` makes, are bound by the `File.allocate` round
-trip; larger ones by writeback, which transfers a file's dirty pages one buffer at a
-time.
-
-Mount reads the checkpoint slots and selects the highest generation with a valid
-checksum. Torn checkpoint writes can fall back to the preceding committed state.
-Pointer checksums detect damaged referenced blocks; they do not provide recovery
-from every form of corruption. The host tool's `--check` validates images.
+Rates vary by a fifth or so between runs. Writes of 4 KB, which toybox's `cp`
+makes, are bound by the `File.allocate` round trip. Closing is mostly the transfers
+themselves, each a round trip through the partition layer and the driver, which
+copies through its DMA pool.
 
 ## Snapshots
 
