@@ -1300,6 +1300,44 @@ int tests(const char *output) {
     tree.update(model.view());
     tree.layout(kBarWidth, 28, 3);
     check(tree.find("battery") != nullptr, "a battery is drawn when there is one");
+    for (const auto *id : {"battery", "brightness", "volume", "clock"}) {
+      auto *node = tree.find(id);
+      check(!node->element.tooltip.empty() &&
+                tree.tooltipAt(node->bounds.x + 2, node->bounds.y + 2) == node,
+            "status tooltips include passive icons and labels in hit testing");
+    }
+    auto brightness = tree.find("brightness")->bounds;
+    tree.press(brightness.x + 2, brightness.y + 2);
+    check(!tree.tooltipAt(brightness.x + 2, brightness.y + 2),
+          "a held control suppresses tooltip hit testing");
+    tree.cancel();
+    model.volume.set(42);
+    tree.update(model.view());
+    check(tree.find("volume")->element.tooltip == "Volume: 42%",
+          "volume tooltip follows the service reading");
+    model.reading.lastFull = 40000;
+    model.reading.designCapacity = 50000;
+    model.reading.rate = 10000;
+    model.reading.seconds = 7200;
+    model.reading.discharging = true;
+    auto details = model.batteryTooltip();
+    check(details.find("80% of design") != std::string::npos &&
+              details.find("Rate: 10.00 W") != std::string::npos &&
+              details.find("remaining: 2 h 00 min") != std::string::npos,
+          "battery tooltip reports capacity, rate and an estimated remaining time");
+    model.reading.milliwattHours = false;
+    model.reading.rate = 1000;
+    model.reading.voltage = 12000;
+    check(model.batteryTooltip().find("Rate: 12.00 W") != std::string::npos,
+          "battery current is converted to watts with the reported voltage");
+    model.reading.voltage = 0;
+    check(model.batteryTooltip().find("Rate: 1000 mA") != std::string::npos,
+          "battery current retains its units when voltage is unknown");
+    model.reading.rate = 0;
+    model.reading.seconds = 0;
+    check(model.batteryTooltip().find("Rate: unknown") != std::string::npos &&
+              model.batteryTooltip().find("Estimated time") == std::string::npos,
+          "an unknown rate does not claim an estimated remaining time");
     check(tree.find("battery")->bounds.x < tree.find("power")->bounds.x &&
               tree.find("power")->bounds.x < tree.find("brightness")->bounds.x &&
               tree.find("brightness")->bounds.x < tree.find("volume")->bounds.x &&

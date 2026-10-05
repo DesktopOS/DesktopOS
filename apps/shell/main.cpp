@@ -18,6 +18,7 @@
 #include <string>
 #include <ui/input.h>
 #include <ui/paint.h>
+#include <ui/popup.h>
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
@@ -35,7 +36,7 @@ class Application {
     Work(Application &app) : app(app) { ++app.work_; }
     ~Work() {
       if (--app.work_ == 0 && !app.running_) {
-        app.executor_.stop();
+        app.stopIfIdle();
       }
     }
   };
@@ -87,6 +88,9 @@ public:
   void stop() {
     running_ = false;
     model_.lifetime.cancel();
+    if (tooltip_) {
+      tooltip_->stop();
+    }
     window_.stop();
     if (surfaceTimer_) {
       surfaceTimer_->close();
@@ -115,9 +119,7 @@ public:
     if (waiter_) {
       executor_.ready(std::exchange(waiter_, {}));
     }
-    if (!work_) {
-      executor_.stop();
-    }
+    stopIfIdle();
   }
   void close() {
     if (surface_) {
@@ -141,6 +143,22 @@ public:
     tree_.update(model_.view());
     tree_.layout(400, kBarHeight - kRule, kBarPadding);
     tree_.key(ui::Key::Tab);
+    tooltip_ = std::make_unique<ui::TooltipPopup>(
+        executor_, window_, tree_,
+        [this](std::string_view text) {
+          auto *faces = fonts_.at(window_.configuration().scale);
+          return faces ? ui::tooltipSize(text, *faces) : ui::Rect{};
+        },
+        [this](SkCanvas &canvas, std::string_view text, const window::Configuration &config) {
+          auto *faces = fonts_.at(config.scale);
+          if (!faces) {
+            return false;
+          }
+          ui::paintTooltip(canvas, text, {0, 0, float(config.width), float(config.height)}, *faces,
+                           appearance_.current().colors);
+          return faces->text().valid();
+        },
+        [this] { stopIfIdle(); });
     executor_.spawn(render());
     executor_.spawn(input());
     executor_.spawn(configure());
@@ -150,6 +168,11 @@ public:
   }
 
 private:
+  void stopIfIdle() {
+    if (!running_ && !work_ && (!tooltip_ || tooltip_->idle())) {
+      executor_.stop();
+    }
+  }
   void fail(const char *message) {
     base::logError("%s", message);
     result = 1;
@@ -219,6 +242,15 @@ private:
           stop();
           co_return;
         }
+        auto clockHover = tooltip_->target() == "clock";
+        tooltip_->accept(event);
+        if (surface_) {
+          tooltip_->dismiss();
+        }
+        if (!clockHover && tooltip_->target() == "clock" && timer_.handle().isValid()) {
+          timer_.set(kSystemCallTimerRelative, 1000000);
+          invalidate();
+        }
         bool changed = input_.accept(tree_, event, popupTrigger_);
         if (input_.clipboardPending()) {
           changed = co_await input_.clipboard(tree_, window_) || changed;
@@ -254,7 +286,8 @@ private:
     Work held(*this);
     timer_ = base::Timer::create();
     while (running_) {
-      timer_.set(kSystemCallTimerRelative, (60 - std::time(nullptr) % 60) * 1000000);
+      auto seconds = tooltip_->target() == "clock" ? 1 : 60 - std::time(nullptr) % 60;
+      timer_.set(kSystemCallTimerRelative, seconds * 1000000);
       auto outcome = co_await base::Awaitable(executor_, timer_.handle());
       if (!running_ || outcome != SystemCallError::kSuccess) {
         co_return;
@@ -304,6 +337,7 @@ private:
     auto listed = answered.results().getBatteries();
     model_.battery = false;
     model_.mains = answered.results().getAcOnline();
+    model_.acPresent = answered.results().getAcPresent();
 
     // The first installed battery. A machine with two would want a reading per battery, and a bar
     // with room for one icon is not the place to decide how.
@@ -313,6 +347,19 @@ private:
       }
 
       model_.battery = true;
+      model_.reading = {};
+      model_.reading.path = reading.getPath().cStr();
+      model_.reading.model = reading.getModel().cStr();
+      model_.reading.serial = reading.getSerial().cStr();
+      model_.reading.installed = true;
+      model_.reading.remaining = reading.getRemaining();
+      model_.reading.lastFull = reading.getLastFull();
+      model_.reading.designCapacity = reading.getDesignCapacity();
+      model_.reading.milliwattHours = reading.getMilliwattHours();
+      model_.reading.rate = reading.getRate();
+      model_.reading.seconds = reading.getSeconds();
+      model_.reading.voltage = reading.getVoltage();
+      model_.reading.critical = reading.getCritical();
       model_.reading.percent = reading.getPercent();
       model_.reading.charging = reading.getCharging();
       model_.reading.discharging = reading.getDischarging();
@@ -420,9 +467,8 @@ private:
         continue;
       }
       model_.brightness.set(static_cast<float>(answered.results().getPercent()));
-      if (!std::exchange(model_.backlight, true)) {
-        invalidate();
-      }
+      model_.backlight = true;
+      invalidate();
       if (surface_ && (surfaceKind_ == Surface::Brightness)) {
         invalidateSurface();
       }
@@ -434,6 +480,7 @@ private:
     if (!compositorClient_) {
       return;
     }
+    invalidate();
     unsentBrightness_ = model_.brightness.get();
     if (!sendingBrightness_) {
       sendingBrightness_ = true;
@@ -494,9 +541,8 @@ private:
 
   void showVolume(double percent) {
     model_.volume.set(static_cast<float>(percent));
-    if (!std::exchange(model_.audio, true)) {
-      invalidate();
-    }
+    model_.audio = true;
+    invalidate();
     if (surface_ && surfaceKind_ == Surface::Volume) {
       invalidateSurface();
     }
@@ -653,6 +699,7 @@ private:
   // showing rather than stacking.
   base::Task openSurface(Surface kind) {
     Work held(*this);
+    tooltip_->dismiss();
 
     // The surface showing is released by its own loops once they see it stop, and destroying it
     // before then would leave them a dangling window.
@@ -1029,6 +1076,10 @@ private:
         // and below.
         auto rule = static_cast<float>(configuration.height) - kRule;
         tree_.layout(configuration.width, rule, kBarPadding);
+        tooltip_->refresh();
+        if (surface_) {
+          tooltip_->dismiss();
+        }
         if (!ui::paint(canvas, tree_, *faces, pictures_, colors)) {
           fail("Could not paint the bar");
           break;
@@ -1124,6 +1175,7 @@ private:
   Model model_;
   ui::Tree tree_;
   ui::Input input_;
+  std::unique_ptr<ui::TooltipPopup> tooltip_;
   std::string_view cursor_;
   std::string status_;
 };

@@ -1,6 +1,7 @@
 #pragma once
 #include <base/power.h>
 #include <cmath>
+#include <cstdio>
 #include <ctime>
 #include <string>
 #include <ui/controls.h>
@@ -69,6 +70,7 @@ public:
   // Whether the machine is running from an AC adapter, which the service reports apart from any
   // battery.
   bool mains = false;
+  bool acPresent = false;
 
   void submit() {
     if (name.get().empty() || !launch) {
@@ -114,6 +116,70 @@ public:
     return name;
   }
 
+  std::string batteryTooltip() const {
+    std::string text = batteryName();
+    if (reading.percent > 100) {
+      if (reading.charging) {
+        text += ", charging";
+      } else if (mains) {
+        text += ", plugged in";
+      }
+    }
+    if (!reading.charging && reading.discharging) {
+      text += ", discharging";
+    } else if (!reading.charging && !mains) {
+      text += ", idle";
+    }
+    if (reading.critical) {
+      text += " (critical)";
+    }
+    text += "\nAC adapter: ";
+    text += !acPresent ? "unavailable" : mains ? "online" : "offline";
+    if (!reading.model.empty()) {
+      text += "\nModel: " + reading.model;
+    }
+    if (!reading.serial.empty()) {
+      text += "\nSerial: " + reading.serial;
+    }
+    const char *unit = reading.milliwattHours ? " mWh" : " mAh";
+    if (reading.lastFull) {
+      text += "\nCharge: " + std::to_string(reading.remaining) + " / " +
+              std::to_string(reading.lastFull) + unit;
+    }
+    if (reading.designCapacity) {
+      text += "\nDesign capacity: " + std::to_string(reading.designCapacity) + unit;
+      if (reading.lastFull) {
+        text += " (full charge " +
+                std::to_string(uint64_t(reading.lastFull) * 100 / reading.designCapacity) +
+                "% of design)";
+      }
+    }
+    char value[96];
+    if (reading.rate) {
+      if (reading.milliwattHours || reading.voltage) {
+        double watts = reading.milliwattHours ? reading.rate / 1000.0
+                                              : double(reading.rate) * reading.voltage / 1000000.0;
+        std::snprintf(value, sizeof(value), "\nRate: %.2f W", watts);
+        text += value;
+      } else {
+        text += "\nRate: " + std::to_string(reading.rate) + " mA";
+      }
+    } else {
+      text += "\nRate: unknown";
+    }
+    if (reading.seconds && (reading.charging || reading.discharging)) {
+      std::snprintf(value, sizeof(value), "\nEstimated time %s: %u h %02u min",
+                    reading.charging ? "to full" : "remaining", reading.seconds / 3600,
+                    (reading.seconds / 60) % 60);
+      text += value;
+    }
+    if (reading.voltage) {
+      std::snprintf(value, sizeof(value), "\nVoltage: %.2f V", reading.voltage / 1000.0);
+      text += value;
+    }
+    return text;
+  }
+
   // The shown workspace's name, or empty before the compositor has said.
   std::string shownName() const {
     for (const auto &workspace : workspaces) {
@@ -124,11 +190,11 @@ public:
     return {};
   }
 
-  static std::string clockNow() {
+  static std::string clockNow(bool full = false) {
     auto now = std::time(nullptr);
-    char text[32] = "--:--";
+    char text[128] = "--:--";
     if (const auto *local = std::localtime(&now)) {
-      std::strftime(text, sizeof(text), "%H:%M", local);
+      std::strftime(text, sizeof(text), full ? "%A, %B %d, %Y\n%H:%M:%S %Z" : "%H:%M", local);
     }
 
     return text;
@@ -146,6 +212,7 @@ public:
     field.width = 184;
 
     auto time = ui::label("clock", clockNow());
+    time.tooltip = clockNow(true);
     time.width = 48;
 
     std::vector<ui::Element> children;
@@ -169,6 +236,7 @@ public:
     if (battery) {
       auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
       level.supply = supply();
+      level.tooltip = batteryTooltip();
       children.push_back(std::move(level));
     }
 
@@ -180,20 +248,24 @@ public:
 
     // Absent on a display whose backlight the system cannot set.
     if (backlight) {
-      children.push_back(
+      auto icon =
           ui::icon("brightness", ui::Icon::Brightness, "Brightness", {lifetime.token(), [this] {
                                                                         if (brightnessMenu) {
                                                                           brightnessMenu();
                                                                         }
-                                                                      }}));
+                                                                      }});
+      icon.tooltip = "Brightness: " + std::to_string(std::lround(brightness.get())) + "%";
+      children.push_back(std::move(icon));
     }
 
     if (audio) {
-      children.push_back(ui::icon("volume", ui::Icon::Volume, "Volume", {lifetime.token(), [this] {
-                                                                           if (volumeMenu) {
-                                                                             volumeMenu();
-                                                                           }
-                                                                         }}));
+      auto icon = ui::icon("volume", ui::Icon::Volume, "Volume", {lifetime.token(), [this] {
+                                                                    if (volumeMenu) {
+                                                                      volumeMenu();
+                                                                    }
+                                                                  }});
+      icon.tooltip = "Volume: " + std::to_string(std::lround(volume.get())) + "%";
+      children.push_back(std::move(icon));
     }
 
     children.push_back(std::move(time));

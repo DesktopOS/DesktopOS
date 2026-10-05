@@ -24,8 +24,8 @@ input does nothing, and launch failures appear beside the field.
 
 The shell launches every name directly through Loader without classifying apps.
 It uses the [native field editing and focus behavior](../../library/ui/README.md#text-editing)
-with an explicit 64-byte input limit. The clock wakes at minute boundaries and is an element of the
-bar rather than text drawn beside it. Closing applications leaves the bar
+with an explicit 64-byte input limit. The clock wakes at minute boundaries, or every second while
+its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
 available for another launch.
 
 The shell sends its inherited environment unchanged to Loader, including custom
@@ -60,6 +60,17 @@ it charges, a bolt takes the percentage's place. On mains power without charging
 a plug takes its place regardless of charge level. A battery whose last full charge
 the firmware does not report is drawn without a fill or percentage; the bolt or plug
 can still show its power state.
+
+Hovering over the battery, volume, brightness or clock for half a second opens a
+[tooltip](../../library/ui/README.md#tooltips) without taking keyboard focus or intercepting
+pointer input. Volume and brightness show their current percentages. The clock shows the full
+local weekday, date, year and time with seconds and timezone. The battery tooltip describes the
+first installed battery: charge and power state, AC adapter status, reported model/serial,
+remaining/full/design capacities, full capacity as a percentage of design, rate, estimated time
+to full or remaining while charging/discharging, and voltage. Missing firmware readings are
+omitted or marked unknown; current-based rates stay in mA when voltage is unavailable.
+Service updates refresh visible tooltips. Leaving, clicking, scrolling or typing dismisses
+them, and opening a menu, slider or dialog suppresses them.
 
 ## Workspaces
 
