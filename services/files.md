@@ -270,6 +270,13 @@ thread's turn wakes its own thread through a futex. See `Files::awaitRead` in
 [files.cpp](../library/base-cpp/files.cpp). This does not make a general Executor
 thread-safe.
 
+There is no mounted `/dev`; the descriptor table answers three names itself.
+`/dev/tty` and `/dev/console` open the terminal the process was started with, as a
+stream descriptor like descriptor zero, or fail with `ENXIO` without one. `/dev/null`
+opens a descriptor whose reads end at once and whose writes are discarded; `fstat`
+reports it as an empty regular file, since a character device is what `isatty`
+takes for a terminal. See `Files::openAt` in [files.cpp](../library/base-cpp/files.cpp).
+
 `fcntl(F_SETFL)` changes only a socket's `O_NONBLOCK`; other descriptors accept and
 ignore it, and none but sockets can be nonblocking.
 

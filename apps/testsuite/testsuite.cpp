@@ -84,7 +84,9 @@
 #include <filesystem>
 #include <font/font.h>
 #include <fstream>
+#include <functional>
 #include <gpu/native.h>
+#include <grp.h>
 #include <icons/cursors.h>
 #include <iostream>
 #include <iterator>
@@ -100,12 +102,14 @@
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <pthread.h>
+#include <pwd.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <settings/json.h>
 #include <settings/registry.h>
 #include <settings/watcher.h>
 #include <signal.h>
+#include <spawn.h>
 #include <stats.capnp.h>
 #include <stats.rpc.h>
 #include <stdexcept>
@@ -119,6 +123,7 @@
 #include <sys/mman.h>
 #include <sys/stat.h>
 #include <sys/statvfs.h>
+#include <sys/wait.h>
 #include <termios.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
@@ -7017,6 +7022,129 @@ static int usePython() {
 // The network utilities, run after useNetwork has seen the lease: net's summary, ping and lookup,
 // and the counters sysctl reads through the Stats service. Failures are logged rather than
 // debugf'd, as in usePython, so a headless run says which.
+// What the C library provides in place of fork, /etc and /dev: posix_spawn() over the Loader, with
+// its file actions translated into the child's three streams, the one-user database, and /dev/null.
+// See library/base/mlibc/spawn.cpp and users.cpp, and Files::openAt.
+static int usePosixAdditions() {
+  int failures = 0;
+
+  // Runs toybox with the given arguments under the given actions, and returns what reached the
+  // pipe end the actions are given, or an empty string with `code` -1 if spawning failed.
+  auto run = [&](std::vector<const char *> arguments,
+                 const std::function<void(posix_spawn_file_actions_t &, int)> &arrange, int &code) {
+    code = -1;
+    int ends[2];
+    if (pipe(ends)) {
+      desktop::base::logError("posix_spawn: no pipe (%d).", errno);
+      ++failures;
+      return std::string();
+    }
+
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    arrange(actions, ends[1]);
+    arguments.push_back(nullptr);
+    char *environment[] = {const_cast<char *>("PATH=/Desktop/Apps"), nullptr};
+    pid_t child = -1;
+    int error = posix_spawnp(&child, arguments.front(), &actions, nullptr,
+                             const_cast<char *const *>(arguments.data()), environment);
+    posix_spawn_file_actions_destroy(&actions);
+    close(ends[1]);
+
+    std::string output;
+    if (!error) {
+      char buffer[256];
+      ssize_t got;
+      while ((got = read(ends[0], buffer, sizeof(buffer))) > 0) {
+        output.append(buffer, static_cast<size_t>(got));
+      }
+      int status = 0;
+      if ((waitpid(child, &status, 0) == child) && WIFEXITED(status)) {
+        code = WEXITSTATUS(status);
+      }
+    } else {
+      desktop::base::logError("posix_spawnp %s failed with %d.", arguments[1], error);
+      ++failures;
+    }
+    close(ends[0]);
+    return output;
+  };
+
+  int code = -1;
+  auto output = run(
+      {"toybox", "echo", "spawned"},
+      [](posix_spawn_file_actions_t &actions, int into) {
+        posix_spawn_file_actions_adddup2(&actions, into, 1);
+        posix_spawn_file_actions_addclose(&actions, into);
+      },
+      code);
+  if (code != 0 || output != "spawned\n") {
+    desktop::base::logError("posix_spawn echo exited %d with \"%s\".", code, output.c_str());
+    ++failures;
+  }
+
+  // In order: standard output becomes the pipe, then standard error becomes standard output, so
+  // the complaint arrives in the pipe too (2>&1).
+  output = run(
+      {"toybox", "ls", "/Desktop/Nowhere"},
+      [](posix_spawn_file_actions_t &actions, int into) {
+        posix_spawn_file_actions_adddup2(&actions, into, 1);
+        posix_spawn_file_actions_adddup2(&actions, 1, 2);
+      },
+      code);
+  if (code == 0 || output.find("Nowhere") == std::string::npos) {
+    desktop::base::logError("posix_spawn ls exited %d with \"%s\".", code, output.c_str());
+    ++failures;
+  }
+
+  // An action a child's three streams cannot express is refused rather than ignored.
+  {
+    posix_spawn_file_actions_t actions;
+    posix_spawn_file_actions_init(&actions);
+    posix_spawn_file_actions_addopen(&actions, 1, "/Desktop/Test/Sectors.txt", O_RDONLY, 0);
+    const char *arguments[] = {"toybox", "true", nullptr};
+    pid_t child = -1;
+    int error = posix_spawnp(&child, "toybox", &actions, nullptr,
+                             const_cast<char *const *>(arguments), nullptr);
+    posix_spawn_file_actions_destroy(&actions);
+    if (error != ENOTSUP) {
+      desktop::base::logError("posix_spawn with an open action returned %d, not ENOTSUP.", error);
+      ++failures;
+    }
+  }
+
+  const auto *user = getpwuid(getuid());
+  if (!user || strcmp(user->pw_name, "user") || strcmp(user->pw_dir, "/Home") ||
+      user->pw_uid != 0) {
+    desktop::base::logError("getpwuid(%u) found %s.", static_cast<unsigned>(getuid()),
+                            user ? user->pw_name : "nobody");
+    ++failures;
+  }
+  if (const auto *named = getpwnam("user"); !named || named->pw_uid != getuid()) {
+    desktop::base::logError("getpwnam(\"user\") did not find the user.");
+    ++failures;
+  }
+  if (getpwnam("root")) {
+    desktop::base::logError("getpwnam(\"root\") found a second user.");
+    ++failures;
+  }
+  if (const auto *group = getgrgid(getgid()); !group || strcmp(group->gr_name, "user")) {
+    desktop::base::logError("getgrgid(%u) found no group.", static_cast<unsigned>(getgid()));
+    ++failures;
+  }
+
+  int null = open("/dev/null", O_RDWR);
+  char byte = 0;
+  if (null < 0 || write(null, "gone", 4) != 4 || read(null, &byte, 1) != 0 || isatty(null)) {
+    desktop::base::logError("/dev/null did not discard and end (%d, errno %d).", null, errno);
+    ++failures;
+  }
+  if (null >= 0) {
+    close(null);
+  }
+  return failures;
+}
+
 static int useNetworkUtilities() {
   int failures = 0;
   long code = 0;
@@ -20231,6 +20359,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  if (auto result = runTest("usePosixAdditions", usePosixAdditions)) {
+    return result;
+  }
   if (auto result = runTest("useStatsUtilities", useStatsUtilities)) {
     return result;
   }

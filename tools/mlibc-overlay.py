@@ -141,6 +141,49 @@ def overlay_netdb(source: str) -> str:
     return source.replace(hosts, hosts.replace("AF_UNSPEC", "AF_INET"))
 
 
+def overlay_users(source: str, path: str, opener: str) -> str:
+    """Read the user or group database from library/base/mlibc/users.cpp rather than /etc.
+
+    There is no /etc. The database is built into the C library, and mlibc's parsing of it is kept.
+    """
+    call = f'fopen("{path}", "r")'
+    if call not in source:
+        raise RuntimeError(f"mlibc overlay could not find the open of {path}")
+    include = "#include <stdio.h>\n"
+    if include not in source:
+        raise RuntimeError(f"mlibc overlay could not find stdio.h in the reader of {path}")
+    declaration = f"namespace mlibc {{ FILE *{opener}(); }}\n"
+    source = source.replace(include, include + declaration, 1)
+    return source.replace(call, f"mlibc::{opener}()")
+
+
+def overlay_spawn(source: str) -> str:
+    """Start children through the Loader rather than by forking: see library/base/mlibc/spawn.cpp."""
+    signature = "int posix_spawn_impl(pid_t *__restrict res, const char *__restrict path,"
+    declaration = """namespace mlibc {
+int desktop_spawn(pid_t *, const char *, const posix_spawn_file_actions_t *,
+\t\tconst posix_spawnattr_t *, char *const[], char *const[]);
+}
+"""
+    include = "#include <unistd.h>\n"
+    if include not in source:
+        raise RuntimeError("mlibc overlay could not find unistd.h in spawn.cpp")
+    source = source.replace(include, include + declaration, 1)
+    # The forking child() is left unused.
+    source = source.replace("int child(void *args_vp) {", "[[maybe_unused]] int child(void *args_vp) {", 1)
+    return replace_function(
+        source,
+        signature,
+        """int posix_spawn_impl(pid_t *__restrict res, const char *__restrict path,
+\t\tconst posix_spawn_file_actions_t *file_actions,
+\t\tconst posix_spawnattr_t *__restrict attrs,
+\t\tchar *const argv[], char *const envp[],
+\t\tint (*)(const char *, char *const [], char *const [])) {
+\treturn mlibc::desktop_spawn(res, path, file_actions, attrs, argv, envp);
+}""",
+    )
+
+
 def overlay_rtld_main(source: str) -> str:
     declaration = "static constinit Tcb earlyTcb{};"
     replacement = """alignas(64) static constinit unsigned char earlyTcbStorage[8192 + sizeof(Tcb)]{};
@@ -230,6 +273,9 @@ def main() -> None:
             "unistd",
             "netdb",
             "time",
+            "pwd",
+            "grp",
+            "spawn",
             "rtld-main",
             "mimalloc-prim",
             "mimalloc-alloc",
@@ -249,6 +295,12 @@ def main() -> None:
         source = overlay_netdb(source)
     elif args.kind == "time":
         source = overlay_time(source)
+    elif args.kind == "pwd":
+        source = overlay_users(source, "/etc/passwd", "desktop_open_passwd")
+    elif args.kind == "grp":
+        source = overlay_users(source, "/etc/group", "desktop_open_group")
+    elif args.kind == "spawn":
+        source = overlay_spawn(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
     elif args.kind == "mimalloc-prim":

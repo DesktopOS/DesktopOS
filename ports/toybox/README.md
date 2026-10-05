@@ -54,13 +54,15 @@ is not stored. FAT timestamps are interpreted as UTC because the volume has no z
 
 The working directory is file-library state initialized from `PWD`; launchers pass
 `getcwd()` to children in that variable. `/dev/tty` and `/dev/console` are local
-aliases for an inherited terminal stream, not entries in a mounted device filesystem.
+aliases for an inherited terminal stream, and `/dev/null` a local descriptor, not
+entries in a mounted device filesystem.
 They let a pager read keys even when stdin is a pipe. Without a terminal, opening
 those aliases returns `ENXIO`.
 
 `mktemp` and `pwgen` use `getentropy`, which reads the kernel's generator
 ([random.md](../../kernel/random.md)). The pinned `shuf` implementation seeds from
-time. There is no passwd/group database, and user and group IDs are reported as zero.
+time. User and group IDs are reported as zero, and the C library's
+[user database](../../library/README.md#the-c-library) names that one user `user`.
 
 See [files.md](../../services/files.md), [terminal.md](../../services/terminal.md)
 and [stats.md](../../services/stats.md) for the underlying contracts.

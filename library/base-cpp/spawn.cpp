@@ -234,7 +234,9 @@ int wait(uint64_t id, bool block, uint64_t *ended, int *status) {
   return waitFor(id, block, ended, status);
 }
 
-constexpr SpawnOperations kOperations = {.wait = wait};
+int start(const SpawnRequest &request, uint64_t *id) { return spawn(request, id); }
+
+constexpr SpawnOperations kOperations = {.start = start, .wait = wait};
 
 // Installed like library/base-cpp/files.cpp's table, for the same reason: the sysdep using it is in
 // libbase, below this library.

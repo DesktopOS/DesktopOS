@@ -110,9 +110,11 @@ base_port_library = static_library(
     'mlibc/lookup.cpp',
     'mlibc/malloc.cpp',
     'mlibc/mimalloc_platform.cpp',
+    'mlibc/spawn.cpp',
     'mlibc/sysdeps.cpp',
     'mlibc/thread.cpp',
     'mlibc/tls.cpp',
+    'mlibc/users.cpp',
   ) + [base_arch_dir / 'thread_entry.S', base_arch_dir / 'tlsdesc.S'],
   # These use the system call interface, so its generated headers must exist first.
   sources: system_call_generated_headers,

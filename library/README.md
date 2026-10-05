@@ -33,6 +33,28 @@ support. Placing them above libc++ would create a dependency cycle. Compiler-rt
 builtins are linked separately into each image, taking only referenced archive
 members, and are compiled against freestanding compiler headers.
 
+## The C library
+
+`libbase` is mlibc with DesktopOS system dependencies
+([sysdeps.cpp](base/mlibc/sysdeps.cpp)) and a few of mlibc's files replaced or
+rewritten where this system has no POSIX equivalent underneath
+([mlibc-overlay.py](../tools/mlibc-overlay.py)):
+
+- **Name lookups** go to the network service's resolver
+  ([lookup.cpp](base/mlibc/lookup.cpp); see [Name resolution](../services/network.md#name-resolution)).
+- **Starting programs.** There is no `fork` or `exec`. `posix_spawn` and
+  `posix_spawnp` start a child through the Loader with three streams
+  ([spawn.cpp](base/mlibc/spawn.cpp), over `desktop::base::spawn` in
+  [base/spawn.h](../user-include/base/spawn.h)), and `waitpid` collects it. A
+  `dup2` action onto descriptor 0, 1 or 2 chooses that stream and a `close` action
+  does nothing, since no other descriptor reaches a child; `open` and `chdir`
+  actions, process groups and scheduling attributes fail with `ENOTSUP`. Both
+  functions resolve a name as the Loader does, without searching `PATH`.
+- **Users and groups.** There is no `/etc`. `getpwuid`, `getpwnam`, `getgrgid` and
+  the rest read a database built into the library ([users.cpp](base/mlibc/users.cpp))
+  that holds one user, `user`, with user and group ID zero (every process's), home
+  directory `/Home` and shell zsh, and one group of the same name.
+
 ## Adding or changing a library
 
 Use a domain library for a public API shared by independent callers. Code shared

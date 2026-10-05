@@ -1077,6 +1077,27 @@ mlibc_netdb_overlay = custom_target(
   command: [mlibc_overlay_tool, 'netdb', '@INPUT@', '@OUTPUT@'],
 )
 
+mlibc_pwd_overlay = custom_target(
+  'mlibc-pwd-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'pwd.cpp',
+  output: 'mlibc-pwd.cpp',
+  command: [mlibc_overlay_tool, 'pwd', '@INPUT@', '@OUTPUT@'],
+)
+
+mlibc_grp_overlay = custom_target(
+  'mlibc-grp-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'grp.cpp',
+  output: 'mlibc-grp.cpp',
+  command: [mlibc_overlay_tool, 'grp', '@INPUT@', '@OUTPUT@'],
+)
+
+mlibc_spawn_overlay = custom_target(
+  'mlibc-spawn-overlay',
+  input: mlibc / 'options' / 'posix' / 'generic' / 'spawn.cpp',
+  output: 'mlibc-spawn.cpp',
+  command: [mlibc_overlay_tool, 'spawn', '@INPUT@', '@OUTPUT@'],
+)
+
 mlibc_time_overlay = custom_target(
   'mlibc-time-overlay',
   input: mlibc / 'options' / 'ansi' / 'generic' / 'time.cpp',
@@ -1148,6 +1169,12 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_stdlib_overlay
     elif path == 'options/posix/generic/unistd.cpp'
       sources += mlibc_unistd_overlay
+    elif path == 'options/posix/generic/pwd.cpp'
+      sources += mlibc_pwd_overlay
+    elif path == 'options/posix/generic/grp.cpp'
+      sources += mlibc_grp_overlay
+    elif path == 'options/posix/generic/spawn.cpp'
+      sources += mlibc_spawn_overlay
     elif path == 'options/ansi/generic/time.cpp'
       sources += mlibc_time_overlay
     elif path == 'options/rtld/generic/main.cpp'

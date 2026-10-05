@@ -70,6 +70,8 @@ bool isTerminalPath(std::string_view path) {
   return (path == "/dev/tty") || (path == "/dev/console");
 }
 
+bool isNullPath(std::string_view path) { return path == "/dev/null"; }
+
 // One open file: its pageset, where it is mapped, and the read position.
 struct FileDescription {
   base::Pageset pages;
@@ -111,9 +113,12 @@ struct FileDescription {
 // This is what a here-document needs. Upstream zsh writes a temporary file, opens and unlinks it,
 // which needs a writable temporary directory and a removed file that stays readable;
 // Directory.remove frees the blocks, so that does not work here.
+//
+// /dev/null is one with no bytes that also accepts and discards writes.
 struct MemoryDescription {
   std::vector<uint8_t> bytes;
   uint64_t position = 0;
+  bool null = false;
 };
 
 // Process-local pipe buffer with its own lock and wait state. Descriptor lookup
@@ -1658,9 +1663,29 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return error;
   }
 
-  // There is no mounted /dev. These names are process-local views of the terminal this process was
-  // created with, for applications opening their controlling tty. As stream descriptors, fstat,
-  // termios and readiness behave exactly as for descriptor zero.
+  // There is no mounted /dev. /dev/null is a descriptor of its own: reads find the end at once and
+  // writes are discarded. It reports itself as an empty regular file, since a character device here
+  // is what isatty() takes for a terminal.
+  if (isNullPath(resolved)) {
+    if (flags & O_DIRECTORY) {
+      return ENOTDIR;
+    }
+    if ((flags & O_CREAT) && (flags & O_EXCL)) {
+      return EEXIST;
+    }
+
+    Descriptor opened;
+    opened.open = true;
+    opened.flags = flags;
+    opened.memory = std::make_shared<MemoryDescription>();
+    opened.memory->null = true;
+    opened.path = std::move(resolved);
+    return place(std::move(opened), 0, descriptor);
+  }
+
+  // The other names there are process-local views of the terminal this process was created with,
+  // for applications opening their controlling tty. As stream descriptors, fstat, termios and
+  // readiness behave exactly as for descriptor zero.
   if (isTerminalPath(resolved)) {
     if ((flags & O_DIRECTORY) || ((flags & O_CREAT) && (flags & O_EXCL))) {
       return (flags & O_DIRECTORY) ? ENOTDIR : EEXIST;
@@ -1955,6 +1980,11 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
     if (entry->directory) {
       return EBADF;
+    }
+
+    if (entry->memory && entry->memory->null && ((entry->flags & O_ACCMODE) != O_RDONLY)) {
+      *transferred = static_cast<long>(count);
+      return 0;
     }
 
     if (!entry->file || !entry->file->writable) {
@@ -2322,6 +2352,10 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
   follow = follow || namesDirectory(path);
   if (isTerminalPath(resolved)) {
     into->kind = base::FileKind::kCharacter;
+    return 0;
+  }
+  if (isNullPath(resolved)) {
+    into->kind = base::FileKind::kRegular;
     return 0;
   }
 
@@ -2746,7 +2780,7 @@ int Files::access(const char *path, int mode) {
   if (auto error = normalize(path, resolved)) {
     return error;
   }
-  if (isTerminalPath(resolved)) {
+  if (isTerminalPath(resolved) || isNullPath(resolved)) {
     return 0;
   }
 

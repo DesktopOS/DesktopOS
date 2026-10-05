@@ -99,7 +99,7 @@ process, collecting each once; group and any-child waits are unsupported.
 | Runtime symlink/hard-link/FIFO creation | No creation API |
 | Unlink-while-open temporary files | Removing a file releases its storage; use explicit cleanup or memory-backed alternatives |
 | `zoneinfo` | No timezone database; fixed-offset aware datetimes remain possible |
-| `pwd`, `grp` | No user/group database; `$HOME` supplies home lookup |
+| `pwd`, `grp` | Not built, though the C library has a [one-user database](../../library/README.md#the-c-library); `$HOME` supplies home lookup |
 | ptys and full termios | No pty service; only the documented terminal subset |
 | Interrupting `time.sleep` | The futex-based sleep does not return `EINTR` |
 | `os.times`, `time.process_time` | libc usage sysdeps return zeroed usage despite kernel CPU accounting |

@@ -62,12 +62,14 @@ Export int spawn(const SpawnRequest &request, uint64_t *id);
 // rather than hangs.
 Export int waitFor(uint64_t id, bool block, uint64_t *ended, int *status);
 
-// The C library's hooks for the functions above, as a function table.
+// The C library's hooks for the functions above, as a function table: posix_spawn() starts
+// through `start` (library/base/mlibc/spawn.cpp) and waitpid() collects through `wait`.
 //
 // As with <base/files.h>: the sysdeps are in libbase, below the RPC stack, while reaching the
 // Loader needs a Cap'n Proto client on an executor. libbase-cpp installs this before a program's
 // code runs; a program without it gets ENOSYS.
 struct SpawnOperations {
+  int (*start)(const SpawnRequest &request, uint64_t *id);
   int (*wait)(uint64_t id, bool block, uint64_t *ended, int *status);
 };
 

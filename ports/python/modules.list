@@ -17,8 +17,9 @@
 # The name must still be in Setup.bootstrap.in; the script fails if one stops being there, so a
 # rename upstream cannot quietly turn into a module coming back unnoticed.
 
-# There is no getpwuid backing and no /etc/passwd. site._getuserbase() is the only bootstrap
-# caller and it falls back to $HOME, which meson.build already sets to /Home.
+# Not built, though the C library now has a one-user database (library/README.md#the-c-library).
+# site._getuserbase() is the only bootstrap caller and it falls back to $HOME, which meson.build
+# already sets to /Home.
 exclude pwd
 
 # --- Added on top of it -----------------------------------------------------------------------
