@@ -70,6 +70,12 @@ An allocation grant does not guarantee that a page will later be collected dirty
 so a replacement block cannot depend on that future write to preserve old bytes.
 Shrinking a file also clears unused bytes in its final block.
 
+Write permission is granted only for pages within the file's length. The kernel
+extends a write request over the present pages after the faulting one, and after a
+truncation those include the old contents' pages past the new end. They are
+refused, and fault again if the file grows over them. A page granted without a
+block would accept a write that writeback had nowhere to put.
+
 At a flush point, the filesystem:
 
 1. Writes collected dirty data to its allocated blocks.

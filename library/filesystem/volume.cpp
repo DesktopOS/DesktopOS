@@ -5,6 +5,7 @@
  *   A mounted volume and everything served out of it
  *   Desktop File System Library
  **********************************************************/
+#include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -1074,12 +1075,19 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   auto held = co_await file.writeLock.lock();
   auto allowed = false;
 
-  if (active && !readOnly && !file.readOnly) {
+  // Only the part of the request inside the file. The kernel extends a request from the faulting
+  // page over every present page after it, which after a truncation includes pages past the end
+  // that have no blocks. Granting one would let a later write, once the file grew over it, store
+  // into a page that writeback has nowhere to put.
+  auto inside = std::min(offset + length, roundUp(file.size, kPageSize));
+  auto granted = (inside > offset) ? inside - offset : 0;
+
+  if (active && !readOnly && !file.readOnly && granted) {
     // Allocate space for the data before the write is allowed. A full volume is reported here,
     // failing the write at the instruction that made it, rather than losing the file's last page
     // later.
     Entry updated;
-    if (co_await format->allocate(*reader, file.parent, file.name, offset, length, now(),
+    if (co_await format->allocate(*reader, file.parent, file.name, offset, granted, now(),
                                   updated)) {
       record(file, updated);
       allowed = true;
@@ -1092,10 +1100,18 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
                               static_cast<unsigned long long>(offset));
     base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset, length,
                             static_cast<long>(!active ? SystemCallError::kCanceled
-                                              : readOnly || file.readOnly
-                                                  ? SystemCallError::kAccess
-                                                  : SystemCallError::kNoMemory));
+                                              : readOnly || file.readOnly ? SystemCallError::kAccess
+                                              : !granted ? SystemCallError::kOutOfBounds
+                                                         : SystemCallError::kNoMemory));
     co_return;
+  }
+
+  // The rest goes back unwritable, to fault again if the file grows over it. Only the first page
+  // has a writer waiting, and it is inside the file.
+  if (granted < length) {
+    base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset + granted, length - granted,
+                            static_cast<long>(SystemCallError::kOutOfBounds));
+    length = granted;
   }
 
   // Record the grant before granting, so a flush racing the new writer finds it. Collecting a clean

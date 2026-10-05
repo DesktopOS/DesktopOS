@@ -284,7 +284,8 @@ public:
   // needed.
   //
   // Called before a write is allowed rather than at writeback, so running out of space is
-  // discovered before the data is written. `into` receives the file's updated entry.
+  // discovered before the data is written. The range ends within the file's last page: the library
+  // grants nothing past the file's length. `into` receives the file's updated entry.
   virtual base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
                                      uint64_t offset, uint64_t length, uint64_t modified,
                                      Entry &into) {

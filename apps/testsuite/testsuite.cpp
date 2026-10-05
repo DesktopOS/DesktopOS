@@ -16283,6 +16283,113 @@ static int useSignals() {
 // failure says which half broke. Everything below changes this program's own standard output, so
 // the originals are saved first and restored last, and nothing in between may printf, since
 // descriptor 1 is mostly a file.
+// The byte at `at` of the contents writeLikeCp writes for `seed`.
+static unsigned char patternAt(size_t at, unsigned seed) {
+  return static_cast<unsigned char>((at * 31 + seed) & 0xff);
+}
+
+// Writes `length` bytes of `seed`'s pattern to a file the way toybox's cp does: O_TRUNC, then one
+// write per 4 KB buffer, each growing the file. Returns zero, or the errno of the call that failed.
+static int writeLikeCp(const std::string &path, size_t length, unsigned seed) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if (descriptor < 0) {
+    return errno;
+  }
+
+  std::vector<unsigned char> buffer(4096);
+  auto error = 0;
+  for (size_t done = 0; done < length;) {
+    auto chunk = std::min(buffer.size(), length - done);
+    for (size_t index = 0; index < chunk; ++index) {
+      buffer[index] = patternAt(done + index, seed);
+    }
+
+    if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
+      error = errno ? errno : EIO;
+      break;
+    }
+    done += chunk;
+  }
+
+  if (close(descriptor) && !error) {
+    error = errno;
+  }
+  return error;
+}
+
+// Whether a file holds exactly what writeLikeCp wrote for `seed`.
+static bool holdsPattern(const std::string &path, size_t length, unsigned seed) {
+  auto descriptor = open(path.c_str(), O_RDONLY);
+  if (descriptor < 0) {
+    return false;
+  }
+
+  std::vector<unsigned char> buffer(65536);
+  size_t done = 0;
+  auto matches = true;
+  while (matches) {
+    auto moved = read(descriptor, buffer.data(), buffer.size());
+    if (moved <= 0) {
+      matches = !moved && (done == length);
+      break;
+    }
+
+    for (ssize_t index = 0; index < moved; ++index) {
+      if (buffer[static_cast<size_t>(index)] !=
+          patternAt(done + static_cast<size_t>(index), seed)) {
+        matches = false;
+        break;
+      }
+    }
+    done += static_cast<size_t>(moved);
+  }
+
+  close(descriptor);
+  return matches;
+}
+
+// Replacing a file's contents the way cp does. Truncating leaves the file's old pages in the cache,
+// and a write fault on the first of them asks to write every one after it as well, past the new end
+// of the file; those must not become writable without blocks behind them.
+static int overwritesFiles() {
+  debugf("Overwriting a file:\n");
+
+  const std::string directory = onTestData("/overwrite");
+  const std::string path = directory + "/file";
+  constexpr size_t kLength = 800 * 1024 + 123;
+
+  unlink(path.c_str());
+  rmdir(directory.c_str());
+  if (mkdir(directory.c_str(), 0755)) {
+    debugf("  mkdir said errno %d.\n", errno);
+    return 1;
+  }
+
+  int failures = 0;
+  for (unsigned seed = 1; seed <= 3; ++seed) {
+    if (auto error = writeLikeCp(path, kLength, seed)) {
+      debugf("  writing it with pattern %u said errno %d.\n", seed, error);
+      ++failures;
+    } else if (!holdsPattern(path, kLength, seed)) {
+      debugf("  it does not read back as pattern %u.\n", seed);
+      ++failures;
+    }
+  }
+
+  // Shorter than before, so the old contents' pages extend past the new end throughout.
+  if (auto error = writeLikeCp(path, kLength / 3, 4)) {
+    debugf("  writing a shorter file over it said errno %d.\n", error);
+    ++failures;
+  } else if (!holdsPattern(path, kLength / 3, 4)) {
+    debugf("  the shorter file does not read back.\n");
+    ++failures;
+  }
+
+  failures += unlink(path.c_str()) != 0;
+  failures += rmdir(directory.c_str()) != 0;
+  return failures;
+}
+
 static int usePosixDescriptors() {
   debugf("Redirecting this program's own descriptors:\n");
 
@@ -19908,6 +20015,10 @@ int main(int argc, char *argv[], char *[]) {
 
   // Writing through the same descriptors.
   if (auto result = runTest("usePosixWrites", usePosixWrites)) {
+    return result;
+  }
+
+  if (auto result = runTest("overwritesFiles", overwritesFiles)) {
     return result;
   }
 
