@@ -191,7 +191,10 @@ dirties the page again. The pager can then issue block writes without mapping it
 own paged file.
 The filesystem retains grants for clean pages in a collected run: those pages can
 still be written without another pager request, even after their dirty neighbors
-have been flushed.
+have been flushed. Writeback collects only the runs the filesystem has recorded, so
+when a length change drops a run, `pagerRevokeWrites` first withdraws the grants of
+its clean pages. Their next write asks again, as a collected page's does; dirty
+pages keep their grants until the writeback that follows collects them.
 Writeback keeps a copy of a collected run if its block write fails, and retries that
 copy before newer writes to the same file. The collected pages are not granted
 again, so a store to one asks the format for a block first; see

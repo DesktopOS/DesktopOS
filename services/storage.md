@@ -97,7 +97,9 @@ block would accept a write that writeback had nowhere to put.
 volume is ENOSPC rather than a refused fault that kills the process. A store
 through `mmap` still asks at its first fault. The library remembers granted runs
 until writeback collects them or a length change drops them, and grants a page in
-one again without calling the format. That matters because the page `File.allocate`
+one again without calling the format. A dropped run's clean pages lose their kernel
+grants too (`pagerRevokeWrites`), since a granted page is written without asking and
+writeback collects only the runs the library remembers. That matters because the page `File.allocate`
 granted ahead may be reclaimed, or not yet read in, when the store reaches it:
 desktopfs's `allocate` takes a block on every call, so a second allocation would
 cost a block and could fail on the volume the first one just filled. A commit
@@ -116,7 +118,8 @@ them.
 A volume stopped at any point therefore holds, in every block its latest checkpoint
 names, what that checkpoint hashed: a write not settled before that commit is lost,
 not torn. Truncation's cleared final block is settled when written, since the
-library drops the grant over the page holding the new end.
+library drops the grant over the page holding the new end, and withdraws it from
+the kernel before writing the file back.
 
 The cost is space. An unsettled block keeps the block it replaced, and a page
 granted but never written keeps both for as long as its grant lasts. When

@@ -16427,6 +16427,82 @@ static int overwritesFiles() {
   return failures;
 }
 
+// A store through a mapping into the page a file's old length ended in, after the file grew within
+// that page. Growing drops the library's record that the page was granted, so the kernel must stop
+// treating it as granted too: otherwise the store dirties the page without asking, and writeback,
+// which collects only what the library recorded, never writes it.
+//
+// The page has to be granted and clean when the file grows. A write fault asks for the faulting
+// page and every present page after it, so a store to the first page grants the second, and
+// collecting the first leaves the second's grant. Shrinking afterwards discards the page the new
+// end is in, so reading it back reads what reached the volume rather than the cached page.
+static int writesThroughAGrownMapping() {
+  debugf("Storing through a mapping into a file that grew:\n");
+
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kLength = kPageSize + 100;
+  constexpr size_t kGrown = kPageSize + 2000;
+  constexpr size_t kStored = kPageSize + 1000;
+  constexpr size_t kShrunk = kPageSize + 1500;
+  constexpr unsigned char kValue = 0xa7;
+
+  const std::string path = onTestData("/grown-mapping");
+  unlink(path.c_str());
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_RDWR, 0644);
+  if (descriptor < 0) {
+    debugf("  open with O_CREAT said errno %d.\n", errno);
+    return 1;
+  }
+
+  int failures = 0;
+  std::vector<unsigned char> contents(kLength);
+  for (size_t index = 0; index < kLength; ++index) {
+    contents[index] = static_cast<unsigned char>(index * 7 + 1);
+  }
+  failures += write(descriptor, contents.data(), kLength) != static_cast<ssize_t>(kLength);
+  failures += fsync(descriptor) != 0;
+
+  auto window = mmap(nullptr, 2 * kPageSize, PROT_READ | PROT_WRITE, MAP_SHARED, descriptor, 0);
+  if (window == MAP_FAILED) {
+    debugf("  mmap said errno %d.\n", errno);
+    close(descriptor);
+    unlink(path.c_str());
+    return failures + 1;
+  }
+
+  auto bytes = static_cast<volatile unsigned char *>(window);
+  failures += (bytes[0] != contents[0]) || (bytes[kLength - 1] != contents[kLength - 1]);
+  bytes[0] = contents[0];
+  failures += fsync(descriptor) != 0;
+
+  failures += ftruncate(descriptor, kGrown) != 0;
+  bytes[kStored] = kValue;
+  failures += fsync(descriptor) != 0;
+  munmap(window, 2 * kPageSize);
+
+  failures += ftruncate(descriptor, kShrunk) != 0;
+
+  unsigned char seen = 0;
+  failures +=
+      lseek(descriptor, static_cast<off_t>(kStored), SEEK_SET) != static_cast<off_t>(kStored);
+  failures += ::read(descriptor, &seen, 1) != 1;
+  debugf("  the store reached the volume: %s.\n", (seen == kValue) ? "yes" : "no");
+  failures += seen != kValue;
+
+  // The bytes the page held before the file grew, which came back from the volume with it.
+  std::vector<unsigned char> before(kLength - kPageSize);
+  failures +=
+      lseek(descriptor, static_cast<off_t>(kPageSize), SEEK_SET) != static_cast<off_t>(kPageSize);
+  failures +=
+      ::read(descriptor, before.data(), before.size()) != static_cast<ssize_t>(before.size());
+  failures += memcmp(before.data(), contents.data() + kPageSize, before.size()) != 0;
+
+  failures += close(descriptor) != 0;
+  failures += unlink(path.c_str()) != 0;
+  return failures;
+}
+
 // Forgets every snapshot of the test data volume, then keeps one named `keep` unless it is null.
 static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
                                           desktop::rpc::FileSystem::Client &fileSystem,
@@ -20352,6 +20428,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("overwritesFiles", overwritesFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("writesThroughAGrownMapping", writesThroughAGrownMapping)) {
     return result;
   }
 

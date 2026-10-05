@@ -52,6 +52,15 @@ SystemCall SystemCallError pagerAllowWrites(PagerHandle pager, PagesetHandle tar
 SystemCall SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_t offset,
                                              size_t size, long error);
 
+// Withdraws write permission from a page-aligned range's clean pages, so their next write sends a
+// kPager/kWrite packet again. Dirty pages keep it until collected, and pages with a write request
+// outstanding are left to its answer.
+//
+// For a pager that stops recording a grant without collecting the pages under it, as a file system
+// does for the page a file's old length ended in when the length changes.
+SystemCall SystemCallError pagerRevokeWrites(PagerHandle pager, PagesetHandle target, size_t offset,
+                                             size_t size);
+
 // Copies dirty pages from a page-aligned range into the front of `into` and returns
 // a bitmask of copied pages. A request covers at most 64 pages.
 // Source pages remain readable but become clean and unbacked; their next write

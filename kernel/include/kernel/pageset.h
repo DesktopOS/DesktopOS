@@ -324,6 +324,13 @@ public:
   // write asks again.
   void refuseWrites(size_t offset, size_t size, SystemCallError error);
 
+  // Withdraws the grants of a range's clean pages, so their next write asks the pager again. Dirty
+  // pages keep theirs until collected, and pages with a request outstanding are left to its answer.
+  //
+  // A clean page is mapped read-only even when granted, since its first write has to mark it dirty,
+  // so no mapping needs changing.
+  void revokeWrites(size_t offset, size_t size);
+
   // Copies the dirty pages of a range into `into`, and returns a bitmap of the pages copied. Clean
   // pages are skipped.
   //

@@ -1149,6 +1149,22 @@ void Pageset::refuseWrites(size_t offset, size_t size, SystemCallError error) {
   }
 }
 
+void Pageset::revokeWrites(size_t offset, size_t size) {
+  if (!pager_) {
+    throw InvalidOperationException();
+  }
+
+  auto [first, count] = pageRange(offset, size);
+
+  Spinlock::Region lock(pagesLock_);
+  for (size_t i = 0; i < count; ++i) {
+    auto slot = slots_[first + i];
+    if (present(slot) && ((slot & (kBacked | kDirty | kWriting)) == kBacked)) {
+      writeSlot(first + i, slot & ~kBacked);
+    }
+  }
+}
+
 uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_t size) {
   if (!pager_) {
     throw InvalidOperationException();

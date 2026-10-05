@@ -97,6 +97,10 @@ struct Volume::State {
     // That is what lets File.allocate grant ahead of a store: a page reclaimed or not yet read in
     // before the store faults back to the pager, and allocating it a second time would cost a
     // block copy and could fail on the volume the first allocation just filled.
+    //
+    // Every page the kernel holds as granted is in a run here, since writeback collects only these.
+    // Dropping a run without collecting it therefore withdraws the kernel's grants as well; see
+    // resizeLocked. A removed file's runs are the exception, below in forget.
     struct Granted {
       uint64_t offset = 0;
       uint64_t length = 0;
@@ -876,7 +880,9 @@ void Volume::State::changed(Inode directory, const std::string &name, ::ChangeKi
 
 void Volume::State::forget(Inode parent, const std::string &name, Inode removed) {
   // The file's blocks are free again, so pending writes would overwrite whatever gets them next,
-  // and its number may be reused.
+  // and its number may be reused. The kernel's grants are left: a store through a mapping still
+  // open may dirty a granted page without asking, and like the rest of a removed file's data it
+  // goes nowhere.
   for (auto &file : files) {
     if (((file->parent == parent) && (file->name == name)) || (file->parent == removed)) {
       file->granted.clear();
@@ -1609,10 +1615,21 @@ base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   // format with blocks smaller than a page leaves the rest of it unbacked. Dropping them makes the
   // next File.allocate over them ask the format. See File::Granted.
   auto allocated = roundDown(std::min(before, size), kPageSize);
-  auto trimming =
-      std::any_of(file.granted.begin(), file.granted.end(), [allocated](const File::Granted &run) {
-        return run.offset + run.length > allocated;
-      });
+  uint64_t reach = allocated;
+  for (const auto &run : file.granted) {
+    reach = std::max(reach, run.offset + run.length);
+  }
+  auto trimming = reach > allocated;
+
+  // The kernel lets a granted clean page be written without asking, and writeback collects only
+  // the runs recorded here, so a page whose run is dropped must stop being granted there too.
+  // Otherwise a store to it would be dirty for good and never reach the volume. Withdrawn before
+  // writing back, so no store lands between the collection and the drop: one after this asks, and
+  // waits for the write lock this holds. Dirty pages keep their grants and are collected below.
+  if (trimming && (base::pagerRevokeWrites(pager.handle(), file.pages.handle(), allocated,
+                                           reach - allocated) != SystemCallError::kSuccess)) {
+    co_return false;
+  }
 
   // Write everything back first when shrinking, or when a run is about to be dropped: shrinking
   // frees blocks, and a page collected afterwards would be written to blocks the file no longer

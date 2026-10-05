@@ -46,6 +46,10 @@ public:
     check(pagerRefuseWrites(handle_, target.handle(), offset, size, static_cast<long>(error)));
   }
 
+  void revokeWrites(PagesetRef target, size_t offset, size_t size) const {
+    check(pagerRevokeWrites(handle_, target.handle(), offset, size));
+  }
+
   uint64_t collect(PagesetRef source, size_t sourceOffset, PagesetRef into, size_t size) const {
     uint64_t dirty = 0;
     check(pagerCollectPages(handle_, source.handle(), sourceOffset, into.handle(), size, &dirty));

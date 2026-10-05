@@ -227,6 +227,25 @@ void pagerSelfTest() {
          "A refusal was remembered by the page rather than by the request that was refused");
   askingAgain.request->finish();
 
+  // Withdrawing grants sends a clean page's next write back to the pager, as collecting does, for
+  // a pager that stops recording a grant. A dirty page keeps its grant until it is collected.
+  auto withdrawn = Pageset::createPaged(pager->state(), kKey + 6, 2 * kPagerPageSize);
+  auto withdrawnContents = Pageset::createAnonymous(2 * kPagerPageSize);
+  withdrawnContents->allocate(0, 2 * kPagerPageSize);
+  withdrawn->supply(0, *withdrawnContents, 0, 2 * kPagerPageSize);
+  withdrawn->allowWrites(0, 2 * kPagerPageSize);
+  auto dirtied = withdrawn->fault(0, true, true);
+  withdrawn->revokeWrites(0, 2 * kPagerPageSize);
+  auto stillDirty = withdrawn->fault(0, true, true);
+  auto revoked = withdrawn->fault(kPagerPageSize, true, true);
+  expect((dirtied.kind == PagesetFault::Kind::kReady) && dirtied.writable &&
+             (stillDirty.kind == PagesetFault::Kind::kReady) && stillDirty.writable &&
+             (revoked.kind == PagesetFault::Kind::kWait) && revoked.request,
+         "Revoking grants did not send a clean page back to the pager and leave a dirty one");
+  if (revoked.request) {
+    revoked.request->finish();
+  }
+
   // Growing, as for a file that grew. Existing pages stay where they were, and new ones have not
   // been requested from the pager.
   auto grown = Pageset::createPaged(pager->state(), kKey + 5, kPagerPageSize);
