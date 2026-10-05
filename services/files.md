@@ -239,7 +239,10 @@ Programs without it receive unsupported-operation errors for file facilities.
 Regular-file reads and writes use mappings, seeking updates an offset, and `fsync`
 requests `File.flush`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
 copy-on-write. Standard streams are ordinary descriptor entries and return their
-actual kind through `fstat` and terminal queries.
+actual kind through `fstat` and terminal queries. Each `Stream` message carries at
+most 32 KiB, under the kernel's 64 KiB channel message limit: a larger blocking write
+is sent as several messages, ending early only if the stream takes less than it was
+given, and a read asks for at most that much.
 
 A descriptor can also hold a kernel handle (`FileOperations.wrapHandle`), the
 DesktopOS form of an object descriptor such as Linux's dma-buf. It cannot be read,

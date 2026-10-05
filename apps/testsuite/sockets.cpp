@@ -187,6 +187,16 @@ void exchange(Checks &checks, int family) {
   checks.check(!setsockopt(client, IPPROTO_TCP, TCP_NODELAY, &noDelay, sizeof(noDelay)),
                "TCP_NODELAY");
 
+  // The traffic class, under the family's own name for it. ssh marks its connections this way.
+  int level = (family == AF_INET6) ? IPPROTO_IPV6 : IPPROTO_IP;
+  int name = (family == AF_INET6) ? IPV6_TCLASS : IP_TOS;
+  int trafficClass = 0x48;
+  int readBack = 0;
+  socklen_t readSize = sizeof(readBack);
+  checks.check(!setsockopt(client, level, name, &trafficClass, sizeof(trafficClass)) &&
+                   !getsockopt(client, level, name, &readBack, &readSize) && readBack == 0x48,
+               "setting the traffic class");
+
   bool sent = false;
   std::thread sender([&] {
     sent = sendPattern(client, kTotal);

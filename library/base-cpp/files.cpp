@@ -62,6 +62,11 @@ constexpr size_t kPageSize = 0x1000;
 // be closed or replaced by dup2(). See services/output.md.
 constexpr int kStandardStreams = 3;
 
+// The most bytes one Stream message carries in either direction, below the kernel's 64 KiB message
+// limit with room for the envelope. A larger write is sent as several; a larger read asks for this
+// much, which a read may always return less than.
+constexpr size_t kStreamChunk = 32 * 1024;
+
 // Maximum descriptors per process. Nothing underneath runs out; the limit exists to refuse things
 // like dup2(fd, 1 << 30) rather than sizing a table for them.
 constexpr int kDescriptorLimit = 4096;
@@ -942,7 +947,7 @@ base::Task readFromStream(Files &owner, rpc::Stream::Client &stream,
                           const base::rpc::Client &transport, void *buffer, size_t count,
                           StreamRead &into) {
   auto request = stream.readRequest();
-  request.setCount(static_cast<uint32_t>(count > UINT32_MAX ? UINT32_MAX : count));
+  request.setCount(static_cast<uint32_t>(count > kStreamChunk ? kStreamChunk : count));
 
   auto received = co_await request.send();
   if (!received.ok()) {
@@ -2040,17 +2045,33 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   // terminal that has gone, not a reason to write elsewhere. Report it: falling back to the log
   // would leave a program whose console was closed writing to the debug port indefinitely, as a
   // redraw loop would.
+  //
+  // A blocking write writes everything, in messages the channel can carry; a stream taking less of
+  // one ends it there.
   if (auto *client = streamFor(stream)) {
-    long written = 0;
-    int error = EIO;
-    executor_.spawn(writeToConsole(executor_, *client, buffer, count, written, error));
-    executor_.run();
+    const auto *from = static_cast<const uint8_t *>(buffer);
+    size_t done = 0;
+    while (done < count) {
+      auto chunk = (count - done < kStreamChunk) ? count - done : kStreamChunk;
+      long written = 0;
+      int error = EIO;
+      executor_.spawn(writeToConsole(executor_, *client, from + done, chunk, written, error));
+      executor_.run();
 
-    if (error) {
-      return error;
+      if (error) {
+        if (!done) {
+          return error;
+        }
+        break;
+      }
+
+      done += static_cast<size_t>(written);
+      if (static_cast<size_t>(written) < chunk) {
+        break;
+      }
     }
 
-    *transferred = written;
+    *transferred = static_cast<long>(done);
     return 0;
   }
 

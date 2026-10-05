@@ -794,6 +794,19 @@ base::rpc::Handled Socket::setOption(SetOptionContext context) {
     }
   } else if (option == ::Socket::Option::BROADCAST && udp_) {
     flag(udp_, SOF_BROADCAST);
+  } else if (option == ::Socket::Option::TRAFFIC_CLASS && (tcp_ || udp_)) {
+    // lwIP writes one value into either header: the IPv4 type of service or the IPv6 traffic
+    // class.
+    auto value = context.params().getValue();
+    if (value < 0 || value > 255) {
+      context.fail(errorOf(EINVAL));
+      co_return;
+    }
+    if (tcp_) {
+      tcp_->tos = static_cast<uint8_t>(value);
+    } else {
+      udp_->tos = static_cast<uint8_t>(value);
+    }
   } else {
     context.fail(
         errorOf(datagram_ == (option == ::Socket::Option::BROADCAST) ? EINVAL : ENOPROTOOPT));
@@ -813,6 +826,10 @@ base::rpc::Handled Socket::getOption(GetOptionContext context) {
     value = tcp_nagle_disabled(tcp_);
   } else if (option == ::Socket::Option::BROADCAST && udp_) {
     value = ip_get_option(udp_, SOF_BROADCAST);
+  } else if (option == ::Socket::Option::TRAFFIC_CLASS && (tcp_ || udp_)) {
+    context.results().setValue(tcp_ ? tcp_->tos : udp_->tos);
+    context.reply();
+    co_return;
   } else {
     context.fail(
         errorOf(datagram_ == (option == ::Socket::Option::BROADCAST) ? EINVAL : ENOPROTOOPT));

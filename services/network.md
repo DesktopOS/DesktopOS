@@ -165,7 +165,8 @@ next datagram's size. `MSG_PEEK`, `MSG_WAITALL`, `MSG_DONTWAIT`, `MSG_TRUNC` and
 waits, and `SO_SNDTIMEO` also bounds a blocking `connect`. `fstat` reports `S_IFSOCK`.
 
 **Options.** `SO_REUSEADDR`, `SO_KEEPALIVE`, `SO_BROADCAST` and `TCP_NODELAY` go to
-lwIP. `SO_ERROR`, `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL` and `SO_ACCEPTCONN` are
+lwIP, as does the traffic class, `IP_TOS` on an IPv4 socket and `IPV6_TCLASS` on an
+IPv6 one. `SO_ERROR`, `SO_TYPE`, `SO_DOMAIN`, `SO_PROTOCOL` and `SO_ACCEPTCONN` are
 answered from the pages. `SO_RCVBUF` and `SO_SNDBUF` report the ring sizes; setting
 them is accepted and changes nothing. `SO_LINGER` can only be off.
 

@@ -6,6 +6,9 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # Opening Console returns a Stream channel for that client.
 
 interface Stream {
+  # A message, either way, fits the kernel's 64 KiB channel message limit, so the C library writes
+  # and asks for at most 32 KiB at a time (kStreamChunk in library/base-cpp/files.cpp).
+
   # Writes bytes and reports the count. Retry after a short write.
   write @0 (data :Data) -> (written :UInt32);
 

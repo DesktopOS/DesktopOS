@@ -207,6 +207,12 @@ int putInt(void *value, socklen_t *length, int from) {
 
 bool isReceiveTimeout(int name) { return name == SO_RCVTIMEO || name == SO_RCVTIMEO_OLD; }
 bool isSendTimeout(int name) { return name == SO_SNDTIMEO || name == SO_SNDTIMEO_OLD; }
+
+// The header's traffic class, under the name each family's level gives it.
+bool isTrafficClass(int level, int name, int family) {
+  return (level == IPPROTO_IP && name == IP_TOS && family == AF_INET) ||
+         (level == IPPROTO_IPV6 && name == IPV6_TCLASS && family == AF_INET6);
+}
 } // namespace
 
 SocketData::SocketData(int family, int type, base::Pageset pages, size_t size, base::Event event)
@@ -885,6 +891,8 @@ int SocketControl::getOption(int level, int name, void *value, socklen_t *length
     }
   } else if (level == IPPROTO_TCP && name == TCP_NODELAY && !data.datagram()) {
     option = ::Socket::Option::NO_DELAY;
+  } else if (isTrafficClass(level, name, data.family())) {
+    option = ::Socket::Option::TRAFFIC_CLASS;
   } else if (level == IPPROTO_IPV6 && name == IPV6_V6ONLY && data.family() == AF_INET6) {
     // IPv6 sockets never carry IPv4.
     return putInt(value, length, 1);
@@ -957,6 +965,8 @@ int SocketControl::setOption(int level, int name, const void *value, socklen_t l
     }
   } else if (level == IPPROTO_TCP && name == TCP_NODELAY && !data.datagram()) {
     option = ::Socket::Option::NO_DELAY;
+  } else if (isTrafficClass(level, name, data.family())) {
+    option = ::Socket::Option::TRAFFIC_CLASS;
   } else if (level == IPPROTO_IPV6 && name == IPV6_V6ONLY && data.family() == AF_INET6) {
     // An IPv6 socket that also carries IPv4 is not offered.
     if (auto error = intOption(value, length, number)) {
@@ -969,6 +979,11 @@ int SocketControl::setOption(int level, int name, const void *value, socklen_t l
 
   if (auto error = intOption(value, length, number)) {
     return error;
+  }
+
+  // IPV6_TCLASS takes -1 for the default, which is zero.
+  if (option == ::Socket::Option::TRAFFIC_CLASS && number == -1 && level == IPPROTO_IPV6) {
+    number = 0;
   }
 
   int error = EIO;

@@ -5,6 +5,7 @@
  *   Starting a program, and waiting for it
  *   Desktop C++ Base Library
  **********************************************************/
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -65,8 +66,11 @@ public:
     co_return;
   }
 
+  // At most what one reply can carry, under the kernel's 64 KiB message limit. The C library asks
+  // for no more than this, but a child is not obliged to use it.
   base::rpc::Handled read(ReadContext context) override {
-    auto count = context.params().getCount();
+    constexpr uint32_t kMostPerReply = 32 * 1024;
+    auto count = std::min(context.params().getCount(), kMostPerReply);
     std::vector<uint8_t> buffer(count);
     long moved = 0;
     if (count) {

@@ -185,6 +185,9 @@ interface Socket {
     noDelay @2;
     # SO_BROADCAST, datagram sockets only.
     broadcast @3;
+    # IP_TOS for IPv4 and IPV6_TCLASS for IPv6: the header's traffic class, 0 to 255, for what the
+    # socket sends.
+    trafficClass @4;
   }
 
   # Port zero picks an unused port.
@@ -210,6 +213,7 @@ interface Socket {
   # The local endpoint, and the remote one when `connected`.
   names @5 () -> (local :Endpoint, remote :Endpoint, connected :Bool);
 
+  # Every option but trafficClass is a flag, set by any nonzero value and reported as 0 or 1.
   setOption @6 (option :Option, value :Int32) -> ();
   getOption @7 (option :Option) -> (value :Int32);
 }
