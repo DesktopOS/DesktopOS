@@ -181,6 +181,46 @@
 // so -1 is not supported. That is what subprocess uses.
 #define HAVE_WAITPID 1
 
+/* ---- Sockets ----------------------------------------------------------------------------- */
+// TCP and UDP over IPv4 and IPv6 through the network service; see services/network.md#sockets.
+// Names resolve through the service's resolver with getaddrinfo and getnameinfo, and gethostbyname
+// is built on the same lookup. There are no Unix-domain sockets or socketpair (socket.py supplies
+// its loopback fallback), no /etc/protocols or /etc/services, and gethostbyaddr is mlibc's stub.
+
+#define HAVE_SYS_SOCKET_H 1
+#define HAVE_NETDB_H 1
+#define HAVE_NETINET_IN_H 1
+#define HAVE_NETINET_TCP_H 1
+#define HAVE_ARPA_INET_H 1
+#define ENABLE_IPV6 1
+#define HAVE_ADDRINFO 1
+#define HAVE_SOCKADDR_STORAGE 1
+#define HAVE_SOCKET 1
+#define HAVE_ACCEPT 1
+#define HAVE_ACCEPT4 1
+#define HAVE_BIND 1
+#define HAVE_CONNECT 1
+#define HAVE_LISTEN 1
+#define HAVE_SHUTDOWN 1
+#define HAVE_GETPEERNAME 1
+#define HAVE_GETSOCKNAME 1
+#define HAVE_RECVFROM 1
+#define HAVE_SENDTO 1
+#define HAVE_SETSOCKOPT 1
+#define HAVE_GETADDRINFO 1
+#define HAVE_GETNAMEINFO 1
+#define HAVE_GAI_STRERROR 1
+#define HAVE_GETHOSTBYNAME 1
+#define HAVE_INET_ATON 1
+#define HAVE_INET_NTOA 1
+#define HAVE_INET_PTON 1
+
+/* ---- Libraries --------------------------------------------------------------------------- */
+// The system's zlib and OpenSSL, which the zlib, _ssl and _hashlib modules link; see
+// ports/zlib/README.md and ports/openssl/README.md.
+
+#define HAVE_ZLIB_COPY 1
+
 /* ---- Time -------------------------------------------------------------------------------- */
 //
 // Two clocks, CLOCK_REALTIME and CLOCK_MONOTONIC. nanosleep is a futex wait and never returns
@@ -291,7 +331,7 @@
 #define HAVE_DECL_RTLD_LAZY 1
 
 /* ---- Deliberately absent ----------------------------------------------------------------- */
-// Disabled facilities include fork/exec, general signal delivery, networking,
+// Disabled facilities include fork/exec, general signal delivery,
 // ptys and APIs without working DesktopOS sysdeps. Declarations in mlibc
 // headers do not establish runtime support. See ports/python/README.md and
 // library/base/mlibc/include/mlibc/sysdeps.hpp before enabling another HAVE_* macro.

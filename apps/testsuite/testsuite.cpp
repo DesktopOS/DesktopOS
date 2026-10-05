@@ -6983,6 +6983,59 @@ static int usePython() {
           "except NotImplementedError:\n"
           "    print('refused')"},
          0, "refused");
+
+  // The modules over system libraries: zlib and gzip, hashlib's OpenSSL constructors (whose type is
+  // _hashlib's HASH rather than a HACL* fallback's), and ssl's library.
+  expect({"python", "-c",
+          "import zlib, gzip\n"
+          "data = b'compressible ' * 1000\n"
+          "packed = zlib.compress(data)\n"
+          "print(len(packed) < 200, zlib.decompress(packed) == data,\n"
+          "      gzip.decompress(gzip.compress(data)) == data)"},
+         0, "True True True");
+  expect({"python", "-c",
+          "import hashlib\n"
+          "print(hashlib.sha256(b'abc').hexdigest()[:16], type(hashlib.sha256()).__name__,\n"
+          "      hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1).hex()[:8])"},
+         0, "ba7816bf8f01cfea HASH 6f4ad8c7");
+  expect({"python", "-c", "import ssl\nprint(ssl.OPENSSL_VERSION)"}, 0, "OpenSSL 3.5.9");
+
+  // With a network attached: a socket to the host's echo server, and HTTP and HTTPS through
+  // urllib to the fixtures, the latter verified by ssl's default context against the system trust
+  // store, which must refuse the certificate for another name.
+  auto echo = desktop::base::commandLineOption("netecho");
+  auto http = desktop::base::commandLineOption("nethttp");
+  auto https = desktop::base::commandLineOption("nethttps");
+  if (echo && !echo->empty() && http && !http->empty() && https && !https->empty()) {
+    expect({"python", "-c",
+            "import socket\n"
+            "with socket.create_connection(('10.0.2.2', " +
+                *echo +
+                ")) as s:\n"
+                "    s.sendall(b'echoed')\n"
+                "    print(s.recv(16).decode())"},
+           0, "echoed");
+    expect({"python", "-c",
+            "import urllib.request\n"
+            "for scheme, port in (('http', " +
+                *http + "), ('https', " + *https +
+                ")):\n"
+                "    url = f'{scheme}://10.0.2.2:{port}/hello'\n"
+                "    print(urllib.request.urlopen(url, timeout=30).read().decode().strip())"},
+           0, "hello from the fixture\nhello from the fixture");
+    expect({"python", "-c",
+            "import socket, ssl\n"
+            "context = ssl.create_default_context()\n"
+            "try:\n"
+            "    with socket.create_connection(('10.0.2.2', " +
+                *https +
+                ")) as s:\n"
+                "        context.wrap_socket(s, server_hostname='wrong.test')\n"
+                "    print('accepted')\n"
+                "except ssl.SSLCertVerificationError:\n"
+                "    print('refused')"},
+           0, "refused");
+  }
   return failures;
 }
 

@@ -58,6 +58,7 @@ them with the target's compiler and flags, one archive per distinct set of flags
 version scripts, so each exports exactly what upstream's shared build does. The build machine
 needs `perl` and `make`, which macOS includes.
 
+[curl](../curl/README.md) and Python's `_ssl` and `_hashlib` modules link the libraries.
 The [SDK](../../library/sdk.md) exports the public headers as `<openssl/...>` and the
 `libcrypto`, `libssl` and `openssl` pkg-config packages.
 

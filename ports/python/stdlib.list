@@ -5,26 +5,9 @@
 
 # --- Not this system ---------------------------------------------------------------------------
 #
-# There is no network stack anywhere in services/ or drivers/, and no driver to put one on, so
-# every one of these is a module whose subject does not exist here. They are left out rather than
-# shipped to fail at import: a ModuleNotFoundError that says the module is not here is a better
-# answer than an ImportError from three levels down about a missing _socket.
+# There is no browser to start.
 
-socket
-socketserver
-ssl
-asyncio
-http
-urllib
-ftplib
-imaplib
-poplib
-smtplib
-xmlrpc
-wsgiref
 webbrowser
-mailbox
-uuid
 
 # Process creation is the Loader's, and nothing here forks -- services/loader/loader.capnp.
 # subprocess is in, because ports/python/_posixsubprocess.cpp supplies the one function it starts
@@ -35,8 +18,8 @@ uuid
 multiprocessing
 concurrent
 
-# No dlopen, so nothing loads a shared object at run time: library/loader.md names it as the
-# loader's one remaining piece.
+# _ctypes needs libffi, which is not built. Loading shared objects at run time works; see
+# library/loader.md.
 
 ctypes
 

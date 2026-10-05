@@ -13,9 +13,8 @@ upstream's C sources without additional architecture assembly or source patches.
 
 The [SDK](../../library/sdk.md) exports `zlib.h`, the configured `zconf.h` and the
 `zlib` pkg-config package with its upstream version. Consumers use
-`dependency('zlib')` in Meson. [libpng](../libpng/README.md) links this system
-library. Python's zlib extension remains disabled; see its
-[configuration](../python/README.md#configuration-and-standard-library).
+`dependency('zlib')` in Meson. [libpng](../libpng/README.md),
+[curl](../curl/README.md) and Python's `zlib` module link this system library.
 
 [The SDK fixture](../../apps/testsuite/sdk/png.c) checks memory compression and
 corrupt-stream rejection, plus gzip writing and reading through `gzdopen`, against

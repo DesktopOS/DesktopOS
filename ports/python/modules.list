@@ -24,9 +24,8 @@ exclude pwd
 # --- Added on top of it -----------------------------------------------------------------------
 #
 # The standard library's own C modules: the accelerators several of its pure-Python modules import
-# on the way up, and the ones that are only C. Nothing needing sockets, ssl, the
-# Python zlib extension, curses or
-# sqlite3 -- see ports/python/README.md for which absence each waits on.
+# on the way up, and the ones that are only C. Nothing needing curses or sqlite3 -- see
+# ports/python/README.md for which absence each waits on.
 #
 # Each is an object on the volume beside the interpreter, opened the first time something imports
 # it. Nothing here is reached during initialisation.
@@ -56,8 +55,16 @@ shared mmap
 shared fcntl
 shared termios
 
-# hashlib's fallbacks, which are upstream's bundled HACL* code and so need no library at all --
-# _hashlib and its OpenSSL backing are not here. Each module names the objects behind it; they
+# Sockets over the network service, and the modules linking a system library: zlib links libz.so,
+# _ssl libssl.so and libcrypto.so, and _hashlib libcrypto.so. apps/meson.build names each one's
+# libraries.
+shared _socket
+shared zlib
+shared _ssl
+shared _hashlib
+
+# hashlib's fallbacks, which are upstream's bundled HACL* code and so need no library at all.
+# hashlib prefers _hashlib, OpenSSL's, and uses these for what it lacks. Each module names the objects behind it; they
 # overlap, and tools/python-port.py keeps the first mention of each.
 #
 # Built in rather than shared for that overlap: LIBHACL_HMAC_OBJS contains every hash's objects as

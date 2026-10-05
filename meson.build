@@ -1320,14 +1320,24 @@ foreach name, sources : python_shared_modules
     'python_module_' + name,
     sources,
     sources: system_call_generated_headers + [python_generated[1]],
-    c_args: user_flags + user_visibility_flags + user_include + python_module_flags,
+    c_args: user_flags + user_visibility_flags + user_include + python_module_flags + python_module_includes.get(
+      name,
+      [],
+    ),
     pic: true,
   )
+
+  module_libraries = []
+  module_library_arguments = []
+  foreach library : python_module_libraries.get(name, [])
+    module_libraries += user_libraries[library]
+    module_library_arguments += '@INPUT' + (module_libraries.length() + 2).to_string() + '@'
+  endforeach
 
   module_target = custom_target(
     module_name,
     output: [module_name, module_name + '.dbg'],
-    input: [module, base_shared_library[0], compiler_rt_library],
+    input: [module, base_shared_library[0], compiler_rt_library] + module_libraries,
     build_by_default: true,
     command: [
       link_tool,
@@ -1350,6 +1360,7 @@ foreach name, sources : python_shared_modules
       '--no-whole-archive',
       '@INPUT1@',
       '@INPUT2@',
+    ] + module_library_arguments + [
       '-z',
       'max-page-size=0x1000',
       '--eh-frame-hdr',

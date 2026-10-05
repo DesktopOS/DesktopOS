@@ -6,9 +6,10 @@ later addition rather than a redesign. Phases 1 through 5 are implemented: the `
 device class and its drivers, including the laptop's wired Ethernet, described in
 [Ethernet devices](../drivers/ethernet.md), the network service, described in [The network service](#the-network-service), BSD
 sockets over it, described in [Sockets](#sockets), and host name lookups, described in
-[Name resolution](#name-resolution). Of phase 6, setting the clock is implemented, described
-in [The clock](#the-clock), and so are [OpenSSL](../ports/openssl/README.md) with its trust
-store and [curl](../ports/curl/README.md). Everything else here is proposed.
+[Name resolution](#name-resolution). Phase 6 is too: setting the clock, described in
+[The clock](#the-clock), [OpenSSL](../ports/openssl/README.md) with its trust store,
+[curl](../ports/curl/README.md), and Python's network, TLS and compression modules.
+Everything else here is proposed.
 
 ## Shape
 
@@ -331,7 +332,7 @@ forward by that day to within five seconds of the time measured on the monotonic
 | HTTP | libcurl and the `curl` tool (in use; [port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
 | Name resolution | The network service's own resolver (in use) | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
-| Compression | zlib (in use; [port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`, which is missing today. | |
+| Compression | zlib (in use; [port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`. | |
 | Trust store | Mozilla's CA bundle as distributed by curl (in use) | One PEM file in the system volume that OpenSSL is configured to read, `/Desktop/Data/ssl/cert.pem`. | |
 
 lwIP's known limits are throughput (no SACK, one thread) and a simple routing
@@ -404,19 +405,22 @@ later phases build on:
   sends them unasked, so only a real network shows a missing request.
 - `net connect` is the hand check for TCP on real hardware.
 
-### 6. Time, TLS and HTTP
+### 6. Time, TLS and HTTP (implemented)
 
-- The clock system call and SNTP (implemented; [The clock](#the-clock)). The service has its
-  own client rather than lwIP's `sntp` app, which needs lwIP's resolver for names and fixes
-  the port.
-- Ports: zlib (implemented; [zlib](../ports/zlib/README.md)), OpenSSL 3 with `getentropy` from
-  the [kernel generator](../kernel/random.md) and the CA bundle (implemented;
-  [OpenSSL](../ports/openssl/README.md)), libcurl and `curl` (implemented;
-  [curl](../ports/curl/README.md)).
-- Python: `_socket`, `select`, `_ssl`, `_hashlib` and `zlib` modules, removing
-  the networking and zlib rows from the [port's limitations](../ports/python/README.md).
-- Test: HTTP and HTTPS fetches from a host fixture server, the latter with a
-  test CA installed only in test builds (implemented: `useOpenSsl` and `useCurl`).
+[The clock](#the-clock), [OpenSSL](../ports/openssl/README.md),
+[curl](../ports/curl/README.md) and the [Python modules](../ports/python/README.md)
+describe the results. The decisions later phases build on:
+
+- The network service sets the clock with its own SNTP client, through its own resolver,
+  and the `clock` right is what lets it; nothing else holds that right but the test service.
+- OpenSSL is configured on the build machine by its own `Configure` and compiled object by
+  object with the flags its Makefile names, so OpenSSH and other ports link the same
+  `libcrypto.so` and `libssl.so`, found through the SDK's `openssl` package.
+- One trust store, `/Desktop/Data/ssl/cert.pem`, serves OpenSSL, curl and Python; test images
+  add the suite's CA to it.
+- `AT_HWCAP` reaches every process, and pipe ends honor `O_NONBLOCK`; ports assume both.
+- The suite's HTTP and HTTPS fixtures in `tools/run.py` are what a later port's tests fetch
+  from.
 
 ### 7. SSH
 

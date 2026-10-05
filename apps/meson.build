@@ -665,6 +665,19 @@ foreach line : python_shared_result.stdout().strip().split('\n')
   python_shared_modules += {words[0]: files(module_sources)}
 endforeach
 
+# The system libraries a module links, by their names in user_libraries, and the headers it compiles
+# against. Resolved in the top-level meson.build, which reads library/ after this file.
+python_module_libraries = {
+  'zlib': ['zlib'],
+  '_ssl': ['libssl', 'libcrypto'],
+  '_hashlib': ['libcrypto'],
+}
+python_module_includes = {
+  'zlib': zlib_include,
+  '_ssl': openssl_include,
+  '_hashlib': openssl_include,
+}
+
 # The standard library, as one file. CPython cannot start without it: Python/frozen.c contains the
 # import system and a few modules but not the encodings package, so an interpreter without it fails
 # with "Failed to import encodings module" before running anything.
