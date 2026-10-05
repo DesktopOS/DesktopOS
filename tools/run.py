@@ -18,14 +18,17 @@ build boots at log=info so that the line saying it came up is kept.
 from __future__ import annotations
 
 import argparse
+import atexit
 import errno
 import fcntl
+import getpass
 import gzip
 import http.server
 import json
 import os
 import re
 import selectors
+import shutil
 import signal
 import socket
 import ssl
@@ -603,9 +606,14 @@ def start_ntp_server(refuse: bool = False) -> int:
     return server.getsockname()[1]
 
 
+# The SSH fixture's keys, by name, which FixtureHandler serves under /ssh/. Set by start_ssh_server.
+ssh_fixture_keys: dict[str, bytes] = {}
+
+
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
-    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding) and POST /echo."""
+    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), POST /echo, and /ssh/client and
+    /ssh/host.pub, the SSH fixture's keys."""
 
     protocol_version = "HTTP/1.1"
 
@@ -629,6 +637,8 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.reply(302, b"", {"Location": "/hello"})
         elif self.path == "/gzip":
             self.reply(200, gzip.compress(hello, mtime=0), {"Content-Encoding": "gzip"})
+        elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
+            self.reply(200, ssh_fixture_keys[self.path[5:]])
         else:
             self.reply(404, b"not found\n")
 
@@ -658,6 +668,80 @@ def start_http_server(tls: bool) -> int:
         server.socket = context.wrap_socket(server.socket, server_side=True)
     threading.Thread(target=server.serve_forever, daemon=True).start()
     return server.server_address[1]
+
+
+def start_ssh_server() -> str:
+    """Serves SSH on this machine's loopback for the suite's useSsh, and returns the command-line options naming it: the
+    port, the user it logs in as, and a directory the suite may copy files into. Returns nothing when this machine has
+    no sshd, and the suite then skips those checks.
+
+    A thread accepts connections and starts this machine's sshd in inetd mode (-i) on each, so nothing listens once
+    this program ends, however it ends. sshd runs as this user, the only one it can then log in as. The host and client
+    keys are made for this run and served to the guest by FixtureHandler, so no key that opens this account is kept
+    anywhere, and the client key is authorized with `restrict`: commands and SFTP, no terminal or forwarding.
+    """
+    sshd = "/usr/sbin/sshd" if os.path.exists("/usr/sbin/sshd") else shutil.which("sshd")
+    keygen = shutil.which("ssh-keygen")
+    if not sshd or not keygen:
+        print("No sshd on this machine; the suite's SSH checks will be skipped.", file=sys.stderr)
+        return ""
+
+    # Under /tmp rather than the per-user temporary directory, whose long path the PC's 512-byte command line would
+    # have to carry.
+    directory = tempfile.mkdtemp(prefix="dsshd-", dir="/tmp")
+    atexit.register(shutil.rmtree, directory, ignore_errors=True)
+    files = os.path.join(directory, "files")
+    os.mkdir(files)
+    for name in ("host", "client"):
+        subprocess.run(
+            [
+                keygen,
+                "-q",
+                "-t",
+                "ed25519",
+                "-N",
+                "",
+                "-C",
+                f"desktop-test-{name}",
+                "-f",
+                os.path.join(directory, name),
+            ],
+            check=True,
+        )
+    with open(os.path.join(directory, "client.pub")) as client:
+        authorized = "restrict " + client.read()
+    with open(os.path.join(directory, "authorized_keys"), "w") as keys:
+        keys.write(authorized)
+    for name in ("client", "host.pub"):
+        with open(os.path.join(directory, name), "rb") as key:
+            ssh_fixture_keys[name] = key.read()
+
+    config = os.path.join(directory, "sshd_config")
+    with open(config, "w") as out:
+        out.write(
+            f"HostKey {directory}/host\n"
+            f"AuthorizedKeysFile {directory}/authorized_keys\n"
+            "PasswordAuthentication no\n"
+            "KbdInteractiveAuthentication no\n"
+            "UsePAM no\n"
+            "StrictModes no\n"
+            "Subsystem sftp internal-sftp\n"
+        )
+
+    listener = socket.socket(socket.AF_INET, socket.SOCK_STREAM)
+    listener.setsockopt(socket.SOL_SOCKET, socket.SO_REUSEADDR, 1)
+    listener.bind(("127.0.0.1", 0))
+    listener.listen()
+    log = os.path.join(directory, "sshd.log")
+
+    def serve() -> None:
+        while True:
+            connection, _ = listener.accept()
+            with connection, open(log, "a") as errors:
+                subprocess.Popen([sshd, "-i", "-e", "-f", config], stdin=connection, stdout=connection, stderr=errors)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return f"netssh={listener.getsockname()[1]} netsshuser={getpass.getuser()} netsshdir={files}"
 
 
 def set_memory(command: list[str], size: str) -> None:
@@ -1179,13 +1263,14 @@ def main() -> int:
             line = (line + " audiotest=required").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
         # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server, two time
-        # servers and an HTTP and an HTTPS server on this machine to reach.
+        # servers, an HTTP and an HTTPS server and an SSH server on this machine to reach.
         if any(argument.startswith("virtio-net-") for argument in command):
             line = (
                 line
                 + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}"
                 + f" netntp={start_ntp_server()} netntprefuse={start_ntp_server(refuse=True)}"
                 + f" nethttp={start_http_server(tls=False)} nethttps={start_http_server(tls=True)}"
+                + f" {start_ssh_server()}"
             ).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:

@@ -6549,6 +6549,158 @@ static int useCurl() {
   return failures;
 }
 
+// OpenSSH's programs. ssh-keygen makes and reads keys without a network. With one, the suite logs
+// in to the sshd tools/run.py starts on the host (start_ssh_server there), whose client and host
+// keys it fetches from the HTTP fixture since they are made for each run: a command, a host key
+// learned and one refused, and files copied there and back by scp and by sftp, which start ssh
+// themselves.
+static int useSsh() {
+  int failures = 0;
+  auto run = [&](const std::vector<std::string> &command, long wanted, const char *contains) {
+    long code = -1;
+    auto printed = runToybox(command, code, failures);
+    if (code != wanted || (contains && printed.find(contains) == std::string::npos)) {
+      desktop::base::logError("%s exited %ld, wanted %ld; output: %s", command.front().c_str(),
+                              code, wanted, printed.c_str());
+      ++failures;
+    }
+    return printed;
+  };
+  auto read = [](const std::string &path) {
+    std::ifstream in(path, std::ios::binary);
+    return std::string(std::istreambuf_iterator<char>(in), {});
+  };
+
+  const auto directory = onTestData("/ssh");
+  mkdir(directory.c_str(), 0755);
+  const auto made = directory + "/made";
+  unlink(made.c_str());
+  unlink((made + ".pub").c_str());
+
+  run({"ssh", "-V"}, 0, "OpenSSH_10.5p1, OpenSSL 3.5.9");
+  run({"ssh-keygen", "-q", "-t", "ed25519", "-N", "", "-C", "made-here", "-f", made}, 0, nullptr);
+  run({"ssh-keygen", "-l", "-f", made + ".pub"}, 0, "made-here (ED25519)");
+  auto derived = run({"ssh-keygen", "-y", "-f", made}, 0, nullptr);
+  auto written = read(made + ".pub");
+  if (written.empty() || written.rfind(derived.substr(0, derived.find_last_not_of("\n") + 1), 0)) {
+    desktop::base::logError("ssh-keygen -y gave \"%s\" for \"%s\".", derived.c_str(),
+                            written.c_str());
+    ++failures;
+  }
+  run({"ssh-keygen", "-q", "-t", "ecdsa", "-N", "", "-f", directory + "/ecdsa"}, 0, nullptr);
+  unlink((directory + "/ecdsa").c_str());
+  unlink((directory + "/ecdsa.pub").c_str());
+
+  auto port = desktop::base::commandLineOption("netssh");
+  auto user = desktop::base::commandLineOption("netsshuser");
+  auto remote = desktop::base::commandLineOption("netsshdir");
+  auto http = desktop::base::commandLineOption("nethttp");
+  if (!port || port->empty() || !user || !remote || !http) {
+    desktop::base::logInfo("No SSH server was named; skipping the connection checks.");
+    return failures;
+  }
+
+  const auto key = directory + "/client";
+  const auto hostKey = directory + "/host.pub";
+  const auto fixture = "http://10.0.2.2:" + *http + "/ssh/";
+  run({"curl", "-sS", "-o", key, fixture + "client"}, 0, nullptr);
+  run({"curl", "-sS", "-o", hostKey, fixture + "host.pub"}, 0, nullptr);
+
+  // A known_hosts line for the fixture: "[10.0.2.2]:port type key", the host key less its comment.
+  auto host = read(hostKey);
+  host = host.substr(0, host.rfind(' '));
+  const auto known = directory + "/known_hosts";
+  std::ofstream(known, std::ios::trunc) << "[10.0.2.2]:" << *port << " " << host << "\n";
+
+  auto options = [&](const std::string &knownHosts, const char *checking) {
+    return std::vector<std::string>{"-F", "none",
+                                    "-o", "BatchMode=yes",
+                                    "-o", std::string("StrictHostKeyChecking=") + checking,
+                                    "-o", "UserKnownHostsFile=" + knownHosts,
+                                    "-o", "IdentitiesOnly=yes",
+                                    "-i", key};
+  };
+  auto ssh = [&](const std::string &knownHosts, const char *checking, const std::string &command) {
+    std::vector<std::string> line{"ssh", "-n"};
+    for (auto &option : options(knownHosts, checking)) {
+      line.push_back(option);
+    }
+    for (const auto &part :
+         {std::string("-p"), *port, std::string("-l"), *user, std::string("10.0.2.2"), command}) {
+      line.push_back(part);
+    }
+    return line;
+  };
+
+  run(ssh(known, "yes", "echo hello over ssh"), 0, "hello over ssh");
+
+  // An unknown host is learned under accept-new, and recognized from then on.
+  const auto learned = directory + "/learned_hosts";
+  unlink(learned.c_str());
+  run(ssh(learned, "accept-new", "true"), 0, nullptr);
+  if (read(learned).find(host.substr(host.find(' ') + 1)) == std::string::npos) {
+    desktop::base::logError("ssh did not record the host key: %s", read(learned).c_str());
+    ++failures;
+  }
+  run(ssh(learned, "yes", "true"), 0, nullptr);
+
+  // A host presenting another key than the one recorded is refused.
+  const auto wrong = directory + "/wrong_hosts";
+  std::ofstream(wrong, std::ios::trunc) << "[10.0.2.2]:" << *port << " " << derived;
+  run(ssh(wrong, "yes", "true"), 255, "HOST IDENTIFICATION HAS CHANGED");
+
+  // Files there and back, through ssh started by scp (over the SFTP protocol, scp's default) and by
+  // sftp.
+  const auto original = directory + "/original";
+  {
+    std::ofstream out(original, std::ios::binary | std::ios::trunc);
+    for (int index = 0; index < 300 * 1024; ++index) {
+      out.put(static_cast<char>((index * 7) % 251));
+    }
+  }
+  const auto there = *user + "@10.0.2.2:" + *remote;
+  auto scp = std::vector<std::string>{"scp", "-P", *port};
+  for (auto &option : options(known, "yes")) {
+    scp.push_back(option);
+  }
+  auto upload = scp;
+  upload.push_back(original);
+  upload.push_back(there + "/by-scp");
+  run(upload, 0, nullptr);
+  auto download = scp;
+  download.push_back(there + "/by-scp");
+  download.push_back(directory + "/from-scp");
+  run(download, 0, nullptr);
+  if (read(directory + "/from-scp") != read(original)) {
+    desktop::base::logError("scp did not bring back what it sent.");
+    ++failures;
+  }
+
+  const auto batch = directory + "/batch";
+  std::ofstream(batch, std::ios::trunc)
+      << "put " << original << " " << *remote << "/by-sftp\n"
+      << "ls " << *remote << "\n"
+      << "get " << *remote << "/by-sftp " << directory << "/from-sftp\n";
+  auto sftp = std::vector<std::string>{"sftp", "-b", batch, "-P", *port};
+  for (auto &option : options(known, "yes")) {
+    sftp.push_back(option);
+  }
+  sftp.push_back(*user + "@10.0.2.2");
+  run(sftp, 0, "by-scp");
+  if (read(directory + "/from-sftp") != read(original)) {
+    desktop::base::logError("sftp did not bring back what it sent.");
+    ++failures;
+  }
+
+  for (const auto *name :
+       {"/made", "/made.pub", "/client", "/host.pub", "/known_hosts", "/learned_hosts",
+        "/wrong_hosts", "/original", "/from-scp", "/from-sftp", "/batch"}) {
+    unlink((directory + name).c_str());
+  }
+  rmdir(directory.c_str());
+  return failures;
+}
+
 // The system jq executable, including upstream's evaluator and regex suites.
 // CLI checks use exact output so formatting, EOF handling and exit statuses are
 // part of the contract; the upstream suites report their own failed assertions.
@@ -20471,6 +20623,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useCurl", useCurl)) {
+    return result;
+  }
+  if (auto result = runTest("useSsh", useSsh)) {
     return result;
   }
 

@@ -79,3 +79,6 @@
 [submodule "external/curl"]
 	path = external/curl
 	url = https://github.com/curl/curl.git
+[submodule "external/openssh"]
+	path = external/openssh
+	url = https://github.com/openssh/openssh-portable.git

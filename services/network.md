@@ -8,8 +8,9 @@ device class and its drivers, including the laptop's wired Ethernet, described i
 sockets over it, described in [Sockets](#sockets), and host name lookups, described in
 [Name resolution](#name-resolution). Phase 6 is too: setting the clock, described in
 [The clock](#the-clock), [OpenSSL](../ports/openssl/README.md) with its trust store,
-[curl](../ports/curl/README.md), and Python's network, TLS and compression modules.
-Everything else here is proposed.
+[curl](../ports/curl/README.md), and Python's network, TLS and compression modules,
+and phase 7, the [OpenSSH](../ports/openssh/README.md) client. Everything else here is
+proposed.
 
 ## Shape
 
@@ -331,7 +332,7 @@ forward by that day to within five seconds of the time measured on the monotonic
 | TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` (in use) | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND and loopback. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
 | TLS and crypto | OpenSSL 3.5, submodule in `external/openssl` (in use; [port](../ports/openssl/README.md)) | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
 | HTTP | libcurl and the `curl` tool (in use; [port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
-| SSH | OpenSSH portable | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
+| SSH | OpenSSH portable, the client (in use; [port](../ports/openssh/README.md)) | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
 | Name resolution | The network service's own resolver (in use) | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
 | Compression | zlib (in use; [port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`. | |
 | Trust store | Mozilla's CA bundle as distributed by curl (in use) | One PEM file in the system volume that OpenSSL is configured to read, `/Desktop/Data/ssl/cert.pem`. | |
@@ -423,15 +424,21 @@ describe the results. The decisions later phases build on:
 - The suite's HTTP and HTTPS fixtures in `tools/run.py` are what a later port's tests fetch
   from.
 
-### 7. SSH
+### 7. SSH (implemented)
 
-- OpenSSH portable: `ssh`, `scp`, `sftp`, `ssh-keygen`, with keys and
-  `known_hosts` under `/Home`. The client needs a raw-mode terminal, which zsh's
-  line editor already uses, and no pseudo-terminal.
-- Test: `ssh-keygen`, and a connection to an `sshd` that `tools/run.py` starts on
-  the host on a high port with a test host key (macOS ships `sshd`).
-- Later: `sshd` needs pseudo-terminals, and `ssh-agent` needs Unix-domain
-  sockets. Neither exists yet.
+[The OpenSSH port](../ports/openssh/README.md) describes the result. The decisions later
+phases build on:
+
+- The C library supplies what POSIX ports expect where the system has nothing underneath:
+  `posix_spawn` over the Loader in place of `fork` and `exec`, a one-user database in place
+  of `/etc/passwd`, and `/dev/null` (see [the C library](../library/README.md#the-c-library)).
+  A port rewrites its forks into `posix_spawn` rather than the system growing `fork`.
+- A stream message carries at most 32 KiB, under the kernel's channel limit; the C library
+  splits larger writes. The traffic class is a socket option like the others.
+- The suite's SSH fixture is the host's own `sshd`, started per connection in inetd mode with
+  keys made for the run, so no credential for the developer's account is kept in the tree.
+- `sshd` needs pseudo-terminals and `ssh-agent` needs Unix-domain sockets; neither exists
+  yet, and nor does `fork` for `ProxyCommand`.
 
 ## Keeping Wi-Fi open
 

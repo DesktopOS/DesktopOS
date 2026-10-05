@@ -568,6 +568,10 @@ program_upstream_sources = {}
 # Archives already compiled with a port's own flags, linked whole into the program, for a port whose
 # objects need more than one set of flags.
 program_archives = {}
+# Archives a program links as archives rather than whole, after its own objects, so only the members
+# it needs are extracted. Upstream builds that link their own static libraries rely on this: a
+# program defining a function the library also has keeps its own.
+program_link_archives = {}
 program_schemas = {}
 # The first-party libraries a program links, by the names library/ registers them under. Names
 # rather than targets, since these are declared before library/ is read, which lets a library use a
@@ -633,6 +637,7 @@ subdir('ports/zlib')
 subdir('ports/libpng')
 subdir('ports/openssl')
 subdir('ports/curl')
+subdir('ports/openssh')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
@@ -1242,7 +1247,7 @@ foreach name, sources : program_sources
     # only resolves the undefined symbols outstanding when the linker reaches it.
     #
     # base-rpc, capnp and kj are not listed, since they are inside libbase-cpp.so.
-    link_libraries = schema_archives + [base_dynamic_library] + program_library_objects + [
+    link_libraries = program_link_archives.get(name, []) + schema_archives + [base_dynamic_library] + program_library_objects + [
       base_cpp_shared_library[0],
       cxx_shared_library[0],
       base_shared_library[0],
@@ -1667,13 +1672,14 @@ desktop_command += [
 ]
 desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf')[0]]
 
-# Preserve the copyright notices for jq and both bundled libraries, OpenSSL's and curl's, in the image.
+# Preserve the copyright notices for jq and its bundled libraries, OpenSSL, curl and OpenSSH in the image.
 foreach entry : [
   ['jq/COPYING', 'external/jq/COPYING'],
   ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
   ['jq/Oniguruma', 'external/jq/vendor/oniguruma/COPYING'],
   ['openssl', 'external/openssl/LICENSE.txt'],
   ['curl', 'external/curl/COPYING'],
+  ['openssh', 'external/openssh/LICENCE'],
 ]
   license_file = files(entry[1])[0]
   desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]

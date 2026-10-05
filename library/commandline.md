@@ -18,6 +18,9 @@ the log and trace settings to child environments.
 | `nettest=required` | none | Set by `tools/run.py test` when the machine has a virtio network device; the ethernet suite fails if no driver bound |
 | `netecho=49152` | none | Set by `tools/run.py test` beside `nettest=`: the port of the TCP echo server it runs on the host, which the sockets suite reaches at 10.0.2.2 |
 | `netdns=49153` | none | Set by `tools/run.py test` beside `nettest=`: the port of the DNS server it runs on the host, which the name resolution suite names in the network settings; see [name resolution](../services/network.md#name-resolution) |
+| `netntp=49154`, `netntprefuse=49155` | none | Set by `tools/run.py test` beside `nettest=`: the ports of an SNTP server it runs on the host and of one that refuses, for the clock suite; see [the clock](../services/network.md#the-clock) |
+| `nethttp=49156`, `nethttps=49157` | none | Set by `tools/run.py test` beside `nettest=`: the ports of its HTTP and HTTPS fixtures (`FixtureHandler`), for the TLS, curl and SSH suites |
+| `netssh=49158`, `netsshuser=`, `netsshdir=` | none | Set by `tools/run.py test` beside `nettest=` when the host has `sshd`: the port it serves SSH on, the host user it logs in as, and a host directory the suite copies files into; see [the OpenSSH port](../ports/openssh/README.md#validation) |
 | `measure=composition,writes` | none | Benchmarks the test suite runs besides its checks: `composition`, see [measuring composition](../services/windows.md#measuring-composition), and `writes`, see [write throughput](../services/storage.md#write-throughput) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 | `gfxoff=0` | none | The AMD GPU driver keeps the graphics engine powered while idle; see [its README](../drivers/amdgpu/README.md#current-behavior) |
