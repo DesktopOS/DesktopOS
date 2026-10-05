@@ -1,0 +1,184 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Ethernet device class
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include <base/channel.h>
+#include <base/executor.h>
+#include <base/pageset.h>
+#include <base/vmar.h>
+#include <coroutine>
+#include <cstdint>
+#include <deque>
+#include <device.rpc.h>
+#include <ethernet.capnp.h>
+#include <memory>
+#include <string>
+#include <vector>
+
+// What every ethernet driver serves the same way: the Ethernet interface, its connections, single
+// ownership of the frame path, the shared pool and the holder of every buffer in it. A driver
+// derives from Device, supplies the hooks that move buffers to and from its hardware, and reports
+// completions and link changes. See drivers/ethernet.md for the contract this implements.
+namespace desktop::ethernet {
+
+// The shortest frame worth delivering or sending: its Ethernet header.
+constexpr uint32_t kHeaderSize = 14;
+
+// How a driver's pool is laid out. Buffers [0, receiveBuffers) receive and the next
+// transmitBuffers transmit. Buffer i begins at i * bufferSize, and bufferSize divides the page
+// size, so no buffer crosses a page and each is physically contiguous in scattered pages.
+struct Layout {
+  uint32_t receiveBuffers = 0;
+  uint32_t transmitBuffers = 0;
+  uint32_t bufferSize = 0;
+
+  // Where a received frame starts in its buffer.
+  uint32_t receiveOffset = 0;
+
+  // What a transmitted frame must leave before it in its buffer, as Ethernet.info reports.
+  uint32_t headroom = 0;
+};
+
+// Coroutines waiting for one kind of change. Woken all at once; each rechecks its condition.
+class Waiters {
+public:
+  explicit Waiters(base::Executor &executor) : executor_(executor) {}
+  bool await_ready() const noexcept { return false; }
+  void await_suspend(std::coroutine_handle<> waiter) { waiting_.push_back(waiter); }
+  void await_resume() const noexcept {}
+  void notify();
+
+private:
+  base::Executor &executor_;
+  std::vector<std::coroutine_handle<>> waiting_;
+};
+
+class Service;
+
+class Device {
+public:
+  Device(base::Executor &executor, std::string name, Layout layout);
+  virtual ~Device();
+  Device(const Device &) = delete;
+  Device &operator=(const Device &) = delete;
+
+  // Starts answering the Device Manager and returns the channel end bind replies with.
+  base::Channel serve();
+
+  // Completions, reported from the driver's interrupt handling. Each returns false when the
+  // device names a buffer it was not given, after which nothing it reports can be trusted and the
+  // driver should shut it down. `length` is the frame's, from `receiveOffset`.
+  bool completeReceive(uint32_t buffer, uint32_t length);
+  bool completeTransmit(uint32_t buffer);
+
+  // Offers a receive buffer the device returned without a frame worth delivering back to it.
+  bool repost(uint32_t buffer);
+
+  // The link as the device reports it at bind, before anyone can be waiting for it. Leaves the
+  // generation at 1.
+  void startLink(::Ethernet::Link link, uint64_t bitsPerSecond);
+
+  // A change of link, which wakes linkState waiters. A transition to up changes the identity.
+  void setLink(::Ethernet::Link link, uint64_t bitsPerSecond);
+
+  // Stops the device for good: it was detached or misbehaved. Every call fails afterwards.
+  void shutdown();
+
+  // Takes the frame path back from its owner, as `close` does.
+  void closeFramePath();
+
+  bool dead() const { return dead_; }
+  base::Executor &executor() const { return executor_; }
+  bool framePathOpen() const { return owner_ != nullptr; }
+  ::Ethernet::Link link() const { return link_; }
+  uint64_t bitsPerSecond() const { return bitsPerSecond_; }
+  const std::string &name() const { return name_; }
+  const Layout &layout() const { return layout_; }
+
+  // The frame bytes of a buffer, while the frame path is open.
+  uint8_t *buffer(uint32_t index) { return frames_ + size_t{index} * layout_.bufferSize; }
+
+  uint8_t address[6] = {};
+  uint32_t mtu = 1500;
+
+protected:
+  // Offers receive buffer `index`, at physical address `physical`, to the device. Cannot fail:
+  // the device has room for every receive buffer at once.
+  virtual void post(uint32_t index, uint64_t physical) = 0;
+
+  // Called after a batch of posts.
+  virtual void posted() {}
+
+  // Called once the pool exists and every receive buffer has been posted. False refuses `open`.
+  virtual bool opened() { return true; }
+
+  // Queues a frame of `length` bytes at `offset` in transmit buffer `index`. Cannot fail: the
+  // device has room for every transmit buffer at once.
+  virtual void send(uint32_t index, uint64_t physical, uint32_t offset, uint32_t length) = 0;
+
+  // Called after a batch of sends.
+  virtual void sent() = 0;
+
+  // Stops the device and takes back every buffer it holds, leaving it ready for `opened` again
+  // and reporting link changes. False means the device failed, and it is then halted.
+  virtual bool reclaim() = 0;
+
+  // Stops the device for good.
+  virtual void halt() = 0;
+
+  base::Executor &executor_;
+
+private:
+  friend class Service;
+  class Provider;
+
+  // Who holds a buffer. Each buffer is in exactly one state, and every transition is checked, so
+  // a client returning a buffer twice or a device completing one it was never given is caught.
+  enum class Holder : uint8_t {
+    kDriver,
+    kDevice,
+    // Received and waiting for a receive call.
+    kReady,
+    kClient,
+  };
+
+  uint32_t buffers() const { return layout_.receiveBuffers + layout_.transmitBuffers; }
+  size_t poolSize() const { return size_t{buffers()} * layout_.bufferSize; }
+  void offer(uint32_t index);
+
+  std::string name_;
+  Layout layout_;
+
+  // Link state and the Ethernet.linkState generation. Zero is reserved for an immediate read.
+  ::Ethernet::Link link_ = ::Ethernet::Link::DOWN;
+  uint64_t linkGeneration_ = 1;
+  uint64_t linkIdentity_ = 0;
+  uint64_t bitsPerSecond_ = 0;
+  Waiters linkChanged_;
+
+  // The frame path, present while a connection has it open. The pool is created per opening and
+  // revoked at close, after `reclaim` has stopped the device using it, so a later client never
+  // sees an earlier one's frames.
+  Service *owner_ = nullptr;
+  base::Pageset pool_;
+  base::Vmar poolMapping_;
+  uint8_t *frames_ = nullptr;
+  std::vector<uint64_t> physical_;
+  std::vector<Holder> holders_;
+  std::deque<std::pair<uint32_t, uint32_t>> ready_;
+  std::vector<uint32_t> free_;
+  Waiters received_;
+  Waiters freed_;
+
+  // Set once the device is gone or failed; everything after fails with kCanceled.
+  bool dead_ = false;
+
+  base::Channel provider_;
+  std::unique_ptr<Provider> server_;
+  std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
+};
+} // namespace desktop::ethernet

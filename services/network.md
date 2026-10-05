@@ -3,7 +3,7 @@
 This is a proposal for the path from a virtio network device in QEMU to DNS,
 HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
 later addition rather than a redesign. Four parts are implemented: the `ethernet`
-device class and its virtio driver, described in [Ethernet devices](../drivers/ethernet.md),
+device class and its drivers, described in [Ethernet devices](../drivers/ethernet.md),
 the network service, described in [The network service](#the-network-service), BSD
 sockets over it, described in [Sockets](#sockets), and host name lookups, described in
 [Name resolution](#name-resolution). Everything else here is proposed.
@@ -353,23 +353,13 @@ build on:
 - DNS servers come from DHCP, router advertisements or the settings, per interface, so an
   IPv6-only network has servers too.
 
-### 5. The laptop's Ethernet
+### 5. The laptop's Ethernet (written, not yet run on the laptop)
 
-This needs only phase 1's contract, so it does not wait for the phases between.
+[Rtl8168](../drivers/ethernet.md#rtl8168) drives the HP EliteBook 745 G6's
+RTL8168ep/8111ep, identified from a Linux capture (`lspci -nnvv` and r8169's
+`dmesg`: XID 0x502, DASH disabled, no `rtl_nic` firmware). The four companion
+DASH functions stay unbound, and PciBus still powers them down.
 
-- The HP EliteBook 745 G6 has a Realtek Ethernet function with four companion
-  functions (see [drivers](../drivers/README.md#devices-with-no-driver)), which
-  suggests an RTL8111 variant with DASH management. The first step is a capture
-  from Linux on the laptop, as for the [AMD GPU](../drivers/amdgpu/README.md):
-  `lspci -nnvv` for the functions, and r8169's `dmesg` lines for the chip's XID
-  and any `rtl_nic` firmware it loads.
-- `drivers/rtl8169` (name settled by the capture): descriptor rings, MSI or
-  MSI-X, PHY bring-up and link through MII, and a reset on bind, since a network
-  boot leaves the firmware's PXE driver state in the device. FreeBSD's `re(4)` is
-  BSD licensed and a usable reference; Linux r8169 is GPL and can inform
-  behavior but not be copied. The companion DASH functions stay unbound.
-- PciBus already powers the function down when no driver binds and wakes it
-  before offering it to a driver installed later.
 - Real-hardware runs use network boot and [kept logs](output.md#kept-logs). The
   firmware's PXE boot over the same port shows the hardware and cabling work
   before the driver does.
@@ -449,4 +439,3 @@ decisions above that keep it from being a redesign:
 - Whether `sshd` is wanted, or only the client.
 - Whether an inbound path from the host into QEMU (`hostfwd`) is worth testing
   before `sshd` exists.
-- The Realtek chip and whether it loads firmware: settled by the Linux capture.

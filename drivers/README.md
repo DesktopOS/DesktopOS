@@ -23,8 +23,8 @@ The [audio playback contract](audio.md) describes the `audio-output` device clas
 and the QEMU virtio sound driver. [HDA playback](hda.md) covers the HP laptop's
 AMD controller and Realtek analog codec.
 
-[Ethernet devices](ethernet.md) describes the `ethernet` device class and the QEMU
-virtio network driver.
+[Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
+virtio network driver and the laptop's Realtek RTL8168ep driver.
 
 ## Enumeration and matching
 
@@ -106,7 +106,7 @@ to the capability's control register, waits the 10 ms the specification requires
 and checks the state took. Waking writes D0, waits again, and restores the saved
 header, command register last, unless the function reports No_Soft_Reset.
 
-On the HP EliteBook 745 G6 these are the Realtek Ethernet and its four companion
+On the HP EliteBook 745 G6 these are the Realtek Ethernet's four companion
 functions, the Intel Wi-Fi card, unclaimed HDMI/DP and Audio Coprocessor
 functions, and the second USB controller. The Ryzen HDA function stays active
 when [Hda](hda.md) binds its analog codec. A link whose functions are all in D3hot can enter L1, which is where

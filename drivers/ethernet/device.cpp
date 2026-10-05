@@ -1,0 +1,518 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Ethernet device class
+ *   Desktop Drivers
+ **********************************************************/
+#include "device.h"
+
+#include <algorithm>
+#include <base/error.h>
+#include <base/handle.h>
+#include <base/process.h>
+#include <base/rpc/server.h>
+#include <cstring>
+#include <ethernet.rpc.h>
+
+namespace desktop::ethernet {
+namespace {
+constexpr size_t kPageSize = 0x1000;
+
+// What one receive reply carries at most, so a reply stays small when frames have piled up.
+constexpr uint32_t kMaxBatch = 32;
+} // namespace
+
+void Waiters::notify() {
+  // Taken first: ready() may resume inline and register another wait.
+  auto pending = std::exchange(waiting_, {});
+  for (auto waiter : pending) {
+    executor_.ready(waiter);
+  }
+}
+
+// One caller's connection. Any connection can read the device's description and link; one at a
+// time owns the frame path.
+class Service : public rpc::Ethernet::Service {
+public:
+  explicit Service(Device &device) : device_(device) {}
+
+  base::rpc::Handled info(InfoContext context) override {
+    auto results = context.results();
+    auto address = results.initAddress(sizeof(device_.address));
+    memcpy(address.begin(), device_.address, sizeof(device_.address));
+    results.setMtu(device_.mtu);
+    results.setMaxFrame(device_.mtu + kHeaderSize);
+    results.setHeadroom(device_.layout_.headroom);
+    results.setOffloads(0);
+    results.setMedium(::Ethernet::Medium::WIRED);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled linkState(LinkStateContext context) override {
+    Active call(*this);
+    auto since = context.params().getSince();
+    if (since == device_.linkGeneration_ && !ended && !device_.dead_) {
+      if (linkWaiting_) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+
+      linkWaiting_ = true;
+      while (!ended && !device_.dead_ && since == device_.linkGeneration_) {
+        co_await device_.linkChanged_;
+      }
+      linkWaiting_ = false;
+    }
+
+    if (ended || device_.dead_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    context.results().setGeneration(device_.linkGeneration_);
+    context.results().setState(device_.link_);
+    context.results().setIdentity(device_.linkIdentity_);
+    context.results().setBitsPerSecond(device_.bitsPerSecond_);
+    context.reply();
+  }
+
+  base::rpc::Handled open(OpenContext context) override {
+    if (ended || device_.dead_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    if (device_.owner_) {
+      context.fail(SystemCallError::kNotReady);
+      co_return;
+    }
+
+    // Scattered pages rather than one contiguous block: each buffer is within a page, so only pages
+    // need be contiguous, and a pool this size does not compete for large blocks.
+    auto size = device_.poolSize();
+    base::Pageset pool, shared;
+    base::Vmar mapping;
+    std::vector<uintptr_t> pages(size / kPageSize);
+    uint8_t *frames = nullptr;
+    try {
+      pool = base::Pageset::createScatter(base::systemHandle(), size, 0, pages.data());
+      shared =
+          pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                         PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
+      mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+      frames = reinterpret_cast<uint8_t *>(mapping.map(
+          pool, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping.start()));
+    } catch (const std::exception &thrown) {
+      context.fail(base::errorOf(thrown));
+      co_return;
+    }
+
+    auto &layout = device_.layout_;
+    device_.owner_ = this;
+    device_.pool_ = std::move(pool);
+    device_.poolMapping_ = std::move(mapping);
+    device_.frames_ = frames;
+    for (uint32_t buffer = 0; buffer < device_.buffers(); ++buffer) {
+      auto offset = size_t{buffer} * layout.bufferSize;
+      device_.physical_[buffer] = pages[offset / kPageSize] + offset % kPageSize;
+      device_.holders_[buffer] = Device::Holder::kDriver;
+    }
+
+    for (uint32_t buffer = 0; buffer < layout.receiveBuffers; ++buffer) {
+      device_.offer(buffer);
+    }
+    device_.posted();
+
+    for (uint32_t buffer = layout.receiveBuffers; buffer < device_.buffers(); ++buffer) {
+      device_.free_.push_back(buffer);
+    }
+
+    if (!device_.opened()) {
+      device_.closeFramePath();
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    auto results = context.results();
+    results.setSize(size);
+    results.setStride(layout.bufferSize);
+    results.setBufferSize(layout.bufferSize);
+    results.setReceiveBuffers(layout.receiveBuffers);
+    results.setTransmitBuffers(layout.transmitBuffers);
+    context.handles.pages = shared.handle();
+    if (context.reply() == SystemCallError::kSuccess) {
+      shared.release();
+    } else {
+      device_.closeFramePath();
+    }
+  }
+
+  base::rpc::Handled receive(ReceiveContext context) override {
+    Active call(*this);
+    auto status = owned();
+    if (status == SystemCallError::kSuccess && receiving_) {
+      status = SystemCallError::kNotReady;
+    }
+
+    if (status == SystemCallError::kSuccess) {
+      status = giveBack(context.params().getReturned());
+    }
+
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    receiving_ = true;
+    while (owned() == SystemCallError::kSuccess && device_.ready_.empty()) {
+      co_await device_.received_;
+    }
+    receiving_ = false;
+
+    status = owned();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status == SystemCallError::kNotReady ? SystemCallError::kCanceled : status);
+      co_return;
+    }
+
+    auto count = std::min<size_t>(device_.ready_.size(), kMaxBatch);
+    auto frames = context.results().initFrames(static_cast<unsigned>(count));
+    for (size_t index = 0; index < count; ++index) {
+      auto [buffer, length] = device_.ready_.front();
+      device_.ready_.pop_front();
+      device_.holders_[buffer] = Device::Holder::kClient;
+      frames[index].setBuffer(buffer);
+      frames[index].setOffset(device_.layout_.receiveOffset);
+      frames[index].setLength(length);
+    }
+
+    context.reply();
+  }
+
+  base::rpc::Handled acquire(AcquireContext context) override {
+    Active call(*this);
+    auto status = owned();
+    auto wanted = context.params().getCount();
+    if (status == SystemCallError::kSuccess && !wanted) {
+      status = SystemCallError::kInvalid;
+    }
+
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    while (owned() == SystemCallError::kSuccess && device_.free_.empty()) {
+      co_await device_.freed_;
+    }
+
+    status = owned();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status == SystemCallError::kNotReady ? SystemCallError::kCanceled : status);
+      co_return;
+    }
+
+    auto count = std::min<size_t>(device_.free_.size(), wanted);
+    auto buffers = context.results().initBuffers(static_cast<unsigned>(count));
+    for (size_t index = 0; index < count; ++index) {
+      auto buffer = device_.free_.back();
+      device_.free_.pop_back();
+      device_.holders_[buffer] = Device::Holder::kClient;
+      buffers.set(static_cast<unsigned>(index), buffer);
+    }
+
+    context.reply();
+  }
+
+  base::rpc::Handled transmit(TransmitContext context) override {
+    auto status = owned();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    // Every frame is checked before any is queued, so a refused call changes nothing.
+    auto &layout = device_.layout_;
+    auto frames = context.params().getFrames();
+    std::vector<bool> seen(device_.buffers());
+    for (auto frame : frames) {
+      auto buffer = frame.getBuffer();
+      auto offset = uint64_t{frame.getOffset()};
+      auto length = uint64_t{frame.getLength()};
+      if (buffer < layout.receiveBuffers || buffer >= device_.buffers() || seen[buffer] ||
+          device_.holders_[buffer] != Device::Holder::kClient || offset < layout.headroom ||
+          offset + length > layout.bufferSize || length < kHeaderSize ||
+          length > device_.mtu + kHeaderSize) {
+        context.fail(SystemCallError::kInvalid);
+        co_return;
+      }
+      seen[buffer] = true;
+    }
+
+    for (auto frame : frames) {
+      auto buffer = frame.getBuffer();
+      device_.holders_[buffer] = Device::Holder::kDevice;
+      device_.send(buffer, device_.physical_[buffer], frame.getOffset(), frame.getLength());
+    }
+
+    if (frames.size()) {
+      device_.sent();
+    }
+
+    context.reply();
+  }
+
+  base::rpc::Handled release(ReleaseContext context) override {
+    auto status = owned();
+    if (status == SystemCallError::kSuccess) {
+      status = giveBack(context.params().getBuffers());
+    }
+
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+    } else {
+      context.reply();
+    }
+    co_return;
+  }
+
+  base::rpc::Handled close(CloseContext context) override {
+    auto status = owned();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    device_.closeFramePath();
+    context.reply();
+  }
+
+  static void disconnected(void *state) {
+    auto &service = *static_cast<Service *>(state);
+    service.ended = true;
+    if (service.device_.owner_ == &service) {
+      service.device_.closeFramePath();
+    }
+
+    service.device_.linkChanged_.notify();
+  }
+
+  bool ended = false;
+  unsigned active = 0;
+
+private:
+  struct Active {
+    explicit Active(Service &service) : service(service) { ++service.active; }
+    ~Active() { --service.active; }
+    Service &service;
+  };
+
+  SystemCallError owned() const {
+    if (ended || device_.dead_) {
+      return SystemCallError::kCanceled;
+    }
+
+    return device_.owner_ == this ? SystemCallError::kSuccess : SystemCallError::kNotReady;
+  }
+
+  // Takes buffers back from the client: receive buffers go back to the device, transmit buffers to
+  // the free set. All are checked first, so a refused list changes nothing.
+  SystemCallError giveBack(capnp::List<uint32_t>::Reader buffers) {
+    std::vector<bool> seen(device_.buffers());
+    for (auto buffer : buffers) {
+      if (buffer >= device_.buffers() || seen[buffer] ||
+          device_.holders_[buffer] != Device::Holder::kClient) {
+        return SystemCallError::kInvalid;
+      }
+      seen[buffer] = true;
+    }
+
+    auto posted = false;
+    auto freed = false;
+    for (auto buffer : buffers) {
+      if (buffer < device_.layout_.receiveBuffers) {
+        device_.offer(buffer);
+        posted = true;
+      } else {
+        device_.holders_[buffer] = Device::Holder::kDriver;
+        device_.free_.push_back(buffer);
+        freed = true;
+      }
+    }
+
+    if (posted) {
+      device_.posted();
+    }
+
+    if (freed) {
+      device_.freed_.notify();
+    }
+
+    return SystemCallError::kSuccess;
+  }
+
+  Device &device_;
+  bool linkWaiting_ = false;
+  bool receiving_ = false;
+};
+
+// The manager's side: one service per connecting caller.
+class Device::Provider : public rpc::DeviceProvider::Service {
+public:
+  explicit Provider(Device &device) : device_(device) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    base::Channel client{base::ChannelRef(context.paramHandles.client)};
+    if (device_.dead_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && !caller->service.active;
+    });
+
+    auto caller = std::make_unique<Caller>(device_);
+    caller->channel = std::move(client);
+    caller->server = std::make_unique<rpc::Ethernet::Server>(
+        device_.executor_, caller->channel.handle(), caller->service);
+    caller->server->onEnded(ethernet::Service::disconnected, &caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled detach(DetachContext context) override {
+    device_.shutdown();
+    context.reply();
+    co_return;
+  }
+
+private:
+  struct Caller {
+    explicit Caller(Device &device) : service(device) {}
+    ethernet::Service service;
+    base::Channel channel;
+    std::unique_ptr<rpc::Ethernet::Server> server;
+  };
+
+  Device &device_;
+  std::vector<std::unique_ptr<Caller>> callers_;
+};
+
+Device::Device(base::Executor &executor, std::string name, Layout layout)
+    : executor_(executor), name_(std::move(name)), layout_(layout), linkChanged_(executor),
+      physical_(buffers()), holders_(buffers()), received_(executor), freed_(executor) {}
+
+Device::~Device() = default;
+
+base::Channel Device::serve() {
+  auto pair = base::Channel::create();
+  provider_ = std::move(pair.first);
+  server_ = std::make_unique<Provider>(*this);
+  providerServer_ =
+      std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), *server_);
+  providerServer_->start();
+  return std::move(pair.second);
+}
+
+void Device::offer(uint32_t index) {
+  holders_[index] = Holder::kDevice;
+  post(index, physical_[index] + layout_.receiveOffset);
+}
+
+bool Device::completeReceive(uint32_t buffer, uint32_t length) {
+  if (!owner_ || buffer >= layout_.receiveBuffers || holders_[buffer] != Holder::kDevice) {
+    return false;
+  }
+
+  holders_[buffer] = Holder::kReady;
+  ready_.emplace_back(buffer, length);
+  received_.notify();
+  return true;
+}
+
+bool Device::completeTransmit(uint32_t buffer) {
+  if (!owner_ || buffer < layout_.receiveBuffers || buffer >= buffers() ||
+      holders_[buffer] != Holder::kDevice) {
+    return false;
+  }
+
+  holders_[buffer] = Holder::kDriver;
+  free_.push_back(buffer);
+  freed_.notify();
+  return true;
+}
+
+bool Device::repost(uint32_t buffer) {
+  if (!owner_ || buffer >= layout_.receiveBuffers || holders_[buffer] != Holder::kDevice) {
+    return false;
+  }
+
+  post(buffer, physical_[buffer] + layout_.receiveOffset);
+  return true;
+}
+
+void Device::startLink(::Ethernet::Link link, uint64_t bitsPerSecond) {
+  link_ = link;
+  bitsPerSecond_ = bitsPerSecond;
+  linkIdentity_ = link == ::Ethernet::Link::UP ? 1 : 0;
+}
+
+void Device::setLink(::Ethernet::Link link, uint64_t bitsPerSecond) {
+  if (link_ == link && bitsPerSecond_ == bitsPerSecond) {
+    return;
+  }
+
+  if (link != link_ && link == ::Ethernet::Link::UP) {
+    ++linkIdentity_;
+  }
+
+  link_ = link;
+  bitsPerSecond_ = bitsPerSecond;
+  if (!++linkGeneration_) {
+    ++linkGeneration_;
+  }
+
+  linkChanged_.notify();
+}
+
+void Device::closeFramePath() {
+  if (!owner_) {
+    return;
+  }
+
+  owner_ = nullptr;
+  ready_.clear();
+  free_.clear();
+
+  if (!dead_ && !reclaim()) {
+    halt();
+    dead_ = true;
+  }
+
+  poolMapping_ = {};
+  frames_ = nullptr;
+  if (pool_.valid()) {
+    pool_.revoke();
+    pool_ = {};
+  }
+
+  received_.notify();
+  freed_.notify();
+}
+
+void Device::shutdown() {
+  if (dead_) {
+    return;
+  }
+
+  dead_ = true;
+  halt();
+  closeFramePath();
+  linkChanged_.notify();
+}
+} // namespace desktop::ethernet

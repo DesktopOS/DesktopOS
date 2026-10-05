@@ -28,7 +28,10 @@ program_sources += {
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
   'VirtioBlock': files('virtioblock/virtioblock.cpp'),
-  'VirtioNet': files('virtionet/virtionet.cpp'),
+  # The ethernet class half, shared by every ethernet driver: connections, frame path ownership
+  # and the pool. See drivers/ethernet.md.
+  'VirtioNet': files('virtionet/virtionet.cpp', 'ethernet/device.cpp'),
+  'Rtl8168': files('rtl8168/rtl8168.cpp', 'ethernet/device.cpp'),
   # The command layout is a separate file, so what the device reads and the order of operations are
   # separate concerns, the split services/fatfs keeps between fat.cpp and the code that awaits.
   'FirmwareFb': files('firmwarefb/firmwarefb.cpp'),
@@ -49,6 +52,7 @@ program_libraries += {
   'Nvme': ['pci'],
   'Xhci': ['pci'],
   'Hda': ['pci'],
+  'Rtl8168': ['pci'],
   'VirtioSound': ['virtio'],
   'VirtioEntropy': ['virtio'],
   'VirtioBlock': ['virtio'],
@@ -192,6 +196,7 @@ program_schemas += {
   'VirtioEntropy': ['device', 'entropy', 'service_registry', 'logger'],
   'VirtioBlock': ['device', 'block', 'service_registry', 'logger'],
   'VirtioNet': ['device', 'ethernet', 'service_registry', 'logger'],
+  'Rtl8168': ['device', 'ethernet', 'service_registry', 'logger'],
   'FirmwareFb': ['device', 'display', 'service_registry', 'logger'],
   'VirtioGpu': ['device', 'display', 'gpu', 'service_registry', 'logger'],
   'VirtioKeyboard': ['device', 'keyboard', 'service_registry', 'logger'],
@@ -213,6 +218,7 @@ service_programs += [
   'VirtioEntropy',
   'VirtioBlock',
   'VirtioNet',
+  'Rtl8168',
   'FirmwareFb',
   'VirtioGpu',
   'VirtioKeyboard',
@@ -234,6 +240,7 @@ service_manifests += files(
   'virtioentropy/virtioentropy.json',
   'virtioblock/virtioblock.json',
   'virtionet/virtionet.json',
+  'rtl8168/rtl8168.json',
   'firmwarefb/firmwarefb.json',
   'virtiogpu/virtiogpu.json',
   'virtiokeyboard/virtiokeyboard.json',

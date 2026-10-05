@@ -5,6 +5,8 @@
  *   Virtio network driver
  *   Desktop Drivers
  **********************************************************/
+#include "../ethernet/device.h"
+
 #include <virtio/pci.h>
 #include <virtio/queue.h>
 #include <virtio/transport.h>
@@ -22,13 +24,10 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
-#include <bitset>
 #include <cstring>
-#include <deque>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <ethernet.capnp.h>
-#include <ethernet.rpc.h>
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -50,13 +49,10 @@ constexpr uint16_t kTransmitQueue = 1;
 constexpr uint16_t kQueueSize = 64;
 constexpr uint32_t kReceiveBuffers = kQueueSize;
 constexpr uint32_t kTransmitBuffers = kQueueSize;
-constexpr uint32_t kBuffers = kReceiveBuffers + kTransmitBuffers;
 
 // Two buffers per page, so none crosses a page boundary and each is physically contiguous in a pool
 // of scattered pages.
 constexpr uint32_t kBufferSize = 2048;
-constexpr size_t kPoolSize = size_t{kBuffers} * kBufferSize;
-constexpr size_t kPoolPages = kPoolSize / kPageSize;
 static_assert(kPageSize % kBufferSize == 0);
 
 // The header the device reads before every transmitted frame and writes before every received one.
@@ -67,12 +63,6 @@ constexpr uint32_t kHeaderSize = 12;
 // Where received frames start. The header occupies the 12 bytes before it, and the 14-byte Ethernet
 // header that follows leaves the network header four-byte aligned.
 constexpr uint32_t kReceiveOffset = 18;
-
-// A frame's Ethernet header, the shortest frame worth delivering or sending.
-constexpr uint32_t kEthernetHeader = 14;
-
-// What one receive reply carries at most, so a reply stays small when frames have piled up.
-constexpr uint32_t kMaxBatch = 32;
 
 // Device feature bits. Virtio 1.2, section 5.1.3.
 constexpr unsigned kFeatureMtu = 3;
@@ -86,46 +76,15 @@ constexpr size_t kConfigurationStatus = 6;
 constexpr size_t kConfigurationMtu = 10;
 constexpr uint16_t kStatusLinkUp = 1;
 
-constexpr uint32_t kDefaultMtu = 1500;
-
-// Who holds a buffer. Each buffer is in exactly one state, and every transition is checked, so a
-// client returning a buffer twice or a device completing one it was never given is caught.
-enum class Holder : uint8_t {
-  kDriver,
-  kDevice,
-  // Received and waiting for a receive call.
-  kReady,
-  kClient,
-};
-
-// Coroutines waiting for one kind of change. Woken all at once; each rechecks its condition.
-class Waiters {
+class BoundDevice : public ethernet::Device {
 public:
-  explicit Waiters(base::Executor &executor) : executor_(executor) {}
-  bool await_ready() const noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> waiter) { waiting_.push_back(waiter); }
-  void await_resume() const noexcept {}
-  void notify() {
-    // Taken first: ready() may resume inline and register another wait.
-    auto pending = std::exchange(waiting_, {});
-    for (auto waiter : pending) {
-      executor_.ready(waiter);
-    }
-  }
-
-private:
-  base::Executor &executor_;
-  std::vector<std::coroutine_handle<>> waiting_;
-};
-
-class EthernetService;
-
-struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor)
-      : executor(executor), linkChanged(executor), received(executor), freed(executor) {}
-
-  base::Executor &executor;
-  std::string name;
+  BoundDevice(base::Executor &executor, std::string name)
+      : Device(executor, std::move(name),
+               {.receiveBuffers = kReceiveBuffers,
+                .transmitBuffers = kTransmitBuffers,
+                .bufferSize = kBufferSize,
+                .receiveOffset = kReceiveOffset,
+                .headroom = kHeaderSize}) {}
 
   // One of the two transports, used through the common interface. The bus is decided here and
   // nowhere else; everything below works the same either way.
@@ -152,44 +111,55 @@ struct BoundDevice {
   base::Vmar registerMapping;
   base::Interrupt interrupt;
 
-  // The Device Manager's pool, holding only the two queues' rings, a page each. Frames are in
-  // `pool`, which is shared with the client.
+  // The Device Manager's pool, holding only the two queues' rings, a page each. Frames are in the
+  // pool the frame path shares with its client.
   base::Pageset dma;
   base::Vmar dmaMapping;
   uint8_t *rings = nullptr;
   uint64_t ringsAddress = 0;
 
   uint64_t features = 0;
-  uint8_t address[6] = {};
-  uint32_t mtu = kDefaultMtu;
 
-  // Link state and the Ethernet.linkState generation. Zero is reserved for an immediate read.
-  ::Ethernet::Link link = ::Ethernet::Link::DOWN;
-  uint64_t linkGeneration = 1;
-  uint64_t linkIdentity = 0;
-  Waiters linkChanged;
-
-  // The frame path, present while a connection has it open. The pool is created per opening and
-  // revoked at close, after a reset has stopped the device using it, so a later client never sees
-  // an earlier one's frames.
-  EthernetService *owner = nullptr;
-  base::Pageset pool;
-  base::Vmar poolMapping;
-  uint8_t *frames = nullptr;
-  std::array<uint64_t, kBuffers> physical{};
-  std::array<Holder, kBuffers> holders{};
-  std::deque<std::pair<uint32_t, uint32_t>> ready;
-  std::vector<uint32_t> free;
+  // Which buffer each queue entry carries, by the head descriptor the queue returned.
   std::array<uint32_t, kQueueSize> receiveHeads{};
   std::array<uint32_t, kQueueSize> transmitHeads{};
-  Waiters received;
-  Waiters freed;
 
-  // Set once the device is gone or failed; everything after fails with kCanceled.
-  bool dead = false;
+  bool configure();
+  ::Ethernet::Link readLink();
+  bool collect();
 
-  base::Channel provider;
-  std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
+protected:
+  // Offers a receive buffer to the device, header first. Cannot fail while the queue holds every
+  // receive buffer.
+  void post(uint32_t index, uint64_t physical) override {
+    uint16_t head = 0;
+    receiveQueue.offer(physical - kHeaderSize, kBufferSize - (kReceiveOffset - kHeaderSize), true,
+                       head);
+    receiveHeads[head] = index;
+  }
+
+  void posted() override { transport->notify(kReceiveQueue); }
+
+  // No offloads are negotiated, so the header is all zeroes: no checksum to fill in, no
+  // segmentation. Written here rather than trusted from the client.
+  void send(uint32_t index, uint64_t physical, uint32_t offset, uint32_t length) override {
+    auto start = offset - kHeaderSize;
+    memset(buffer(index) + start, 0, kHeaderSize);
+
+    uint16_t head = 0;
+    transmitQueue.offer(physical + start, length + kHeaderSize, false, head);
+    transmitHeads[head] = index;
+  }
+
+  void sent() override { transport->notify(kTransmitQueue); }
+
+  // A reset is the only way to take back buffers a virtio network device holds.
+  bool reclaim() override { return configure(); }
+
+  void halt() override {
+    transport->begin();
+    transport->fail();
+  }
 };
 
 // Maps a register window so accesses reach the device rather than a cache.
@@ -216,181 +186,96 @@ uint16_t readConfiguration16(BoundDevice &device, size_t offset) {
 
 // Without the status feature the device cannot report its link, which the specification says
 // means it is always up.
-::Ethernet::Link readLink(BoundDevice &device) {
-  if (!(device.features & (uint64_t{1} << kFeatureStatus))) {
+::Ethernet::Link BoundDevice::readLink() {
+  if (!(features & (uint64_t{1} << kFeatureStatus))) {
     return ::Ethernet::Link::UP;
   }
 
-  return (readConfiguration16(device, kConfigurationStatus) & kStatusLinkUp)
+  return (readConfiguration16(*this, kConfigurationStatus) & kStatusLinkUp)
              ? ::Ethernet::Link::UP
              : ::Ethernet::Link::DOWN;
 }
 
-void setLink(BoundDevice &device, ::Ethernet::Link link) {
-  if (device.link == link) {
-    return;
-  }
-
-  device.link = link;
-  if (link == ::Ethernet::Link::UP) {
-    ++device.linkIdentity;
-  }
-
-  if (!++device.linkGeneration) {
-    ++device.linkGeneration;
-  }
-
-  device.linkChanged.notify();
-}
-
 // Everything between reset and ready: features, message interrupt programming and both queues,
-// empty. Called at bind and again to stop the device using a pool that is about to be revoked,
-// since a reset is the only way to take back buffers a virtio network device holds.
-bool configure(BoundDevice &device) {
-  device.transport->begin();
+// empty. Called at bind and again to stop the device using a pool that is about to be revoked.
+bool BoundDevice::configure() {
+  transport->begin();
 
   // After the reset, not before: a device reset clears the MSI-X capability.
-  if (device.onPci) {
+  if (onPci) {
     const char *reason = nullptr;
-    if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
-                                        reason)) {
-      base::logError("Could not program %s's interrupt: %s.", device.name.c_str(), reason);
+    if (!pci.useMessageInterrupt(bars, messageAddress, messageData, reason)) {
+      base::logError("Could not program %s's interrupt: %s.", name().c_str(), reason);
       return false;
     }
   }
 
   auto wanted =
       (uint64_t{1} << kFeatureMtu) | (uint64_t{1} << kFeatureMac) | (uint64_t{1} << kFeatureStatus);
-  if (!device.transport->negotiate(wanted, device.features)) {
-    base::logError("Feature negotiation with %s failed.", device.name.c_str());
+  if (!transport->negotiate(wanted, features)) {
+    base::logError("Feature negotiation with %s failed.", name().c_str());
     return false;
   }
 
   for (auto queue : {kReceiveQueue, kTransmitQueue}) {
-    if (device.transport->queueSizeMax(queue) < kQueueSize) {
-      base::logError("%s's queue %u is smaller than %u entries.", device.name.c_str(), queue,
+    if (transport->queueSizeMax(queue) < kQueueSize) {
+      base::logError("%s's queue %u is smaller than %u entries.", name().c_str(), queue,
                      kQueueSize);
       return false;
     }
   }
 
-  if (!device.receiveQueue.create(kQueueSize, device.rings, device.ringsAddress, kPageSize) ||
-      !device.transmitQueue.create(kQueueSize, device.rings + kPageSize,
-                                   device.ringsAddress + kPageSize, kPageSize)) {
-    base::logError("%s's queues do not fit in a page each.", device.name.c_str());
+  if (!receiveQueue.create(kQueueSize, rings, ringsAddress, kPageSize) ||
+      !transmitQueue.create(kQueueSize, rings + kPageSize, ringsAddress + kPageSize, kPageSize)) {
+    base::logError("%s's queues do not fit in a page each.", name().c_str());
     return false;
   }
 
   for (auto [queue, ring] :
-       {std::pair{kReceiveQueue, &device.receiveQueue}, {kTransmitQueue, &device.transmitQueue}}) {
-    device.transport->startQueue(queue, kQueueSize, ring->layout().descriptors,
-                                 ring->layout().driverRing, ring->layout().deviceRing);
+       {std::pair{kReceiveQueue, &receiveQueue}, {kTransmitQueue, &transmitQueue}}) {
+    transport->startQueue(queue, kQueueSize, ring->layout().descriptors, ring->layout().driverRing,
+                          ring->layout().deviceRing);
   }
 
-  device.transport->finish();
+  transport->finish();
   return true;
 }
 
-// Offers a receive buffer to the device. Cannot fail while the queue holds every receive buffer.
-void post(BoundDevice &device, uint32_t buffer) {
-  uint16_t head = 0;
-  auto start = kReceiveOffset - kHeaderSize;
-  device.receiveQueue.offer(device.physical[buffer] + start, kBufferSize - start, true, head);
-  device.receiveHeads[head] = buffer;
-  device.holders[buffer] = Holder::kDevice;
-}
-
-// Takes the frame path back from its owner: resets the device so it holds no buffer, then revokes
-// the pool. Waiting calls wake and find they no longer own it.
-void closeFramePath(BoundDevice &device) {
-  if (!device.owner) {
-    return;
-  }
-
-  device.owner = nullptr;
-  device.ready.clear();
-  device.free.clear();
-
-  if (!device.dead && !configure(device)) {
-    device.transport->fail();
-    device.dead = true;
-  }
-
-  device.poolMapping = {};
-  device.frames = nullptr;
-  if (device.pool.valid()) {
-    device.pool.revoke();
-    device.pool = {};
-  }
-
-  device.received.notify();
-  device.freed.notify();
-}
-
-// Stops the device for good: it was detached or misbehaved.
-void shutdown(BoundDevice &device) {
-  if (device.dead) {
-    return;
-  }
-
-  device.dead = true;
-  device.transport->begin();
-  device.transport->fail();
-  closeFramePath(device);
-  device.linkChanged.notify();
-}
-
-// Moves completions to where they belong: received frames to the ready list, sent buffers back to
-// the free set. A completion naming a buffer the device was not given means the device or the
-// driver lost track, and nothing after it can be trusted.
-bool collect(BoundDevice &device) {
+// Reports completions to the frame path: received frames, and sent buffers. A completion naming a
+// buffer the device was not given means the device or the driver lost track, and nothing after it
+// can be trusted.
+bool BoundDevice::collect() {
   uint16_t head = 0;
   uint32_t length = 0;
   auto reposted = false;
-  auto arrived = false;
 
-  while (device.receiveQueue.take(head, length)) {
-    auto buffer = device.receiveHeads[head % kQueueSize];
-    if (!device.owner || device.holders[buffer] != Holder::kDevice) {
-      return false;
-    }
+  while (receiveQueue.take(head, length)) {
+    auto index = receiveHeads[head % kQueueSize];
 
     // A frame too short to have an Ethernet header, or longer than the buffer, is dropped by
     // offering the buffer again.
-    if (length < kHeaderSize + kEthernetHeader ||
+    if (length < kHeaderSize + ethernet::kHeaderSize ||
         length > kBufferSize - (kReceiveOffset - kHeaderSize)) {
-      post(device, buffer);
+      if (!repost(index)) {
+        return false;
+      }
       reposted = true;
       continue;
     }
 
-    device.holders[buffer] = Holder::kReady;
-    device.ready.emplace_back(buffer, length - kHeaderSize);
-    arrived = true;
-  }
-
-  auto sent = false;
-  while (device.transmitQueue.take(head, length)) {
-    auto buffer = device.transmitHeads[head % kQueueSize];
-    if (!device.owner || device.holders[buffer] != Holder::kDevice) {
+    if (!completeReceive(index, length - kHeaderSize)) {
       return false;
     }
+  }
 
-    device.holders[buffer] = Holder::kDriver;
-    device.free.push_back(buffer);
-    sent = true;
+  while (transmitQueue.take(head, length)) {
+    if (!completeTransmit(transmitHeads[head % kQueueSize])) {
+      return false;
+    }
   }
 
   if (reposted) {
-    device.transport->notify(kReceiveQueue);
-  }
-
-  if (arrived) {
-    device.received.notify();
-  }
-
-  if (sent) {
-    device.freed.notify();
+    transport->notify(kReceiveQueue);
   }
 
   return true;
@@ -399,16 +284,16 @@ bool collect(BoundDevice &device) {
 // Services the interrupt for the device's lifetime. The order is the one drivers/README.md gives:
 // quiet the device, acknowledge the kernel object, then read the work.
 base::Task pump(BoundDevice &device) {
-  while (!device.dead) {
-    auto status = co_await base::Awaitable(device.executor, device.interrupt.handle());
-    if (device.dead) {
+  while (!device.dead()) {
+    auto status = co_await base::Awaitable(device.executor(), device.interrupt.handle());
+    if (device.dead()) {
       co_return;
     }
 
     if (status != SystemCallError::kSuccess) {
-      base::logError("Waiting for %s's interrupt failed (%ld).", device.name.c_str(),
+      base::logError("Waiting for %s's interrupt failed (%ld).", device.name().c_str(),
                      static_cast<long>(status));
-      shutdown(device);
+      device.shutdown();
       co_return;
     }
 
@@ -417,389 +302,16 @@ base::Task pump(BoundDevice &device) {
     device.interrupt.acknowledge();
 
     if (raised & virtio::Transport::kInterruptConfigurationChanged) {
-      setLink(device, readLink(device));
+      device.setLink(device.readLink(), 0);
     }
 
-    if (!collect(device)) {
-      base::logError("%s completed a buffer it was not given.", device.name.c_str());
-      shutdown(device);
+    if (!device.collect()) {
+      base::logError("%s completed a buffer it was not given.", device.name().c_str());
+      device.shutdown();
       co_return;
     }
   }
 }
-
-// One caller's connection. Any connection can read the device's description and link; one at a
-// time owns the frame path.
-class EthernetService : public rpc::Ethernet::Service {
-public:
-  explicit EthernetService(BoundDevice &device) : device_(device) {}
-
-  base::rpc::Handled info(InfoContext context) override {
-    auto results = context.results();
-    auto address = results.initAddress(sizeof(device_.address));
-    memcpy(address.begin(), device_.address, sizeof(device_.address));
-    results.setMtu(device_.mtu);
-    results.setMaxFrame(device_.mtu + kEthernetHeader);
-    results.setHeadroom(kHeaderSize);
-    results.setOffloads(0);
-    results.setMedium(::Ethernet::Medium::WIRED);
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled linkState(LinkStateContext context) override {
-    Active call(*this);
-    auto since = context.params().getSince();
-    if (since == device_.linkGeneration && !ended && !device_.dead) {
-      if (linkWaiting_) {
-        context.fail(SystemCallError::kNotReady);
-        co_return;
-      }
-
-      linkWaiting_ = true;
-      while (!ended && !device_.dead && since == device_.linkGeneration) {
-        co_await device_.linkChanged;
-      }
-      linkWaiting_ = false;
-    }
-
-    if (ended || device_.dead) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
-    }
-
-    context.results().setGeneration(device_.linkGeneration);
-    context.results().setState(device_.link);
-    context.results().setIdentity(device_.linkIdentity);
-    context.results().setBitsPerSecond(0);
-    context.reply();
-  }
-
-  base::rpc::Handled open(OpenContext context) override {
-    if (ended || device_.dead) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
-    }
-
-    if (device_.owner) {
-      context.fail(SystemCallError::kNotReady);
-      co_return;
-    }
-
-    // Scattered pages rather than one contiguous block: each buffer is within a page, so only pages
-    // need be contiguous, and a pool this size does not compete for large blocks.
-    base::Pageset pool, shared;
-    base::Vmar mapping;
-    std::array<uintptr_t, kPoolPages> pages{};
-    uint8_t *frames = nullptr;
-    try {
-      pool = base::Pageset::createScatter(base::systemHandle(), kPoolSize, 0, pages.data());
-      shared =
-          pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
-                         PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
-      mapping = base::Vmar::reserve(kCurrentAddressSpace, kPoolSize);
-      frames =
-          reinterpret_cast<uint8_t *>(mapping.map(pool, kPoolSize, MemoryPermissions::kReadWrite,
-                                                  MemoryCache::kWriteBack, 0, mapping.start()));
-    } catch (const std::exception &thrown) {
-      context.fail(base::errorOf(thrown));
-      co_return;
-    }
-
-    device_.owner = this;
-    device_.pool = std::move(pool);
-    device_.poolMapping = std::move(mapping);
-    device_.frames = frames;
-    for (uint32_t buffer = 0; buffer < kBuffers; ++buffer) {
-      auto offset = size_t{buffer} * kBufferSize;
-      device_.physical[buffer] = pages[offset / kPageSize] + offset % kPageSize;
-      device_.holders[buffer] = Holder::kDriver;
-    }
-
-    for (uint32_t buffer = 0; buffer < kReceiveBuffers; ++buffer) {
-      post(device_, buffer);
-    }
-    device_.transport->notify(kReceiveQueue);
-
-    for (uint32_t buffer = kReceiveBuffers; buffer < kBuffers; ++buffer) {
-      device_.free.push_back(buffer);
-    }
-
-    auto results = context.results();
-    results.setSize(kPoolSize);
-    results.setStride(kBufferSize);
-    results.setBufferSize(kBufferSize);
-    results.setReceiveBuffers(kReceiveBuffers);
-    results.setTransmitBuffers(kTransmitBuffers);
-    context.handles.pages = shared.handle();
-    if (context.reply() == SystemCallError::kSuccess) {
-      shared.release();
-    } else {
-      closeFramePath(device_);
-    }
-  }
-
-  base::rpc::Handled receive(ReceiveContext context) override {
-    Active call(*this);
-    auto status = owned();
-    if (status == SystemCallError::kSuccess && receiving_) {
-      status = SystemCallError::kNotReady;
-    }
-
-    if (status == SystemCallError::kSuccess) {
-      status = giveBack(context.params().getReturned());
-    }
-
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
-    }
-
-    receiving_ = true;
-    while (owned() == SystemCallError::kSuccess && device_.ready.empty()) {
-      co_await device_.received;
-    }
-    receiving_ = false;
-
-    status = owned();
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status == SystemCallError::kNotReady ? SystemCallError::kCanceled : status);
-      co_return;
-    }
-
-    auto count = std::min<size_t>(device_.ready.size(), kMaxBatch);
-    auto frames = context.results().initFrames(static_cast<unsigned>(count));
-    for (size_t index = 0; index < count; ++index) {
-      auto [buffer, length] = device_.ready.front();
-      device_.ready.pop_front();
-      device_.holders[buffer] = Holder::kClient;
-      frames[index].setBuffer(buffer);
-      frames[index].setOffset(kReceiveOffset);
-      frames[index].setLength(length);
-    }
-
-    context.reply();
-  }
-
-  base::rpc::Handled acquire(AcquireContext context) override {
-    Active call(*this);
-    auto status = owned();
-    auto wanted = context.params().getCount();
-    if (status == SystemCallError::kSuccess && !wanted) {
-      status = SystemCallError::kInvalid;
-    }
-
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
-    }
-
-    while (owned() == SystemCallError::kSuccess && device_.free.empty()) {
-      co_await device_.freed;
-    }
-
-    status = owned();
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status == SystemCallError::kNotReady ? SystemCallError::kCanceled : status);
-      co_return;
-    }
-
-    auto count = std::min<size_t>(device_.free.size(), wanted);
-    auto buffers = context.results().initBuffers(static_cast<unsigned>(count));
-    for (size_t index = 0; index < count; ++index) {
-      auto buffer = device_.free.back();
-      device_.free.pop_back();
-      device_.holders[buffer] = Holder::kClient;
-      buffers.set(static_cast<unsigned>(index), buffer);
-    }
-
-    context.reply();
-  }
-
-  base::rpc::Handled transmit(TransmitContext context) override {
-    auto status = owned();
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
-    }
-
-    // Every frame is checked before any is queued, so a refused call changes nothing.
-    auto frames = context.params().getFrames();
-    std::bitset<kBuffers> seen;
-    for (auto frame : frames) {
-      auto buffer = frame.getBuffer();
-      auto offset = uint64_t{frame.getOffset()};
-      auto length = uint64_t{frame.getLength()};
-      if (buffer < kReceiveBuffers || buffer >= kBuffers || seen[buffer] ||
-          device_.holders[buffer] != Holder::kClient || offset < kHeaderSize ||
-          offset + length > kBufferSize || length < kEthernetHeader ||
-          length > device_.mtu + kEthernetHeader) {
-        context.fail(SystemCallError::kInvalid);
-        co_return;
-      }
-      seen[buffer] = true;
-    }
-
-    // No offloads are negotiated, so the header is all zeroes: no checksum to fill in, no
-    // segmentation. Written here rather than trusted from the client.
-    for (auto frame : frames) {
-      auto buffer = frame.getBuffer();
-      auto start = frame.getOffset() - kHeaderSize;
-      memset(device_.frames + size_t{buffer} * kBufferSize + start, 0, kHeaderSize);
-
-      uint16_t head = 0;
-      device_.transmitQueue.offer(device_.physical[buffer] + start, frame.getLength() + kHeaderSize,
-                                  false, head);
-      device_.transmitHeads[head] = buffer;
-      device_.holders[buffer] = Holder::kDevice;
-    }
-
-    if (frames.size()) {
-      device_.transport->notify(kTransmitQueue);
-    }
-
-    context.reply();
-  }
-
-  base::rpc::Handled release(ReleaseContext context) override {
-    auto status = owned();
-    if (status == SystemCallError::kSuccess) {
-      status = giveBack(context.params().getBuffers());
-    }
-
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status);
-    } else {
-      context.reply();
-    }
-    co_return;
-  }
-
-  base::rpc::Handled close(CloseContext context) override {
-    auto status = owned();
-    if (status != SystemCallError::kSuccess) {
-      context.fail(status);
-      co_return;
-    }
-
-    closeFramePath(device_);
-    context.reply();
-  }
-
-  static void disconnected(void *state) {
-    auto &service = *static_cast<EthernetService *>(state);
-    service.ended = true;
-    if (service.device_.owner == &service) {
-      closeFramePath(service.device_);
-    }
-
-    service.device_.linkChanged.notify();
-  }
-
-  bool ended = false;
-  unsigned active = 0;
-
-private:
-  struct Active {
-    explicit Active(EthernetService &service) : service(service) { ++service.active; }
-    ~Active() { --service.active; }
-    EthernetService &service;
-  };
-
-  SystemCallError owned() const {
-    if (ended || device_.dead) {
-      return SystemCallError::kCanceled;
-    }
-
-    return device_.owner == this ? SystemCallError::kSuccess : SystemCallError::kNotReady;
-  }
-
-  // Takes buffers back from the client: receive buffers go back to the device, transmit buffers to
-  // the free set. All are checked first, so a refused list changes nothing.
-  SystemCallError giveBack(capnp::List<uint32_t>::Reader buffers) {
-    std::bitset<kBuffers> seen;
-    for (auto buffer : buffers) {
-      if (buffer >= kBuffers || seen[buffer] || device_.holders[buffer] != Holder::kClient) {
-        return SystemCallError::kInvalid;
-      }
-      seen[buffer] = true;
-    }
-
-    auto posted = false;
-    auto freed = false;
-    for (auto buffer : buffers) {
-      if (buffer < kReceiveBuffers) {
-        post(device_, buffer);
-        posted = true;
-      } else {
-        device_.holders[buffer] = Holder::kDriver;
-        device_.free.push_back(buffer);
-        freed = true;
-      }
-    }
-
-    if (posted) {
-      device_.transport->notify(kReceiveQueue);
-    }
-
-    if (freed) {
-      device_.freed.notify();
-    }
-
-    return SystemCallError::kSuccess;
-  }
-
-  BoundDevice &device_;
-  bool linkWaiting_ = false;
-  bool receiving_ = false;
-};
-
-// The manager's side: one service per connecting caller.
-class DeviceServer : public rpc::DeviceProvider::Service {
-public:
-  DeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
-
-  base::rpc::Handled connect(ConnectContext context) override {
-    base::Channel client{base::ChannelRef(context.paramHandles.client)};
-    if (device_.dead) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
-    }
-
-    std::erase_if(callers_, [](const auto &caller) {
-      return caller->server->finished() && !caller->service.active;
-    });
-
-    auto caller = std::make_unique<Caller>(device_);
-    caller->channel = std::move(client);
-    caller->server = std::make_unique<rpc::Ethernet::Server>(executor_, caller->channel.handle(),
-                                                             caller->service);
-    caller->server->onEnded(EthernetService::disconnected, &caller->service);
-    caller->server->start();
-    callers_.push_back(std::move(caller));
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled detach(DetachContext context) override {
-    shutdown(device_);
-    context.reply();
-    co_return;
-  }
-
-private:
-  struct Caller {
-    explicit Caller(BoundDevice &device) : service(device) {}
-    EthernetService service;
-    base::Channel channel;
-    std::unique_ptr<rpc::Ethernet::Server> server;
-  };
-
-  base::Executor &executor_;
-  BoundDevice &device_;
-  std::vector<std::unique_ptr<Caller>> callers_;
-};
 
 class VirtioNet : public rpc::DriverProvider::Service {
 public:
@@ -811,8 +323,7 @@ public:
     base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
 
     // Claimed first, so every exit path closes them; a decline leaves nothing behind.
-    auto device = std::make_unique<BoundDevice>(executor_);
-    device->name = name;
+    auto device = std::make_unique<BoundDevice>(executor_, name);
     device->registers = base::Pageset(base::PagesetRef(
         context.paramHandles.registers,
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
@@ -964,22 +475,16 @@ public:
       co_return;
     }
 
-    auto pair = base::Channel::create();
-    device->provider = std::move(pair.first);
-
-    servers_.push_back(std::make_unique<DeviceServer>(executor_, *device));
-    device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
-        executor_, device->provider.handle(), *servers_.back());
-    device->providerServer->start();
+    auto provider = device->serve();
 
     auto &mac = device->address;
     base::logInfo("Took %s: address %02x:%02x:%02x:%02x:%02x:%02x, MTU %u, link %s.", name.c_str(),
                   mac[0], mac[1], mac[2], mac[3], mac[4], mac[5], device->mtu,
-                  device->link == ::Ethernet::Link::UP ? "up" : "down");
+                  device->readLink() == ::Ethernet::Link::UP ? "up" : "down");
 
     executor_.spawn(pump(*device));
 
-    context.handles.provider = pair.second.release();
+    context.handles.provider = provider.release();
     devices_.push_back(std::move(device));
     context.reply();
     co_return;
@@ -995,7 +500,7 @@ private:
                               MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
     device.ringsAddress = description.getDmaAddress();
 
-    if (!configure(device)) {
+    if (!device.configure()) {
       return false;
     }
 
@@ -1007,7 +512,7 @@ private:
       // A device without an address of its own accepts whatever the driver sends from. A random
       // one, marked locally administered and unicast.
       if (getentropy(device.address, sizeof(device.address))) {
-        base::logError("No random address for %s.", device.name.c_str());
+        base::logError("No random address for %s.", device.name().c_str());
         return false;
       }
       device.address[0] = static_cast<uint8_t>((device.address[0] & ~1u) | 2u);
@@ -1018,16 +523,14 @@ private:
     }
 
     // The buffers hold one frame each, with no merging, so a larger MTU cannot be received.
-    device.mtu = std::min(device.mtu, kBufferSize - kReceiveOffset - kEthernetHeader);
+    device.mtu = std::min(device.mtu, kBufferSize - kReceiveOffset - ethernet::kHeaderSize);
 
-    device.link = readLink(device);
-    device.linkIdentity = device.link == ::Ethernet::Link::UP ? 1 : 0;
+    device.startLink(device.readLink(), 0);
     return true;
   }
 
   base::Executor &executor_;
   std::vector<std::unique_ptr<BoundDevice>> devices_;
-  std::vector<std::unique_ptr<DeviceServer>> servers_;
 };
 
 // Called by the Loader when the Device Manager opens the name this process declares.

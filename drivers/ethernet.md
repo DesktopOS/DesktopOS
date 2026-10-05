@@ -2,9 +2,16 @@
 
 A driver of the `ethernet` class moves Ethernet II frames and reports link state.
 It knows nothing about IP; the [network service](../services/network.md#the-network-service)
-is its client. The interface is [Ethernet](ethernet.capnp), and the one
-driver is [VirtioNet](virtionet/virtionet.cpp), for QEMU's virtio network device
-over MMIO and PCI.
+is its client. The interface is [Ethernet](ethernet.capnp). The drivers are
+[VirtioNet](virtionet/virtionet.cpp), for QEMU's virtio network device over MMIO
+and PCI, and [Rtl8168](rtl8168/rtl8168.cpp), for the laptop's Realtek
+RTL8168ep.
+
+Everything below up to the drivers' own sections is implemented once, in
+[ethernet/device.cpp](ethernet/device.cpp): the connections, single ownership of
+the frame path, the pool and the holder of every buffer. A driver derives from
+`ethernet::Device`, supplies hooks that post receive buffers, queue frames and take
+every buffer back from its hardware, and reports completions and link changes.
 
 ## Description and link
 
@@ -19,10 +26,10 @@ interface for its data path and report `wireless`.
 equal to the current generation waits for a change. One wait may be outstanding per
 connection; a second returns `kNotReady`. `identity` changes whenever the network
 behind the link may have changed, so a client restarts address configuration on a
-change of identity rather than only on a drop. VirtioNet changes it on every
+change of identity rather than only on a drop. Both drivers change it on every
 transition to up. `connecting` is for drivers that associate before frames can
-flow, and VirtioNet never reports it. `bitsPerSecond` is zero when unknown, as it
-always is from VirtioNet.
+flow, and neither wired driver reports it. `bitsPerSecond` is zero when unknown, as
+it always is from VirtioNet; Rtl8168 reports the negotiated speed.
 
 Any connection can call `info` and `linkState`.
 
@@ -59,7 +66,8 @@ Frames that arrive while the client holds every receive buffer are dropped by th
 device, as on any network interface.
 
 Writes to the pool are ordered before the `transmit` call by the call itself; the
-virtqueue's publication fence orders them before the device reads them. As with
+driver's fence before it hands a descriptor to the device orders them before the
+device reads them. As with
 [audio buffers](audio.md#shared-pcm-buffers), a client keeps a writable mapping of
 buffers it has given up: ownership is a protocol obligation, not page protection,
 and writing a queued buffer can only corrupt the client's own traffic.
@@ -67,15 +75,15 @@ and writing a queued buffer can only corrupt the client's own traffic.
 ## Closing and errors
 
 `close`, or the owning connection closing, takes the frame path back. The driver
-resets the device, which is the only way to reclaim buffers a virtio network device
-holds, configures it again, and revokes the pool, so a later owner gets new memory
-and cannot see an earlier owner's frames. Waiting `receive` and `acquire` calls
-return `kCanceled`.
+stops the device so it holds no buffer, which for both drivers means a reset, and
+revokes the pool, so a later owner gets new memory and cannot see an earlier
+owner's frames. Waiting `receive` and `acquire` calls return `kCanceled`. Link
+state is still reported while no one owns the frame path.
 
 Frame path calls from a connection that does not own it return `kNotReady`, as does
 `open` while any connection owns it. Once the device is detached or has failed,
 every call returns `kCanceled`. A device that completes a buffer it was not given is
-reset and treated as failed; nothing restarts it.
+stopped and treated as failed; nothing restarts it.
 
 ## VirtioNet
 
@@ -98,6 +106,61 @@ queue. Devices whose queues are smaller than 64 entries are declined.
 Control queues, multiple queue pairs, merged receive buffers, offloads, VLAN
 filtering and statistics are not implemented.
 
+## RTL8168
+
+Rtl8168 binds `pci:10ec:8168` and declines every chip but the RTL8168ep/8111ep,
+which reports XID 0x502 in its transmit configuration register (Linux's
+`RTL_GIGA_MAC_VER_51`); the family's other members need their own start sequences
+and PHY tables. The laptop's function is one of five: two UARTs, an IPMI
+interface and an EHCI controller are DASH management companions, which stay
+unbound. This chip loads no firmware.
+
+The chip's start sequence and PHY parameters are not publicly documented by
+Realtek. Register offsets and bits, the start sequence, its PCIe PHY and PHY parameter tables and the management
+controller handshake follow Linux's `r8169` (`r8169_main.c`, `r8169_phy_config.c`),
+whose function names the source cites. Linux takes the MAC away from the DASH
+management controller and tells it when the driver starts and stops, even with
+DASH disabled, so Rtl8168 does too.
+
+At bind the driver resets the MAC, which also discards whatever state the
+firmware's PXE driver left after a network boot, programs the address firmware
+stored (the extended registers first, then the MAC registers, then a random
+locally administered one), applies the PHY parameters, resets the PHY and starts
+autonegotiation advertising 10, 100 and 1000 Mb/s full duplex, 10 and 100 half
+duplex and both pause modes. The MAC itself starts when the frame path opens and is
+reset again when it closes.
+
+Each direction has a ring of 64 sixteen-byte descriptors in the Device Manager's
+pool, one per buffer, so posting and queueing never find a ring full. The pool and
+buffers are VirtioNet's shape: 64 receive and 64 transmit buffers of 2 KiB in
+scattered pages. A receive descriptor points at the start of its buffer, so frames
+start at offset 0 and the network header is not four-byte aligned. The reported
+length includes the frame check sequence, which the driver subtracts. Received
+frames with an error summary bit, split across descriptors or too short for a
+header are dropped by posting the buffer again. Frames are sent one descriptor
+each, with no headroom; the chip pads short ones. The receive filter accepts the
+station address, broadcast and every multicast group, so IPv6's groups need no
+filter updates.
+
+Link comes from the MAC's PHY status register on its link-change interrupt and
+again whenever the frame path opens. On a transition, transmit low-power idle is
+enabled when both ends advertise energy-efficient Ethernet at the link's speed.
+ASPM and clock requests stay off in the chip, as Linux leaves them when firmware
+has not granted the operating system ASPM control, which this laptop's firmware
+has not.
+
+Interrupts are one MSI-X or MSI vector. The pump masks the chip's interrupts,
+reads and clears the status register, acknowledges the kernel object, handles the
+work and unmasks, so an event that arrived meanwhile is still pending at the unmask
+and sends another message. A status read of all ones means the function stopped
+responding, and the device is shut down.
+
+Not implemented: other chips of the family, offloads, jumbo frames, VLAN tag
+stripping, statistics counters, interrupt coalescing, ASPM, wake-on-LAN, a transmit
+watchdog and recovery from a hung chip. Whether the chip resumes on its own after
+the client has held every receive buffer, so its ring ran empty, is assumed from
+how the ring works and has not been observed.
+
 ## Testing
 
 The QEMU virtio device sets attach a virtio network device on QEMU's user-mode
@@ -110,4 +173,9 @@ claims the frame path, sends an ARP request for the user-mode
 network's gateway at 10.0.2.2 and waits for its answer. It also checks single
 ownership, the release of a frame path by `close` and by disconnecting, refused
 buffer lists, and that the client cannot revoke the pool, then enables the
-interface again. See [network.cpp](../apps/testsuite/network.cpp).
+interface again. See [network.cpp](../apps/testsuite/network.cpp). Those checks
+exercise the shared half of every driver.
+
+QEMU emulates no RTL8168, so Rtl8168's own half runs only on the laptop, through
+the network service, with [network boot](../kernel/boot.md#network-boot) and
+[kept logs](../services/output.md#kept-logs).
