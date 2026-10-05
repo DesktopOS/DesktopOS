@@ -2,9 +2,9 @@
 
 This is a proposal for the path from a virtio network device in QEMU to DNS,
 HTTP(S) and SSH on the laptop's wired Ethernet, and the decisions that keep Wi-Fi a
-later addition rather than a redesign. Four parts are implemented: the `ethernet`
-device class and its drivers, described in [Ethernet devices](../drivers/ethernet.md),
-the network service, described in [The network service](#the-network-service), BSD
+later addition rather than a redesign. Phases 1 through 5 are implemented: the `ethernet`
+device class and its drivers, including the laptop's wired Ethernet, described in
+[Ethernet devices](../drivers/ethernet.md), the network service, described in [The network service](#the-network-service), BSD
 sockets over it, described in [Sockets](#sockets), and host name lookups, described in
 [Name resolution](#name-resolution). Everything else here is proposed.
 
@@ -358,18 +358,17 @@ build on:
 - DNS servers come from DHCP, router advertisements or the settings, per interface, so an
   IPv6-only network has servers too.
 
-### 5. The laptop's Ethernet (DHCP, ping and lookups work; TCP not yet run)
+### 5. The laptop's Ethernet (implemented)
 
-[Rtl8168](../drivers/ethernet.md#rtl8168) drives the HP EliteBook 745 G6's
-RTL8168ep/8111ep, identified from a Linux capture (`lspci -nnvv` and r8169's
-`dmesg`: XID 0x502, DASH disabled, no `rtl_nic` firmware). The four companion
-DASH functions stay unbound, and PciBus still powers them down.
+[RTL8168](../drivers/ethernet.md#rtl8168) describes the driver. The decisions
+later phases build on:
 
-- Real-hardware runs use network boot and [kept logs](output.md#kept-logs). The
-  firmware's PXE boot over the same port shows the hardware and cabling work
-  before the driver does.
-- Exit evidence (manual, on the laptop): DHCP on the LAN, `net` shows the lease,
-  and a lookup and a `net connect` to a machine on the LAN succeed.
+- Drivers share the `ethernet` class half (`ethernet::Device`), so the suite's
+  QEMU checks cover what a new driver does not reimplement, and a driver is only
+  its hardware.
+- The network service asks DHCP servers for DNS servers explicitly. QEMU's server
+  sends them unasked, so only a real network shows a missing request.
+- `net connect` is the hand check for TCP on real hardware.
 
 ### 6. Time, TLS and HTTP
 
