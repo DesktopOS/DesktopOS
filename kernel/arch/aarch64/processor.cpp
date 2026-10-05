@@ -95,6 +95,63 @@ void stopOtherProcessors() {
 
 void writeThreadPointer(void *address) { asm volatile("msr tpidr_el0, %0" ::"r"(address)); }
 
+void processorCapabilities(uint64_t &hwcap, uint64_t &hwcap2) {
+  uint64_t isar0, pfr0;
+  asm volatile("mrs %0, id_aa64isar0_el1" : "=r"(isar0));
+  asm volatile("mrs %0, id_aa64pfr0_el1" : "=r"(pfr0));
+  auto field = [](uint64_t value, unsigned shift) { return (value >> shift) & 0xf; };
+
+  // The bits of Linux's arch/arm64/include/uapi/asm/hwcap.h. SVE is left out: the kernel does not
+  // give EL0 access to its registers (CPACR_EL1.ZEN), so its instructions would trap.
+  hwcap = 0;
+  hwcap2 = 0;
+  if (field(pfr0, 16) != 0xf) {
+    hwcap |= 1u << 0; // FP
+  }
+  if (field(pfr0, 20) != 0xf) {
+    hwcap |= 1u << 1; // ASIMD
+  }
+  if (field(isar0, 4) >= 1) {
+    hwcap |= 1u << 3; // AES
+  }
+  if (field(isar0, 4) >= 2) {
+    hwcap |= 1u << 4; // PMULL
+  }
+  if (field(isar0, 8) >= 1) {
+    hwcap |= 1u << 5; // SHA1
+  }
+  if (field(isar0, 12) >= 1) {
+    hwcap |= 1u << 6; // SHA2
+  }
+  if (field(isar0, 12) >= 2) {
+    hwcap |= 1u << 21; // SHA512
+  }
+  if (field(isar0, 16) >= 1) {
+    hwcap |= 1u << 7; // CRC32
+  }
+  if (field(isar0, 20) >= 2) {
+    hwcap |= 1u << 8; // ATOMICS
+  }
+  if (field(isar0, 28) >= 1) {
+    hwcap |= 1u << 12; // ASIMDRDM
+  }
+  if (field(isar0, 32) >= 1) {
+    hwcap |= 1u << 17; // SHA3
+  }
+  if (field(isar0, 36) >= 1) {
+    hwcap |= 1u << 18; // SM3
+  }
+  if (field(isar0, 40) >= 1) {
+    hwcap |= 1u << 19; // SM4
+  }
+  if (field(isar0, 44) >= 1) {
+    hwcap |= 1u << 20; // ASIMDDP
+  }
+  if (field(isar0, 60) >= 1) {
+    hwcap2 |= 1u << 16; // RNG
+  }
+}
+
 bool processorRandom(uint64_t &value) {
   // ID_AA64ISAR0_EL1.RNDR, bits 63:60. Zero on cores without Armv8.5-A, including the virt board's
   // default Cortex-A72 and the Raspberry Pi 4's.

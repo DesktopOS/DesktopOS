@@ -232,6 +232,13 @@ uint8_t randomSupport() {
 bool plausible(uint64_t value) { return value && (value != ~uint64_t{0}); }
 } // namespace
 
+void processorCapabilities(uint64_t &hwcap, uint64_t &hwcap2) {
+  uint32_t eax, ebx, ecx, edx;
+  asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+  hwcap = edx;
+  hwcap2 = 0;
+}
+
 bool processorRandom(uint64_t &value) {
   auto support = randomSupport();
 

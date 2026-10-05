@@ -99,7 +99,10 @@ before building either.
 [image.cpp](../services/loader/image.cpp) validates ELF images and places loadable
 segments. Read-only segments share source pages; writable segments use private
 backing or copy-on-write mappings. The Loader builds a System V entry stack with
-arguments, environment and auxiliary entries, including bootstrap handles.
+arguments, environment and auxiliary entries, including bootstrap handles and
+`AT_HWCAP`/`AT_HWCAP2`, which the kernel gave the Loader in Linux's encoding so
+`getauxval` answers as ports expect; on aarch64 they are the only way a program
+learns its processor's extensions, since the ID registers trap at EL0.
 
 The initial stack is at least 1 MiB. An executable's `PT_GNU_STACK.p_memsz`
 can request a larger size, rounded up to a page, through the linker's

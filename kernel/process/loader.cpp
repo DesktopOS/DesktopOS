@@ -20,8 +20,10 @@ namespace desktop::kernel {
 constexpr uintptr_t kAuxNull = 0;
 constexpr uintptr_t kAuxPageSize = 6;
 constexpr uintptr_t kAuxEntry = 9;
+constexpr uintptr_t kAuxHardwareCapabilities = 16;
 constexpr uintptr_t kAuxSecure = 23;
 constexpr uintptr_t kAuxRandom = 25;
+constexpr uintptr_t kAuxHardwareCapabilities2 = 26;
 constexpr uintptr_t kAuxExecFn = 31;
 
 // Size of the AT_RANDOM block, fixed by the ABI. The C library seeds its stack guard from it.
@@ -123,10 +125,15 @@ void *buildEntryStack(AddressSpace &space, const std::string &name,
   }
 
   // The auxiliary vector. A static image finds its program headers through __ehdr_start and does
-  // not need AT_PHDR, so these entries are for programs to read, not for C library startup.
+  // not need AT_PHDR, so these entries are for programs to read, not for C library startup. The
+  // Loader passes AT_HWCAP and AT_HWCAP2 on to every process it builds.
+  uint64_t hwcap, hwcap2;
+  processorCapabilities(hwcap, hwcap2);
   const uintptr_t auxiliary[][2] = {
       {kAuxPageSize, kPageSize},
       {kAuxEntry, reinterpret_cast<uintptr_t>(entryPoint)},
+      {kAuxHardwareCapabilities, hwcap},
+      {kAuxHardwareCapabilities2, hwcap2},
       {kAuxSecure, 0},
       {kAuxRandom, randomAddress},
       {kAuxExecFn, argumentAddresses.front()},

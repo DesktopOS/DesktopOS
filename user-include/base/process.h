@@ -104,6 +104,11 @@ Export uint64_t auxiliaryValue(uintptr_t *entryStack, uintptr_t tag);
 // narrowed handle the Loader installed.
 Export SystemHandle systemHandle();
 
+// AT_HWCAP and AT_HWCAP2 from this process's auxiliary vector: the instruction set extensions it
+// may use, in Linux's encoding for the architecture. See processorCapabilities in the kernel.
+Export uint64_t hardwareCapabilities();
+Export uint64_t hardwareCapabilities2();
+
 class ProcessRef;
 
 // An owned process handle. Closing it does not end the process; it only drops this reference, and

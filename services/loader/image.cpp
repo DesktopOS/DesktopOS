@@ -292,8 +292,10 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Paylo
   constexpr uintptr_t kAuxNull = 0;
   constexpr uintptr_t kAuxPageSize = 6;
   constexpr uintptr_t kAuxEntry = 9;
+  constexpr uintptr_t kAuxHardwareCapabilities = 16;
   constexpr uintptr_t kAuxSecure = 23;
   constexpr uintptr_t kAuxRandom = 25;
+  constexpr uintptr_t kAuxHardwareCapabilities2 = 26;
   constexpr uintptr_t kAuxExecFn = 31;
 
   // The bytes AT_RANDOM points to. The C library seeds its stack guard from them; the size is fixed
@@ -381,13 +383,16 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Paylo
 
   // A statically linked image finds its program headers through __ehdr_start, so AT_PHDR and
   // similar entries are for the program's own use, except the handles at the end, which are what
-  // this process was given and are readable no other way.
+  // this process was given and are readable no other way. AT_HWCAP and AT_HWCAP2 are what the
+  // kernel gave the Loader, since a program on aarch64 cannot read the ID registers they come from.
   //
   // A handle not given is written as zero rather than omitted; readers treat a zero tag and an
   // absent tag the same, and one layout is simpler.
   const uintptr_t auxiliary[][2] = {
       {kAuxPageSize, kPageSize},
       {kAuxEntry, layout.entryPoint},
+      {kAuxHardwareCapabilities, desktop::base::hardwareCapabilities()},
+      {kAuxHardwareCapabilities2, desktop::base::hardwareCapabilities2()},
       {kAuxSecure, 0},
       {kAuxRandom, randomAddress},
       {kAuxExecFn, nameAddress},

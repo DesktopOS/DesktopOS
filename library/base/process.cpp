@@ -25,6 +25,12 @@ uint64_t SystemValue;
 uint64_t StandardInValue;
 uint64_t StandardOutValue;
 uint64_t StandardErrorValue;
+uint64_t HardwareCapabilities;
+uint64_t HardwareCapabilities2;
+
+// AT_HWCAP and AT_HWCAP2, fixed by the ABI.
+constexpr uintptr_t kAuxHardwareCapabilities = 16;
+constexpr uintptr_t kAuxHardwareCapabilities2 = 26;
 } // namespace
 
 // The System V layout the loader wrote and crt1.S passes on: the count, that many argument
@@ -63,6 +69,8 @@ void recordProcessHandles(uintptr_t *entryStack) {
   StandardInValue = auxiliaryValue(entryStack, kAuxStandardIn);
   StandardOutValue = auxiliaryValue(entryStack, kAuxStandardOut);
   StandardErrorValue = auxiliaryValue(entryStack, kAuxStandardError);
+  HardwareCapabilities = auxiliaryValue(entryStack, kAuxHardwareCapabilities);
+  HardwareCapabilities2 = auxiliaryValue(entryStack, kAuxHardwareCapabilities2);
 }
 
 ChannelHandle bootstrapChannel() { return ChannelHandle(BootstrapValue); }
@@ -76,4 +84,8 @@ ChannelHandle standardInChannel() { return ChannelHandle(StandardInValue); }
 ChannelHandle standardOutChannel() { return ChannelHandle(StandardOutValue); }
 
 ChannelHandle standardErrorChannel() { return ChannelHandle(StandardErrorValue); }
+
+uint64_t hardwareCapabilities() { return HardwareCapabilities; }
+
+uint64_t hardwareCapabilities2() { return HardwareCapabilities2; }
 } // namespace desktop::base

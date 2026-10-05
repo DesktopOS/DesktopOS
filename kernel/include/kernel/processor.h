@@ -123,6 +123,12 @@ void stopOtherProcessors();
 // failed after a few attempts. RDSEED then RDRAND, RNDR.
 bool processorRandom(uint64_t &value);
 
+// The instruction set extensions user programs may use, as Linux encodes them in AT_HWCAP and
+// AT_HWCAP2 for this architecture, which is what C libraries and ports such as OpenSSL read. On
+// aarch64 they come from the ID registers, which a program cannot read itself; on x86-64, AT_HWCAP
+// is CPUID leaf 1's EDX and AT_HWCAP2 is zero, and programs use CPUID directly.
+void processorCapabilities(uint64_t &hwcap, uint64_t &hwcap2);
+
 // Loads the register user mode uses for thread-local storage: IA32_FS_BASE, TPIDR_EL0. Named for
 // the register because Thread::setThreadPointer is the caller.
 void writeThreadPointer(void *address);
