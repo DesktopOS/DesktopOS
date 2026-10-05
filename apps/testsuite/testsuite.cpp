@@ -10833,6 +10833,22 @@ static int usePopups() {
     popup.close();
     check(co_await waitFor(dialog, Input::kFocused), "resized owner regains focus");
     check(co_await dialog.reconfigured(), "resized owner configuration arrives");
+    check(!co_await parent.openPopup(refused, {8, 8, 20, 20}, 100, 28),
+          "an unfocused owner cannot open an interactive popup");
+    check(co_await parent.openPopup(popup, {8, 8, 20, 20}, 100, 28, nullptr, true),
+          "a visible unfocused owner can open a tooltip");
+    check(co_await dialog.setRelativePointer(true), "a tooltip preserves another window's focus");
+    check(co_await dialog.setRelativePointer(false),
+          "pointer capture releases after tooltip check");
+    check(co_await dialog.openPopup(replacement, {8, 8, 20, 20}, 100, 28, nullptr, true),
+          "a focused owner can open a tooltip");
+    check(co_await dialog.openPopup(refused, {8, 8, 20, 20}, 100, 28, nullptr, true),
+          "a tooltip replaces its owner's previous tooltip");
+    check(co_await waitFor(replacement, Input::kClose), "replaced tooltip receives closure");
+    for (auto *tip : {&popup, &replacement, &refused}) {
+      tip->stop();
+      tip->close();
+    }
     // The popup host owns rendering/input coroutines separately from the parent's loop.
     desktop::ui::State<std::string> value("First");
     desktop::ui::Tree tree;
@@ -10883,6 +10899,66 @@ static int usePopups() {
       check(value.get() == "Fourth", "combo selection is bound and cancellation preserves it");
       check(co_await waitFor(dialog, Input::kFocused),
             "combo host closure returns focus to its owner");
+    }
+    // The tooltip host drains both its delay and its rendered window without moving focus.
+    for (bool pending : {true, false}) {
+      struct Signal {
+        desktop::base::Executor &executor;
+        bool ready = false;
+        std::coroutine_handle<> waiter;
+        bool await_ready() const { return ready; }
+        void await_suspend(std::coroutine_handle<> next) { waiter = next; }
+        void await_resume() {}
+        void set() {
+          ready = true;
+          if (waiter) {
+            executor.ready(std::exchange(waiter, {}));
+          }
+        }
+      } painted{executor}, idle{executor};
+      auto label = desktop::ui::label("help", "Status");
+      label.tooltip = "Help";
+      tree.update(label);
+      tree.layout(240, 80);
+      desktop::ui::TooltipPopup host(
+          executor, dialog, tree, [](std::string_view) { return desktop::ui::Rect{0, 0, 100, 28}; },
+          [&](SkCanvas &canvas, std::string_view text, const desktop::window::Configuration &) {
+            check(text == "Help" || text == "Changed" || text == "Next",
+                  "tooltip host draws current text");
+            canvas.clear(0xffeeeeee);
+            painted.set();
+            return true;
+          },
+          [&] { idle.set(); });
+      desktop::window::Event event;
+      event.kind = Input::kEnter;
+      event.x = event.y = 10;
+      host.accept(event);
+      if (!pending) {
+        co_await painted;
+        check(co_await dialog.setRelativePointer(true), "tooltip host keeps owner keyboard focus");
+        check(co_await dialog.setRelativePointer(false), "tooltip host capture check releases");
+        painted.ready = false;
+        label.tooltip = "Changed";
+        tree.update(label);
+        host.refresh();
+        co_await painted;
+        painted.ready = false;
+        label.id = "next";
+        label.tooltip = "Next";
+        tree.update(label);
+        host.refresh();
+        co_await painted;
+        check(host.target() == "next", "a tooltip replacement drains its predecessor");
+        host.dismiss();
+        host.dismiss();
+        host.accept(event);
+        check(host.target().empty(), "dismissal suppresses the same tooltip until a crossing");
+      }
+      host.stop();
+      co_await idle;
+      check(host.idle(), "tooltip host drains before resource destruction");
+      check(!pending || !painted.ready, "a canceled hover delay creates no rendered tooltip");
     }
     executor.stop();
   }(executor, parent, popup, replacement, dialog, refused, failures));

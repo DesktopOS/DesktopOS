@@ -665,4 +665,43 @@ bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictu
   drawDropDown(canvas, tree, writer, colors, true);
   return faces.text().valid();
 }
+Rect tooltipSize(std::string_view text, Faces &faces) {
+  float width = 0;
+  unsigned rows = 0;
+  while (true) {
+    auto end = text.find('\n');
+    width = std::max(width, faces.measure(text.substr(0, end)));
+    ++rows;
+    if (end == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(end + 1);
+  }
+  auto &metrics = faces.text().metrics();
+  float line =
+      std::ceil(float(metrics.ascent + metrics.descent) * window::kUnitScale / faces.scale()) + 4;
+  return {0, 0, std::ceil(width) + 12, rows * line + 8};
+}
+void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &faces,
+                  const Colors &colors) {
+  SkAutoCanvasRestore restore(&canvas, true);
+  float scale = float(faces.scale()) / window::kUnitScale;
+  canvas.clear(drawing::opaque(colors.window));
+  canvas.scale(scale, scale);
+  ring(canvas, area, colors.shadow, colors.shadow);
+  canvas.clipRect(rect(inset(area, 1)));
+  Writer writer{canvas, faces.text(), faces, colors, scale};
+  auto &metrics = faces.text().metrics();
+  float line = std::ceil(float(metrics.ascent + metrics.descent) / scale) + 4;
+  float top = area.y + 4;
+  while (true) {
+    auto end = text.find('\n');
+    writer.draw(text.substr(0, end), area.x + 6, top, line, colors.text);
+    if (end == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(end + 1);
+    top += line;
+  }
+}
 } // namespace desktop::ui

@@ -132,6 +132,7 @@ struct Element {
   Id id;
   Role role = Role::Label;
   std::string label;
+  std::string tooltip; // Plain text; newlines separate tooltip rows. Empty means no tooltip.
   bool enabled = true;
   bool compact = false; // Text fields use the label as a hint instead of a caption.
   LabelStyle labelStyle = LabelStyle::Normal;
@@ -459,6 +460,9 @@ public:
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
+  // Tooltip hit testing includes passive labels/icons and respects clipping. Open lists,
+  // color panels and held presses suppress tooltips without changing ordinary control hover.
+  const Node *tooltipAt(float x, float y) const;
 
   // An inline color panel. Space or a pointer press opens it; Escape, Enter and Space close
   // it, retaining edits. Arrows move saturation/brightness by .01; Ctrl+Left/Right changes hue

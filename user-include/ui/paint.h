@@ -36,4 +36,8 @@ Export bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictur
 // scale and presentation, as for paint(). listViewport supplies the owner-relative placement.
 Export bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces,
                           const Pictures &pictures, const Colors &colors);
+// Multiline hover text with a flat border. Size includes padding and uses the current face.
+Export Rect tooltipSize(std::string_view text, Faces &faces);
+Export void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &faces,
+                         const Colors &colors);
 } // namespace desktop::ui

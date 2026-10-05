@@ -1890,6 +1890,23 @@ bool Tree::unhover() {
   scrollPointed_.clear();
   return exchangeHover({}) || menuChanged || dropped || barChanged;
 }
+const Node *Tree::tooltipAt(float x, float y) const {
+  if (!pressed_.empty() || !opened_.empty() || !colorOpened_.empty()) {
+    return nullptr;
+  }
+  auto search = [&](auto &self, const Node &node) -> const Node * {
+    if (!node.clip.contains(x, y)) {
+      return nullptr;
+    }
+    for (auto child = node.children.rbegin(); child != node.children.rend(); ++child) {
+      if (const auto *found = self(self, *child)) {
+        return found;
+      }
+    }
+    return node.bounds.contains(x, y) && !node.element.tooltip.empty() ? &node : nullptr;
+  };
+  return search(search, root_);
+}
 std::string_view Tree::cursor() const {
   const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);
   return pointed && pointed->element.role == Role::TextField ? icons::cursors::kText

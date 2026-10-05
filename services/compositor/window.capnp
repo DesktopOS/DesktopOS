@@ -333,10 +333,14 @@ interface Window {
   # closing it returns focus to its owner only while it still has focus.
   # Focus loss, owner removal/hiding or placement changes request
   # closure and withdraw it from drawing/input. A new popup dismisses the previous one.
-  # kNoCall for an overlay, kNotReady for an unfocused/hidden owner, kInvalid for invalid dimensions or
+  # With `tooltip`, the owner need only be visible. The popup is excluded from input hit testing
+  # and keyboard focus, and remains until replaced/closed or its owner is removed/hidden/moved.
+  # Clients manage hover delays and dismissal on pointer crossings or user interaction.
+  # kNoCall for an overlay, kNotReady for a hidden owner or an unfocused interactive-popup owner,
+  # kInvalid for invalid dimensions or
   # an anchor outside the owner, and kNoMemory if its channel cannot be created.
   popup @10 (x :Int32, y :Int32, anchorWidth :UInt32, anchorHeight :UInt32,
-             width :UInt32, height :UInt32)
+             width :UInt32, height :UInt32, tooltip :Bool)
       -> (window :UInt32 $Rpc.handle(channel), x :Int32, y :Int32, width :UInt32, height :UInt32);
 
   # Shared, session-scoped plain text. Empty text clears it. Bytes are preserved without

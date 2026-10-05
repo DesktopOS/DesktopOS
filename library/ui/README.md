@@ -329,7 +329,7 @@ presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle.
 
-`ComboPopup` is compiled with the client's input schemas alongside `Input`. The owner sends
+`ComboPopup` and `TooltipPopup` are compiled with the client's input schemas alongside `Input`. The owner sends
 parent events through `accept` and calls `refresh` after declaration updates. Its paint callback
 supplies faces/colors to `paintDropDown`, and its changed callback schedules the parent redraw.
 The host owns its window, input/render coroutines and scroll-repeat timer, counts scheduled
@@ -337,6 +337,29 @@ work before spawning it, and keeps all resources alive until those coroutines fi
 cancels interaction and transport; the owner must wait for `idle`/the idle callback or drain
 before destruction. Settings includes this work in its executor shutdown condition. Popup
 placement changes dismiss the list rather than tracking an owner that moves.
+
+## Tooltips
+
+Declare plain hover text in `Element::tooltip`; newlines separate rows. `Tree::tooltipAt`
+hit-tests clipped bounds, including passive labels and icons, without changing keyboard focus
+or the ordinary control hover state. Tooltips can also explain disabled controls. Held presses,
+open combo lists and color panels suppress tooltip hit testing.
+
+[`TooltipPopup`](../../user-include/ui/popup.h) hosts that text in a
+[passive anchored popup](../../services/windows.md#anchored-popups) after a 500 ms hover delay,
+with four logical units of spacing below the target.
+Send parent events to `accept` before `Input::accept`, and call `refresh` after declarations and
+layout change. Leaving or lost input cancels the hover. Buttons, keys, scrolling and owner
+focus loss dismiss the tooltip and suppress that element until a pointer crossing. Text updates
+redraw an existing tooltip; increased preferred size or changed anchor bounds close it and
+start a new delay. The size and paint callbacks can use `tooltipSize` and `paintTooltip`, which
+measure with the current face and draw multiline text with padding and a flat border. Text is
+clipped to the granted area; wrapping and interactive tooltip contents are not implemented.
+
+The host retains its timer, popup and scheduled coroutines until they finish. Call `stop`, then
+wait for `idle`/the idle callback or drain before destroying it, its tree, drawing resources or
+owner. Applications should include this work in their executor shutdown condition and call
+`dismiss` before opening an interactive popup.
 
 The colors and fonts come from the `system.appearance` settings; [the visual style](style.md)
 says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the

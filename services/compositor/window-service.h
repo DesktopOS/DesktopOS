@@ -86,11 +86,12 @@ public:
   // handle with the error to report.
   using Dialog = std::function<desktop::ChannelHandle(std::string, desktop::SystemCallError &)>;
 
-  // Asks for a floating content size in logical units, changed to what is granted; false for a
-  // window with no frame.
+  // Opens an owner-anchored popup, returning its granted owner-relative rectangle.
   using Popup =
       std::function<desktop::ChannelHandle(int32_t &, int32_t &, uint32_t, uint32_t, uint32_t &,
-                                           uint32_t &, desktop::SystemCallError &)>;
+                                           uint32_t &, bool, desktop::SystemCallError &)>;
+  // Asks for a floating content size in logical units, changed to what is granted; false for a
+  // window with no frame.
   using Resize = std::function<bool(uint32_t &, uint32_t &)>;
   using Capture = std::function<bool(bool)>;
 
@@ -321,7 +322,7 @@ public:
       co_return;
     }
     auto error = desktop::SystemCallError::kNoMemory;
-    auto channel = popup_(x, y, aw, ah, width, height, error);
+    auto channel = popup_(x, y, aw, ah, width, height, context.params().getTooltip(), error);
     if (!channel.isValid()) {
       context.fail(error);
       co_return;

@@ -551,11 +551,11 @@ public:
   // overlay to its anchor owner, without making it modal. See Window.dialog and Window.popup.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
                                       uint32_t parent = 0, uint32_t popupOwner = 0,
-                                      Rectangle popup = {});
+                                      Rectangle popup = {}, bool tooltip = false);
 
   desktop::ChannelHandle openPopup(uint32_t owner, std::string application, int32_t &x, int32_t &y,
                                    uint32_t aw, uint32_t ah, uint32_t &width, uint32_t &height,
-                                   desktop::SystemCallError &error);
+                                   bool tooltip, desktop::SystemCallError &error);
 
   // The dialog that takes a window's presses and focus, the newest open over it and then the newest
   // over that, or zero if it has none.
@@ -850,6 +850,7 @@ private:
     Rectangle content, popupOwnerContent;
     uint32_t popupScale = 0;
     bool withdrawn = false;
+    bool tooltip = false; // Drawn in the scene, excluded from the seat and keyboard focus.
   };
 
   // Whether a pass carries a window's commits: always for one on screen, and at most once each
@@ -1095,7 +1096,7 @@ Screen::~Screen() = default;
 
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
                                             std::string application, uint32_t parent,
-                                            uint32_t popupOwner, Rectangle popup) {
+                                            uint32_t popupOwner, Rectangle popup, bool tooltip) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
 
@@ -1134,9 +1135,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   WindowService::Capture capture;
   if (!overlay) {
     popper = [this, identifier, application](int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
-                                             uint32_t &width, uint32_t &height,
+                                             uint32_t &width, uint32_t &height, bool tooltip,
                                              desktop::SystemCallError &error) {
-      return openPopup(identifier, application, x, y, aw, ah, width, height, error);
+      return openPopup(identifier, application, x, y, aw, ah, width, height, tooltip, error);
     };
     dialog = [this, identifier, application](std::string title, desktop::SystemCallError &error) {
       reap();
@@ -1169,6 +1170,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   (void)pair.first.release();
 
   windows_.push_back(Entry{std::move(service), std::move(server)});
+  windows_.back().tooltip = tooltip;
   if (popupOwner) {
     auto &entry = windows_.back();
     entry.popupOwner = popupOwner;
@@ -1216,19 +1218,23 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
   arrange(identifier);
 
-  // After the layout, since the seat cannot focus an unplaced window. A new window should receive
-  // typing without being clicked, so the newest one gets focus.
-  focus(identifier);
+  // Focus follows placement. Passive tooltips stay outside the seat; other new windows receive
+  // typing without being clicked.
+  if (!tooltip) {
+    focus(identifier);
+  }
 
   return pair.second.release();
 }
 
 desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, int32_t &x,
                                          int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
-                                         uint32_t &height, desktop::SystemCallError &error) {
+                                         uint32_t &height, bool tooltip,
+                                         desktop::SystemCallError &error) {
   auto *entry = entryFor(owner);
   auto *focused = entryFor(seat_.focus());
-  if (!entry || (seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
+  if (!entry ||
+      (!tooltip && seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
       entry->content.empty() || (workspaces_.holding(owner) && !workspaces_.visible(owner))) {
     error = desktop::SystemCallError::kNotReady;
     return {};
@@ -1246,8 +1252,15 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
                    desktop::compositor::logicalFor(scene_.output().height, scale_)};
   auto area =
       desktop::compositor::popupArea(output, int32_t(ox) + x, int32_t(oy) + y, ah, width, height);
+  for (auto &previous : windows_) {
+    if (previous.popupOwner == owner && !previous.withdrawn) {
+      previous.withdrawn = true;
+      previous.service->close();
+    }
+  }
   error = desktop::SystemCallError::kNoMemory;
-  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), 0, owner, area);
+  auto channel =
+      createWindow({}, ::WindowRole::OVERLAY, std::move(application), 0, owner, area, tooltip);
   if (channel.isValid()) {
     x = int32_t(area.x) - int32_t(ox);
     y = int32_t(area.y) - int32_t(oy);
@@ -2136,8 +2149,10 @@ void Screen::arrange(uint32_t successor) {
     if (tabs.size() < 2) {
       tabs.clear();
     }
-    placements.push_back({identifier, frame, content, scale_, std::move(tabs), dialogOf(identifier),
-                          entry.popupOwner});
+    if (!entry.tooltip) {
+      placements.push_back({identifier, frame, content, scale_, std::move(tabs),
+                            dialogOf(identifier), entry.popupOwner});
+    }
   }
 
   // Floating windows go above the tree, in the order they were raised, and overlays above them.

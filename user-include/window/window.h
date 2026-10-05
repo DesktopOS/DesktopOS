@@ -185,8 +185,10 @@ public:
   // Opens an undecorated popup anchored to this window. `popup` must not be open. Placement
   // prefers below, then above, and is constrained to the output. `granted` is owner-relative.
   // Focus loss or owner movement/hiding requests closure; see services/windows.md.
+  // `tooltip` accepts a visible unfocused owner and creates a passive surface: no keyboard
+  // focus, pointer hit testing or focus restoration. Owner movement/hiding still closes it.
   base::Async<bool> openPopup(Window &popup, PopupArea anchor, uint32_t width, uint32_t height,
-                              PopupArea *granted = nullptr);
+                              PopupArea *granted = nullptr, bool tooltip = false);
 
   // Asks for this window's content size in logical units while it floats, and returns what the
   // compositor granted in `granted`. A floating window or dialog takes it at once, which arrives

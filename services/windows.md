@@ -993,7 +993,17 @@ A press begun in the owner still
 sends drag motion and release to the owner; the combo host translates popup input back to the
 same owner coordinates.
 
-The RPC reports `kNoCall` for an overlay owner, `kNotReady` for an unfocused/hidden owner,
+Passing `tooltip = true` creates a passive popup. Its owner must be visible but can be
+unfocused. The compositor draws it above other windows while excluding it from the seat:
+pointer motion, buttons and scrolling reach the window underneath, and keyboard focus and
+active captions stay where they were. Closing a tooltip does not restore focus. Owner
+removal/hiding, owner placement changes and output scale changes still withdraw it and post
+`close`; owner focus changes alone do not. Tooltips share the one-popup-per-owner limit with
+interactive popups. Clients own the hover delay, text and dismissal policy; see
+[toolkit tooltips](../library/ui/README.md#tooltips).
+
+The RPC reports `kNoCall` for an overlay owner, `kNotReady` for a hidden owner or an unfocused
+owner requesting an interactive popup,
 `kInvalid` for zero/oversized dimensions or an anchor not intersecting owner content, and
 `kNoMemory` when channel creation or the overlay limit refuses the request. Partially clipped
 anchors are accepted. The compositor's existing overlay limit includes owned popups. Nested
