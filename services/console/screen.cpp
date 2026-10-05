@@ -1,8 +1,10 @@
 #include "screen.h"
 #include <algorithm>
 #include <base/log.h>
+#include <cmath>
 #include <cstring>
 #include <ui/fonts.h>
+#include <ui/paint.h>
 
 namespace desktop::console {
 const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
@@ -24,13 +26,14 @@ void Screen::remember(uint32_t row) {
   if (viewOffset_) {
     viewOffset_ = std::min(viewOffset_ + 1, scrollbackRows());
   }
+  damageBar();
 }
 
 void Screen::repaint() {
   staleRows_.assign(rows_, true);
   dirtyRows_.assign(rows_, true);
   scrolled_ = 0;
-  drawn_ = true;
+  damageBar();
 }
 
 void Screen::scrollView(int64_t rows) {
@@ -51,6 +54,130 @@ void Screen::wheel(int32_t vertical) {
   auto accumulated = wheelRemainder_ + static_cast<int64_t>(vertical) * 3;
   wheelRemainder_ = accumulated % 120;
   scrollView(accumulated / 120);
+}
+
+ui::ScrollBar Screen::scrollBar() const {
+  if (!window_ || !rows_) {
+    return {};
+  }
+  const auto &configuration = window_->configuration();
+  float height = configuration.height;
+  float row = height / rows_;
+  return ui::ScrollBar::in({0, 0, static_cast<float>(configuration.width), height},
+                           height + row * scrollbackRows(), row * (scrollbackRows() - viewOffset_));
+}
+
+void Screen::damageBar() {
+  dirtyBar_ = true;
+  drawn_ = true;
+}
+
+void Screen::setColors(const ui::Colors &colors) {
+  if (colors_ != colors) {
+    colors_ = colors;
+    damageBar();
+  }
+}
+
+namespace {
+ui::ScrollPart partAt(const ui::ScrollBar &bar, float x, float y) {
+  if (!bar.shown || !bar.bar.contains(x, y)) {
+    return ui::ScrollPart::None;
+  }
+  if (bar.up.contains(x, y)) {
+    return ui::ScrollPart::Up;
+  }
+  if (bar.down.contains(x, y)) {
+    return ui::ScrollPart::Down;
+  }
+  if (bar.thumb.contains(x, y)) {
+    return ui::ScrollPart::Thumb;
+  }
+  return y < bar.thumb.y ? ui::ScrollPart::PageUp : ui::ScrollPart::PageDown;
+}
+} // namespace
+
+bool Screen::arrowSunk() const {
+  auto bar = scrollBar();
+  return (heldPart_ == ui::ScrollPart::Up && bar.up.contains(pointerX_, pointerY_)) ||
+         (heldPart_ == ui::ScrollPart::Down && bar.down.contains(pointerX_, pointerY_));
+}
+
+bool Screen::repeating() const {
+  return heldPart_ == ui::ScrollPart::Up || heldPart_ == ui::ScrollPart::Down ||
+         heldPart_ == ui::ScrollPart::PageUp || heldPart_ == ui::ScrollPart::PageDown;
+}
+
+bool Screen::stepBar() {
+  auto before = viewOffset_;
+  bool up = heldPart_ == ui::ScrollPart::Up || heldPart_ == ui::ScrollPart::PageUp;
+  bool page = heldPart_ == ui::ScrollPart::PageUp || heldPart_ == ui::ScrollPart::PageDown;
+  auto distance = static_cast<int64_t>(page && rows_ > 1 ? rows_ - 1 : 1);
+  scrollView(up ? distance : -distance);
+  return viewOffset_ != before;
+}
+
+bool Screen::repeat() {
+  if (!repeating() || partAt(scrollBar(), pointerX_, pointerY_) != heldPart_) {
+    return false;
+  }
+  return stepBar();
+}
+
+void Screen::cancelPointer() {
+  if (heldPart_ != ui::ScrollPart::None || pointed_) {
+    heldPart_ = ui::ScrollPart::None;
+    pointed_ = false;
+    pointerX_ = pointerY_ = -1;
+    damageBar();
+  }
+}
+
+void Screen::pointer(const window::Event &event) {
+  using window::Input;
+  if (event.kind == Input::kReset || event.kind == Input::kUnfocused) {
+    cancelPointer();
+    return;
+  }
+  if (event.kind == Input::kLeave) {
+    pointed_ = false;
+    pointerX_ = pointerY_ = -1;
+    damageBar();
+    return;
+  }
+  if (event.kind != Input::kMotion && event.kind != Input::kEnter && event.kind != Input::kButton) {
+    return;
+  }
+  auto sunk = arrowSunk();
+  pointerX_ = event.x;
+  pointerY_ = event.y;
+  auto bar = scrollBar();
+  auto part = partAt(bar, pointerX_, pointerY_);
+  bool pointed = part != ui::ScrollPart::None;
+  if (pointed != pointed_ || sunk != arrowSunk()) {
+    pointed_ = pointed;
+    damageBar();
+  }
+
+  // The button ordinals are drivers/pointer.capnp's left (1), press (1), release (0).
+  if (event.kind == Input::kButton && event.button == 1) {
+    heldPart_ = event.buttonAction == 1 ? part : ui::ScrollPart::None;
+    if (heldPart_ == ui::ScrollPart::Thumb) {
+      grab_ = pointerY_ - bar.thumb.y;
+    } else if (repeating()) {
+      stepBar();
+    }
+    damageBar();
+    return;
+  }
+  if (heldPart_ == ui::ScrollPart::Thumb && bar.shown) {
+    auto travel = bar.channel.height - bar.thumb.height;
+    if (travel > 0) {
+      auto along = std::clamp(pointerY_ - grab_ - bar.channel.y, 0.0f, travel);
+      auto offset = static_cast<uint32_t>(std::lround(along / travel * scrollbackRows()));
+      scrollView(static_cast<int64_t>(scrollbackRows() - offset) - viewOffset_);
+    }
+  }
 }
 
 void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
@@ -93,7 +220,7 @@ void Screen::paint(uint32_t row) {
     while ((column < columns_) && (viewCellAt(column, row).background == color)) {
       ++column;
     }
-    auto right = (column == columns_) ? width_ : column * cellWidth();
+    auto right = (column == columns_) ? textWidth_ : column * cellWidth();
     paint.setColor(drawing::opaque(color));
     canvas.drawRect(SkRect::MakeLTRB(first * cellWidth(), top, right, bottom), paint);
   }
@@ -140,6 +267,15 @@ void Screen::render() {
       staleRows_[row] = false;
       paint(row);
     }
+  }
+  if (dirtyBar_) {
+    auto &canvas = *surface_->getCanvas();
+    SkAutoCanvasRestore restore(&canvas, true);
+    canvas.clipRect(SkRect::MakeLTRB(textWidth_, 0, width_, height_));
+    canvas.clear(drawing::opaque(colors_.face));
+    auto scale = static_cast<float>(window_->configuration().scale) / window::kUnitScale;
+    canvas.scale(scale, scale);
+    ui::paintScrollBar(canvas, scrollBar(), colors_, pointed_, heldPart_, arrowSunk());
   }
 }
 
@@ -419,9 +555,13 @@ desktop::base::Async<bool> Screen::flush() {
       auto top = first * cellHeight();
       auto bottom = (row == rows_) ? height_ : row * cellHeight();
 
-      damage.push_back({0, top, width_, bottom - top});
+      damage.push_back({0, top, textWidth_, bottom - top});
     }
 
+    if (dirtyBar_) {
+      dirtyBar_ = false;
+      damage.push_back({textWidth_, 0, width_ - textWidth_, height_});
+    }
     if (damage.empty()) {
       break;
     }
@@ -430,7 +570,7 @@ desktop::base::Async<bool> Screen::flush() {
     if (result != desktop::window::CommitResult::kPresented) {
       // The image may have resized during presentation; old damage cannot describe it.
       dirtyRows_.assign(rows_, true);
-      drawn_ = true;
+      damageBar();
       if (result == desktop::window::CommitResult::kReconfigured) {
         if (imageGeneration_ != window_->configuration().generation && !resize()) {
           everything = false;
@@ -445,6 +585,7 @@ desktop::base::Async<bool> Screen::flush() {
     }
     if (generation != imageGeneration_) {
       dirtyRows_.assign(rows_, true);
+      damageBar();
     }
 
     pushed = true;
@@ -505,7 +646,10 @@ bool Screen::resize() {
     return false;
   }
 
-  auto columns = width / cellWidth();
+  auto barWidth =
+      window::pixelsFor(static_cast<uint32_t>(ui::ScrollBar::kWidth), configuration.scale);
+  auto textWidth = width > barWidth ? width - barWidth : 0;
+  auto columns = textWidth / cellWidth();
   auto rows = height / cellHeight();
 
   if (!columns || !rows) {
@@ -554,6 +698,7 @@ bool Screen::resize() {
   pixels_ = reinterpret_cast<uint8_t *>(image_.data());
   imageGeneration_ = configuration.generation;
   width_ = width;
+  textWidth_ = textWidth;
   height_ = height;
   stride_ = width * sizeof(uint32_t);
   columns_ = columns;
@@ -569,7 +714,9 @@ bool Screen::resize() {
   cursorShown_ = false;
   pending_ = false;
 
-  // A new image holds nothing yet, so every row is painted at the next flush.
+  // Layout changes end any press or drag measured against the previous scrollbar geometry.
+  cancelPointer();
+  // A new image holds nothing yet, so every row and the gutter are painted at the next flush.
   repaint();
   return true;
 }

@@ -4,6 +4,7 @@
 #include <drawing/raster.h>
 #include <drawing/skia.h>
 #include <ui/appearance.h>
+#include <ui/controls.h>
 #include <vector>
 #include <window/window.h>
 
@@ -12,7 +13,7 @@ namespace desktop::console {
 // and scale. Writing only changes cells; the image catches up once per frame, in flush(), so output
 // arriving faster than the display refreshes costs one paint of the rows it changed rather than one
 // per character or scrolled line. The final row and column also paint and damage the unused strips
-// beyond the grid.
+// beyond the grid up to the reserved scrollbar gutter.
 class Screen : public desktop::console::Surface {
   // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
   // drivers/display.capnp says.
@@ -53,8 +54,9 @@ public:
   void resetForeground() override;
   void resetBackground() override;
 
-  // Paints changed rows into the private image, copies it into an acquired frame and commits the
-  // damage. Changes made during the round trip remain pending for the next frame.
+  // Paints changed rows and the scrollbar into the private image, copies it into an acquired
+  // frame and commits the damage. Changes made during the round trip remain pending for the next
+  // frame.
   desktop::base::Async<bool> flush();
 
   // Presents the screen with the cursor where writing left it, and does nothing if nothing was
@@ -71,6 +73,7 @@ public:
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
   uint32_t width() const { return width_; }
+  uint32_t textWidth() const { return textWidth_; }
   uint32_t height() const { return height_; }
 
   // A cell is the face's widest advance by one line height. The widest rather than a sample, so no
@@ -85,6 +88,14 @@ public:
   void wheel(int32_t vertical);
   uint32_t scrollbackRows() const { return static_cast<uint32_t>(history_.size()); }
   uint32_t viewOffset() const { return viewOffset_; }
+
+  // The scrollbar uses logical window coordinates, with its range measured in retained rows.
+  ui::ScrollBar scrollBar() const;
+  void pointer(const window::Event &event);
+  bool repeating() const;
+  bool repeat();
+  void cancelPointer();
+  void setColors(const ui::Colors &colors);
 
   // Resizes the private image and preserves terminal cells for the current configuration.
   bool resize();
@@ -101,13 +112,16 @@ private:
   const Cell &viewCellAt(uint32_t column, uint32_t row) const;
   void remember(uint32_t row);
   void repaint();
+  void damageBar();
+  bool stepBar();
+  bool arrowSunk() const;
 
   // Paints one row of cells, and the cursor if it is on that row. Every glyph goes through here,
   // so a repaint after a resize uses the same code as the original drawing.
   void paint(uint32_t row);
 
   // Brings the image up to date with the cells: moves the pixels of rows scrolled since the last
-  // paint, then paints every stale row.
+  // paint, then paints every stale row and the scrollbar when its state changed.
   void render();
 
   // Blanks cells [from, to) of one row; every erase is built from this.
@@ -165,6 +179,15 @@ private:
   std::deque<std::vector<Cell>> history_;
   uint32_t viewOffset_ = 0;
   int64_t wheelRemainder_ = 0;
+
+  // Scrollbar geometry and pointer positions use logical units; textWidth_ is its pixel boundary.
+  // Its damage is independent of row damage, including when output keeps a historical view fixed.
+  ui::Colors colors_;
+  ui::ScrollPart heldPart_ = ui::ScrollPart::None;
+  float pointerX_ = -1, pointerY_ = -1, grab_ = 0;
+  bool pointed_ = false;
+  bool dirtyBar_ = false;
+  uint32_t textWidth_ = 0;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

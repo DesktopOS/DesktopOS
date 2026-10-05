@@ -20,6 +20,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
 #include <base/vmar.h>
 #include <console.capnp.h>
 #include <console.rpc.h>
@@ -213,6 +214,16 @@ public:
   // View navigation stays local; programs receive only the line discipline's input bytes.
   desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
+      screen_.pointer(event);
+      if (event.kind == desktop::window::Input::kButton && event.button == 1) {
+        ++repeatGeneration_;
+        if (screen_.repeating()) {
+          repeatTimer_.set(desktop::kSystemCallTimerRelative, desktop::ui::ScrollBar::kRepeatDelay);
+          if (!repeat_ || repeat_->await_ready()) {
+            repeat_.reset(new desktop::base::Async<bool>(repeatBar()));
+          }
+        }
+      }
       if (event.kind == desktop::window::Input::kUnfocused ||
           event.kind == desktop::window::Input::kReset) {
         input_.resetKeys();
@@ -261,7 +272,34 @@ public:
     co_return shown;
   }
 
+  // Keep the timer coroutine alive through Executor::drain: a timer completion may already have
+  // queued its continuation. Its remaining wait is canceled when this service is destroyed.
+  void stop() {
+    repeatStopped_ = true;
+    screen_.cancelPointer();
+  }
+  void appearanceChanged() { present(); }
+
 private:
+  desktop::base::Async<bool> repeatBar() {
+    while (!repeatStopped_ && screen_.repeating()) {
+      auto generation = repeatGeneration_;
+      auto status = co_await desktop::base::Awaitable(executor_, repeatTimer_.handle());
+      if (repeatStopped_ || status != desktop::SystemCallError::kSuccess || !screen_.repeating()) {
+        break;
+      }
+      // A new press rearms the delay even if the previous press's completion was already queued.
+      if (generation != repeatGeneration_) {
+        continue;
+      }
+      if (screen_.repeat()) {
+        present();
+      }
+      repeatTimer_.set(desktop::kSystemCallTimerRelative, desktop::ui::ScrollBar::kRepeatInterval);
+    }
+    co_return true;
+  }
+
   // Queues one presentation for whatever writes leave on the screen. Writes arriving before it runs
   // share it, and those arriving while its frame is in flight are carried by the next frame of the
   // same flush; see Screen::flush. show() also places the cursor after any drawing.
@@ -383,6 +421,10 @@ private:
   bool interruptPending_ = false;
   desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessWritable};
   bool presentQueued_ = false;
+  uint64_t repeatGeneration_ = 0;
+  bool repeatStopped_ = false;
+  desktop::base::Timer repeatTimer_ = desktop::base::Timer::create();
+  std::unique_ptr<desktop::base::Async<bool>> repeat_;
   std::unique_ptr<ForegroundConnection> foreground_;
   std::vector<std::unique_ptr<ForegroundConnection>> retiredForegrounds_;
   const desktop::base::rpc::Server *foregroundOwner_ = nullptr;
@@ -610,6 +652,7 @@ int main(int argc, char *argv[], char *envp[]) {
   if (!screen.attach(window, appearance.current().monospace)) {
     return 1;
   }
+  screen.setColors(appearance.current().colors);
 
   desktop::base::logInfo("%u columns of %u rows in a %ux%u window at a scale of %u/120.",
                          screen.columns(), screen.rows(), screen.width(), screen.height(),
@@ -632,12 +675,16 @@ int main(int argc, char *argv[], char *envp[]) {
   executor.spawn(watchWindow(executor, window, screen, streams, stopping));
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {
-    // Colors and the other fonts change too, and the console uses none of them.
-    if (stopping || appearance.current().monospace == font) {
+    if (stopping) {
       return;
     }
-    font = appearance.current().monospace;
-    executor.spawn(restyle(executor, screen, streams, font));
+    screen.setColors(appearance.current().colors);
+    if (appearance.current().monospace != font) {
+      font = appearance.current().monospace;
+      executor.spawn(restyle(executor, screen, streams, font));
+    } else {
+      streams.appearanceChanged();
+    }
   });
   executor.spawn(readInput(executor, window, streams, answering));
   executor.run();
@@ -649,6 +696,7 @@ int main(int argc, char *argv[], char *envp[]) {
   // loops above is suspended in a call, with everything it references still alive; destroying the
   // window first would resume them into freed memory.
   stopping = true;
+  streams.stop();
   if (child.valid()) {
     (void)desktop::base::processTerminate(child.handle(), 0);
   }

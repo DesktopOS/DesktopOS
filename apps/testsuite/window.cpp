@@ -532,6 +532,30 @@ base::Task consoleScrollbackTests(Harness &test) {
     co_return;
   }
 
+  auto sameText = [&](const std::vector<uint32_t> &a, const std::vector<uint32_t> &b) {
+    if (a.size() != b.size()) {
+      return false;
+    }
+    // The harness composites each client into its fixed surface. Exclude the gutter and the
+    // filtered pixel at its boundary when comparing a history view with a text-only reference.
+    auto width = static_cast<uint32_t>(test.surface->width());
+    auto textRight =
+        static_cast<uint32_t>(static_cast<uint64_t>(screen.textWidth()) * width / screen.width()) -
+        1;
+    for (int y = 0; y < test.surface->height(); ++y) {
+      auto first = static_cast<size_t>(y) * width;
+      if (!std::equal(a.begin() + first, a.begin() + first + textRight, b.begin() + first)) {
+        return false;
+      }
+    }
+    return true;
+  };
+  auto columns = screen.columns();
+  test.check(screen.textWidth() + window::pixelsFor(static_cast<uint32_t>(ui::ScrollBar::kWidth),
+                                                    test.window.configuration().scale) ==
+                 screen.width(),
+             "Console reserves a scaled scrollbar gutter");
+
   auto row = [](console::Screen &target, uint32_t index) {
     target.setForeground({0x90, static_cast<uint8_t>(index), 0xe0});
     target.setBackground({static_cast<uint8_t>(index), 0x20, 0x40});
@@ -557,6 +581,8 @@ base::Task consoleScrollbackTests(Harness &test) {
     screen.put('\n');
   }
   test.check(screen.scrollbackRows() == 5, "rows leaving the live grid enter history");
+  test.check(screen.columns() == columns && screen.scrollBar().shown,
+             "history shows the scrollbar without changing the grid width");
   test.check(co_await screen.show(), "present live output before browsing history");
   auto live = test.pixels;
 
@@ -564,15 +590,18 @@ base::Task consoleScrollbackTests(Harness &test) {
   test.check(co_await reference.flush(), "paint history reference without a cursor");
   auto history = test.pixels;
   screen.scrollView(2);
-  test.check(co_await screen.show() && test.pixels == history,
+  test.check(co_await screen.show() && sameText(test.pixels, history),
              "scrollback retains text and colors and hides the cursor");
   for (uint32_t count = 0; count < 2; ++count, ++next) {
     row(screen, next);
     screen.put('\n');
   }
-  test.check(screen.viewOffset() == 4 && co_await screen.show() && test.pixels == history,
+  auto anchored = test.pixels;
+  test.check(screen.viewOffset() == 4 && co_await screen.show() && sameText(test.pixels, history),
              "output anchors a view spanning history and live rows");
-  test.check(screen.resize() && co_await screen.show() && test.pixels == history,
+  test.check(test.pixels != anchored,
+             "anchored output updates the scrollbar while the text stays fixed");
+  test.check(screen.resize() && co_await screen.show() && sameText(test.pixels, history),
              "reallocating the image preserves the historical view");
 
   screen.scrollView(-static_cast<int64_t>(console::Screen::kMaximumScrollback));
@@ -594,6 +623,47 @@ base::Task consoleScrollbackTests(Harness &test) {
   screen.wheel(-160);
   test.check(screen.viewOffset() == 0, "reverse wheel scrolling returns to live");
 
+  auto pointer = [&](window::Input kind, float x, float y, uint8_t action = 0) {
+    window::Event event;
+    event.kind = kind;
+    event.x = static_cast<int32_t>(x);
+    event.y = static_cast<int32_t>(y);
+    event.button = 1;
+    event.buttonAction = action;
+    screen.pointer(event);
+  };
+  auto bar = screen.scrollBar();
+  auto centerX = bar.bar.x + bar.bar.width / 2;
+  pointer(window::Input::kButton, centerX, bar.up.y + bar.up.height / 2, 1);
+  test.check(screen.viewOffset() == 1 && screen.repeating() && screen.repeat() &&
+                 screen.viewOffset() == 2,
+             "scrollbar arrow moves one row and repeats while held");
+  pointer(window::Input::kButton, centerX, bar.up.y + bar.up.height / 2);
+  test.check(!screen.repeating() && !screen.repeat(), "releasing the arrow stops repeat");
+  screen.scrollView(INT64_MIN);
+  bar = screen.scrollBar();
+  pointer(window::Input::kButton, centerX, bar.channel.y, 1);
+  auto pageOffset = std::min(screen.scrollbackRows(), screen.rows() - 1);
+  test.check(screen.viewOffset() == pageOffset,
+             "scrollbar channel moves a page with one row overlap");
+  pointer(window::Input::kButton, centerX, bar.channel.y);
+  bar = screen.scrollBar();
+  pointer(window::Input::kButton, centerX, bar.thumb.y + bar.thumb.height / 2, 1);
+  pointer(window::Input::kMotion, centerX, -100);
+  test.check(screen.viewOffset() == screen.scrollbackRows(),
+             "dragging the thumb reaches oldest history");
+  pointer(window::Input::kMotion, centerX, 1000);
+  test.check(screen.viewOffset() == 0, "dragging the thumb reaches live output");
+  pointer(window::Input::kReset, 0, 0);
+  pointer(window::Input::kMotion, centerX, -100);
+  test.check(screen.viewOffset() == 0, "input reset cancels the scrollbar drag");
+  pointer(window::Input::kButton, centerX, bar.up.y + bar.up.height / 2, 1);
+  pointer(window::Input::kMotion, 0, 0);
+  test.check(!screen.repeat(), "arrow repeat pauses outside its button");
+  pointer(window::Input::kUnfocused, 0, 0);
+  test.check(!screen.repeating(), "focus loss cancels a held scrollbar button");
+  screen.scrollView(INT64_MIN);
+
   // Shrinking past the cursor archives the displaced top rows and keeps a browsed row anchored.
   screen.scrollView(2);
   auto beforeResize = screen.scrollbackRows();
@@ -606,7 +676,7 @@ base::Task consoleScrollbackTests(Harness &test) {
   expected(beforeResize - 2);
   test.check(co_await reference.flush(), "paint resized history reference");
   history = test.pixels;
-  test.check(co_await screen.show() && test.pixels == history,
+  test.check(co_await screen.show() && sameText(test.pixels, history),
              "resized history paints the retained cells");
 
   // Exceed the bound while browsing, then compare the oldest retained rows with a fresh drawing.
@@ -620,14 +690,14 @@ base::Task consoleScrollbackTests(Harness &test) {
   expected(next - (screen.rows() - 1) - console::Screen::kMaximumScrollback);
   test.check(co_await reference.flush(), "paint bounded history reference");
   history = test.pixels;
-  test.check(co_await screen.show() && test.pixels == history,
+  test.check(co_await screen.show() && sameText(test.pixels, history),
              "the oldest view contains the oldest retained rows");
   row(screen, next++);
   screen.put('\n');
   expected(next - (screen.rows() - 1) - console::Screen::kMaximumScrollback);
   test.check(co_await reference.flush(), "paint expired history reference");
   history = test.pixels;
-  test.check(co_await screen.show() && test.pixels == history,
+  test.check(co_await screen.show() && sameText(test.pixels, history),
              "the view advances when its oldest row expires");
   screen.scrollView(INT64_MIN);
   test.check(screen.viewOffset() == 0, "large negative scrolling clamps to live");

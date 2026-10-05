@@ -36,6 +36,11 @@ Export bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictur
 // scale and presentation, as for paint(). listViewport supplies the owner-relative placement.
 Export bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces,
                           const Pictures &pictures, const Colors &colors);
+// Paints shared scrollbar geometry in logical coordinates without a control tree. The caller
+// scales the canvas and supplies hover, held-part and arrow-press state.
+Export void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors,
+                           bool pointed = false, ScrollPart part = ScrollPart::None,
+                           bool arrowSunk = false);
 // Multiline hover text with a flat border. Size includes padding and uses the current face.
 Export Rect tooltipSize(std::string_view text, Faces &faces);
 Export void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &faces,

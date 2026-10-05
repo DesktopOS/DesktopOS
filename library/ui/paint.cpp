@@ -200,34 +200,11 @@ struct Writer {
   }
 };
 
-// Encarta 96's bar: face-grey arrow buttons and a flat thumb on the latched channel, the buttons
-// inset one unit so the channel shows around them. While the pointer is anywhere on the bar, both
-// arrows raise and the thumb darkens; a held arrow sinks while the pointer is over it. `owner` is
-// the scroll region or open combo box the bar belongs to.
 void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, const Id &owner,
                    const Colors &colors) {
-  if (!bar.shown) {
-    return;
-  }
-  bool pointed = tree.scrollPointed() == owner;
-  auto part = tree.scrollHeld() == owner ? tree.scrollPart() : ScrollPart::None;
-
-  box(canvas, bar.bar, colors.latched);
-  for (auto [where, up] : {std::pair{bar.up, true}, std::pair{bar.down, false}}) {
-    bool sunk = part == (up ? ScrollPart::Up : ScrollPart::Down) && tree.arrowSunk();
-    auto button = inset(where, 1);
-    box(canvas, button, colors.face);
-    if (sunk) {
-      sink(canvas, button, colors);
-    } else if (pointed) {
-      raise(canvas, button, colors);
-    }
-    float shift = sunk ? 1 : 0;
-    blockArrow(canvas, button.x + std::floor((button.width - 7) / 2) + shift,
-               button.y + std::floor((button.height - 7) / 2) + shift, up, colors.text);
-  }
-  bool dark = pointed || part == ScrollPart::Thumb;
-  box(canvas, bar.thumb, dark ? colors.scrollThumbPointed : colors.scrollThumb);
+  paintScrollBar(canvas, bar, colors, tree.scrollPointed() == owner,
+                 tree.scrollHeld() == owner ? tree.scrollPart() : ScrollPart::None,
+                 tree.arrowSunk());
 }
 
 void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writer,
@@ -618,6 +595,30 @@ void drawDropDown(SkCanvas &canvas, const Tree &tree, Writer &writer, const Colo
   }
 }
 } // namespace
+
+// Arrow buttons and a flat thumb on the latched channel, in logical coordinates.
+void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors, bool pointed,
+                    ScrollPart part, bool arrowSunk) {
+  if (!bar.shown) {
+    return;
+  }
+  box(canvas, bar.bar, colors.latched);
+  for (auto [where, up] : {std::pair{bar.up, true}, std::pair{bar.down, false}}) {
+    bool sunk = part == (up ? ScrollPart::Up : ScrollPart::Down) && arrowSunk;
+    auto button = inset(where, 1);
+    box(canvas, button, colors.face);
+    if (sunk) {
+      sink(canvas, button, colors);
+    } else if (pointed) {
+      raise(canvas, button, colors);
+    }
+    float shift = sunk ? 1 : 0;
+    blockArrow(canvas, button.x + std::floor((button.width - 7) / 2) + shift,
+               button.y + std::floor((button.height - 7) / 2) + shift, up, colors.text);
+  }
+  bool dark = pointed || part == ScrollPart::Thumb;
+  box(canvas, bar.thumb, dark ? colors.scrollThumbPointed : colors.scrollThumb);
+}
 
 Pictures::Pictures(const drawing::Icons &set)
     : battery(set.find(icons::controls::kBattery)),

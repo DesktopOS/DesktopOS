@@ -95,6 +95,16 @@ rows displaced to keep the cursor visible during a height reduction. The oldest
 rows expire when the buffer fills. Saved rows retain their text and colors.
 Screen erases affect the live grid and leave history intact.
 
+A scrollbar at the right edge shows the viewport's position within history and the
+live grid. Its arrows move one row, channel clicks move a screenful with one row of
+overlap, and dragging the thumb selects a view from the oldest retained row to live
+output. Held arrows and channel clicks repeat; channel repeat stops when the thumb
+reaches the pointer. Release, focus loss or lost input ends a press; resizing ends
+any press or drag. The gutter is reserved even before history exists, so the grid's
+column count does not change when the scrollbar appears. The scrollbar uses the
+shared [native UI geometry and painting](../library/ui/README.md) and appearance
+colors; terminal cells retain their own colors.
+
 The mouse wheel scrolls three rows per detent, accumulating fractional rows from
 smooth scrolling. Shift+Page Up and Shift+Page Down move by a screenful with one
 row of overlap; Shift+Home selects the oldest retained row and Shift+End returns
@@ -130,9 +140,10 @@ Each write queues one presentation, shared by any writes that arrive before it r
 Presenting paints the rows whose cells changed. In the live view, rows that scrolled
 keep their pixels, moved once per frame however many lines went by. Navigating the
 view repaints it from retained cells. Changed row runs then become damage
-rectangles in a window commit. Drawing during an outstanding commit marks rows for
-another pass. Rows are cleared from the dirty set before sending, so later updates are
-not lost when the reply arrives. Failed commits restore dirty state for retry.
+rectangles in a window commit, with scrollbar damage tracked independently so
+output updates its position even when the viewed text stays anchored. Drawing during
+an outstanding commit marks rows for another pass. Rows are cleared from the dirty
+set before sending, so later updates are not lost when the reply arrives. Failed commits restore dirty state for retry.
 
 There is no pty layer, alternate screen, mouse reporting or wrapped-line reflow.
 Console instances have independent screens, scrollback and input modes; see
