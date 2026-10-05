@@ -361,7 +361,7 @@ The suite's `hideTabs` checks both the hidden and the shown rate.
 | Super+Page Down, Super+Page Up | Show the next or previous tab of the focused stack |
 | Super+Left, Right, Up or Down | Focus the stack across that side of the focused one |
 | Super+Shift+Left, Right, Up or Down | Move the focused window one step that way |
-| Super+F | Enter or leave focus mode |
+| Super+Enter | Toggle the focused window in or out of fullscreen |
 | Super+Space | Float the focused window, or put a floating one back in the tree |
 | Super+Q, Super+W | Ask the focused window to close, as its frame's close button does |
 
@@ -371,11 +371,19 @@ alone in its stack moves into the stack across that side as its last tab, and it
 own stack's area returns to the stack it was split from. Moving it again carries it
 on.
 
-Focus mode gives the focused stack the whole area below the panel and hides the
-others, without changing the tree, so leaving it restores the arrangement exactly.
-Its edges are not dividers while it lasts. A window opened from the panel joins it.
-Moving a window or focusing another stack leaves the mode, as does closing the
-stack's last window.
+Fullscreen presents one tiled or floating window over the entire display, without
+its caption, borders or tab strip. The panel, other windows and independent overlays
+are hidden from drawing and pointer input. The app's owned dialogs and popups remain
+available. Super+Enter toggles once per press; holding the keys does not toggle again.
+The panel, overlays and dialogs cannot enter fullscreen on their own.
+
+The workspace keeps the window's normal tile or floating rectangle, so toggling back
+restores its placement. Moving or floating the window, selecting another tab,
+focusing an unrelated window, closing the fullscreen window or sending it to another
+workspace leaves fullscreen. Switching workspaces keeps each workspace's fullscreen
+state until it is shown again. Fullscreen state is not saved across compositor restarts.
+Presentation uses the physical display extent, including at fractional density;
+clients receive the resulting content size through the ordinary configure event.
 
 Dragging a caption or tab moves its window once the pointer has gone 4 units from
 the press ([seat.h](compositor/seat.h)). While the drag lasts, the part of the
@@ -385,8 +393,7 @@ tab; within a quarter of the stack's width or height of an edge, the half on tha
 side, where it would make a new stack; anywhere else, the window floating there (see
 below). On release it goes there, shown and focused. A drop over nothing, onto the
 caption of the stack it is already a tab of, or onto an edge of a stack it has alone
-leaves it where it was. A drop leaves focus mode, in which only the stack shown is a
-target. `Layout::dropAt` decides, tested on the build machine.
+leaves it where it was. `Layout::dropAt` decides, tested on the build machine.
 
 ### Floating windows
 
@@ -410,7 +417,8 @@ where it would otherwise go back to.
 
 `Window.setSize` asks for a content size while floating, which the compositor grants
 held inside the area and no smaller than a frame can be. A floating window takes it at
-once, about its middle; a tiled one keeps it, and floats at that size later.
+once, about its middle; a tiled one keeps it, and floats at that size later. A fullscreen
+window returns its display content size and keeps its normal placement and preferred size.
 
 Dragging a floating window's caption moves it, and dragging any edge or corner
 resizes it. While it is moved, only a stack's caption is a target: dropped there, it

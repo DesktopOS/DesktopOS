@@ -238,6 +238,9 @@ bool Workspaces::send(uint32_t window, size_t position, uint32_t &successor) {
   } else {
     successor = from->layout.remove(window);
   }
+  if (from->fullscreen == window) {
+    from->fullScreen(0);
+  }
   receive(to, window, floating, area);
   to.focus = window;
   return true;
@@ -284,6 +287,9 @@ uint32_t Workspaces::forget(uint32_t window) {
   }
   if (!application.empty()) {
     remember(*from, application.mapped(), window);
+  }
+  if (from->fullscreen == window) {
+    from->fullScreen(0);
   }
   from->floating.remove(window);
   return from->layout.remove(window);

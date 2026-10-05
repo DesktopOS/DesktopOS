@@ -191,9 +191,10 @@ public:
                               PopupArea *granted = nullptr, bool tooltip = false);
 
   // Asks for this window's content size in logical units while it floats, and returns what the
-  // compositor granted in `granted`. A floating window or dialog takes it at once, which arrives
-  // through the configuration path; a tiled one keeps it for when it is floated. False for the
-  // panel and overlays, or a refused request.
+  // granted width and height. A floating window or dialog takes it at once, which arrives
+  // through the configuration path; a tiled one keeps it for when it is floated. A fullscreen
+  // window keeps its normal placement and preferred size, returning the display content size.
+  // False for the panel and overlays, or a refused request.
   base::Async<bool> setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth = nullptr,
                             uint32_t *grantedHeight = nullptr);
 

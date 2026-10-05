@@ -27,6 +27,7 @@ constexpr uint16_t kControl = 55;
 constexpr uint16_t kTwo = 29;
 constexpr uint16_t kLeft = 62;
 constexpr uint16_t kPageDown = 69;
+constexpr uint16_t kEnter = 42;
 
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
@@ -54,6 +55,7 @@ void command(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t acti
 
 Shortcuts make() {
   Shortcuts shortcuts({kLeftSuper, kRightSuper}, {kShift, kRightShift}, {kControl});
+  shortcuts.bind(kEnter, Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(kC, Modifier::kNone, Command::kCopy);
   shortcuts.bind(kX, Modifier::kNone, Command::kCut);
   shortcuts.bind(kV, Modifier::kNone, Command::kPaste);
@@ -150,6 +152,18 @@ int main() {
     shortcuts.take(kLeft, kRelease);
     shortcuts.take(kControl, kRelease);
     command("Shift alone gives Shift's", shortcuts, kLeft, kPress, Command::kMoveLeft);
+  }
+  {
+    auto shortcuts = make();
+    expect("Enter alone reaches the app", shortcuts, kEnter, kPress, true);
+    shortcuts.take(kEnter, kRelease);
+    shortcuts.take(kLeftSuper, kPress);
+    command("Super+Enter toggles fullscreen", shortcuts, kEnter, kPress, Command::kFullScreen);
+    command("holding the chord does not toggle again", shortcuts, kEnter, kRepeat, Command::kNone);
+    shortcuts.take(kLeftSuper, kRelease);
+    command("Enter release remains consumed", shortcuts, kEnter, kRelease, Command::kNone);
+    shortcuts.take(kLeftSuper, kPress);
+    command("pressing again toggles back", shortcuts, kEnter, kPress, Command::kFullScreen);
   }
   for (auto super : {kLeftSuper, kRightSuper}) {
     for (auto [code, wanted] :

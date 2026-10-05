@@ -69,6 +69,11 @@ void Scene::Transition::sample(uint64_t now) {
   }
 }
 
+void Scene::settleEffects() {
+  finishTransitions();
+  damage({0, 0, output_.width, output_.height});
+}
+
 void Scene::finishTransitions() {
   settleWorkspace();
   std::erase_if(windows_, [](const Window &window) { return window.closing; });

@@ -445,7 +445,7 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::RIGHT), Modifier::kNone, Command::kFocusRight);
   shortcuts.bind(code(::Key::UP), Modifier::kNone, Command::kFocusUp);
   shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
-  shortcuts.bind(code(::Key::F), Modifier::kNone, Command::kFocusMode);
+  shortcuts.bind(code(::Key::ENTER), Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kFloat);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleasePointer);
   shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleasePointer);
@@ -568,8 +568,16 @@ public:
   // Focuses a window, or the dialog open over it, raises it if it floats, and redraws the frames.
   void focus(uint32_t window);
 
+  // Whether a window belongs to an owner through dialog or popup ancestry. Fullscreen retains
+  // only the target and these owned surfaces, hiding independent overlays such as shell menus.
+  bool belongsTo(uint32_t window, uint32_t owner);
+
+  // Visibility after workspace, tab and fullscreen filtering, including the panel and overlays.
+  bool visible(uint32_t window);
+
   // Handles Window.setSize: a floating window takes the size about its middle at once, and any
-  // other window with a frame keeps it for when it floats. False for the panel and overlays.
+  // other window with a frame keeps it for when it floats. Fullscreen keeps its normal placement
+  // and returns the display content size. False for the panel and overlays.
   bool resizeFloating(uint32_t window, uint32_t &width, uint32_t &height);
 
   // Drops windows whose channels have closed. Swept rather than notified, like the console's
@@ -1235,7 +1243,7 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
   auto *focused = entryFor(seat_.focus());
   if (!entry ||
       (!tooltip && seat_.focus() != owner && (!focused || focused->popupOwner != owner)) ||
-      entry->content.empty() || (workspaces_.holding(owner) && !workspaces_.visible(owner))) {
+      entry->content.empty() || !visible(owner)) {
     error = desktop::SystemCallError::kNotReady;
     return {};
   }
@@ -1637,6 +1645,7 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
       return;
     }
 
+    workspaces_.shown().fullScreen(0);
     layout().select(next);
     arrange(next);
     focus(next);
@@ -1649,6 +1658,7 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kMoveDown:
     // The window keeps focus: it is shown wherever it went.
     if (layout().move(focused, sideOf(command))) {
+      workspaces_.shown().fullScreen(0);
       arrange(focused);
     }
     return;
@@ -1657,24 +1667,38 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   case Command::kFocusRight:
   case Command::kFocusUp:
   case Command::kFocusDown: {
-    // The stack across may be one focus mode hides, so focusing it leaves the mode.
+    // The stack across may be hidden by fullscreen; focus() restores the workspace first.
     auto across = layout().adjacent(focused, sideOf(command));
     if (across == 0) {
       return;
     }
 
-    if (layout().zoomed()) {
-      layout().zoom(0);
-      arrange();
-    }
     focus(across);
     return;
   }
 
-  case Command::kFocusMode:
-    layout().zoom(layout().zoomed() ? 0 : focused);
-    arrange(focused);
+  case Command::kFullScreen: {
+    auto &workspace = workspaces_.shown();
+    auto target = workspace.fullScreen();
+    if (!target) {
+      const auto *entry = entryFor(focused);
+      if (!workspace.holds(focused) || !entry || entry->parent || entry->popupOwner) {
+        return;
+      }
+      target = focused;
+      workspace.fullScreen(target);
+    } else {
+      workspace.fullScreen(0);
+    }
+    // No closing image, workspace slide or drop hint may cover the fullscreen app.
+    scene_.settleEffects();
+    scene_.hint({}, 0);
+    arrange(target);
+    focus(target);
+    // Present the restored shell or fullscreen geometry even if the client draws no new frame.
+    wake();
     return;
+  }
 
   case Command::kFloat: {
     // A floating window joins the stack under its middle as a tab; a tiled one floats over the
@@ -1757,6 +1781,9 @@ uint32_t Screen::rootOf(uint32_t window) {
 }
 
 uint32_t Screen::focusIn(desktop::compositor::Workspace &workspace) {
+  if (auto fullscreen = workspace.fullScreen()) {
+    return fullscreen;
+  }
   if (workspace.holds(workspace.focus)) {
     return workspace.focus;
   }
@@ -1775,13 +1802,18 @@ bool Screen::showWorkspace(size_t position) {
     return true;
   }
 
+  auto changingFullScreen =
+      workspaces_.shown().fullScreen() || workspaces_.at(position).fullScreen();
+  if (changingFullScreen) {
+    scene_.settleEffects();
+  }
   auto forward = position > workspaces_.position();
   auto now = onGpu() ? monotonicNow() : 0;
   auto top = panel_ ? desktop::compositor::pixelsFor(kPanelHeight, scale_) : 0u;
   top = std::min(top, scene_.output().height);
   Rectangle area{0, top, scene_.output().width, scene_.output().height - top};
   sk_sp<SkImage> outgoing;
-  if (onGpu() && !dark_) {
+  if (onGpu() && !dark_ && !changingFullScreen) {
     scene_.advance(now);
     bool failed = false;
     outgoing = gpu_->snapshotWorkspace(scene_, area, failed);
@@ -1846,7 +1878,7 @@ bool Screen::sendWindow(uint32_t window, size_t position, bool follow) {
 
   // What the window left behind takes focus: the tab its stack now shows, or else what the
   // workspace would focus if it were shown again.
-  if (!successor || !workspaces_.visible(successor)) {
+  if (!successor || !visible(successor)) {
     successor = focusIn(workspaces_.shown());
   }
   arrange(successor);
@@ -1885,7 +1917,7 @@ bool Screen::deleteWorkspace(size_t position) {
   if (layout().holds(focused)) {
     layout().select(focused);
   }
-  auto next = workspaces_.visible(focused) ? focused : focusIn(workspaces_.shown());
+  auto next = visible(focused) ? focused : focusIn(workspaces_.shown());
   arrange(next);
   if (next) {
     focus(next);
@@ -1940,7 +1972,7 @@ void Screen::restoreWorkspaces(const desktop::settings::Value &saved) {
 
   scene_.settleWorkspace();
   scene_.hint({}, 0);
-  auto next = workspaces_.visible(seat_.focus()) ? seat_.focus() : focusIn(workspaces_.shown());
+  auto next = visible(seat_.focus()) ? seat_.focus() : focusIn(workspaces_.shown());
   arrange(next);
   if (next) {
     focus(next);
@@ -1966,7 +1998,39 @@ uint32_t Screen::dialogOf(uint32_t window) {
   return found;
 }
 
+bool Screen::belongsTo(uint32_t window, uint32_t owner) {
+  for (size_t steps = 0; window && steps < windows_.size(); ++steps) {
+    if (window == owner) {
+      return true;
+    }
+    const auto *entry = entryFor(window);
+    if (!entry) {
+      break;
+    }
+    window = entry->popupOwner ? entry->popupOwner : entry->parent;
+  }
+  return false;
+}
+
+bool Screen::visible(uint32_t window) {
+  const auto *entry = entryFor(window);
+  if (!entry || entry->withdrawn) {
+    return false;
+  }
+  if (workspaces_.holding(window) && !workspaces_.visible(window)) {
+    return false;
+  }
+  auto fullscreen = workspaces_.shown().fullScreen();
+  return !fullscreen || belongsTo(window, fullscreen);
+}
+
 void Screen::focus(uint32_t window) {
+  if (auto fullscreen = workspaces_.shown().fullScreen();
+      fullscreen && !belongsTo(window, fullscreen)) {
+    workspaces_.shown().fullScreen(0);
+    arrange(window);
+    wake();
+  }
   if (auto dialog = dialogOf(window)) {
     window = dialog;
   }
@@ -1988,6 +2052,14 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
     return false;
   }
 
+  auto *workspace = workspaces_.holding(window);
+  if (workspace && workspace->fullScreen() == window) {
+    // Keep the normal rectangle and preferred size while the client adapts to fullscreen.
+    width = desktop::compositor::logicalFor(scene_.output().width, scale_);
+    height = desktop::compositor::logicalFor(scene_.output().height, scale_);
+    return true;
+  }
+
   // The frame around that content, in logical units: the border on every side and the caption.
   using desktop::compositor::Frame;
   constexpr auto kBorder = Frame::kRing * Frame::kRings;
@@ -2000,7 +2072,6 @@ bool Screen::resizeFloating(uint32_t window, uint32_t &width, uint32_t &height) 
 
   // In whichever workspace holds it, shown or not. A window that went back to where its
   // application's last one floated keeps that area the first time, and is told the size it has.
-  auto *workspace = workspaces_.holding(window);
   auto returned = std::exchange(entry->returned, false);
   if (workspace && workspace->floating.holds(window) && returned) {
     auto area = workspace->floating.areaOf(window);
@@ -2047,6 +2118,7 @@ Rectangle Screen::floatAround(uint32_t window, int32_t x, int32_t y) {
 }
 
 void Screen::toFloating(uint32_t window, const Rectangle &area) {
+  workspaces_.shown().fullScreen(0);
   layout().remove(window);
   floating().add(window, area);
   workspaces_.floated(window, true);
@@ -2055,6 +2127,7 @@ void Screen::toFloating(uint32_t window, const Rectangle &area) {
 }
 
 void Screen::toTiled(uint32_t window, const desktop::compositor::Drop &drop) {
+  workspaces_.shown().fullScreen(0);
   floating().remove(window);
   if (!layout().drop(window, drop)) {
     layout().add(window, drop.beside);
@@ -2101,15 +2174,20 @@ void Screen::arrange(uint32_t successor) {
                     desktop::compositor::pixelsFor(area.y, scale_),
                     desktop::compositor::pixelsFor(area.width, scale_),
                     desktop::compositor::pixelsFor(area.height, scale_)};
-    // Identical frame and content rectangles mean no chrome, as for the panel and overlays: a menu
-    // draws its own edge, and a frame would add a second border.
-    auto content =
-        (identifier == panel_) || overlayFor(identifier) ? frame : scene_.frame().content(frame);
+    auto fullscreen = workspace && workspace->fullScreen() == identifier;
+    if (fullscreen) {
+      // Use the physical output extent so fractional density cannot leave an uncovered edge.
+      frame = {0, 0, scene_.output().width, scene_.output().height};
+    }
+    // Equal rectangles give drawing and input the same undecorated content area.
+    auto content = (fullscreen || identifier == panel_ || overlayFor(identifier))
+                       ? frame
+                       : scene_.frame().content(frame);
 
     if (entry.popupOwner) {
       auto *owner = entryFor(entry.popupOwner);
       if (!owner || owner->content != entry.popupOwnerContent || entry.popupScale != scale_ ||
-          (workspaces_.holding(entry.popupOwner) && !workspaces_.visible(entry.popupOwner))) {
+          !visible(entry.popupOwner)) {
         entry.withdrawn = true;
         entry.service->close();
       }
@@ -2117,7 +2195,7 @@ void Screen::arrange(uint32_t successor) {
     entry.content = content;
     if (entry.withdrawn) {
       if (seat_.focus() == identifier && entry.popupOwner && entryFor(entry.popupOwner) &&
-          (!workspaces_.holding(entry.popupOwner) || workspaces_.visible(entry.popupOwner))) {
+          visible(entry.popupOwner)) {
         successor = entry.popupOwner;
       }
       scene_.place(identifier, {}, {});
@@ -2130,14 +2208,15 @@ void Screen::arrange(uint32_t successor) {
     entry.service->reconfigure(desktop::compositor::logicalFor(content.width, scale_),
                                desktop::compositor::logicalFor(content.height, scale_), scale_);
 
-    // A tab not shown, or a window in a workspace not shown, is in neither the scene nor the seat:
+    // A hidden tab, workspace or fullscreen-excluded surface is in neither the scene nor the seat:
     // it is not drawn, and the pointer cannot reach it.
-    if (workspace && !workspaces_.visible(identifier)) {
+    if (!visible(identifier)) {
       scene_.place(identifier, {}, {});
       continue;
     }
 
-    auto surface = identifier == panel_                     ? Scene::Surface::kPanel
+    auto surface = fullscreen                               ? Scene::Surface::kFlat
+                   : identifier == panel_                   ? Scene::Surface::kPanel
                    : overlayFor(identifier)                 ? Scene::Surface::kPopup
                    : entry.parent && entryFor(entry.parent) ? Scene::Surface::kDialog
                    : !tiled                                 ? Scene::Surface::kFloating
@@ -2145,7 +2224,7 @@ void Screen::arrange(uint32_t successor) {
     scene_.place(identifier, frame, content, surface,
                  surface == Scene::Surface::kDialog ? entry.parent : 0,
                  entry.parent && panel_ && rootOf(identifier) == panel_);
-    auto tabs = tiled ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
+    auto tabs = tiled && !fullscreen ? workspace->layout.tabs(identifier) : std::vector<uint32_t>{};
     if (tabs.size() < 2) {
       tabs.clear();
     }
@@ -2660,8 +2739,7 @@ desktop::base::Task Screen::present() {
 
 bool Screen::carries(Entry &entry, uint64_t now) {
   auto identifier = entry.service->identifier();
-  if (!workspaces_.holding(identifier) || workspaces_.visible(identifier) ||
-      !entry.service->waiting()) {
+  if (visible(identifier) || !entry.service->waiting()) {
     return true;
   }
 

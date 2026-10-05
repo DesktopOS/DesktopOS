@@ -58,6 +58,26 @@ struct Workspace {
   // caller checks it is still held before using it.
   uint32_t focus = 0;
 
+  // The individual tiled or floating window occupying the whole display, or zero. Fullscreen
+  // presentation does not change areaOf(), so toggling back restores the normal placement.
+  uint32_t fullscreen = 0;
+
+  // A valid fullscreen target, or zero if it has left this workspace.
+  uint32_t fullScreen() const { return fullscreen && holds(fullscreen) ? fullscreen : 0; }
+
+  // Enters fullscreen for a held window, selecting it if tiled. Zero leaves; an unknown window
+  // changes nothing and returns false. Dialog eligibility and presentation belong to Screen.
+  bool fullScreen(uint32_t window) {
+    if (window && !holds(window)) {
+      return false;
+    }
+    fullscreen = window;
+    if (window) {
+      layout.select(window);
+    }
+    return true;
+  }
+
   // Where each application that has closed a window here goes back to, by the name the Loader
   // gives it. Every stack named is kept in the layout, so it collapses rather than going when it
   // empties.

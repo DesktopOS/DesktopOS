@@ -259,7 +259,7 @@ void Layout::add(uint32_t window, uint32_t beside) {
 
   auto *stack = stackOf(beside);
   if (stack == nullptr) {
-    stack = zoom_ ? stackOf(zoom_) : largest();
+    stack = largest();
   }
 
   stack->windows.push_back(window);
@@ -273,9 +273,6 @@ bool Layout::place(uint32_t window, uint32_t stack) {
     return false;
   }
 
-  if (zoom_ != 0 && !std::ranges::contains(node->windows, zoom_)) {
-    zoom_ = 0;
-  }
   node->windows.push_back(window);
   node->selected = window;
   legalize(*root_, {0, 0, width_, height_});
@@ -374,7 +371,6 @@ bool Layout::restore(const Shape &shape) {
   }
 
   root_ = std::move(root);
-  zoom_ = 0;
   arrivals_ = std::ranges::max(seen);
   return true;
 }
@@ -384,8 +380,6 @@ bool Layout::split(uint32_t window, Side side) {
   if (stack == nullptr || stack->windows.size() < 2) {
     return false;
   }
-
-  zoom_ = 0;
 
   // What stays behind is the stack minus this window, showing what it would after a close.
   auto staying = std::make_unique<Node>();
@@ -429,8 +423,7 @@ void Layout::select(uint32_t window) {
 
 bool Layout::shown(uint32_t window) const {
   const auto *stack = stackOf(window);
-  return stack != nullptr && stack->selected == window &&
-         (zoom_ == 0 || std::ranges::contains(stack->windows, zoom_));
+  return stack != nullptr && stack->selected == window;
 }
 
 std::vector<uint32_t> Layout::tabs(uint32_t window) const {
@@ -517,13 +510,11 @@ bool Layout::move(uint32_t window, Side side) {
     return split(window, side);
   }
 
-  // Found before focus mode ends, since its areas are the tree's either way.
   auto beside = adjacent(window, side);
   if (beside == 0) {
     return false;
   }
 
-  zoom_ = 0;
   remove(window);
   add(window, beside);
   return true;
@@ -536,11 +527,7 @@ Drop Layout::dropAt(uint32_t window, int32_t x, int32_t y) const {
   }
 
   std::vector<std::pair<const Node *, Rectangle>> all;
-  if (const auto *zoomed = stackOf(zoom_)) {
-    all.push_back({zoomed, {0, 0, width_, height_}});
-  } else {
-    stacks(*root_, {0, 0, width_, height_}, all);
-  }
+  stacks(*root_, {0, 0, width_, height_}, all);
 
   auto point = Rectangle{static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1};
   for (const auto &[node, area] : all) {
@@ -605,13 +592,6 @@ uint32_t Layout::at(int32_t x, int32_t y) const {
     return 0;
   }
 
-  if (zoomed() != 0) {
-    return Rectangle{0, 0, width_, height_}.holds(
-               {static_cast<uint32_t>(x), static_cast<uint32_t>(y), 1, 1})
-               ? zoomed()
-               : 0;
-  }
-
   std::vector<std::pair<const Node *, Rectangle>> all;
   stacks(*root_, {0, 0, width_, height_}, all);
   for (const auto &[node, area] : all) {
@@ -629,7 +609,6 @@ bool Layout::drop(uint32_t window, const Drop &drop) {
     return false;
   }
 
-  zoom_ = 0;
   if (from == to) {
     if (drop.into) {
       select(window);
@@ -650,13 +629,6 @@ bool Layout::drop(uint32_t window, const Drop &drop) {
   return true;
 }
 
-void Layout::zoom(uint32_t window) { zoom_ = stackOf(window) ? window : 0; }
-
-uint32_t Layout::zoomed() const {
-  const auto *stack = stackOf(zoom_);
-  return stack ? stack->selected : 0;
-}
-
 uint32_t Layout::neighbor(uint32_t window, bool forward) const {
   const auto *stack = stackOf(window);
   if (stack == nullptr) {
@@ -673,17 +645,6 @@ uint32_t Layout::remove(uint32_t window) {
   auto *stack = stackOf(window);
   if (stack == nullptr) {
     return 0;
-  }
-
-  // Focus mode follows its stack to another of its windows, and ends with the stack.
-  if (std::ranges::contains(stack->windows, zoom_)) {
-    zoom_ = 0;
-    for (auto other : stack->windows) {
-      if (other != window) {
-        zoom_ = other;
-        break;
-      }
-    }
   }
 
   if (stack->windows.size() > 1) {
@@ -771,7 +732,7 @@ std::vector<uint32_t> Layout::order() const {
 
   order.reserve(leaves.size());
   for (const auto *leaf : leaves) {
-    if (!leaf->windows.empty() && (zoom_ == 0 || std::ranges::contains(leaf->windows, zoom_))) {
+    if (!leaf->windows.empty()) {
       order.push_back(leaf->selected);
     }
   }
@@ -780,13 +741,6 @@ std::vector<uint32_t> Layout::order() const {
 }
 
 Rectangle Layout::areaOf(uint32_t window) const {
-  if (zoom_ != 0 && width_ != 0 && height_ != 0) {
-    if (const auto *stack = stackOf(window);
-        stack && std::ranges::contains(stack->windows, zoom_)) {
-      return {0, 0, width_, height_};
-    }
-  }
-
   Rectangle area;
   return locate(window, area, nullptr) != nullptr ? area : Rectangle{};
 }
@@ -823,8 +777,7 @@ bool Layout::divides(const std::vector<Step> &path, Split split, bool side) {
 }
 
 Part Layout::reach(uint32_t window, Part grip) const {
-  // In focus mode the stack shown has the screen to itself, so none of its edges is a divider.
-  if (!resizes(grip) || zoom_ != 0) {
+  if (!resizes(grip)) {
     return Part::kNone;
   }
 
@@ -850,7 +803,7 @@ Part Layout::reach(uint32_t window, Part grip) const {
 }
 
 void Layout::divide(uint32_t window, Part grip, int32_t x, int32_t y) {
-  if (!resizes(grip) || zoom_ != 0) {
+  if (!resizes(grip)) {
     return;
   }
 

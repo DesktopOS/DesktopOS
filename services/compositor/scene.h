@@ -99,6 +99,10 @@ public:
   void slideWorkspace(sk_sp<SkImage> outgoing, const Rectangle &area, bool forward, uint64_t now);
   void settleWorkspace();
 
+  // Finishes all transient desktop imagery, including closing windows, slides and drop effects,
+  // and damages the whole output. Used when entering or leaving fullscreen presentation.
+  void settleEffects();
+
   // Removes the live window immediately. With effects, its last buffer and backing resources
   // remain drawable for a 120 ms fade at the same stack position. now is monotonic microseconds.
   void forget(uint32_t window, uint64_t now = 0);

@@ -42,8 +42,8 @@ enum class Command {
   kFocusUp,
   kFocusDown,
 
-  // Enter or leave focus mode, where the focused stack has the whole screen.
-  kFocusMode,
+  // Toggle the focused window over the whole display, without chrome or the shell.
+  kFullScreen,
 
   // Float the focused window, or put a floating one back in the tree.
   kFloat,
@@ -105,7 +105,8 @@ public:
   // A key pressed while Super is held is kept with its repeats and release, even if Super comes up
   // first, so no window sees half of a keystroke. A key held since before Super went down was seen
   // by its window and is released to it normally. A press or repeat of a bound key gives its
-  // command; Shift and Control count whether or not a window saw them go down.
+  // command, except fullscreen toggles only on the press. Shift and Control count whether or not
+  // a window saw them go down.
   Shortcut take(uint16_t code, uint8_t action) {
     auto release = action == 0;
     track(shift_, shifts_, code, release);
@@ -125,7 +126,11 @@ public:
         std::erase(taken_, code);
         return {false};
       }
-      return bound(code);
+      auto result = bound(code);
+      if (action == 2 && result.command == Command::kFullScreen) {
+        result.command = Command::kNone;
+      }
+      return result;
     }
 
     if ((action == 1) && !down_.empty()) {

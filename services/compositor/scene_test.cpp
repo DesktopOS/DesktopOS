@@ -1293,6 +1293,29 @@ int main() {
     checkValue("and then nothing at all", shown.size(), 0);
   }
 
+  // Switching fullscreen finishes closing images and desktop effects immediately.
+  {
+    Picture screen(100, 100, kNothing);
+    Picture red(100, 100, kRed);
+    Picture green(100, 100, kGreen);
+    Scene scene;
+    scene.attach(screen.asOutput(kUnitScale));
+    scene.setEffects(true);
+    scene.place(1, {0, 0, 100, 100}, {0, 0, 100, 100});
+    scene.show(1, green.asBuffer(kUnitScale));
+    scene.place(2, {20, 20, 60, 60}, {20, 20, 60, 60}, Scene::Surface::kPopup);
+    scene.show(2, red.asBuffer(kUnitScale));
+    scene.advance(0);
+    scene.advance(200'000);
+    scene.forget(2, 200'000);
+    check("a closing image is animating", scene.animating());
+    scene.settleEffects();
+    (void)scene.composite();
+    check("fullscreen has no residual desktop animation", !scene.animating());
+    checkValue("the app occupies every pixel without a closing overlay", count(screen, kGreen),
+               100u * 100);
+  }
+
   // An undecorated window's frame is its content, with nothing drawn around it.
   {
     Picture screen(200, 200, kNothing);

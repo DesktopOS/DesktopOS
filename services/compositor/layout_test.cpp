@@ -283,53 +283,6 @@ int main() {
     check("and a window not held goes nowhere", layout.move(9, Side::kLeft), false);
   }
 
-  // Focus mode gives one stack the screen and hides the rest, without changing the tree.
-  {
-    Layout layout;
-    layout.resize(1280, 960);
-    thirds(layout);
-    layout.add(5, 2);
-
-    layout.zoom(5);
-    check("the stack in focus mode has the screen", layout.areaOf(2), Rectangle{0, 0, 1280, 960});
-    check("for every tab in it", layout.areaOf(5), Rectangle{0, 0, 1280, 960});
-    check("and it is named by the window it shows", layout.zoomed(), 5u);
-    check("the others are hidden", layout.shown(1), false);
-    check("keeping their areas", layout.areaOf(1), Rectangle{0, 0, 640, 960});
-    check("only it is on screen", layout.order(), std::vector<uint32_t>{5});
-    check("its edges are no dividers", layout.reach(5, Part::kLeft) == Part::kNone, true);
-    layout.divide(5, Part::kLeft, 100, 0);
-    check("and do not move", layout.areaOf(1), Rectangle{0, 0, 640, 960});
-
-    layout.add(6);
-    check("a window opened beside nothing joins it", layout.tabs(2),
-          std::vector<uint32_t>{2, 5, 6});
-
-    layout.zoom(0);
-    check("leaving restores the arrangement", layout.areaOf(5), Rectangle{640, 0, 640, 480});
-    check("and shows the rest", layout.order(), std::vector<uint32_t>{1, 6, 3});
-
-    layout.zoom(1);
-    layout.remove(1);
-    check("its last window closing leaves it", layout.zoomed(), 0u);
-    check("showing everything left", layout.order(), std::vector<uint32_t>{6, 3});
-
-    layout.zoom(3);
-    layout.zoom(9);
-    check("a window not held leaves it", layout.zoomed(), 0u);
-
-    layout.zoom(6);
-    layout.split(6, Side::kRight);
-    check("a split leaves it", layout.zoomed(), 0u);
-
-    layout.zoom(6);
-    layout.remove(6);
-    check("a window closing leaves it with its stack", layout.zoomed(), 0u);
-    layout.zoom(2);
-    layout.remove(2);
-    check("which shows another of its windows", layout.zoomed(), 5u);
-  }
-
   // Where a dragged window lands: a stack's caption joins it, the quarter nearest an edge takes
   // that half, and the middle floats.
   {
@@ -396,15 +349,6 @@ int main() {
     check("lands beside the target", layout.areaOf(3), Rectangle{0, 0, 320, 960});
     check("whose stack took the area it left", layout.areaOf(2), Rectangle{640, 0, 640, 960});
     covers("after a stack emptied", layout, 1280, 960);
-
-    // In focus mode only the stack shown is a target, over the whole screen, and a drop ends it.
-    layout.add(4, 2);
-    layout.zoom(4);
-    auto zoomed = layout.dropAt(4, 40, 480);
-    check("in focus mode the stack shown is the target", zoomed.beside, 4u);
-    check("over the whole screen", zoomed.area, Rectangle{0, 0, 640, 960});
-    layout.drop(4, zoomed);
-    check("and a drop leaves the mode", layout.zoomed(), 0u);
   }
 
   // A window opened beside nothing the layout holds, such as an overlay, joins the largest stack,

@@ -94,6 +94,49 @@ int main() {
           workspaces.all()[0].layout.areaOf(2) == Rectangle{0, 0, 800, 600});
   }
 
+  // Fullscreen belongs to a window and leaves its normal placement available for restoration.
+  {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    here.layout.add(1);
+    here.layout.add(2, 1);
+    here.layout.split(2, desktop::compositor::Side::kRight);
+    here.layout.add(3, 2);
+    here.floating.add(4, {70, 90, 300, 200});
+    auto tiled = here.areaOf(2);
+    auto floating = here.areaOf(4);
+    check("a tiled tab can enter fullscreen", here.fullScreen(2));
+    check("fullscreen selects the individual tab", here.layout.selected(3) == 2);
+    check("it keeps its original tile", here.areaOf(2) == tiled);
+    check("it keeps neighboring tiles", here.areaOf(1) == Rectangle{0, 0, 500, 800});
+    check("an unknown target is refused without leaving",
+          !here.fullScreen(99) && here.fullScreen() == 2);
+    here.fullScreen(0);
+    check("leaving restores normal placement", !here.fullScreen() && here.areaOf(2) == tiled);
+    check("a floating window can enter fullscreen", here.fullScreen(4));
+    check("with its original floating rectangle preserved", here.areaOf(4) == floating);
+    here.fullScreen(0);
+    check("leaving keeps that rectangle", here.areaOf(4) == floating);
+    here.fullScreen(2);
+    workspaces.forget(2);
+    check("closing the target exits fullscreen instead of inheriting it",
+          !here.fullScreen() && here.layout.shown(3));
+    here.fullScreen(4);
+    workspaces.forget(1);
+    check("closing another window leaves fullscreen active", here.fullScreen() == 4);
+    workspaces.create();
+    workspaces.show(1);
+    check("another workspace has its own fullscreen state", !workspaces.shown().fullScreen());
+    workspaces.show(0);
+    check("returning restores fullscreen", workspaces.shown().fullScreen() == 4);
+    uint32_t successor = 0;
+    workspaces.send(4, 1, successor);
+    check("sending the target exits fullscreen", !workspaces.at(0).fullScreen());
+    check("and preserves its floating placement", workspaces.at(1).areaOf(4) == floating);
+    check("fullscreen is not carried to the destination", !workspaces.at(1).fullScreen());
+  }
+
   // Sending a window moves it, a tiled one as a tab of the stack focused there.
   {
     Workspaces workspaces;

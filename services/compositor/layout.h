@@ -91,8 +91,8 @@ public:
   void add(uint32_t window, uint32_t beside = 0);
 
   // Adds a window as the last tab of a stack named by its identifier, and selects it. A collapsed
-  // stack takes back its space. Leaves focus mode unless the stack is the one in it. False,
-  // changing nothing, for an unknown stack, a window already held, or zero.
+  // stack takes back its space. False, changing nothing, for an unknown stack, a window already
+  // held, or zero.
   bool place(uint32_t window, uint32_t stack);
 
   // The identifier of the stack holding a window, or zero. A stack keeps it for its life, across
@@ -132,7 +132,7 @@ public:
   // Makes a window the one its stack shows. Does nothing for a window the layout does not hold.
   void select(uint32_t window);
 
-  // Whether a window is on screen: the one its stack shows, in a stack not hidden by focus mode.
+  // Whether a window is on screen: the one its stack shows.
   // False for a window the layout does not hold.
   bool shown(uint32_t window) const;
 
@@ -166,19 +166,10 @@ public:
   // The window shown by the stack at a point, in logical units, or zero where no stack is shown.
   uint32_t at(int32_t x, int32_t y) const;
 
-  // Moves a window into the tree where dropAt() said, shown there, and leaves focus mode. The
-  // window need not be held already. False, changing nothing, for nowhere and for floating, which
+  // Moves a window into the tree where dropAt() said, shown there. The window need not be held
+  // already. False, changing nothing, for nowhere and for floating, which
   // the caller does by removing the window.
   bool drop(uint32_t window, const Drop &drop);
-
-  // Focus mode: the stack holding `window` has the whole screen, and every other stack is hidden
-  // with its area unchanged beneath it, so leaving restores the arrangement exactly. Zero leaves.
-  // While it lasts, a window opened beside nothing held joins that stack, its last window closing
-  // leaves the mode, and split() and move() leave it before they act.
-  void zoom(uint32_t window);
-
-  // The window the stack in focus mode shows, or zero outside it.
-  uint32_t zoomed() const;
 
   // Moves the divider forming one of a window's edges, in logical units. `grip` is the edge or
   // corner a drag grabbed and says which of `x` and `y` applies; a corner moves one divider in each
@@ -192,17 +183,15 @@ public:
   // resize cursor.
   Part reach(uint32_t window, Part grip) const;
 
-  // A window's area, which is its stack's whether it is shown or not, and the whole screen for the
-  // stack in focus mode. Empty for an unknown window, and for every window while the screen has no
-  // size, so callers can use it to check whether a window is placed.
+  // A window's area, which is its stack's whether it is shown or not. Empty for an unknown window,
+  // and for every window while the screen has no size, so callers can check whether it is placed.
   Rectangle areaOf(uint32_t window) const;
 
-  // The window each stack shows, oldest stack first; only the one in focus mode while it lasts.
+  // The window each stack shows, oldest stack first.
   // Stacks do not overlap, so the order does not affect visibility.
   std::vector<uint32_t> order() const;
 
-  // Every window held, stack by stack in tree order and in tab order within each, focus mode or
-  // not.
+  // Every window held, stack by stack in tree order and in tab order within each.
   std::vector<uint32_t> windows() const;
 
 private:
@@ -312,9 +301,5 @@ private:
   std::unique_ptr<Node> root_;
 
   uint32_t arrivals_ = 0;
-
-  // A window of the stack in focus mode, or zero. A window rather than a node, since split() turns
-  // a leaf into a split in place.
-  uint32_t zoom_ = 0;
 };
 } // namespace desktop::compositor
