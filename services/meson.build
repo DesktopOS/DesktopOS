@@ -194,7 +194,6 @@ static_programs += ['Loader']
 
 service_programs += [
   'Loader',
-  'TestService',
   'Logger',
   'Console',
   'Compositor',
@@ -207,10 +206,9 @@ service_programs += [
   'Stats',
 ]
 
-# The manifests declaring what each service provides. The Loader reads them from the boot archive
-# rather than having them compiled in, so the set of services is data.
+# The manifests declaring what each service provides. The Loader reads them from
+# /Desktop/Manifests/Packages rather than having them compiled in, so the set of services is data.
 service_manifests += files(
-  'testservice/testservice.json',
   'logger/logger.json',
   'console/console.json',
   'compositor/compositor.json',
@@ -223,6 +221,13 @@ service_manifests += files(
   'stats/stats.json',
   'power/power.json',
 )
+
+# The service the suite checks the Loader's service handling against. Its manifest grants it most
+# system rights, so test builds alone install it.
+if testing
+  service_programs += ['TestService']
+  service_manifests += files('testservice/testservice.json')
+endif
 
 # Shuts down the machine, and is the one interface for requesting it. It uses the firmware where
 # there is one and the kernel otherwise, so it is built for both architectures although the Acpi

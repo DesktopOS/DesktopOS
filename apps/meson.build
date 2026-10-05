@@ -285,7 +285,13 @@ program_extra_flags += {
 }
 program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_index]]}
 
-app_programs += ['TestSuite', 'Hello', 'zsh']
+app_programs += ['zsh']
+
+# The suite, and the program it launches to check loading from the volume, are installed only in
+# test builds. Both are still compiled in production, like everything else; see meson.build.
+if testing
+  app_programs += ['TestSuite', 'Hello']
+endif
 
 #############################################################
 #   The statistics utilities

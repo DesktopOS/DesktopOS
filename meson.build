@@ -56,9 +56,11 @@ elif machine_arch[machine] != arch
   )
 endif
 
-# The build's purpose, which decides only two things: whether DBG is defined, and which program the
-# Loader starts once the system volume is mounted. Everything else is built identically, so test and
-# production builds differ in what runs, not in what was compiled.
+# The build's purpose, which decides three things: whether DBG is defined, which program the Loader
+# starts once the system volume is mounted, and whether the test suite and its fixtures are installed.
+# Everything else is built identically, so test and production builds differ in what runs and what
+# is installed, not in what was compiled; the exceptions are fixtures built through the SDK and
+# upstream test data, which only a test image uses.
 build_mode = get_option('build_mode')
 testing = build_mode == 'test'
 
@@ -1445,9 +1447,6 @@ system_libraries = {
   'libvirtio.so': virtio_shared_library[0],
   'libwindow.so': window_shared_library[0],
   'libfont.so': font_shared_library[0],
-  'libtestplugin.so': test_plugin_library[0],
-  'libtestdependent.so': test_dependent_library[0],
-  'libtesttlsrejected.so': test_tls_rejected_library[0],
   'libgpu.so': gpu_shared_library[0],
   'libvulkan.so.1': vulkan_loader_shared_library[0],
   'libvulkan_virtio.so': mesa_icds[0],
@@ -1458,8 +1457,14 @@ system_libraries = {
   'libsettings.so': settings_shared_library[0],
 }
 
+# The suite's run-time loading fixtures, which belong only to test images.
 if testing
-  system_libraries += {'libbundlefixture.so': sdk_fixtures[1]}
+  system_libraries += {
+    'libtestplugin.so': test_plugin_library[0],
+    'libtestdependent.so': test_dependent_library[0],
+    'libtesttlsrejected.so': test_tls_rejected_library[0],
+    'libbundlefixture.so': sdk_fixtures[1],
+  }
 endif
 
 if mesa_radv
@@ -1505,9 +1510,8 @@ foreach manifest : boot_service_manifests
 endforeach
 
 # The /Desktop install the image is named for: one MBR partition holding it complete. The boot
-# archive duplicates only bootstrap dependencies. Sectors.txt exercises multi-block reads with
-# self-identifying data. tools/mkdesktopfs.py --check validates the generated image; see
-# services/storage.md.
+# archive duplicates only bootstrap dependencies. tools/mkdesktopfs.py --check validates the
+# generated image; see services/storage.md.
 
 desktop_command = [
   mkdesktopfs_tool,
@@ -1685,29 +1689,34 @@ foreach manifest : service_manifests
   desktop_inputs += manifest
 endforeach
 
-desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
+# The suite's fixtures under /Desktop/Test, which belong only to test images. Sectors.txt exercises
+# multi-block reads with self-identifying data.
+if testing
+  desktop_command += ['--fixture', '/Test/Sectors.txt', '600']
 
-# Files for the concurrent fill test in apps/testsuite, each spanning several blocks and a different
-# number of chunks, so a fill given another file's leaf cannot read correctly by accident.
-foreach index : range(8)
+  # Files for the concurrent fill test in apps/testsuite, each spanning several blocks and a
+  # different number of chunks, so a fill given another file's leaf cannot read correctly by
+  # accident.
+  foreach index : range(8)
+    desktop_command += [
+      '--fixture',
+      '/Test/Concurrent/@0@.txt'.format(index),
+      '@0@'.format(330 + 130 * index),
+    ]
+  endforeach
+
+  # Two links to that fixture, one relative and one absolute, since a walk handles them
+  # differently: a relative target continues from the link's directory, and an absolute one
+  # restarts from the walk's root.
   desktop_command += [
-    '--fixture',
-    '/Test/Concurrent/@0@.txt'.format(index),
-    '@0@'.format(330 + 130 * index),
+    '--symlink',
+    '/Test/Relative.txt',
+    'Sectors.txt',
+    '--symlink',
+    '/Test/Absolute.txt',
+    '/Desktop/Test/Sectors.txt',
   ]
-endforeach
-
-# Two links to that fixture, one relative and one absolute, since a walk handles them differently: a
-# relative target continues from the link's directory, and an absolute one restarts from the walk's
-# root.
-desktop_command += [
-  '--symlink',
-  '/Test/Relative.txt',
-  'Sectors.txt',
-  '--symlink',
-  '/Test/Absolute.txt',
-  '/Desktop/Test/Sectors.txt',
-]
+endif
 
 # The seal's digest is a second output, which the boot archive carries so the namespace can tell
 # this build's system volume from another build's with the same UUID. See services/storage.md.
@@ -1886,8 +1895,8 @@ boot_disk = custom_target(
 
 
 # Writable Data volume, the user volume named by system.boot.userVolume. Seed the user's .zshrc
-# in its Home directory when creating the image, plus a file for write tests and, in test builds,
-# the bundles below.
+# in its Home directory when creating the image and, in test builds, a file for write tests and the
+# bundles below.
 
 # Test builds place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
@@ -1896,6 +1905,9 @@ data_bundle_entries = []
 data_bundle_inputs = []
 if testing
   data_bundle_entries = [
+    '--fixture',
+    '/Fixture.txt',
+    '8',
     '--entry',
     '/Apps/BundleFixture/BundleFixture',
     sdk_fixtures[0],
@@ -1933,9 +1945,6 @@ data_image = custom_target(
     '--entry',
     '/Home/.zshrc',
     zsh_default_zshrc,
-    '--fixture',
-    '/Fixture.txt',
-    '8',
   ] + data_bundle_entries,
   build_by_default: true,
 )
