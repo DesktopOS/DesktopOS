@@ -16278,12 +16278,6 @@ static int useSignals() {
   return failures;
 }
 
-// The descriptor table, including descriptors 0, 1 and 2.
-//
-// Shell redirection is built on this, and it is checked here rather than through the shell so a
-// failure says which half broke. Everything below changes this program's own standard output, so
-// the originals are saved first and restored last, and nothing in between may printf, since
-// descriptor 1 is mostly a file.
 // The byte at `at` of the contents writeLikeCp writes for `seed`.
 static unsigned char patternAt(size_t at, unsigned seed) {
   return static_cast<unsigned char>((at * 31 + seed) & 0xff);
@@ -16305,6 +16299,33 @@ static int writeLikeCp(const std::string &path, size_t length, unsigned seed) {
       buffer[index] = patternAt(done + index, seed);
     }
 
+    if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
+      error = errno ? errno : EIO;
+      break;
+    }
+    done += chunk;
+  }
+
+  if (close(descriptor) && !error) {
+    error = errno;
+  }
+  return error;
+}
+
+// Writes `length` bytes to a new file in 1 MB writes, for a file that only has to take up space.
+// Each write that grows a file costs a round trip to the filesystem, and filling the test volume
+// with writeLikeCp's 4 KB writes takes about three times as long. Returns zero, or the errno of the
+// call that failed.
+static int fillFile(const std::string &path, size_t length) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if (descriptor < 0) {
+    return errno;
+  }
+
+  std::vector<unsigned char> buffer(1024 * 1024, 0x5a);
+  auto error = 0;
+  for (size_t done = 0; done < length;) {
+    auto chunk = std::min(buffer.size(), length - done);
     if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
       error = errno ? errno : EIO;
       break;
@@ -16579,7 +16600,7 @@ static int overwriteOnAFullVolume(const char *label) {
   if (free <= kLength / 2 + trees) {
     debugf("  %s: only %llu bytes are free.\n", label, static_cast<unsigned long long>(free));
     ++failures;
-  } else if (auto error = writeLikeCp(filler, static_cast<size_t>(free - kLength / 2 - trees), 2)) {
+  } else if (auto error = fillFile(filler, static_cast<size_t>(free - kLength / 2 - trees))) {
     debugf("  %s: filling the volume said errno %d.\n", label, error);
     ++failures;
   }
@@ -16626,6 +16647,12 @@ static int overwritesOnAFullVolume() {
   return failures;
 }
 
+// The descriptor table, including descriptors 0, 1 and 2.
+//
+// Shell redirection is built on this, and it is checked here rather than through the shell so a
+// failure says which half broke. Everything below changes this program's own standard output, so
+// the originals are saved first and restored last, and nothing in between may printf, since
+// descriptor 1 is mostly a file.
 static int usePosixDescriptors() {
   debugf("Redirecting this program's own descriptors:\n");
 
@@ -18441,16 +18468,44 @@ static int endsAProcessOverItsLimit() {
   return failures;
 }
 
+// How long each test that has run took, in the order they ran, for finishSuite to report the
+// slowest. A headless run has a fixed time limit (tools/run.py --timeout), and this says what to
+// look at when a run approaches it.
+static std::vector<std::pair<const char *, uint64_t>> testDurations;
+
 static int runTest(const char *name, int (*test)()) {
+  auto start = nowMicroseconds();
   auto result = test();
+  auto took = nowMicroseconds() - start;
+  testDurations.emplace_back(name, took);
   if (result) {
-    desktop::base::logError("%s failed with %d failed check(s).", name, result);
+    desktop::base::logError("%s failed with %d failed check(s) after %llu ms.", name, result,
+                            static_cast<unsigned long long>(took / 1000));
     printf("Tests failed in %s (%d failed check%s).\n", name, result, result == 1 ? "" : "s");
   } else {
-    desktop::base::logDebug("%s passed.", name);
+    desktop::base::logDebug("%s passed in %llu ms.", name,
+                            static_cast<unsigned long long>(took / 1000));
   }
 
   return result;
+}
+
+// Logs the total time the tests took and the slowest of them.
+static void reportTestDurations() {
+  uint64_t total = 0;
+  for (auto &[name, took] : testDurations) {
+    total += took;
+  }
+  desktop::base::logInfo("%zu test(s) took %llu ms.", testDurations.size(),
+                         static_cast<unsigned long long>(total / 1000));
+
+  auto slowest = testDurations;
+  std::sort(slowest.begin(), slowest.end(),
+            [](auto &left, auto &right) { return left.second > right.second; });
+  slowest.resize(std::min<size_t>(slowest.size(), 15));
+  for (auto &[name, took] : slowest) {
+    desktop::base::logInfo("  %6llu ms  %s", static_cast<unsigned long long>(took / 1000), name);
+  }
 }
 
 static int usbStaleMappingChild() {
@@ -20330,6 +20385,8 @@ static int finishSuite() {
   // running.
   desktop::base::traceFlush();
   desktop::base::traceFlushKernel();
+
+  reportTestDurations();
 
   auto ending = endingRequested();
 

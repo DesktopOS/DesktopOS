@@ -10,6 +10,10 @@ python3 tools/run.py test x86_64 --headless
 python3 tools/run.py test x86_64 --headless --hardware
 ```
 
+A headless run fails if the suite has not finished within `--timeout` seconds (300 by
+default). A passing suite logs how long its tests took in total and which were slowest,
+which is where to look when a run approaches that limit.
+
 ## Coverage boundaries
 
 The RPC tests own the serialization checks: `useRpc` verifies the scalar, text,
