@@ -683,8 +683,8 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   uintptr_t stackTop = 0;
   launched.stack = phase("Building the initial stack", [&] {
-    return loader::buildStack(launched.space, layout, name, arguments, environment, bootstrap,
-                              stackTop);
+    return loader::buildStack(launched.space, payload, layout, name, arguments, environment,
+                              bootstrap, stackTop);
   });
 
   desktop::base::logDebug(

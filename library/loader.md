@@ -101,6 +101,15 @@ segments. Read-only segments share source pages; writable segments use private
 backing or copy-on-write mappings. The Loader builds a System V entry stack with
 arguments, environment and auxiliary entries, including bootstrap handles.
 
+The initial stack is at least 1 MiB. An executable's `PT_GNU_STACK.p_memsz`
+can request a larger size, rounded up to a page, through the linker's
+`-z stack-size=<bytes>` option. Requests above 64 MiB and duplicate stack
+headers are invalid images. Shared libraries' stack requests do not contribute.
+The stack is mapped read/write; `PT_GNU_STACK` flags do not enable execution.
+The Loader owns its backing pages and releases its temporary mapping after
+building the entry stack. Later threads use the
+[pthread stack implementation](base/mlibc/thread.cpp).
+
 [dynamic.cpp](../services/loader/dynamic.cpp) reads `PT_DYNAMIC`, resolves the
 `DT_NEEDED` graph and applies relocations before the process starts. Relocations
 are patched through writable staging mappings in the Loader. Binding is eager;

@@ -1077,6 +1077,13 @@ mlibc_netdb_overlay = custom_target(
   command: [mlibc_overlay_tool, 'netdb', '@INPUT@', '@OUTPUT@'],
 )
 
+mlibc_time_overlay = custom_target(
+  'mlibc-time-overlay',
+  input: mlibc / 'options' / 'ansi' / 'generic' / 'time.cpp',
+  output: 'mlibc-time.cpp',
+  command: [mlibc_overlay_tool, 'time', '@INPUT@', '@OUTPUT@'],
+)
+
 mlibc_rtld_main_overlay = custom_target(
   'mlibc-rtld-main-overlay',
   input: mlibc / 'options' / 'rtld' / 'generic' / 'main.cpp',
@@ -1141,6 +1148,8 @@ foreach group : ['libc', 'rtld', 'math', 'regex']
       sources += mlibc_stdlib_overlay
     elif path == 'options/posix/generic/unistd.cpp'
       sources += mlibc_unistd_overlay
+    elif path == 'options/ansi/generic/time.cpp'
+      sources += mlibc_time_overlay
     elif path == 'options/rtld/generic/main.cpp'
       sources += mlibc_rtld_main_overlay
     elif path not in [

@@ -555,12 +555,12 @@ subdir('kernel')
 # them, not in how they are compiled or linked.
 #############################################################
 
-# Filled in by the three subdirectories below. Sources are files() so each subdirectory uses paths
+# Filled in by the declarations below. Sources are files() so each subdirectory uses paths
 # relative to itself; everything else is keyed by program name.
 program_sources = {}
 # The upstream half of a ported program, compiled into its own archive, for the reason
-# kernel/meson.build gives ACPICA and libunwind their own: zsh and toybox sources are warning-clean
-# against their own flags, not this tree's, so a submodule bump must not fail the build over
+# kernel/meson.build gives ACPICA and libunwind their own: ports compile upstream code
+# against its own flags, not this tree's, so a submodule bump must not fail the build over
 # warnings nobody here can fix.
 program_upstream_sources = {}
 program_schemas = {}
@@ -570,6 +570,7 @@ program_schemas = {}
 program_libraries = {}
 program_extra_flags = {}
 program_extra_c_flags = {}
+program_stack_sizes = {}
 program_generated_headers = {}
 static_programs = []
 
@@ -639,6 +640,7 @@ subdir('icons')
 subdir('services')
 subdir('drivers')
 subdir('apps')
+subdir('ports/jq')
 
 program_flags = user_program_flags + user_visibility_flags + user_type_visibility_flags + user_include + [
   '-fmacro-prefix-map=../services/=',
@@ -1276,7 +1278,7 @@ foreach name, sources : program_sources
       '--eh-frame-hdr',
       '--undefined',
       '_start',
-    ] + visibility_arguments + link_arguments,
+    ] + (program_stack_sizes.has_key(name) ? ['-z', 'stack-size=' + program_stack_sizes[name].to_string()] : []) + visibility_arguments + link_arguments,
   )
 
   program_bin_map += {name: target[0]}
@@ -1608,6 +1610,22 @@ endforeach
 foreach name : service_programs
   desktop_command += ['--entry', '/Services/' + name, program_bin_map[name]]
   desktop_inputs += program_bin_map[name]
+endforeach
+
+foreach file : jq_test_files
+  desktop_command += ['--entry', '/Test/jq/' + fs.relative_to(file, src_root / 'external/jq/tests'), file]
+  desktop_inputs += file
+endforeach
+
+# Preserve the copyright notices for jq and both bundled libraries in the image.
+foreach entry : [
+  ['jq/COPYING', 'external/jq/COPYING'],
+  ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
+  ['jq/Oniguruma', 'external/jq/vendor/oniguruma/COPYING'],
+]
+  license_file = files(entry[1])[0]
+  desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]
+  desktop_inputs += license_file
 endforeach
 
 foreach manifest : service_manifests

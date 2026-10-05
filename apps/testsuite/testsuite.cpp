@@ -6444,6 +6444,103 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   return captured.captured();
 }
 
+// The system jq executable, including upstream's evaluator and regex suites.
+// CLI checks use exact output so formatting, EOF handling and exit statuses are
+// part of the contract; the upstream suites report their own failed assertions.
+static int useJq() {
+  int failures = 0;
+  auto expect = [&](const std::vector<std::string> &command, long wanted,
+                    const char *wantedOutput) {
+    long code = -1;
+    auto output = runToybox(command, code, failures);
+    if (code != wanted || (wantedOutput && output != wantedOutput)) {
+      desktop::base::logError("jq command %s exited %ld, wanted %ld; output: %s",
+                              command.back().c_str(), code, wanted, output.c_str());
+      ++failures;
+    }
+  };
+
+  expect({"jq", "-nc", "[range(4)] | map(. * .) | add"}, 0, "14\n");
+  expect({"jq", "-nc", "[(81 | sqrt), (2 | exp10), (12 | significand), scalb(3; 2)]"}, 0,
+         "[9,100,1.5,12]\n");
+  expect({"jq", "-nc", "\"2000-01-02T00:00:00Z\" | fromdateiso8601 | [., strftime(\"%Y-%m-%d\")]"},
+         0, "[946771200,\"2000-01-02\"]\n");
+  expect({"jq", "-nc",
+          "[\"1900-03-01T00:00:00Z\", \"2000-03-01T00:00:00Z\", \"2100-03-01T00:00:00Z\"]"
+          " | map(fromdateiso8601 | gmtime[7])"},
+         0, "[59,60,59]\n");
+  expect({"jq", "-nc", "[-1,-86400,-86401] | map(strftime(\"%Y-%m-%dT%H:%M:%SZ\"))"}, 0,
+         "[\"1969-12-31T23:59:59Z\",\"1969-12-31T00:00:00Z\",\"1969-12-30T23:59:59Z\"]\n");
+  expect({"zsh", "-fc", "TZ=UTC0 jq -nc '-1 | localtime'"}, 0, "[1969,11,31,23,59,59,3,364]\n");
+  expect({"jq", "-nc", "\"Thu Jan  1 00:00:00 1970\" | strptime(\"%c\") | mktime"}, 0, "0\n");
+  expect({"jq", "-nr", "\"héllo 世界\" | capture(\"(?<word>世界)\").word"}, 0, "世界\n");
+  expect({"jq", "-n", "-e", "true"}, 0, "true\n");
+  expect({"jq", "-n", "-e", "false"}, 1, "false\n");
+  expect({"jq", "-n", "-e", "empty"}, 4, "");
+  expect({"jq", "-n", "halt_error(7)"}, 7, "");
+  expect({"jq", "-n", "["}, 3, nullptr);
+  expect({"jq", ".", "/Desktop/Test/jq/no-such-file.json"}, 2, nullptr);
+  expect({"jq", "-nc", "--arg", "name", "sample", "--argjson", "value", "42",
+          "{name: $name, value: $value}"},
+         0, "{\"name\":\"sample\",\"value\":42}\n");
+
+  const auto directory = onTestData("/jq");
+  const auto data = directory + "/input.json";
+  const auto filter = directory + "/filter.jq";
+  mkdir(directory.c_str(), 0755);
+  {
+    std::ofstream out(data);
+    out << "{\"items\":[1,2,3]}\n{\"items\":[4]}\n";
+    std::ofstream program(filter);
+    program << "[.[] | .items[]] | add\n";
+    if (!out || !program) {
+      desktop::base::logError("jq fixtures could not be written.");
+      ++failures;
+    }
+  }
+  expect({"jq", "-cs", "-f", filter, data}, 0, "10\n");
+  expect({"jq", "-nc", "--slurpfile", "records", data, "$records | length"}, 0, "2\n");
+  expect({"jq", "-nr", "--rawfile", "text", filter, "$text"}, 0, "[.[] | .items[]] | add\n\n");
+  expect({"zsh", "-fc", "toybox printf '%s\\n' '{\"a\":1}' '{\"a\":2}' | jq -c '.a'"}, 0, "1\n2\n");
+  expect({"zsh", "-fc", "toybox printf 'alpha\\nbeta\\n' | jq -Rsc 'split(\"\\n\")[:-1]'"}, 0,
+         "[\"alpha\",\"beta\"]\n");
+  expect({"zsh", "-fc", "toybox printf '[1,2]' | jq --stream -c ."}, 0,
+         "[[0],1]\n[[1],2]\n[[1]]\n");
+  expect({"zsh", "-fc", "toybox printf '{broken' | jq ."}, 5, nullptr);
+  unlink(data.c_str());
+  unlink(filter.c_str());
+  rmdir(directory.c_str());
+
+  for (const char *suite : {"jq.test", "onig.test", "man.test", "manonig.test", "optional.test"}) {
+    desktop::base::logInfo("Running jq upstream %s.", suite);
+    long code = -1;
+    const auto script =
+        std::string(
+            "PAGER=less LC_ALL=C jq -L /Desktop/Test/jq/modules --run-tests /Desktop/Test/jq/") +
+        suite;
+    const auto output = runToybox({"zsh", "-fc", script}, code, failures);
+    if (code) {
+      desktop::base::logError("jq upstream suite %s exited %ld.", suite, code);
+      // Keep failures readable without dumping every passing upstream case.
+      size_t start = 0;
+      while (start < output.size()) {
+        auto end = output.find('\n', start);
+        if (end == std::string::npos)
+          end = output.size();
+        const auto line = output.substr(start, end - start);
+        if (line.starts_with("***") || line.find("failed") != std::string::npos) {
+          desktop::base::logError("  %s", line.c_str());
+        }
+        start = end + 1;
+      }
+      ++failures;
+    } else {
+      desktop::base::logInfo("jq upstream %s passed.", suite);
+    }
+  }
+  return failures;
+}
+
 // CPython, run like anything else in /Desktop/Apps.
 //
 // The interpreter starts, evaluates, and exits with the requested status. Starting is not a
@@ -19477,6 +19574,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useBundles", useBundles)) {
+    return result;
+  }
+
+  if (auto result = runTest("useJq", useJq)) {
     return result;
   }
 

@@ -283,8 +283,9 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
   return vmar;
 }
 
-desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
-                               const char *name, const std::vector<std::string> &arguments,
+desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Payload &payload,
+                               const Layout &layout, const char *name,
+                               const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop) {
   // System V auxiliary vector tags, fixed by the ABI; the C library's <elf.h> uses the same values.
@@ -299,26 +300,44 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   // by the ABI.
   constexpr size_t kRandomSize = 16;
 
+  // The image and program-header table have already been validated by placeImage
+  // or the dynamic loader. Only the executable's request sets its initial stack.
+  size_t stackSize = kStackSize;
+  auto header = static_cast<const Elf64_Ehdr *>(payload.data);
+  auto phdrs = programHeaders(payload);
+  bool foundStack = false;
+  for (Elf64_Half i = 0; i < header->e_phnum; ++i) {
+    if (phdrs[i].p_type != PT_GNU_STACK)
+      continue;
+    constexpr size_t kMaximumStackSize = 64 * 1024 * 1024;
+    if (foundStack || phdrs[i].p_memsz > kMaximumStackSize) {
+      throw desktop::InvalidFormatException();
+    }
+    foundStack = true;
+    if (phdrs[i].p_memsz > stackSize)
+      stackSize = alignUp(phdrs[i].p_memsz);
+  }
+
   // The stack's location in the new process. The image does not specify one, so the address space
   // chooses.
-  auto vmar = desktop::base::Vmar::reserve(space, kStackSize);
+  auto vmar = desktop::base::Vmar::reserve(space, stackSize);
   auto start = vmar.start();
 
   // Named in the kernel's fault reports, so a fault here says it was the first thread's stack.
   // Later threads' stacks are in a reservation of their own; see desktop::base::stackVmar.
   vmar.label("stack", 5, start);
 
-  auto pageset = desktop::base::Pageset::create(kStackSize);
-  pageset.alloc(0, kStackSize);
+  auto pageset = desktop::base::Pageset::create(stackSize);
+  pageset.alloc(0, stackSize);
 
   // The same pages mapped locally, since there is no way to write into another address space.
-  auto scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kStackSize);
+  auto scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, stackSize);
   auto scratch = scratchVmar.start();
-  mapAt(scratchVmar, scratch, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
+  mapAt(scratchVmar, scratch, stackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
   // Every byte below has two addresses: where the process will read it, which goes into the
   // vectors, and where this process writes it.
-  auto top = start + kStackSize;
+  auto top = start + stackSize;
   auto write = [&](uintptr_t address) {
     return reinterpret_cast<void *>(scratch + (address - start));
   };
@@ -416,7 +435,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layou
   }
 
   // Mapped into the new process at the reserved addresses.
-  mapAt(vmar, start, kStackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
+  mapAt(vmar, start, stackSize, desktop::MemoryPermissions::kReadWrite, pageset, 0);
 
   // The pageset and scratch reservation are released on return, removing this process's access to
   // the stack; otherwise the loader could write to the stack of every process it started.

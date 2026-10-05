@@ -24,9 +24,8 @@ namespace loader {
 // meson.build); a loader using a larger one would map two segments onto one page.
 inline constexpr size_t kPageSize = 0x1000;
 
-// The initial stack size, larger than the kernel's bootstrap stack: applications have ordinary call
-// chains, and zsh has individual command-lookup frames close to 32 KB, so eight pages is not
-// enough.
+// The minimum initial stack size. Executables can request more with PT_GNU_STACK;
+// see buildStack and library/loader.md.
 inline constexpr size_t kStackSize = 256 * kPageSize;
 
 // One file in the boot archive, using the shared reader's validated view. Files reached through the
@@ -61,8 +60,8 @@ public:
   virtual const char *describe() const = 0;
 };
 
-// Where an image was placed. The entry point and stack pointer are used to create a thread; the
-// bounds are for logging.
+// Where an image was placed. The entry point is used to create its first thread;
+// the bounds are for logging.
 struct Layout {
   uintptr_t entryPoint;
   uintptr_t base;
@@ -99,8 +98,9 @@ struct Bootstrap {
 desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
                                Layout &layout);
 
-// Builds a process's initial stack and returns the reservation holding it; `stackTop` receives the
-// initial stack pointer.
+// Builds a process's initial stack from an already validated executable payload
+// and returns the reservation holding it; `stackTop` receives the initial stack
+// pointer. PT_GNU_STACK may request a larger stack within the Loader's bound.
 //
 // The System V layout the C library reads before main: argument count, argument pointers, a null,
 // environment pointers, a null, then tag/value pairs ending with AT_NULL, with the strings above
@@ -108,8 +108,9 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
 //
 // The addresses are the new process's; the bytes are written through a local mapping of the same
 // pages, since there is no way to write into another address space directly.
-desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Layout &layout,
-                               const char *name, const std::vector<std::string> &arguments,
+desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Payload &payload,
+                               const Layout &layout, const char *name,
+                               const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop);
 } // namespace loader

@@ -190,6 +190,37 @@ def overlay_mimalloc_alloc_aligned(source: str) -> str:
     return source.replace(condition, "if mi_likely(page != NULL && page->free != NULL)")
 
 
+def overlay_time(source: str) -> str:
+    source = replace_function(
+        source,
+        "void yearday_from_date(unsigned int year, unsigned int month, unsigned int day, unsigned int *yday)",
+        """void yearday_from_date(unsigned int year, unsigned int month, unsigned int day, unsigned int *yday) {
+\tstatic constexpr unsigned int before_month[] = {0, 31, 59, 90, 120, 151, 181, 212, 243, 273, 304, 334};
+\tbool leap = year % 4 == 0 && (year % 100 != 0 || year % 400 == 0);
+\t*yday = before_month[month - 1] + day + (month > 2 && leap);
+}""",
+    )
+    # gmtime_r and localtime_r need floor division for dates before the epoch.
+    old = "int days_since_epoch = unix_local / (60*60*24);"
+    if source.count(old) != 2:
+        raise RuntimeError("mlibc time overlay could not find both calendar conversions")
+    source = source.replace(
+        old,
+        """time_t seconds_in_day = unix_local % 86400;
+\tif (seconds_in_day < 0) seconds_in_day += 86400;
+\ttime_t days_since_epoch = unix_local / 86400 - (unix_local % 86400 < 0);""",
+    )
+    for old, new in (
+        ("unix_local % 60", "seconds_in_day % 60"),
+        ("(unix_local / 60) % 60", "(seconds_in_day / 60) % 60"),
+        ("(unix_local / (60*60)) % 24", "seconds_in_day / 3600"),
+    ):
+        if source.count(old) != 2:
+            raise RuntimeError("mlibc time overlay could not find both time-of-day conversions")
+        source = source.replace(old, new)
+    return source
+
+
 def main() -> None:
     parser = argparse.ArgumentParser()
     parser.add_argument(
@@ -198,6 +229,7 @@ def main() -> None:
             "stdlib",
             "unistd",
             "netdb",
+            "time",
             "rtld-main",
             "mimalloc-prim",
             "mimalloc-alloc",
@@ -215,6 +247,8 @@ def main() -> None:
         source = overlay_unistd(source)
     elif args.kind == "netdb":
         source = overlay_netdb(source)
+    elif args.kind == "time":
+        source = overlay_time(source)
     elif args.kind == "rtld-main":
         source = overlay_rtld_main(source)
     elif args.kind == "mimalloc-prim":
