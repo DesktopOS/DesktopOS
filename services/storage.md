@@ -77,10 +77,15 @@ Commits are serialized, since the writeback timer and an explicit flush can ask 
 once. See `DesktopFormat::obtain` in
 [desktopformat.cpp](desktopfs/desktopformat.cpp).
 
-First-write handling allocates backing and copies existing contents where needed.
-An allocation grant does not guarantee that a page will later be collected dirty,
-so a replacement block cannot depend on that future write to preserve old bytes.
-Shrinking a file also clears unused bytes in its final block.
+First-write handling takes a replacement block for each page and leaves it
+*unwritten*: nothing is stored in it until writeback writes the page. An allocation
+grant does not guarantee that a page will later be collected dirty, so until then
+reads of the page go to the block it replaced, or read zeroes if it replaced a hole.
+`Format::extent` is asked either where to read a byte or where to write it, and the
+two differ only for unwritten blocks. The one copy is for a page granted again after
+writeback wrote its replacement but before that replacement settled (below): the
+replacement holds the only copy of what was written, and it is freed when replaced
+again. Shrinking a file also clears unused bytes in its final block.
 
 Write permission is granted only for pages within the file's length. The kernel
 extends a write request over the present pages after the faulting one, and after a
@@ -94,19 +99,20 @@ through `mmap` still asks at its first fault. The library remembers granted runs
 until writeback collects them or a length change drops them, and grants a page in
 one again without calling the format. That matters because the page `File.allocate`
 granted ahead may be reclaimed, or not yet read in, when the store reaches it:
-desktopfs's `allocate` copies a block on every call, so a second allocation would
-cost a copy and could fail on the volume the first one just filled. A commit
+desktopfs's `allocate` takes a block on every call, so a second allocation would
+cost a block and could fail on the volume the first one just filled. A commit
 between the two revokes nothing, and needs to revoke nothing, as follows.
 
 **A commit publishes no block that a grant can still write in place.** A granted
-page is written back into the block `allocate` copied for it, in place, for as long
-as the grant lasts. So the copy is *unsettled*: commits keep publishing the pointer
+page is written back into the block `allocate` took for it, in place, for as long
+as the grant lasts. So the replacement is *unsettled*: commits keep publishing the pointer
 it replaced, and that block stays allocated, until the library reports the copy
 written with no grant left over its page (`settled` in `Format::wrote`, which the
 library calls once a transfer has completed). Collecting a dirty page ends its
 grant, so writing it back settles it. A page granted and never written stays
-unsettled, and its copy holds what the published block does. The map a commit
-writes leaves unsettled copies clear, since its checkpoint does not reference them.
+unsettled and unwritten, and reads still go to the published block. The map a commit
+writes leaves unsettled replacements clear, since its checkpoint does not reference
+them.
 A volume stopped at any point therefore holds, in every block its latest checkpoint
 names, what that checkpoint hashed: a write not settled before that commit is lost,
 not torn. Truncation's cleared final block is settled when written, since the
@@ -134,6 +140,30 @@ failed barrier must prevent commit. Explicit file flushes, a volume-wide
 `FileSystem.flush`, the writeback timer and clean teardown drive this process. The
 volume-wide flush is what `Vfs.flush` reaches on every mount, and the Power service
 is its caller; see [power.md](power.md).
+
+### Write throughput
+
+Writing a new file costs, per `write()`, one `File.allocate` round trip, which grows
+the file, takes its blocks and supplies the pages past the old end as zeroes,
+already granted, so the store into them does not fault to the filesystem. Growing a
+file writes nothing back unless the old end was inside a page, whose grant the
+format must then extend. The data reaches the device when the file is written back:
+on the writeback timer, `fsync`, or the last writable descriptor's `close`.
+
+`tools/run.py test aarch64 --headless --command-line measure=writes` writes a 32 MB
+file to `/Home` in writes of three sizes and logs each one's rate; see
+`measureWrites` in [testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-10-05,
+with QEMU's interpreter (TCG) on an Apple M1 Pro and a freshly built `Data.img`:
+
+| Writes of | Writing | Closing | Overall |
+|---|---:|---:|---:|
+| 4 KB | 7.0 s | 0.23 s | 4.5 MB/s |
+| 64 KB | 0.57 s | 0.99 s | 21 MB/s |
+| 1 MB | 0.26 s | 0.97 s | 26.5 MB/s |
+
+Writes of 4 KB, which toybox's `cp` makes, are bound by the `File.allocate` round
+trip; larger ones by writeback, which transfers a file's dirty pages one buffer at a
+time.
 
 Mount reads the checkpoint slots and selects the highest generation with a valid
 checksum. Torn checkpoint writes can fall back to the preceding committed state.

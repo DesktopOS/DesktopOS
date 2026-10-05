@@ -18,7 +18,7 @@ the log and trace settings to child environments.
 | `nettest=required` | none | Set by `tools/run.py test` when the machine has a virtio network device; the ethernet suite fails if no driver bound |
 | `netecho=49152` | none | Set by `tools/run.py test` beside `nettest=`: the port of the TCP echo server it runs on the host, which the sockets suite reaches at 10.0.2.2 |
 | `netdns=49153` | none | Set by `tools/run.py test` beside `nettest=`: the port of the DNS server it runs on the host, which the name resolution suite names in the network settings; see [name resolution](../services/network.md#name-resolution) |
-| `measure=composition` | none | The test suite runs `measureComposition`; see [measuring composition](../services/windows.md#measuring-composition) |
+| `measure=composition,writes` | none | Benchmarks the test suite runs besides its checks: `composition`, see [measuring composition](../services/windows.md#measuring-composition), and `writes`, see [write throughput](../services/storage.md#write-throughput) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 | `gfxoff=0` | none | The AMD GPU driver keeps the graphics engine powered while idle; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, and serves no clients; see [its README](../drivers/amdgpu/README.md#current-behavior) |

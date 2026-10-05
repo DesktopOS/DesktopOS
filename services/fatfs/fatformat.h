@@ -37,7 +37,7 @@ public:
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
   base::Async<bool> space(Reader &reader, Space &into) override;
-  base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
+  base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
 
   base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
                              uint64_t offset, uint64_t length, uint64_t modified,

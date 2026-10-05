@@ -191,6 +191,11 @@ struct Volume::State {
   // If the volume is full, writes the file back and tries again once. A format may hold the blocks
   // its earlier allocations replaced until writeback settles the replacements; see
   // services/storage.md.
+  // Gives the kernel a run of a file's pages from a buffer. A page already present, which
+  // File.allocate supplies past a file's old end while a fill of the same page can be under way,
+  // is skipped rather than failing the run and leaving its other faulters waiting.
+  bool supplyPages(File &file, uint64_t offset, const Held &from, uint64_t at, uint64_t length);
+
   base::Async<bool> allocateUngranted(size_t index, uint64_t offset, uint64_t length);
 
   // The parts of a run that no grant covers.
@@ -1063,7 +1068,7 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
         break;
       }
 
-      auto where = co_await format->extent(*reader, file.inode, at);
+      auto where = co_await format->extent(*reader, file.inode, at, ExtentUse::kRead);
       if (!where.length) {
         break;
       }
@@ -1110,8 +1115,7 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   }
 
   if (ok) {
-    ok = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset,
-                                scratch.pages().handle(), 0, length) == SystemCallError::kSuccess;
+    ok = supplyPages(file, offset, scratch, 0, length);
   }
 
   if (!ok || !active) {
@@ -1127,6 +1131,24 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   }
 
   co_return;
+}
+
+bool Volume::State::supplyPages(File &file, uint64_t offset, const Held &from, uint64_t at,
+                                uint64_t length) {
+  auto supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset,
+                                         from.pages().handle(), at, length);
+  if (supplied != SystemCallError::kExists) {
+    return supplied == SystemCallError::kSuccess;
+  }
+
+  for (uint64_t done = 0; done < length; done += kPageSize) {
+    supplied = base::pagerSupplyPages(pager.handle(), file.pages.handle(), offset + done,
+                                      from.pages().handle(), at + done, kPageSize);
+    if ((supplied != SystemCallError::kSuccess) && (supplied != SystemCallError::kExists)) {
+      return false;
+    }
+  }
+  return true;
 }
 
 base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length) {
@@ -1196,7 +1218,16 @@ base::Async<bool> Volume::State::allocateUngranted(size_t index, uint64_t offset
 
       // Recorded before the kernel is told, so a flush racing the new writer finds it. Collecting
       // a clean page only costs checking its slot.
-      file.granted.push_back(run);
+      //
+      // A run continuing the last one extends it, as a file written from start to end does with
+      // every write. The list is searched on every grant, so one run per write would make writing
+      // a file quadratic in its number of writes.
+      if (!file.granted.empty() &&
+          (file.granted.back().offset + file.granted.back().length == run.offset)) {
+        file.granted.back().length += run.length;
+      } else {
+        file.granted.push_back(run);
+      }
     }
 
     if (allocated) {
@@ -1280,6 +1311,22 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offse
     co_return SystemCallError::kNoMemory;
   }
 
+  // Whole pages past the old end hold nothing yet, so they are supplied as zeroes rather than left
+  // to fault: otherwise each would cost a fill and then a write request, two round trips for a
+  // page this already knows the contents of. One that is present already is left as it is.
+  auto fresh = std::max(from, roundUp(before, kPageSize));
+  if (fresh < to) {
+    auto scratch = co_await reader->claim();
+    for (auto at = fresh; scratch && (at < to);) {
+      auto run = std::min<uint64_t>(to - at, reader->bufferSize());
+      memset(scratch.data(), 0, run);
+      if (!supplyPages(file, at, scratch, 0, run)) {
+        break;
+      }
+      at += run;
+    }
+  }
+
   // Cached pages become writable now, and their stores never ask. Pages that are not cached are
   // skipped and fault in as usual; the run recorded above lets their write requests through
   // without allocating again.
@@ -1331,7 +1378,7 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
     }
 
     for (uint64_t moved = 0; moved < bytes;) {
-      auto where = co_await format->extent(*reader, file.inode, from + moved);
+      auto where = co_await format->extent(*reader, file.inode, from + moved, ExtentUse::kWrite);
 
       // A format may stop at the file's last byte, but must cover every byte in the file for
       // which the pager granted a write.
@@ -1555,10 +1602,24 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
 
 base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   auto &file = *files[index];
+  auto before = file.size;
 
-  // Write everything back first: shrinking frees blocks, and a page collected afterwards would be
-  // written to blocks the file no longer owns.
-  if (!co_await writeBackLocked(index)) {
+  // Runs past the old or new end are no longer known to be allocated: a shorter file freed their
+  // blocks, and the page the old length ended in was allocated only up to that length, which on a
+  // format with blocks smaller than a page leaves the rest of it unbacked. Dropping them makes the
+  // next File.allocate over them ask the format. See File::Granted.
+  auto allocated = roundDown(std::min(before, size), kPageSize);
+  auto trimming =
+      std::any_of(file.granted.begin(), file.granted.end(), [allocated](const File::Granted &run) {
+        return run.offset + run.length > allocated;
+      });
+
+  // Write everything back first when shrinking, or when a run is about to be dropped: shrinking
+  // frees blocks, and a page collected afterwards would be written to blocks the file no longer
+  // owns, and a dropped run's dirty pages would never be collected. A file growing from a page
+  // boundary, as one written from start to end in page-sized writes does, needs neither, and
+  // writing it back on every write would make each one wait for the device.
+  if (((size < before) || trimming) && !co_await writeBackLocked(index)) {
     co_return false;
   }
 
@@ -1567,14 +1628,8 @@ base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
     co_return false;
   }
 
-  auto before = file.size;
   record(file, updated);
 
-  // Runs past the old or new end are no longer known to be allocated: a shorter file freed their
-  // blocks, and the page the old length ended in was allocated only up to that length, which on a
-  // format with blocks smaller than a page leaves the rest of it unbacked. Dropping them makes the
-  // next File.allocate over them ask the format. See File::Granted.
-  auto allocated = roundDown(std::min(before, size), kPageSize);
   std::vector<File::Granted> kept;
   for (const auto &run : file.granted) {
     if (run.offset < allocated) {

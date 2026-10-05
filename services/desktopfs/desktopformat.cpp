@@ -364,12 +364,12 @@ base::Async<bool> DesktopFormat::readBytes(Reader &reader, Inode number, Object 
   into.assign(object.blocks.size() * desktopfs::kBlockSize, 0);
   for (size_t index = 0; index < object.blocks.size(); ++index) {
     // A hole reads as the zeroes already in the buffer.
-    if (!object.blocks[index].block) {
+    const auto &pointer = contents(object, index);
+    if (!pointer.block) {
       continue;
     }
 
-    if (!co_await readBlock(reader, object.blocks[index],
-                            into.data() + index * desktopfs::kBlockSize)) {
+    if (!co_await readBlock(reader, pointer, into.data() + index * desktopfs::kBlockSize)) {
       co_return false;
     }
   }
@@ -643,6 +643,14 @@ void DesktopFormat::settle(Object &object, uint64_t index) {
     give(replaced->second.block);
     object.unsettled.erase(replaced);
   }
+  object.unwritten.erase(index);
+}
+
+const desktopfs::Pointer &DesktopFormat::contents(const Object &object, size_t index) {
+  if (!object.unwritten.empty() && object.unwritten.count(index)) {
+    return object.unsettled.at(index);
+  }
+  return object.blocks[index];
 }
 
 base::Async<bool> DesktopFormat::collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
@@ -939,7 +947,7 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
     }
 
     // A hole in a compressed stream means a lost piece, which is corruption: nothing writes one.
-    auto first = object.blocks[static_cast<size_t>(index)].block;
+    auto first = contents(object, static_cast<size_t>(index)).block;
     if (!first) {
       co_return false;
     }
@@ -950,7 +958,7 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
     uint64_t run = 1;
     auto covered = desktopfs::kBlockSize - (at % desktopfs::kBlockSize);
     while ((run < perRead) && (covered < length) && (index + run < object.blocks.size()) &&
-           (object.blocks[static_cast<size_t>(index + run)].block == first + run)) {
+           (contents(object, static_cast<size_t>(index + run)).block == first + run)) {
       ++run;
       covered += desktopfs::kBlockSize;
     }
@@ -965,7 +973,7 @@ base::Async<bool> DesktopFormat::readStream(Reader &reader, Inode number, Object
     for (uint64_t which = 0; which < run; ++which) {
       auto *bytes = held.data() + which * desktopfs::kBlockSize;
       if (desktopfs::checksum(bytes, desktopfs::kBlockSize) !=
-          object.blocks[static_cast<size_t>(index + which)].hash) {
+          contents(object, static_cast<size_t>(index + which)).hash) {
         desktop::base::logError(
             "Block %llu of the volume does not match the pointer that named it.",
             static_cast<unsigned long long>(first + which));
@@ -1207,41 +1215,48 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
     }
 
     auto had = object->blocks[static_cast<size_t>(index)];
+    auto settled = !object->unsettled.count(index);
+    auto unwritten = object->unwritten.count(index) != 0;
 
-    // The heart of copy-on-write, and why it copies rather than taking a fresh block: a page
-    // granted here may never come back dirty (it may be reclaimed, or written and collected by an
-    // earlier flush), and a new zero-filled block would lose the file's existing contents. A block
-    // that was a hole is zeroed instead, since that is what a hole reads as.
-    auto held2 = co_await reader.claim();
-    if (!held2) {
-      untake(where);
-      co_return false;
-    }
+    // A fresh block rather than writing in place, since the block may be in a durable checkpoint.
+    //
+    // Its contents are the file's existing bytes, since a page granted here may never come back
+    // dirty: it may be reclaimed, or written and collected by an earlier flush. Usually the new
+    // block is left unwritten and reads go to the one it replaces, which stays held until the new
+    // one settles, so nothing is copied. The exception is a replacement already written but not
+    // settled: it is the only copy of what was written to it, and it is about to be freed, so its
+    // contents are copied. A hole needs nothing, since it reads as zeroes.
+    if (settled || unwritten) {
+      object->blocks[static_cast<size_t>(index)] = {where, 0};
+      object->unwritten.insert(index);
+    } else {
+      auto copy = co_await reader.claim();
+      if (!copy) {
+        untake(where);
+        co_return false;
+      }
 
-    if (had.block) {
       auto source = co_await reader.read(deviceBlock(had.block), perBlock_);
       if (!source) {
         untake(where);
         co_return false;
       }
 
-      memcpy(held2.data(), source.data(), desktopfs::kBlockSize);
+      memcpy(copy.data(), source.data(), desktopfs::kBlockSize);
+      if (!co_await reader.write(deviceBlock(where), perBlock_, copy)) {
+        untake(where);
+        co_return false;
+      }
+
+      object->blocks[static_cast<size_t>(index)] = {
+          where, desktopfs::checksum(copy.data(), desktopfs::kBlockSize)};
+    }
+
+    // The block replaced keeps being published until the new one settles. A replacement that had
+    // not settled was never published, so nothing still needs it.
+    if (settled) {
+      object->unsettled.emplace(index, had);
     } else {
-      memset(held2.data(), 0, desktopfs::kBlockSize);
-    }
-
-    if (!co_await reader.write(deviceBlock(where), perBlock_, held2)) {
-      untake(where);
-      co_return false;
-    }
-
-    object->blocks[static_cast<size_t>(index)] = {
-        where, desktopfs::checksum(held2.data(), desktopfs::kBlockSize)};
-
-    // The block replaced keeps being published until the copy settles, since the copy is about to
-    // be granted for writing in place. A replacement that had not settled was never published, so
-    // nothing still needs it.
-    if (!object->unsettled.try_emplace(index, had).second) {
       give(had.block);
     }
   }
@@ -1274,6 +1289,9 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
 
     auto &pointer = object->blocks[static_cast<size_t>(index)];
     auto hash = desktopfs::checksum(bytes + done, desktopfs::kBlockSize);
+
+    // The block holds the file's bytes now, so reads come to it.
+    object->unwritten.erase(index);
 
     // A settled block may already be in a durable checkpoint, which a write in place would leave
     // naming different contents. Only a library bug writes one, and rewriting identical bytes, as a
@@ -1334,7 +1352,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
   auto tail = static_cast<size_t>(size % desktopfs::kBlockSize);
   desktopfs::Pointer cleared;
   if (tail && (wanted <= object->blocks.size()) &&
-      object->blocks[static_cast<size_t>(wanted) - 1].block) {
+      contents(*object, static_cast<size_t>(wanted) - 1).block) {
     // Before claiming a buffer, since a commit made while obtaining it claims one too.
     auto where = co_await obtain(reader, object, false);
     if (!where) {
@@ -1348,7 +1366,7 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
     }
 
     auto source = co_await reader.read(
-        deviceBlock(object->blocks[static_cast<size_t>(wanted) - 1].block), perBlock_);
+        deviceBlock(contents(*object, static_cast<size_t>(wanted) - 1).block), perBlock_);
     if (!source) {
       untake(where);
       co_return false;
@@ -1522,6 +1540,7 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
 
   object->blocks.clear();
   object->unsettled.clear();
+  object->unwritten.clear();
   object->header = desktopfs::ObjectHeader{};
   object->loaded = true;
   object->dirty = true;
@@ -2297,7 +2316,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   co_return true;
 }
 
-base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset) {
+base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset,
+                                          ExtentUse use) {
   Extent answer;
 
   auto *object = co_await objectAt(reader, file);
@@ -2333,7 +2353,13 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
     co_return answer;
   }
 
-  auto first = (*pointers)[slot].block;
+  // Only a loaded object has unwritten blocks, and only a read is sent elsewhere for them.
+  auto reading = object->loaded && (use == ExtentUse::kRead) && !object->unwritten.empty();
+  auto blockAt = [&](size_t at) {
+    return reading ? contents(*object, at).block : (*pointers)[at].block;
+  };
+
+  auto first = blockAt(slot);
 
   // As far as the run extends: consecutive blocks, or consecutive holes. Either is a run the caller
   // can handle in one step, and reporting one block at a time would be the slow read path this
@@ -2341,7 +2367,7 @@ base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t o
   auto blocks = uint64_t{1};
   auto limit = header.blocks() - index;
   while ((blocks < limit) && (slot + blocks < pointers->size())) {
-    auto next = (*pointers)[slot + blocks].block;
+    auto next = blockAt(slot + blocks);
     if (first ? (next != first + blocks) : (next != 0)) {
       break;
     }

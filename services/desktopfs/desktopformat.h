@@ -13,6 +13,7 @@
 #include <stdint.h>
 #include <string>
 #include <unordered_map>
+#include <unordered_set>
 #include <vector>
 
 namespace desktop::filesystem {
@@ -47,7 +48,7 @@ public:
   bool readOnly() const override { return superblock_.sealed(); }
 
   base::Async<bool> list(Reader &reader, Inode directory, std::vector<Entry> &into) override;
-  base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) override;
+  base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
   base::Async<bool> readLink(Reader &reader, Inode link, std::string &into) override;
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
@@ -89,6 +90,12 @@ private:
     // written in place, so publishing it would let a later write change a block a durable
     // checkpoint names. The replaced block is held until wrote() reports the replacement settled.
     std::unordered_map<uint64_t, desktopfs::Pointer> unsettled;
+
+    // Indices whose block allocate() took but nothing has written yet. The block holds whatever
+    // the volume last put there, so the file's bytes are still those of the pointer it replaced,
+    // which `unsettled` holds: every index here is there too. Reads go to that pointer, and
+    // writeback to the new block. See contents().
+    std::unordered_set<uint64_t> unwritten;
 
     // For a compressed object: each chunk's stored length, and where the first begins. Read once,
     // since every fetch needs it.
@@ -203,6 +210,10 @@ private:
   // Frees the block an unsettled replacement at `index` replaced, if there is one, for a change
   // that stops publishing it: the replacement is going, or the format wrote its successor itself.
   void settle(Object &object, uint64_t index);
+
+  // The pointer to read an object's block at `index` from: the block, or, while it is unwritten,
+  // the one it replaced. For a loaded object, and an index inside its block list.
+  static const desktopfs::Pointer &contents(const Object &object, size_t index);
 
   // Every block a walk of an object's tree touched, so a replaced tree can be freed along with its
   // data.

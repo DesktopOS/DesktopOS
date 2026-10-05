@@ -4927,6 +4927,20 @@ static std::string bootOption(const char *name, const char *fallback) {
   return desktop::base::commandLineOption(name).value_or(fallback);
 }
 
+// Whether measure= on the boot command line names this benchmark among its comma-separated ones.
+static bool measuring(std::string_view benchmark) {
+  auto names = bootOption("measure", "");
+  for (size_t start = 0; start <= names.size();) {
+    auto end = names.find(',', start);
+    end = (end == std::string::npos) ? names.size() : end;
+    if (std::string_view(names).substr(start, end - start) == benchmark) {
+      return true;
+    }
+    start = end + 1;
+  }
+  return false;
+}
+
 // Exercises redirection: a program's output going where its parent chose rather than to the
 // console.
 static int useRedirection() {
@@ -8863,6 +8877,53 @@ static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
   // run() blocks in portWait until told to stop, so a coroutine that merely finishes would leave
   // the loop waiting for a packet that never comes.
   executor.stop();
+}
+
+static int commitFile(const std::string &path);
+
+// Writes a new 32 MB file on the user volume in writes of 4 KB, 64 KB and 1 MB, and logs how long
+// each took to write, to close (which writes the file back) and to commit. See
+// services/storage.md, Write throughput.
+static int measureWrites() {
+  constexpr size_t kLength = 32 * 1024 * 1024;
+  const std::string path = "/Home/measure-writes";
+  int failures = 0;
+  for (size_t chunk : {size_t(4096), size_t(65536), size_t(1024 * 1024)}) {
+    unlink(path.c_str());
+    std::vector<unsigned char> buffer(chunk, 0x5a);
+    auto start = nowMicroseconds();
+    auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (descriptor < 0) {
+      desktop::base::logError("Measuring writes: open said errno %d.", errno);
+      return failures + 1;
+    }
+    size_t done = 0;
+    while (done < kLength) {
+      if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
+        desktop::base::logError("Measuring writes: write said errno %d.", errno);
+        ++failures;
+        break;
+      }
+      done += chunk;
+    }
+    auto written = nowMicroseconds();
+    failures += close(descriptor) != 0;
+    auto closed = nowMicroseconds();
+    failures += commitFile(path) != 0;
+    auto committed = nowMicroseconds();
+    auto rate = [&](uint64_t from, uint64_t to) {
+      return static_cast<unsigned long long>(to > from ? (done >> 10) * 1000000 / (to - from) : 0);
+    };
+    desktop::base::logInfo("Measuring writes: %zu MB in %zu-byte writes: writing %llu ms, closing "
+                           "%llu ms, committing %llu ms; %llu KB/s writing, %llu KB/s overall.",
+                           done >> 20, chunk,
+                           static_cast<unsigned long long>((written - start) / 1000),
+                           static_cast<unsigned long long>((closed - written) / 1000),
+                           static_cast<unsigned long long>((committed - closed) / 1000),
+                           rate(start, written), rate(start, committed));
+  }
+  failures += unlink(path.c_str()) != 0;
+  return failures;
 }
 
 static int benchmarkLaunch() {
@@ -19801,6 +19862,13 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
+  // Benchmarks rather than checks, so only when asked.
+  if (measuring("writes")) {
+    if (auto result = runTest("measureWrites", measureWrites)) {
+      return result;
+    }
+  }
+
   // tools/run.py --install boots twice: once to install, and once from what was installed.
   auto install = bootOption("installtest", "");
   if (install == "write") {
@@ -20238,8 +20306,7 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  // A benchmark rather than a check, and one of the slower parts of the suite, so only when asked.
-  if (bootOption("measure", "") == "composition") {
+  if (measuring("composition")) {
     if (auto result = runTest("measureComposition", measureComposition)) {
       return result;
     }

@@ -75,6 +75,11 @@ struct Extent {
   uint64_t length = 0;
 };
 
+// What an extent is asked for. They differ for a format that, like desktopfs, allocates a block
+// before anything is written to it: until writeback writes it, the file's bytes are still where
+// they were before, and that is where a read must go.
+enum class ExtentUse { kRead, kWrite };
+
 class Reader;
 
 // One buffer from a volume's pool, held for the lifetime of this object.
@@ -258,9 +263,10 @@ public:
     co_return false;
   }
 
-  // Where the byte at `offset` of a file is stored. A zero length marks the end of the file, which
-  // ends the fetch loop.
-  virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset) = 0;
+  // Where the byte at `offset` of a file is stored, to read it, or where writeback is to write it.
+  // A zero length marks the end of the file, which ends the fetch loop.
+  virtual base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset,
+                                     ExtentUse use) = 0;
 
   // The bytes of a range of a file whose contents are not stored as-is on the volume.
   //

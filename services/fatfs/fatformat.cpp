@@ -192,7 +192,9 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
   co_return true;
 }
 
-base::Async<Extent> FatFormat::extent(Reader &reader, Inode file, uint64_t offset) {
+base::Async<Extent> FatFormat::extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) {
+  // FAT writes a cluster where it reads it.
+  (void)use;
   auto chain = co_await chainOf(reader, file);
   if (!chain) {
     co_return Extent{};
