@@ -535,6 +535,9 @@ private:
   // reaching the new part means mapping again.
   int setLength(FileDescription &file, uint64_t length);
 
+  // Records a file's new length, remapping it if it grew past its mapping.
+  int remap(FileDescription &file, uint64_t size);
+
   // Writes back what was written through a file's pages.
   int flush(FileDescription &file);
 
@@ -1359,6 +1362,37 @@ base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flus
   co_return;
 }
 
+// Prepares a range of a file for a store through its mapping: grows the file to reach it and has
+// the volume allocate it, so a full volume fails here rather than as a fault in the store.
+base::Task allocateFile(base::Executor &executor, ChannelHandle channel, uint64_t offset,
+                        uint64_t length, uint64_t &size, int &error) {
+  error = EBADF;
+  if (!channel.isValid()) {
+    executor.stop();
+    co_return;
+  }
+
+  base::rpc::Client transport(executor, channel, rpc::File::kInterfaceId);
+  rpc::File::Client file(transport);
+  transport.start();
+
+  auto request = file.allocateRequest();
+  request.setOffset(offset);
+  request.setLength(length);
+
+  auto allocated = co_await request.send();
+  if (allocated.ok()) {
+    size = allocated.results().getSize();
+    error = 0;
+  } else {
+    error = (allocated.status() == SystemCallError::kAccess) ? EROFS : ENOSPC;
+  }
+
+  transport.stop();
+  executor.stop();
+  co_return;
+}
+
 // The parent of a normalized path (what ".." names), or the root itself. Textual, since normalize()
 // resolves ".." textually and this must match what a program reaches by walking the name.
 std::string parentOf(const std::string &path) {
@@ -1911,8 +1945,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
 int Files::write(int descriptor, const void *buffer, size_t count, long *transferred) {
   auto stream = streamOf(descriptor);
 
-  // A file: a memcpy into its pages, like reading in reverse. The first touch of each page faults,
-  // and the file system allocates space for the data before the store is allowed.
+  // A file: a memcpy into its pages, like reading in reverse, once the file system has allocated
+  // space for them.
   if (stream < 0) {
     auto *entry = find(descriptor);
     if (!entry) {
@@ -1943,12 +1977,21 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       return EFBIG;
     }
 
-    // Grow first: writing past the end makes the file longer, and the pages do not exist until it
-    // does.
-    if (end > file.size) {
-      if (auto error = setLength(file, end)) {
-        return error;
-      }
+    // Allocate first: the volume grows the file to reach the range, since its pages do not exist
+    // until it does, and allocates space for it. A full volume is reported here as ENOSPC. Storing
+    // without this would ask at the first touch of each page, and a refusal there is a fault that
+    // kills the process.
+    uint64_t size = 0;
+    auto error = EIO;
+    executor_.spawn(
+        allocateFile(executor_, file.channel.handle(), file.position, count, size, error));
+    executor_.run();
+    if (error) {
+      return error;
+    }
+
+    if (auto failed = remap(file, size)) {
+      return failed;
     }
 
     memcpy(const_cast<uint8_t *>(file.at) + file.position, buffer, count);
@@ -2461,6 +2504,10 @@ int Files::setLength(FileDescription &file, uint64_t length) {
     return error;
   }
 
+  return remap(file, size);
+}
+
+int Files::remap(FileDescription &file, uint64_t size) {
   file.size = size;
 
   // A mapping keeps its window, so a file that grew past it must be remapped. The old mapping goes

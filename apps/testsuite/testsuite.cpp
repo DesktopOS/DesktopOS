@@ -16490,6 +16490,63 @@ static uint64_t freeBytes(const std::string &path) {
   return static_cast<uint64_t>(space.f_bavail) * space.f_frsize;
 }
 
+// Writes to a new file on a nearly full volume until write() fails, which must be with ENOSPC
+// rather than a fault in the store that needed the space. That the process is still running
+// afterwards is part of the test.
+static int writeUntilFull(const std::string &path, const char *label) {
+  constexpr size_t kChunk = 64 * 1024;
+
+  auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+  if (descriptor < 0) {
+    debugf("  %s: open said errno %d.\n", label, errno);
+    return 1;
+  }
+
+  // Bounded by what was free, with room to spare, so a volume that never says it is full ends the
+  // loop rather than hanging the suite.
+  auto limit = freeBytes(path.substr(0, path.rfind('/'))) + 16 * kChunk;
+  std::vector<unsigned char> buffer(kChunk, 0x5a);
+  uint64_t written = 0;
+  auto error = 0;
+  auto failures = 0;
+  while (written <= limit) {
+    auto moved = write(descriptor, buffer.data(), buffer.size());
+    if (moved < 0) {
+      error = errno;
+      break;
+    }
+    if (moved != static_cast<ssize_t>(buffer.size())) {
+      debugf("  %s: a write moved %zd bytes.\n", label, moved);
+      ++failures;
+      break;
+    }
+    written += kChunk;
+  }
+
+  if (error != ENOSPC) {
+    debugf("  %s: after %llu bytes, write said errno %d.\n", label,
+           static_cast<unsigned long long>(written), error);
+    ++failures;
+  }
+
+  // The refused write left the length where the last accepted one put it.
+  struct stat described = {};
+  if (fstat(descriptor, &described) || (static_cast<uint64_t>(described.st_size) != written)) {
+    debugf("  %s: the file is %lld bytes long, not %llu.\n", label,
+           static_cast<long long>(described.st_size), static_cast<unsigned long long>(written));
+    ++failures;
+  }
+
+  // What was accepted reaches the volume, in the space it was allocated.
+  if (close(descriptor)) {
+    debugf("  %s: close said errno %d.\n", label, errno);
+    ++failures;
+  }
+
+  failures += unlink(path.c_str()) != 0;
+  return failures;
+}
+
 // Overwriting a file on a volume with less free space than the file holds. The new contents fit
 // only in the blocks the truncation freed, which a commit has to release first.
 static int overwriteOnAFullVolume(const char *label) {
@@ -16500,6 +16557,7 @@ static int overwriteOnAFullVolume(const char *label) {
 
   unlink(target.c_str());
   unlink(filler.c_str());
+  unlink((directory + "/overflow").c_str());
   rmdir(directory.c_str());
   if (mkdir(directory.c_str(), 0755)) {
     debugf("  %s: mkdir said errno %d.\n", label, errno);
@@ -16514,8 +16572,8 @@ static int overwriteOnAFullVolume(const char *label) {
   failures += commitFile(target) != 0;
 
   // Everything but half the file's size, less room for the filler's own trees: the committed one,
-  // and the next, which the volume keeps space for. A write past what fits faults rather than
-  // failing, so the fill must stop short of it.
+  // and the next, which the volume keeps space for. A write past what fits fails with ENOSPC, so
+  // the fill must stop short of it.
   auto free = freeBytes(directory);
   auto trees = 2 * free / 255;
   if (free <= kLength / 2 + trees) {
@@ -16545,6 +16603,9 @@ static int overwriteOnAFullVolume(const char *label) {
     failures += commitFile(target) != 0;
   }
 
+  // Then the rest of the volume.
+  failures += writeUntilFull(directory + "/overflow", label);
+
   failures += unlink(filler.c_str()) != 0;
   failures += unlink(target.c_str()) != 0;
   failures += rmdir(directory.c_str()) != 0;
@@ -16552,7 +16613,7 @@ static int overwriteOnAFullVolume(const char *label) {
 }
 
 static int overwritesOnAFullVolume() {
-  debugf("Overwriting a file on a nearly full volume:\n");
+  debugf("Overwriting a file on a nearly full volume, then filling it:\n");
 
   // With nothing kept, freed blocks are released by the next commit. With a snapshot, by a sweep.
   auto failures = resetSnapshots(nullptr);

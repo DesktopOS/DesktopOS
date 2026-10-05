@@ -212,4 +212,11 @@ interface File {
   # Sets and returns file length. kAccess means read-only; kNoMemory means no space.
   # After growth, remap to reach pages beyond the existing mapping's bounds.
   setSize @3 (size :UInt64) -> (size :UInt64);
+
+  # Prepares bytes [offset, offset + length) for a store through the mapping: grows the file to
+  # reach them, allocates their space, and grants writes to their cached pages. Returns the
+  # length, which may be more than offset + length but never less. kAccess means read-only;
+  # kNoMemory means no space, and leaves the length as it was. This is how write() reports a full
+  # volume before storing; a store the pager refuses faults instead.
+  allocate @4 (offset :UInt64, length :UInt64) -> (size :UInt64);
 }

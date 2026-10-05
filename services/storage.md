@@ -88,6 +88,17 @@ truncation those include the old contents' pages past the new end. They are
 refused, and fault again if the file grows over them. A page granted without a
 block would accept a write that writeback had nowhere to put.
 
+`write()` asks for space before it stores, through `File.allocate`, so a full
+volume is ENOSPC rather than a refused fault that kills the process. A store
+through `mmap` still asks at its first fault. The library remembers granted runs
+until writeback collects them or a length change drops them, and grants a page in
+one again without calling the format. That matters because the page `File.allocate`
+granted ahead may be reclaimed, or not yet read in, when the store reaches it:
+desktopfs's `allocate` copies a block on every call, so a second allocation would
+cost a copy and could fail on the volume the first one just filled. A commit
+between the two revokes nothing, which leaves the store writing in place into a
+block that commit published, as any clean page still granted across a commit does.
+
 At a flush point, the filesystem:
 
 1. Writes collected dirty data to its allocated blocks.

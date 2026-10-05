@@ -92,6 +92,11 @@ struct Volume::State {
 
     // Runs that may become dirty. Collecting a dirty page revokes its grant, so its next write asks
     // again. A clean page in the same run keeps its grant and stays here until it is written.
+    //
+    // A run here is also allocated, so a page in one is granted again without asking the format.
+    // That is what lets File.allocate grant ahead of a store: a page reclaimed or not yet read in
+    // before the store faults back to the pager, and allocating it a second time would cost a
+    // block copy and could fail on the volume the first allocation just filled.
     struct Granted {
       uint64_t offset = 0;
       uint64_t length = 0;
@@ -180,6 +185,14 @@ struct Volume::State {
   // proceed. A full volume is detected here, before the write happens.
   base::Task permit(size_t index, uint64_t offset, uint64_t length);
 
+  // Has the format allocate the pages of a page-aligned run inside the file that no grant covers,
+  // and records them as granted. The caller holds the file's write lock and tells the kernel.
+  base::Async<bool> allocateUngranted(File &file, uint64_t offset, uint64_t length);
+
+  // File.allocate: grows the file to reach the range, allocates it and grants its cached pages.
+  // Returns kNoMemory with the length unchanged if the volume is full.
+  base::Async<SystemCallError> prepare(size_t index, uint64_t offset, uint64_t length);
+
   // Writes back dirty granted pages while retaining clean grants for later writes.
   base::Async<bool> writeBack(size_t index);
   base::Async<bool> writeBackLocked(size_t index);
@@ -192,6 +205,11 @@ struct Volume::State {
 
   // Sets a file's length, growing its pages if needed.
   base::Async<bool> resize(size_t index, uint64_t size);
+  base::Async<bool> resizeLocked(size_t index, uint64_t size);
+
+  // Starts the flush timer on the first write rather than at mount, so a volume nothing writes to
+  // never wakes up.
+  void startFlushing();
 
   // Rereads a directory after a change so what is served next is current.
   base::Async<bool> refresh(Directory &directory);
@@ -725,6 +743,40 @@ public:
     co_return;
   }
 
+  base::rpc::Handled allocate(AllocateContext context) override {
+    if (!available(context)) {
+      co_return;
+    }
+    auto &file = *volume_.files[index_];
+    if (volume_.readOnly || file.readOnly) {
+      context.fail(SystemCallError::kAccess);
+      co_return;
+    }
+
+    auto offset = context.params().getOffset();
+    auto length = context.params().getLength();
+    if (offset + length < offset) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    auto before = file.size;
+    auto error = co_await volume_.prepare(index_, offset, length);
+    if (error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    // A grown file is a changed one. The bytes written next are reported when written back.
+    if (!file.stale && (file.size != before)) {
+      volume_.changed(file.parent, file.name, ::ChangeKind::CHANGED);
+    }
+
+    context.results().setSize(file.size);
+    context.reply();
+    co_return;
+  }
+
 private:
   template <typename Context> bool available(Context &context) const {
     if (volume_.active) {
@@ -1082,16 +1134,11 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   auto inside = std::min(offset + length, roundUp(file.size, kPageSize));
   auto granted = (inside > offset) ? inside - offset : 0;
 
+  // Allocate space for the data before the write is allowed. A full volume is reported here,
+  // failing the write at the instruction that made it, rather than losing the file's last page
+  // later.
   if (active && !readOnly && !file.readOnly && granted) {
-    // Allocate space for the data before the write is allowed. A full volume is reported here,
-    // failing the write at the instruction that made it, rather than losing the file's last page
-    // later.
-    Entry updated;
-    if (co_await format->allocate(*reader, file.parent, file.name, offset, granted, now(),
-                                  updated)) {
-      record(file, updated);
-      allowed = true;
-    }
+    allowed = co_await allocateUngranted(file, offset, granted);
   }
 
   if (!allowed) {
@@ -1114,17 +1161,6 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
     length = granted;
   }
 
-  // Record the grant before granting, so a flush racing the new writer finds it. Collecting a clean
-  // page only costs checking its slot.
-  file.granted.push_back(File::Granted{offset, length});
-
-  // Start the flush timer on the first write rather than at mount, so a volume nothing writes to
-  // never wakes up.
-  if (!flushing) {
-    flushing = true;
-    executor.spawn(flusher());
-  }
-
   if (base::pagerAllowWrites(pager.handle(), file.pages.handle(), offset, length) !=
       SystemCallError::kSuccess) {
     desktop::base::logError("Allowing a write of %llu bytes at %llu failed.",
@@ -1133,6 +1169,105 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   }
 
   co_return;
+}
+
+base::Async<bool> Volume::State::allocateUngranted(File &file, uint64_t offset, uint64_t length) {
+  // The runs overlapping this one, in order, so what they leave uncovered is the gaps between them.
+  std::vector<File::Granted> covering;
+  for (const auto &run : file.granted) {
+    if ((run.offset < offset + length) && (run.offset + run.length > offset)) {
+      covering.push_back(run);
+    }
+  }
+
+  std::sort(covering.begin(), covering.end(),
+            [](const File::Granted &left, const File::Granted &right) {
+              return left.offset < right.offset;
+            });
+
+  std::vector<File::Granted> missing;
+  auto at = offset;
+  for (const auto &run : covering) {
+    if (run.offset > at) {
+      missing.push_back(File::Granted{at, run.offset - at});
+    }
+    at = std::max(at, run.offset + run.length);
+  }
+  if (at < offset + length) {
+    missing.push_back(File::Granted{at, offset + length - at});
+  }
+
+  for (const auto &run : missing) {
+    Entry updated;
+    if (!co_await format->allocate(*reader, file.parent, file.name, run.offset, run.length, now(),
+                                   updated)) {
+      co_return false;
+    }
+
+    record(file, updated);
+
+    // Recorded before the kernel is told, so a flush racing the new writer finds it. Collecting a
+    // clean page only costs checking its slot.
+    file.granted.push_back(run);
+  }
+
+  startFlushing();
+  co_return true;
+}
+
+base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offset,
+                                                    uint64_t length) {
+  auto &file = *files[index];
+  auto held = co_await file.writeLock.lock();
+  if (!active) {
+    co_return SystemCallError::kCanceled;
+  }
+
+  auto before = file.size;
+  auto end = offset + length;
+  if ((end > file.size) && !co_await resizeLocked(index, end)) {
+    co_return SystemCallError::kNoMemory;
+  }
+
+  if (!length) {
+    co_return SystemCallError::kSuccess;
+  }
+
+  // Whole pages, since that is what a grant covers. The file now reaches the end of the range, so
+  // the last page is inside it.
+  auto from = roundDown(offset, kPageSize);
+  auto to = roundUp(end, kPageSize);
+  if (!co_await allocateUngranted(file, from, to - from)) {
+    desktop::base::logWarning("Writing %llu bytes at %llu of a file was refused.",
+                              static_cast<unsigned long long>(length),
+                              static_cast<unsigned long long>(offset));
+
+    // Nothing is written, so the file keeps the length it had. Blocks allocated before the one that
+    // failed stay with the file and its grants, as a refused fault leaves them.
+    if ((file.size != before) && !co_await resizeLocked(index, before)) {
+      desktop::base::logError("Restoring a file's length after a refused write failed.");
+    }
+    co_return SystemCallError::kNoMemory;
+  }
+
+  // Cached pages become writable now, and their stores never ask. Pages that are not cached are
+  // skipped and fault in as usual; the run recorded above lets their write requests through
+  // without allocating again.
+  if (base::pagerAllowWrites(pager.handle(), file.pages.handle(), from, to - from) !=
+      SystemCallError::kSuccess) {
+    desktop::base::logError("Allowing a write of %llu bytes at %llu failed.",
+                            static_cast<unsigned long long>(to - from),
+                            static_cast<unsigned long long>(from));
+  }
+
+  co_return SystemCallError::kSuccess;
+}
+
+void Volume::State::startFlushing() {
+  if (!flushing) {
+    flushing = true;
+    executor.spawn(flusher());
+  }
 }
 
 base::Async<bool> Volume::State::writeBack(size_t index) {
@@ -1357,8 +1492,12 @@ base::Task Volume::State::flusher() {
 }
 
 base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
+  auto held = co_await files[index]->writeLock.lock();
+  co_return co_await resizeLocked(index, size);
+}
+
+base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   auto &file = *files[index];
-  auto held = co_await file.writeLock.lock();
 
   // Write everything back first: shrinking frees blocks, and a page collected afterwards would be
   // written to blocks the file no longer owns.
@@ -1373,6 +1512,19 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
 
   auto before = file.size;
   record(file, updated);
+
+  // Runs past the old or new end are no longer known to be allocated: a shorter file freed their
+  // blocks, and the page the old length ended in was allocated only up to that length, which on a
+  // format with blocks smaller than a page leaves the rest of it unbacked. Dropping them makes the
+  // next File.allocate over them ask the format. See File::Granted.
+  auto allocated = roundDown(std::min(before, size), kPageSize);
+  std::vector<File::Granted> kept;
+  for (const auto &run : file.granted) {
+    if (run.offset < allocated) {
+      kept.push_back(File::Granted{run.offset, std::min(run.length, allocated - run.offset)});
+    }
+  }
+  file.granted = std::move(kept);
 
   // Discard what the file no longer contains. The pages know nothing about lengths, so a file
   // truncated and grown again would otherwise read back its old contents.
