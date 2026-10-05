@@ -528,6 +528,12 @@ it with each connection (`Provider.connect` in
 name or a name of its own choosing. Dialogs float over their parents and are not remembered,
 and the panel and overlays are placed as before.
 
+Application names and paths use the filesystem's [ASCII case-insensitive matching](../user-include/filesystem/name.h)
+for placement memory, float choices and other windows already open. Non-ASCII bytes compare
+unchanged. Spelling is preserved in the saved file; case variants share one entry. When loading
+a file with case variants, the last entry supplies the placement or float choice, and the next
+save writes a single entry for that application.
+
 When a window closes, its workspace remembers where it was for its application: the stack it
 was a tab of, which is kept and collapses if it is left empty, or the area it floated at. Only
 the last window of an application to close counts, and a stack no application goes back to
@@ -556,7 +562,7 @@ changed, and only when it would differ. A window still open counts as closed whe
 several of one application's, the one last focused in its workspace, or else the first in
 tree order, or else the floating one on top.
 
-The compositor reads the file once `/Home` appears, which can be after it starts, and writes
+The compositor reads the file once `/User` appears, which can be after it starts, and writes
 nothing before then, so a saved arrangement is never replaced by the empty one it starts with.
 Restored workspaces have every stack collapsed, so the screen is empty and no application is
 started; each window then opens where its application goes back to. Windows already open when
@@ -567,7 +573,7 @@ JSON, or does not describe workspaces is logged and replaced at the next save.
 another window opens, so the file holds what was on screen rather than the empty screen the
 closing programs leave, and does not wait on a delay the stop might not allow. The host tests
 check saving and restoring through JSON; the suite's `keepWorkspaces` checks that the file is
-written under `/Home` with a place for the suite named as the Loader names it.
+written under `/User` with a place for the suite named as the Loader names it.
 
 ## Input and current limits
 

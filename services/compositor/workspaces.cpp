@@ -254,7 +254,8 @@ Workspaces::Opened Workspaces::open(uint32_t window, std::string_view applicatio
 
   auto choice = choiceFor(application);
   auto another = std::ranges::any_of(applications_, [&](const auto &entry) {
-    return entry.first != window && entry.second == application && here.holds(entry.first);
+    return entry.first != window && filesystem::sameName(entry.second, application) &&
+           here.holds(entry.first);
   });
   if (auto found = here.remembered.find(application); !another && found != here.remembered.end()) {
     const auto &place = found->second;
@@ -328,7 +329,9 @@ void Workspaces::floated(uint32_t window, bool floats) {
   if (found == applications_.end()) {
     return;
   }
-  std::erase_if(choices_, [&](const auto &choice) { return choice.first == found->second; });
+  std::erase_if(choices_, [&](const auto &choice) {
+    return filesystem::sameName(choice.first, found->second);
+  });
   choices_.emplace_back(found->second, floats);
   if (choices_.size() > kMaximumChoices) {
     choices_.erase(choices_.begin());
@@ -337,7 +340,7 @@ void Workspaces::floated(uint32_t window, bool floats) {
 
 std::optional<bool> Workspaces::choiceFor(std::string_view application) const {
   for (const auto &[name, floats] : choices_) {
-    if (name == application) {
+    if (filesystem::sameName(name, application)) {
       return floats;
     }
   }
@@ -380,7 +383,9 @@ settings::Value Workspaces::save() const {
     std::vector<std::string_view> counted;
     for (auto window : windows) {
       auto application = applicationOf(window);
-      if (application.empty() || std::ranges::contains(counted, application)) {
+      if (application.empty() || std::ranges::any_of(counted, [&](auto name) {
+            return filesystem::sameName(name, application);
+          })) {
         continue;
       }
       counted.push_back(application);
@@ -501,6 +506,9 @@ bool Workspaces::restore(const settings::Value &saved, std::string &why) {
       if (!floats.isBoolean()) {
         return refuse("a float choice is not true or false");
       }
+      std::erase_if(choices, [&](const auto &choice) {
+        return filesystem::sameName(choice.first, application);
+      });
       choices.emplace_back(application, floats.asBoolean());
     }
   }

@@ -242,6 +242,119 @@ int main() {
           workspaces.open(6, "Editor", 5, middle) == Workspaces::Opened::kFloating);
   }
 
+  // Application names and paths match as filesystem names do, including while windows are open
+  // and when saving the focused window's place.
+  for (const auto &[name, variant] : std::vector<std::pair<std::string, std::string>>{
+           {"Console", "console"}, {"/User/Tools/Console", "/user/tools/console"}}) {
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    auto &here = workspaces.shown();
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Editor", 0, middle);
+    workspaces.open(2, name, 1, middle);
+    here.layout.split(2, desktop::compositor::Side::kRight);
+    auto right = here.layout.stack(2);
+    workspaces.forget(2);
+    workspaces.open(3, variant, 1, middle);
+    check("another spelling returns to the remembered stack", here.layout.stack(3) == right);
+    check("the Loader's spelling is preserved", workspaces.applicationOf(3) == variant);
+    workspaces.open(4, name, 1, middle);
+    auto left = here.layout.stack(1);
+    check("another spelling of an open application joins the focused stack",
+          here.layout.stack(4) == left);
+
+    here.focus = 3;
+    auto saved = workspaces.save();
+    const auto &places = *saved.find("workspaces")->asArray()[0].find("remembered");
+    check("saving open case variants uses only the focused window's place",
+          places.asObject().size() == 2 && places.find(name)->find("stack")->asInteger() == right);
+    workspaces.forget(4);
+    workspaces.forget(3);
+    check("closed case variants share one remembered place",
+          here.remembered.size() == 1 && here.remembered.find(variant)->second.stack == right);
+
+    workspaces.open(5, name, 1, middle);
+    here.layout.remove(5);
+    Rectangle floating{10, 20, 300, 200};
+    here.floating.add(5, floating);
+    workspaces.floated(5, true);
+    workspaces.forget(5);
+    check("another spelling shares the floating area",
+          workspaces.open(6, variant, 1, middle) == Workspaces::Opened::kReturned &&
+              here.floating.areaOf(6) == floating);
+    check("another spelling shares the float choice while one is open",
+          workspaces.open(7, variant, 1, middle) == Workspaces::Opened::kFloating);
+    here.floating.remove(7);
+    here.layout.add(7, 1);
+    workspaces.floated(7, false);
+    saved = workspaces.save();
+    check("a newer choice replaces the choice made under another spelling",
+          saved.find("floats")->asObject().size() == 1 &&
+              !saved.find("floats")->asObject()[0].second.asBoolean());
+    check("tiling through another spelling overrides floating",
+          workspaces.open(8, name, 1, middle) == Workspaces::Opened::kTiled);
+  }
+
+  // Saved case variants merge on restore, using the last entry and dropping unused stacks.
+  {
+    using desktop::settings::Value;
+    Workspaces workspaces;
+    workspaces.resize(1000, 800);
+    Rectangle middle{250, 200, 500, 400};
+    workspaces.open(1, "Console", 0, middle);
+    workspaces.open(2, "Editor", 1, middle);
+    workspaces.shown().layout.split(2, desktop::compositor::Side::kRight);
+    auto left = workspaces.shown().layout.stack(1);
+    auto right = workspaces.shown().layout.stack(2);
+    auto saved = workspaces.save();
+    saved.find("workspaces")
+        ->asArray()[0]
+        .set("remembered",
+             Value(Value::Object{{"Console", Value(Value::Object{{"stack", Value(left)}})},
+                                 {"console", Value(Value::Object{{"stack", Value(right)}})}}));
+    saved.set("floats", Value(Value::Object{{"Console", Value(true)}, {"console", Value(false)}}));
+
+    std::string text;
+    desktop::settings::Diagnostic error;
+    Value parsed;
+    check("case variants can be read from JSON",
+          desktop::settings::formatJson(saved, text, error) &&
+              desktop::settings::parseJson(text, parsed, error));
+    Workspaces restored;
+    restored.resize(1000, 800);
+    std::string why;
+    check("a file with case variants restores", restored.restore(parsed, why));
+    check("the last placement replaces the earlier one",
+          restored.shown().remembered.size() == 1 &&
+              restored.shown().remembered.find("CONSOLE")->second.stack == right);
+    check("the stack only the earlier variant kept is released",
+          restored.shown().layout.stacks() == std::vector<uint32_t>{right});
+    check("the last float choice applies to any spelling",
+          restored.open(3, "CONSOLE", 0, middle) == Workspaces::Opened::kTiled &&
+              restored.shown().layout.stack(3) == right);
+    auto merged = restored.save();
+    check("the next save contains one placement and one float choice",
+          merged.find("workspaces")->asArray()[0].find("remembered")->asObject().size() == 1 &&
+              merged.find("floats")->asObject().size() == 1);
+
+    Workspaces again;
+    again.resize(1000, 800);
+    check("the merged document restores", again.restore(merged, why));
+    check("and still matches another spelling",
+          again.open(4, "cOnSoLe", 0, middle) == Workspaces::Opened::kTiled &&
+              again.shown().layout.stack(4) == right);
+  }
+
+  // Non-ASCII bytes stay distinct, following the filesystem's matching rather than Unicode folding.
+  {
+    Workspaces workspaces;
+    workspaces.open(1, "Äpp", 0, {});
+    workspaces.open(2, "äpp", 1, {});
+    workspaces.forget(1);
+    workspaces.forget(2);
+    check("non-ASCII case variants remain distinct", workspaces.shown().remembered.size() == 2);
+  }
+
   // What is remembered is bounded, the stalest going first along with the stack it kept.
   {
     Workspaces workspaces;

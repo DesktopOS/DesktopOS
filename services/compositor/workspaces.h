@@ -8,7 +8,9 @@
 #pragma once
 #include "floating.h"
 #include "layout.h"
+#include <algorithm>
 #include <cstdint>
+#include <filesystem/name.h>
 #include <map>
 #include <optional>
 #include <settings/value.h>
@@ -18,6 +20,18 @@
 #include <vector>
 
 namespace desktop::compositor {
+
+// Application names and paths follow the filesystem's ASCII case-insensitive matching, while
+// keeping the spelling of the first name remembered.
+struct ApplicationLess {
+  using is_transparent = void;
+
+  bool operator()(std::string_view left, std::string_view right) const {
+    return std::lexicographical_compare(
+        left.begin(), left.end(), right.begin(), right.end(),
+        [](char a, char b) { return filesystem::foldName(a) < filesystem::foldName(b); });
+  }
+};
 
 // Where an application's next window in a workspace goes: into a stack, or floating where its last
 // one was.
@@ -47,7 +61,7 @@ struct Workspace {
   // Where each application that has closed a window here goes back to, by the name the Loader
   // gives it. Every stack named is kept in the layout, so it collapses rather than going when it
   // empties.
-  std::map<std::string, Remembered, std::less<>> remembered;
+  std::map<std::string, Remembered, ApplicationLess> remembered;
 
   bool holds(uint32_t window) const { return layout.holds(window) || floating.holds(window); }
 
@@ -175,7 +189,8 @@ public:
   // Replaces the workspaces with saved ones, and shows the one that was shown. Every stack starts
   // collapsed, so the screen is empty until windows open. Windows open now are placed again in the
   // workspace shown, tiled ones as open() would and floating ones where they are. False, changing
-  // nothing, with `why` set, for a value save() could not have made.
+  // nothing, with `why` set, for an invalid document. Case variants of an application are merged,
+  // with the last entry's placement or float choice used.
   bool restore(const settings::Value &saved, std::string &why);
 
   // Counts every change to the names, order or shown workspace, from 1, so a follower can wait
