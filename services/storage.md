@@ -96,8 +96,30 @@ one again without calling the format. That matters because the page `File.alloca
 granted ahead may be reclaimed, or not yet read in, when the store reaches it:
 desktopfs's `allocate` copies a block on every call, so a second allocation would
 cost a copy and could fail on the volume the first one just filled. A commit
-between the two revokes nothing, which leaves the store writing in place into a
-block that commit published, as any clean page still granted across a commit does.
+between the two revokes nothing, and needs to revoke nothing, as follows.
+
+**A commit publishes no block that a grant can still write in place.** A granted
+page is written back into the block `allocate` copied for it, in place, for as long
+as the grant lasts. So the copy is *unsettled*: commits keep publishing the pointer
+it replaced, and that block stays allocated, until the library reports the copy
+written with no grant left over its page (`settled` in `Format::wrote`, which the
+library calls once a transfer has completed). Collecting a dirty page ends its
+grant, so writing it back settles it. A page granted and never written stays
+unsettled, and its copy holds what the published block does. The map a commit
+writes leaves unsettled copies clear, since its checkpoint does not reference them.
+A volume stopped at any point therefore holds, in every block its latest checkpoint
+names, what that checkpoint hashed: a write not settled before that commit is lost,
+not torn. Truncation's cleared final block is settled when written, since the
+library drops the grant over the page holding the new end.
+
+The cost is space. An unsettled block keeps the block it replaced, and a page
+granted but never written keeps both for as long as its grant lasts. When
+allocation for a grant finds the volume full, the library writes the file back and
+tries once more. That settles the file's replacements, so the commit allocation
+makes can free the blocks they replaced. Another file's are freed only by that
+file's writeback. A writeback that fails does not grant its collected pages again:
+a store to one allocates a new block rather than writing into one that may have
+settled, and the retried transfer goes wherever the page's block is by then.
 
 At a flush point, the filesystem:
 

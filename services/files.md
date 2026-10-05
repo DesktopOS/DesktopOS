@@ -192,7 +192,9 @@ The filesystem retains grants for clean pages in a collected run: those pages ca
 still be written without another pager request, even after their dirty neighbors
 have been flushed.
 Writeback keeps a copy of a collected run if its block write fails, and retries that
-copy before newer writes to the same file. A failed `File.flush` reports the error;
+copy before newer writes to the same file. The collected pages are not granted
+again, so a store to one asks the format for a block first; see
+[storage.md](storage.md#transactions-and-free-space). A failed `File.flush` reports the error;
 the next flush or timer pass can retry it. Writeback, write grants and size changes
 on one file are serialized so a size change cannot free blocks under an outstanding
 writeback.

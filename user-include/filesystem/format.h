@@ -327,7 +327,7 @@ public:
     co_return false;
   }
 
-  // Reports data just written to a file, before it goes to the volume.
+  // Reports data written to a file, once the write to where extent() said has completed.
   //
   // Formats that record nothing about contents ignore this (the default, and what FAT does). A
   // format whose pointers carry checksums of their targets needs it: the library moves the bytes,
@@ -335,11 +335,15 @@ public:
   // format sees file contents, and it is informed rather than asked; it still does not decide where
   // or when the data is written.
   //
+  // `settled` says no write grant covers the range any longer, so nothing will be written to these
+  // blocks in place again: the next write to them is allocated first. A format that publishes
+  // blocks in commits publishes these only once settled; see services/storage.md.
+  //
   // `offset` is the data's position in the file, `bytes` is valid only for the call, and `length`
   // is a whole number of format blocks.
   virtual base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
-                                  uint64_t length) {
-    (void)reader, (void)file, (void)offset, (void)bytes, (void)length;
+                                  uint64_t length, bool settled) {
+    (void)reader, (void)file, (void)offset, (void)bytes, (void)length, (void)settled;
     co_return true;
   }
 

@@ -637,6 +637,14 @@ void DesktopFormat::release(const std::vector<desktopfs::Pointer> &blocks) {
   }
 }
 
+void DesktopFormat::settle(Object &object, uint64_t index) {
+  auto replaced = object.unsettled.find(index);
+  if (replaced != object.unsettled.end()) {
+    give(replaced->second.block);
+    object.unsettled.erase(replaced);
+  }
+}
+
 base::Async<bool> DesktopFormat::collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,
                                               std::vector<uint64_t> &into) {
   if (!header.levels || !header.root.block) {
@@ -1229,7 +1237,13 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
 
     object->blocks[static_cast<size_t>(index)] = {
         where, desktopfs::checksum(held2.data(), desktopfs::kBlockSize)};
-    give(had.block);
+
+    // The block replaced keeps being published until the copy settles, since the copy is about to
+    // be granted for writing in place. A replacement that had not settled was never published, so
+    // nothing still needs it.
+    if (!object->unsettled.try_emplace(index, had).second) {
+      give(had.block);
+    }
   }
 
   object->header.modified = modified;
@@ -1239,7 +1253,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
 }
 
 base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offset,
-                                       const uint8_t *bytes, uint64_t length) {
+                                       const uint8_t *bytes, uint64_t length, bool settled) {
   auto *object = co_await objectAt(reader, file);
   if (!object || !object->loaded) {
     co_return false;
@@ -1249,17 +1263,35 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
     co_return false;
   }
 
-  // The hash of the data about to be written, recorded against its target block. The library moves
-  // the bytes; this is the only place the format sees them, and without it the pointer would carry
-  // the hash of the block's previous contents.
+  // The hash of the data written, recorded against its block. The library moves the bytes; this is
+  // the only place the format sees them, and without it the pointer would carry the hash of the
+  // block's previous contents.
   for (uint64_t done = 0; done < length; done += desktopfs::kBlockSize) {
     auto index = (offset + done) / desktopfs::kBlockSize;
     if (index >= object->blocks.size()) {
       co_return false;
     }
 
-    object->blocks[static_cast<size_t>(index)].hash =
-        desktopfs::checksum(bytes + done, desktopfs::kBlockSize);
+    auto &pointer = object->blocks[static_cast<size_t>(index)];
+    auto hash = desktopfs::checksum(bytes + done, desktopfs::kBlockSize);
+
+    // A settled block may already be in a durable checkpoint, which a write in place would leave
+    // naming different contents. Only a library bug writes one, and rewriting identical bytes, as a
+    // retried transfer can, changes nothing.
+    auto replaced = object->unsettled.find(index);
+    if (replaced == object->unsettled.end()) {
+      if (hash != pointer.hash) {
+        desktop::base::logError("Block %llu of the volume was written in place after it settled.",
+                                static_cast<unsigned long long>(pointer.block));
+      }
+    } else if (settled) {
+      // The replacement is final, so commits publish it from now on, and the block it replaced is
+      // freed once one has.
+      give(replaced->second.block);
+      object->unsettled.erase(replaced);
+    }
+
+    pointer.hash = hash;
   }
 
   object->dirty = true;
@@ -1338,14 +1370,18 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
   if (wanted < object->blocks.size()) {
     for (auto index = wanted; index < object->blocks.size(); ++index) {
       give(object->blocks[static_cast<size_t>(index)].block);
+      settle(*object, index);
     }
   }
 
   object->blocks.resize(static_cast<size_t>(wanted));
 
+  // The cleared block is written here and settled: the library ends its grant on the page holding
+  // the new end, so nothing writes it in place.
   if (cleared.block) {
     give(object->blocks.back().block);
     object->blocks.back() = cleared;
+    settle(*object, wanted - 1);
   }
 
   object->header.size = size;
@@ -1480,7 +1516,12 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
     give(block);
   }
 
+  for (const auto &[index, replaced] : object->unsettled) {
+    give(replaced.block);
+  }
+
   object->blocks.clear();
+  object->unsettled.clear();
   object->header = desktopfs::ObjectHeader{};
   object->loaded = true;
   object->dirty = true;
@@ -1892,12 +1933,16 @@ base::Async<bool> DesktopFormat::sweep(Reader &reader) {
   }
 
   // Blocks an object holds that its committed tree does not. Normally all in taken_ too, unless
-  // taken before the commit before last.
+  // taken before the commit before last, which an unsettled replacement can be however long ago.
   for (const auto &[number, object] : objects_) {
-    if (object->dirty) {
+    if (object->dirty || !object->unsettled.empty()) {
       for (const auto &pointer : object->blocks) {
         keep(pointer.block);
       }
+    }
+
+    for (const auto &[index, replaced] : object->unsettled) {
+      keep(replaced.block);
     }
   }
 
@@ -1993,9 +2038,22 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     // walk.
     object.blocks.resize(static_cast<size_t>(object.header.blocks()));
 
+    // Unsettled blocks are published as they were before allocate replaced them.
+    const auto *publishing = &object.blocks;
+    std::vector<desktopfs::Pointer> substituted;
+    if (!object.unsettled.empty()) {
+      substituted = object.blocks;
+      for (const auto &[index, replaced] : object.unsettled) {
+        if (index < substituted.size()) {
+          substituted[static_cast<size_t>(index)] = replaced;
+        }
+      }
+      publishing = &substituted;
+    }
+
     uint32_t levels = 0;
     desktopfs::Pointer root;
-    if (!co_await buildTree(reader, object.blocks, levels, root)) {
+    if (!co_await buildTree(reader, *publishing, levels, root)) {
       co_return false;
     }
 
@@ -2086,6 +2144,19 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   memcpy(mapImage.data(), freeMap_.data(), static_cast<size_t>(mapBytes));
   for (auto block : pendingFree_) {
     mapImage[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+  }
+
+  // Unsettled replacements too. They stay in use here, but the checkpoint does not reference them,
+  // so a volume stopped before they settle has nothing using them.
+  for (const auto &[number, object] : objects_) {
+    for (const auto &[index, replaced] : object->unsettled) {
+      if (index < object->blocks.size()) {
+        auto block = object->blocks[static_cast<size_t>(index)].block;
+        if (block && (block != replaced.block)) {
+          mapImage[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+        }
+      }
+    }
   }
 
   std::vector<desktopfs::Pointer> mapPointers;

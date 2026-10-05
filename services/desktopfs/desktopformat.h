@@ -12,6 +12,7 @@
 #include <optional>
 #include <stdint.h>
 #include <string>
+#include <unordered_map>
 #include <vector>
 
 namespace desktop::filesystem {
@@ -64,7 +65,7 @@ public:
   base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
                            const std::string &to, Entry &into) override;
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
-                          uint64_t length) override;
+                          uint64_t length, bool settled) override;
   base::Async<bool> commit(Reader &reader) override;
   base::Async<bool> space(Reader &reader, Space &into) override;
 
@@ -82,6 +83,12 @@ private:
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
     bool dirty = false;
+
+    // Data blocks allocate() replaced whose replacements are not settled, by index, each with the
+    // pointer a commit publishes in place of the one in `blocks`. A replacement may still be
+    // written in place, so publishing it would let a later write change a block a durable
+    // checkpoint names. The replaced block is held until wrote() reports the replacement settled.
+    std::unordered_map<uint64_t, desktopfs::Pointer> unsettled;
 
     // For a compressed object: each chunk's stored length, and where the first begins. Read once,
     // since every fetch needs it.
@@ -192,6 +199,10 @@ private:
   // Frees an object's old blocks and forgets them, the second half of every change: copy-on-write
   // frees what it replaced only once the replacement is written.
   void release(const std::vector<desktopfs::Pointer> &blocks);
+
+  // Frees the block an unsettled replacement at `index` replaced, if there is one, for a change
+  // that stops publishing it: the replacement is going, or the format wrote its successor itself.
+  void settle(Object &object, uint64_t index);
 
   // Every block a walk of an object's tree touched, so a replaced tree can be freed along with its
   // data.

@@ -187,7 +187,14 @@ struct Volume::State {
 
   // Has the format allocate the pages of a page-aligned run inside the file that no grant covers,
   // and records them as granted. The caller holds the file's write lock and tells the kernel.
-  base::Async<bool> allocateUngranted(File &file, uint64_t offset, uint64_t length);
+  //
+  // If the volume is full, writes the file back and tries again once. A format may hold the blocks
+  // its earlier allocations replaced until writeback settles the replacements; see
+  // services/storage.md.
+  base::Async<bool> allocateUngranted(size_t index, uint64_t offset, uint64_t length);
+
+  // The parts of a run that no grant covers.
+  static std::vector<File::Granted> ungranted(const File &file, uint64_t offset, uint64_t length);
 
   // File.allocate: grows the file to reach the range, allocates it and grants its cached pages.
   // Returns kNoMemory with the length unchanged if the volume is full.
@@ -1138,7 +1145,7 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   // failing the write at the instruction that made it, rather than losing the file's last page
   // later.
   if (active && !readOnly && !file.readOnly && granted) {
-    allowed = co_await allocateUngranted(file, offset, granted);
+    allowed = co_await allocateUngranted(index, offset, granted);
   }
 
   if (!allowed) {
@@ -1171,7 +1178,45 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   co_return;
 }
 
-base::Async<bool> Volume::State::allocateUngranted(File &file, uint64_t offset, uint64_t length) {
+base::Async<bool> Volume::State::allocateUngranted(size_t index, uint64_t offset, uint64_t length) {
+  auto &file = *files[index];
+  for (auto attempt = 0;; ++attempt) {
+    auto missing = ungranted(file, offset, length);
+
+    auto allocated = true;
+    for (const auto &run : missing) {
+      Entry updated;
+      if (!co_await format->allocate(*reader, file.parent, file.name, run.offset, run.length, now(),
+                                     updated)) {
+        allocated = false;
+        break;
+      }
+
+      record(file, updated);
+
+      // Recorded before the kernel is told, so a flush racing the new writer finds it. Collecting
+      // a clean page only costs checking its slot.
+      file.granted.push_back(run);
+    }
+
+    if (allocated) {
+      break;
+    }
+
+    // Writing the file back settles what its earlier writes replaced, which the format can then
+    // free. Only once, and only if there is something to write.
+    if (attempt || (file.granted.empty() && file.pending.bytes.empty()) ||
+        !co_await writeBackLocked(index)) {
+      co_return false;
+    }
+  }
+
+  startFlushing();
+  co_return true;
+}
+
+std::vector<Volume::State::File::Granted>
+Volume::State::ungranted(const File &file, uint64_t offset, uint64_t length) {
   // The runs overlapping this one, in order, so what they leave uncovered is the gaps between them.
   std::vector<File::Granted> covering;
   for (const auto &run : file.granted) {
@@ -1197,22 +1242,7 @@ base::Async<bool> Volume::State::allocateUngranted(File &file, uint64_t offset, 
     missing.push_back(File::Granted{at, offset + length - at});
   }
 
-  for (const auto &run : missing) {
-    Entry updated;
-    if (!co_await format->allocate(*reader, file.parent, file.name, run.offset, run.length, now(),
-                                   updated)) {
-      co_return false;
-    }
-
-    record(file, updated);
-
-    // Recorded before the kernel is told, so a flush racing the new writer finds it. Collecting a
-    // clean page only costs checking its slot.
-    file.granted.push_back(run);
-  }
-
-  startFlushing();
-  co_return true;
+  return missing;
 }
 
 base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offset,
@@ -1237,7 +1267,7 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offse
   // the last page is inside it.
   auto from = roundDown(offset, kPageSize);
   auto to = roundUp(end, kPageSize);
-  if (!co_await allocateUngranted(file, from, to - from)) {
+  if (!co_await allocateUngranted(index, from, to - from)) {
     desktop::base::logWarning("Writing %llu bytes at %llu of a file was refused.",
                               static_cast<unsigned long long>(length),
                               static_cast<unsigned long long>(offset));
@@ -1321,13 +1351,26 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
         co_return false;
       }
 
-      // Formats whose pointers include a checksum see the exact bytes sent to the device.
       auto count = uint64_t{blocks} * blockSize;
-      if (!co_await format->wrote(*reader, file.inode, from + moved,
-                                  scratch.data() + page * kPageSize + moved, count) ||
-          !co_await reader->writeFrom(where.block, blocks, scratch.pages(),
+      if (!co_await reader->writeFrom(where.block, blocks, scratch.pages(),
                                       page * kPageSize + moved)) {
         co_return false;
+      }
+
+      // Formats whose pointers include a checksum see the exact bytes sent to the device, once
+      // they are there. A page a grant still covers is not settled: a retried transfer can write a
+      // page a store has since been granted again, and that store will be written in place.
+      for (uint64_t told = 0; told < count; told += kPageSize) {
+        auto offset = from + moved + told;
+        auto granted = std::any_of(
+            file.granted.begin(), file.granted.end(), [offset](const File::Granted &run) {
+              return (run.offset <= offset) && (offset < run.offset + run.length);
+            });
+        if (!co_await format->wrote(*reader, file.inode, offset,
+                                    scratch.data() + page * kPageSize + moved + told,
+                                    std::min<uint64_t>(kPageSize, count - told), !granted)) {
+          co_return false;
+        }
       }
       moved += count;
     }
@@ -1381,8 +1424,12 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   auto runs = std::move(file.granted);
   file.granted.clear();
 
-  for (const auto &run : runs) {
-    for (uint64_t done = 0; done < run.length;) {
+  // Where collection stopped if it failed: the run, and how far into it.
+  size_t which = 0;
+  uint64_t done = 0;
+  for (; which < runs.size(); ++which) {
+    const auto &run = runs[which];
+    for (done = 0; done < run.length;) {
       auto at = run.offset + done;
       if (at >= limit) {
         break;
@@ -1432,6 +1479,7 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
         file.pending.length = want;
         file.pending.dirty = dirty;
         file.pending.bytes.assign(scratch.data(), scratch.data() + want);
+        done += want;
         ok = false;
         break;
       }
@@ -1444,8 +1492,17 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
     }
   }
 
+  // What was not collected keeps its grant. What was is not granted again, even though its
+  // transfer failed: its pages are write-protected, and a store to one asks for a new block rather
+  // than writing in place into one the format may have settled. The retry writes the pending copy
+  // to wherever the page's block is by then.
   if (!ok) {
-    file.granted = std::move(runs);
+    const auto &run = runs[which];
+    if (done < run.length) {
+      file.granted.push_back(File::Granted{run.offset + done, run.length - done});
+    }
+    file.granted.insert(file.granted.end(), runs.begin() + static_cast<long>(which) + 1,
+                        runs.end());
     desktop::base::logError("Writing a file back to its volume failed.");
   }
 
