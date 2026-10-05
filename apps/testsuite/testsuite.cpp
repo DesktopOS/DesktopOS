@@ -8555,7 +8555,7 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
       desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-      desktop::SystemRights::kProcessorPower;
+      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock;
   auto expect = [&](const char *check, int64_t actual, int64_t expected) {
     if (actual != expected) {
       desktop::base::logError("useServices turn %d: %s returned %lld, expected %lld.", turn, check,
@@ -19227,6 +19227,7 @@ int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
+int useClock();
 
 static int finishSuite();
 
@@ -19650,6 +19651,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNameResolution", useNameResolution)) {
+    return result;
+  }
+
+  if (auto result = runTest("useClock", useClock)) {
     return result;
   }
 

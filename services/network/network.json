@@ -1,5 +1,6 @@
 {
   "program": "Network",
   "services": ["network"],
-  "start": "boot"
+  "start": "boot",
+  "system": ["clock"]
 }

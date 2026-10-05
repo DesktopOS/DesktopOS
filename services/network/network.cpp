@@ -5,6 +5,7 @@
  *   Network service
  *   Desktop Network Service
  **********************************************************/
+#include "clock.h"
 #include "interface.h"
 #include "resolver.h"
 #include "socket.h"
@@ -168,6 +169,9 @@ public:
 
   const std::vector<std::unique_ptr<Interface>> &all() const { return interfaces_; }
 
+  // The system.network settings, or null when they could not be read.
+  settings::Store *settings() const { return settings_.get(); }
+
   // Every interface's DNS servers, once each, the default interface's first, since that is where
   // traffic for the rest of the world leaves.
   std::vector<DnsServer> dnsServers() const {
@@ -330,8 +334,10 @@ private:
 // One caller's connection.
 class NetworkService : public rpc::Network::Service {
 public:
-  NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver)
-      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver) {}
+  NetworkService(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver,
+                 Clock &clock)
+      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver),
+        clock_(clock) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
     Active call(*this);
@@ -466,6 +472,32 @@ public:
     context.reply();
   }
 
+  base::rpc::Handled time(TimeContext context) override {
+    context.results().setEnabled(clock_.enabled());
+    auto servers = context.results().initServers(static_cast<unsigned>(clock_.servers().size()));
+    for (unsigned index = 0; index < servers.size(); ++index) {
+      servers.set(index, clock_.servers()[index].text);
+    }
+    context.results().setSynchronized(clock_.synchronized());
+    if (clock_.synchronized()) {
+      setSample(context.results().initLast(), clock_.last());
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled synchronize(SynchronizeContext context) override {
+    Active call(*this);
+    auto status = co_await clock_.synchronize();
+    if (status != SystemCallError::kSuccess) {
+      context.fail(status);
+      co_return;
+    }
+
+    setSample(context.results().initLast(), clock_.last());
+    context.reply();
+  }
+
   base::rpc::Handled socket(SocketContext context) override {
     Handed handed;
     auto status =
@@ -504,6 +536,16 @@ private:
     ~Active() { --service.active; }
     NetworkService &service;
   };
+
+  static void setSample(::Network::TimeSample::Builder builder, const Clock::Sample &sample) {
+    builder.setServer(sample.server.text);
+    setAddress(builder.initAddress(), sample.address);
+    builder.setPort(sample.server.port);
+    builder.setStratum(sample.stratum);
+    builder.setOffsetMicroseconds(sample.offset);
+    builder.setDelayMicroseconds(sample.delay);
+    builder.setWhenMicroseconds(sample.when);
+  }
 
   void describe(::Network::ConfigurationResults::Builder results) {
     results.setGeneration(stack_.generation());
@@ -650,20 +692,64 @@ private:
   Interfaces &interfaces_;
   Sockets &sockets_;
   Resolver &resolver_;
+  Clock &clock_;
   bool waiting_ = false;
 };
 
+// Applies the time settings to the clock now and whenever they change.
+void followTimeSettings(Interfaces &interfaces, Clock &clock) {
+  auto apply = [&interfaces, &clock] {
+    auto *settings = interfaces.settings();
+    auto enabled = true;
+    std::vector<TimeServer> servers;
+    if (const auto *value = settings ? settings->get("time.enabled") : nullptr;
+        value && value->isBoolean()) {
+      enabled = value->asBoolean();
+    }
+    if (const auto *value = settings ? settings->get("time.servers") : nullptr;
+        value && value->isArray()) {
+      for (const auto &server : value->asArray()) {
+        TimeServer parsed;
+        if (server.isString() && parseTimeServer(server.asString(), parsed)) {
+          servers.push_back(std::move(parsed));
+        } else {
+          base::logWarning(
+              "time.servers names a server that is not a host name or address, with or "
+              "without a port.");
+        }
+      }
+    }
+    clock.configure(enabled, std::move(servers));
+  };
+
+  apply();
+  if (auto *settings = interfaces.settings()) {
+    settings->subscribe("time", [apply](std::string_view, const settings::Value *,
+                                        const settings::Value *) { apply(); });
+  }
+}
+
+// Tells the clock about every change to the network's configuration.
+base::Task followNetwork(Stack &stack, Clock &clock) {
+  for (;;) {
+    co_await stack.changes();
+    clock.networkChanged();
+  }
+}
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver)
-      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver) {}
+  ProviderImplementation(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver,
+                         Clock &clock)
+      : stack_(stack), interfaces_(interfaces), sockets_(sockets), resolver_(resolver),
+        clock_(clock) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     std::erase_if(callers_, [](const auto &caller) {
       return caller->server->finished() && !caller->service.active;
     });
 
-    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_);
+    auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_);
     caller->channel = base::Channel{base::ChannelRef(context.paramHandles.client)};
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), caller->channel.handle(), caller->service);
@@ -677,8 +763,8 @@ public:
 
 private:
   struct Caller {
-    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver)
-        : service(stack, interfaces, sockets, resolver) {}
+    Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver, Clock &clock)
+        : service(stack, interfaces, sockets, resolver, clock) {}
     NetworkService service;
     base::Channel channel;
     std::unique_ptr<rpc::Network::Server> server;
@@ -688,6 +774,7 @@ private:
   Interfaces &interfaces_;
   Sockets &sockets_;
   Resolver &resolver_;
+  Clock &clock_;
   std::vector<std::unique_ptr<Caller>> callers_;
 };
 } // namespace
@@ -713,10 +800,14 @@ int main(int, char *[], char *[]) {
     network::Interfaces interfaces(stack);
     network::Sockets sockets(stack);
     network::Resolver resolver(stack, [&interfaces] { return interfaces.dnsServers(); });
-    network::ProviderImplementation provided(stack, interfaces, sockets, resolver);
+    network::Clock clock(stack, resolver);
+    network::followTimeSettings(interfaces, clock);
+    network::ProviderImplementation provided(stack, interfaces, sockets, resolver, clock);
     rpc::Provider::Server server(executor, provider, provided);
     server.start();
     executor.spawn(interfaces.follow());
+    executor.spawn(clock.run());
+    executor.spawn(network::followNetwork(stack, clock));
 
     executor.run();
   } catch (const std::exception &thrown) {

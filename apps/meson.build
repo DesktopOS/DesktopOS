@@ -202,6 +202,7 @@ program_sources += {
     'testsuite/audio.cpp',
     'testsuite/network.cpp',
     'testsuite/names.cpp',
+    'testsuite/clock.cpp',
     'testsuite/sockets.cpp',
     'testsuite/objects.cpp',
     'testsuite/events.cpp',

@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <atomic>
 #include <cstdint>
 #include <kernel/processor.h>
 
@@ -15,7 +16,8 @@
 // Unlike x86-64 there is nothing to calibrate: CNTFRQ_EL0 gives the frequency, and the divisor is
 // only kept to avoid reading the register for every division.
 namespace desktop::kernel {
-extern uint64_t RealtimeClockOffset;
+// Atomic because clockSet replaces it while other processors read it.
+extern std::atomic<uint64_t> RealtimeClockOffset;
 extern uint64_t CounterTicksInOneMicrosecond;
 
 // Starts the generic timer on the interrupt the devicetree specifies. The only timekeeping the

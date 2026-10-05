@@ -41,6 +41,10 @@ typedef bool (*IsrFunction)(void *context);
 
 uint64_t getMonotonicTicks();
 uint64_t getRealtimeClock();
+
+// Makes getRealtimeClock read `microseconds` since the epoch now and advance from there. Timers run
+// on the monotonic clock, so none fires earlier or later because of it.
+void setRealtimeClock(uint64_t microseconds);
 void installInterruptHandler(int irq, IsrFunction isr, void *context);
 
 // Removes a handler registration, identified as it was added. Nothing is left pointing at the

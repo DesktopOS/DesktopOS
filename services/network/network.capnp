@@ -136,6 +136,34 @@ interface Network {
 
   # The name an address's reverse (PTR) record gives, with resolve's failures.
   resolveAddress @5 (address :Address) -> (name :Text);
+
+  # An exchange with a time server that set the clock.
+  struct TimeSample {
+    # The server as the settings name it, such as "pool.ntp.org" or "192.0.2.1:1123".
+    server @0 :Text;
+    address @1 :Address;
+    port @2 :UInt16;
+    stratum @3 :UInt8;
+    # How far the clock was behind the server's; negative when it was ahead. Offsets under a
+    # millisecond are recorded but not applied.
+    offsetMicroseconds @4 :Int64;
+    # The round trip, less the time the server held the request.
+    delayMicroseconds @5 :Int64;
+    # When, in microseconds since the epoch on the corrected clock.
+    whenMicroseconds @6 :UInt64;
+  }
+
+  # Whether the service sets the clock and the servers it asks, as the settings last applied name
+  # them; whether it has set the clock since it started, and the last exchange that did.
+  time @6 ()
+    -> (enabled :Bool, servers :List(Text), synchronized :Bool, last :TimeSample);
+
+  # Asks the time servers in order now, once any round already asking has finished, and returns
+  # the exchange that set the clock. kNotReady when synchronization is off or no servers are named,
+  # kAccess when the service may not set the clock; otherwise a round that sets nothing fails as
+  # its last attempt did: kNotFound for a name that did not resolve or an address with no route,
+  # kTimedOut for a server that did not answer, kUnexpected for an unusable answer.
+  synchronize @7 () -> (last :TimeSample);
 }
 
 # One socket, from Network.socket or Socket.accept. Data never passes through these calls: it moves

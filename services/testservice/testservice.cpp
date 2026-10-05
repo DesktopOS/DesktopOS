@@ -15,6 +15,7 @@
 #include <base/process.h>
 #include <base/rpc/server.h>
 #include <base/system/system.h>
+#include <base/system/time.h>
 #include <ctime>
 #include <exception>
 #include <memory>
@@ -91,7 +92,7 @@ public:
     constexpr auto kGranted =
         desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
         desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-        desktop::SystemRights::kProcessorPower;
+        desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock;
     auto duplicate = desktop::base::handleDuplicate(system_, kGranted, &duplicateHandle);
     if (duplicate == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(duplicateHandle);
@@ -158,6 +159,18 @@ public:
         desktop::base::systemPerformanceStates(system_, 0, kTimeStampCounter, states, 2, 0)));
     context.results().setUnknown(static_cast<int64_t>(desktop::base::systemPerformanceStates(
         system_, 0xfffffff0, kTimeStampCounter, states, 2, 0)));
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled shiftClock(ShiftClockContext context) override {
+    timespec now{};
+    clock_gettime(CLOCK_REALTIME, &now);
+    auto target = now.tv_sec + context.params().getSeconds();
+    auto status = (target < 0) ? desktop::SystemCallError::kInvalid
+                               : desktop::base::clockSet(system_, static_cast<uint64_t>(target),
+                                                         static_cast<uint64_t>(now.tv_nsec));
+    context.results().setStatus(static_cast<int64_t>(status));
     context.reply();
     co_return;
   }
@@ -237,7 +250,7 @@ int main(int, char *argv[], char *[]) {
   constexpr auto kExpectedRights =
       desktop::SystemRights::kTransfer | desktop::SystemRights::kCreateContiguousPageset |
       desktop::SystemRights::kCreateInterrupt | desktop::SystemRights::kGrantIoPorts |
-      desktop::SystemRights::kProcessorPower;
+      desktop::SystemRights::kProcessorPower | desktop::SystemRights::kSetClock;
   if (!authority.handle.isValid() || (authority.type != desktop::ObjectType::kSystem) ||
       (static_cast<uint64_t>(authority.rights) != static_cast<uint64_t>(kExpectedRights))) {
     desktop::base::logError("Received the wrong System authority.");

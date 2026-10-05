@@ -72,5 +72,9 @@ settings_test = executable(
 test(
   'settings configuration',
   settings_test,
-  args: files('../ui/appearance.json', '../../services/compositor/display.json'),
+  args: files(
+    '../ui/appearance.json',
+    '../../services/compositor/display.json',
+    '../../services/network/settings.json',
+  ),
 )

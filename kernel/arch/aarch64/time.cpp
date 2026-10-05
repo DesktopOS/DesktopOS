@@ -27,7 +27,7 @@
 
 namespace desktop::kernel {
 
-uint64_t RealtimeClockOffset;
+std::atomic<uint64_t> RealtimeClockOffset;
 uint64_t CounterTicksInOneMicrosecond;
 
 // The timer queue is portable except for where the deadline is programmed. The same declarations as
@@ -192,7 +192,13 @@ bool timerIsr(void *) {
 
 uint64_t getMonotonicTicks() { return readCounter() / CounterTicksInOneMicrosecond; }
 
-uint64_t getRealtimeClock() { return getMonotonicTicks() + RealtimeClockOffset; }
+uint64_t getRealtimeClock() {
+  return getMonotonicTicks() + RealtimeClockOffset.load(std::memory_order_relaxed);
+}
+
+void setRealtimeClock(uint64_t microseconds) {
+  RealtimeClockOffset.store(microseconds - getMonotonicTicks(), std::memory_order_relaxed);
+}
 
 void stall(uint64_t microseconds) {
   auto start = getMonotonicTicks();

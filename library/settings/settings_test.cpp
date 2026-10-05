@@ -173,7 +173,9 @@ void registryTests() {
                   R"json({"type":"object","properties":{
                     "scale":{"type":"number","minimum":0.5,"maximum":4.0,"default":2.0},
                     "color":{"type":"object","properties":{
-                      "temperature":{"type":"integer","default":6500}}}}})json"),
+                      "temperature":{"type":"integer","default":6500}}},
+                    "night":{"type":"object","default":{},"properties":{
+                      "hours":{"type":"integer","default":8}}}}})json"),
         "could not seed the display schema");
   check(writeTree(roots.system + "/Apps/Example.json",
                   R"json({"type":"object","properties":{
@@ -198,6 +200,9 @@ void registryTests() {
   check(registry.get("system.display.scale")->asNumber() == 1.5, "the system layer did not win");
   check(registry.get("system.display.color.temperature")->asInteger() == 6500,
         "a nested schema default did not apply");
+  check(registry.get("system.display.night.hours") &&
+            registry.get("system.display.night.hours")->asInteger() == 8,
+        "a default object did not take its members' defaults");
   check(registry.get("apps.example.enabled")->asBoolean(), "an app default did not apply");
   check(registry.get("system.display.missing") == nullptr, "an undeclared key resolved");
   check(registry.get("nothing.here") == nullptr, "a key in no domain resolved");

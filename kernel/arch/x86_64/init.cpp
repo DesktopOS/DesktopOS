@@ -278,8 +278,7 @@ static void initializeRealtimeClock() {
   now.tm_year += 100;
   now.tm_mon -= 1;
 
-  // Microseconds, matching getMonotonicTicks, to which the offset is added.
-  RealtimeClockOffset = mktime(&now) * 1000000 - getMonotonicTicks();
+  setRealtimeClock(static_cast<uint64_t>(mktime(&now)) * 1000000);
   DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000000);
 }
 

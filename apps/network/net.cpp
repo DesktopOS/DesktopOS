@@ -17,6 +17,7 @@
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <ctime>
 #include <netdb.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -29,7 +30,8 @@
 
 // Shows what the network service has configured: each interface with its addresses, then routes and
 // DNS servers. `net ping` sends echo requests from the service, since there are no ICMP sockets for
-// a program to send its own, and `net lookup` asks the service's resolver. `net connect` is a plain
+// a program to send its own, and `net lookup` asks the service's resolver. `net time` shows how the
+// service last set the clock and can have it ask its time servers now. `net connect` is a plain
 // TCP client over the C library's sockets. See services/network.md.
 namespace {
 using namespace desktop;
@@ -39,12 +41,15 @@ int usage(int status) {
   fprintf(out, "usage: net\n");
   fprintf(out, "       net ping HOST [-c COUNT]\n");
   fprintf(out, "       net lookup HOST\n");
+  fprintf(out, "       net time [sync]\n");
   fprintf(out, "       net connect HOST PORT\n");
   fprintf(out, "  Without arguments, shows interfaces, addresses, routes and DNS servers.\n");
   fprintf(out, "  ping sends COUNT (default 4) echo requests to a host name or an IPv4 or IPv6\n");
   fprintf(out, "  address, one a second, and reports each reply's round trip.\n");
   fprintf(out, "  lookup shows a host name's addresses, or the name an address's reverse record\n");
   fprintf(out, "  gives.\n");
+  fprintf(out, "  time shows the time servers and the exchange that last set the clock; sync\n");
+  fprintf(out, "  asks the servers now.\n");
   fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
   fprintf(out, "  prints what comes back, until the other end closes.\n");
   return status;
@@ -86,6 +91,69 @@ const char *failure(SystemCallError status) {
   default:
     return "the lookup failed";
   }
+}
+
+// Why a time synchronization failed, in words.
+const char *timeFailure(SystemCallError status) {
+  switch (status) {
+  case SystemCallError::kNotReady:
+    return "setting the clock is off, or no time servers are configured";
+  case SystemCallError::kAccess:
+    return "the network service may not set the clock";
+  case SystemCallError::kNotFound:
+    return "no time server could be reached";
+  case SystemCallError::kTimedOut:
+    return "no time server answered";
+  case SystemCallError::kUnexpected:
+    return "the time servers' answers were unusable";
+  default:
+    return "synchronization failed";
+  }
+}
+
+void showSample(::Network::TimeSample::Reader sample) {
+  auto when = static_cast<time_t>(sample.getWhenMicroseconds() / 1'000'000);
+  tm parts{};
+  gmtime_r(&when, &parts);
+  char stamp[32];
+  strftime(stamp, sizeof(stamp), "%Y-%m-%d %H:%M:%S UTC", &parts);
+  printf("last set %s from %s (%s, stratum %u)\n", stamp, sample.getServer().cStr(),
+         text(sample.getAddress()).c_str(), sample.getStratum());
+  printf("  offset %+.3f s, delay %.3f s\n",
+         static_cast<double>(sample.getOffsetMicroseconds()) / 1e6,
+         static_cast<double>(sample.getDelayMicroseconds()) / 1e6);
+}
+
+base::Async<int> timeStatus(rpc::Network::Client &network, bool synchronizing) {
+  if (synchronizing) {
+    auto synchronized = co_await network.synchronizeRequest().send();
+    if (!synchronized.ok()) {
+      fprintf(stderr, "net: %s.\n", timeFailure(synchronized.status()));
+      co_return 1;
+    }
+    showSample(synchronized.results().getLast());
+    co_return 0;
+  }
+
+  auto answered = co_await network.timeRequest().send();
+  if (!answered.ok()) {
+    fprintf(stderr, "net: the time could not be read (%ld).\n",
+            static_cast<long>(answered.status()));
+    co_return 1;
+  }
+
+  auto results = answered.results();
+  printf("time servers%s:", results.getEnabled() ? "" : " (off)");
+  for (auto server : results.getServers()) {
+    printf(" %s", server.cStr());
+  }
+  printf("%s\n", results.getServers().size() ? "" : " none");
+  if (results.getSynchronized()) {
+    showSample(results.getLast());
+  } else {
+    printf("not yet set from a server\n");
+  }
+  co_return 0;
 }
 
 // An IPv4 or IPv6 address as the protocol carries it. False if `text` is neither.
@@ -369,10 +437,17 @@ int main(int argc, char *argv[], char *[]) {
   unsigned count = 4;
   auto pinging = argc > 1 && std::string_view(argv[1]) == "ping";
   auto looking = argc > 1 && std::string_view(argv[1]) == "lookup";
+  auto timing = argc > 1 && std::string_view(argv[1]) == "time";
+  auto synchronizing = false;
   if (argc > 1 && std::string_view(argv[1]) == "connect") {
     return argc == 4 ? connectTo(argv[2], argv[3]) : usage(1);
   }
-  if (looking) {
+  if (timing) {
+    synchronizing = argc == 3 && std::string_view(argv[2]) == "sync";
+    if (argc > 3 || (argc == 3 && !synchronizing)) {
+      return usage(1);
+    }
+  } else if (looking) {
     if (argc != 3) {
       return usage(1);
     }
@@ -425,6 +500,8 @@ int main(int argc, char *argv[], char *[]) {
       status = co_await ping(executor, network, target, count);
     } else if (looking) {
       status = co_await lookup(network, target);
+    } else if (timing) {
+      status = co_await timeStatus(network, synchronizing);
     } else {
       status = co_await describe(network);
     }

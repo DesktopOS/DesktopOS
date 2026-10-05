@@ -50,4 +50,8 @@ interface TestService {
   # kernel will not write (the time stamp counter), then a processor that does not exist. QEMU has
   # no _PSS, so nothing is ever installed here.
   performanceStates @5 () -> (invalidRegister :Int64, unknown :Int64);
+
+  # Moves the real-time clock by `seconds` with clockSet, for checking that the network service
+  # sets it back from a time server.
+  shiftClock @6 (seconds :Int64) -> (status :Int64);
 }

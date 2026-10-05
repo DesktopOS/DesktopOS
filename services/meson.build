@@ -564,6 +564,7 @@ program_sources += {
     'network/stack.cpp',
     'network/interface.cpp',
     'network/resolver.cpp',
+    'network/clock.cpp',
     'network/socket.cpp',
   ),
 }

@@ -20,7 +20,7 @@
 namespace desktop::kernel {
 
 static std::atomic<uint64_t> NextDueTime(-1);
-uint64_t RealtimeClockOffset;
+std::atomic<uint64_t> RealtimeClockOffset;
 // Boost's empty intrusive sets allocate nothing, but their constructors are not declared noexcept.
 MaxTimerQueue TimerQueueMax; // NOLINT(bugprone-throwing-static-initialization)
 MinTimerQueue TimerQueueMin; // NOLINT(bugprone-throwing-static-initialization)
@@ -122,7 +122,13 @@ static Dpc SetTimerDpc(setTimer);
 
 uint64_t getMonotonicTicks() { return __rdtsc() / TscCyclesInOneMicrosecond; }
 
-uint64_t getRealtimeClock() { return getMonotonicTicks() + RealtimeClockOffset; }
+uint64_t getRealtimeClock() {
+  return getMonotonicTicks() + RealtimeClockOffset.load(std::memory_order_relaxed);
+}
+
+void setRealtimeClock(uint64_t microseconds) {
+  RealtimeClockOffset.store(microseconds - getMonotonicTicks(), std::memory_order_relaxed);
+}
 
 void requestTimer(uint64_t microseconds) {
   for (;;) {

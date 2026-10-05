@@ -564,6 +564,42 @@ def start_dns_server() -> int:
     return server.getsockname()[1]
 
 
+def ntp_reply(query: bytes, refuse: bool) -> bytes | None:
+    """Answers one SNTP client request with this machine's clock, or with a refusal (a "kiss of death", stratum 0)
+    when `refuse` is set. None for anything that is not a client request."""
+    if len(query) < 48 or query[0] & 7 != 3:
+        return None
+    now = time.time() + 2208988800
+    stamp = struct.pack(">II", int(now), int((now % 1) * (1 << 32)))
+    version = (query[0] >> 3) & 7
+    header = struct.pack(
+        ">BBBbII4s", (version << 3) | 4, 0 if refuse else 2, query[2], -20, 0, 0, b"RATE" if refuse else b"TEST"
+    )
+    # Reference, originate (the request's transmit timestamp), receive, transmit.
+    return header + stamp + query[40:48] + stamp + stamp
+
+
+def start_ntp_server(refuse: bool = False) -> int:
+    """Serves SNTP over UDP on this machine's loopback for the suite's useClock, and returns the port: this machine's
+    time, or a refusal of every request when `refuse` is set.
+
+    The guest reaches it at 10.0.2.2, as it does the echo server. The thread is a daemon, so the server ends with this
+    program.
+    """
+    server = socket.socket(socket.AF_INET, socket.SOCK_DGRAM)
+    server.bind(("127.0.0.1", 0))
+
+    def serve() -> None:
+        while True:
+            query, sender = server.recvfrom(4096)
+            reply = ntp_reply(query, refuse)
+            if reply:
+                server.sendto(reply, sender)
+
+    threading.Thread(target=serve, daemon=True).start()
+    return server.getsockname()[1]
+
+
 def set_memory(command: list[str], size: str) -> None:
     """Replaces the build's configured RAM with `size`, for this run only.
 
@@ -1082,10 +1118,14 @@ def main() -> int:
         if arguments.audio:
             line = (line + " audiotest=required").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
-        # passing when a driver failed to bind. With a network, it also gets an echo server and a DNS server on this
-        # machine to reach.
+        # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server and two time
+        # servers on this machine to reach.
         if any(argument.startswith("virtio-net-") for argument in command):
-            line = (line + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}").strip()
+            line = (
+                line
+                + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}"
+                + f" netntp={start_ntp_server()} netntprefuse={start_ntp_server(refuse=True)}"
+            ).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()

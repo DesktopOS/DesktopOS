@@ -14,8 +14,10 @@ An RX helper image could use the same data/discovery contract if needed later.
 [clockGet](syscall/time.cpp) supports realtime and monotonic clocks, returning
 seconds and nanoseconds with microsecond granularity. Both ports compute
 monotonic time by dividing a hardware counter by an integer number of ticks per
-microsecond, and realtime by adding a boot-time offset:
-[x86_64](arch/x86_64/time.cpp), [aarch64](arch/aarch64/time.cpp).
+microsecond, and realtime by adding an offset, set at boot from the battery-backed
+clock and replaced by clockSet: [x86_64](arch/x86_64/time.cpp),
+[aarch64](arch/aarch64/time.cpp). Shared conversion data would have to carry that
+offset and follow its changes.
 
 The [mlibc sysdeps](../library/base/mlibc/sysdeps.cpp) call clockGet. This also
 serves libc's clock_gettime, gettimeofday and time through mlibc's clock

@@ -402,9 +402,12 @@ enum class SystemRights : uint64_t {
   // systemIdleStates.
   kProcessorPower = 1ull << 11,
 
+  // Setting the real-time clock, which every program's idea of the date follows. See clockSet.
+  kSetClock = 1ull << 12,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
       kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff |
-      kReadLog | kProcessorPower
+      kReadLog | kProcessorPower | kSetClock
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;

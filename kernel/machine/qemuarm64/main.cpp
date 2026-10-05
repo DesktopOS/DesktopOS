@@ -205,7 +205,7 @@ static void initializeRealtimeClock() {
   }
 
   auto seconds = *static_cast<volatile const uint32_t *>(deviceAddress(window.start));
-  RealtimeClockOffset = seconds * 1000000UL - getMonotonicTicks();
+  setRealtimeClock(seconds * 1000000UL);
   DbgPrintf("Real time clock reads %u seconds since the epoch", seconds);
 }
 

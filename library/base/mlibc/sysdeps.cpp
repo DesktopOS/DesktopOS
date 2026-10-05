@@ -11,6 +11,7 @@
 #include <base/log.h>
 #include <base/memory.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/readiness.h>
 #include <base/signal.h>
 #include <base/spawn.h>
@@ -1010,6 +1011,23 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   *secs = static_cast<time_t>(seconds);
   *nanos = static_cast<long>(nanoseconds);
   return 0;
+}
+
+// Only the real-time clock can be set, and only by a program whose manifest grants "clock".
+int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
+  if (clock != CLOCK_REALTIME) {
+    return EINVAL;
+  }
+  if (secs < 0 || nanos < 0) {
+    return EINVAL;
+  }
+
+  auto result = desktop::base::clockSet(desktop::base::systemHandle(), static_cast<uint64_t>(secs),
+                                        static_cast<uint64_t>(nanos));
+  if (result == SystemCallError::kAccess || result == SystemCallError::kBadFile) {
+    return EPERM;
+  }
+  return failed(result) ? errorOf(result) : 0;
 }
 
 // Retained creation mask for umask(). File creation does not apply POSIX mode bits.

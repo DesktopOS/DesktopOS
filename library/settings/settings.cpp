@@ -466,7 +466,9 @@ void applyDefaults(const Value &schema, Value &value) {
         const auto *child = value.find(entry.first);
         if (!child) {
           if (const auto *defaultValue = entry.second.find("default")) {
+            // A default object, such as {}, still takes its members' own defaults.
             value.set(entry.first, *defaultValue);
+            applyDefaults(entry.second, *value.find(entry.first));
           } else if (hasDefaults(entry.second)) {
             Value nested(Value::Object{});
             applyDefaults(entry.second, nested);

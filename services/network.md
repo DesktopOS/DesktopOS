@@ -6,7 +6,8 @@ later addition rather than a redesign. Phases 1 through 5 are implemented: the `
 device class and its drivers, including the laptop's wired Ethernet, described in
 [Ethernet devices](../drivers/ethernet.md), the network service, described in [The network service](#the-network-service), BSD
 sockets over it, described in [Sockets](#sockets), and host name lookups, described in
-[Name resolution](#name-resolution). Everything else here is proposed.
+[Name resolution](#name-resolution). Of phase 6, setting the clock is implemented, described
+in [The clock](#the-clock). Everything else here is proposed.
 
 ## Shape
 
@@ -17,7 +18,7 @@ applications (curl, ssh, python)
         | per-socket shared rings + readiness event (data)
         v
 network service                        lwIP, one executor thread
-  interfaces, routing, DHCP, SLAAC, ARP/ND, loopback, DNS resolver, SNTP
+  interfaces, routing, DHCP, SLAAC, ARP/ND, loopback, DNS resolver, SNTP client
         | Ethernet channel per device (control, Cap'n Proto)
         | driver-owned shared frame pools (data)
         v
@@ -88,8 +89,9 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   `sysctl net.*`.
 - **`net`** ([apps/network/net.cpp](../apps/network/net.cpp)) prints the
   configuration, `net ping HOST` sends echoes through the service,
-  `net lookup HOST` shows what the resolver answers for a name or an address, and
-  `net connect HOST PORT` is a TCP client over the C library's sockets: it sends
+  `net lookup HOST` shows what the resolver answers for a name or an address,
+  `net time` shows the time servers and the exchange that last set the clock (`net time sync`
+  asks them now), and `net connect HOST PORT` is a TCP client over the C library's sockets: it sends
   standard input, prints what comes back, half-closes at the end of input and
   exits when the other end closes. zsh cannot pipe a builtin into it, so input
   comes from an external command, such as `toybox printf`.
@@ -278,11 +280,52 @@ larger than 512 bytes, that a TTL is honored and a zero one is not, and reverse 
 both families. Lookups through QEMU's own forwarder at `10.0.2.3` depend on the host's
 connection to the internet, so they are a manual check.
 
+## The clock
+
+The kernel's real-time clock starts from the machine's battery-backed clock at boot (the
+CMOS clock on the PC, the PL031 on the virt board), and the network service sets it from
+SNTP servers (RFC 4330) once the network is up, then hourly.
+
+- **The kernel.** `clockSet` in [time.h](../common-include/base/system/time.h) replaces the
+  offset the real-time clock adds to the monotonic one, so timers, which all run on the
+  monotonic clock, are unaffected. It needs the `clock` manifest right
+  (`SystemRights::kSetClock`), which only the network service and the suite's test service
+  hold. The battery-backed clock is not written, so each boot starts from it again. The C
+  library's `clock_settime` and `settimeofday` call it for `CLOCK_REALTIME` and fail with
+  `EPERM` in a program without the right.
+- **The client.** [clock.cpp](network/clock.cpp) sends a version 4 client request whose
+  transmit timestamp is random rather than the time (RFC 9109's suggestion, so a forged reply
+  has to echo it), and accepts the first reply from that address and port that echoes it.
+  It rejects a server that says it is unsynchronized, a refusal (stratum 0) and stratum past
+  15. The offset is the usual `((T2 - T1) + (T3 - T4)) / 2`, with the arrival measured on the
+  monotonic clock. Offsets under a millisecond are recorded but not applied; anything larger
+  steps the clock at once. There is no slewing and no filtering over several samples.
+- **Servers.** `time.servers` in the `system.network` settings lists them in order, each a
+  host name or address with an optional port; the default is `pool.ntp.org`. Names go
+  through the service's own [resolver](#name-resolution), and up to four of a name's
+  addresses are asked, two seconds each, before the next server. `time.enabled` turns the
+  automatic rounds off. Servers that DHCP's option 42 names are not used.
+- **When.** A round starts when the network first has somewhere to send (an IPv4 address or
+  a global IPv6 address on the default interface), when the settings change, and when a
+  program calls `Network.synchronize`, which waits for a round started after the request.
+  After a success the next is an hour later; a failed round is retried after 64 seconds,
+  doubling up to an hour, and sooner when the network changes while the clock was never
+  set. `Network.time` reports the servers, whether the clock has been set and the exchange
+  that last set it.
+
+The suite's `useClock` ([apps/testsuite/clock.cpp](../apps/testsuite/clock.cpp)) checks that
+a program without the right cannot set the clock. With a network attached, `tools/run.py`
+serves SNTP on the host's loopback (`ntp_reply`), one server with the host's time
+(`netntp=`) and one refusing every request (`netntprefuse=`). The suite names the refusing
+server alone and expects the round to fail, then both and expects the clock set from the
+second; then the test service moves the clock back a day, and the next round must set it
+forward by that day to within five seconds of the time measured on the monotonic clock.
+
 ## Library choices
 
 | Need | Proposed | Why | Alternatives set aside |
 |---|---|---|---|
-| TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` (in use) | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND, loopback, SNTP. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
+| TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` (in use) | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND and loopback. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
 | TLS and crypto | OpenSSL 3 | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
 | HTTP | libcurl and the `curl` tool | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
@@ -296,16 +339,6 @@ service and our own socket protocol means it can be replaced without touching
 drivers or applications if measurements call for it. Its own sockets layer
 (`LWIP_SOCKET`) is not used: sockets are implemented in the client's libc over
 our protocol.
-
-## Prerequisites outside networking
-
-### Setting the wall clock
-
-The real-time clock comes only from the CMOS RTC on the PC and the PL031 on the
-virt board, read once at boot, and nothing can set it. TLS certificate validation
-needs a correct date. The network service will run SNTP (lwIP's `sntp` app) and
-needs a system call to set the real-time offset, guarded by a `System` right
-granted through its manifest. Writing the time back to the RTC is optional.
 
 ## Phases
 
@@ -372,7 +405,9 @@ later phases build on:
 
 ### 6. Time, TLS and HTTP
 
-- The clock system call and SNTP from the prerequisites.
+- The clock system call and SNTP (implemented; [The clock](#the-clock)). The service has its
+  own client rather than lwIP's `sntp` app, which needs lwIP's resolver for names and fixes
+  the port.
 - Ports: zlib, OpenSSL 3 (with `getentropy` from the
   [kernel generator](../kernel/random.md)), the CA bundle, libcurl and `curl`.
 - Python: `_socket`, `select`, `_ssl`, `_hashlib` and `zlib` modules, removing

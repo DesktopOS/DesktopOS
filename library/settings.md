@@ -92,7 +92,8 @@ schema defaults -> system TOML -> user TOML -> runtime overrides
 ```
 
 An absent member falls through to the next layer. Schema defaults are applied after merging, so a
-setting the system ships no file for still has the value its schema declares. A failed parse or
+setting the system ships no file for still has the value its schema declares. An object that takes
+its own default, such as `{}`, then takes its members' defaults too. A failed parse or
 validation leaves the active value tree and its notifications unchanged. `setMany` validates the
 complete candidate before changing anything, so a multi-field update is atomic in memory.
 

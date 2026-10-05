@@ -74,6 +74,11 @@ bool systemRight(std::string_view name, desktop::SystemRights &right) {
     return true;
   }
 
+  if (name == "clock") {
+    right = desktop::SystemRights::kSetClock;
+    return true;
+  }
+
   return false;
 }
 } // namespace
