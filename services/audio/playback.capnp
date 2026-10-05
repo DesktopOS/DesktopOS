@@ -7,7 +7,8 @@ using Rpc = import "/base/rpc/desktop.capnp";
 interface Audio {
   configure @0 (sampleRate :UInt32, channels :UInt32)
     -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64,
-        maxFrames :UInt32, queueBuffers :UInt32, outputRate :UInt32);
+        maxFrames :UInt32, queueBuffers :UInt32, outputRate :UInt32,
+        outputPeriodFrames :UInt32);
   acquire @1 () -> (buffer :UInt32, lease :UInt64, offset :UInt64, capacityFrames :UInt32);
   # Consumes the lease. Completion means the mixer has finished reading this input range;
   # private resampler history may still contribute to future output.

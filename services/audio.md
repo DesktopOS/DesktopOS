@@ -12,8 +12,9 @@ conversion and summation.
 
 `configure(sampleRate, channels)` accepts integer rates from 8,000 through 192,000
 Hz and one or two interleaved channels of signed 16-bit little-endian PCM. It
-returns a shared pageset, its byte size, `maxFrames`, `queueBuffers`, and the chosen
-`outputRate`. Map the pageset once with read/write permissions and write-back
+returns a shared pageset, its byte size, `maxFrames`, `queueBuffers`, the chosen
+`outputRate`, and `outputPeriodFrames` (the device period at that rate).
+Map the pageset once with read/write permissions and write-back
 caching. There are eight input buffers, each holding up to 1,024 frames, in a
 32 KiB pool. Use `acquire`'s offset and capacity rather than deriving their layout.
 The service bounds both connections and configured streams to 32.
@@ -30,6 +31,12 @@ memory; that history can contribute to output after submission completion.
 Completion does **not** mean the device has consumed its mixed output.
 
 Keep several submissions outstanding to provide input ahead of the mixer.
+Mixing consumes a whole output period at once: input lookahead must exceed
+`outputPeriodFrames * sampleRate / outputRate` input frames, with extra room
+for packet boundaries, rate-conversion history, and producer scheduling. A queue
+containing less than one period can underrun even if refills arrive promptly.
+Produce independently of rendering or other lengthy application work; short
+packets alone do not guarantee low latency or continuous playback.
 Submission order on a connection is playback order. Other streams have independent
 input queues. `discard` returns an acquired lease without playback. Tokens never
 repeat on a connection, including across configurations. A valid `submit` consumes

@@ -196,6 +196,7 @@ public:
       context.results().setMaxFrames(kFrames);
       context.results().setQueueBuffers(kBuffers);
       context.results().setOutputRate(audio.rate);
+      context.results().setOutputPeriodFrames(audio.frames);
       if (context.reply() == SystemCallError::kSuccess) {
         shared.release();
       } else {

@@ -391,6 +391,11 @@ base::Task exercise(base::Executor &executor, int &failures) {
     auto size = configured.results().getSize();
     auto frames = configured.results().getMaxFrames();
     auto count = configured.results().getQueueBuffers();
+    check(configured.results().getOutputRate() >= 8000 &&
+              configured.results().getOutputRate() <= 192000 &&
+              configured.results().getOutputPeriodFrames() > 0 &&
+              configured.results().getOutputPeriodFrames() <= 1024,
+          "invalid output mixing quantum");
     base::Pageset pages{base::PagesetRef(configured.handles.pages)};
     if (!size || size > uint64_t{1024} * 1024 || !frames || !count || count > 32) {
       check(false, "invalid pool metadata");
