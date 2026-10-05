@@ -93,7 +93,7 @@ process, collecting each once; group and any-child waits are unsupported.
 | `fork`, `exec`, `system`, `popen` | No corresponding process model/sysdeps; use supported `subprocess` operations |
 | `multiprocessing`, `concurrent` | Excluded from the archive; the latter includes `ThreadPoolExecutor` |
 | `preexec_fn`, sessions, process groups, user/group changes and child umask | Rejected by the subprocess adapter |
-| Networking modules | `_socket` and `select` are not built yet, though the C library has [sockets](../../services/network.md#sockets); `ssl` and `hashlib` wait for OpenSSL |
+| Networking modules | `_socket` and `select` are not built yet, though the C library has [sockets](../../services/network.md#sockets); `ssl` and OpenSSL-backed `hashlib` are not built either, though the system has [OpenSSL](../openssl/README.md) |
 | `ctypes` | libffi is not built; the loading it would sit on works -- see Extension modules above |
 | Signals and alarms | No asynchronous delivery; timer/signal compatibility calls do not provide it |
 | Compressed ZIP and gzip | The Python zlib extension is not built |

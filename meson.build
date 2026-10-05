@@ -563,6 +563,9 @@ program_sources = {}
 # against its own flags, not this tree's, so a submodule bump must not fail the build over
 # warnings nobody here can fix.
 program_upstream_sources = {}
+# Archives already compiled with a port's own flags, linked whole into the program, for a port whose
+# objects need more than one set of flags.
+program_archives = {}
 program_schemas = {}
 # The first-party libraries a program links, by the names library/ registers them under. Names
 # rather than targets, since these are declared before library/ is read, which lets a library use a
@@ -626,6 +629,7 @@ subdir('ports/skia')
 subdir('ports/vulkan-loader')
 subdir('ports/zlib')
 subdir('ports/libpng')
+subdir('ports/openssl')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
@@ -1010,6 +1014,9 @@ sdk_command += [
   '--header=pngconf.h=' + libpng_root / 'pngconf.h',
   '--header=pnglibconf.h=' + libpng_config.full_path(),
 ]
+foreach header : openssl_sdk_headers
+  sdk_command += '--header=' + header
+endforeach
 
 # Skia's public headers, which are found as "include/core/...", so they keep that directory.
 sdk_command += '--tree=skia/include=' + skia_root / 'include'
@@ -1061,6 +1068,17 @@ sdk_inputs += [base_dynamic_library, compiler_rt_library]
 # base-cpp names nothing to link, since every program links it already.
 sdk_command += '--package=base-cpp='
 sdk_command += ['--package-version=libpng=1.6.59', '--package-version=zlib=1.3.2']
+
+# OpenSSL's libraries under the names its own build gives their packages, and the openssl package
+# requiring both.
+sdk_command += [
+  '--package-version=libcrypto=' + openssl_version,
+  '--package-version=libssl=' + openssl_version,
+  '--package=openssl=',
+  '--package-requires=openssl=libssl',
+  '--package-requires=openssl=libcrypto',
+  '--package-version=openssl=' + openssl_version,
+]
 foreach name, library : user_libraries
   sdk_command += '--package=' + name + '=' + fs.name(library.full_path())
   foreach required : user_library_requires.get(name, [])
@@ -1192,7 +1210,7 @@ foreach name, sources : program_sources
     sources: program_edges,
     # Linked whole, so a port is one archive by the final link and that link names one archive per
     # program.
-    link_whole: upstream_libs,
+    link_whole: upstream_libs + program_archives.get(name, []),
     c_args: program_flags + program_extra_c_flags.get(name, []) + first_party_warning_flags,
     cpp_args: program_flags + user_cxx_flags + capnp_include + capnp_defines + program_extra_flags.get(name, []) + first_party_warning_flags,
     pic: false,
@@ -1404,6 +1422,8 @@ system_libraries = {
   'libbase.so': base_shared_library[0],
   'libz.so': zlib_shared_library[0],
   'libpng.so': libpng_shared_library[0],
+  'libcrypto.so': openssl_crypto_library[0],
+  'libssl.so': openssl_ssl_library[0],
   'libc++.so': cxx_shared_library[0],
   'libbase-cpp.so': base_cpp_shared_library[0],
   'libfilesystem.so': filesystem_shared_library[0],
@@ -1617,11 +1637,24 @@ foreach file : jq_test_files
   desktop_inputs += file
 endforeach
 
-# Preserve the copyright notices for jq and both bundled libraries in the image.
+# OpenSSL's configuration and trust store, in the OPENSSLDIR its build names; see
+# ports/openssl/README.md.
+desktop_command += [
+  '--entry',
+  '/Data/ssl/cert.pem',
+  openssl_trust_store,
+  '--entry',
+  '/Data/ssl/openssl.cnf',
+  files('external/openssl/apps/openssl.cnf')[0],
+]
+desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf')[0]]
+
+# Preserve the copyright notices for jq and both bundled libraries, and OpenSSL's, in the image.
 foreach entry : [
   ['jq/COPYING', 'external/jq/COPYING'],
   ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
   ['jq/Oniguruma', 'external/jq/vendor/oniguruma/COPYING'],
+  ['openssl', 'external/openssl/LICENSE.txt'],
 ]
   license_file = files(entry[1])[0]
   desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]

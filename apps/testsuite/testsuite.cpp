@@ -6444,6 +6444,26 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   return captured.captured();
 }
 
+// The openssl command: that it runs against the installed libraries, finds its configuration and
+// computes what the library does.
+static int useOpenSslProgram() {
+  int failures = 0;
+  auto expect = [&](const std::vector<std::string> &command, const char *wanted) {
+    long code = -1;
+    auto output = runToybox(command, code, failures);
+    if (code != 0 || output.find(wanted) == std::string::npos) {
+      desktop::base::logError("openssl %s exited %ld; output: %s", command[1].c_str(), code,
+                              output.c_str());
+      ++failures;
+    }
+  };
+
+  expect({"openssl", "version", "-d"}, "OPENSSLDIR: \"/Desktop/Data/ssl\"");
+  expect({"openssl", "dgst", "-sha256", "/Desktop/Test/Sectors.txt"}, "SHA2-256(");
+  expect({"openssl", "list", "-providers"}, "default");
+  return failures;
+}
+
 // The system jq executable, including upstream's evaluator and regex suites.
 // CLI checks use exact output so formatting, EOF handling and exit statuses are
 // part of the contract; the upstream suites report their own failed assertions.
@@ -19228,6 +19248,7 @@ static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
 int useClock();
+int useOpenSsl();
 
 static int finishSuite();
 
@@ -19655,6 +19676,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useClock", useClock)) {
+    return result;
+  }
+
+  if (auto result = runTest("useOpenSsl", useOpenSsl)) {
+    return result;
+  }
+
+  if (auto result = runTest("useOpenSslProgram", useOpenSslProgram)) {
     return result;
   }
 

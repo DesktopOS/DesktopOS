@@ -20,12 +20,15 @@ from __future__ import annotations
 import argparse
 import errno
 import fcntl
+import gzip
+import http.server
 import json
 import os
 import re
 import selectors
 import signal
 import socket
+import ssl
 import struct
 import subprocess
 import sys
@@ -600,6 +603,63 @@ def start_ntp_server(refuse: bool = False) -> int:
     return server.getsockname()[1]
 
 
+class FixtureHandler(http.server.BaseHTTPRequestHandler):
+    """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
+    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding) and POST /echo."""
+
+    protocol_version = "HTTP/1.1"
+
+    def reply(self, status: int, body: bytes, headers: dict[str, str] | None = None) -> None:
+        self.send_response(status)
+        for name, value in (headers or {}).items():
+            self.send_header(name, value)
+        self.send_header("Content-Length", str(len(body)))
+        self.end_headers()
+        if self.command != "HEAD":
+            self.wfile.write(body)
+
+    def do_GET(self) -> None:
+        hello = b"hello from the fixture\n"
+        if self.path == "/hello":
+            self.reply(200, hello, {"Content-Type": "text/plain"})
+        elif self.path.startswith("/bytes/") and self.path[7:].isdigit() and int(self.path[7:]) <= 64 << 20:
+            count = int(self.path[7:])
+            self.reply(200, (bytes(range(256)) * (count // 256 + 1))[:count])
+        elif self.path == "/redirect":
+            self.reply(302, b"", {"Location": "/hello"})
+        elif self.path == "/gzip":
+            self.reply(200, gzip.compress(hello, mtime=0), {"Content-Encoding": "gzip"})
+        else:
+            self.reply(404, b"not found\n")
+
+    do_HEAD = do_GET
+
+    def do_POST(self) -> None:
+        body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
+        self.reply(200 if self.path == "/echo" else 404, body)
+
+    def log_message(self, format: str, *args) -> None:
+        pass
+
+
+def start_http_server(tls: bool) -> int:
+    """Serves FixtureHandler's pages on this machine's loopback for the suite's useTls and useCurl, over TLS with the
+    test CA's certificate for 10.0.2.2 when `tls` is set, and returns the port.
+
+    The guest reaches it at 10.0.2.2, as it does the echo server. The thread is a daemon, so the server ends with this
+    program.
+    """
+    server = http.server.ThreadingHTTPServer(("127.0.0.1", 0), FixtureHandler)
+    server.daemon_threads = True
+    if tls:
+        directory = os.path.join(os.path.dirname(os.path.dirname(os.path.abspath(__file__))), "apps/testsuite/tls")
+        context = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+        context.load_cert_chain(os.path.join(directory, "server.pem"), os.path.join(directory, "server-key.pem"))
+        server.socket = context.wrap_socket(server.socket, server_side=True)
+    threading.Thread(target=server.serve_forever, daemon=True).start()
+    return server.server_address[1]
+
+
 def set_memory(command: list[str], size: str) -> None:
     """Replaces the build's configured RAM with `size`, for this run only.
 
@@ -1118,13 +1178,14 @@ def main() -> int:
         if arguments.audio:
             line = (line + " audiotest=required").strip()
         # The virtio device sets attach a network and the hardware sets none, so the suite is told which rather than
-        # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server and two time
-        # servers on this machine to reach.
+        # passing when a driver failed to bind. With a network, it also gets an echo server, a DNS server, two time
+        # servers and an HTTP and an HTTPS server on this machine to reach.
         if any(argument.startswith("virtio-net-") for argument in command):
             line = (
                 line
                 + f" nettest=required netecho={start_echo_server()} netdns={start_dns_server()}"
                 + f" netntp={start_ntp_server()} netntprefuse={start_ntp_server(refuse=True)}"
+                + f" nethttp={start_http_server(tls=False)} nethttps={start_http_server(tls=True)}"
             ).strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
