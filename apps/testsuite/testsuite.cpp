@@ -6803,6 +6803,8 @@ static int useNetworkUtilities() {
   expect({"net", "lookup", "localhost"}, 0, {"127.0.0.1", "::1"});
   expect({"net", "lookup", "127.0.0.1"}, 0, {"localhost"});
   expect({"net", "ping", "192.0.2.1", "-c", "1"}, 1, {"1 sent, 0 answered"});
+  expect({"net", "connect", "127.0.0.1"}, 1, {"usage"});
+  expect({"net", "connect", "127.0.0.1", "9"}, 1, {"could not connect to 127.0.0.1 port 9"});
 
   // useNetwork pinged, so ICMP has sent something.
   auto sent = expect({"sysctl", "-n", "net.icmp.sent"}, 0, {});
@@ -6814,6 +6816,13 @@ static int useNetworkUtilities() {
   if (required) {
     expect({"net"}, 0, {"ethernet/0", "10.0.2.15/24  dhcp", "0.0.0.0/0  via 10.0.2.2", "10.0.2.3"});
     expect({"sysctl", "-n", "net.interface.0.name"}, 0, {"ethernet/0"});
+
+    // Through the host's echo server, with input from a pipe: what is sent comes back, and the
+    // end of input half-closes the connection, which is what ends the server's side and then net.
+    if (auto echo = desktop::base::commandLineOption("netecho"); echo && !echo->empty()) {
+      expect({"zsh", "-fc", "toybox echo connect-echo | net connect 10.0.2.2 " + *echo}, 0,
+             {"Connected to 10.0.2.2 port", "connect-echo", "The other end closed"});
+    }
     auto received = expect({"sysctl", "-n", "net.interface.0.received.frames"}, 0, {});
     if (strtoull(received.c_str(), nullptr, 10) == 0) {
       desktop::base::logError("sysctl reported no frames received: %s", received.c_str());

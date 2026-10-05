@@ -87,15 +87,20 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   lwIP's protocol counters, which the [Stats service](stats.md#network) relays to
   `sysctl net.*`.
 - **`net`** ([apps/network/net.cpp](../apps/network/net.cpp)) prints the
-  configuration, `net ping HOST` sends echoes through the service, and
-  `net lookup HOST` shows what the resolver answers for a name or an address.
+  configuration, `net ping HOST` sends echoes through the service,
+  `net lookup HOST` shows what the resolver answers for a name or an address, and
+  `net connect HOST PORT` is a TCP client over the C library's sockets: it sends
+  standard input, prints what comes back, half-closes at the end of input and
+  exits when the other end closes. zsh cannot pipe a builtin into it, so input
+  comes from an external command, such as `toybox printf`.
 
 The suite's `useNetwork` checks the lease of 10.0.2.15/24 from QEMU's DHCP
 server, the default route through 10.0.2.2, the DNS server 10.0.2.3, link-local
 and autoconfigured `fec0::/64` addresses, the DNS server `fec0::3` QEMU's router
 advertisements name, loopback, echoes over loopback and to
 10.0.2.2 and `fec0::2`, and a switch to static addressing with a DNS override and
-back. `useNetworkUtilities` runs `net`, `net ping`, `net lookup` and `sysctl net.*`. `useEthernet` disables its interface in these settings to
+back. `useNetworkUtilities` runs `net`, `net ping`, `net lookup`, `net connect` (refused on
+loopback, and through the host echo server when a network is attached) and `sysctl net.*`. `useEthernet` disables its interface in these settings to
 test the driver directly; see [Ethernet devices](../drivers/ethernet.md#testing).
 
 ## Sockets
@@ -353,7 +358,7 @@ build on:
 - DNS servers come from DHCP, router advertisements or the settings, per interface, so an
   IPv6-only network has servers too.
 
-### 5. The laptop's Ethernet (DHCP and ping work; lookups and TCP not yet run)
+### 5. The laptop's Ethernet (DHCP, ping and lookups work; TCP not yet run)
 
 [Rtl8168](../drivers/ethernet.md#rtl8168) drives the HP EliteBook 745 G6's
 RTL8168ep/8111ep, identified from a Linux capture (`lspci -nnvv` and r8169's
@@ -364,7 +369,7 @@ DASH functions stay unbound, and PciBus still powers them down.
   firmware's PXE boot over the same port shows the hardware and cabling work
   before the driver does.
 - Exit evidence (manual, on the laptop): DHCP on the LAN, `net` shows the lease,
-  and a lookup and TCP connection to a machine on the LAN succeed.
+  and a lookup and a `net connect` to a machine on the LAN succeed.
 
 ### 6. Time, TLS and HTTP
 

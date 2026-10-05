@@ -13,18 +13,24 @@
 #include <base/rpc/client.h>
 #include <base/timer.h>
 #include <capnp/message.h>
+#include <chrono>
 #include <cstdio>
 #include <cstdlib>
 #include <cstring>
+#include <netdb.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
+#include <poll.h>
 #include <string>
 #include <string_view>
 #include <strings.h>
+#include <sys/socket.h>
+#include <unistd.h>
 
 // Shows what the network service has configured: each interface with its addresses, then routes and
 // DNS servers. `net ping` sends echo requests from the service, since there are no ICMP sockets for
-// a program to send its own, and `net lookup` asks the service's resolver. See services/network.md.
+// a program to send its own, and `net lookup` asks the service's resolver. `net connect` is a plain
+// TCP client over the C library's sockets. See services/network.md.
 namespace {
 using namespace desktop;
 
@@ -33,11 +39,14 @@ int usage(int status) {
   fprintf(out, "usage: net\n");
   fprintf(out, "       net ping HOST [-c COUNT]\n");
   fprintf(out, "       net lookup HOST\n");
+  fprintf(out, "       net connect HOST PORT\n");
   fprintf(out, "  Without arguments, shows interfaces, addresses, routes and DNS servers.\n");
   fprintf(out, "  ping sends COUNT (default 4) echo requests to a host name or an IPv4 or IPv6\n");
   fprintf(out, "  address, one a second, and reports each reply's round trip.\n");
   fprintf(out, "  lookup shows a host name's addresses, or the name an address's reverse record\n");
   fprintf(out, "  gives.\n");
+  fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
+  fprintf(out, "  prints what comes back, until the other end closes.\n");
   return status;
 }
 
@@ -247,6 +256,112 @@ base::Async<int> ping(base::Executor &executor, rpc::Network::Client &network, s
   printf("%u sent, %u answered.\n", count, answered);
   co_return answered ? 0 : 1;
 }
+// Connects to each of the host's addresses in turn, then copies standard input to the connection
+// and the connection to standard output. The end of input shuts down the sending side, and the
+// program ends when the other end closes. Progress goes to standard error, so standard output is
+// only what the other end sent.
+int connectTo(const std::string &host, const std::string &port) {
+  addrinfo hints{};
+  hints.ai_family = AF_UNSPEC;
+  hints.ai_socktype = SOCK_STREAM;
+  addrinfo *found = nullptr;
+  if (auto error = getaddrinfo(host.c_str(), port.c_str(), &hints, &found)) {
+    fprintf(stderr, "net: %s port %s: %s.\n", host.c_str(), port.c_str(), gai_strerror(error));
+    return 1;
+  }
+
+  int connection = -1;
+  for (auto *candidate = found; candidate && connection < 0; candidate = candidate->ai_next) {
+    char address[INET6_ADDRSTRLEN] = "?";
+    auto *socketAddress = candidate->ai_addr;
+    inet_ntop(
+        candidate->ai_family,
+        candidate->ai_family == AF_INET6
+            ? static_cast<const void *>(&reinterpret_cast<sockaddr_in6 *>(socketAddress)->sin6_addr)
+            : &reinterpret_cast<sockaddr_in *>(socketAddress)->sin_addr,
+        address, sizeof(address));
+
+    auto descriptor = socket(candidate->ai_family, candidate->ai_socktype, candidate->ai_protocol);
+    if (descriptor < 0) {
+      fprintf(stderr, "net: no socket for %s: %s.\n", address, strerror(errno));
+      continue;
+    }
+
+    auto started = std::chrono::steady_clock::now();
+    if (connect(descriptor, socketAddress, candidate->ai_addrlen) < 0) {
+      fprintf(stderr, "net: could not connect to %s port %s: %s.\n", address, port.c_str(),
+              strerror(errno));
+      close(descriptor);
+      continue;
+    }
+
+    auto microseconds = std::chrono::duration_cast<std::chrono::microseconds>(
+                            std::chrono::steady_clock::now() - started)
+                            .count();
+    fprintf(stderr, "Connected to %s port %s in %lld.%03lld ms.\n", address, port.c_str(),
+            static_cast<long long>(microseconds / 1000),
+            static_cast<long long>(microseconds % 1000));
+    connection = descriptor;
+  }
+  freeaddrinfo(found);
+
+  if (connection < 0) {
+    return 1;
+  }
+
+  // Standard input is read until it ends or fails; a program started with none simply sends
+  // nothing.
+  auto sending = true;
+  char buffer[4096];
+  for (;;) {
+    pollfd waiting[2] = {{connection, POLLIN, 0}, {STDIN_FILENO, POLLIN, 0}};
+    if (poll(waiting, sending ? 2 : 1, -1) < 0) {
+      if (errno == EINTR) {
+        continue;
+      }
+      fprintf(stderr, "net: waiting failed: %s.\n", strerror(errno));
+      close(connection);
+      return 1;
+    }
+
+    if (waiting[0].revents) {
+      auto received = recv(connection, buffer, sizeof(buffer), 0);
+      if (received < 0) {
+        fprintf(stderr, "net: the connection failed: %s.\n", strerror(errno));
+        close(connection);
+        return 1;
+      }
+      if (!received) {
+        fprintf(stderr, "The other end closed the connection.\n");
+        break;
+      }
+      fwrite(buffer, 1, static_cast<size_t>(received), stdout);
+      fflush(stdout);
+    }
+
+    if (sending && waiting[1].revents) {
+      auto read = ::read(STDIN_FILENO, buffer, sizeof(buffer));
+      if (read <= 0) {
+        sending = false;
+        shutdown(connection, SHUT_WR);
+        continue;
+      }
+
+      for (ssize_t sent = 0; sent < read;) {
+        auto wrote = send(connection, buffer + sent, static_cast<size_t>(read - sent), 0);
+        if (wrote < 0) {
+          fprintf(stderr, "net: sending failed: %s.\n", strerror(errno));
+          close(connection);
+          return 1;
+        }
+        sent += wrote;
+      }
+    }
+  }
+
+  close(connection);
+  return 0;
+}
 } // namespace
 
 int main(int argc, char *argv[], char *[]) {
@@ -254,6 +369,9 @@ int main(int argc, char *argv[], char *[]) {
   unsigned count = 4;
   auto pinging = argc > 1 && std::string_view(argv[1]) == "ping";
   auto looking = argc > 1 && std::string_view(argv[1]) == "lookup";
+  if (argc > 1 && std::string_view(argv[1]) == "connect") {
+    return argc == 4 ? connectTo(argv[2], argv[3]) : usage(1);
+  }
   if (looking) {
     if (argc != 3) {
       return usage(1);
