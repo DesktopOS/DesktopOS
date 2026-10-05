@@ -45,13 +45,19 @@ public:
             [this](SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
               auto *faces = fonts_.at(config.scale);
               return faces &&
-                     ui::paintDropDown(canvas, view, *faces, pictures_, appearance_.colors);
+                     (view.root().element.role == ui::Role::Menu
+                          ? ui::paint(canvas, view, *faces, pictures_, appearance_.colors)
+                          : ui::paintDropDown(canvas, view, *faces, pictures_, appearance_.colors));
             },
             [this] { invalidate(); },
             [this] {
               if (!running_ && work == 0 && popup_.idle()) {
                 executor_.stop();
               }
+            },
+            [this](std::string_view text) {
+              auto *faces = fonts_.at(window_.configuration().scale);
+              return faces ? faces->measure(text) : float(text.size()) * 8;
             }),
         changed_{executor, false, {}}, smoke_(smoke) {
     form.save = [this] {
@@ -274,6 +280,7 @@ private:
         return current ? current->measure(value) : 0.0f;
       });
       tree.layout(configuration.width, configuration.height);
+      popup_.refresh();
       dirty_ = false;
       auto surface = frame.surface();
       {
@@ -357,7 +364,7 @@ private:
   std::vector<std::unique_ptr<Watcher>> watchers_;
   base::Executor &executor_;
   window::Window window_;
-  ui::ComboPopup popup_;
+  ui::ControlPopup popup_;
   Wake changed_;
   base::Timer timer_;
   base::Timer repeatTimer_;

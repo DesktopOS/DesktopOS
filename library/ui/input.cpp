@@ -51,6 +51,11 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
     return tree.unhover();
   }
   if (event.kind == window::Input::kButton &&
+      event.button == static_cast<uint16_t>(::Button::RIGHT)) {
+    clicks_ = 0;
+    return false;
+  }
+  if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::LEFT)) {
     if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
       if (event.dismissedPopup && !popupTrigger.empty()) {

@@ -1009,6 +1009,7 @@ owner requesting an interactive popup,
 anchors are accepted. The compositor's existing overlay limit includes owned popups. Nested
 popups/submenus and repositioning a live popup remain future work.
 
-The shell's menus and level sliders use anchored popups; Settings hosts combo-box lists with
-[`ui::ComboPopup`](../user-include/ui/popup.h). Toolkit interaction and painting are documented
-in [declarative controls](../library/ui/README.md#layout-and-interaction).
+The shell's menus and level sliders use anchored popups. [`ui::ControlPopup`](../user-include/ui/popup.h)
+hosts Settings combo lists and text-field context menus in Settings and Shell. Toolkit interaction
+and painting are documented in [declarative controls](../library/ui/README.md#layout-and-interaction)
+and [text editing](../library/ui/README.md#text-editing).

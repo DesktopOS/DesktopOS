@@ -135,7 +135,7 @@ A popup trigger passed to [`Input::accept`](../../user-include/ui/input.h) consu
 left-button press on that control when the compositor marks it as dismissing the owner's
 popup. Retain the most recently opened trigger ID after closing the popup: input on the
 owner and popup arrives on separate channels. Other controls receive the dismissing click
-normally. The shell uses this for its menu and slider buttons, and `ComboPopup` manages
+normally. The shell uses this for its menu and slider buttons, and `ControlPopup` manages
 the trigger ID for hosted combo lists.
 
 A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
@@ -147,7 +147,7 @@ the list; Up, Down, Page Up, Page Down, Home and End move the highlight; Enter o
 chooses it; Escape closes the list without choosing; and Tab closes it and moves on. On
 a closed, focused box, the arrows, Home and End choose at once. The list is drawn over
 the rest of the window for clients using inline lists. A client may instead host it through
-[`ComboPopup`](../../user-include/ui/popup.h), as Settings does. The host uses the compositor's
+[`ControlPopup`](../../user-include/ui/popup.h), as Settings does. The host uses the compositor's
 [owner-anchored popup](../../services/windows.md#anchored-popups), requesting up to twelve
 18-unit rows beyond the parent window; longer lists scroll. `Tree::listViewport` supplies the
 owner-relative granted area, `Tree::dropDown` lays out the visible rows, and `paintDropDown`
@@ -290,6 +290,16 @@ focus loss or input reset. Motion past an edge reveals the active end; there is 
 stationary-pointer auto-scroll timer. The retained horizontal viewport moves only
 when needed to reveal the caret or accommodate layout/text changes.
 
+Right-clicking an enabled text field through [`ControlPopup`](../../user-include/ui/popup.h)
+opens Cut, Copy and Paste at the pointer. A click within the selected text preserves the
+selection; elsewhere it places the caret without starting a drag. Cut and Copy are disabled
+without a selection. Paste remains enabled and an empty or unavailable clipboard leaves the
+field unchanged. Menu commands use the same clipboard normalization, validation and undo
+rules as keyboard editing. The parent field retains its selection while its owned popup has
+focus. Escape, Tab, a click outside, owner placement changes, or input/focus loss dismiss the
+menu. A changed or removed field invalidates its captured edit target. Settings, the Shell
+launcher and workspace rename dialog use this host.
+
 `Tree::measure` must use the same face as painting for accurate pointer placement;
 without a measure, interaction assumes eight logical units per character. Selection
 uses the active selection colors while the field has keyboard focus and a muted
@@ -308,7 +318,7 @@ focus transitions. Cut and paste are separate undo steps.
 
 The input coroutine calls `Input::clipboard` whenever `clipboardPending()` is true
 after an event; its result reports whether editing changed. This uses the existing
-Window lifetime rather than spawning detached tasks. A `ComboPopup` host exposes
+Window lifetime rather than spawning detached tasks. A `ControlPopup` host exposes
 the same methods for its parent input. Settings and Shell service these requests.
 There is no composition protocol, grapheme editing or international layout support.
 
@@ -329,14 +339,16 @@ presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle.
 
-`ComboPopup` and `TooltipPopup` are compiled with the client's input schemas alongside `Input`. The owner sends
-parent events through `accept` and calls `refresh` after declaration updates. Its paint callback
-supplies faces/colors to `paintDropDown`, and its changed callback schedules the parent redraw.
-The host owns its window, input/render coroutines and scroll-repeat timer, counts scheduled
-work before spawning it, and keeps all resources alive until those coroutines finish. `stop`
-cancels interaction and transport; the owner must wait for `idle`/the idle callback or drain
-before destruction. Settings includes this work in its executor shutdown condition. Popup
-placement changes dismiss the list rather than tracking an owner that moves.
+`ControlPopup` and `TooltipPopup` are compiled with the client's input schemas alongside `Input`.
+The owner sends parent events through `accept` and calls `refresh` after declaration/layout
+updates. `ControlPopup`'s paint callback supplies faces/colors to `paint` for a menu tree or
+`paintDropDown` for a combo list; its measure callback sizes menu text, and its changed callback
+schedules the parent redraw. The host owns its window, input/render/edit coroutines and
+scroll-repeat timer, counts scheduled work before spawning it, and retains resources until
+that work finishes. `stop` cancels interaction, hosted edits and popup transport. Owners wait
+for `idle`/the idle callback before destruction; `ControlPopup::drain` stops the host and awaits
+idle with one waiter. Settings includes this work in its executor shutdown condition. Shell
+drains a dialog's host before releasing its Window. Popup placement changes dismiss the popup.
 
 ## Tooltips
 

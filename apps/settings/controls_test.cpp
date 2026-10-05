@@ -87,6 +87,19 @@ void editing() {
   tree.press(x(3), 12, true);
   tree.release(x(3), 12);
   check(tree.textTarget()->selected() == "one", "Shift click extends the existing anchor");
+  auto context = tree.contextText(x(3) - 1, 12);
+  check(context && context->selected() == "one",
+        "context click preserves selection through the last selected glyph");
+  tree.hover(x(8), 12);
+  tree.release(x(8), 12);
+  check(tree.textTarget()->selected() == "one", "context click does not begin a selection drag");
+  context = tree.contextText(x(5), 12);
+  check(context && context->selected().empty() && tree.find("edit")->caret == 5,
+        "context click outside selection places the caret");
+  tree.key(ui::Key::Home);
+  tree.key(ui::Key::Right, true);
+  tree.key(ui::Key::Right, true);
+  tree.key(ui::Key::Right, true);
   auto target = *tree.textTarget();
   tree.update(view());
   check(tree.replace(target, "first"), "clipboard edit tokens survive unchanged declarations");
@@ -117,6 +130,15 @@ void editing() {
   tree.focusWindow(false);
   check(!tree.textTarget() && !tree.text("x"),
         "inactive fields reject editing and clipboard capture");
+  check(!tree.contextText(x(1), 12), "inactive fields reject context menus");
+  tree.focusWindow(true);
+  auto disabled = view();
+  disabled.enabled = false;
+  tree.update(std::move(disabled));
+  check(!tree.contextText(x(1), 12), "disabled fields reject context menus");
+  tree.update(ui::button("button", "Button", {}));
+  tree.layout(240, 40, 4);
+  check(!tree.contextText(12, 12), "other controls do not capture text context targets");
 }
 
 void choices() {

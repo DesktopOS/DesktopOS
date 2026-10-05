@@ -203,7 +203,8 @@ The next increments are proposals:
    such as the [color picker](ui/README.md#color-picking).
 2. **Native integration:** [native menus](ui/README.md#layout-and-interaction) use
    shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
-   [text editing](ui/README.md#text-editing) uses the shared clipboard. Add submenus,
+   [text editing](ui/README.md#text-editing) uses the shared clipboard through keyboard requests
+   and right-click editing menus. Add submenus,
    Unicode text editing, typed clipboard formats, a file dialog and an accessibility provider.
    Implement services independently of the toolkit so other clients can consume
    them.

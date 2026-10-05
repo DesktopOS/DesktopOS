@@ -414,7 +414,11 @@ public:
   // Capture a field edit for asynchronous clipboard work. Replacement succeeds only while the
   // same binding, value, selection and focused field still match; empty text deletes selection.
   std::optional<TextTarget> textTarget();
+  bool matches(const TextTarget &target);
   bool replace(const TextTarget &target, std::string value);
+  // Focus the enabled text field at the point, retaining a selection clicked inside it. Otherwise
+  // place the caret at the nearest boundary. Does not start a selection drag.
+  std::optional<TextTarget> contextText(float x, float y);
   static Rect textBox(const Node &node);
   // Scrolls the innermost region under the pointer by `distance` units, up for a negative distance.
   // A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region moves by

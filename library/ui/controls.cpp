@@ -1182,17 +1182,50 @@ std::optional<TextTarget> Tree::textTarget() {
                     node->editing.revision,
                     {node->editing.value, node->caret, node->anchor}};
 }
-bool Tree::replace(const TextTarget &target, std::string value) {
+bool Tree::matches(const TextTarget &target) {
   auto current = textTarget();
-  if (!current || current->id != target.id || current->identity != target.identity ||
-      current->revision != target.revision || current->state.value != target.state.value ||
-      current->state.caret != target.state.caret || current->state.anchor != target.state.anchor) {
+  return current && current->id == target.id && current->identity == target.identity &&
+         current->revision == target.revision && current->state.value == target.state.value &&
+         current->state.caret == target.state.caret && current->state.anchor == target.state.anchor;
+}
+bool Tree::replace(const TextTarget &target, std::string value) {
+  if (!matches(target)) {
     return false;
   }
   auto node = findMutable(target.id);
   textDrag_.clear();
   return edit(*node, std::min(node->caret, node->anchor), std::max(node->caret, node->anchor),
               std::move(value), TextEdit::None);
+}
+std::optional<TextTarget> Tree::contextText(float x, float y) {
+  if (!active_ || !opened_.empty() || !colorOpened_.empty()) {
+    return {};
+  }
+  auto node = hit(root_, x, y, false);
+  if (!node || node->element.role != Role::TextField) {
+    return {};
+  }
+  cancel();
+  syncText(*node);
+  if (auto previous = findMutable(focus_)) {
+    previous->editing.group = TextEdit::None;
+  }
+  focus_ = node->element.id;
+  node->editing.group = TextEdit::None;
+  auto at = caretAt(*node, x);
+  auto first = std::min(node->caret, node->anchor);
+  auto last = std::max(node->caret, node->anchor);
+  auto width = [&](size_t count) {
+    return measure_ ? measure_(std::string_view(node->editing.value).substr(0, count))
+                    : float(count) * 8;
+  };
+  float along = x - textBox(*node).x - 4 + node->textOffset;
+  if (first == last || along < width(first) || along >= width(last)) {
+    node->caret = node->anchor = at;
+  }
+  hovered_ = focus_;
+  revealCaret(*node);
+  return textTarget();
 }
 bool Tree::dragText(float x) {
   auto node = findMutable(textDrag_);

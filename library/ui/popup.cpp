@@ -1,6 +1,7 @@
 #include <base/timer.h>
 #include <cmath>
 #include <drawing/raster.h>
+#include <pointer.capnp.h>
 #include <ui/popup.h>
 #include <utility>
 
@@ -205,12 +206,18 @@ base::Task TooltipPopup::render() {
   }
 }
 
-struct ComboPopup::Session {
+struct ControlPopup::Session {
   base::Executor &executor;
   window::Window window;
   Input input;
   Id combo;
+  std::optional<TextTarget> target;
+  Tree menu;
+  Lifetime lifetime;
+  Input editing;
+  std::optional<window::Input> command;
   window::PopupArea area;
+  float width = 0, height = 0;
   base::Timer timer;
   // Reserve scheduled work before spawning; coroutines may start on a later executor turn.
   unsigned work = 1;
@@ -229,73 +236,127 @@ struct ComboPopup::Session {
   void await_suspend(std::coroutine_handle<> continuation) { waiter = continuation; }
   void await_resume() {}
 };
-struct ComboPopup::Work {
-  ComboPopup &owner;
-  explicit Work(ComboPopup &owner) : owner(owner) {}
+struct ControlPopup::Work {
+  ControlPopup &owner;
+  explicit Work(ControlPopup &owner) : owner(owner) {}
   ~Work() {
     if (--owner.session_->work == 0) {
       owner.finish();
     }
   }
 };
-ComboPopup::ComboPopup(base::Executor &executor, window::Window &parent, Tree &tree, Paint paint,
-                       std::function<void()> changed, std::function<void()> idleCallback)
+ControlPopup::ControlPopup(base::Executor &executor, window::Window &parent, Tree &tree,
+                           Paint paint, std::function<void()> changed,
+                           std::function<void()> idleCallback, Measure measure)
     : executor_(executor), parent_(parent), tree_(tree), paint_(std::move(paint)),
-      changed_(std::move(changed)), idleCallback_(std::move(idleCallback)) {}
-ComboPopup::~ComboPopup() = default;
-void ComboPopup::notify() {
+      changed_(std::move(changed)), idleCallback_(std::move(idleCallback)),
+      measure_(measure ? std::move(measure)
+                       : Measure{[](std::string_view text) { return float(text.size()) * 8; }}) {}
+ControlPopup::~ControlPopup() = default;
+void ControlPopup::notify() {
   refresh();
   if (changed_) {
     changed_();
   }
 }
-void ComboPopup::dismiss() {
+void ControlPopup::dismiss() {
+  context_.reset();
   if (!session_ || !session_->running) {
     return;
   }
   session_->running = false;
+  session_->lifetime.cancel();
+  window::Event reset;
+  reset.kind = window::Input::kReset;
+  session_->editing.accept(session_->menu, reset);
   session_->window.stop();
   session_->timer.close();
   session_->wake();
 }
-void ComboPopup::stop() {
+void ControlPopup::stop() {
   stopped_ = true;
   tree_.cancel();
   dismiss();
 }
-void ComboPopup::finish() {
+void ControlPopup::finish() {
   auto old = std::move(session_);
   old->window.close();
-  if (tree_.opened() == old->combo) {
+  if (!old->target && tree_.opened() == old->combo) {
     tree_.cancel();
   }
   tree_.listViewport({});
   if (!stopped_) {
     notify();
   }
-  if (idleCallback_) {
+  if (idle() && drainWaiter_) {
+    executor_.ready(std::exchange(drainWaiter_, {}));
+  }
+  if (idle() && idleCallback_) {
     idleCallback_();
   }
 }
-void ComboPopup::refresh() {
+base::Async<bool> ControlPopup::drain() {
+  stop();
+  struct Idle {
+    ControlPopup &owner;
+    bool await_ready() const { return owner.idle(); }
+    void await_suspend(std::coroutine_handle<> next) { owner.drainWaiter_ = next; }
+    void await_resume() {}
+  };
+  co_await Idle{*this};
+  co_return true;
+}
+void ControlPopup::refresh() {
   if (stopped_) {
     return;
   }
   if (session_) {
-    if (tree_.opened() != session_->combo) {
+    if (!session_->running) {
+      return;
+    }
+    if (session_->target ? !tree_.matches(*session_->target) : tree_.opened() != session_->combo) {
       dismiss();
     } else {
       session_->wake();
     }
     return;
   }
-  if (!tree_.opened().empty()) {
+  if (context_) {
+    if (!tree_.matches(*context_)) {
+      context_.reset();
+      return;
+    }
+    session_ = std::make_unique<Session>(executor_, Id{});
+    auto &session = *session_;
+    session.target = context_;
+    session.area = contextAnchor_;
+    auto command = [&](window::Input kind) {
+      return Action{session.lifetime.token(), [this, kind] { choose(kind); }};
+    };
+    bool selected = !context_->selected().empty();
+    auto menu = ui::menu(
+        "text-menu",
+        {menuItem("cut", "Cut", command(window::Input::kCut), selected, MenuMark::None, "Super+X"),
+         menuItem("copy", "Copy", command(window::Input::kCopy), selected, MenuMark::None,
+                  "Super+C"),
+         menuItem("paste", "Paste", command(window::Input::kPaste), true, MenuMark::None,
+                  "Super+V")},
+        {session.lifetime.token(), [this] { dismiss(); }});
+    session.width = menuWidth(menu, measure_);
+    session.height = menuHeight(menu);
+    session.menu.measure(measure_);
+    session.menu.update(std::move(menu));
+    executor_.spawn(open());
+  } else if (!tree_.opened().empty()) {
     popupTrigger_ = tree_.opened();
     session_ = std::make_unique<Session>(executor_, tree_.opened());
     executor_.spawn(open());
   }
 }
-bool ComboPopup::accept(const window::Event &event) {
+bool ControlPopup::accept(const window::Event &event) {
+  if (stopped_) {
+    return false;
+  }
   if (session_) {
     // Focus moves to the owned popup. Its own focus-loss event dismisses it. Parent pointer
     // events still arrive for a drag begun on the combo field, in owner-relative coordinates.
@@ -307,13 +368,50 @@ bool ComboPopup::accept(const window::Event &event) {
       dismiss();
     }
   }
+  if (event.kind == window::Input::kButton &&
+      event.button == static_cast<uint16_t>(::Button::RIGHT) &&
+      event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
+    dismiss();
+    parentInput_.accept(tree_, event); // End the left-button multi-click sequence.
+    popupTrigger_.clear();
+    context_ = tree_.contextText(event.x, event.y);
+    contextAnchor_ = {event.x, event.y, 1, 1};
+    refresh();
+    return context_.has_value();
+  }
+  if (session_ && session_->target && session_->running) {
+    // Reset and new owner input invalidate the captured edit; leave/motion do not move its caret.
+    if (event.kind == window::Input::kMotion || event.kind == window::Input::kEnter ||
+        (event.kind == window::Input::kButton &&
+         event.buttonAction == static_cast<uint8_t>(::ButtonAction::RELEASE))) {
+      return false;
+    }
+    dismiss();
+  }
   bool changed = parentInput_.accept(tree_, event, popupTrigger_);
   refresh();
   return changed;
 }
-base::Task ComboPopup::open() {
+base::Task ControlPopup::open() {
   Work held(*this);
   auto &session = *session_;
+  if (!session.running) {
+    co_return;
+  }
+  if (session.target) {
+    auto opened = co_await parent_.openPopup(session.window, session.area,
+                                             static_cast<uint32_t>(session.width),
+                                             static_cast<uint32_t>(session.height));
+    if (!opened || !session.running || !tree_.matches(*session.target)) {
+      dismiss();
+      co_return;
+    }
+    session.ready = true;
+    session.work += 2;
+    executor_.spawn(render());
+    executor_.spawn(input());
+    co_return;
+  }
   auto node = tree_.find(session.combo);
   if (!node) {
     dismiss();
@@ -340,7 +438,7 @@ base::Task ComboPopup::open() {
   executor_.spawn(render());
   executor_.spawn(input());
 }
-base::Task ComboPopup::input() {
+base::Task ControlPopup::input() {
   Work held(*this);
   auto &session = *session_;
   std::vector<window::Event> events;
@@ -352,13 +450,29 @@ base::Task ComboPopup::input() {
       if (event.kind == window::Input::kClose || event.kind == window::Input::kUnfocused ||
           event.kind == window::Input::kReset) {
         tree_.cancel();
+        if (session.target) {
+          tree_.focusWindow(false);
+          notify();
+        }
         dismiss();
         break;
       }
-      event.x += session.area.x;
-      event.y += session.area.y;
-      if (session.input.accept(tree_, event)) {
-        notify();
+      if (session.target) {
+        // Menu coordinates are local; the parent's field remains active while this popup owns
+        // focus.
+        if (session.input.accept(session.menu, event)) {
+          session.wake();
+        }
+        if (event.kind == window::Input::kCopy || event.kind == window::Input::kCut ||
+            event.kind == window::Input::kPaste) {
+          choose(event.kind);
+        }
+      } else {
+        event.x += session.area.x;
+        event.y += session.area.y;
+        if (session.input.accept(tree_, event)) {
+          notify();
+        }
       }
       if (!session.running) {
         break;
@@ -376,7 +490,29 @@ base::Task ComboPopup::input() {
   }
   dismiss();
 }
-base::Task ComboPopup::repeat() {
+void ControlPopup::choose(window::Input kind) {
+  if (!session_ || !session_->running || session_->command) {
+    return;
+  }
+  session_->command = kind;
+  ++session_->work;
+  executor_.spawn(edit());
+}
+base::Task ControlPopup::edit() {
+  Work held(*this);
+  auto &session = *session_;
+  if (session.running && session.target && tree_.matches(*session.target)) {
+    window::Event event;
+    event.kind = *session.command;
+    session.editing.accept(tree_, event);
+    bool changed = co_await session.editing.clipboard(tree_, parent_);
+    if (changed) {
+      notify();
+    }
+  }
+  dismiss();
+}
+base::Task ControlPopup::repeat() {
   Work held(*this);
   auto &session = *session_;
   while (session.running && tree_.repeating()) {
@@ -391,7 +527,7 @@ base::Task ComboPopup::repeat() {
   }
   session.repeatWaiting = false;
 }
-base::Task ComboPopup::render() {
+base::Task ControlPopup::render() {
   Work held(*this);
   auto &session = *session_;
   while (session.running) {
@@ -405,15 +541,19 @@ base::Task ComboPopup::render() {
       break;
     }
     auto config = frame.configuration();
-    session.area.width = config.width;
-    session.area.height = config.height;
-    tree_.listViewport(
-        {float(session.area.x), float(session.area.y), float(config.width), float(config.height)});
+    if (session.target) {
+      session.menu.layout(config.width, config.height);
+    } else {
+      session.area.width = config.width;
+      session.area.height = config.height;
+      tree_.listViewport({float(session.area.x), float(session.area.y), float(config.width),
+                          float(config.height)});
+    }
     auto surface = frame.surface();
     {
       auto raster =
           drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-      if (!raster || !paint_(*raster->getCanvas(), tree_, config)) {
+      if (!raster || !paint_(*raster->getCanvas(), session.target ? session.menu : tree_, config)) {
         break;
       }
     }

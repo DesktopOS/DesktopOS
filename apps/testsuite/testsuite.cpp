@@ -10764,7 +10764,7 @@ static int usePopups() {
                     int &failures) -> desktop::base::Task {
     auto check = [&](bool held, const char *what) {
       if (!held) {
-        debugf("  %s\n", what);
+        desktop::base::logError("Popups: %s", what);
         ++failures;
       }
     };
@@ -10872,7 +10872,7 @@ static int usePopups() {
           }
         }
       } painted{executor}, idle{executor};
-      desktop::ui::ComboPopup host(
+      desktop::ui::ControlPopup host(
           executor, dialog, tree,
           [&](SkCanvas &canvas, const desktop::ui::Tree &view,
               const desktop::window::Configuration &) {
@@ -10899,6 +10899,121 @@ static int usePopups() {
       check(value.get() == "Fourth", "combo selection is bound and cancellation preserves it");
       check(co_await waitFor(dialog, Input::kFocused),
             "combo host closure returns focus to its owner");
+    }
+    // Text menus retain their parent's edit target while the popup owns focus. Invoke the
+    // declared menu actions to exercise clipboard completion without depending on UI geometry.
+    for (std::string_view action :
+         {"copy", "cut", "paste", "empty", "stale", "cancel", "pending"}) {
+      struct Signal {
+        desktop::base::Executor &executor;
+        bool ready = false;
+        std::coroutine_handle<> waiter;
+        bool await_ready() const { return ready; }
+        void await_suspend(std::coroutine_handle<> next) { waiter = next; }
+        void await_resume() {}
+        void set() {
+          ready = true;
+          if (waiter) {
+            executor.ready(std::exchange(waiter, {}));
+          }
+        }
+      } painted{executor}, idle{executor};
+      value.set("Selected text");
+      tree.update(desktop::ui::field("edit", "", value.bind(), true));
+      tree.layout(240, 80);
+      tree.focusWindow(true);
+      tree.key(desktop::ui::Key::Tab);
+      tree.key(desktop::ui::Key::Home);
+      if (action != "empty") {
+        tree.key(desktop::ui::Key::SelectAll);
+      }
+      check(co_await dialog.writeClipboard("inserted\ttext\nignored"),
+            "initialize context menu clipboard");
+      unsigned changes = 0;
+      bool invoked = false;
+      desktop::ui::ControlPopup *hostPointer = nullptr;
+      desktop::ui::ControlPopup host(
+          executor, dialog, tree,
+          [&](SkCanvas &canvas, const desktop::ui::Tree &view,
+              const desktop::window::Configuration &) {
+            check(view.root().element.role == desktop::ui::Role::Menu,
+                  "text context popup paints a menu tree");
+            check(view.find("cut")->element.enabled == (action != "empty") &&
+                      view.find("copy")->element.enabled == (action != "empty") &&
+                      view.find("paste")->element.enabled,
+                  "text context menu availability follows selection");
+            canvas.clear(0xffeeeeee);
+            if (!invoked) {
+              invoked = true;
+              if (action == "stale") {
+                value.set("external edit");
+                view.find("cut")->element.action.invoke();
+              } else if (action == "cancel") {
+                view.find("paste")->element.action.invoke();
+                hostPointer->stop();
+              } else if (action != "empty") {
+                view.find(std::string(action))->element.action.invoke();
+              }
+              painted.set();
+            }
+            return true;
+          },
+          [&] { ++changes; }, [&] { idle.set(); });
+      hostPointer = &host;
+      host.popupTrigger("edit");
+      desktop::window::Event event;
+      event.kind = Input::kButton;
+      event.button = static_cast<uint16_t>(::Button::RIGHT);
+      event.buttonAction = static_cast<uint8_t>(::ButtonAction::PRESS);
+      event.x = 16;
+      event.y = 16;
+      check(host.accept(event), "right press requests a text context menu");
+      event.buttonAction = static_cast<uint8_t>(::ButtonAction::RELEASE);
+      host.accept(event);
+      if (action == "pending") {
+        (void)co_await host.drain();
+        check(!invoked && host.idle(), "pending context popup drains before opening");
+      } else {
+        co_await painted;
+        if (action == "empty") {
+          (void)co_await host.drain();
+        } else {
+          co_await idle;
+        }
+        check(host.idle(), "context popup drains its render, input and edit work");
+        check(co_await waitFor(dialog, Input::kFocused),
+              "context popup closure restores owner focus");
+      }
+      std::string copied;
+      check(co_await dialog.readClipboard(copied), "read context menu clipboard result");
+      if (action == "copy") {
+        check(copied == "Selected text" && value.get() == "Selected text",
+              "context Copy writes selection and preserves the field");
+        event.button = static_cast<uint16_t>(::Button::LEFT);
+        event.buttonAction = static_cast<uint8_t>(::ButtonAction::PRESS);
+        event.dismissedPopup = true;
+        host.accept(event);
+        check(tree.textTarget()->selected().empty(),
+              "text menus replace the remembered trigger so dismissal clicks reach the field");
+        event.buttonAction = static_cast<uint8_t>(::ButtonAction::RELEASE);
+        host.accept(event);
+      } else if (action == "cut") {
+        check(copied == "Selected text" && value.get().empty() && changes != 0,
+              "context Cut writes selection then deletes it and notifies its owner");
+        check(tree.key(desktop::ui::Key::Undo) && value.get() == "Selected text",
+              "context Cut is undoable");
+      } else if (action == "paste") {
+        check(value.get() == "inserted text" && changes != 0,
+              "context Paste replaces selection with normalized first-line text");
+        check(tree.key(desktop::ui::Key::Undo) && value.get() == "Selected text",
+              "context Paste is undoable");
+      } else if (action == "stale") {
+        check(value.get() == "external edit" && copied == "inserted\ttext\nignored",
+              "context commands discard a stale field target");
+      } else {
+        check(value.get() == "Selected text" && copied == "inserted\ttext\nignored",
+              "dismissed context menu preserves text and clipboard");
+      }
     }
     // The tooltip host drains both its delay and its rendered window without moving focus.
     for (bool pending : {true, false}) {

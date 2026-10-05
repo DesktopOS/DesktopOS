@@ -43,7 +43,14 @@ class Application {
 
 public:
   Application(base::Executor &executor, char **environment, bool smoke)
-      : executor_(executor), window_(executor), environment_(environment), smoke_(smoke) {
+      : executor_(executor), window_(executor), environment_(environment), smoke_(smoke),
+        popup_(
+            executor, window_, tree_,
+            [this](SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
+              return paintPopup(canvas, view, config);
+            },
+            [this] { invalidate(); }, [this] { stopIfIdle(); },
+            [this](std::string_view text) { return measurePopup(text); }) {
     model_.launch = [this](std::string name) {
       status_.clear();
       invalidate();
@@ -88,6 +95,10 @@ public:
   void stop() {
     running_ = false;
     model_.lifetime.cancel();
+    popup_.stop();
+    if (surfacePopup_) {
+      surfacePopup_->stop();
+    }
     if (tooltip_) {
       tooltip_->stop();
     }
@@ -168,8 +179,19 @@ public:
   }
 
 private:
+  float measurePopup(std::string_view text) {
+    auto *faces = fonts_.at(window_.configuration().scale);
+    return faces ? faces->measure(text) : float(text.size()) * 8;
+  }
+  bool paintPopup(SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
+    auto *faces = fonts_.at(config.scale);
+    return faces &&
+           (view.root().element.role == ui::Role::Menu
+                ? ui::paint(canvas, view, *faces, pictures_, appearance_.current().colors)
+                : ui::paintDropDown(canvas, view, *faces, pictures_, appearance_.current().colors));
+  }
   void stopIfIdle() {
-    if (!running_ && !work_ && (!tooltip_ || tooltip_->idle())) {
+    if (!running_ && !work_ && (!tooltip_ || tooltip_->idle()) && popup_.idle()) {
       executor_.stop();
     }
   }
@@ -180,6 +202,7 @@ private:
   }
   void invalidate() {
     tree_.update(model_.view());
+    popup_.refresh();
     dirty_ = true;
     if (waiter_) {
       executor_.ready(std::exchange(waiter_, {}));
@@ -244,16 +267,16 @@ private:
         }
         auto clockHover = tooltip_->target() == "clock";
         tooltip_->accept(event);
-        if (surface_) {
+        if (surface_ || !popup_.idle()) {
           tooltip_->dismiss();
         }
         if (!clockHover && tooltip_->target() == "clock" && timer_.handle().isValid()) {
           timer_.set(kSystemCallTimerRelative, 1000000);
           invalidate();
         }
-        bool changed = input_.accept(tree_, event, popupTrigger_);
-        if (input_.clipboardPending()) {
-          changed = co_await input_.clipboard(tree_, window_) || changed;
+        bool changed = popup_.accept(event);
+        if (popup_.clipboardPending()) {
+          changed = co_await popup_.clipboard() || changed;
           if (!running_) {
             co_return;
           }
@@ -754,7 +777,7 @@ private:
     }
     surface_ = std::make_unique<window::Window>(executor_);
     if (!dialog) {
-      popupTrigger_ = anchor;
+      popup_.popupTrigger(anchor);
     }
     auto opened = dialog
                       ? co_await window_.openDialog(*surface_, title)
@@ -790,7 +813,15 @@ private:
     if (kind == Surface::Brightness || kind == Surface::Volume || kind == Surface::Rename) {
       surfaceTree_.key(ui::Key::Tab);
     }
+    surfacePopup_ = std::make_unique<ui::ControlPopup>(
+        executor_, *surface_, surfaceTree_,
+        [this](SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
+          return paintPopup(canvas, view, config);
+        },
+        [this] { invalidateSurface(); }, std::function<void()>{},
+        [this](std::string_view text) { return measurePopup(text); });
     surfaceDirty_ = true;
+    surfaceInputDone_ = false;
     executor_.spawn(surfaceRender());
     executor_.spawn(surfaceInputLoop());
   }
@@ -811,6 +842,9 @@ private:
       return;
     }
 
+    if (surfacePopup_) {
+      surfacePopup_->stop();
+    }
     surface_->stop();
     if (surfaceTimer_) {
       surfaceTimer_->close();
@@ -840,6 +874,9 @@ private:
 
   void invalidateSurface() {
     surfaceTree_.update(surfaceView());
+    if (surfacePopup_) {
+      surfacePopup_->refresh();
+    }
     surfaceDirty_ = true;
     if (surfaceWaiter_) {
       executor_.ready(std::exchange(surfaceWaiter_, {}));
@@ -885,8 +922,24 @@ private:
     }
   }
 
+  struct SurfaceInputDone {
+    Application &app;
+    ~SurfaceInputDone() {
+      app.surfaceInputDone_ = true;
+      if (app.surfaceWaiter_) {
+        app.executor_.ready(std::exchange(app.surfaceWaiter_, {}));
+      }
+    }
+  };
+  struct SurfaceInputIdle {
+    Application &app;
+    bool await_ready() const { return app.surfaceInputDone_; }
+    void await_suspend(std::coroutine_handle<> next) { app.surfaceWaiter_ = next; }
+    void await_resume() {}
+  };
   base::Task surfaceInputLoop() {
     Work held(*this);
+    SurfaceInputDone done{*this};
     auto *surface = surface_.get();
     std::vector<window::Event> events;
     while (running_ && (surface_.get() == surface)) {
@@ -906,9 +959,9 @@ private:
           co_return;
         }
 
-        bool changed = surfaceInput_.accept(surfaceTree_, event);
-        if (surfaceInput_.clipboardPending()) {
-          changed = co_await surfaceInput_.clipboard(surfaceTree_, *surface) || changed;
+        bool changed = surfacePopup_->accept(event);
+        if (surfacePopup_->clipboardPending()) {
+          changed = co_await surfacePopup_->clipboard() || changed;
           if (!running_ || surface_.get() != surface) {
             co_return;
           }
@@ -965,6 +1018,7 @@ private:
         const auto &colors = appearance_.current().colors;
         canvas.clear(drawing::opaque(colors.face));
         surfaceTree_.layout(configuration.width, configuration.height, Model::kPadding);
+        surfacePopup_->refresh();
         if (!ui::paint(canvas, surfaceTree_, *faces, pictures_, colors)) {
           break;
         }
@@ -1003,11 +1057,14 @@ private:
       }
     }
 
-    // The second loop to finish releases the surface. Each holds the pointer it started with, so a
-    // surface replaced while one waited is not closed by either.
+    // Input may still await a clipboard reply using this Window and its popup host. Stop both
+    // transports, then wait for the input loop and hosted work before releasing their resources.
     if (surface_.get() == surface) {
-      if (surfaceTimer_) {
-        surfaceTimer_->close();
+      closeSurface();
+      co_await SurfaceInputIdle{*this};
+      if (surfacePopup_) {
+        co_await surfacePopup_->drain();
+        surfacePopup_.reset();
       }
       surface_->close();
       surface_.reset();
@@ -1076,8 +1133,9 @@ private:
         // and below.
         auto rule = static_cast<float>(configuration.height) - kRule;
         tree_.layout(configuration.width, rule, kBarPadding);
+        popup_.refresh();
         tooltip_->refresh();
-        if (surface_) {
+        if (surface_ || !popup_.idle()) {
           tooltip_->dismiss();
         }
         if (!ui::paint(canvas, tree_, *faces, pictures_, colors)) {
@@ -1145,12 +1203,11 @@ private:
   uint64_t surfaceRevision_ = 0;
   bool surfaceRepeatHeld_ = false, surfaceRepeatWaiting_ = false;
   ui::Tree surfaceTree_;
-  ui::Input surfaceInput_;
+  std::unique_ptr<ui::ControlPopup> surfacePopup_;
   std::coroutine_handle<> surfaceWaiter_;
   std::vector<std::coroutine_handle<>> releaseWaiters_;
   Surface surfaceKind_ = Surface::Menu;
-  ui::Id popupTrigger_;
-  bool surfaceDirty_ = true;
+  bool surfaceDirty_ = true, surfaceInputDone_ = true;
 
   bool powerReached_ = false;
   base::Channel powerChannel_;
@@ -1174,7 +1231,7 @@ private:
   ui::Pictures pictures_ = ui::Pictures::installed();
   Model model_;
   ui::Tree tree_;
-  ui::Input input_;
+  ui::ControlPopup popup_;
   std::unique_ptr<ui::TooltipPopup> tooltip_;
   std::string_view cursor_;
   std::string status_;
