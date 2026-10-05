@@ -287,7 +287,7 @@ endforeach()
 """
 
 
-def package(name: str, library: str | None, requires: list[str], cflags: list[str]) -> str:
+def package(name: str, library: str | None, requires: list[str], cflags: list[str], version: str = "0") -> str:
     lines = [
         "prefix=${pcfiledir}/../..",
         "includedir=${prefix}/include",
@@ -295,7 +295,7 @@ def package(name: str, library: str | None, requires: list[str], cflags: list[st
         "",
         f"Name: {name}",
         f"Description: DesktopOS {name}",
-        "Version: 0",
+        f"Version: {version}",
     ]
     if requires:
         lines.append("Requires: " + " ".join(requires))
@@ -335,6 +335,7 @@ def main() -> int:
     parser.add_argument("--shared-link-arg", action="append", default=[])
     parser.add_argument("--shared-library-input", action="append", default=[])
     parser.add_argument("--package", action="append", default=[], help="NAME=LIBRARY, LIBRARY may be empty")
+    parser.add_argument("--package-version", action="append", default=[], help="NAME=VERSION")
     parser.add_argument("--package-requires", action="append", default=[], help="NAME=REQUIRED")
     parser.add_argument("--package-cflag", action="append", default=[], help="NAME=FLAG")
     options = parser.parse_args()
@@ -413,6 +414,7 @@ def main() -> int:
     export.write(os.path.join("share", "cmake", "Platform", "DesktopOS.cmake"), CMAKE_PLATFORM)
 
     # pkg-config.
+    versions = dict(pairs(options.package_version))
     requires: dict[str, list[str]] = {}
     for name, required in pairs(options.package_requires):
         requires.setdefault(name, []).append(required)
@@ -422,7 +424,7 @@ def main() -> int:
     for name, library in pairs(options.package):
         export.write(
             os.path.join("lib", "pkgconfig", name + ".pc"),
-            package(name, library or None, requires.get(name, []), cflags.get(name, [])),
+            package(name, library or None, requires.get(name, []), cflags.get(name, []), versions.get(name, "0")),
         )
 
     export.remove_stale()

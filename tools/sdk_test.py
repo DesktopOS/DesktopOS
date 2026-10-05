@@ -79,6 +79,12 @@ class DriverTest(unittest.TestCase):
 
 
 class ExportTest(unittest.TestCase):
+    def test_package_version(self):
+        text = mksdk.package("libpng", "libpng.so", ["zlib"], [], "1.6.59")
+        self.assertIn("Version: 1.6.59\n", text)
+        self.assertIn("Requires: zlib\n", text)
+        self.assertIn("Libs: -L${libdir} -lpng\n", text)
+
     trees = (("skia/include", "/src/external/skia/include"),)
 
     def test_include_inside_a_tree(self) -> None:

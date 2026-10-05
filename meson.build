@@ -623,6 +623,8 @@ font_native_flags = [
 
 subdir('ports/skia')
 subdir('ports/vulkan-loader')
+subdir('ports/zlib')
+subdir('ports/libpng')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
@@ -985,7 +987,7 @@ endforeach
 
 # Generated headers outside the include roots: every interface's, and the icon names. Exported into
 # one directory, since in-tree code finds both through the build root.
-sdk_inputs = []
+sdk_inputs = [zlib_zconf, libpng_config]
 sdk_depends = system_call_generated_headers + icon_headers
 foreach name, schema : capnp_schemas
   sdk_depends += [capnp_generated[name], capnp_rpc_generated[name]]
@@ -997,6 +999,15 @@ endforeach
 foreach header : icon_headers
   sdk_command += '--header=icons/' + fs.name(header.full_path()) + '=' + header.full_path()
 endforeach
+
+# Only public third-party headers belong in the SDK; private source headers stay in the port.
+sdk_command += [
+  '--header=zlib.h=' + zlib_root / 'zlib.h',
+  '--header=zconf.h=' + zlib_zconf.full_path(),
+  '--header=png.h=' + libpng_root / 'png.h',
+  '--header=pngconf.h=' + libpng_root / 'pngconf.h',
+  '--header=pnglibconf.h=' + libpng_config.full_path(),
+]
 
 # Skia's public headers, which are found as "include/core/...", so they keep that directory.
 sdk_command += '--tree=skia/include=' + skia_root / 'include'
@@ -1047,6 +1058,7 @@ sdk_inputs += [base_dynamic_library, compiler_rt_library]
 # pkg-config. Every library has a package of its own name requiring the libraries its headers use.
 # base-cpp names nothing to link, since every program links it already.
 sdk_command += '--package=base-cpp='
+sdk_command += ['--package-version=libpng=1.6.59', '--package-version=zlib=1.3.2']
 foreach name, library : user_libraries
   sdk_command += '--package=' + name + '=' + fs.name(library.full_path())
   foreach required : user_library_requires.get(name, [])
@@ -1098,7 +1110,7 @@ alias_target('sdk', sdk_export)
 if testing
   sdk_fixtures = custom_target(
     'sdk-fixtures',
-    output: ['BundleFixture', 'libbundlefixture-system.so', 'libbundlefixture-bundled.so', 'UiFixture'],
+    output: ['BundleFixture', 'libbundlefixture-system.so', 'libbundlefixture-bundled.so', 'UiFixture', 'PngFixture'],
     input: sdk_export,
     depend_files: files(
       'apps/testsuite/sdk/meson.build',
@@ -1107,6 +1119,7 @@ if testing
       'apps/testsuite/sdk/bundle.cpp',
       'apps/testsuite/sdk/bundle_library.cpp',
       'apps/testsuite/sdk/ui.cpp',
+      'apps/testsuite/sdk/png.c',
     ),
     command: [
       find_program(src_root / 'tools' / 'build-with-sdk.py'),
@@ -1122,6 +1135,7 @@ if testing
       'system/libbundlefixture.so=@OUTPUT1@',
       'bundled/libbundlefixture.so=@OUTPUT2@',
       'UiFixture=@OUTPUT3@',
+      'PngFixture=@OUTPUT4@',
     ],
     build_by_default: true,
   )
@@ -1386,6 +1400,8 @@ boot_program_bins = []
 # entries name, looked up by soname in /Desktop/Libraries.
 system_libraries = {
   'libbase.so': base_shared_library[0],
+  'libz.so': zlib_shared_library[0],
+  'libpng.so': libpng_shared_library[0],
   'libc++.so': cxx_shared_library[0],
   'libbase-cpp.so': base_cpp_shared_library[0],
   'libfilesystem.so': filesystem_shared_library[0],
@@ -1807,9 +1823,9 @@ boot_disk = custom_target(
 # in its Home directory when creating the image, plus a file for write tests and, in test builds,
 # the bundles below.
 
-# Test builds place three bundles, all built through the SDK: BundleFixture carrying its own
+# Test builds place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
-# UiFixture, which links libui and Skia.
+# UiFixture, which links libui and Skia, and PngFixture, which uses libpng and zlib.
 data_bundle_entries = []
 data_bundle_inputs = []
 if testing
@@ -1826,8 +1842,11 @@ if testing
     '--entry',
     '/Apps/UiFixture/UiFixture',
     sdk_fixtures[3],
+    '--entry',
+    '/Apps/PngFixture/PngFixture',
+    sdk_fixtures[4],
   ]
-  data_bundle_inputs = [sdk_fixtures[0], sdk_fixtures[2], sdk_fixtures[3]]
+  data_bundle_inputs = [sdk_fixtures[0], sdk_fixtures[2], sdk_fixtures[3], sdk_fixtures[4]]
 endif
 
 data_image = custom_target(

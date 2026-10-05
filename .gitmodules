@@ -64,3 +64,9 @@
 [submodule "external/lwip"]
 	path = external/lwip
 	url = https://git.savannah.nongnu.org/git/lwip.git
+[submodule "external/zlib"]
+	path = external/zlib
+	url = https://github.com/madler/zlib.git
+[submodule "external/libpng"]
+	path = external/libpng
+	url = https://github.com/pnggroup/libpng.git

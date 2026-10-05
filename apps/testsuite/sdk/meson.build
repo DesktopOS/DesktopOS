@@ -4,6 +4,7 @@
 # cannot build a program. See library/sdk.md.
 project(
   'sdk-fixtures',
+  'c',
   'cpp',
   default_options: ['buildtype=plain', 'warning_level=2', 'werror=true'],
 )
@@ -20,4 +21,10 @@ executable(
   'UiFixture',
   'ui.cpp',
   dependencies: [dependency('ui'), dependency('skia')],
+)
+
+executable(
+  'PngFixture',
+  'png.c',
+  dependencies: [dependency('libpng', version: '>=1.6'), dependency('zlib', version: '>=1.3')],
 )

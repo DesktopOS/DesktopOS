@@ -94,10 +94,11 @@ exported again.
 
 Each `.pc` file locates the SDK through `${pcfiledir}`.
 
-- **A library's package** has the library's name (`ui`, `window`, `drawing`, `font`,
-  `settings`, `skia`, `gpu`, `filesystem`, `pci`, `virtio`) and requires the libraries
+- **A library's package** has the name declared in `user_libraries` and requires the libraries
   its public headers use, which each library declares beside its link in
-  `user_library_requires`. `skia` carries Skia's public defines and include directories.
+  `user_library_requires`. [libpng](../ports/libpng/README.md) and
+  [zlib](../ports/zlib/README.md) carry their upstream versions. `skia` carries Skia's public defines and include
+  directories.
 - **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.
 - **`capnp-<schema>`** is each interface's package. Its headers are on the global path
   already. An interface a shared library includes is used from there, as in the tree,
@@ -116,6 +117,8 @@ test bundles the suite's `useBundles` runs:
 
 - `BundleFixture` and `libbundlefixture.so`, built twice with one soname: the system's
   copy answers 1 and the bundle's 42, so the exit code says which copy the Loader bound.
+- `PngFixture`, which finds libpng and zlib through pkg-config and checks PNG and
+  gzip round trips, malformed input, interlaced palette expansion and metadata.
 - `UiFixture`, which finds `ui` and `skia` through pkg-config, lays out and paints a
   button into a raster surface, and exits 0 only if something was drawn.
 

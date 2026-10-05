@@ -17,7 +17,7 @@
 // A program built against the SDK that uses libui and Skia the way an application does, without a
 // window: it lays out a button, paints it into a raster surface, and checks that something other
 // than the face color was drawn. Exits 0 when it was, and otherwise with the step that failed,
-// which the suite reports. See useSdkPrograms in testsuite.cpp.
+// which the suite reports. See useBundles in testsuite.cpp.
 //
 // main is an ordinary hosted main: the SDK compiles hosted, unlike the tree. See library/sdk.md.
 int main() {

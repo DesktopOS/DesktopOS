@@ -24,7 +24,8 @@ exclude pwd
 # --- Added on top of it -----------------------------------------------------------------------
 #
 # The standard library's own C modules: the accelerators several of its pure-Python modules import
-# on the way up, and the ones that are only C. Nothing needing sockets, ssl, zlib, curses or
+# on the way up, and the ones that are only C. Nothing needing sockets, ssl, the
+# Python zlib extension, curses or
 # sqlite3 -- see ports/python/README.md for which absence each waits on.
 #
 # Each is an object on the volume beside the interpreter, opened the first time something imports

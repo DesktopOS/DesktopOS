@@ -7276,10 +7276,13 @@ static int useBundles() {
 
   auto expect = [&](const std::vector<std::string> &command, long wanted, const char *what) {
     long code = -1;
-    (void)runToybox(command, code, failures);
+    const auto output = runToybox(command, code, failures);
     if (code != wanted) {
       desktop::base::logError("  %s: %s exited %ld, wanted %ld.", what, command[0].c_str(), code,
                               wanted);
+      if (!output.empty()) {
+        desktop::base::logError("  %s output: %s", command[0].c_str(), output.c_str());
+      }
       ++failures;
     }
   };
@@ -7289,6 +7292,7 @@ static int useBundles() {
   expect({"/Desktop/Apps/BundleFixture"}, 1, "a system program never sees a bundle's library");
   expect({"BundleBare"}, 1, "a bundle with no Libraries directory binds the system's");
   expect({"UiFixture"}, 0, "a bundle built with the SDK against libui and Skia");
+  expect({"PngFixture"}, 0, "installed libpng and zlib through the SDK");
 
   // Bundle libraries are read at each launch, not kept: replacing the bundle's copy with the
   // system's changes the next launch's answer. Put back afterwards, since the volume keeps writes.

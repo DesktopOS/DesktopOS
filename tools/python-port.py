@@ -296,7 +296,7 @@ def write_stdlib(source_root: pathlib.Path, port_root: pathlib.Path, output: pat
     that tool and thousands of records in the image, to hold something that is never edited. A zip
     is what CPython already knows how to import out of.
 
-    Stored, not deflated: there is no zlib in this build, so zipimport could not inflate an entry.
+    Stored, not deflated: the Python zlib extension is not built, so zipimport cannot inflate an entry.
     That costs nothing, because the volume compresses what it holds anyway -- see the --compress in
     meson.build's desktop_command.
 
