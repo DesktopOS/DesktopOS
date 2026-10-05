@@ -55,10 +55,7 @@ def main() -> None:
                 raise RuntimeError(f"Missing {path}; initialize external/jq recursively")
         print("\n".join(str(path) for path in paths))
     elif args.test_files:
-        paths = [
-            args.source / "tests" / name
-            for name in ("jq.test", "onig.test", "man.test", "manonig.test", "optional.test")
-        ]
+        paths = [args.source / "tests" / name for name in ("jq.test", "onig.test", "optional.test")]
         paths += sorted(path for path in (args.source / "tests/modules").rglob("*") if path.is_file())
         print("\n".join(str(path) for path in paths))
     else:

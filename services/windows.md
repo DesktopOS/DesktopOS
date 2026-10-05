@@ -874,7 +874,8 @@ to draw it. `Compositor.passes(since)`
 returns those after a sequence number. `Compositor.redraw` damages the whole screen and
 answers once the pass that drew it has presented it.
 
-The suite's `measureComposition` opens a window and commits 60 frames each of three
+The suite's `measureComposition`, which runs only when the boot command line has
+`measure=composition` (`tools/run.py test <arch> --command-line measure=composition`), opens a window and commits 60 frames each of three
 changes: its whole content, a band one line of text tall, and a 32-pixel square. It then
 redraws the whole screen 60 times and runs `ui-demo` for 120 frames in a tab in front
 of the window. Finally it draws an overlay once, lets its entrance settle, and moves

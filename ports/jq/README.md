@@ -58,8 +58,10 @@ does not implement alternate representations (`%E`/`%O`).
 The `useJq` system test in [testsuite.cpp](../../apps/testsuite/testsuite.cpp)
 checks exact CLI output and statuses, file and filter loading, arguments, regex,
 date/math builtins, and zsh pipelines with JSON, raw and streaming input. It also
-launches the pinned upstream interpreter, regex, manual and optional test files
-through `jq --run-tests`, including their module fixtures. Those fixtures are
+launches the pinned upstream interpreter, regex and optional test files through
+`jq --run-tests`, including their module fixtures. Upstream's `man.test` and
+`manonig.test`, generated from the manual's examples, are not installed or run:
+they mostly repeat builtins the others cover. Those fixtures are
 installed only in test images under `/Desktop/Test/jq`.
 
 ```sh

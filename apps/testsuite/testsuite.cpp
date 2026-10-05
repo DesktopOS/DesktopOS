@@ -6546,19 +6546,20 @@ static int useJq() {
     }
   };
 
-  expect({"jq", "-nc", "[range(4)] | map(. * .) | add"}, 0, "14\n");
-  expect({"jq", "-nc", "[(81 | sqrt), (2 | exp10), (12 | significand), scalb(3; 2)]"}, 0,
-         "[9,100,1.5,12]\n");
-  expect({"jq", "-nc", "\"2000-01-02T00:00:00Z\" | fromdateiso8601 | [., strftime(\"%Y-%m-%d\")]"},
-         0, "[946771200,\"2000-01-02\"]\n");
+  // Evaluation alone, one result to a line from a single launch: arithmetic, math and date
+  // builtins over the C library, including leap-year day numbers and times before the epoch.
   expect({"jq", "-nc",
-          "[\"1900-03-01T00:00:00Z\", \"2000-03-01T00:00:00Z\", \"2100-03-01T00:00:00Z\"]"
-          " | map(fromdateiso8601 | gmtime[7])"},
-         0, "[59,60,59]\n");
-  expect({"jq", "-nc", "[-1,-86400,-86401] | map(strftime(\"%Y-%m-%dT%H:%M:%SZ\"))"}, 0,
-         "[\"1969-12-31T23:59:59Z\",\"1969-12-31T00:00:00Z\",\"1969-12-30T23:59:59Z\"]\n");
+          "([range(4)] | map(. * .) | add),"
+          " [(81 | sqrt), (2 | exp10), (12 | significand), scalb(3; 2)],"
+          " (\"2000-01-02T00:00:00Z\" | fromdateiso8601 | [., strftime(\"%Y-%m-%d\")]),"
+          " ([\"1900-03-01T00:00:00Z\", \"2000-03-01T00:00:00Z\", \"2100-03-01T00:00:00Z\"]"
+          " | map(fromdateiso8601 | gmtime[7])),"
+          " ([-1,-86400,-86401] | map(strftime(\"%Y-%m-%dT%H:%M:%SZ\"))),"
+          " (\"Thu Jan  1 00:00:00 1970\" | strptime(\"%c\") | mktime)"},
+         0,
+         "14\n[9,100,1.5,12]\n[946771200,\"2000-01-02\"]\n[59,60,59]\n"
+         "[\"1969-12-31T23:59:59Z\",\"1969-12-31T00:00:00Z\",\"1969-12-30T23:59:59Z\"]\n0\n");
   expect({"zsh", "-fc", "TZ=UTC0 jq -nc '-1 | localtime'"}, 0, "[1969,11,31,23,59,59,3,364]\n");
-  expect({"jq", "-nc", "\"Thu Jan  1 00:00:00 1970\" | strptime(\"%c\") | mktime"}, 0, "0\n");
   expect({"jq", "-nr", "\"héllo 世界\" | capture(\"(?<word>世界)\").word"}, 0, "世界\n");
   expect({"jq", "-n", "-e", "true"}, 0, "true\n");
   expect({"jq", "-n", "-e", "false"}, 1, "false\n");
@@ -6597,7 +6598,9 @@ static int useJq() {
   unlink(filter.c_str());
   rmdir(directory.c_str());
 
-  for (const char *suite : {"jq.test", "onig.test", "man.test", "manonig.test", "optional.test"}) {
+  // man.test and manonig.test, generated from the manual's examples, are left out: they mostly
+  // repeat builtins these cover, and took about a quarter of the upstream suites' time.
+  for (const char *suite : {"jq.test", "onig.test", "optional.test"}) {
     desktop::base::logInfo("Running jq upstream %s.", suite);
     long code = -1;
     const auto script =
@@ -6649,15 +6652,19 @@ static int usePython() {
     // logError rather than debugf, as useZle does: the logger runs at info and drops debugf, so a
     // failing check would otherwise only say that it failed. The interpreter's output, often a
     // traceback, is the diagnosis.
+    // A script is named by its first line, and what it should have printed is in the code.
+    auto name = std::string_view(command[2]).substr(0, command[2].find('\n'));
     bool wrongCode = (code != wanted);
     bool wrongOutput = wantedOutput && (output.find(wantedOutput) == std::string::npos);
     if (wrongCode) {
-      desktop::base::logError("python %s exited %ld, wanted %ld", command[2].c_str(), code, wanted);
+      desktop::base::logError("python %.*s exited %ld, wanted %ld", static_cast<int>(name.size()),
+                              name.data(), code, wanted);
       ++failures;
     }
 
     if (wrongOutput) {
-      desktop::base::logError("python %s printed no \"%s\"", command[2].c_str(), wantedOutput);
+      desktop::base::logError("python %.*s did not print what it should have",
+                              static_cast<int>(name.size()), name.data());
       ++failures;
     }
 
@@ -6675,6 +6682,9 @@ static int usePython() {
     return output;
   };
 
+  // Each of these starts an interpreter of its own, since what they check is how the process
+  // starts, exits or is invoked.
+  //
   // It starts, and one arithmetic line exercises the compiler, evaluator and object model.
   expect({"python", "-c", "print(1 + 1)"}, 0, "2");
 
@@ -6684,102 +6694,95 @@ static int usePython() {
   // A traceback rather than a silent exit, on the stream tracebacks belong on.
   expect({"python", "-c", "raise ValueError('deliberate')"}, 1, "ValueError: deliberate");
 
-  // The frozen import system, reached through a frozen rather than built-in module:
-  // Python/frozen_modules and zipimport's half of the loader working without any file system.
-  expect({"python", "-c", "import os, posixpath, stat; print(posixpath.join('a', 'b'))"}, 0, "a/b");
-
-  // Built-in extension modules, including two that needed real system support: time reaches the
-  // ClockGet sysdep and os.urandom the kernel's generator.
-  expect({"python", "-c", "import time; print(time.time() > 0)"}, 0, "True");
-  expect({"python", "-c", "import os; print(len(set(os.urandom(64))) > 1)"}, 0, "True");
-
-  // Threads are real rather than emulated (library/base/mlibc/thread.cpp), so the interpreter can
-  // use them.
-  expect({"python", "-c",
-          "import threading; r = []; t = threading.Thread(target=lambda: r.append(7)); t.start();"
-          " t.join(); print(r)"},
-         0, "[7]");
-
-  // Text, which here means the compiled-in codecs rather than a locale: the image has no locale
-  // archive, so LC_CTYPE is C regardless of the environment. Written without escapes on either
-  // side, since an escape would be interpreted once by the C compiler and once by Python,
-  // differently.
-  expect({"python", "-c", "print(chr(233).encode('utf-8') == bytes([195, 169]))"}, 0, "True");
-
-  // Reading a file, through the descriptor table in library/base-cpp/files.cpp via _io rather than
-  // the C library's stdio.
-  expect({"python", "-c",
-          "print(open('/Desktop/Settings/System/Log.json').read().find('level') >= 0)"},
-         0, "True");
-
-  // The standard library, from the zip beside the binary. Everything above is built into the image
-  // or frozen into it; everything below is zipimport reading /Desktop/Apps/python314.zip from a
-  // sealed volume.
-  expect({"python", "-c", "import json; print(json.loads(json.dumps({'a': [1, 2]})))"}, 0,
-         "{'a': [1, 2]}");
-  expect({"python", "-c", "import re; print(re.findall(r'[0-9]+', 'a12b345'))"}, 0,
-         "['12', '345']");
-  expect({"python", "-c", "import datetime; print(datetime.date(2026, 9, 8).isoformat())"}, 0,
-         "2026-09-08");
-  expect({"python", "-c", "import pathlib; print(pathlib.Path('/Desktop/Apps').name)"}, 0, "Apps");
-  expect({"python", "-c", "import collections; print(collections.Counter('aab')['a'])"}, 0, "2");
-  expect({"python", "-c", "import textwrap; print(textwrap.shorten('a b c d', 5))"}, 0, "[...]");
-
-  // A module whose pure-Python half imports a C accelerator at import time, so this tests both.
-  expect({"python", "-c", "import hashlib; print(hashlib.sha256(b'abc').hexdigest()[:8])"}, 0,
-         "ba7816bf");
-
-  // Extension modules not built into the image: files on the volume beside it, found on sys.path
-  // and opened by the Loader. json and select above already use this path; these checks show where
-  // a module came from, distinguishing loaded from linked-in modules.
-  expect({"python", "-c",
-          "import _json, sys\n"
-          "print(_json.__file__.startswith(sys.path[-1]), _json.__file__.endswith('.so'))"},
-         0, "True True");
-  expect({"python", "-c", "import _io; print(_io.__spec__.origin)"}, 0, "built-in");
-
-  // The import system only offers this because HAVE_DYNAMIC_LOADING is set: without it there is no
-  // ExtensionFileLoader, and the directory above would hold files nothing reads.
-  expect({"python", "-c", "import _imp; print(_imp.extension_suffixes()[0])"}, 0, ".so");
-
-  // The largest of them, and one nothing else uses: tables that would otherwise be in every image
-  // whether needed or not.
-  expect({"python", "-c", "import unicodedata; print(unicodedata.name('A'))"}, 0,
-         "LATIN CAPITAL LETTER A");
-
-  // The library reading the file system rather than only itself: os.scandir over the dirent d_type
-  // library/base-cpp/files.cpp fills in.
-  expect({"python", "-c", "import os; print('python' in os.listdir('/Desktop/Apps'))"}, 0, "True");
-
-  // Writing, which /Desktop is sealed against and /Home is not. meson.build sets HOME to /Home.
-  expect({"python", "-c",
-          "p = '/Home/python-test.txt'\n"
-          "open(p, 'w').write('written')\n"
-          "print(open(p).read())\n"
-          "import os; os.unlink(p)"},
-         0, "written");
-
   // -m, which is runpy: a frozen module reaching into the zip for the module to run.
   expect({"python", "-m", "json.tool", "--help"}, 0, "usage");
 
-  // The two sysdeps this port added, checked from the side that needs them.
+  // Everything else runs several checks to an interpreter, each printing one line, since starting
+  // the interpreter is most of what a check costs. A failure logs the whole output, so the first
+  // line that differs, or a traceback, says which check broke.
   //
-  // select() is the Pselect sysdep, built on the readiness loop poll() uses. Both are asked about a
-  // regular file, which is always ready, so this checks the bitmap-to-list conversion rather than
-  // waiting.
+  // What is built into the image or frozen into it.
   expect({"python", "-c",
-          "import select\n"
-          "f = open('/Desktop/Settings/System/Log.json')\n"
-          "print(select.select([f], [], [], 0)[0] == [f])"},
-         0, "True");
-  expect({"python", "-c",
-          "import select\n"
-          "f = open('/Desktop/Settings/System/Log.json')\n"
-          "p = select.poll(); p.register(f.fileno(), select.POLLIN)\n"
-          "print(len(p.poll(0)) == 1)"},
-         0, "True");
+          // The frozen import system, reached through a frozen rather than built-in module:
+          // Python/frozen_modules and zipimport's half of the loader working without any file
+          // system.
+          "import os, posixpath, stat\n"
+          "print(posixpath.join('a', 'b'))\n"
+          // Built-in extension modules, including two that needed real system support: time
+          // reaches the ClockGet sysdep and os.urandom the kernel's generator.
+          "import time\n"
+          "print(time.time() > 0)\n"
+          "print(len(set(os.urandom(64))) > 1)\n"
+          // Threads are real rather than emulated (library/base/mlibc/thread.cpp), so the
+          // interpreter can use them.
+          "import threading\n"
+          "r = []\n"
+          "t = threading.Thread(target=lambda: r.append(7))\n"
+          "t.start()\n"
+          "t.join()\n"
+          "print(r)\n"
+          // Text, which here means the compiled-in codecs rather than a locale: the image has no
+          // locale archive, so LC_CTYPE is C regardless of the environment. Written without
+          // escapes on either side, since an escape would be interpreted once by the C compiler
+          // and once by Python, differently.
+          "print(chr(233).encode('utf-8') == bytes([195, 169]))\n"
+          // Reading a file, through the descriptor table in library/base-cpp/files.cpp via _io
+          // rather than the C library's stdio.
+          "print(open('/Desktop/Settings/System/Log.json').read().find('level') >= 0)\n"},
+         0, "a/b\nTrue\nTrue\n[7]\nTrue\nTrue\n");
 
-  // sysconf, answered by the Sysconf sysdep from the kernel rather than a constant: meson.build
+  // The standard library, from the zip beside the binary: zipimport reading
+  // /Desktop/Apps/python314.zip from a sealed volume.
+  expect({"python", "-c",
+          "import json\n"
+          "print(json.loads(json.dumps({'a': [1, 2]})))\n"
+          "import re\n"
+          "print(re.findall(r'[0-9]+', 'a12b345'))\n"
+          "import datetime\n"
+          "print(datetime.date(2026, 9, 8).isoformat())\n"
+          "import pathlib\n"
+          "print(pathlib.Path('/Desktop/Apps').name)\n"
+          "import collections\n"
+          "print(collections.Counter('aab')['a'])\n"
+          "import textwrap\n"
+          "print(textwrap.shorten('a b c d', 5))\n"
+          // A module whose pure-Python half imports a C accelerator at import time, so this tests
+          // both.
+          "import hashlib\n"
+          "print(hashlib.sha256(b'abc').hexdigest()[:8])\n"
+          // Extension modules not built into the image: files on the volume beside it, found on
+          // sys.path and opened by the Loader. json and select already use this path; these
+          // checks show where a module came from, distinguishing loaded from linked-in modules.
+          "import _json, sys\n"
+          "print(_json.__file__.startswith(sys.path[-1]), _json.__file__.endswith('.so'))\n"
+          "import _io\n"
+          "print(_io.__spec__.origin)\n"
+          // The import system only offers this because HAVE_DYNAMIC_LOADING is set: without it
+          // there is no ExtensionFileLoader, and the directory above would hold files nothing
+          // reads.
+          "import _imp\n"
+          "print(_imp.extension_suffixes()[0].endswith('.so'))\n"
+          // The largest of them, and one nothing else uses: tables that would otherwise be in
+          // every image whether needed or not.
+          "import unicodedata\n"
+          "print(unicodedata.name('A'))\n"
+          // The library reading the file system rather than only itself: os.scandir over the
+          // dirent d_type library/base-cpp/files.cpp fills in.
+          "import os\n"
+          "print('python' in os.listdir('/Desktop/Apps'))\n"
+          // Writing, which /Desktop is sealed against and /Home is not. meson.build sets HOME to
+          // /Home.
+          "p = '/Home/python-test.txt'\n"
+          "open(p, 'w').write('written')\n"
+          "print(open(p).read())\n"
+          "os.unlink(p)\n"},
+         0,
+         "{'a': [1, 2]}\n['12', '345']\n2026-09-08\nApps\n2\n[...]\nba7816bf\nTrue True\n"
+         "built-in\nTrue\nLATIN CAPITAL LETTER A\nTrue\nwritten\n");
+
+  // The sysdeps this port added, checked from the side that needs them.
+  //
+  // sysconf is answered by the Sysconf sysdep from the kernel rather than a constant: meson.build
   // starts QEMU with -smp 4, but smp= on the boot command line decides how many processors start,
   // and a constant would fail on a machine started with fewer.
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
@@ -6787,21 +6790,35 @@ static int usePython() {
   size_t processorCount = 0;
   if (desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
                                          &processorUptime,
-                                         &processorCount) == desktop::SystemCallError::kSuccess) {
-    auto expected = std::to_string(processorCount);
-    expect({"python", "-c", "import os; print(os.cpu_count())"}, 0, expected.c_str());
+                                         &processorCount) != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("The kernel did not say how many processors there are.");
+    ++failures;
   }
-
-  // The page size still comes from mlibc's own table: the sysdep answers EINVAL for it, letting the
-  // table stand. This catches the sysdep answering a question it should pass on.
-  expect({"python", "-c", "import os; print(os.sysconf('SC_PAGESIZE'))"}, 0, "4096");
-
-  // Concurrent file I/O from several threads. A pipe means one thread writing while another reads,
-  // and library/base-cpp/files.cpp uses one executor for all descriptor operations and takes no
-  // locks. CPython releases the GIL around reads, so four threads are inside that library at once;
-  // if it were implicitly single-threaded, this is where it would fail.
+  auto sysdeps = "True\nTrue\n" + std::to_string(processorCount) + "\n4096\n";
   expect({"python", "-c",
-          "import threading\n"
+          // select() is the Pselect sysdep, built on the readiness loop poll() uses. Both are
+          // asked about a regular file, which is always ready, so this checks the bitmap-to-list
+          // conversion rather than waiting.
+          "import os, select\n"
+          "f = open('/Desktop/Settings/System/Log.json')\n"
+          "print(select.select([f], [], [], 0)[0] == [f])\n"
+          "p = select.poll()\n"
+          "p.register(f.fileno(), select.POLLIN)\n"
+          "print(len(p.poll(0)) == 1)\n"
+          "print(os.cpu_count())\n"
+          // The page size still comes from mlibc's own table: the sysdep answers EINVAL for it,
+          // letting the table stand. This catches the sysdep answering a question it should pass
+          // on.
+          "print(os.sysconf('SC_PAGESIZE'))\n"},
+         0, sysdeps.c_str());
+
+  // Concurrent file I/O and pipes.
+  expect({"python", "-c",
+          // Several threads reading files at once. library/base-cpp/files.cpp uses one executor
+          // for all descriptor operations and takes no locks, and CPython releases the GIL around
+          // reads, so four threads are inside that library at once; if it were implicitly
+          // single-threaded, this is where it would fail.
+          "import errno, os, select, stat, threading\n"
           "seen = []\n"
           "def work():\n"
           "    for _ in range(20):\n"
@@ -6809,24 +6826,14 @@ static int usePython() {
           "ts = [threading.Thread(target=work) for _ in range(4)]\n"
           "[t.start() for t in ts]\n"
           "[t.join() for t in ts]\n"
-          "print(len(seen) == 80 and len(set(seen)) == 1)"},
-         0, "True");
-
-  // Pipes: two descriptors over a buffer in this process, where one thread waits while another
-  // fills it.
-  //
-  // A round trip in one thread first, which needs no waiting since five bytes fit.
-  expect({"python", "-c",
-          "import os\n"
+          "print(len(seen) == 80 and len(set(seen)) == 1)\n"
+          // Pipes: two descriptors over a buffer in this process. A round trip in one thread
+          // first, which needs no waiting since five bytes fit.
           "r, w = os.pipe()\n"
           "os.write(w, b'hello')\n"
-          "print(os.read(r, 5))"},
-         0, "hello");
-
-  // Nonblocking ends, as an event loop's wakeup pipe uses them: an empty read and a full write
-  // fail at once rather than wait, and the flag reads back through fcntl.
-  expect({"python", "-c",
-          "import os\n"
+          "print(os.read(r, 5).decode())\n"
+          // Nonblocking ends, as an event loop's wakeup pipe uses them: an empty read and a full
+          // write fail at once rather than wait, and the flag reads back through fcntl.
           "r, w = os.pipe()\n"
           "os.set_blocking(r, False)\n"
           "os.set_blocking(w, False)\n"
@@ -6840,79 +6847,60 @@ static int usePython() {
           "        n += os.write(w, b'x' * 4096)\n"
           "except BlockingIOError:\n"
           "    pass\n"
-          "print(n, os.get_blocking(w), len(os.read(r, 100000)))"},
-         0, "empty\n65536 False 65536");
-
-  // Its type, which stdio asks of every descriptor: a fifo, not a terminal, and not seekable.
-  expect({"python", "-c",
-          "import os, stat\n"
+          "print(n, os.get_blocking(w), len(os.read(r, 100000)))\n"
+          // Its type, which stdio asks of every descriptor: a fifo, not a terminal, and not
+          // seekable.
           "r, w = os.pipe()\n"
-          "print(stat.S_ISFIFO(os.fstat(r).st_mode), os.isatty(r))"},
-         0, "True False");
-
-  // End of file, which is the last writer closing rather than anything the reader is sent.
-  expect({"python", "-c",
-          "import os\n"
-          "r, w = os.pipe()\n"
+          "print(stat.S_ISFIFO(os.fstat(r).st_mode), os.isatty(r))\n"
+          // End of file, which is the last writer closing rather than anything the reader is
+          // sent.
           "os.close(w)\n"
-          "print(os.read(r, 16) == b'')"},
-         0, "True");
-
-  // A duplicate is another descriptor on the same end, so the pipe is not finished until both
-  // close. This is what files.cpp's reference counting is for; getting it wrong reports end of file
-  // while a writer remains.
-  expect({"python", "-c",
-          "import os\n"
+          "print(os.read(r, 16) == b'')\n"
+          // A duplicate is another descriptor on the same end, so the pipe is not finished until
+          // both close. This is what files.cpp's reference counting is for; getting it wrong
+          // reports end of file while a writer remains.
           "r, w = os.pipe()\n"
           "d = os.dup(w)\n"
           "os.close(w)\n"
           "os.write(d, b'still here')\n"
-          "print(os.read(r, 32))"},
-         0, "still here");
-
-  // More than the buffer holds, across two threads: the writer fills 64 KB then waits for the
-  // reader to make room. This only completes if the waiting releases the descriptor table's lock,
-  // the constraint services/files.md records.
-  expect({"python", "-c",
-          "import os, threading\n"
+          "print(os.read(r, 32).decode())\n"
+          // More than the buffer holds, across two threads: the writer fills 64 KB then waits for
+          // the reader to make room. This only completes if the waiting releases the descriptor
+          // table's lock, the constraint services/files.md records.
           "r, w = os.pipe()\n"
           "payload = bytes(range(256)) * 2048\n"
           "def fill():\n"
           "    os.write(w, payload)\n"
           "    os.close(w)\n"
-          "t = threading.Thread(target=fill); t.start()\n"
+          "t = threading.Thread(target=fill)\n"
+          "t.start()\n"
           "got = b''\n"
           "while True:\n"
           "    chunk = os.read(r, 4096)\n"
           "    if not chunk: break\n"
           "    got += chunk\n"
           "t.join()\n"
-          "print(got == payload, len(got))"},
-         0, "True 524288");
-
-  // Writing with no reader left. POSIX also raises SIGPIPE; nothing here delivers signals other
-  // than those a terminal read requests, so the error is the whole answer, as a caller ignoring
-  // SIGPIPE sees anywhere.
-  expect({"python", "-c",
-          "import os, errno\n"
+          "print(got == payload, len(got))\n"
+          // Writing with no reader left. POSIX also raises SIGPIPE; nothing here delivers
+          // signals other than those a terminal read requests, so the error is the whole answer,
+          // as a caller ignoring SIGPIPE sees anywhere.
           "r, w = os.pipe()\n"
           "os.close(r)\n"
           "try:\n"
           "    os.write(w, b'nobody')\n"
           "    print('no error')\n"
           "except OSError as error:\n"
-          "    print(error.errno == errno.EPIPE)"},
-         0, "True");
-
-  // Readiness without waiting, which makes a pipe pollable: empty is not readable, written-to is.
-  expect({"python", "-c",
-          "import os, select\n"
+          "    print(error.errno == errno.EPIPE)\n"
+          // Readiness without waiting, which makes a pipe pollable: empty is not readable,
+          // written-to is.
           "r, w = os.pipe()\n"
           "before = select.select([r], [], [], 0)[0]\n"
           "os.write(w, b'x')\n"
           "after = select.select([r], [], [], 0)[0]\n"
-          "print(before == [] and after == [r])"},
-         0, "True");
+          "print(before == [] and after == [r])\n"},
+         0,
+         "True\nhello\nempty\n65536 False 65536\nTrue False\nTrue\nstill here\nTrue 524288\n"
+         "True\nTrue\n");
 
   // Starting a child, which is what ports/python/_posixsubprocess.cpp provides.
   //
@@ -6923,83 +6911,55 @@ static int usePython() {
   expect({"python", "-c",
           "import subprocess\n"
           "r = subprocess.run(['toybox', 'echo', 'from-a-child'], capture_output=True)\n"
-          "print(r.returncode, r.stdout.decode().strip())"},
-         0, "0 from-a-child");
-
-  // The child's exit status, which waitFor converts into the form WIFEXITED and WEXITSTATUS read.
-  expect({"python", "-c",
-          "import subprocess\n"
-          "print(subprocess.run(['toybox', 'false']).returncode)"},
-         0, "1");
-
-  // Standard error separately from standard output: two served streams, and so two threads in this
-  // process.
-  expect({"python", "-c",
-          "import subprocess\n"
+          "print(r.returncode, r.stdout.decode().strip())\n"
+          // The child's exit status, which waitFor converts into the form WIFEXITED and
+          // WEXITSTATUS read.
+          "print(subprocess.run(['toybox', 'false']).returncode)\n"
+          // Standard error separately from standard output: two served streams, and so two
+          // threads in this process.
           "r = subprocess.run(['toybox', 'ls', '/Desktop/Nowhere'], capture_output=True)\n"
-          "print(r.returncode != 0, b'Nowhere' in r.stderr)"},
-         0, "True True");
-
-  // Input as well as output: the parent writes into one pipe while the child's output returns
-  // through another, which a single serving thread could not do, since serving the child's input
-  // would block the thread its output needed.
-  expect({"python", "-c",
-          "import subprocess\n"
+          "print(r.returncode != 0, b'Nowhere' in r.stderr)\n"
+          // Input as well as output: the parent writes into one pipe while the child's output
+          // returns through another, which a single serving thread could not do, since serving
+          // the child's input would block the thread its output needed.
           "r = subprocess.run(['toybox', 'cat'], input=b'through-a-pipe', capture_output=True)\n"
-          "print(r.stdout.decode())"},
-         0, "through-a-pipe");
-
-  // More than the pipe holds, so both sides must wait for each other.
-  expect({"python", "-c",
-          "import subprocess\n"
+          "print(r.stdout.decode())\n"
+          // More than the pipe holds, so both sides must wait for each other.
           "payload = b'x' * 300000\n"
           "r = subprocess.run(['toybox', 'cat'], input=payload, capture_output=True)\n"
-          "print(r.stdout == payload, len(r.stdout))"},
-         0, "True 300000");
-
-  // check_output, the form most callers use.
-  expect({"python", "-c",
-          "import subprocess\n"
-          "print(subprocess.check_output(['toybox', 'echo', 'checked']).decode().strip())"},
-         0, "checked");
-
-  // A name the Loader cannot resolve. subprocess learns of it through the error pipe the child
-  // would have written; nothing here execs, so this port writes it instead.
-  expect({"python", "-c",
-          "import subprocess\n"
+          "print(r.stdout == payload, len(r.stdout))\n"
+          // check_output, the form most callers use.
+          "print(subprocess.check_output(['toybox', 'echo', 'checked']).decode().strip())\n"
+          // A name the Loader cannot resolve. subprocess learns of it through the error pipe the
+          // child would have written; nothing here execs, so this port writes it instead.
           "try:\n"
           "    subprocess.run(['no-such-program-at-all'])\n"
           "    print('no error')\n"
           "except OSError as error:\n"
-          "    print('OSError')"},
-         0, "OSError");
-
-  // Unsupported options are rejected rather than ignored, since a preexec_fn that silently did not
-  // run is worse than a child that failed to start.
-  expect({"python", "-c",
-          "import subprocess\n"
+          "    print('OSError')\n"
+          // Unsupported options are rejected rather than ignored, since a preexec_fn that
+          // silently did not run is worse than a child that failed to start.
           "try:\n"
           "    subprocess.run(['toybox', 'true'], preexec_fn=lambda: None)\n"
           "    print('accepted')\n"
           "except NotImplementedError:\n"
-          "    print('refused')"},
-         0, "refused");
+          "    print('refused')\n"},
+         0,
+         "0 from-a-child\n1\nTrue True\nthrough-a-pipe\nTrue 300000\nchecked\nOSError\n"
+         "refused\n");
 
   // The modules over system libraries: zlib and gzip, hashlib's OpenSSL constructors (whose type is
   // _hashlib's HASH rather than a HACL* fallback's), and ssl's library.
   expect({"python", "-c",
-          "import zlib, gzip\n"
+          "import gzip, hashlib, ssl, zlib\n"
           "data = b'compressible ' * 1000\n"
           "packed = zlib.compress(data)\n"
           "print(len(packed) < 200, zlib.decompress(packed) == data,\n"
-          "      gzip.decompress(gzip.compress(data)) == data)"},
-         0, "True True True");
-  expect({"python", "-c",
-          "import hashlib\n"
+          "      gzip.decompress(gzip.compress(data)) == data)\n"
           "print(hashlib.sha256(b'abc').hexdigest()[:16], type(hashlib.sha256()).__name__,\n"
-          "      hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1).hex()[:8])"},
-         0, "ba7816bf8f01cfea HASH 6f4ad8c7");
-  expect({"python", "-c", "import ssl\nprint(ssl.OPENSSL_VERSION)"}, 0, "OpenSSL 3.5.9");
+          "      hashlib.pbkdf2_hmac('sha256', b'pw', b'salt', 1).hex()[:8])\n"
+          "print(' '.join(ssl.OPENSSL_VERSION.split()[:2]))\n"},
+         0, "True True True\nba7816bf8f01cfea HASH 6f4ad8c7\nOpenSSL 3.5.9\n");
 
   // With a network attached: a socket to the host's echo server, and HTTP and HTTPS through
   // urllib to the fixtures, the latter verified by ssl's default context against the system trust
@@ -7009,33 +6969,27 @@ static int usePython() {
   auto https = desktop::base::commandLineOption("nethttps");
   if (echo && !echo->empty() && http && !http->empty() && https && !https->empty()) {
     expect({"python", "-c",
-            "import socket\n"
+            "import socket, ssl, urllib.request\n"
             "with socket.create_connection(('10.0.2.2', " +
                 *echo +
                 ")) as s:\n"
                 "    s.sendall(b'echoed')\n"
-                "    print(s.recv(16).decode())"},
-           0, "echoed");
-    expect({"python", "-c",
-            "import urllib.request\n"
-            "for scheme, port in (('http', " +
+                "    print(s.recv(16).decode())\n"
+                "for scheme, port in (('http', " +
                 *http + "), ('https', " + *https +
                 ")):\n"
                 "    url = f'{scheme}://10.0.2.2:{port}/hello'\n"
-                "    print(urllib.request.urlopen(url, timeout=30).read().decode().strip())"},
-           0, "hello from the fixture\nhello from the fixture");
-    expect({"python", "-c",
-            "import socket, ssl\n"
-            "context = ssl.create_default_context()\n"
-            "try:\n"
-            "    with socket.create_connection(('10.0.2.2', " +
+                "    print(urllib.request.urlopen(url, timeout=30).read().decode().strip())\n"
+                "context = ssl.create_default_context()\n"
+                "try:\n"
+                "    with socket.create_connection(('10.0.2.2', " +
                 *https +
                 ")) as s:\n"
                 "        context.wrap_socket(s, server_hostname='wrong.test')\n"
                 "    print('accepted')\n"
                 "except ssl.SSLCertVerificationError:\n"
-                "    print('refused')"},
-           0, "refused");
+                "    print('refused')\n"},
+           0, "echoed\nhello from the fixture\nhello from the fixture\nrefused\n");
   }
   return failures;
 }
@@ -16568,45 +16522,24 @@ static int writeUntilFull(const std::string &path, const char *label) {
   return failures;
 }
 
-// Overwriting a file on a volume with less free space than the file holds. The new contents fit
-// only in the blocks the truncation freed, which a commit has to release first.
-static int overwriteOnAFullVolume(const char *label) {
-  const std::string directory = onTestData("/full");
-  const std::string target = directory + "/target";
-  const std::string filler = directory + "/filler";
-  constexpr size_t kLength = 800 * 1024;
-
-  unlink(target.c_str());
-  unlink(filler.c_str());
-  unlink((directory + "/overflow").c_str());
-  rmdir(directory.c_str());
-  if (mkdir(directory.c_str(), 0755)) {
-    debugf("  %s: mkdir said errno %d.\n", label, errno);
-    return 1;
-  }
-
+// Writes the file overwriteOnAFullVolume overwrites, and commits it.
+static int writeTarget(const std::string &target, size_t length, const char *label) {
   int failures = 0;
-  if (auto error = writeLikeCp(target, kLength, 1)) {
+  if (auto error = writeLikeCp(target, length, 1)) {
     debugf("  %s: writing the file said errno %d.\n", label, error);
     ++failures;
   }
   failures += commitFile(target) != 0;
+  return failures;
+}
 
-  // Everything but half the file's size, less room for the filler's own trees: the committed one,
-  // and the next, which the volume keeps space for. A write past what fits fails with ENOSPC, so
-  // the fill must stop short of it.
-  auto free = freeBytes(directory);
-  auto trees = 2 * free / 255;
-  if (free <= kLength / 2 + trees) {
-    debugf("  %s: only %llu bytes are free.\n", label, static_cast<unsigned long long>(free));
-    ++failures;
-  } else if (auto error = fillFile(filler, static_cast<size_t>(free - kLength / 2 - trees))) {
-    debugf("  %s: filling the volume said errno %d.\n", label, error);
-    ++failures;
-  }
-  failures += commitFile(filler) != 0;
-
-  if (freeBytes(directory) >= kLength) {
+// Overwriting a file on a volume with less free space than the file holds. The new contents fit
+// only in the blocks the truncation freed, which a commit has to release first. Then writing a new
+// file until the volume is full, and deleting it.
+static int overwriteOnAFullVolume(const std::string &directory, const std::string &target,
+                                  size_t length, const char *label) {
+  int failures = 0;
+  if (freeBytes(directory) >= length) {
     debugf("  %s: %llu bytes are still free.\n", label,
            static_cast<unsigned long long>(freeBytes(directory)));
     ++failures;
@@ -16614,10 +16547,10 @@ static int overwriteOnAFullVolume(const char *label) {
 
   // More than once, since each overwrite frees what the one before it wrote.
   for (unsigned seed = 3; seed <= 4; ++seed) {
-    if (auto error = writeLikeCp(target, kLength, seed)) {
+    if (auto error = writeLikeCp(target, length, seed)) {
       debugf("  %s: overwriting the file said errno %d.\n", label, error);
       ++failures;
-    } else if (!holdsPattern(target, kLength, seed)) {
+    } else if (!holdsPattern(target, length, seed)) {
       debugf("  %s: the file does not read back.\n", label);
       ++failures;
     }
@@ -16626,21 +16559,60 @@ static int overwriteOnAFullVolume(const char *label) {
 
   // Then the rest of the volume.
   failures += writeUntilFull(directory + "/overflow", label);
-
-  failures += unlink(filler.c_str()) != 0;
-  failures += unlink(target.c_str()) != 0;
-  failures += rmdir(directory.c_str()) != 0;
   return failures;
 }
 
 static int overwritesOnAFullVolume() {
   debugf("Overwriting a file on a nearly full volume, then filling it:\n");
 
+  const std::string directory = onTestData("/full");
+  const std::string target = directory + "/target";
+  const std::string filler = directory + "/filler";
+  constexpr size_t kLength = 800 * 1024;
+
   // With nothing kept, freed blocks are released by the next commit. With a snapshot, by a sweep.
   auto failures = resetSnapshots(nullptr);
-  failures += overwriteOnAFullVolume("with no snapshot");
+
+  unlink(target.c_str());
+  unlink(filler.c_str());
+  unlink((directory + "/overflow").c_str());
+  rmdir(directory.c_str());
+  if (mkdir(directory.c_str(), 0755)) {
+    debugf("  mkdir said errno %d.\n", errno);
+    return failures + 1;
+  }
+
+  failures += writeTarget(target, kLength, "with no snapshot");
+
+  // Everything but half the file's size, less room for the filler's own trees: the committed one,
+  // and the next, which the volume keeps space for. A write past what fits fails with ENOSPC, so
+  // the fill must stop short of it. Filling the volume is most of this test's time, so both
+  // passes share the filler.
+  auto free = freeBytes(directory);
+  auto trees = 2 * free / 255;
+  if (free <= kLength / 2 + trees) {
+    debugf("  only %llu bytes are free.\n", static_cast<unsigned long long>(free));
+    ++failures;
+  } else if (auto error = fillFile(filler, static_cast<size_t>(free - kLength / 2 - trees))) {
+    debugf("  filling the volume said errno %d.\n", error);
+    ++failures;
+  }
+  failures += commitFile(filler) != 0;
+
+  failures += overwriteOnAFullVolume(directory, target, kLength, "with no snapshot");
+
+  // The snapshot holds the filler, which stays anyway, but not the target, whose overwrites must
+  // be able to reuse what they free. So the target is deleted and committed before the snapshot is
+  // taken, and written again after it.
+  failures += unlink(target.c_str()) != 0;
+  failures += commitFile(filler) != 0;
   failures += resetSnapshots("full-volume");
-  failures += overwriteOnAFullVolume("with a snapshot");
+  failures += writeTarget(target, kLength, "with a snapshot");
+  failures += overwriteOnAFullVolume(directory, target, kLength, "with a snapshot");
+
+  failures += unlink(filler.c_str()) != 0;
+  failures += unlink(target.c_str()) != 0;
+  failures += rmdir(directory.c_str()) != 0;
 
   // Left as useSnapshots leaves it, which its next run depends on.
   failures += resetSnapshots("kept-across-boots");
@@ -20266,8 +20238,11 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("measureComposition", measureComposition)) {
-    return result;
+  // A benchmark rather than a check, and one of the slower parts of the suite, so only when asked.
+  if (bootOption("measure", "") == "composition") {
+    if (auto result = runTest("measureComposition", measureComposition)) {
+      return result;
+    }
   }
 
   if (auto result = runTest("useVolumes", useVolumes)) {
