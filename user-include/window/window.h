@@ -82,6 +82,8 @@ struct Event {
   int32_t dy = 0;
   // kCaptureChanged: clear held buttons and pending relative motion on either transition.
   bool captured = false;
+  // A left-button press in this owner's content dismissed its focused popup.
+  bool dismissedPopup = false;
 };
 
 // The window's configuration from the compositor: logical units and a scale, never pixels, since a

@@ -7,7 +7,9 @@ namespace desktop::ui {
 // Text composition needs a separate protocol.
 class Input {
 public:
-  bool accept(Tree &tree, const window::Event &event);
+  // Pass the most recently opened popup's trigger, retaining it after closure. A press that
+  // dismisses that popup is consumed on its trigger so it cannot reopen on press or release.
+  bool accept(Tree &tree, const window::Event &event, const Id &popupTrigger = {});
   // The owning input coroutine services clipboard work after each event. The answer reports
   // whether editing changed (copy returns false). No detached tasks are created. Keep this Input,
   // Tree and Window alive until the call completes or drains.

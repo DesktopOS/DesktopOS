@@ -1,6 +1,7 @@
 #include "../../services/compositor/window-service.h"
 #include "../../services/console/screen.h"
 #include "../settings/application.h"
+#include "../shell/model.h"
 #include "../ui-demo/application.h"
 #include <base/channel.h>
 #include <base/executor.h>
@@ -307,6 +308,63 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     test.executor.stop();
     co_return;
   }
+
+  // Deliver the dismissal marker through the real Window channel, after popup cleanup could
+  // already have happened, then verify both release-activated buttons and press-opened combos.
+  shell::Model model;
+  model.backlight = model.audio = true;
+  model.workspaces = {{1, "Main"}};
+  model.shownWorkspace = 1;
+  unsigned opened = 0;
+  model.menu = model.brightnessMenu = model.volumeMenu = model.workspaceMenu = [&] { ++opened; };
+  ui::Tree tree;
+  ui::Input input;
+  tree.update(model.view());
+  tree.layout(800, 28, 3);
+  auto click = [&](const ui::Id &target, bool dismissed,
+                   const ui::Id &trigger) -> base::Async<bool> {
+    const auto *node = tree.find(target);
+    test.check(node != nullptr, "popup trigger exists");
+    if (!node) {
+      co_return false;
+    }
+    compositor::Event event;
+    event.kind = compositor::Input::kButton;
+    event.x = static_cast<int32_t>(node->bounds.x + node->bounds.width / 2);
+    event.y = static_cast<int32_t>(node->bounds.y + node->bounds.height / 2);
+    event.code = static_cast<uint16_t>(::Button::LEFT);
+    for (auto action : {::ButtonAction::PRESS, ::ButtonAction::RELEASE}) {
+      event.action = static_cast<uint8_t>(action);
+      event.dismissedPopup = dismissed && action == ::ButtonAction::PRESS;
+      test.service.post(event);
+      std::vector<window::Event> delivered;
+      test.check(co_await test.window.input(delivered), "read popup trigger input");
+      test.check(delivered.size() == 1 && delivered.front().dismissedPopup == event.dismissedPopup,
+                 "popup dismissal survives Window protocol delivery");
+      for (const auto &carried : delivered) {
+        input.accept(tree, carried, trigger);
+      }
+    }
+    co_return true;
+  };
+  for (const ui::Id trigger : {"power", "brightness", "volume", "workspace"}) {
+    auto before = opened;
+    co_await click(trigger, true, trigger);
+    test.check(opened == before, "a dismissed shell popup does not reopen on release");
+    co_await click(trigger, false, trigger);
+    test.check(opened == before + 1, "the next click opens the shell popup normally");
+    co_await click(trigger, true, trigger == "volume" ? "brightness" : "volume");
+    test.check(opened == before + 2, "a dismissing click on another shell trigger still opens it");
+  }
+  ui::State<std::string> choice("First");
+  tree.update(ui::comboBox("combo", {"First", "Second"}, choice.bind()));
+  tree.layout(200, 50);
+  co_await click("combo", true, "combo");
+  test.check(tree.opened().empty(), "a dismissed combo popup does not reopen on press");
+  co_await click("combo", false, "combo");
+  test.check(tree.opened() == "combo", "the next click opens the combo popup normally");
+  tree.cancel();
+
   for (bool focused : {true, false}) {
     compositor::Event event;
     event.kind = focused ? compositor::Input::kFocused : compositor::Input::kUnfocused;

@@ -219,7 +219,7 @@ private:
           stop();
           co_return;
         }
-        bool changed = input_.accept(tree_, event);
+        bool changed = input_.accept(tree_, event, popupTrigger_);
         if (input_.clipboardPending()) {
           changed = co_await input_.clipboard(tree_, window_) || changed;
           if (!running_) {
@@ -706,6 +706,9 @@ private:
                                    : std::round(node->bounds.x + (node->bounds.width - width) / 2));
     }
     surface_ = std::make_unique<window::Window>(executor_);
+    if (!dialog) {
+      popupTrigger_ = anchor;
+    }
     auto opened = dialog
                       ? co_await window_.openDialog(*surface_, title)
                       : co_await window_.openPopup(
@@ -1095,6 +1098,7 @@ private:
   std::coroutine_handle<> surfaceWaiter_;
   std::vector<std::coroutine_handle<>> releaseWaiters_;
   Surface surfaceKind_ = Surface::Menu;
+  ui::Id popupTrigger_;
   bool surfaceDirty_ = true;
 
   bool powerReached_ = false;

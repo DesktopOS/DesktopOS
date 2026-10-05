@@ -62,6 +62,7 @@ struct Event {
   int32_t dx = 0;
   int32_t dy = 0;
   bool captured = false;
+  bool dismissedPopup = false;
 };
 
 struct Delivery {

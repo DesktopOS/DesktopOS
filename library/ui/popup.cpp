@@ -89,6 +89,7 @@ void ComboPopup::refresh() {
     return;
   }
   if (!tree_.opened().empty()) {
+    popupTrigger_ = tree_.opened();
     session_ = std::make_unique<Session>(executor_, tree_.opened());
     executor_.spawn(open());
   }
@@ -105,7 +106,7 @@ bool ComboPopup::accept(const window::Event &event) {
       dismiss();
     }
   }
-  bool changed = parentInput_.accept(tree_, event);
+  bool changed = parentInput_.accept(tree_, event, popupTrigger_);
   refresh();
   return changed;
 }

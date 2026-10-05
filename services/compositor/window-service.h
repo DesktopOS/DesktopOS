@@ -592,6 +592,7 @@ private:
       built.setDx(event.dx);
       built.setDy(event.dy);
       built.setCaptured(event.captured);
+      built.setDismissedPopup(event.dismissedPopup);
 
       // Converts the seat's numeric codes back to the device classes' enums; the kind says which
       // one `code` holds.

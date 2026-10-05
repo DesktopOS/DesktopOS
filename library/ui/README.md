@@ -131,6 +131,13 @@ on focus loss or owner placement changes. The shell's power
 and workspace menus use these controls. Submenus and mnemonic/typeahead navigation remain
 future work.
 
+A popup trigger passed to [`Input::accept`](../../user-include/ui/input.h) consumes a
+left-button press on that control when the compositor marks it as dismissing the owner's
+popup. Retain the most recently opened trigger ID after closing the popup: input on the
+owner and popup arrives on separate channels. Other controls receive the dismissing click
+normally. The shell uses this for its menu and slider buttons, and `ComboPopup` manages
+the trigger ID for hosted combo lists.
+
 A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
 optional action when a choice changes it. A press on the box opens its list, and a press
 on the box again, or anywhere outside the list, closes it; a release on a row chooses

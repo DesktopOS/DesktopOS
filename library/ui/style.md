@@ -173,7 +173,9 @@ describes the pipeline.
   as Windows draws a trackbar with ticks on neither side. The thumb raises while the pointer is
   anywhere on the trackbar, not only on the thumb.
 - **Popup interaction.** Settings combo lists extend beyond their owner through anchored popups.
-  Tracking an owner that moves, nested popups and swallowing dismissing clicks remain future work.
+  Pressing the same trigger dismisses the popup through
+  [popup trigger input handling](README.md#layout-and-interaction).
+  Tracking an owner that moves and nested popups remain future work.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.
 - **Fonts by family.** `fonts.*.family` names files by convention rather than reading families from

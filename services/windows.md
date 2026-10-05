@@ -985,7 +985,11 @@ focused popup returns keyboard focus to its visible owner. Clicking
 another window preserves that new focus. Focus loss, owner removal/hiding, owner placement
 changes, and output scale changes withdraw the popup from drawing and input and post `close`.
 The client remains responsible for stopping, draining and closing its channel. A popup is
-non-modal: dismissing clicks reach the underlying window. A press begun in the owner still
+non-modal: dismissing clicks reach the underlying window. A left-button press in the owner's
+content that takes focus from its popup carries `InputEvent.dismissedPopup`. Clients can
+consume a press on that popup's trigger; see
+[popup trigger input handling](../library/ui/README.md#layout-and-interaction).
+A press begun in the owner still
 sends drag motion and release to the owner; the combo host translates popup input back to the
 same owner coordinates.
 
@@ -993,7 +997,7 @@ The RPC reports `kNoCall` for an overlay owner, `kNotReady` for an unfocused/hid
 `kInvalid` for zero/oversized dimensions or an anchor not intersecting owner content, and
 `kNoMemory` when channel creation or the overlay limit refuses the request. Partially clipped
 anchors are accepted. The compositor's existing overlay limit includes owned popups. Nested
-popups/submenus, swallowing dismissing clicks, and repositioning a live popup remain future work.
+popups/submenus and repositioning a live popup remain future work.
 
 The shell's menus and level sliders use anchored popups; Settings hosts combo-box lists with
 [`ui::ComboPopup`](../user-include/ui/popup.h). Toolkit interaction and painting are documented

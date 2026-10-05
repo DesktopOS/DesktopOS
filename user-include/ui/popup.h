@@ -42,6 +42,7 @@ private:
   Paint paint_;
   std::function<void()> changed_, idleCallback_;
   std::unique_ptr<Session> session_;
+  Id popupTrigger_;
   bool stopped_ = false;
 };
 } // namespace desktop::ui

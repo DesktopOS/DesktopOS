@@ -6,7 +6,7 @@
 #include <utility>
 
 namespace desktop::ui {
-bool Input::accept(Tree &tree, const window::Event &event) {
+bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
     ++clipboardGeneration_;
@@ -53,6 +53,14 @@ bool Input::accept(Tree &tree, const window::Event &event) {
   if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::LEFT)) {
     if (event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS)) {
+      if (event.dismissedPopup && !popupTrigger.empty()) {
+        if (const auto *trigger = tree.find(popupTrigger);
+            trigger && trigger->bounds.contains(event.x, event.y)) {
+          clicks_ = 0;
+          tree.cancel();
+          return true;
+        }
+      }
       timespec time{};
       bool timed = clock_gettime(CLOCK_MONOTONIC, &time) == 0;
       uint64_t now = uint64_t(time.tv_sec) * 1000000 + time.tv_nsec / 1000;

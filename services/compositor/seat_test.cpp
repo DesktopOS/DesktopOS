@@ -154,6 +154,38 @@ int main() {
     checkValue("an independent overlay activates only itself", seat.active(), 3);
   }
 
+  // Dismissing owner presses are identified before the popup loses focus.
+  {
+    Seat seat;
+    seat.attach(400, 300, 120);
+    seat.axes(true, 400, 300);
+    std::vector<Delivery> out;
+    Placement owner{1, {0, 0, 200, 300}, {0, 0, 200, 300}, 120};
+    Placement other{2, {200, 0, 200, 300}, {200, 0, 200, 300}, 120};
+    Placement popup{3, {20, 40, 100, 80}, {20, 40, 100, 80}, 120, {}, 0, 1};
+    seat.place({owner, other, popup}, out);
+    for (auto target : {1u, 2u, 3u}) {
+      seat.focusOn(3, out);
+      out.clear();
+      int32_t x = target == 2 ? 250 : 30;
+      int32_t y = target == 3 ? 60 : 10;
+      seat.pointer(kAbsolute, x, y, kLeft, kPress, 0, 0, out);
+      check("only an owner content press marks popup dismissal",
+            !out.empty() && out.back().window == target &&
+                out.back().event.kind == Input::kButton &&
+                out.back().event.dismissedPopup == (target == 1));
+      out.clear();
+      seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+      check("the release does not repeat popup dismissal",
+            !out.empty() && out.back().event.kind == Input::kButton &&
+                !out.back().event.dismissedPopup);
+    }
+    out.clear();
+    seat.focusOn(1, out);
+    seat.pointer(kAbsolute, 30, 10, kLeft, kPress, 0, 0, out);
+    check("an ordinary owner press does not dismiss a popup", !out.back().event.dismissedPopup);
+  }
+
   // An absolute device's range is scaled onto the screen, and the cursor is kept inside it.
   {
     Seat seat;

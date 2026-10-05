@@ -302,6 +302,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
                       int32_t scrollVertical, int32_t scrollHorizontal,
                       std::vector<Delivery> &into) {
   Gesture gesture;
+  bool dismissedPopup = false;
   if (button && button < 32) {
     auto bit = uint32_t{1} << button;
     if (action == kPress) {
@@ -467,6 +468,8 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
 
       // Wherever it landed, and first: pressing a window selects it, including its border and
       // caption.
+      const auto *focused = placementOf(focus_);
+      dismissedPopup = part == Part::kContent && focused && focused->popupOwner == chosen;
       refocus(chosen, into);
 
       // The grab and the frame state follow the window that will be shown, since the one pressed
@@ -531,6 +534,7 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     event.y = localY;
     event.code = button;
     event.action = action;
+    event.dismissedPopup = dismissedPopup;
     into.push_back({over_, event});
   }
 

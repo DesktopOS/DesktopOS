@@ -105,6 +105,11 @@ struct InputEvent {
   dy @10 :Int32;
   # For captureChanged; clear held buttons and pending relative motion on either transition.
   captured @11 :Bool;
+
+  # True on a left-button press in the owner's content that takes focus from its popup.
+  # The popup is dismissed by that press. Clients can consume a press on its trigger to
+  # avoid reopening it, even if the popup's closure has already reached its own input queue.
+  dismissedPopup @12 :Bool;
 }
 
 # The kind of window, which determines its placement and decoration.

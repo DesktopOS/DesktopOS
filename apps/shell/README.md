@@ -8,6 +8,10 @@ volume icon once Audio answers, and a local-time clock at the far right.
 Nothing is positioned manually, which gives the icons hit testing; a row divides
 leftover width among zero-width children, and the spacer is the only one.
 
+Clicking a menu or slider's bar button again dismisses its popup. Clicking a different
+popup button switches to that popup. This uses the shared
+[popup trigger input handling](../../library/ui/README.md#layout-and-interaction).
+
 Type an installed name such as `Settings` or `Console`, then press Enter or click
 Launch; Launch is the bar's default button, disabled while the field is empty. The
 power-button dialog's default is Cancel, so an Enter pressed without looking stops
