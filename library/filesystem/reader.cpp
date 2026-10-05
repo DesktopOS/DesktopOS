@@ -277,6 +277,8 @@ Reader::~Reader() = default;
 
 size_t Reader::bufferSize() const { return kBufferSize; }
 
+base::Executor &Reader::executor() const { return state_->executor; }
+
 base::Async<bool> Reader::describe() {
   if (!state_->active) {
     co_return false;

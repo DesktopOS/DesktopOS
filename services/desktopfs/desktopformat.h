@@ -9,6 +9,7 @@
 #include "desktopfs.h"
 
 #include <filesystem/format.h>
+#include <optional>
 #include <stdint.h>
 #include <string>
 #include <vector>
@@ -21,7 +22,13 @@ namespace desktop::filesystem {
 //
 // Page fills run concurrently (Volume::State::serve spawns each one), so any call here can
 // interleave with another at every co_await. State shared between calls (objects_, leaf_ and an
-// Object's block list) is changed only after the last await of whatever computes it.
+// Object's block list) is changed only after the last await of whatever computes it. Commits are
+// the exception: one commit interleaved with another would publish a mix of both, so they hold
+// committing_.
+//
+// Running out of space is not final while this transaction has freed blocks, since a commit makes
+// them usable. So allocation commits and retries, and the blocks a commit needs are kept back from
+// everything else; see obtain().
 class DesktopFormat : public Format {
 public:
   const char *name() const override { return "desktopfs"; }
@@ -116,21 +123,52 @@ private:
   base::Async<bool> records(Reader &reader, Inode directory, std::vector<desktopfs::Record> &into);
 
   // Writes a directory's records back into its object; create, remove and rename all end here.
+  // `freeing` is takeData's.
   base::Async<bool> setRecords(Reader &reader, Inode directory,
-                               const std::vector<desktopfs::Record> &from);
+                               const std::vector<desktopfs::Record> &from, bool freeing = false);
 
   // Allocates and marks one unused block. Zero when the volume is full.
   //
   // Blocks this transaction freed are excluded: the previous checkpoint still references them, so
   // reusing one and then failing to commit would leave that checkpoint reading other data. They
   // become allocatable only after the commit completes.
+  //
+  // Only commit allocates with this directly. Everything else uses obtain(), which leaves what a
+  // commit needs.
   uint64_t take();
+
+  // Returns a block take() handed out that nothing references yet, as when a write using it failed.
+  void untake(uint64_t block);
+
+  // A block for data or a directory, the change to `changing`, leaving enough free for the commit
+  // that publishes it. Zero if that would not leave enough.
+  //
+  // `freeing` is for a change that frees space once committed (a removal), which may use a margin
+  // kept for it: otherwise a full volume could not remove anything, since rewriting the directory
+  // takes a block.
+  uint64_t takeData(const Object *changing, bool freeing);
+
+  // takeData, committing first when nothing is left. A commit is what makes the blocks this
+  // transaction freed reusable, and with a snapshot held it is followed by a sweep, which is the
+  // only way anything is freed then. Zero if the volume is full even so.
+  base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing);
+
+  // The blocks a commit could allocate if it ran now and `changing` had one more block: a tree for
+  // each changed object, and the object table and free map with their trees. Kept back by
+  // takeData.
+  uint64_t commitNeeds(const Object *changing, bool freeing) const;
+
+  // The part of commitNeeds that does not depend on which objects changed.
+  uint64_t commitBase(bool freeing) const;
+
+  // commit() with committing_ already held.
+  base::Async<bool> commitLocked(Reader &reader);
 
   // Frees a block once the commit replacing it has been written.
   void give(uint64_t block);
 
   // Allocates `count` blocks without writing them, for the two objects whose contents depend on the
-  // allocation itself. See commit().
+  // allocation itself. See commit(). Takes nothing if it cannot take them all.
   bool reserve(uint64_t count, std::vector<uint64_t> &into);
 
   // Writes one block and returns a pointer to it.
@@ -174,7 +212,10 @@ private:
   // This replaces incremental accounting once a snapshot exists, since a block this transaction
   // stopped using may belong to a snapshot and only a full walk can tell. Reference counts are the
   // alternative, and have been the hardest part of btrfs to get right; this is O(volume size) and
-  // runs when a snapshot is dropped.
+  // runs when a snapshot is dropped, or when the volume is full while one is held.
+  //
+  // Only with committing_ held, and best straight after a commit: the roots are the committed ones,
+  // so whatever this transaction allocated is kept only through taken_.
   base::Async<bool> sweep(Reader &reader);
 
   // A byte range of what an object's tree holds, which differs from a range of the file when the
@@ -232,6 +273,22 @@ private:
   std::vector<uint8_t> freeMap_;
   uint64_t cursor_ = 0;
 
+  // How many blocks the map has clear, so allocation can tell how close the volume is to full
+  // without counting.
+  uint64_t free_ = 0;
+
+  // Held by every commit, and by snapshot operations, which commit and sweep. Made at probe, since
+  // the executor comes with the reader.
+  std::optional<base::AsyncMutex> committing_;
+
+  // Every block take() returned since the last commit started, and those from the commit before.
+  //
+  // A sweep marks what committed roots reach, which is none of these until a commit includes them,
+  // so it marks these as well. Two generations, since a block taken just before a commit started
+  // may not be installed in its object until after that commit wrote the object's tree.
+  std::vector<uint64_t> taken_;
+  std::vector<uint64_t> takenBefore_;
+
   // Blocks this transaction stopped using, still marked in the map until the commit that stops the
   // previous checkpoint referencing them.
   std::vector<uint64_t> pendingFree_;
@@ -251,12 +308,6 @@ private:
   // The number of snapshots on the volume. While any exist nothing is freed: a block this
   // transaction stopped using may belong to a snapshot, and only the sweep can tell.
   size_t snapshots_ = 0;
-
-  // Set while a sweep runs, with blocks allocated meanwhile. A sweep reads a lot and so yields
-  // often, and a block allocated in one of those gaps is not in the sweep's marks, so it is
-  // recorded here and restored afterward.
-  bool sweeping_ = false;
-  std::vector<uint64_t> sweptAllocations_;
 
   // The last leaf walked to and its object. One entry, since sequential reading asks about one leaf
   // per megabyte and anything else walks the tree.

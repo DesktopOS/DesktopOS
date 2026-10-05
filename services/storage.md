@@ -65,6 +65,18 @@ checkpoint may still reference it. Replaced blocks are withheld from allocation
 until commit completes. The free map's fixed size lets commit reserve its own
 metadata blocks before serialization without recursive allocation.
 
+A commit therefore needs free blocks of its own: a new tree for each changed
+object, plus the object table and free map. Allocation for data and directories
+leaves that many free, so a commit cannot fail for want of space. A commit that
+could would leave everything the transaction freed withheld for good. When nothing
+else is left and the transaction has withheld blocks, allocation commits and tries
+again. That is what lets a file be overwritten on a volume with less free space
+than the file: the new contents go into the blocks the truncation freed. A removal
+may use a small margin of the kept-back space, so a full volume can still delete.
+Commits are serialized, since the writeback timer and an explicit flush can ask at
+once. See `DesktopFormat::obtain` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp).
+
 First-write handling allocates backing and copies existing contents where needed.
 An allocation grant does not guarantee that a page will later be collected dirty,
 so a replacement block cannot depend on that future write to preserve old bytes.
@@ -103,9 +115,11 @@ as a separate read-only filesystem and making a writable clone are not implement
 
 While snapshots exist, overwritten blocks may still belong to a retained root.
 The allocator conservatively retains them until a mark-and-sweep walk determines
-which blocks current and snapshot roots reach. Allocation can trigger a sweep before
-reporting full. The sweep must also preserve allocations made while it yielded and
-blocks deferred by the current transaction.
+which blocks current and snapshot roots reach. Allocation commits and then sweeps
+before reporting full. Committing first matters: the sweep marks what committed
+roots reach, so it must also preserve every block allocated since the last two
+commits began, including while it yielded, and blocks deferred by the current
+transaction.
 
 A reachable block marked free is corruption. An unreachable block marked used is
 wasted space and can be expected before snapshot reclamation. The host checker
@@ -118,9 +132,10 @@ Because `give` returns nothing while a snapshot is held, a volume that keeps one
 across a whole workload reclaims nothing until that snapshot is forgotten or the
 allocator runs out and sweeps.
 
-`df` reports the free map's available blocks. It does not promise that the same
-number of bytes can be written: copy-on-write metadata needs space, deferred frees
-wait for commit, and snapshots can retain deleted contents.
+`df` reports the free map's available blocks, less what is kept back for commits.
+It does not promise that the same number of bytes can be written: a new file's
+trees need space, deferred frees wait for commit, and snapshots can retain deleted
+contents.
 
 ## Compression and sealing
 

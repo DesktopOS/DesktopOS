@@ -140,6 +140,14 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
 
   freeMap_.assign(bytes.begin(), bytes.begin() + static_cast<long>(wanted));
   cursor_ = 0;
+  free_ = 0;
+  for (uint64_t block = 0; block < superblock_.blockCount; ++block) {
+    free_ += !(freeMap_[block / 8] & (1u << (block % 8)));
+  }
+
+  if (!committing_) {
+    committing_.emplace(reader.executor());
+  }
 
   // How many roots are kept, which decides whether any block may be freed.
   std::vector<desktopfs::Snapshot> kept;
@@ -388,6 +396,10 @@ uint64_t DesktopFormat::nodesFor(uint64_t blocks, uint32_t &levels) {
 
 uint64_t DesktopFormat::take() {
   auto blocks = superblock_.blockCount;
+  if (!free_) {
+    return 0;
+  }
+
   for (uint64_t tried = 0; tried < blocks; ++tried) {
     auto block = (cursor_ + tried) % blocks;
     if (freeMap_[block / 8] & (1u << (block % 8))) {
@@ -396,17 +408,106 @@ uint64_t DesktopFormat::take() {
 
     freeMap_[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
     cursor_ = (block + 1) % blocks;
+    --free_;
 
-    // A sweep marks what the roots can reach, and this block is not among them: it was allocated in
-    // a gap the sweep's own reads left. Recorded so the sweep's result does not mark it free.
-    if (sweeping_) {
-      sweptAllocations_.push_back(block);
-    }
-
+    // No committed root reaches this block yet, so a sweep would otherwise find it unused.
+    taken_.push_back(block);
     return block;
   }
 
   return 0;
+}
+
+void DesktopFormat::untake(uint64_t block) {
+  if (!block || (block >= superblock_.blockCount) || !(freeMap_[block / 8] & (1u << (block % 8)))) {
+    return;
+  }
+
+  freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+  ++free_;
+}
+
+uint64_t DesktopFormat::commitBase(bool freeing) const {
+  // The object table, with room for a few objects this transaction has yet to create, and the free
+  // map, whose size never changes.
+  constexpr uint64_t kNewObjects = 64;
+  auto tableBlocks =
+      ((nextObject_ + kNewObjects) * desktopfs::kObjectHeaderSize + desktopfs::kBlockSize - 1) /
+      desktopfs::kBlockSize;
+  auto mapBlocks =
+      ((superblock_.blockCount + 7) / 8 + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
+
+  uint32_t levels = 0;
+  auto needs =
+      tableBlocks + nodesFor(tableBlocks, levels) + mapBlocks + nodesFor(mapBlocks, levels);
+
+  // What a removal may use: rewriting a directory or two, and their trees.
+  constexpr uint64_t kRemovalMargin = 16;
+  if (!freeing) {
+    needs += kRemovalMargin;
+  }
+
+  return needs;
+}
+
+uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const {
+  auto needs = commitBase(freeing);
+  uint32_t levels = 0;
+  for (const auto &[number, object] : objects_) {
+    if (!object->dirty && (object.get() != changing)) {
+      continue;
+    }
+
+    auto blocks = std::max<uint64_t>(object->blocks.size(), object->header.blocks());
+    needs += nodesFor(blocks + (object.get() == changing), levels);
+  }
+
+  return needs;
+}
+
+uint64_t DesktopFormat::takeData(const Object *changing, bool freeing) {
+  // Counting every changed object's tree is linear in the objects loaded, so it is skipped while
+  // the volume is far from full. A tree needs at most one node per 255 blocks it covers plus one
+  // per level, and four levels cover 16 TB. The changed objects cover no more than the volume
+  // between them, unless one is a sparse file far longer than what it stores, which this bound
+  // does not account for.
+  constexpr uint64_t kLevels = 4;
+  auto bound = commitBase(freeing) + superblock_.blockCount / (desktopfs::kFanout - 1) +
+               kLevels * (objects_.size() + 1);
+  if ((free_ <= bound) && (free_ <= commitNeeds(changing, freeing))) {
+    return 0;
+  }
+
+  return take();
+}
+
+base::Async<uint64_t> DesktopFormat::obtain(Reader &reader, const Object *changing, bool freeing) {
+  if (auto block = takeData(changing, freeing)) {
+    co_return block;
+  }
+
+  // With nothing pending and nothing kept, no commit or sweep would find more.
+  if (pendingFree_.empty() && !snapshots_) {
+    co_return 0;
+  }
+
+  auto held = co_await committing_->lock();
+
+  // Another commit may have run while this waited.
+  if (auto block = takeData(changing, freeing)) {
+    co_return block;
+  }
+
+  if (!co_await commitLocked(reader)) {
+    co_return 0;
+  }
+
+  // Committed first, so the sweep's roots include everything this transaction did.
+  if (snapshots_ && !co_await sweep(reader)) {
+    co_return 0;
+  }
+
+  co_return takeData(changing, freeing);
 }
 
 Inode DesktopFormat::takeObject() {
@@ -517,6 +618,10 @@ bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into) {
   for (uint64_t index = 0; index < count; ++index) {
     auto block = take();
     if (!block) {
+      for (auto taken : into) {
+        untake(taken);
+      }
+      into.clear();
       return false;
     }
 
@@ -704,7 +809,8 @@ base::Async<bool> DesktopFormat::records(Reader &reader, Inode directory,
 }
 
 base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
-                                            const std::vector<desktopfs::Record> &from) {
+                                            const std::vector<desktopfs::Record> &from,
+                                            bool freeing) {
   auto *object = co_await objectAt(reader, directory);
   if (!object) {
     co_return false;
@@ -750,14 +856,23 @@ base::Async<bool> DesktopFormat::setRecords(Reader &reader, Inode directory,
   std::vector<desktopfs::Pointer> written;
   written.reserve(blocks.size());
 
+  auto abandon = [&]() {
+    for (const auto &pointer : written) {
+      untake(pointer.block);
+    }
+  };
+
   for (auto &block : blocks) {
-    auto where = take();
+    auto where = co_await obtain(reader, object, freeing);
     if (!where) {
+      abandon();
       co_return false;
     }
 
     desktopfs::Pointer pointer;
     if (!co_await writeBlock(reader, where, block.data(), pointer)) {
+      untake(where);
+      abandon();
       co_return false;
     }
 
@@ -1073,26 +1188,14 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
   auto last = (end + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
 
   for (auto index = first; index < last; ++index) {
-    if (index >= object->blocks.size()) {
-      object->blocks.resize(static_cast<size_t>(index) + 1);
-    }
-
-    auto where = take();
-
-    // Nothing free, which may be true or may be the cost of a snapshot: while one is held nothing
-    // is freed, so a volume can appear full of unreachable blocks. Telling the two apart needs a
-    // sweep, and running it here, rather than reporting full, avoids reporting a volume full when
-    // it is not.
-    if (!where && snapshots_) {
-      if (!co_await sweep(reader)) {
-        co_return false;
-      }
-
-      where = take();
-    }
-
+    // Before reading the block list, since obtaining a block may commit, and a commit trims it.
+    auto where = co_await obtain(reader, object, false);
     if (!where) {
       co_return false;
+    }
+
+    if (index >= object->blocks.size()) {
+      object->blocks.resize(static_cast<size_t>(index) + 1);
     }
 
     auto had = object->blocks[static_cast<size_t>(index)];
@@ -1103,12 +1206,14 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
     // that was a hole is zeroed instead, since that is what a hole reads as.
     auto held2 = co_await reader.claim();
     if (!held2) {
+      untake(where);
       co_return false;
     }
 
     if (had.block) {
       auto source = co_await reader.read(deviceBlock(had.block), perBlock_);
       if (!source) {
+        untake(where);
         co_return false;
       }
 
@@ -1118,6 +1223,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
     }
 
     if (!co_await reader.write(deviceBlock(where), perBlock_, held2)) {
+      untake(where);
       co_return false;
     }
 
@@ -1184,6 +1290,49 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
 
   auto wanted = (size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
 
+  // The new last block's slack is cleared, the part of this that is not arithmetic.
+  //
+  // The bytes past the new length are old file contents, and a block keeping them would expose them
+  // again the next time the file grew: bytes past the length read as zeroes only because the fill
+  // path zeroes past the current length. So the block is rewritten (to a new block, like everything
+  // here) with its tail cleared. A last block that is a hole already reads as zeroes.
+  //
+  // Done before anything changes, since obtaining a block may commit, and the commit must find the
+  // object as it was.
+  auto tail = static_cast<size_t>(size % desktopfs::kBlockSize);
+  desktopfs::Pointer cleared;
+  if (tail && (wanted <= object->blocks.size()) &&
+      object->blocks[static_cast<size_t>(wanted) - 1].block) {
+    // Before claiming a buffer, since a commit made while obtaining it claims one too.
+    auto where = co_await obtain(reader, object, false);
+    if (!where) {
+      co_return false;
+    }
+
+    auto scratch = co_await reader.claim();
+    if (!scratch) {
+      untake(where);
+      co_return false;
+    }
+
+    auto source = co_await reader.read(
+        deviceBlock(object->blocks[static_cast<size_t>(wanted) - 1].block), perBlock_);
+    if (!source) {
+      untake(where);
+      co_return false;
+    }
+
+    memcpy(scratch.data(), source.data(), desktopfs::kBlockSize);
+    memset(scratch.data() + tail, 0, desktopfs::kBlockSize - tail);
+
+    if (!co_await reader.write(deviceBlock(where), perBlock_, scratch)) {
+      untake(where);
+      co_return false;
+    }
+
+    cleared = {where, desktopfs::checksum(scratch.data(), desktopfs::kBlockSize)};
+  }
+
   // Shrinking frees the blocks past the new end. Growing leaves holes, which read as zeroes and
   // cost nothing until written.
   if (wanted < object->blocks.size()) {
@@ -1194,44 +1343,9 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
 
   object->blocks.resize(static_cast<size_t>(wanted));
 
-  // The last block's slack is cleared, the part of this that is not arithmetic.
-  //
-  // The bytes past the new length are old file contents, and a block keeping them would expose them
-  // again the next time the file grew: bytes past the length read as zeroes only because the fill
-  // path zeroes past the current length. So the block is rewritten (to a new block, like everything
-  // here) with its tail cleared.
-  auto tail = static_cast<size_t>(size % desktopfs::kBlockSize);
-  if (tail && !object->blocks.empty()) {
-    auto &last = object->blocks.back();
-    auto scratch = co_await reader.claim();
-    if (!scratch) {
-      co_return false;
-    }
-
-    if (last.block) {
-      auto source = co_await reader.read(deviceBlock(last.block), perBlock_);
-      if (!source) {
-        co_return false;
-      }
-
-      memcpy(scratch.data(), source.data(), desktopfs::kBlockSize);
-    } else {
-      memset(scratch.data(), 0, desktopfs::kBlockSize);
-    }
-
-    memset(scratch.data() + tail, 0, desktopfs::kBlockSize - tail);
-
-    auto where = take();
-    if (!where) {
-      co_return false;
-    }
-
-    if (!co_await reader.write(deviceBlock(where), perBlock_, scratch)) {
-      co_return false;
-    }
-
-    give(last.block);
-    last = {where, desktopfs::checksum(scratch.data(), desktopfs::kBlockSize)};
+  if (cleared.block) {
+    give(object->blocks.back().block);
+    object->blocks.back() = cleared;
   }
 
   object->header.size = size;
@@ -1357,7 +1471,7 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   // object first would, on failure, leave a record naming nothing: a name that could be neither
   // looked up nor created again.
   held.erase(held.begin() + static_cast<long>(at));
-  if (!co_await setRecords(reader, directory, held)) {
+  if (!co_await setRecords(reader, directory, held, true)) {
     co_return false;
   }
 
@@ -1548,15 +1662,25 @@ base::Async<bool> DesktopFormat::writeSnapshots(Reader &reader,
   std::vector<desktopfs::Pointer> written;
   written.reserve(blocks);
 
+  // takeData rather than obtain: the caller holds committing_, so this cannot commit to make room.
+  auto abandon = [&]() {
+    for (const auto &pointer : written) {
+      untake(pointer.block);
+    }
+  };
+
   for (size_t index = 0; index < blocks; ++index) {
-    auto where = take();
+    auto where = takeData(object, false);
     if (!where) {
+      abandon();
       co_return false;
     }
 
     desktopfs::Pointer pointer;
     if (!co_await writeBlock(reader, where, image.data() + index * desktopfs::kBlockSize,
                              pointer)) {
+      untake(where);
+      abandon();
       co_return false;
     }
 
@@ -1586,8 +1710,10 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
     co_return false;
   }
 
+  auto held = co_await committing_->lock();
+
   // Commit everything first, so the kept root is one on the volume rather than only in memory.
-  if (!co_await commit(reader)) {
+  if (!co_await commitLocked(reader)) {
     co_return false;
   }
 
@@ -1615,7 +1741,7 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
 
   // Counted before the following commit, so its allocation already knows nothing may be freed.
   snapshots_ = kept.size();
-  co_return co_await commit(reader);
+  co_return co_await commitLocked(reader);
 }
 
 base::Async<bool> DesktopFormat::listSnapshots(Reader &reader, std::vector<std::string> &into) {
@@ -1705,9 +1831,6 @@ base::Async<bool> DesktopFormat::sweep(Reader &reader) {
     marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
   }
 
-  sweeping_ = true;
-  sweptAllocations_.clear();
-
   auto ok = co_await markFrom(reader, checkpoint_.table, marks);
 
   std::vector<desktopfs::Snapshot> kept;
@@ -1743,31 +1866,54 @@ base::Async<bool> DesktopFormat::sweep(Reader &reader) {
     }
   }
 
-  sweeping_ = false;
-
   if (!ok) {
-    sweptAllocations_.clear();
     co_return false;
   }
 
-  // What the roots reach, plus what was allocated during the sweep's reads, plus what this
-  // transaction stopped using and may not reuse until it commits.
-  for (auto block : sweptAllocations_) {
-    marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+  // What the roots reach, plus what was allocated since the last commits and so is in no committed
+  // root, including during the sweep's own reads, plus what this transaction stopped using and may
+  // not reuse until it commits.
+  auto keep = [&marks](uint64_t block) {
+    if (block && (block / 8 < marks.size())) {
+      marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+    }
+  };
+
+  for (auto block : takenBefore_) {
+    keep(block);
+  }
+
+  for (auto block : taken_) {
+    keep(block);
   }
 
   for (auto block : pendingFree_) {
-    marks[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
+    keep(block);
   }
 
-  sweptAllocations_.clear();
+  // Blocks an object holds that its committed tree does not. Normally all in taken_ too, unless
+  // taken before the commit before last.
+  for (const auto &[number, object] : objects_) {
+    if (object->dirty) {
+      for (const auto &pointer : object->blocks) {
+        keep(pointer.block);
+      }
+    }
+  }
+
   freeMap_ = std::move(marks);
   cursor_ = 0;
+  free_ = 0;
+  for (uint64_t block = 0; block < superblock_.blockCount; ++block) {
+    free_ += !(freeMap_[block / 8] & (1u << (block % 8)));
+  }
   dirty_ = true;
   co_return true;
 }
 
 base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::string &name) {
+  auto held = co_await committing_->lock();
+
   std::vector<desktopfs::Snapshot> kept;
   if (!co_await readSnapshots(reader, kept)) {
     co_return false;
@@ -1795,33 +1941,40 @@ base::Async<bool> DesktopFormat::forgetSnapshot(Reader &reader, const std::strin
 
   // The table must be on the volume before the sweep walks it, and the sweep's result must be on
   // the volume before anything allocates against it.
-  co_return (co_await commit(reader)) && (co_await sweep(reader)) && (co_await commit(reader));
+  co_return (co_await commitLocked(reader)) && (co_await sweep(reader)) &&
+      (co_await commitLocked(reader));
 }
 
 base::Async<bool> DesktopFormat::space(Reader &reader, Space &into) {
   (void)reader;
 
-  // A popcount of the in-memory map: no reads, and a 2 KB walk for a 64 MB volume.
-  uint64_t used = 0;
-  for (auto byte : freeMap_) {
-    used += static_cast<uint64_t>(__builtin_popcount(byte));
-  }
-
   into.blockSize = desktopfs::kBlockSize;
   into.totalBlocks = superblock_.blockCount;
   into.files = objects_.size();
 
-  // The committed map, so blocks this transaction allocated are already counted as used and blocks
+  // The in-memory map, so blocks this transaction allocated are already counted as used and blocks
   // it freed are not yet free (the previous checkpoint still references them). It lags by at most
-  // one commit, toward reporting less free space.
-  into.freeBlocks = (into.totalBlocks > used) ? (into.totalBlocks - used) : 0;
+  // one commit, toward reporting less free space. Less what is kept for committing, which nothing
+  // else can use.
+  auto kept = commitNeeds(nullptr, false);
+  into.freeBlocks = (free_ > kept) ? (free_ - kept) : 0;
   co_return true;
 }
 
 base::Async<bool> DesktopFormat::commit(Reader &reader) {
+  auto held = co_await committing_->lock();
+  co_return co_await commitLocked(reader);
+}
+
+base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   if (!dirty_) {
     co_return true;
   }
+
+  // What the commit before this one took has been installed in some object by now, so this one's
+  // trees reach it; see taken_.
+  takenBefore_ = std::move(taken_);
+  taken_.clear();
 
   // Every changed object gets a new tree and the old tree is freed. The old one is collected first,
   // since the header locates it and building the new tree overwrites the header.
@@ -2056,7 +2209,7 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
   // Committed. Only now can the blocks this transaction stopped using be reallocated, since the
   // checkpoint that still referenced them will never be chosen again.
   for (auto block : pendingFree_) {
-    freeMap_[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+    untake(block);
   }
 
   pendingFree_.clear();

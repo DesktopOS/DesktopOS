@@ -118,6 +118,7 @@
 #include <sys/ioctl.h>
 #include <sys/mman.h>
 #include <sys/stat.h>
+#include <sys/statvfs.h>
 #include <termios.h>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
@@ -16390,6 +16391,180 @@ static int overwritesFiles() {
   return failures;
 }
 
+// Forgets every snapshot of the test data volume, then keeps one named `keep` unless it is null.
+static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
+                                          desktop::rpc::FileSystem::Client &fileSystem,
+                                          const char *keep, int &failures) {
+  constexpr const char *kIdentifier = "desktopfs:44415441-0000-4000-8000-000000000001";
+  constexpr unsigned kVolumesLookedAt = 8;
+
+  std::string source;
+  for (unsigned index = 0; index < kVolumesLookedAt; ++index) {
+    char name[sizeof("volume/00")];
+    snprintf(name, sizeof(name), "volume/%u", index);
+
+    auto probeRequest = fileSystem.probeRequest();
+    probeRequest.setSource(name);
+
+    auto probed = co_await probeRequest.send();
+    if (probed.ok() && probed.results().getRecognised() &&
+        !strcmp(probed.results().getIdentifier().cStr(), kIdentifier)) {
+      source = name;
+      break;
+    }
+  }
+
+  if (source.empty()) {
+    debugf("  no volume answers to the data identity %s.\n", kIdentifier);
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  std::vector<std::string> names;
+  auto request = fileSystem.snapshotsRequest();
+  request.setSource(source.c_str());
+  auto answer = co_await request.send();
+  if (answer.ok()) {
+    for (auto name : answer.results().getNames()) {
+      names.push_back(name.cStr());
+    }
+  }
+
+  for (const auto &stale : names) {
+    auto forget = fileSystem.forgetRequest();
+    forget.setSource(source.c_str());
+    forget.setName(stale.c_str());
+    failures += !(co_await forget.send()).ok();
+  }
+
+  if (keep) {
+    auto taken = fileSystem.snapshotRequest();
+    taken.setSource(source.c_str());
+    taken.setName(keep);
+    failures += !(co_await taken.send()).ok();
+  }
+
+  executor.stop();
+  co_return;
+}
+
+static int resetSnapshots(const char *keep) {
+  desktop::ChannelHandle channel;
+  if (openService("filesystem.desktopfs", channel) != desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    desktop::base::handleClose(channel);
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::FileSystem::kInterfaceId);
+  desktop::rpc::FileSystem::Client fileSystem(transport);
+  transport.start();
+  executor.spawn(resetSnapshots(executor, fileSystem, keep, failures));
+  executor.run();
+  desktop::base::handleClose(channel);
+  return failures;
+}
+
+// Commits a file, so that statvfs, which reports the committed state, includes it.
+static int commitFile(const std::string &path) {
+  auto descriptor = open(path.c_str(), O_RDONLY);
+  if (descriptor < 0) {
+    return errno;
+  }
+  auto error = fsync(descriptor) ? errno : 0;
+  close(descriptor);
+  return error;
+}
+
+static uint64_t freeBytes(const std::string &path) {
+  struct statvfs space = {};
+  if (statvfs(path.c_str(), &space)) {
+    return 0;
+  }
+  return static_cast<uint64_t>(space.f_bavail) * space.f_frsize;
+}
+
+// Overwriting a file on a volume with less free space than the file holds. The new contents fit
+// only in the blocks the truncation freed, which a commit has to release first.
+static int overwriteOnAFullVolume(const char *label) {
+  const std::string directory = onTestData("/full");
+  const std::string target = directory + "/target";
+  const std::string filler = directory + "/filler";
+  constexpr size_t kLength = 800 * 1024;
+
+  unlink(target.c_str());
+  unlink(filler.c_str());
+  rmdir(directory.c_str());
+  if (mkdir(directory.c_str(), 0755)) {
+    debugf("  %s: mkdir said errno %d.\n", label, errno);
+    return 1;
+  }
+
+  int failures = 0;
+  if (auto error = writeLikeCp(target, kLength, 1)) {
+    debugf("  %s: writing the file said errno %d.\n", label, error);
+    ++failures;
+  }
+  failures += commitFile(target) != 0;
+
+  // Everything but half the file's size, less room for the filler's own trees: the committed one,
+  // and the next, which the volume keeps space for. A write past what fits faults rather than
+  // failing, so the fill must stop short of it.
+  auto free = freeBytes(directory);
+  auto trees = 2 * free / 255;
+  if (free <= kLength / 2 + trees) {
+    debugf("  %s: only %llu bytes are free.\n", label, static_cast<unsigned long long>(free));
+    ++failures;
+  } else if (auto error = writeLikeCp(filler, static_cast<size_t>(free - kLength / 2 - trees), 2)) {
+    debugf("  %s: filling the volume said errno %d.\n", label, error);
+    ++failures;
+  }
+  failures += commitFile(filler) != 0;
+
+  if (freeBytes(directory) >= kLength) {
+    debugf("  %s: %llu bytes are still free.\n", label,
+           static_cast<unsigned long long>(freeBytes(directory)));
+    ++failures;
+  }
+
+  // More than once, since each overwrite frees what the one before it wrote.
+  for (unsigned seed = 3; seed <= 4; ++seed) {
+    if (auto error = writeLikeCp(target, kLength, seed)) {
+      debugf("  %s: overwriting the file said errno %d.\n", label, error);
+      ++failures;
+    } else if (!holdsPattern(target, kLength, seed)) {
+      debugf("  %s: the file does not read back.\n", label);
+      ++failures;
+    }
+    failures += commitFile(target) != 0;
+  }
+
+  failures += unlink(filler.c_str()) != 0;
+  failures += unlink(target.c_str()) != 0;
+  failures += rmdir(directory.c_str()) != 0;
+  return failures;
+}
+
+static int overwritesOnAFullVolume() {
+  debugf("Overwriting a file on a nearly full volume:\n");
+
+  // With nothing kept, freed blocks are released by the next commit. With a snapshot, by a sweep.
+  auto failures = resetSnapshots(nullptr);
+  failures += overwriteOnAFullVolume("with no snapshot");
+  failures += resetSnapshots("full-volume");
+  failures += overwriteOnAFullVolume("with a snapshot");
+
+  // Left as useSnapshots leaves it, which its next run depends on.
+  failures += resetSnapshots("kept-across-boots");
+  return failures;
+}
+
 static int usePosixDescriptors() {
   debugf("Redirecting this program's own descriptors:\n");
 
@@ -20019,6 +20194,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("overwritesFiles", overwritesFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("overwritesOnAFullVolume", overwritesOnAFullVolume)) {
     return result;
   }
 

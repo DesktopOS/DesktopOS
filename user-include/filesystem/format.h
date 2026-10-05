@@ -136,6 +136,9 @@ public:
   // The buffer size, which large reads are split around.
   size_t bufferSize() const;
 
+  // The executor every transfer runs on, for a format that needs its own AsyncMutex.
+  base::Executor &executor() const;
+
   // Reads into one of this reader's buffers and returns it. An empty result means the read failed.
   // `count` blocks must fit in bufferSize().
   base::Async<Held> read(uint64_t block, uint32_t count);
@@ -380,9 +383,12 @@ public:
 
   // Writes everything this transaction changed to the volume, returning once it is there.
   //
-  // Called at the library's existing flush points (File.flush, the timer, and a resize), so a
-  // format that writes as it goes has nothing to do. A format that never overwrites, and so must
-  // publish a whole new tree at once, does all its writing here. See services/storage.md.
+  // Called at the library's flush points (File.flush and the timer), so a format that writes as it
+  // goes has nothing to do. A format that never overwrites, and so must publish a whole new tree at
+  // once, does all its writing here. See services/storage.md.
+  //
+  // Both flush points can call this at once, so a format whose commit awaits must keep two from
+  // interleaving.
   virtual base::Async<bool> commit(Reader &reader) {
     (void)reader;
     co_return true;
