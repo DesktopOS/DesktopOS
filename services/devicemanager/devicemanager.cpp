@@ -135,6 +135,12 @@ struct Pending {
   uint8_t pciStartBus = 0;
   std::shared_ptr<desktop::base::Channel> childTransport;
 
+  // The wired line, claimed on the first offer and held until a driver takes the device, so each
+  // driver receives a duplicate. A driver that declines replies before its handler returns and
+  // closes what it was sent, so a line claimed afresh for the next offer could still be held by the
+  // driver that just declined. Shared, since the binding pass works on a copy of this entry.
+  std::shared_ptr<desktop::base::Interrupt> line;
+
   // Which drivers this device has been offered to, and whether one took it. A pass runs twice, once
   // over the archive's drivers and once over all, and each offer costs a register pageset, an
   // interrupt line and a quarter megabyte of contiguous memory whether taken or declined.
@@ -557,8 +563,14 @@ public:
               }
 
               if (device.hasInterrupt) {
-                line = desktop::base::InterruptRef::create(system_, device.interruptNumber,
-                                                           device.interruptFlags);
+                if (!device.line) {
+                  device.line = std::make_shared<desktop::base::Interrupt>(
+                      desktop::base::InterruptRef::create(system_, device.interruptNumber,
+                                                          device.interruptFlags));
+                  queue_[at].line = device.line;
+                }
+
+                line = device.line->duplicate(desktop::InterruptRights::kAll);
               }
 
               if (driver.dmaSize) {
@@ -717,6 +729,7 @@ public:
 
             bound_.push_back(std::move(bound));
             queue_[at].taken = true;
+            queue_[at].line.reset();
             taken = true;
             ++count;
 
@@ -886,6 +899,7 @@ public:
     }
 
     queue_[pendingIndex].removed = true;
+    queue_[pendingIndex].line.reset();
     Bound *bound = nullptr;
     for (auto &candidate : bound_) {
       if ((candidate->deviceId == id) && candidate->active) {

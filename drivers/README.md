@@ -60,7 +60,12 @@ has its manifest only on the volume.
 
 Binding passes are serialized across boot discovery, explicit rescans, and bus
 publication. A device is offered to the next matching driver only after the
-previous driver declines. This also keeps two clients from consuming replies on
+previous driver declines. A declining driver replies before its handler returns
+and closes the handles it was sent, so the manager claims a device's wired
+interrupt line once, on the first offer, and sends each driver a duplicate; it
+closes its own handle once a driver takes the device or its bus removes it. A
+driver may therefore find arrivals counted during an earlier driver's probe, which
+acknowledging before reading the device's work discards. This also keeps two clients from consuming replies on
 the same child transport. Bus publication and enumeration-complete handlers remain
 runnable while the active binding pass waits.
 
