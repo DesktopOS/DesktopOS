@@ -461,6 +461,136 @@ base::Task consoleTests(Harness &test) {
   test.executor.stop();
 }
 
+base::Task consoleScrollbackTests(Harness &test) {
+  test.service.reconfigure(120, 80, 120);
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach scrollback test window");
+  console::Screen screen, reference;
+  test.check(screen.attach(test.window, ui::Appearance{}.monospace) &&
+                 reference.attach(test.window, ui::Appearance{}.monospace),
+             "allocate scrollback and reference grids");
+  if (!screen.valid() || !reference.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+
+  auto row = [](console::Screen &target, uint32_t index) {
+    target.setForeground({0x90, static_cast<uint8_t>(index), 0xe0});
+    target.setBackground({static_cast<uint8_t>(index), 0x20, 0x40});
+    for (uint32_t column = 0; column < target.columns(); ++column) {
+      target.put(static_cast<char>('A' + index % 26));
+    }
+    target.resetForeground();
+    target.resetBackground();
+  };
+  auto expected = [&](uint32_t first) {
+    reference.eraseDisplay(console::Erase::kAll);
+    for (uint32_t y = 0; y < reference.rows(); ++y) {
+      reference.moveTo(y, 0);
+      row(reference, first + y);
+    }
+  };
+
+  screen.scrollView(100);
+  test.check(screen.viewOffset() == 0, "empty scrollback keeps the live view");
+  uint32_t next = 0;
+  for (; next < screen.rows() + 4; ++next) {
+    row(screen, next);
+    screen.put('\n');
+  }
+  test.check(screen.scrollbackRows() == 5, "rows leaving the live grid enter history");
+  test.check(co_await screen.show(), "present live output before browsing history");
+  auto live = test.pixels;
+
+  expected(3);
+  test.check(co_await reference.flush(), "paint history reference without a cursor");
+  auto history = test.pixels;
+  screen.scrollView(2);
+  test.check(co_await screen.show() && test.pixels == history,
+             "scrollback retains text and colors and hides the cursor");
+  for (uint32_t count = 0; count < 2; ++count, ++next) {
+    row(screen, next);
+    screen.put('\n');
+  }
+  test.check(screen.viewOffset() == 4 && co_await screen.show() && test.pixels == history,
+             "output anchors a view spanning history and live rows");
+  test.check(screen.resize() && co_await screen.show() && test.pixels == history,
+             "reallocating the image preserves the historical view");
+
+  screen.scrollView(-static_cast<int64_t>(console::Screen::kMaximumScrollback));
+  test.check(screen.viewOffset() == 0 && co_await screen.show() && test.pixels != live,
+             "returning to the live grid shows output received while browsing");
+  live = test.pixels;
+  screen.scrollView(1);
+  test.check(co_await screen.show(), "show history before returning to live");
+  screen.scrollView(-1);
+  test.check(co_await screen.show() && test.pixels == live,
+             "view navigation restores the live cursor and pixels");
+
+  screen.wheel(20);
+  test.check(screen.viewOffset() == 0, "smooth wheel scrolling retains a partial row");
+  screen.wheel(20);
+  test.check(screen.viewOffset() == 1, "smooth wheel scrolling accumulates a whole row");
+  screen.wheel(120);
+  test.check(screen.viewOffset() == 4, "one wheel detent scrolls three rows");
+  screen.wheel(-160);
+  test.check(screen.viewOffset() == 0, "reverse wheel scrolling returns to live");
+
+  // Shrinking past the cursor archives the displaced top rows and keeps a browsed row anchored.
+  screen.scrollView(2);
+  auto beforeResize = screen.scrollbackRows();
+  auto oldRows = screen.rows();
+  test.service.reconfigure(120, screen.cellHeight() * (oldRows - 1), 120);
+  test.check(co_await test.window.reconfigured() && screen.resize(), "shrink the live grid");
+  test.check(screen.scrollbackRows() == beforeResize + 1 && screen.viewOffset() == 3,
+             "shrink archives a row without moving the historical top");
+  test.check(reference.resize(), "resize the history reference");
+  expected(beforeResize - 2);
+  test.check(co_await reference.flush(), "paint resized history reference");
+  history = test.pixels;
+  test.check(co_await screen.show() && test.pixels == history,
+             "resized history paints the retained cells");
+
+  // Exceed the bound while browsing, then compare the oldest retained rows with a fresh drawing.
+  for (uint32_t count = 0; count < console::Screen::kMaximumScrollback; ++count, ++next) {
+    row(screen, next);
+    screen.put('\n');
+  }
+  test.check(screen.scrollbackRows() == console::Screen::kMaximumScrollback,
+             "scrollback discards rows beyond its bound");
+  screen.scrollView(INT64_MAX);
+  expected(next - (screen.rows() - 1) - console::Screen::kMaximumScrollback);
+  test.check(co_await reference.flush(), "paint bounded history reference");
+  history = test.pixels;
+  test.check(co_await screen.show() && test.pixels == history,
+             "the oldest view contains the oldest retained rows");
+  row(screen, next++);
+  screen.put('\n');
+  expected(next - (screen.rows() - 1) - console::Screen::kMaximumScrollback);
+  test.check(co_await reference.flush(), "paint expired history reference");
+  history = test.pixels;
+  test.check(co_await screen.show() && test.pixels == history,
+             "the view advances when its oldest row expires");
+  screen.scrollView(INT64_MIN);
+  test.check(screen.viewOffset() == 0, "large negative scrolling clamps to live");
+
+  test.hold = true;
+  screen.scrollView(1);
+  auto showing = screen.show();
+  co_await test.submitted;
+  screen.scrollView(2);
+  test.check(co_await screen.show(), "navigate history during presentation");
+  test.present();
+  co_await test.submitted;
+  test.hold = false;
+  test.present();
+  test.check(co_await showing, "drain view changes made during presentation");
+  history = test.pixels;
+  test.check(screen.resize() && co_await screen.show() && test.pixels == history,
+             "history navigation during presentation matches a complete redraw");
+  test.executor.stop();
+}
+
 base::Task demoTests(Harness &test, demo::Application &application) {
   test.service.reconfigure(320, 260, 150);
   test.hold = true;
@@ -755,6 +885,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(consoleTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(consoleScrollbackTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

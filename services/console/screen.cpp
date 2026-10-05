@@ -1,9 +1,58 @@
 #include "screen.h"
+#include <algorithm>
 #include <base/log.h>
 #include <cstring>
 #include <ui/fonts.h>
 
 namespace desktop::console {
+const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
+  auto index = history_.size() - viewOffset_ + row;
+  if (index < history_.size()) {
+    const auto &saved = history_[index];
+    static const Cell blank;
+    return column < saved.size() ? saved[column] : blank;
+  }
+  return cells_[(index - history_.size()) * columns_ + column];
+}
+
+void Screen::remember(uint32_t row) {
+  auto first = cells_.begin() + static_cast<size_t>(row) * columns_;
+  history_.emplace_back(first, first + columns_);
+  if (history_.size() > kMaximumScrollback) {
+    history_.pop_front();
+  }
+  if (viewOffset_) {
+    viewOffset_ = std::min(viewOffset_ + 1, scrollbackRows());
+  }
+}
+
+void Screen::repaint() {
+  staleRows_.assign(rows_, true);
+  dirtyRows_.assign(rows_, true);
+  scrolled_ = 0;
+  drawn_ = true;
+}
+
+void Screen::scrollView(int64_t rows) {
+  // Clamp before adding, so even a large input delta cannot overflow.
+  auto distance = std::clamp(rows, -static_cast<int64_t>(viewOffset_),
+                             static_cast<int64_t>(scrollbackRows() - viewOffset_));
+  if (!distance) {
+    return;
+  }
+  lift();
+  viewOffset_ = static_cast<uint32_t>(static_cast<int64_t>(viewOffset_) + distance);
+  repaint();
+}
+
+void Screen::wheel(int32_t vertical) {
+  // Window scroll events use 120ths of a detent. Preserve partial rows from smooth scrolling,
+  // with three text rows per detent and positive input moving towards older output.
+  auto accumulated = wheelRemainder_ + static_cast<int64_t>(vertical) * 3;
+  wheelRemainder_ = accumulated % 120;
+  scrollView(accumulated / 120);
+}
+
 void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   to = (to > columns_) ? columns_ : to;
   if (from >= to) {
@@ -39,9 +88,9 @@ void Screen::paint(uint32_t row) {
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
   SkPaint paint;
   for (uint32_t column = 0; column < columns_;) {
-    auto color = cellAt(column, row).background;
+    auto color = viewCellAt(column, row).background;
     auto first = column;
-    while ((column < columns_) && (cellAt(column, row).background == color)) {
+    while ((column < columns_) && (viewCellAt(column, row).background == color)) {
       ++column;
     }
     auto right = (column == columns_) ? width_ : column * cellWidth();
@@ -50,7 +99,7 @@ void Screen::paint(uint32_t row) {
   }
 
   for (uint32_t column = 0; column < columns_; ++column) {
-    const auto &cell = cellAt(column, row);
+    const auto &cell = viewCellAt(column, row);
     if (cell.character == ' ') {
       continue;
     }
@@ -100,8 +149,11 @@ void Screen::mark(uint32_t row) {
 }
 
 void Screen::dirty(uint32_t row) {
-  mark(row);
-  drawn_ = true;
+  auto visible = row + viewOffset_;
+  if (visible < rows_) {
+    mark(visible);
+    drawn_ = true;
+  }
 }
 
 void Screen::draw(char character) {
@@ -110,8 +162,21 @@ void Screen::draw(char character) {
 }
 
 void Screen::scroll() {
+  auto browsing = viewOffset_ != 0;
+  auto previousOffset = viewOffset_;
+  remember(0);
   __builtin_memmove(cells_.data(), cells_.data() + columns_,
                     static_cast<size_t>(columns_) * (rows_ - 1) * sizeof(Cell));
+
+  if (browsing) {
+    // Incrementing the offset keeps the same rows in view, including any live rows at its foot.
+    // At the history limit, the oldest viewed row expires and the whole view moves forward.
+    if (viewOffset_ == previousOffset) {
+      repaint();
+    }
+    blankRows(rows_ - 1, 1);
+    return;
+  }
   staleRows_.erase(staleRows_.begin());
   staleRows_.push_back(false);
   scrolled_ = (scrolled_ < rows_) ? scrolled_ + 1 : rows_;
@@ -268,6 +333,10 @@ void Screen::lift() {
 }
 
 void Screen::place() {
+  if (viewOffset_) {
+    lift();
+    return;
+  }
   if (cursorShown_ && (cursorX_ == x_) && (cursorY_ == y_)) {
     return;
   }
@@ -455,7 +524,7 @@ bool Screen::resize() {
   auto across = (columns < columns_) ? columns : columns_;
 
   // The old row that becomes the new top: the top itself, unless the cursor would not fit in what
-  // is carried, in which case exactly enough rows are dropped to keep it.
+  // is carried, in which case exactly enough rows move into history to keep it.
   //
   // Carrying nothing is excluded regardless of the arithmetic. That is the first call, from
   // attach(), with no old screen and the cursor at the top of a blank one; dropping a row to fit it
@@ -463,6 +532,10 @@ bool Screen::resize() {
   uint32_t first = 0;
   if (carried && (y_ >= carried)) {
     first = y_ - carried + 1;
+  }
+
+  for (uint32_t row = 0; row < first; ++row) {
+    remember(row);
   }
 
   std::vector<Cell> kept(static_cast<size_t>(columns) * rows, Cell{' ', foreground_, background_});
@@ -497,10 +570,7 @@ bool Screen::resize() {
   pending_ = false;
 
   // A new image holds nothing yet, so every row is painted at the next flush.
-  staleRows_.assign(rows_, true);
-  dirtyRows_.assign(rows_, true);
-  scrolled_ = 0;
-  drawn_ = true;
+  repaint();
   return true;
 }
 

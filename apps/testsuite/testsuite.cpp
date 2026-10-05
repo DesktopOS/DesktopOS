@@ -8094,6 +8094,55 @@ static int useConsoleModes() {
     ++failures;
   }
 
+  // View shortcuts never become application input, in either discipline. Echo-disabled input
+  // still returns to the live view; modifier events and key releases leave the view alone.
+  using ViewCommand = desktop::console::Input::ViewCommand;
+  for (bool canonical : {false, true}) {
+    desktop::console::Input viewing;
+    desktop::console::Mode mode;
+    mode.canonical = canonical;
+    mode.echo = false;
+    viewing.setMode(mode);
+    auto view = [&](::Key key, ::KeyAction action, ViewCommand command) {
+      auto echo = viewing.accept(key, action);
+      if (!echo.empty() || viewing.viewCommand() != command) {
+        debugf("  scrollback key %u did not produce the expected local action.\n",
+               static_cast<unsigned>(key));
+        ++failures;
+      }
+    };
+    view(::Key::LEFT_SHIFT, ::KeyAction::PRESS, ViewCommand::kNone);
+    view(::Key::PAGE_UP, ::KeyAction::PRESS, ViewCommand::kPageUp);
+    view(::Key::PAGE_UP, ::KeyAction::REPEAT, ViewCommand::kPageUp);
+    view(::Key::PAGE_UP, ::KeyAction::RELEASE, ViewCommand::kNone);
+    view(::Key::PAGE_DOWN, ::KeyAction::PRESS, ViewCommand::kPageDown);
+    view(::Key::HOME, ::KeyAction::PRESS, ViewCommand::kOldest);
+    view(::Key::END, ::KeyAction::PRESS, ViewCommand::kLive);
+    view(::Key::LEFT_SHIFT, ::KeyAction::RELEASE, ViewCommand::kNone);
+    if (viewing.readable()) {
+      debugf("  scrollback shortcuts queued terminal input.\n");
+      ++failures;
+    }
+    view(::Key::PAGE_UP, ::KeyAction::PRESS, ViewCommand::kLive);
+    view(::Key::PAGE_DOWN, ::KeyAction::PRESS, ViewCommand::kLive);
+    if (!canonical && viewing.read(64) != "\33[5~\33[6~") {
+      debugf("  unmodified page keys did not reach the raw terminal reader.\n");
+      ++failures;
+    }
+    view(::Key::A, ::KeyAction::PRESS, ViewCommand::kLive);
+    view(::Key::ENTER, ::KeyAction::PRESS, ViewCommand::kLive);
+    if (viewing.read(64) != (canonical ? "a\n" : "a\r")) {
+      debugf("  returning to live lost echo-disabled input.\n");
+      ++failures;
+    }
+    view(::Key::RIGHT_SHIFT, ::KeyAction::PRESS, ViewCommand::kNone);
+    view(::Key::PAGE_UP, ::KeyAction::PRESS, ViewCommand::kPageUp);
+    view(::Key::RIGHT_SHIFT, ::KeyAction::RELEASE, ViewCommand::kNone);
+    view(::Key::LEFT_SHIFT, ::KeyAction::PRESS, ViewCommand::kNone);
+    viewing.resetKeys();
+    view(::Key::PAGE_UP, ::KeyAction::PRESS, ViewCommand::kLive);
+  }
+
   return failures;
 }
 

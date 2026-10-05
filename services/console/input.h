@@ -22,8 +22,8 @@ struct Mode {
   bool canonical = true;
   bool echo = true;
 
-  // Stored so a caller's read-modify-write of the mode round-trips. No signals are delivered, and a
-  // read waits for one byte regardless.
+  // Signal-key handling produces an interrupt event for the Console to deliver. The minimum read
+  // size round-trips but is not enforced: raw reads become ready with one byte.
   bool signals = true;
   uint8_t minimum = 1;
 };
@@ -37,12 +37,21 @@ struct Mode {
 // is one of these, as with a traditional tty.
 class Input {
 public:
+  enum class ViewCommand { kNone, kPageUp, kPageDown, kOldest, kLive };
+
   static constexpr size_t kMaximumLine = 4096;
   static constexpr size_t kMaximumQueued = 64 * 1024;
 
   // Applies one key event and returns exactly what should be echoed. Empty is a modifier, release,
   // unsupported key, echo turned off, or input refused because its bound is full.
   std::string accept(::Key key, ::KeyAction action);
+
+  // The last event's local view action. Shift+Page Up/Down and Shift+Home/End are consumed in both
+  // modes; ordinary typing requests the live view even when echo is disabled.
+  ViewCommand viewCommand() const { return viewCommand_; }
+
+  // Focus loss and queue reset can omit releases. Forget held modifiers without discarding input.
+  void resetKeys();
 
   // Whether the last accepted key was the terminal's interrupt character. Taking it clears it;
   // the event belongs to the console rather than to the byte queue a reader consumes.
@@ -107,5 +116,6 @@ private:
 
   size_t queued_ = 0;
   bool interrupted_ = false;
+  ViewCommand viewCommand_ = ViewCommand::kNone;
 };
 } // namespace desktop::console

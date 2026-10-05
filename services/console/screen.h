@@ -1,5 +1,6 @@
 #pragma once
 #include "escape.h"
+#include <deque>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
 #include <ui/appearance.h>
@@ -29,6 +30,8 @@ class Screen : public desktop::console::Surface {
   };
 
 public:
+  static constexpr uint32_t kMaximumScrollback = 4096;
+
   // Attaches a window and allocates a private image for its configuration, drawing cells in `font`:
   // Appearance::monospace, unshaped (see library/font/README.md). False if the font will not open.
   bool attach(desktop::window::Window &window, const desktop::ui::Font &font);
@@ -75,6 +78,14 @@ public:
   uint32_t cellWidth() const { return cell_.width; }
   uint32_t cellHeight() const { return cell_.height; }
 
+  // Positive rows move towards older output, negative rows towards the live screen. Output keeps
+  // the viewed rows anchored until they expire from the bounded history. Writing still targets
+  // the live grid, and the cursor is hidden while viewing history.
+  void scrollView(int64_t rows);
+  void wheel(int32_t vertical);
+  uint32_t scrollbackRows() const { return static_cast<uint32_t>(history_.size()); }
+  uint32_t viewOffset() const { return viewOffset_; }
+
   // Resizes the private image and preserves terminal cells for the current configuration.
   bool resize();
 
@@ -86,6 +97,10 @@ private:
   Cell &cellAt(uint32_t column, uint32_t row) {
     return cells_[static_cast<size_t>(row) * columns_ + column];
   }
+
+  const Cell &viewCellAt(uint32_t column, uint32_t row) const;
+  void remember(uint32_t row);
+  void repaint();
 
   // Paints one row of cells, and the cursor if it is on that row. Every glyph goes through here,
   // so a repaint after a resize uses the same code as the original drawing.
@@ -105,8 +120,8 @@ private:
   void newline();
   void scroll();
 
-  // Marks a row for painting and presentation. dirty() also notes that drawing, not just a cursor
-  // move, changed it.
+  // mark() takes a viewport row; dirty() maps a live-grid row into the viewport and also notes that
+  // drawing, not just a cursor move, changed it. Live rows below a historical view need no paint.
   void mark(uint32_t row);
   void dirty(uint32_t row);
 
@@ -145,6 +160,12 @@ private:
   // The screen contents, one entry per cell, in reading order.
   std::vector<Cell> cells_;
 
+  // Oldest first. Each saved row keeps its original width and attributes; resizing does not reflow
+  // it. viewOffset_ is measured backwards from the live grid's first row.
+  std::deque<std::vector<Cell>> history_;
+  uint32_t viewOffset_ = 0;
+  int64_t wheelRemainder_ = 0;
+
   uint32_t width_ = 0;
   uint32_t height_ = 0;
   uint32_t stride_ = 0;
@@ -160,12 +181,12 @@ private:
   // line and the status line at the bottom.
   std::vector<bool> dirtyRows_;
 
-  // Rows whose pixels do not match their cells, one flag each. They move with the cells when the
-  // screen scrolls, since the pixels of the rows that stay are moved rather than painted again.
+  // Viewport rows whose pixels do not match their cells, one flag each. In the live view they move
+  // with the cells when output scrolls, since retained row pixels move rather than being repainted.
   std::vector<bool> staleRows_;
 
-  // Lines scrolled since the image was last painted, at most rows_. The pixels move once per frame
-  // however many lines went by.
+  // Live-view lines scrolled since the image was last painted, at most rows_. The pixels move once
+  // per frame however many lines went by; navigating the view repaints instead.
   uint32_t scrolled_ = 0;
 
   // A glyph in the last column defers its line break until the next glyph arrives. See put().

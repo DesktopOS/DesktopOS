@@ -88,27 +88,55 @@ A glyph in the final column defers wrapping until the next glyph. This lets prog
 fill the bottom row without immediately scrolling. The cursor is an inverted cell;
 moves can be deferred until drawing or a blocking read requires it to be visible.
 
+## Scrollback and view navigation
+
+Each Console retains up to 4,096 rows that leave the top of the live grid, including
+rows displaced to keep the cursor visible during a height reduction. The oldest
+rows expire when the buffer fills. Saved rows retain their text and colors.
+Screen erases affect the live grid and leave history intact.
+
+The mouse wheel scrolls three rows per detent, accumulating fractional rows from
+smooth scrolling. Shift+Page Up and Shift+Page Down move by a screenful with one
+row of overlap; Shift+Home selects the oldest retained row and Shift+End returns
+to the live screen. These shortcuts are consumed locally in both canonical and raw
+modes. Unmodified navigation keys retain their input behavior.
+
+Output continues to target the live grid while browsing history. The view stays
+anchored to the same rows as output arrives, advancing only if its oldest row
+expires. The cursor is hidden whenever the view is above the live grid. Ordinary
+typing returns to live output, including when a program has disabled echo;
+modifier presses and key releases leave the view alone.
+
+History survives changes to the window size, scale and console font. Saved rows
+keep their original column count: a narrower view clips them, and a wider view
+fills the extra columns with default blank cells. Neither history nor live rows
+are reflowed.
+
 ## Resizing and presentation
 
 The screen stores cells and their attributes, then repaints them when its window
 changes size or scale, or when the `fonts.monospace` appearance setting changes the
 cell font or its size; the grid is laid out again for the new cell size, as for a resize,
-and readers are told the window changed. Shrinking keeps the cursor visible by shifting rows up as
-needed. Growing adds blank cells. Lines are not reflowed; narrowing truncates their
-ends. The final row and column extend their background into leftover pixel strips.
+and readers are told the window changed. Shrinking keeps the cursor visible by
+moving rows above it into scrollback as needed. Growing adds blank cells. Live
+lines are not reflowed; narrowing truncates their ends. The final row and column
+extend their background into leftover pixel strips.
 
 Writing changes only the cells. A write is answered once its bytes are parsed, not when
 they reach the display: the compositor answers a commit when its frame is on screen, so
 a program printing line by line would otherwise print one line per display refresh.
 Each write queues one presentation, shared by any writes that arrive before it runs.
 
-Presenting paints the rows whose cells changed. Rows that scrolled keep their pixels,
-moved once per frame however many lines went by. Changed row runs then become damage
+Presenting paints the rows whose cells changed. In the live view, rows that scrolled
+keep their pixels, moved once per frame however many lines went by. Navigating the
+view repaints it from retained cells. Changed row runs then become damage
 rectangles in a window commit. Drawing during an outstanding commit marks rows for
 another pass. Rows are cleared from the dirty set before sending, so later updates are
 not lost when the reply arrives. Failed commits restore dirty state for retry.
 
-The system has one Console. There is no pty layer, scrollback, alternate screen,
-mouse reporting or wrapped-line reflow. zsh supplies persistent history and basic
+There is no pty layer, alternate screen, mouse reporting or wrapped-line reflow.
+Console instances have independent screens, scrollback and input modes; see
+[Console launches](../apps/shell/README.md#console-launches).
+zsh supplies persistent history and basic
 completion; see its [port notes](../ports/zsh/README.md). CPython's `_pyrepl` also
 uses this terminal subset.

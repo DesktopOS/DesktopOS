@@ -164,7 +164,15 @@ std::string Input::edit(::Key key, char character) {
   return mode_.echo ? std::string(1, character) : std::string{};
 }
 
+void Input::resetKeys() {
+  leftShift_ = rightShift_ = false;
+  leftControl_ = rightControl_ = false;
+  leftAlt_ = rightAlt_ = false;
+  viewCommand_ = ViewCommand::kNone;
+}
+
 std::string Input::accept(::Key key, ::KeyAction action) {
+  viewCommand_ = ViewCommand::kNone;
   auto held = action != ::KeyAction::RELEASE;
   switch (key) {
   case ::Key::LEFT_SHIFT:
@@ -196,6 +204,29 @@ std::string Input::accept(::Key key, ::KeyAction action) {
 
   if (action == ::KeyAction::RELEASE) {
     return {};
+  }
+
+  if ((leftShift_ || rightShift_) && !control() && !alt()) {
+    switch (key) {
+    case ::Key::PAGE_UP:
+      viewCommand_ = ViewCommand::kPageUp;
+      return {};
+    case ::Key::PAGE_DOWN:
+      viewCommand_ = ViewCommand::kPageDown;
+      return {};
+    case ::Key::HOME:
+      viewCommand_ = ViewCommand::kOldest;
+      return {};
+    case ::Key::END:
+      viewCommand_ = ViewCommand::kLive;
+      return {};
+    default:
+      break;
+    }
+  }
+
+  if (characterFor(key) || sequenceFor(key) || key == ::Key::ENTER || key == ::Key::BACKSPACE) {
+    viewCommand_ = ViewCommand::kLive;
   }
 
   // ISIG is deliberately only these terminal semantics, not general signal delivery. The console

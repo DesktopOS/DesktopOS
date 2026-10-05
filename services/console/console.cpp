@@ -209,11 +209,19 @@ public:
     co_return co_await screen_.show();
   }
 
-  // Events the compositor sent this window. Only keys are handled, since the console does not use
-  // the pointer; the compositor sends keys only to the focused window, so focus needs no handling
-  // here.
-  desktop::base::Async<bool> keys(const std::vector<desktop::window::Event> &events) {
+  // The compositor routes keys to the focused window and wheel events to the hovered window.
+  // View navigation stays local; programs receive only the line discipline's input bytes.
+  desktop::base::Async<bool> inputEvents(const std::vector<desktop::window::Event> &events) {
     for (const auto &event : events) {
+      if (event.kind == desktop::window::Input::kUnfocused ||
+          event.kind == desktop::window::Input::kReset) {
+        input_.resetKeys();
+        continue;
+      }
+      if (event.kind == desktop::window::Input::kScroll) {
+        screen_.wheel(event.scrollVertical);
+        continue;
+      }
       if (event.kind != desktop::window::Input::kKey) {
         continue;
       }
@@ -223,6 +231,24 @@ public:
       // schema, since the line discipline works with named keys.
       auto echo =
           input_.accept(static_cast<::Key>(event.key), static_cast<::KeyAction>(event.keyAction));
+      using ViewCommand = desktop::console::Input::ViewCommand;
+      auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
+      switch (input_.viewCommand()) {
+      case ViewCommand::kPageUp:
+        screen_.scrollView(page);
+        break;
+      case ViewCommand::kPageDown:
+        screen_.scrollView(-page);
+        break;
+      case ViewCommand::kOldest:
+        screen_.scrollView(Screen::kMaximumScrollback);
+        break;
+      case ViewCommand::kLive:
+        screen_.scrollView(-static_cast<int64_t>(Screen::kMaximumScrollback));
+        break;
+      case ViewCommand::kNone:
+        break;
+      }
       escape_.write(echo.data(), echo.size());
       if (input_.takeInterrupt()) {
         (void)co_await interrupted();
@@ -485,7 +511,7 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
     }
 
     callers.reap();
-    (void)co_await streams.keys(events);
+    (void)co_await streams.inputEvents(events);
   }
 }
 desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplementation &streams,
@@ -566,8 +592,8 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
 
-  // Kept for the program's lifetime: every frame is committed through it, and the console draws
-  // into the window's memory.
+  // Kept for the program's lifetime: the console copies its private image into frames acquired
+  // through this window, then commits the changed rows.
   desktop::window::Window window(executor);
   auto opened = false;
   executor.spawn(openWindow(executor, window, opened));
