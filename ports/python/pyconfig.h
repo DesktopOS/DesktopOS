@@ -173,7 +173,7 @@
 
 // Two descriptors over a buffer in this process, waited on with the descriptor table's lock
 // released; see services/files.md. pipe2() accepts and ignores O_CLOEXEC, since nothing execs, and
-// refuses O_NONBLOCK, since F_SETFL cannot provide it either.
+// O_NONBLOCK, like F_SETFL, makes an end fail with EAGAIN rather than wait.
 #define HAVE_PIPE 1
 #define HAVE_PIPE2 1
 

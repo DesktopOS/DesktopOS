@@ -28,6 +28,17 @@ openssl_include = ['-I' + openssl_configured / 'include', '-I' + openssl_root / 
 
 # One archive per set of flags. Upstream code, so this tree's warning flags are not applied; the
 # visibility is default, and the version scripts the tool wrote decide what each library exports.
+#
+# Warnings are upstream's business, except those that mean the code does not do what it says: a
+# function used with no prototype is assumed to return int, which truncates a pointer.
+port_warning_flags = [
+  '-Wno-everything',
+  '-Werror=implicit-function-declaration',
+  '-Werror=implicit-int',
+  '-Werror=int-conversion',
+  '-Werror=incompatible-pointer-types',
+  '-Werror=return-type',
+]
 openssl_archives = {}
 foreach product : ['libcrypto', 'libssl', 'openssl']
   archives = []
@@ -55,8 +66,7 @@ foreach product : ['libcrypto', 'libssl', 'openssl']
       sources: system_call_generated_headers,
       c_args: user_flags + user_include + flags.stdout().strip().split('\n') + [
         '-D_GNU_SOURCE',
-        '-Wno-everything',
-      ],
+      ] + port_warning_flags,
       pic: product != 'openssl',
     )
   endforeach

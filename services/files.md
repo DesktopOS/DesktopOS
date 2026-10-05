@@ -243,7 +243,10 @@ process-wide lock. Internal methods can call each other without recursively taki
 the lock. In-process pipe waits release it so another thread can supply bytes or
 consume buffered output, and so do sockets' sends, receives and waits for a
 connection, which use shared memory and an event rather than the executor (see
-[Sockets](network.md#sockets)).
+[Sockets](network.md#sockets)). A pipe end set `O_NONBLOCK` (through `pipe2` or
+`fcntl`) never waits: a read with nothing buffered and a writer left fails with
+`EAGAIN`, and a write takes what fits in the 64 KiB buffer, failing with `EAGAIN`
+when that is nothing or when a write of up to 4096 bytes (`PIPE_BUF`) would be split.
 
 A read of a standard stream also waits without the lock, since the service holds
 `Stream.read` until input arrives. The process's one file executor is driven by one

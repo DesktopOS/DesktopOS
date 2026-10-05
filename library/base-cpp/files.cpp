@@ -137,6 +137,13 @@ struct PipeDescription {
   size_t readers = 0;
   size_t writers = 0;
 
+  // O_NONBLOCK, by end. Each end is one open file description, which its duplicates share, so the
+  // flag lives here rather than in a descriptor. Changed under `lock`.
+  bool nonblocking[2] = {false, false};
+
+  // POSIX's PIPE_BUF: a nonblocking write no larger than this goes in whole or not at all.
+  static constexpr size_t kAtomicWrite = 4096;
+
   // Indexed by end: zero for the read end and one for the write end, as a descriptor's `writer`.
   base::Event watched[2];
   base::Event owned[2];
@@ -182,6 +189,9 @@ struct PipeDescription {
 
   int read(void *into, size_t count, long *transferred) {
     std::unique_lock held(lock);
+    if (nonblocking[0] && bytes.empty() && writers) {
+      return EAGAIN;
+    }
     changed.wait(held, [this] { return !bytes.empty() || !writers; });
 
     auto moved = (count < bytes.size()) ? count : bytes.size();
@@ -207,11 +217,21 @@ struct PipeDescription {
   // Not just what fits: POSIX requires a blocking write to return once it has written everything,
   // and writing more than the buffer holds is normal (512 KB through a 64 KB pipe waits for the
   // reader many times). A short return would look to callers like silent truncation.
+  //
+  // A nonblocking write takes what fits now, and fails with EAGAIN if that is nothing, or if it is
+  // less than a write of up to kAtomicWrite bytes, which must not be split.
   int write(const void *from, size_t count, long *transferred) {
     const auto *in = static_cast<const uint8_t *>(from);
     size_t done = 0;
 
     std::unique_lock held(lock);
+    if (nonblocking[1] && readers) {
+      auto room = kCapacity - bytes.size();
+      if (!room || ((count <= kAtomicWrite) && (room < count))) {
+        return EAGAIN;
+      }
+      count = (count < room) ? count : room;
+    }
     while (done < count) {
       changed.wait(held, [this] { return (bytes.size() < kCapacity) || !readers; });
 
@@ -2799,11 +2819,17 @@ int Files::statusFlags(int descriptor, int *flags) {
   if (!entry) {
     return EBADF;
   }
-  // The open flags, plus O_DIRECTORY for a directory and O_NONBLOCK for a nonblocking socket, which
-  // its duplicates share.
+  // The open flags, plus O_DIRECTORY for a directory and O_NONBLOCK for a nonblocking socket or
+  // pipe end, which its duplicates share.
   *flags = entry->flags | (entry->directory ? O_DIRECTORY : 0);
   if (entry->socket && entry->socket->data()->nonblocking) {
     *flags |= O_NONBLOCK;
+  }
+  if (entry->pipe) {
+    std::lock_guard held(entry->pipe->lock);
+    if (entry->pipe->nonblocking[entry->writer ? 1 : 0]) {
+      *flags |= O_NONBLOCK;
+    }
   }
   return 0;
 }
@@ -2818,6 +2844,10 @@ int Files::setStatusFlags(int descriptor, int flags) {
   }
   if (entry->socket) {
     entry->socket->data()->nonblocking = (flags & O_NONBLOCK) != 0;
+  }
+  if (entry->pipe) {
+    std::lock_guard held(entry->pipe->lock);
+    entry->pipe->nonblocking[entry->writer ? 1 : 0] = (flags & O_NONBLOCK) != 0;
   }
   return 0;
 }

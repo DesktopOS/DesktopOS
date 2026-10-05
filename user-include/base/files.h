@@ -246,8 +246,8 @@ struct FileOperations {
   int (*getSocketOption)(int descriptor, int level, int name, void *value, socklen_t *length);
   int (*setSocketOption)(int descriptor, int level, int name, const void *value, socklen_t length);
 
-  // fcntl(F_SETFL). Only O_NONBLOCK on a socket changes anything; other descriptors and flags are
-  // accepted and ignored.
+  // fcntl(F_SETFL). Only O_NONBLOCK on a socket or a pipe end changes anything; other descriptors
+  // and flags are accepted and ignored.
   int (*setStatusFlags)(int descriptor, int flags);
 
   // FIONREAD: the bytes a read would return without waiting. ENOTTY for a descriptor that cannot

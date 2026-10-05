@@ -241,14 +241,22 @@ int Sysdeps<Waitpid>::operator()(pid_t pid, int *status, int flags, struct rusag
 
 int Sysdeps<Pipe>::operator()(int *descriptors, int flags) {
   // O_CLOEXEC is accepted and ignored: nothing execs, so it describes the existing behavior.
-  // O_NONBLOCK is refused, since a pipe the caller believes will not block but does is worse than
-  // an error.
-  if (flags & ~O_CLOEXEC) {
+  if (flags & ~(O_CLOEXEC | O_NONBLOCK)) {
     return EINVAL;
   }
 
   const auto *files = desktop::base::fileOperations();
-  return (files && files->pipe) ? files->pipe(descriptors) : ENOSYS;
+  if (!files || !files->pipe || !files->setStatusFlags) {
+    return ENOSYS;
+  }
+  if (auto error = files->pipe(descriptors)) {
+    return error;
+  }
+  if (flags & O_NONBLOCK) {
+    (void)files->setStatusFlags(descriptors[0], O_NONBLOCK);
+    (void)files->setStatusFlags(descriptors[1], O_NONBLOCK);
+  }
+  return 0;
 }
 
 namespace {

@@ -6464,6 +6464,71 @@ static int useOpenSslProgram() {
   return failures;
 }
 
+// The curl command against the HTTP and HTTPS fixtures tools/run.py serves from the host (see
+// FixtureHandler there): plain and verified fetches, a redirect, compressed and posted bodies, a
+// download to a file, and a certificate for another name refused. Only with a network attached.
+static int useCurl() {
+  int failures = 0;
+  auto expect = [&](const std::vector<std::string> &command, long wanted, const char *output) {
+    long code = -1;
+    auto printed = runToybox(command, code, failures);
+    if (code != wanted || (output && printed != output)) {
+      desktop::base::logError("curl %s exited %ld, wanted %ld; output: %s", command.back().c_str(),
+                              code, wanted, printed.c_str());
+      ++failures;
+    }
+    return printed;
+  };
+
+  auto version = expect({"curl", "--version"}, 0, nullptr);
+  for (const auto *part : {"OpenSSL/3.5.9", "zlib/", "https", "IPv6", "threadsafe"}) {
+    if (version.find(part) == std::string::npos) {
+      desktop::base::logError("curl --version does not mention %s: %s", part, version.c_str());
+      ++failures;
+    }
+  }
+
+  auto http = desktop::base::commandLineOption("nethttp");
+  auto https = desktop::base::commandLineOption("nethttps");
+  if (!http || http->empty() || !https || https->empty()) {
+    if (desktop::base::commandLineOption("nettest") == "required") {
+      desktop::base::logError("The run attached a network but named no HTTP server.");
+      ++failures;
+    }
+    return failures;
+  }
+
+  auto plain = "http://10.0.2.2:" + *http;
+  auto secure = "https://10.0.2.2:" + *https;
+  const char *hello = "hello from the fixture\n";
+  expect({"curl", "-sS", plain + "/hello"}, 0, hello);
+  expect({"curl", "-sS", secure + "/hello"}, 0, hello);
+  expect({"curl", "-sSL", secure + "/redirect"}, 0, hello);
+  expect({"curl", "-sS", "--compressed", plain + "/gzip"}, 0, hello);
+  expect({"curl", "-sS", "--data-binary", "posted", secure + "/echo"}, 0, "posted");
+  expect({"curl", "-sS", "-w", "%{http_code}", plain + "/missing"}, 0, "not found\n404");
+
+  // Four megabytes to a file, which takes the transfer through many reads and writes.
+  auto file = onTestData("/curl-download");
+  expect(
+      {"curl", "-sS", "-o", file, "-w", "%{http_code} %{size_download}", secure + "/bytes/4194304"},
+      0, "200 4194304");
+  struct stat information = {};
+  if (stat(file.c_str(), &information) || information.st_size != 4194304) {
+    desktop::base::logError("curl wrote %lld bytes, not 4194304.",
+                            static_cast<long long>(information.st_size));
+    ++failures;
+  }
+  unlink(file.c_str());
+
+  // The fixture's certificate names 10.0.2.2 and localhost, so a connection that asked for
+  // wrong.test is refused as CURLE_PEER_FAILED_VERIFICATION.
+  expect({"curl", "-sS", "--resolve", "wrong.test:" + *https + ":10.0.2.2",
+          "https://wrong.test:" + *https + "/hello"},
+         60, nullptr);
+  return failures;
+}
+
 // The system jq executable, including upstream's evaluator and regex suites.
 // CLI checks use exact output so formatting, EOF handling and exit statuses are
 // part of the contract; the upstream suites report their own failed assertions.
@@ -6756,6 +6821,26 @@ static int usePython() {
           "os.write(w, b'hello')\n"
           "print(os.read(r, 5))"},
          0, "hello");
+
+  // Nonblocking ends, as an event loop's wakeup pipe uses them: an empty read and a full write
+  // fail at once rather than wait, and the flag reads back through fcntl.
+  expect({"python", "-c",
+          "import os\n"
+          "r, w = os.pipe()\n"
+          "os.set_blocking(r, False)\n"
+          "os.set_blocking(w, False)\n"
+          "try:\n"
+          "    os.read(r, 1)\n"
+          "except BlockingIOError:\n"
+          "    print('empty')\n"
+          "n = 0\n"
+          "try:\n"
+          "    while True:\n"
+          "        n += os.write(w, b'x' * 4096)\n"
+          "except BlockingIOError:\n"
+          "    pass\n"
+          "print(n, os.get_blocking(w), len(os.read(r, 100000)))"},
+         0, "empty\n65536 False 65536");
 
   // Its type, which stdio asks of every descriptor: a fifo, not a terminal, and not seekable.
   expect({"python", "-c",
@@ -19684,6 +19769,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useOpenSslProgram", useOpenSslProgram)) {
+    return result;
+  }
+
+  if (auto result = runTest("useCurl", useCurl)) {
     return result;
   }
 

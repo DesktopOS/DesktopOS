@@ -7,8 +7,8 @@ device class and its drivers, including the laptop's wired Ethernet, described i
 [Ethernet devices](../drivers/ethernet.md), the network service, described in [The network service](#the-network-service), BSD
 sockets over it, described in [Sockets](#sockets), and host name lookups, described in
 [Name resolution](#name-resolution). Of phase 6, setting the clock is implemented, described
-in [The clock](#the-clock), and so is [OpenSSL](../ports/openssl/README.md) with its trust
-store. Everything else here is proposed.
+in [The clock](#the-clock), and so are [OpenSSL](../ports/openssl/README.md) with its trust
+store and [curl](../ports/curl/README.md). Everything else here is proposed.
 
 ## Shape
 
@@ -328,7 +328,7 @@ forward by that day to within five seconds of the time measured on the monotonic
 |---|---|---|---|
 | TCP/IP | [lwIP](https://savannah.nongnu.org/projects/lwip/) 2.2, submodule in `external/lwip` (in use) | C, BSD licensed, IPv4 and IPv6, TCP, UDP, DHCP, SLAAC, ARP/ND and loopback. Its raw (callback) API runs on one thread with no OS layer (`NO_SYS=1`), which matches a service executor. | smoltcp and Fuchsia's Netstack3 need a Rust toolchain; gVisor netstack needs Go; LKL and rump kernels bring a foreign kernel's threading and memory model; picoTCP is GPL and unmaintained. |
 | TLS and crypto | OpenSSL 3.5, submodule in `external/openssl` (in use; [port](../ports/openssl/README.md)) | CPython's `ssl` and `hashlib` support only OpenSSL-compatible libraries, and OpenSSH and curl build against it. One library serves all three. | mbedTLS and wolfSSL do not serve Python's `ssl`. BoringSSL has no stable API and CPython does not support it; Chromium brings its own copy regardless (see [Electron](../ports/electron/README.md)). |
-| HTTP | libcurl and the `curl` tool | The expected client, and a library other ports link. | |
+| HTTP | libcurl and the `curl` tool (in use; [port](../ports/curl/README.md)) | The expected client, and a library other ports link. | |
 | SSH | OpenSSH portable | `ssh`, `scp`, `sftp`, `ssh-keygen` behave as users expect, and `sshd` can follow. | Dropbear is smaller but its client differs from OpenSSH in configuration and agent behavior. |
 | Name resolution | The network service's own resolver (in use) | The service already knows the DNS servers as DHCP and the settings change them, one cache serves every program, and a lookup is one call rather than a socket's setup. | mlibc's resolver reads one IPv4 server from `/etc/resolv.conf`, asks only for A records when either family will do, uses a fixed query identifier and parses replies without bounds checks. lwIP's resolver returns one address per lookup from a single global server list. c-ares would still need the server list from the service, and a cache of its own in every program. |
 | Compression | zlib (in use; [port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`, which is missing today. | |
@@ -411,11 +411,12 @@ later phases build on:
   the port.
 - Ports: zlib (implemented; [zlib](../ports/zlib/README.md)), OpenSSL 3 with `getentropy` from
   the [kernel generator](../kernel/random.md) and the CA bundle (implemented;
-  [OpenSSL](../ports/openssl/README.md)), libcurl and `curl`.
+  [OpenSSL](../ports/openssl/README.md)), libcurl and `curl` (implemented;
+  [curl](../ports/curl/README.md)).
 - Python: `_socket`, `select`, `_ssl`, `_hashlib` and `zlib` modules, removing
   the networking and zlib rows from the [port's limitations](../ports/python/README.md).
 - Test: HTTP and HTTPS fetches from a host fixture server, the latter with a
-  test CA installed only in test builds.
+  test CA installed only in test builds (implemented: `useOpenSsl` and `useCurl`).
 
 ### 7. SSH
 

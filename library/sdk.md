@@ -97,9 +97,9 @@ Each `.pc` file locates the SDK through `${pcfiledir}`.
 - **A library's package** has the name declared in `user_libraries` and requires the libraries
   its public headers use, which each library declares beside its link in
   `user_library_requires`. [libpng](../ports/libpng/README.md),
-  [zlib](../ports/zlib/README.md) and [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and
-  `libssl` carry their upstream versions, and an `openssl` package requires both, as upstream
-  installs it. `skia` carries Skia's public defines and include
+  [zlib](../ports/zlib/README.md), [curl](../ports/curl/README.md)'s `libcurl` and
+  [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and `libssl` carry their upstream
+  versions, and an `openssl` package requires both, as upstream installs it. `skia` carries Skia's public defines and include
   directories.
 - **`base-cpp`** names nothing to link, since every program links `libbase-cpp.so`.
 - **`capnp-<schema>`** is each interface's package. Its headers are on the global path

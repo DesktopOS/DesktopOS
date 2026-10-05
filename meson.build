@@ -630,6 +630,7 @@ subdir('ports/vulkan-loader')
 subdir('ports/zlib')
 subdir('ports/libpng')
 subdir('ports/openssl')
+subdir('ports/curl')
 drawing_host_library = static_library(
   'drawing-host',
   files('library/drawing/text.cpp', 'library/drawing/icons.cpp'),
@@ -1014,7 +1015,7 @@ sdk_command += [
   '--header=pngconf.h=' + libpng_root / 'pngconf.h',
   '--header=pnglibconf.h=' + libpng_config.full_path(),
 ]
-foreach header : openssl_sdk_headers
+foreach header : openssl_sdk_headers + curl_sdk_headers
   sdk_command += '--header=' + header
 endforeach
 
@@ -1078,6 +1079,7 @@ sdk_command += [
   '--package-requires=openssl=libssl',
   '--package-requires=openssl=libcrypto',
   '--package-version=openssl=' + openssl_version,
+  '--package-version=libcurl=' + curl_version,
 ]
 foreach name, library : user_libraries
   sdk_command += '--package=' + name + '=' + fs.name(library.full_path())
@@ -1424,6 +1426,7 @@ system_libraries = {
   'libpng.so': libpng_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
   'libssl.so': openssl_ssl_library[0],
+  'libcurl.so': curl_shared_library[0],
   'libc++.so': cxx_shared_library[0],
   'libbase-cpp.so': base_cpp_shared_library[0],
   'libfilesystem.so': filesystem_shared_library[0],
@@ -1649,12 +1652,13 @@ desktop_command += [
 ]
 desktop_inputs += [openssl_trust_store, files('external/openssl/apps/openssl.cnf')[0]]
 
-# Preserve the copyright notices for jq and both bundled libraries, and OpenSSL's, in the image.
+# Preserve the copyright notices for jq and both bundled libraries, OpenSSL's and curl's, in the image.
 foreach entry : [
   ['jq/COPYING', 'external/jq/COPYING'],
   ['jq/decNumber.html', 'external/jq/vendor/decNumber/ICU-license.html'],
   ['jq/Oniguruma', 'external/jq/vendor/oniguruma/COPYING'],
   ['openssl', 'external/openssl/LICENSE.txt'],
+  ['curl', 'external/curl/COPYING'],
 ]
   license_file = files(entry[1])[0]
   desktop_command += ['--entry', '/Licenses/' + entry[0], license_file]
