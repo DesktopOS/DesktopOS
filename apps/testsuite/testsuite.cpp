@@ -489,6 +489,22 @@ static int useKeptLog() {
   desktop::base::logInfo("%s.", marker);
   desktop::base::logSync();
 
+  // Playback and other background workers share the process's Logger client. Concurrent syncs
+  // must serialize its executor, and must fence each worker's preceding line on that channel.
+  std::atomic<bool> begin = false;
+  std::array<std::thread, 4> writers;
+  for (unsigned index = 0; index < writers.size(); ++index) {
+    writers[index] = std::thread([&, index] {
+      while (!begin.load())
+        std::this_thread::yield();
+      desktop::base::logInfo("%s worker %u.", marker, index);
+      desktop::base::logSync();
+    });
+  }
+  begin = true;
+  for (auto &writer : writers)
+    writer.join();
+
   auto requested = desktop::base::commandLineOption("keeplog");
   if (!requested || requested->empty()) {
     return failures;
@@ -512,6 +528,13 @@ static int useKeptLog() {
   if (text.find(marker) == std::string::npos) {
     debugf("  %s does not hold the line logged before logSync.\n", path.c_str());
     ++failures;
+  }
+  for (unsigned index = 0; index < writers.size(); ++index) {
+    auto line = std::string(marker) + " worker " + std::to_string(index) + ".";
+    if (text.find(line) == std::string::npos) {
+      debugf("  %s does not hold the line synced by worker %u.\n", path.c_str(), index);
+      ++failures;
+    }
   }
 
   return failures;

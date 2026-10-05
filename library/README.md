@@ -22,6 +22,12 @@ namespace. The C library uses operations tables for facilities that require RPC;
 `libbase` independent of the executor and Cap'n Proto. The Logger uses
 `logToDebugPort()` to avoid sending its own diagnostics back to itself.
 
+The C++ Logger client serializes calls from multiple threads, including its
+initial connection, level lookup, and `logSync()` round trips. A successful Logger
+sync reply fences preceding writes accepted on the process's logging channel. Logging configuration and
+the process tag are set before worker threads start; changing the installed
+backend or fallback settings concurrently with logging is unsupported.
+
 libc++abi and libunwind are included in `libbase` because mlibc needs exception
 support. Placing them above libc++ would create a dependency cycle. Compiler-rt
 builtins are linked separately into each image, taking only referenced archive

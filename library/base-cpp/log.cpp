@@ -13,6 +13,7 @@
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <memory>
+#include <mutex>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string.h>
@@ -67,6 +68,7 @@ public:
   }
 
   void write(base::LogLevel level, const char *tag, const char *message, size_t length) {
+    std::lock_guard lock(mutex_);
     if (sending_ || !reach()) {
       return;
     }
@@ -92,6 +94,7 @@ public:
   // order, so its answer comes after every earlier line is written and, on a boot keeping its log,
   // stored.
   void sync() {
+    std::lock_guard lock(mutex_);
     if (sending_ || !reach()) {
       return;
     }
@@ -103,6 +106,7 @@ public:
   }
 
   bool enabled(base::LogLevel level, const char *tag) {
+    std::lock_guard lock(mutex_);
     // Only this program's own tag is answered locally. Lines under another tag are sent and
     // filtered at the Logger, since the level for a tag this program does not own cannot be cached
     // here. That costs a message for a line that may be dropped, which is rare.
@@ -159,6 +163,9 @@ private:
     executor.stop();
   }
 
+  // Serialize callers from separate threads, including initialization and sync round trips.
+  // Recursive calls from logging's own machinery still reach the sending_ guard.
+  std::recursive_mutex mutex_;
   base::Executor executor_;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Logger::Client> client_;
