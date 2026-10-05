@@ -49,6 +49,10 @@
 #define LWIP_HOOK_DHCP_PARSE_OPTION(netif, dhcp, state, msg, type, option, length, pbuf, offset)   \
   desktopDhcpOption(netif, type, option, length, pbuf, offset)
 
+// Without LWIP_DNS, lwIP leaves DNS servers out of the options its client asks for. QEMU's DHCP
+// server sends them unasked; most others, home routers included, send only what is requested.
+#define DHCP_ADD_EXTRA_REQUEST_OPTIONS , DHCP_OPTION_DNS_SERVER
+
 #define LWIP_NETIF_LOOPBACK 1
 #define LWIP_HAVE_LOOPIF 1
 #define LWIP_NETIF_STATUS_CALLBACK 1

@@ -353,7 +353,7 @@ build on:
 - DNS servers come from DHCP, router advertisements or the settings, per interface, so an
   IPv6-only network has servers too.
 
-### 5. The laptop's Ethernet (written, not yet run on the laptop)
+### 5. The laptop's Ethernet (DHCP and ping work; lookups and TCP not yet run)
 
 [Rtl8168](../drivers/ethernet.md#rtl8168) drives the HP EliteBook 745 G6's
 RTL8168ep/8111ep, identified from a Linux capture (`lspci -nnvv` and r8169's

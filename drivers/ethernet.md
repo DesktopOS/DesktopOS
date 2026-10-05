@@ -108,6 +108,8 @@ filtering and statistics are not implemented.
 
 ## RTL8168
 
+On the laptop, Rtl8168 has taken a DHCP lease and answered `net ping` (2026-10-04).
+
 Rtl8168 binds `pci:10ec:8168` and declines every chip but the RTL8168ep/8111ep,
 which reports XID 0x502 in its transmit configuration register (Linux's
 `RTL_GIGA_MAC_VER_51`); the family's other members need their own start sequences
