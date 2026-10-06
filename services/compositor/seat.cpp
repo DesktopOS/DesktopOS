@@ -25,7 +25,7 @@ constexpr uint8_t kPress = 1;
 // button; other buttons over chrome would open a menu, and there is none.
 constexpr uint16_t kLeftButton = 1;
 
-bool isButton(Part part) { return part == Part::kClose; }
+bool isButton(Part part) { return part == Part::kClose || part == Part::kFullScreen; }
 
 // How many tabs a placement's caption has.
 uint32_t tabsOf(const Placement &placement) {
@@ -120,6 +120,7 @@ std::string_view cursorFor(Part part) {
   case Part::kNone:
   case Part::kCaption:
   case Part::kClose:
+  case Part::kFullScreen:
     break;
   }
   return icons::cursors::kArrow;
@@ -413,9 +414,10 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
     // dialog.
     if (button && action == kRelease && (button == kLeftButton || grab_ == Part::kNone)) {
       // A button fires only if released over the button it was pressed on, as in Windows 2000,
-      // which lets a press be cancelled. A close button closes the window of its own tab.
+      // which lets a press be cancelled. Each button acts on the window of its own tab.
       gesture.closed = grab_ == Part::kClose && over;
-      if (gesture.closed && grabTab_ < grabWindows_.size()) {
+      gesture.fullScreen = grab_ == Part::kFullScreen && over;
+      if ((gesture.closed || gesture.fullScreen) && grabTab_ < grabWindows_.size()) {
         gesture.window = grabWindows_[grabTab_];
       }
       gesture.dropped = dragging_;

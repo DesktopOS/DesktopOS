@@ -378,7 +378,10 @@ on.
 Fullscreen presents one tiled or floating window over the entire display, without
 its caption, borders or tab strip. The panel, other windows and independent overlays
 are hidden from drawing and pointer input. The app's owned dialogs and popups remain
-available. Super+Enter toggles once per press; holding the keys does not toggle again.
+available. The fullscreen button beside Close enters fullscreen for its own window or tab,
+using the same command as Super+Enter.
+Super+Enter toggles once per press; holding the keys does not toggle again.
+Since fullscreen hides the caption buttons, Super+Enter restores the normal placement.
 The panel, overlays and dialogs cannot enter fullscreen on their own.
 
 The workspace keeps the window's normal tile or floating rectangle, so toggling back
@@ -441,8 +444,8 @@ does not move. A divider stops where either side would fall below
 pixels before insetting content, avoiding inconsistent rounding along shared edges.
 
 Frames are drawn as [the visual style](../library/ui/style.md#windows-and-the-panel)
-describes, in the `system.appearance` colors: a flat border, gradient caption and a
-close button, with the caption divided into tabs for a stack. There is no maximize
+describes, in the `system.appearance` colors: a flat border, gradient caption, and
+close and fullscreen buttons, with the caption divided into tabs for a stack. There is no maximize
 button, since a tiled window already has the room the screen can give it, and no
 minimize, since a stack holds the windows not being looked at.
 The icon is shared by all windows. Metrics live in the frame code rather than in

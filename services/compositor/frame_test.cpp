@@ -85,6 +85,8 @@ const char *nameOf(Part part) {
     return "caption";
   case Part::kClose:
     return "close";
+  case Part::kFullScreen:
+    return "fullscreen";
   case Part::kLeft:
     return "left";
   case Part::kRight:
@@ -214,6 +216,14 @@ void hits() {
   check("the button is inside the caption", frame.captionOf(whole).holds(close));
   check("close is inset from the right", close.right() < whole.right() - frame.border());
   check("a button is wider than it is tall", close.width > close.height);
+  auto fullScreen = frame.buttonOf(whole, Part::kFullScreen);
+  check("fullscreen sits beside Close inside the caption",
+        !fullScreen.empty() && frame.captionOf(whole).holds(fullScreen) &&
+            fullScreen.right() < close.x && fullScreen.y == close.y);
+  checkPart("fullscreen is hit separately from Close",
+            frame.hit(whole, static_cast<int32_t>(fullScreen.x + 1),
+                      static_cast<int32_t>(fullScreen.y + 1)),
+            Part::kFullScreen);
   checkRectangle("there is nothing else to press", frame.buttonOf(whole, Part::kCaption), {});
 
   // Vertically centered in the caption.
@@ -233,6 +243,8 @@ void hits() {
   // be dragged this small, but a frame is drawn at whatever size it is given.
   Rectangle narrow{0, 0, 40, 300};
   check("a narrow frame has no close button", frame.buttonOf(narrow, Part::kClose).empty());
+  check("a narrow frame has no fullscreen button",
+        frame.buttonOf(narrow, Part::kFullScreen).empty());
   checkPart("and its caption is all caption",
             frame.hit(narrow, static_cast<int32_t>(narrow.right() - frame.border() - 1),
                       static_cast<int32_t>(frame.border() + 1)),
@@ -514,8 +526,8 @@ void titles() {
   overlong.title = "A window whose name is very much longer than the caption it has to fit inside";
   paint(frame, tight, whole, overlong, whole);
 
-  // The title's room ends a padding short of the button, so that strip is untouched.
-  auto close = frame.buttonOf(whole, Part::kClose);
+  // The title's room ends a padding short of the first button, so that strip is untouched.
+  auto close = frame.buttonOf(whole, Part::kFullScreen);
   auto padding = desktop::compositor::pixelsFor(Frame::kCaptionPadding, 240);
   bool overran = false;
   for (uint32_t y = caption.y; y < caption.bottom(); ++y) {

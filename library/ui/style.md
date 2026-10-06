@@ -132,16 +132,18 @@ radio button.
 
 A window's border is 3 units, rounded outward as one extent, with a rule at the outside. The title
 bar is 20 tall: a 16-unit icon 2 in
-and centered, the title in `fonts.caption`, and a 16 × 14 close button 2 from the right edge, drawn
-like a push button. Its glyph is 8 × 8, so it sits 4 and 3 in. The bar is a gradient from
-`caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is unfocused.
+and centered, the title in `fonts.caption`, and 16 × 14 caption buttons drawn like push buttons.
+Close sits 2 from the right edge; Fullscreen sits to its left with a 2-unit gap. Close has an 8 × 8
+glyph; Fullscreen has a 10 × 10 glyph of four arrows pointing outward diagonally. The bar is a
+gradient from `caption.activeStart` to `caption.activeEnd`, or the inactive pair when the window is
+unfocused.
 The default active gradient uses white text over dark blues; the inactive gradient uses dark
 text over light greys. User-selected colors are drawn as supplied.
 Neighboring tiles share one 3-unit splitter with etched edges and a grip, rather than each drawing a
 full border.
 
-A stack of windows divides the title bar evenly into tabs, each with its own icon, title and close
-button. The tab shown is the gradient; the others are the face inside a one-unit `shadow` rule, as a
+A stack of windows divides the title bar evenly into tabs, each with its own icon, title and caption
+buttons. The tab shown is the gradient; the others are the face inside a one-unit `shadow` rule, as a
 control at rest, with their titles in `text`.
 
 The panel is 29 tall: 22-unit controls with 3 above and below, and a one-unit rule under them. The

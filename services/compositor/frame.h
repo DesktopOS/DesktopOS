@@ -38,13 +38,14 @@ struct Output {
 };
 
 // Parts of a window. The border and caption belong to the compositor; only kContent belongs to the
-// client, and presses elsewhere never reach it. A caption holding several tabs has a kCaption and a
-// kClose in each, which Frame::hit tells apart by index.
+// client, and presses elsewhere never reach it. Each tab has kCaption, kClose and kFullScreen
+// parts, which Frame::hit tells apart by index.
 enum class Part {
   kNone,
   kContent,
   kCaption,
   kClose,
+  kFullScreen,
   kLeft,
   kRight,
   kTop,
@@ -92,9 +93,10 @@ struct Chrome {
 class Frame {
 public:
   // In logical units at scale 1.0: a 3-unit border and a 20-unit caption, a unit thinner and two
-  // taller than Windows 2000's, with a close button 16 wide and 14 tall inset 2 from the right, and
-  // a 16-unit icon at the left. The button and icon are centred in the caption, so the icon has two
-  // units above and below it. A caption with several tabs has the same in each.
+  // taller than Windows 2000's, with close and fullscreen buttons 16 wide and 14 tall, spaced 2
+  // apart and inset 2 from the right, and a 16-unit icon at the left. The buttons and icon are
+  // centred in the caption, so the icon has two units above and below it. Fullscreen sits left of
+  // Close. A caption with several tabs has the same in each.
   //
   // There is no maximize button, since a tiled window already has all the space available, and no
   // minimize, since a stack holds windows that are not being looked at. See layout.h.
@@ -120,8 +122,8 @@ public:
   // How far along each edge from a corner the two-edge resize grip extends.
   static constexpr uint32_t kCorner = 16;
 
-  // The minimum tile size in logical units: wide enough for the button and part of the title, and
-  // tall enough for the caption and a line or two below it, so the close button always remains
+  // The minimum tile size in logical units: wide enough for the buttons and part of the title, and
+  // tall enough for the caption and a line or two below it, so the caption buttons always remain
   // usable.
   //
   // Defined here rather than in Layout because it is a property of the frame; the Layout, which
@@ -157,20 +159,20 @@ public:
   uint32_t minimumWidth() const { return minimumWidth_; }
   uint32_t minimumHeight() const { return minimumHeight_; }
 
-  // The caption strip inside the border, holding the title and button.
+  // The caption strip inside the border, holding the title and buttons.
   Rectangle captionOf(const Rectangle &frame) const;
 
   // One of `tabs` tabs: the caption strip divided among them, exactly, so the last takes what the
   // others round off. The whole strip for a single tab, and for none.
   Rectangle tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const;
 
-  // The close button and the icon of one tab. Empty where the tab has no room for them.
+  // The caption buttons and the icon of one tab. Empty where the tab has no room for them.
   Rectangle buttonOf(const Rectangle &frame, Part part, uint32_t tabs = 1,
                      uint32_t index = 0) const;
   Rectangle iconOf(const Rectangle &frame, uint32_t tabs = 1, uint32_t index = 0) const;
 
-  // The part of a frame of `tabs` tabs at a point. For kCaption and kClose, `tab` is set to the
-  // index of the tab the point is in.
+  // The part of a frame of `tabs` tabs at a point. For kCaption, kClose and kFullScreen, `tab` is
+  // set to the index of the tab the point is in.
   Part hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs = 1,
            uint32_t *tab = nullptr) const;
 
@@ -188,7 +190,7 @@ private:
                     const Rectangle &clip, float focus) const;
   void paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chrome, uint32_t index,
                 const Rectangle &clip, float focus) const;
-  void paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, bool pressed,
+  void paintButton(SkCanvas &canvas, const Rectangle &where, Part part, bool hovered, bool pressed,
                    const Rectangle &clip) const;
   void paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const;
   void paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_view title, uint32_t color,
@@ -206,6 +208,7 @@ private:
   ui::Colors colors_;
   std::unique_ptr<drawing::Text> text_;
   std::optional<drawing::Icon> close_;
+  std::optional<drawing::Icon> fullScreen_;
   std::optional<drawing::Icon> program_;
   uint32_t scale_;
   uint32_t ring_;

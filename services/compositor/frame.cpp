@@ -77,6 +77,7 @@ Frame::Frame(uint32_t scale, desktop::font::Face *title, const drawing::Icons *p
     : title_(title), colors_(colors),
       text_(title ? std::make_unique<drawing::Text>(*title) : nullptr),
       close_(find(pictures, icons::window::kClose)),
+      fullScreen_(find(pictures, icons::window::kFullScreen)),
       program_(find(pictures, icons::window::kProgram)), scale_(scale ? scale : kUnitScale) {
   ring_ =
       static_cast<uint32_t>(drawing::strokePixels(kRing, static_cast<float>(scale_) / kUnitScale));
@@ -138,19 +139,22 @@ Rectangle Frame::tabOf(const Rectangle &frame, uint32_t tabs, uint32_t index) co
 
 Rectangle Frame::buttonOf(const Rectangle &frame, Part part, uint32_t tabs, uint32_t index) const {
   auto strip = tabOf(frame, tabs, index);
-  if (part != Part::kClose || strip.empty() || strip.height < buttonHeight_) {
+  if ((part != Part::kClose && part != Part::kFullScreen) || strip.empty() ||
+      strip.height < buttonHeight_) {
     return {};
   }
 
-  // Only beside room for the icon, so a narrow tab is not all button.
-  if (strip.width <= 2 * padding_ + icon_ + buttonWidth_ + buttonInset_) {
+  // Preserve the icon and Close on narrow tabs; Fullscreen needs room for both buttons.
+  auto buttons = part == Part::kFullScreen ? 2u : 1u;
+  auto taken = buttons * (buttonWidth_ + buttonInset_);
+  if (strip.width <= 2 * padding_ + icon_ + taken) {
     return {};
   }
 
   // Centered in the caption rather than inset from its top, keeping the space above and below equal
   // at scales where the caption is not exactly its nominal height.
   auto top = strip.y + (strip.height - buttonHeight_) / 2;
-  return {strip.right() - buttonInset_ - buttonWidth_, top, buttonWidth_, buttonHeight_};
+  return {strip.right() - taken, top, buttonWidth_, buttonHeight_};
 }
 
 Rectangle Frame::iconOf(const Rectangle &frame, uint32_t tabs, uint32_t index) const {
@@ -220,8 +224,12 @@ Part Frame::hit(const Rectangle &frame, int32_t x, int32_t y, uint32_t tabs, uin
       if (tab != nullptr) {
         *tab = index;
       }
-      return buttonOf(frame, Part::kClose, count, index).meet(point).empty() ? Part::kCaption
-                                                                             : Part::kClose;
+      for (auto part : {Part::kClose, Part::kFullScreen}) {
+        if (!buttonOf(frame, part, count, index).meet(point).empty()) {
+          return part;
+        }
+      }
+      return Part::kCaption;
     }
 
     return Part::kCaption;
@@ -317,8 +325,8 @@ void Frame::paintTitle(SkCanvas &canvas, const Rectangle &where, std::string_vie
   }
 }
 
-void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, bool pressed,
-                        const Rectangle &clip) const {
+void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, Part part, bool hovered,
+                        bool pressed, const Rectangle &clip) const {
   if (where.empty()) {
     return;
   }
@@ -335,15 +343,15 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, 
     bevel(canvas, where, clip, colors_.shadow, colors_.shadow);
   }
 
-  if (!close_) {
+  const auto &glyph = part == Part::kFullScreen ? fullScreen_ : close_;
+  if (!glyph) {
     return;
   }
 
-  // The glyph cell is its viewBox in logical units, so at scale 1.0 a button matches the Windows
-  // 2000 bitmaps, and a denser screen draws a larger X rather than a blockier one.
+  // The glyph cell is its viewBox in logical units, scaled with the display density.
   auto unit = static_cast<float>(scale_) / kUnitScale;
-  auto width = close_->size().width() * unit;
-  auto height = close_->size().height() * unit;
+  auto width = glyph->size().width() * unit;
+  auto height = glyph->size().height() * unit;
   if (static_cast<float>(where.width) < width || static_cast<float>(where.height) < height) {
     return;
   }
@@ -357,7 +365,7 @@ void Frame::paintButton(SkCanvas &canvas, const Rectangle &where, bool hovered, 
   canvas.clipRect(drawing::rectangle(where.meet(clip)));
   canvas.translate(left, top);
   canvas.scale(unit, unit);
-  close_->draw(canvas, palette());
+  glyph->draw(canvas, palette());
 }
 
 void Frame::paintIcon(SkCanvas &canvas, const Rectangle &where, const Rectangle &clip) const {
@@ -436,12 +444,14 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   auto icon = iconOf(frame, count, index);
   paintIcon(canvas, icon, clip);
 
-  // The title fits between the icon and the button, with an ellipsis when shortened.
+  // The title fits between the icon and the buttons, with an ellipsis when shortened.
   auto left = (icon.empty() ? strip.x : icon.right()) + padding_;
   auto edge = strip.right();
-  auto button = buttonOf(frame, Part::kClose, count, index);
-  if (!button.empty()) {
-    edge = button.x > padding_ ? button.x - padding_ : button.x;
+  for (auto part : {Part::kClose, Part::kFullScreen}) {
+    auto button = buttonOf(frame, part, count, index);
+    if (!button.empty()) {
+      edge = button.x > padding_ ? button.x - padding_ : button.x;
+    }
   }
 
   if (edge > left) {
@@ -450,8 +460,10 @@ void Frame::paintTab(SkCanvas &canvas, const Rectangle &frame, const Chrome &chr
   }
 
   auto mine = chrome.tab == index;
-  paintButton(canvas, button, mine && chrome.hovered == Part::kClose,
-              mine && chrome.pressed == Part::kClose, clip);
+  for (auto part : {Part::kClose, Part::kFullScreen}) {
+    paintButton(canvas, buttonOf(frame, part, count, index), part, mine && chrome.hovered == part,
+                mine && chrome.pressed == part, clip);
+  }
 }
 
 sk_sp<SkImage> Frame::captionGradient(SkCanvas &canvas, uint32_t width, uint32_t height,

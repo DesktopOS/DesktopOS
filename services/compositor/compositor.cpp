@@ -1550,6 +1550,9 @@ void Screen::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint
   if (gesture.closed) {
     closeWindow(gesture.window);
   }
+  if (gesture.fullScreen) {
+    command(desktop::compositor::Command::kFullScreen, gesture.window);
+  }
 
   recursor();
   if (seat_.placed() && !seat_.relativeOwner()) {
@@ -1678,6 +1681,7 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
   }
 
   case Command::kFullScreen: {
+    focused = argument ? argument : focused;
     auto &workspace = workspaces_.shown();
     auto target = workspace.fullScreen();
     if (!target) {

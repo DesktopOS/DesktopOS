@@ -661,6 +661,24 @@ int main() {
     checkValue("its tab's window", gesture.window, 3);
     checkValue("and focus stays", seat.focus(), 1);
 
+    // Fullscreen has the same cancellable click behavior and targets its own tab.
+    auto fullScreen = chrome.buttonOf(frame, Part::kFullScreen, 3, 2);
+    auto [fullX, fullY] = middle(fullScreen);
+    out.clear();
+    seat.pointer(kAbsolute, fullX, fullY, 0, 0, 0, 0, out);
+    check("fullscreen raises under the pointer", seat.pointing().hovered == Part::kFullScreen);
+    out.clear();
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kPress, 0, 0, out);
+    check("fullscreen presses without acting yet",
+          seat.pointing().pressed == Part::kFullScreen && !gesture.fullScreen);
+    gesture = seat.pointer(kAbsolute, closeX, closeY, kLeft, kRelease, 0, 0, out);
+    check("releasing over Close cancels fullscreen", !gesture.fullScreen && !gesture.closed);
+    seat.pointer(kAbsolute, fullX, fullY, kLeft, kPress, 0, 0, out);
+    gesture = seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("fullscreen acts on release without closing", gesture.fullScreen && !gesture.closed);
+    checkValue("fullscreen targets its tab's window", gesture.window, 3);
+    check("fullscreen clicks reach no client", out.empty());
+
     // A hidden tab focused is gone from the placements; focus goes to the successor named.
     out.clear();
     Rectangle beside{700, 100, 200, 300};

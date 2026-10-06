@@ -74,7 +74,7 @@ struct Delivery {
 //
 // Frames belong to the compositor, so clients never hear about presses on them. The result comes
 // back here as the actionable outcomes: an edge dragged somewhere, a tab pressed, a caption or tab
-// dragged and dropped, and a completed click on a close button. The frame's appearance persists
+// dragged and dropped, and completed clicks on caption buttons. The frame's appearance persists
 // across reports and is in Pointing below.
 struct Gesture {
   uint32_t window = 0;
@@ -96,6 +96,9 @@ struct Gesture {
 
   // A press and release on the same close button. `window` is the window of the tab it is in.
   bool closed = false;
+
+  // A press and release on the same fullscreen button, targeting its tab's window.
+  bool fullScreen = false;
 
   // A press on a tab other than the one shown: the window to show. It already has keyboard focus.
   uint32_t selected = 0;

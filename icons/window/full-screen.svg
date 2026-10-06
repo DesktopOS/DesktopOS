@@ -1,0 +1,9 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 10 10">
+  <!-- Four diagonal arrows pointing away from the center. -->
+  <g fill="#000000">
+    <path d="M1 1 H4 V2 H2.7 L4.7 4 L4 4.7 L2 2.7 V4 H1 Z"/>
+    <path d="M1 1 H4 V2 H2.7 L4.7 4 L4 4.7 L2 2.7 V4 H1 Z" transform="rotate(90 5 5)"/>
+    <path d="M1 1 H4 V2 H2.7 L4.7 4 L4 4.7 L2 2.7 V4 H1 Z" transform="rotate(180 5 5)"/>
+    <path d="M1 1 H4 V2 H2.7 L4.7 4 L4 4.7 L2 2.7 V4 H1 Z" transform="rotate(270 5 5)"/>
+  </g>
+</svg>

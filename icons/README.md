@@ -37,7 +37,7 @@ keeps the icons it needs and can close the set. The bundle and its protocol carr
 ## Adding an icon
 
 1. Draw it as SVG with a `viewBox` whose size is the icon's size in logical units. The Window set's
-   close glyph is `0 0 8 7`, which is eight by seven logical units at every density.
+   close glyph is `0 0 8 8`, which is eight by eight logical units at every density.
 2. Add it to its set's manifest. A new set is a new manifest here and an entry in `icon_sets` in
    [meson.build](meson.build).
 3. Refer to it by the generated constant: `#include <icons/window.h>` declares
