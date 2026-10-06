@@ -40,11 +40,11 @@ struct Colors {
   uint32_t inactiveSelectionRow = 0x00e4e2dd;
   uint32_t scrollThumb = 0x00ada9a0;
   uint32_t scrollThumbPointed = 0x00404040;
-  uint32_t desktop = 0x003a6ea5;
+  uint32_t desktop = 0x0027313b;
 
   struct Caption {
     uint32_t activeStart = 0x000a246a;
-    uint32_t activeEnd = 0x00456791;
+    uint32_t activeEnd = 0x004972a5;
     uint32_t activeText = 0x00ffffff;
     uint32_t inactiveStart = 0x00b0ada6;
     uint32_t inactiveEnd = 0x00d4d0c8;

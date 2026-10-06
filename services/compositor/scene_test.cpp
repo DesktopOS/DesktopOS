@@ -128,8 +128,8 @@ size_t count(const Picture &screen, uint32_t color) {
   return found;
 }
 
-// The Windows 2000 desktop color, the Scene's default background.
-constexpr uint32_t kBackground = 0x003a6ea5;
+// Compare uncovered pixels with the Scene's default background.
+constexpr uint32_t kBackground = desktop::ui::Colors{}.desktop;
 constexpr uint32_t kRed = 0x00ff0000;
 constexpr uint32_t kGreen = 0x0000ff00;
 constexpr uint32_t kBlue = 0x000000ff;
