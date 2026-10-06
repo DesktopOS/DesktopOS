@@ -31,13 +31,14 @@ struct mbuf;
 struct ifnet *sim_station(void);
 
 // Starts an access point serving `ssid` on `channel` (2.4 GHz channels 1, 6 and 11, 5 GHz 36, 40,
-// 44 and 48), with WPA2-PSK and the 32-byte `pmk`, or open when it is null. Each has its own
-// address, 02:00:00:00:02:nn. `deliver` is handed every Ethernet frame the access point receives
-// from a station for somewhere other than its own network, and then owns it: the bridge. Null
-// when there is no room or the channel is not one of those. Can sleep.
+// 44 and 48), with WPA2-PSK and the 32-byte `pmk`, or open when it is null. A `hidden` one leaves
+// its name out of its beacons and answers only probes that name it. Each has its own address,
+// 02:00:00:00:02:nn. `deliver` is handed every Ethernet frame the access point receives from a
+// station for somewhere other than its own network, and then owns it: the bridge. Null when there
+// is no room or the channel is not one of those. Can sleep.
 struct ifnet *sim_access_point_start(const uint8_t *ssid, size_t ssid_length, uint16_t channel,
-                                     const uint8_t *pmk, void (*deliver)(void *, struct mbuf *),
-                                     void *argument);
+                                     const uint8_t *pmk, int hidden,
+                                     void (*deliver)(void *, struct mbuf *), void *argument);
 
 // Stops an access point and frees it. Its stations stop hearing it, as when one is switched off.
 // Can sleep.

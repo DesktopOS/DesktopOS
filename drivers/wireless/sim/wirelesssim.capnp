@@ -7,14 +7,17 @@
 
 interface WirelessSim {
   # Starts an access point serving `ssid` on `channel` (1, 6, 11, 36, 40, 44 or 48), with WPA2-PSK
-  # and the 32-byte `pmk`, or open when `pmk` is empty, heard by the station at `signal` dBm.
-  # `uplink` is the hardware address of an ethernet device the access point bridges to, which must
-  # be free to claim, or empty for none. kInvalid for an unknown channel, kNotFound for an uplink no
-  # device has, and kNotReady when another program holds it.
-  addAccessPoint @0 (ssid :Data, channel :UInt16, pmk :Data, uplink :Data, signal :Int16)
-      -> (bssid :Data);
+  # and the 32-byte `pmk`, or open when `pmk` is empty, heard by the station at `signal` dBm. A
+  # `hidden` one leaves its name out of its beacons and answers only probes that name it. `uplink`
+  # is the hardware address of an ethernet device the access point bridges to, or empty for none;
+  # access points naming the same one share it, as the access points of one network share a wired
+  # network, and the first claims it, so it must be free then. kInvalid for an unknown channel,
+  # kNotFound for an uplink no device has, and kNotReady when another program holds it.
+  addAccessPoint @0 (ssid :Data, channel :UInt16, pmk :Data, uplink :Data, signal :Int16,
+                     hidden :Bool) -> (bssid :Data);
 
-  # Stops the access point, as when one is switched off, and releases its uplink.
+  # Stops the access point, as when one is switched off, and releases its uplink once no other
+  # access point shares it.
   removeAccessPoint @1 (bssid :Data) -> ();
 
   # How strongly the station hears the access point, in dBm; zero puts it out of range.

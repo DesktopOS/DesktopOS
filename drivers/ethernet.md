@@ -26,9 +26,10 @@ interface for its data path and reports `wireless`.
 equal to the current generation waits for a change. One wait may be outstanding per
 connection; a second returns `kNotReady`. `identity` changes whenever the network
 behind the link may have changed, so a client restarts address configuration on a
-change of identity rather than only on a drop. Both drivers change it on every
-transition to up. `connecting` is for drivers that associate before frames can
-flow, and neither wired driver reports it. `bitsPerSecond` is zero when unknown, as
+change of identity rather than only on a drop. Every driver changes it on each
+transition to up, and a radio also when it roams to another access point while up
+(see [Wi-Fi](wireless.md#a-radio-on-both-classes)). `connecting` is for drivers that
+associate before frames can flow, and neither wired driver reports it. `bitsPerSecond` is zero when unknown, as
 it always is from VirtioNet; Rtl8168 reports the negotiated speed.
 
 Any connection can call `info` and `linkState`.

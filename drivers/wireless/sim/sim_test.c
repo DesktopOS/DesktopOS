@@ -1,8 +1,9 @@
 /*
  * The simulated medium on the build machine: a station and an access point, net80211 at both
  * ends, through scanning, a wrong key, joining, frames both ways, a group rekey and the access
- * point going away. The suite's useWireless runs the same sequence in the system, through the
- * driver and the network service. See drivers/wireless.md.
+ * point going away; then probing for a hidden open network and joining it, and roaming between two
+ * access points of one network as their signals cross. The suite's useWireless and
+ * useWirelessService run the same sequences in the system. See drivers/wireless.md.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
@@ -78,6 +79,36 @@ static int wait_for(struct ifnet *station, uint8_t state, int failure, int secon
   }
 }
 
+/* Waits up to `seconds` for the station to be joined through the access point `bssid`. */
+static int wait_for_bssid(struct ifnet *station, const uint8_t bssid[6], int seconds) {
+  uint64_t start = nsecuptime();
+  struct bsd_wlan_status status;
+  for (;;) {
+    bsd_wlan_read_status(station, &status);
+    if (status.state == BSD_WLAN_JOINED && status.has_bss && memcmp(status.bssid, bssid, 6) == 0) {
+      return 1;
+    }
+    if (nsecuptime() - start > SEC_TO_NSEC(seconds)) {
+      printf("waited to join %02x; have state %d through %02x\n", bssid[5], status.state,
+             status.bssid[5]);
+      return 0;
+    }
+    tsleep_nsec(&status_changed, PWAIT, "test", MSEC_TO_NSEC(50));
+  }
+}
+
+/* Whether a scan's results hold `bssid` under the name `ssid`, which may be empty. */
+static int scanned(const struct bsd_wlan_network *networks, size_t count, const uint8_t bssid[6],
+                   const uint8_t *ssid, size_t ssid_length) {
+  for (size_t i = 0; i < count; ++i) {
+    if (memcmp(networks[i].bssid, bssid, 6) == 0) {
+      return networks[i].ssid_length == ssid_length &&
+             memcmp(networks[i].ssid, ssid, ssid_length) == 0;
+    }
+  }
+  return 0;
+}
+
 /* Sends a frame from one end and waits for the other to deliver it. */
 static int exchange(struct ifnet *from, const uint8_t to[6], uint8_t *heard, size_t *heard_length,
                     uint8_t marker) {
@@ -117,7 +148,7 @@ int sim_test(void) {
   CHECK(bsd_wlan_attach(station, &hooks) == 0);
 
   struct ifnet *access_point =
-      sim_access_point_start(ssid, sizeof(ssid) - 1, 6, pmk, access_point_deliver, NULL);
+      sim_access_point_start(ssid, sizeof(ssid) - 1, 6, pmk, 0, access_point_deliver, NULL);
   CHECK(access_point != NULL);
   if (station == NULL || access_point == NULL) {
     bsd_host_unlock();
@@ -130,7 +161,7 @@ int sim_test(void) {
 
   struct bsd_wlan_network networks[8];
   size_t count = 0;
-  CHECK(bsd_wlan_scan(station, networks, nitems(networks), &count) == 0);
+  CHECK(bsd_wlan_scan(station, NULL, 0, networks, nitems(networks), &count) == 0);
   int heard = 0;
   for (size_t i = 0; i < count; ++i) {
     if (memcmp(networks[i].bssid, bssid, 6) == 0) {
@@ -161,6 +192,69 @@ int sim_test(void) {
 
   CHECK(bsd_wlan_leave(station) == 0);
   CHECK(wait_for(station, BSD_WLAN_IDLE, -1, 2));
+
+  /* A hidden open network: heard without its name until probed for, which does not join it. */
+  static const uint8_t hidden_ssid[] = "SimHidden";
+  struct ifnet *hidden = sim_access_point_start(hidden_ssid, sizeof(hidden_ssid) - 1, 11, NULL, 1,
+                                                access_point_deliver, NULL);
+  CHECK(hidden != NULL);
+  if (hidden != NULL) {
+    uint8_t hidden_bssid[6];
+    sim_address(hidden, hidden_bssid);
+    CHECK(bsd_wlan_scan(station, NULL, 0, networks, nitems(networks), &count) == 0);
+    CHECK(scanned(networks, count, hidden_bssid, NULL, 0));
+    CHECK(bsd_wlan_scan(station, hidden_ssid, sizeof(hidden_ssid) - 1, networks, nitems(networks),
+                        &count) == 0);
+    CHECK(scanned(networks, count, hidden_bssid, hidden_ssid, sizeof(hidden_ssid) - 1));
+    struct bsd_wlan_status status;
+    bsd_wlan_read_status(station, &status);
+    CHECK(status.state == BSD_WLAN_IDLE);
+
+    CHECK(bsd_wlan_join(station, hidden_ssid, sizeof(hidden_ssid) - 1, NULL, BSD_WLAN_OPEN, NULL) ==
+          0);
+    CHECK(wait_for_bssid(station, hidden_bssid, 10));
+    CHECK(bsd_wlan_scan(station, hidden_ssid, sizeof(hidden_ssid) - 1, networks, nitems(networks),
+                        &count) == EBUSY);
+    CHECK(bsd_wlan_leave(station) == 0);
+    sim_access_point_stop(hidden);
+  }
+
+  /*
+   * Roaming: two access points of one network, the first heard well and the second barely. When
+   * their signals cross, the station's background scan finds the second and moves to it.
+   */
+  static const uint8_t roam_ssid[] = "SimRoam";
+  struct ifnet *first = sim_access_point_start(roam_ssid, sizeof(roam_ssid) - 1, 6, pmk, 0,
+                                               access_point_deliver, NULL);
+  struct ifnet *second = sim_access_point_start(roam_ssid, sizeof(roam_ssid) - 1, 40, pmk, 0,
+                                                access_point_deliver, NULL);
+  CHECK(first != NULL && second != NULL);
+  if (first != NULL && second != NULL) {
+    uint8_t first_bssid[6], second_bssid[6];
+    sim_address(first, first_bssid);
+    sim_address(second, second_bssid);
+    sim_set_signal(station, first, -45);
+    sim_set_signal(station, second, -85);
+    CHECK(bsd_wlan_join(station, roam_ssid, sizeof(roam_ssid) - 1, NULL, BSD_WLAN_WPA2_PERSONAL,
+                        pmk) == 0);
+    CHECK(wait_for_bssid(station, first_bssid, 10));
+
+    sim_set_signal(station, first, -85);
+    sim_set_signal(station, second, -45);
+    CHECK(wait_for_bssid(station, second_bssid, 15));
+    struct bsd_wlan_status status;
+    bsd_wlan_read_status(station, &status);
+    CHECK(status.failure == BSD_WLAN_FAILURE_NONE && status.channel.number == 40);
+    CHECK(exchange(station, broadcast, access_point_heard, &access_point_heard_length, 4));
+    CHECK(exchange(second, station_address, station_heard, &station_heard_length, 5));
+    CHECK(bsd_wlan_leave(station) == 0);
+  }
+  if (first != NULL) {
+    sim_access_point_stop(first);
+  }
+  if (second != NULL) {
+    sim_access_point_stop(second);
+  }
 
   bsd_host_unlock();
   return failures;

@@ -85,6 +85,10 @@ public:
   // A change of link, which wakes linkState waiters. A transition to up changes the identity.
   void setLink(::Ethernet::Link link, uint64_t bitsPerSecond);
 
+  // The link stayed up but may now lead to another network, as when a radio roams: changes the
+  // identity, which wakes linkState waiters. Nothing while the link is not up.
+  void renewLink();
+
   // Stops the device for good: it was detached or misbehaved. Every call fails afterwards.
   void shutdown();
 

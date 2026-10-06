@@ -61,6 +61,8 @@ SystemCallError errorOf(int bsdError) {
     return SystemCallError::kNoMemory;
   case EOPNOTSUPP:
     return SystemCallError::kNoCall;
+  case EBUSY:
+    return SystemCallError::kNotReady;
   default:
     return SystemCallError::kUnexpected;
   }
@@ -106,35 +108,44 @@ public:
   }
 
   base::rpc::Handled scan(ScanContext context) override {
-    // Probing for a hidden network by name is not done yet: the station would join an open network
-    // of that name the moment it answered.
-    if (context.params().getSsid().size() != 0) {
-      context.fail(SystemCallError::kNoCall);
+    auto requested = context.params().getSsid();
+    if (requested.size() > 32) {
+      context.fail(SystemCallError::kInvalid);
       co_return;
     }
+    std::vector<uint8_t> ssid(requested.begin(), requested.end());
 
-    if (radio_.scanning) {
+    // A caller arriving while a scan for the same name runs shares its result; one for another
+    // name waits for it to end and then runs its own.
+    auto shared = false;
+    while (radio_.scanning && !shared) {
+      shared = radio_.scanningFor == ssid;
       auto generation = radio_.scanGeneration;
       while (radio_.scanGeneration == generation) {
         co_await radio_.scanDone;
       }
-    } else {
+    }
+
+    if (!shared) {
       radio_.scanning = true;
+      radio_.scanningFor = ssid;
       std::vector<bsd_wlan_network> networks(kScanCapacity);
       size_t count = 0;
       int error = 0;
       co_await radio_.layer([&] {
-        error = bsd_wlan_scan(radio_.interface_, networks.data(), networks.size(), &count);
+        error = bsd_wlan_scan(radio_.interface_, ssid.data(), ssid.size(), networks.data(),
+                              networks.size(), &count);
       });
       networks.resize(error == 0 ? count : 0);
       radio_.scanned = std::move(networks);
+      radio_.scanError = error;
       radio_.scanning = false;
       ++radio_.scanGeneration;
       radio_.scanDone.notify();
-      if (error != 0) {
-        context.fail(errorOf(error));
-        co_return;
-      }
+    }
+    if (radio_.scanError != 0) {
+      context.fail(errorOf(radio_.scanError));
+      co_return;
     }
 
     const auto &networks = radio_.scanned;
@@ -371,6 +382,10 @@ void Radio::refreshStatus() {
   bsd_wlan_read_status(interface_, &now);
   bsd_host_unlock();
 
+  // Still up, through another access point: a roam. The network behind it may differ, so the
+  // ethernet side reports a new link.
+  auto roamed = status_.link_up && now.link_up && now.has_bss &&
+                std::memcmp(now.bssid, status_.bssid, sizeof(now.bssid)) != 0;
   if (std::memcmp(&now, &status_, sizeof(now)) != 0) {
     status_ = now;
     if (!++statusGeneration_) {
@@ -386,6 +401,9 @@ void Radio::refreshStatus() {
     link = ::Ethernet::Link::CONNECTING;
   }
   setLink(link, status_.link_up ? status_.bits_per_second : 0);
+  if (roamed) {
+    renewLink();
+  }
 }
 
 void Radio::post(uint32_t index, uint64_t) { receiveFree_.push_back(index); }

@@ -74,9 +74,13 @@ interface Wireless {
   # The radio's address, the channels it may use where it is, and the security it can join.
   info @0 () -> (address :Data, channels :List(Channel), security :List(Security));
 
-  # Scans every channel, or probes for `ssid` when it is not empty, which finds a network that hides
-  # its name, and replies with what the scan heard once it ends. One scan runs at a time; a second
-  # caller waits for the running scan and shares its result.
+  # Scans every channel, and replies with what the scan heard once it ends. While joined, replies
+  # with what the radio has heard, without leaving the network. With `ssid`, the scan also probes
+  # for that name, which finds a network that leaves its name out of its beacons, without joining
+  # it; that needs a radio that is not joining or joined, and answers kNotReady otherwise. A network
+  # heard only by its beacons while hiding its name is listed with an empty `ssid`. One scan runs at
+  # a time; a second caller waits for the running scan, and shares its result if it asked for the
+  # same name.
   scan @1 (ssid :Data) -> (networks :List(Network));
 
   # Joins the network named `ssid`, through the access point `bssid` if it is not empty, or the

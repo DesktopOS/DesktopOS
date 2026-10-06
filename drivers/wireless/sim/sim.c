@@ -28,8 +28,13 @@
 
 #define SIM_RADIOS 8
 
-/* How long a scan listens on each channel. */
-#define SIM_DWELL_MSEC 40
+/*
+ * How long a scan listens on each channel: past a beacon interval, so it hears access points that
+ * answer no probe, a hidden one's to a probe without its name, and every access point's during a
+ * background scan, which does not probe. A probe request from a joined station would arm net80211's
+ * management timer, which reads an unanswered one as the access point gone.
+ */
+#define SIM_DWELL_MSEC 120
 
 /* A beacon every 100 time units, which net80211 calls 100 ms. */
 #define SIM_BEACON_MSEC 100
@@ -51,6 +56,10 @@ struct sim_radio {
   struct timeout scan_to;
   struct timeout beacon_to;
 
+  /* A joined station's background scan: the next channel to listen on, or -1 when none runs. */
+  struct timeout bgscan_to;
+  int bgscan_next;
+
   /* A station's last beacon from its access point, in uptime nanoseconds. */
   uint64_t last_beacon;
 };
@@ -60,6 +69,8 @@ struct sim_frame {
   struct mbuf *sf_m;
   int sf_to;
   int16_t sf_signal;
+  /* The channel it was sent on, which the receiver must still be tuned to. */
+  uint32_t sf_frequency;
 };
 
 static struct sim_radio *sim_radios[SIM_RADIOS];
@@ -69,8 +80,7 @@ static struct taskq *sim_tq;
 static struct task sim_medium_task;
 static struct ifnet *sim_the_station;
 
-static const uint16_t sim_channels_2ghz[] = {1, 6, 11};
-static const uint16_t sim_channels_5ghz[] = {36, 40, 44, 48};
+static const uint16_t sim_channels[] = {1, 6, 11, 36, 40, 44, 48};
 
 static void sim_deliver(void *argument);
 
@@ -100,6 +110,7 @@ static void sim_send(struct sim_radio *from, struct mbuf *m) {
     frame->sf_m = copy;
     frame->sf_to = i;
     frame->sf_signal = signal;
+    frame->sf_frequency = from->tuned->ic_freq;
     TAILQ_INSERT_TAIL(&sim_medium, frame, sf_entry);
   }
   m_freem(m);
@@ -134,6 +145,7 @@ static void sim_receive(struct sim_radio *r, struct mbuf *m, int16_t signal) {
   struct ieee80211_rxinfo rxi;
   memset(&rxi, 0, sizeof(rxi));
   rxi.rxi_rssi = signal;
+  rxi.rxi_chan = (uint8_t)ieee80211_chan2ieee(ic, r->tuned);
   struct ieee80211_node *ni = ieee80211_find_rxnode(ic, wh);
   ieee80211_input(ifp, m, ni, &rxi);
   ieee80211_release_node(ic, ni);
@@ -145,7 +157,7 @@ static void sim_deliver(void *argument) {
   while ((frame = TAILQ_FIRST(&sim_medium)) != NULL) {
     TAILQ_REMOVE(&sim_medium, frame, sf_entry);
     struct sim_radio *r = sim_radios[frame->sf_to];
-    if (sim_running(r)) {
+    if (sim_running(r) && r->tuned != NULL && r->tuned->ic_freq == frame->sf_frequency) {
       sim_receive(r, frame->sf_m, frame->sf_signal);
     } else {
       m_freem(frame->sf_m);
@@ -238,9 +250,53 @@ static void sim_beacon(void *argument) {
   timeout_add_msec(&r->beacon_to, SIM_BEACON_MSEC);
 }
 
+/*
+ * A joined station's background scan, which net80211 starts when its access point's signal falls
+ * below its threshold: listen on each channel in turn, passively, then return to the access point
+ * and let net80211 choose whether to move, as iwm's firmware scan does.
+ */
+static void sim_bgscan_step(void *argument) {
+  struct sim_radio *r = argument;
+  struct ieee80211com *ic = &r->ic;
+  if (r->bgscan_next < 0) {
+    return;
+  }
+  if (ic->ic_state != IEEE80211_S_RUN || !(ic->ic_flags & IEEE80211_F_BGSCAN)) {
+    r->bgscan_next = -1;
+    return;
+  }
+  if (r->bgscan_next < (int)nitems(sim_channels)) {
+    r->tuned = &ic->ic_channels[sim_channels[r->bgscan_next++]];
+    timeout_add_msec(&r->bgscan_to, SIM_DWELL_MSEC);
+    return;
+  }
+  r->bgscan_next = -1;
+  r->tuned = ic->ic_bss->ni_chan;
+  r->last_beacon = nsecuptime();
+  ieee80211_end_scan(&ic->ic_if);
+}
+
+static int sim_bgscan_start(struct ieee80211com *ic) {
+  struct sim_radio *r = (struct sim_radio *)ic;
+  if (r->bgscan_next >= 0) {
+    return EBUSY;
+  }
+  r->bgscan_next = 0;
+  timeout_add_msec(&r->bgscan_to, 0);
+  return 0;
+}
+
+static void sim_bgscan_stop(struct sim_radio *r) {
+  r->bgscan_next = -1;
+  timeout_del(&r->bgscan_to);
+}
+
 static int sim_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg) {
   struct sim_radio *r = (struct sim_radio *)ic;
   timeout_del(&r->scan_to);
+  if (nstate != IEEE80211_S_RUN) {
+    sim_bgscan_stop(r);
+  }
   switch (nstate) {
   case IEEE80211_S_INIT:
     timeout_del(&r->beacon_to);
@@ -269,6 +325,7 @@ static void sim_stop(struct ifnet *ifp) {
   ifq_clr_oactive(&ifp->if_snd);
   timeout_del(&r->scan_to);
   timeout_del(&r->beacon_to);
+  sim_bgscan_stop(r);
   ieee80211_new_state(&r->ic, IEEE80211_S_INIT, -1);
   r->tuned = NULL;
 }
@@ -344,21 +401,21 @@ static struct sim_radio *sim_create(int access_point) {
   ic->ic_opmode = IEEE80211_M_STA;
   ic->ic_state = IEEE80211_S_INIT;
   ic->ic_caps = IEEE80211_C_WEP | IEEE80211_C_RSN | IEEE80211_C_HOSTAP | IEEE80211_C_SHSLOT |
-                IEEE80211_C_SHPREAMBLE | IEEE80211_C_SCANALLBAND;
+                IEEE80211_C_SHPREAMBLE | IEEE80211_C_SCANALLBAND | IEEE80211_C_SCANALL;
   ic->ic_max_rssi = 0; /* signals are in dBm */
   ic->ic_sup_rates[IEEE80211_MODE_11A] = ieee80211_std_rateset_11a;
   ic->ic_sup_rates[IEEE80211_MODE_11B] = ieee80211_std_rateset_11b;
   ic->ic_sup_rates[IEEE80211_MODE_11G] = ieee80211_std_rateset_11g;
-  for (size_t i = 0; i < nitems(sim_channels_2ghz); ++i) {
-    struct ieee80211_channel *c = &ic->ic_channels[sim_channels_2ghz[i]];
-    c->ic_freq = ieee80211_ieee2mhz(sim_channels_2ghz[i], IEEE80211_CHAN_2GHZ);
-    c->ic_flags =
-        IEEE80211_CHAN_CCK | IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN | IEEE80211_CHAN_2GHZ;
-  }
-  for (size_t i = 0; i < nitems(sim_channels_5ghz); ++i) {
-    struct ieee80211_channel *c = &ic->ic_channels[sim_channels_5ghz[i]];
-    c->ic_freq = ieee80211_ieee2mhz(sim_channels_5ghz[i], IEEE80211_CHAN_5GHZ);
-    c->ic_flags = IEEE80211_CHAN_A;
+  for (size_t i = 0; i < nitems(sim_channels); ++i) {
+    struct ieee80211_channel *c = &ic->ic_channels[sim_channels[i]];
+    if (sim_channels[i] < 36) {
+      c->ic_freq = ieee80211_ieee2mhz(sim_channels[i], IEEE80211_CHAN_2GHZ);
+      c->ic_flags =
+          IEEE80211_CHAN_CCK | IEEE80211_CHAN_OFDM | IEEE80211_CHAN_DYN | IEEE80211_CHAN_2GHZ;
+    } else {
+      c->ic_freq = ieee80211_ieee2mhz(sim_channels[i], IEEE80211_CHAN_5GHZ);
+      c->ic_flags = IEEE80211_CHAN_A;
+    }
   }
 
   ic->ic_myaddr[0] = 0x02;
@@ -374,6 +431,8 @@ static struct sim_radio *sim_create(int access_point) {
 
   timeout_set(&r->scan_to, sim_next_scan, r);
   timeout_set(&r->beacon_to, sim_beacon, r);
+  timeout_set(&r->bgscan_to, sim_bgscan_step, r);
+  r->bgscan_next = -1;
 
   if_attach(ifp);
   ieee80211_ifattach(ifp);
@@ -382,6 +441,8 @@ static struct sim_radio *sim_create(int access_point) {
   ieee80211_media_init(ifp, ieee80211_media_change, ieee80211_media_status);
   if (access_point) {
     ic->ic_opmode = IEEE80211_M_HOSTAP;
+  } else {
+    ic->ic_bgscan_start = sim_bgscan_start;
   }
 
   for (int i = 0; i < SIM_RADIOS; ++i) {
@@ -404,14 +465,11 @@ struct ifnet *sim_station(void) {
 }
 
 struct ifnet *sim_access_point_start(const uint8_t *ssid, size_t ssid_length, uint16_t channel,
-                                     const uint8_t *pmk, void (*deliver)(void *, struct mbuf *),
-                                     void *argument) {
+                                     const uint8_t *pmk, int hidden,
+                                     void (*deliver)(void *, struct mbuf *), void *argument) {
   int known = 0;
-  for (size_t i = 0; i < nitems(sim_channels_2ghz); ++i) {
-    known |= sim_channels_2ghz[i] == channel;
-  }
-  for (size_t i = 0; i < nitems(sim_channels_5ghz); ++i) {
-    known |= sim_channels_5ghz[i] == channel;
+  for (size_t i = 0; i < nitems(sim_channels); ++i) {
+    known |= sim_channels[i] == channel;
   }
   if (!known || ssid_length == 0) {
     return NULL;
@@ -425,6 +483,9 @@ struct ifnet *sim_access_point_start(const uint8_t *ssid, size_t ssid_length, ui
   r->home = &r->ic.ic_channels[channel];
   ifp->if_deliver = deliver;
   ifp->if_deliver_arg = argument;
+  if (hidden) {
+    r->ic.ic_userflags |= IEEE80211_F_HIDENWID;
+  }
 
   struct ifreq ifr;
   memset(&ifr, 0, sizeof(ifr));
@@ -445,6 +506,7 @@ void sim_access_point_stop(struct ifnet *ifp) {
   sim_radios[r->index] = NULL;
   timeout_del_barrier(&r->scan_to);
   timeout_del_barrier(&r->beacon_to);
+  timeout_del_barrier(&r->bgscan_to);
   ieee80211_ifdetach(ifp);
   if_detach(ifp);
   free(r, M_DEVBUF, sizeof(*r));

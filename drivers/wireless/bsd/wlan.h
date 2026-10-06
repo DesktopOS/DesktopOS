@@ -103,10 +103,12 @@ void bsd_wlan_address(struct ifnet *ifp, uint8_t address[6]);
 size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, size_t capacity);
 
 // Lists what the radio has heard. When it is not joined to anything this first runs one full scan,
-// bringing the radio up if it was down, so it can sleep for as long as a scan takes. Returns an
-// OpenBSD errno value; `count` is how many networks were written.
-int bsd_wlan_scan(struct ifnet *ifp, struct bsd_wlan_network *networks, size_t capacity,
-                  size_t *count);
+// bringing the radio up if it was down, so it can sleep for as long as a scan takes. With a name,
+// that scan probes for it, which finds an access point that leaves its name out of its beacons,
+// without joining what answers; a radio asked to join a network cannot probe, and answers EBUSY.
+// Returns an OpenBSD errno value; `count` is how many networks were written.
+int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
+                  struct bsd_wlan_network *networks, size_t capacity, size_t *count);
 
 // Joins a network, replacing any earlier request: `bssid` may be null, and `pmk` is 32 bytes for
 // BSD_WLAN_WPA2_PERSONAL and ignored for BSD_WLAN_OPEN. Returns once joining has begun, or an

@@ -90,7 +90,11 @@ static int wlan_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, i
   enum ieee80211_state ostate = ic->ic_state;
 
   if (w->wanted && ic->ic_opmode == IEEE80211_M_STA && w->failure == BSD_WLAN_FAILURE_NONE) {
-    if (ostate == IEEE80211_S_RUN && nstate < IEEE80211_S_RUN) {
+    /*
+     * Leaving RUN for AUTH with no frame to explain it is a roam: a background scan chose another
+     * access point of the same network.
+     */
+    if (ostate == IEEE80211_S_RUN && nstate < IEEE80211_S_RUN && nstate != IEEE80211_S_AUTH) {
       wlan_fail(w, BSD_WLAN_FAILURE_LOST, 0);
     } else if ((ostate == IEEE80211_S_AUTH || ostate == IEEE80211_S_ASSOC) &&
                nstate == IEEE80211_S_SCAN) {
@@ -263,23 +267,43 @@ size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, s
   return count;
 }
 
-int bsd_wlan_scan(struct ifnet *ifp, struct bsd_wlan_network *networks, size_t capacity,
-                  size_t *count) {
+int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
+                  struct bsd_wlan_network *networks, size_t capacity, size_t *count) {
   struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  struct wlan *w = wlan_of(ifp);
   int error;
+
+  if (ssid_length > IEEE80211_NWID_LEN) {
+    return EINVAL;
+  }
+  if (ssid_length != 0 && w->wanted) {
+    return EBUSY;
+  }
 
   /*
    * Not joined to anything: scan once. With no network name set nothing matches, so a radio
-   * brought up for this only scans. Joined, report what the radio has heard; there is no
-   * background scan.
+   * brought up for this only scans. Probing for a name sets it, so the scan's probe requests carry
+   * it, and sets the radio's own address as the only access point it may join, which none has.
+   * Joined, report what the radio has heard; a background scan, where the driver has one, keeps
+   * that current.
    */
   if (ic->ic_state != IEEE80211_S_RUN) {
-    if (!(ifp->if_flags & IFF_UP)) {
-      if ((error = wlan_set_nwid(ifp, NULL, 0)) != 0 || (error = wlan_set_up(ifp, 1)) != 0) {
+    if (ssid_length != 0) {
+      if ((error = wlan_set_bssid(ifp, ic->ic_myaddr)) != 0 ||
+          (error = wlan_set_nwid(ifp, ssid, ssid_length)) != 0) {
+        wlan_set_bssid(ifp, NULL);
+        return error;
+      }
+    } else if (!(ifp->if_flags & IFF_UP)) {
+      if ((error = wlan_set_nwid(ifp, NULL, 0)) != 0) {
         return error;
       }
     }
-    uint8_t before = ic->ic_scan_count;
+    if (!(ifp->if_flags & IFF_UP) && (error = wlan_set_up(ifp, 1)) != 0) {
+      return error;
+    }
+    /* Changing the name restarted the scan, which counts from zero. */
+    uint8_t before = ssid_length != 0 ? 0 : ic->ic_scan_count;
     uint64_t start = nsecuptime();
     while (ic->ic_state == IEEE80211_S_SCAN && ic->ic_scan_count == before &&
            nsecuptime() - start < WLAN_SCAN_LIMIT) {
@@ -308,6 +332,12 @@ int bsd_wlan_scan(struct ifnet *ifp, struct bsd_wlan_network *networks, size_t c
     network->bits_per_second = wlan_rate(&ni->ni_rates, -1);
   }
   *count = written;
+
+  /* A join asked for while this slept replaced the name; otherwise put it back. */
+  if (ssid_length != 0 && !w->wanted) {
+    wlan_set_nwid(ifp, NULL, 0);
+    wlan_set_bssid(ifp, NULL);
+  }
   return 0;
 }
 

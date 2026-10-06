@@ -57,15 +57,37 @@ void logFromLayer(int level, const char *text) {
   }
 }
 
-// An ethernet device an access point bridges to: frames from the access point's stations go out
-// through it, and what arrives on it goes to the access point. A client of the frame path like the
-// network service, holding it for as long as the access point runs.
+// An ethernet device access points bridge to: frames from their stations go out through it, and
+// what arrives on it goes to every one of them, each passing on what is for its own stations. A
+// client of the frame path like the network service, holding it for as long as an access point
+// uses it.
 class Uplink {
 public:
-  Uplink(base::Executor &executor, base::Channel channel)
+  Uplink(base::Executor &executor, base::Channel channel, capnp::Data::Reader address)
       : executor_(executor), channel_(std::move(channel)),
         transport_(executor, channel_.handle(), rpc::Ethernet::kInterfaceId), device_(transport_) {
+    std::memcpy(address_, address.begin(), sizeof(address_));
     transport_.start();
+  }
+
+  bool is(capnp::Data::Reader address) const {
+    return address.size() == sizeof(address_) &&
+           std::memcmp(address.begin(), address_, sizeof(address_)) == 0;
+  }
+
+  bool running() const { return !accessPoints_.empty(); }
+
+  // Another access point bridging to a running uplink.
+  void attach(ifnet *accessPoint) { accessPoints_.push_back(accessPoint); }
+
+  // An access point stopped bridging. The last one gives the frame path back; waits already sent
+  // end with kCanceled.
+  void detach(ifnet *accessPoint) {
+    std::erase(accessPoints_, accessPoint);
+    if (accessPoints_.empty()) {
+      outgoing_.clear();
+      transport_.stop();
+    }
   }
 
   // Claims the frame path and starts passing frames to `accessPoint`.
@@ -94,14 +116,14 @@ public:
       co_return base::errorOf(thrown);
     }
 
-    accessPoint_ = accessPoint;
+    accessPoints_.push_back(accessPoint);
     executor_.spawn(receiving());
     co_return SystemCallError::kSuccess;
   }
 
-  // On the executor: queues a frame from the access point.
+  // On the executor: queues a frame from an access point.
   void send(std::vector<uint8_t> frame) {
-    if (accessPoint_ == nullptr || frame.size() > maxFrame_) {
+    if (accessPoints_.empty() || frame.size() > maxFrame_) {
       return;
     }
     outgoing_.push_back(std::move(frame));
@@ -111,17 +133,10 @@ public:
     }
   }
 
-  // Stops passing frames and gives the frame path back. Waits already sent end with kCanceled.
-  void stop() {
-    accessPoint_ = nullptr;
-    outgoing_.clear();
-    transport_.stop();
-  }
-
 private:
   base::Task receiving() {
     std::vector<uint32_t> returned;
-    while (accessPoint_ != nullptr) {
+    while (!accessPoints_.empty()) {
       auto request = device_.receiveRequest();
       auto list = request.initReturned(static_cast<unsigned>(returned.size()));
       for (unsigned i = 0; i < returned.size(); ++i) {
@@ -129,15 +144,17 @@ private:
       }
       returned.clear();
       auto received = co_await request.send();
-      if (!received.ok() || accessPoint_ == nullptr) {
+      if (!received.ok() || accessPoints_.empty()) {
         co_return;
       }
 
       bsd_host_lock();
       for (auto frame : received.results().getFrames()) {
-        bsd_if_transmit(accessPoint_,
-                        pool_ + size_t{frame.getBuffer()} * stride_ + frame.getOffset(),
-                        frame.getLength());
+        for (auto *accessPoint : accessPoints_) {
+          bsd_if_transmit(accessPoint,
+                          pool_ + size_t{frame.getBuffer()} * stride_ + frame.getOffset(),
+                          frame.getLength());
+        }
         returned.push_back(frame.getBuffer());
       }
       bsd_host_unlock();
@@ -145,7 +162,7 @@ private:
   }
 
   base::Task sendAll() {
-    while (!outgoing_.empty() && accessPoint_ != nullptr) {
+    while (!outgoing_.empty() && !accessPoints_.empty()) {
       auto acquireRequest = device_.acquireRequest();
       acquireRequest.setCount(1);
       auto acquired = co_await acquireRequest.send();
@@ -153,7 +170,7 @@ private:
         break;
       }
       auto buffer = acquired.results().getBuffers()[0];
-      if (outgoing_.empty() || accessPoint_ == nullptr) {
+      if (outgoing_.empty() || accessPoints_.empty()) {
         auto release = device_.releaseRequest();
         release.initBuffers(1).set(0, buffer);
         (void)co_await release.send();
@@ -185,7 +202,8 @@ private:
   uint32_t stride_ = 0;
   uint32_t headroom_ = 0;
   uint32_t maxFrame_ = 0;
-  ifnet *accessPoint_ = nullptr;
+  uint8_t address_[6] = {};
+  std::vector<ifnet *> accessPoints_;
   std::deque<std::vector<uint8_t>> outgoing_;
   bool sending_ = false;
 };
@@ -204,7 +222,7 @@ public:
 
   ifnet *interface = nullptr;
   uint8_t bssid[6] = {};
-  std::unique_ptr<Uplink> uplink;
+  std::shared_ptr<Uplink> uplink;
 
 protected:
   void service() override {
@@ -283,7 +301,7 @@ public:
 
   base::Async<SystemCallError> add(capnp::Data::Reader ssid, uint16_t channel,
                                    capnp::Data::Reader pmk, capnp::Data::Reader uplink,
-                                   int16_t signal, uint8_t (&bssid)[6]) {
+                                   int16_t signal, bool hidden, uint8_t (&bssid)[6]) {
     if (!station_) {
       co_return SystemCallError::kNotReady;
     }
@@ -293,12 +311,21 @@ public:
     }
 
     auto accessPoint = std::make_unique<AccessPoint>(executor_);
+    auto shared = false;
     if (uplink.size() != 0) {
-      auto channel = co_await findDevice(uplink);
-      if (!channel.valid()) {
-        co_return SystemCallError::kNotFound;
+      for (const auto &running : uplinks_) {
+        if (running->is(uplink) && running->running()) {
+          accessPoint->uplink = running;
+          shared = true;
+        }
       }
-      accessPoint->uplink = std::make_unique<Uplink>(executor_, std::move(channel));
+      if (!shared) {
+        auto channel = co_await findDevice(uplink);
+        if (!channel.valid()) {
+          co_return SystemCallError::kNotFound;
+        }
+        accessPoint->uplink = std::make_shared<Uplink>(executor_, std::move(channel), uplink);
+      }
     }
 
     std::vector<uint8_t> name(ssid.begin(), ssid.end());
@@ -307,9 +334,9 @@ public:
     auto *pending = accessPoint.get();
     ifnet *started = nullptr;
     co_await wireless::LayerCall(executor_, [&] {
-      started =
-          sim_access_point_start(name.data(), name.size(), channel,
-                                 key.empty() ? nullptr : key.data(), AccessPoint::deliver, pending);
+      started = sim_access_point_start(name.data(), name.size(), channel,
+                                       key.empty() ? nullptr : key.data(), hidden ? 1 : 0,
+                                       AccessPoint::deliver, pending);
       if (started != nullptr) {
         sim_set_signal(station, started, signal);
         sim_address(started, pending->bssid);
@@ -321,13 +348,18 @@ public:
     }
     accessPoint->interface = started;
 
-    if (accessPoint->uplink) {
+    if (shared) {
+      accessPoint->uplink->attach(started);
+    } else if (accessPoint->uplink) {
       auto status = co_await accessPoint->uplink->start(started);
       if (status != SystemCallError::kSuccess) {
+        accessPoint->uplink.reset();
         (void)co_await stop(*accessPoint);
         retired_.push_back(std::move(accessPoint));
         co_return status;
       }
+      // Kept once started, since its receiving loop runs until the transport stops.
+      uplinks_.push_back(accessPoint->uplink);
     }
 
     std::memcpy(bssid, accessPoint->bssid, sizeof(bssid));
@@ -383,10 +415,10 @@ private:
 
   // Async<bool> only because Async has no void form; always true.
   base::Async<bool> stop(AccessPoint &accessPoint) {
-    if (accessPoint.uplink) {
-      accessPoint.uplink->stop();
-    }
     auto *interface = accessPoint.interface;
+    if (accessPoint.uplink && interface != nullptr) {
+      accessPoint.uplink->detach(interface);
+    }
     accessPoint.interface = nullptr;
     if (interface != nullptr) {
       co_await wireless::LayerCall(executor_, [&] { sim_access_point_stop(interface); });
@@ -439,14 +471,15 @@ private:
   std::unique_ptr<wireless::Radio> station_;
   AccessPoints accessPoints_;
   AccessPoints retired_;
+  std::vector<std::shared_ptr<Uplink>> uplinks_;
 };
 
 base::rpc::Handled Control::addAccessPoint(AddAccessPointContext context) {
   auto parameters = context.params();
   uint8_t bssid[6];
-  auto status =
-      co_await simulator_.add(parameters.getSsid(), parameters.getChannel(), parameters.getPmk(),
-                              parameters.getUplink(), parameters.getSignal(), bssid);
+  auto status = co_await simulator_.add(parameters.getSsid(), parameters.getChannel(),
+                                        parameters.getPmk(), parameters.getUplink(),
+                                        parameters.getSignal(), parameters.getHidden(), bssid);
   if (status != SystemCallError::kSuccess) {
     context.fail(status);
     co_return;

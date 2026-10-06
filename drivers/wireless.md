@@ -194,10 +194,20 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
 
 - **Scanning.** With nothing joined, the radio is brought up with no network name,
   which net80211 never matches, and one full pass over the channels is awaited;
-  joined, the scan reports what the radio has heard, since there is no background
-  scan. Probing for a hidden network by name is not supported yet: a station probing
-  by name would join an open network of that name as soon as it answered, so
-  `scan` with a name answers `kNoCall`.
+  joined, the scan reports what the radio has heard, which a driver's background
+  scan keeps current. Probing for a hidden network sets its name, so the pass's
+  probe requests carry it, and sets the radio's own address as the one access point
+  it may join, which none has; net80211 records the name from the probe response and
+  joins nothing. A radio that is joining or joined cannot probe without abandoning
+  its network, so `scan` with a name answers `kNotReady` then.
+- **Roaming** between access points of one network is net80211's: when the joined
+  access point's signal falls below its threshold (-60 dBm at 2.4 GHz, -70 dBm at
+  5 GHz), it asks the driver for a background scan, and moves to a stronger access
+  point the scan heard, with a new handshake. The driver only has to scan without
+  leaving, as iwm's firmware does. A move is not a failure: leaving RUN for
+  authentication with no frame to explain it is not reported as `lost`. `Radio`
+  renews the ethernet link's identity when the access point changes while the link
+  stays up, so the network service confirms its lease.
 - **Joining** sets the network name, WPA2-PSK with the PMK or no security, and the
   BSSID if one was given, and brings the radio up; net80211 scans, authenticates,
   associates and runs the handshake. Only `open` and `wpa2Personal` can be joined.
@@ -242,14 +252,22 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
 
 - **The medium** ([sim/sim.c](wireless/sim/sim.c)) is a driver in the sense net80211
   expects: it tunes channels, transmits what net80211 queues, encrypting in
-  software, steps scans along every 40 ms, and passes what it receives to
+  software, steps scans along every 120 ms, longer than a beacon interval so that
+  beacons alone find every access point, and passes what it receives to
   `ieee80211_input`. A frame reaches every other running radio tuned to the
-  sender's channel whose signal from the sender is not zero, on the medium's own
-  task queue, so one radio's transmission never runs another's input inside it.
-  Radios hear each other at -50 dBm until told otherwise. The channels are 1, 6 and
-  11 at 2.4 GHz and 36, 40, 44 and 48 at 5 GHz, with 802.11a/b/g rates.
+  sender's channel whose signal from the sender is not zero, and still tuned there
+  when the medium's own task queue delivers it, so one radio's transmission never
+  runs another's input inside it. Radios hear each other at -50 dBm until told
+  otherwise. The channels are 1, 6 and 11 at 2.4 GHz and 36, 40, 44 and 48 at
+  5 GHz, with 802.11a/b/g rates.
+- **Background scans.** The station gives net80211 a background scan, so it roams as
+  it would on iwm: it listens on each channel in turn for the same 120 ms without
+  probing, since a probe from a joined station arms net80211's management timer,
+  which reads an unanswered one as its access point gone, then returns to its access
+  point and lets net80211 choose.
 - **Access points** are net80211 in host AP mode, started on their channel without
-  scanning, beaconing every 100 ms. They run the authenticator side of the same
+  scanning, beaconing every 100 ms. A hidden one leaves its name out of its beacons
+  and answers only probes that name it. They run the authenticator side of the same
   WPA2 handshake code, so the handshake is tested from both ends without porting
   hostapd. A station that hears no beacon from its access point for net80211's
   threshold, 30, probes it, and drops to scanning when that goes unanswered for
@@ -263,7 +281,9 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
   in test builds.
 - **The uplink.** An access point can bridge to an ethernet device, which it claims as
   the network service would: frames from its stations for anywhere else go out
-  through it, and frames arriving on it go to the access point. `tools/run.py test`
+  through it, and frames arriving on it go to the access point. Access points naming
+  the same device share it, as one network's access points share its wired side, so
+  a station that roams keeps its lease. `tools/run.py test`
   adds a second virtio network device for this, at `52:54:00:12:34:57` on a QEMU user
   network of its own, `10.0.3.0/24`, and names it on the boot command line as
   `wirelesstest=`. Test images ship `/Desktop/Settings/System/Network.toml`
@@ -271,12 +291,16 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
   network service leaves it alone from boot.
 
 **Testing.** The native `simulated wireless medium` Meson test
-([sim/sim_test.c](wireless/sim/sim_test.c)) runs a station and an access point
+([sim/sim_test.c](wireless/sim/sim_test.c)) runs a station and access points
 through the medium on the build machine: a scan hearing the access point with its
 channel, signal and security; a wrong key reported as one and given up; joining;
-frames both ways; a group rekey and broadcast after it; and the access point
-stopping, reported as `lost`. It takes about nine seconds, most of it waiting for
-the station to notice the access point has gone. The suite's `useWireless`
+frames both ways; a group rekey and broadcast after it; the access point
+stopping, reported as `lost`; a hidden open network heard without its name, then
+with it once probed for, without being joined, and joined; and two access points
+of one network whose signals cross, the station moving to the second on its own and
+passing frames through it. It takes about sixteen seconds on the development Mac
+(`meson test "simulated wireless medium"` in `build-aarch64`, 2026-10-06), most of
+it waiting for the station to notice the access point has gone. The suite's `useWireless`
 ([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp)) runs the same
 sequence in the system through WirelessSim, `Ethernet.wireless` and the network
 service, with DHCP over the air from the uplink's QEMU network and an echo to its

@@ -35,8 +35,8 @@ interface Ethernet {
                  offloads :UInt64, medium :Medium);
 
   # Generations start at 1; 0 reads now. A matching generation waits for a change. `identity`
-  # changes whenever the network behind the link may have changed, which for a wired link is every
-  # transition to up. `bitsPerSecond` is zero when unknown. One outstanding wait per connection.
+  # changes whenever the network behind the link may have changed: every transition to up, and for
+  # a radio, a roam to another access point. `bitsPerSecond` is zero when unknown. One outstanding wait per connection.
   linkState @1 (since :UInt64) -> (generation :UInt64, state :Link, identity :UInt64,
                                    bitsPerSecond :UInt64);
 

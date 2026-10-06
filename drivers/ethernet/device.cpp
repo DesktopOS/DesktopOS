@@ -497,6 +497,19 @@ void Device::setLink(::Ethernet::Link link, uint64_t bitsPerSecond) {
   linkChanged_.notify();
 }
 
+void Device::renewLink() {
+  if (link_ != ::Ethernet::Link::UP) {
+    return;
+  }
+
+  ++linkIdentity_;
+  if (!++linkGeneration_) {
+    ++linkGeneration_;
+  }
+
+  linkChanged_.notify();
+}
+
 void Device::closeFramePath() {
   if (!owner_) {
     return;

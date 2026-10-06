@@ -114,10 +114,13 @@ public:
   uint64_t statusGeneration() const { return statusGeneration_; }
   ethernet::Waiters &statusChanged() { return statusChanged_; }
 
-  // One scan at a time: a caller arriving while one runs waits for it and shares its result.
+  // One scan at a time: a caller arriving while one runs waits for it, and shares its result when
+  // it probes for the same name. `scanError` is the last scan's OpenBSD errno value.
   bool scanning = false;
+  std::vector<uint8_t> scanningFor;
   uint64_t scanGeneration = 0;
   std::vector<bsd_wlan_network> scanned;
+  int scanError = 0;
   ethernet::Waiters scanDone;
 
 protected:
