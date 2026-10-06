@@ -96,7 +96,7 @@
           "description": "The scroll bar thumb while the pointer is anywhere on its bar."
         },
         "desktop": {
-          "type": "string", "format": "color", "default": "#3A6EA5",
+          "type": "string", "format": "color", "default": "#27313B",
           "title": "Desktop",
           "description": "The screen where no window covers it."
         },
@@ -107,7 +107,7 @@
           "additionalProperties": false,
           "properties": {
             "activeStart": {"type": "string", "format": "color", "default": "#0A246A", "title": "Focused, left"},
-            "activeEnd": {"type": "string", "format": "color", "default": "#456791", "title": "Focused, right"},
+            "activeEnd": {"type": "string", "format": "color", "default": "#4972A5", "title": "Focused, right"},
             "activeText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Focused title"},
             "inactiveStart": {"type": "string", "format": "color", "default": "#B0ADA6", "title": "Unfocused, left"},
             "inactiveEnd": {"type": "string", "format": "color", "default": "#D4D0C8", "title": "Unfocused, right"},
