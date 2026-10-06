@@ -53,6 +53,10 @@
 // interface's routers to a wireless one's, as it does for IPv4's default interface.
 #define LWIP_HOOK_IP6_ROUTE(source, destination) desktopIp6Route(source, destination)
 
+// lwIP sends IPv4 to the first interface whose subnet holds the destination; the service prefers a
+// wired one when two share it, and keeps traffic from an address on that address's interface.
+#define LWIP_HOOK_IP4_ROUTE_SRC(source, destination) desktopIp4Route(source, destination)
+
 // Without LWIP_DNS, lwIP leaves DNS servers out of the options its client asks for. QEMU's DHCP
 // server sends them unasked; most others, home routers included, send only what is requested.
 #define DHCP_ADD_EXTRA_REQUEST_OPTIONS , DHCP_OPTION_DNS_SERVER
@@ -71,13 +75,25 @@
 #define SO_REUSE 1
 #define TCP_LISTEN_BACKLOG 1
 
-// The receive window must fit the client's receive ring (kStreamRingSize in
-// user-include/network/socket.h), since the window reopens only as the client consumes.
+// Throughput is at most the window over the round trip, so the windows are scaled: 768 KiB each
+// way keeps a link of 1.5 Gb/s busy at a round trip of 4 ms, about what Wi-Fi takes. The receive
+// window must fit the client's receive ring (kStreamRingSize in user-include/network/socket.h),
+// since the window reopens only as the client consumes.
 #define TCP_MSS 1460
-#define TCP_WND (32 * TCP_MSS)
-#define TCP_SND_BUF (32 * TCP_MSS)
+#define LWIP_WND_SCALE 1
+#define TCP_RCV_SCALE 4
+#define TCP_WND (768 * 1024)
+#define TCP_SND_BUF (768 * 1024)
 #define TCP_SND_QUEUELEN (4 * TCP_SND_BUF / TCP_MSS)
 #define MEMP_NUM_TCP_SEG TCP_SND_QUEUELEN
+
+// lwIP measures send space in 16 bits, so the point below which a socket counts as writable again
+// is set rather than left at half the buffer.
+#define TCP_SNDLOWAT (32 * 1024)
+
+// Segments held out of order are received pbufs over the driver's buffers, which a driver has only
+// dozens of; a larger window must not let one connection hold them all.
+#define TCP_OOSEQ_MAX_PBUFS 32
 
 // Protocol counters for Network.counters, 32 bits wide rather than 16. They still wrap.
 #define LWIP_STATS 1

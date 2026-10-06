@@ -77,7 +77,7 @@ inline constexpr uint32_t kSocketHeaderSize = 4096;
 // Ring sizes. A stream's receive ring is larger than TCP_WND in services/network/lwipopts.h, since
 // the window is only reopened as the client consumes, so everything the peer may send fits. A
 // datagram ring holds two of the largest records, so one always fits once the ring has drained.
-inline constexpr uint32_t kStreamRingSize = 64 * 1024;
+inline constexpr uint32_t kStreamRingSize = 1024 * 1024;
 inline constexpr uint32_t kDatagramRingSize = 128 * 1024;
 
 // One datagram in a ring: this header, then `length` bytes, padded to kDatagramAlignment. A record

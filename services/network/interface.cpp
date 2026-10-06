@@ -570,6 +570,32 @@ extern "C" void desktopDhcpOption(netif *, u8_t, u8_t option, u8_t length, pbuf 
 // traffic to the first router it knows, wherever it is; this sends it through ipv6Default's
 // interface, or through the interface that holds the source address when one is given. Null leaves
 // the choice to lwIP, which it makes for on-link destinations.
+extern "C" netif *desktopIp4Route(const ip4_addr_t *source, const ip4_addr_t *destination) {
+  // From ip4_route, which has already looked for the subnet and only wants a fallback.
+  if (!source) {
+    return nullptr;
+  }
+  netif *chosen = nullptr;
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (!netif_is_up(each) || !netif_is_link_up(each) ||
+        ip4_addr_isany_val(*netif_ip4_addr(each))) {
+      continue;
+    }
+    if (!ip4_addr_isany(source)) {
+      if (ip4_addr_eq(source, netif_ip4_addr(each))) {
+        return each;
+      }
+      continue;
+    }
+    if (ip4_addr_net_eq(destination, netif_ip4_addr(each), netif_ip4_netmask(each)) &&
+        desktop::network::interfaceOf(each) && desktop::network::preferredRoute(each, chosen)) {
+      chosen = each;
+    }
+  }
+  return chosen;
+}
+
 extern "C" netif *desktopIp6Route(const ip6_addr_t *source, const ip6_addr_t *destination) {
   netif *each = nullptr;
   NETIF_FOREACH(each) {

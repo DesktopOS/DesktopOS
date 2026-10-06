@@ -76,7 +76,11 @@ offered their devices, so interfaces get addresses without waiting for a caller.
 - **Routing.** lwIP routes IPv4 to each interface's subnet, then through one
   default interface. The service chooses it among interfaces whose link is up and
   that have an address: one with a gateway before one without, then a wired one
-  before a wireless one (by the device's `medium`), then the first. IPv6 goes to
+  before a wireless one (by the device's `medium`), then the first. When two
+  interfaces share the destination's subnet, as a laptop's cable and radio on one
+  home network do, `LWIP_HOOK_IP4_ROUTE_SRC` picks the wired one for traffic from
+  no particular address; traffic from an address leaves through that address's
+  interface. IPv6 goes to
   addresses' and advertised on-link prefixes, then to a router advertised on the
   interface the same preference chooses among those with a router and an address
   beyond link-local, through lwIP's `LWIP_HOOK_IP6_ROUTE`; a packet whose source
@@ -143,9 +147,12 @@ C library waits for it. Failures are errno values. Addresses are always the
 **The pages.** [user-include/network/socket.h](../user-include/network/socket.h) is the
 layout both sides use: a header with the ring indices, the state flags and a recorded
 error, then a receive ring the service fills and a transmit ring the client fills, each
-with one producer and one consumer. A stream ring holds bytes and is 64 KiB, larger
+with one producer and one consumer. A stream ring holds bytes and is 1 MiB, larger
 than lwIP's receive window, which [socket.cpp](network/socket.cpp) reopens only as the
-client consumes, so a slow reader holds the peer back rather than losing data. A
+client consumes, so a slow reader holds the peer back rather than losing data. The
+windows are scaled, 768 KiB each way: a connection moves at most a window per round
+trip, and the largest unscaled window, 64 KiB, would hold a 4 ms Wi-Fi round trip to
+130 Mb/s. A
 datagram ring holds records of an address, a port and the payload, and is 128 KiB, so
 the largest UDP datagram always fits once it drains. A datagram arriving at a full ring
 is dropped, as UDP allows.
@@ -474,7 +481,8 @@ redesign:
 - **Several interfaces at once.** Interfaces are found dynamically and keyed by
   MAC; configuration is per interface; nothing assumes `ethernet/0` is the only
   one. Wired is preferred to wireless by choosing lwIP's default interface for
-  IPv4 and by a route hook for IPv6 (see [Routing](#the-network-service)); lwIP's
+  IPv4 and by route hooks for a shared IPv4 subnet and for IPv6 (see
+  [Routing](#the-network-service)); lwIP's
   subnet-then-default model is enough for one preference, and a routing table of
   the service's own waits for something that needs per-destination routes.
 - **Addresses come and go.** Sockets bound to an address that disappears fail
