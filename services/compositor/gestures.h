@@ -10,10 +10,10 @@
 #include <utility>
 #include <vector>
 
-// What a touchpad's fingers mean: cursor motion, scrolling, clicks and taps. Drivers report
-// contacts (drivers/touchpad.capnp) and this turns them into the pointer reports the Seat already
-// understands, so a touchpad and a mouse reach windows the same way. It has no schema or clock of
-// its own, so recorded frames can drive it on the build machine. See drivers/i2c.md.
+// What a touchpad's fingers mean: pointer input and workspace swipes. Drivers report contacts
+// (drivers/touchpad.capnp); the compositor routes the resulting pointer reports through the Seat
+// and workspace steps through its commands. It has no schema or clock of its own, so recorded
+// frames can drive it on the build machine. See services/windows.md#input-devices.
 namespace desktop::compositor {
 
 // One wheel detent in the units scrolling is reported in: windows receive 120ths of a detent, so a
@@ -44,7 +44,7 @@ struct TouchFrame {
   bool button = false;
 };
 
-// What one frame, or one step of coasting, does to the pointer. Motion is in output pixels and
+// What one frame, or one step of coasting, does. Motion is in output pixels and
 // scrolling in 120ths of a wheel detent (kScrollDetent), positive away from the user and to the
 // right, as window.capnp has them. Buttons are pointer.capnp's Button and ButtonAction values, in
 // order, after the motion.
@@ -55,8 +55,12 @@ struct GestureOutput {
   int32_t scrollHorizontal = 0;
   std::vector<std::pair<uint16_t, uint8_t>> buttons;
 
+  // One workspace step: -1 for the previous, +1 for the next, zero for none. A leftward
+  // three-finger swipe advances and a rightward one goes back, independent of natural scrolling.
+  int32_t workspace = 0;
+
   bool empty() const {
-    return !dx && !dy && !scrollVertical && !scrollHorizontal && buttons.empty();
+    return !dx && !dy && !scrollVertical && !scrollHorizontal && buttons.empty() && !workspace;
   }
 };
 
@@ -99,6 +103,8 @@ private:
     double startY = 0;
     bool palm = false;
     bool thumb = false;
+    double swipeStartX = 0;
+    double swipeStartY = 0;
   };
 
   struct Sample {
@@ -136,6 +142,11 @@ private:
   double farthest_ = 0;
   bool clicked_ = false;
   bool scrolled_ = false;
+
+  // Once three fingers start a swipe, fewer fingers do not resume pointing or scrolling until
+  // they all lift. A swipe produces at most one workspace step during that touch.
+  bool swiping_ = false;
+  bool swiped_ = false;
 
   uint16_t pressed_ = 0;
   bool buttonDown_ = false;

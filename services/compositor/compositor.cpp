@@ -3451,7 +3451,8 @@ desktop::base::Task readPointer(std::string name, desktop::rpc::Pointer::Client 
   }
 }
 
-// Gives the Seat what a touchpad's fingers did, as the pointer reports a mouse would have made.
+// Routes touchpad pointer input through the Seat and workspace swipes through the same commands
+// as the keyboard shortcuts, including their bounds, focus changes and transitions.
 void applyGesture(const desktop::compositor::GestureOutput &output, Screen &screen) {
   if (output.dx || output.dy || output.scrollVertical || output.scrollHorizontal) {
     auto motion = (output.dx || output.dy) ? ::Motion::RELATIVE : ::Motion::NONE;
@@ -3460,6 +3461,10 @@ void applyGesture(const desktop::compositor::GestureOutput &output, Screen &scre
   }
   for (const auto &[button, action] : output.buttons) {
     screen.pointer(static_cast<uint8_t>(::Motion::NONE), 0, 0, button, action, 0, 0);
+  }
+  if (output.workspace) {
+    screen.command(output.workspace > 0 ? desktop::compositor::Command::kNextWorkspace
+                                        : desktop::compositor::Command::kPreviousWorkspace);
   }
 }
 
@@ -3483,7 +3488,7 @@ desktop::base::Task coast(std::shared_ptr<desktop::compositor::Gestures> gesture
   *running = false;
 }
 
-// Follows one touchpad: its frames become cursor motion, scrolling and clicks through Gestures.
+// Follows one touchpad: Gestures turns its frames into pointer input and workspace swipes.
 desktop::base::Task readTouchpad(std::string name, desktop::rpc::Touchpad::Client &touchpad,
                                  desktop::base::Executor &executor, Screen &screen,
                                  const InputSettings &settings) {

@@ -181,15 +181,14 @@ count is dropped. Frame times come from the device's 16-bit scan time, which wra
 units over 106 × 56 mm, five contacts, and a clickpad: pad type 0, so the whole surface is
 the button.
 
+The compositor interprets contacts as pointer input and workspace swipes; see
+[Input devices](../services/windows.md#input-devices) for gesture behavior and settings.
+
 ## Plan (proposal)
 
-What remains for a touchpad that scrolls and has gestures. Each step can be tested on the
-laptop on its own.
+Each remaining step can be tested on the laptop on its own.
 
-**Gestures in the compositor.** The compositor reads every touchpad and turns its frames into
-pointer motion, scrolling and clicks; see [Input devices](../services/windows.md#input-devices).
-Its settings are `system.touchpad`, apart from the mouse's, and it scrolls by fractions of a
-detent, so content moves smoothly. Still to come: pinch and three-finger swipes.
+**Pinch gestures in the compositor.** Interpret changes in finger separation as zoom requests.
 
 **USB HID on the HID layer.** Xhci's HID interfaces published as HID devices, so a USB
 touchpad needs no second driver and UsbPointer becomes a class driver for mouse collections.

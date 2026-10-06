@@ -39,6 +39,7 @@ struct Run {
   Gestures gestures;
   uint64_t time = 1000000;
   GestureOutput total;
+  std::vector<int32_t> workspaces;
 
   explicit Run(GestureSettings settings = {}) : gestures(kSurface, settings) {}
 
@@ -50,8 +51,174 @@ struct Run {
     total.scrollVertical += output.scrollVertical;
     total.scrollHorizontal += output.scrollHorizontal;
     total.buttons.insert(total.buttons.end(), output.buttons.begin(), output.buttons.end());
+    if (output.workspace) {
+      assert(!output.empty());
+      workspaces.push_back(output.workspace);
+    }
   }
 };
+
+std::vector<TouchContact> three(double dx = 0, double dy = 0) {
+  return {finger(1, 30 + dx, 20 + dy), finger(2, 45 + dx, 25 + dy), finger(3, 60 + dx, 30 + dy)};
+}
+
+// A swipe switches once as it crosses the threshold, without waiting for release. Its direction
+// and physical distance do not depend on scrolling direction, pointer speed or screen scale.
+void testWorkspaceSwipe() {
+  for (bool natural : {false, true}) {
+    for (int direction : {-1, 1}) {
+      Run run({.scale = 2.0, .speed = 0.5, .tapToClick = false, .naturalScrolling = natural});
+      run.feed(three());
+      run.feed(three(direction * 4));
+      assert(run.workspaces.empty());
+      run.feed(three(direction * 9, 1));
+      assert(run.workspaces == std::vector<int32_t>{-direction});
+      run.feed(three(direction * 15));
+      run.feed(three(-direction * 15));
+      assert(run.workspaces.size() == 1);
+
+      // The remaining fingers cannot scroll, coast or move the pointer as the others lift.
+      run.feed({finger(1, 30, 20), finger(2, 45, 25)});
+      run.feed({finger(1, 35, 25), finger(2, 50, 30)});
+      run.feed({finger(1, 40, 30)});
+      run.feed({finger(1, 45, 35)});
+      run.feed({});
+      assert(!run.total.dx && !run.total.dy);
+      assert(!run.total.scrollVertical && !run.total.scrollHorizontal);
+      assert(run.total.buttons.empty());
+      assert(!run.gestures.coasting());
+
+      // Lifting every finger allows a new swipe, including in the opposite direction.
+      run.feed(three());
+      run.feed(three(-direction * 9));
+      run.feed({});
+      assert((run.workspaces == std::vector<int32_t>{-direction, direction}));
+    }
+  }
+
+  Run tapEnabled;
+  tapEnabled.feed(three());
+  tapEnabled.feed(three(-9));
+  tapEnabled.feed({});
+  assert(tapEnabled.workspaces == std::vector<int32_t>{1});
+  assert(tapEnabled.total.buttons.empty());
+}
+
+void testSwipeRejections() {
+  Run vertical;
+  vertical.feed(three());
+  vertical.feed(three(0, 10));
+  vertical.feed({});
+  assert(vertical.workspaces.empty() && vertical.total.empty());
+
+  Run diagonal;
+  diagonal.feed(three());
+  diagonal.feed(three(10, 10));
+  diagonal.feed({});
+  assert(diagonal.workspaces.empty() && diagonal.total.empty());
+
+  // One moving finger and fingers moving opposite ways are not a collective swipe.
+  Run one;
+  one.feed(three());
+  one.feed({finger(1, 60, 20), finger(2, 45, 25), finger(3, 60, 30)});
+  one.feed({});
+  assert(one.workspaces.empty() && one.total.empty());
+
+  Run opposed;
+  opposed.feed(three());
+  opposed.feed({finger(1, 40, 20), finger(2, 55, 25), finger(3, 50, 30)});
+  opposed.feed({});
+  assert(opposed.workspaces.empty() && opposed.total.empty());
+
+  // A physical middle-button drag retains its pointer behavior.
+  Run drag;
+  drag.feed(three());
+  drag.feed(three(), true);
+  drag.feed(three(10), true);
+  drag.feed(three(10), false);
+  drag.feed({});
+  assert(drag.workspaces.empty() && drag.total.dx > 0);
+  assert(drag.total.buttons.size() == 2 && drag.total.buttons[0].first == 3);
+}
+
+// Contacts must travel together while the same three are down. Landing, replacement and
+// interrupted three-finger contact reset the distance measurement.
+void testSwipeContacts() {
+  Run landing;
+  landing.feed({finger(1, 20, 20), finger(2, 35, 25)});
+  landing.feed(three());
+  landing.feed(three(4));
+  assert(landing.workspaces.empty());
+  landing.feed(three(9));
+  assert(landing.workspaces == std::vector<int32_t>{-1});
+
+  Run replaced;
+  replaced.feed(three());
+  replaced.feed(three(4));
+  replaced.feed({finger(1, 39, 20), finger(2, 54, 25), finger(4, 90, 30)});
+  assert(replaced.workspaces.empty());
+  replaced.feed({finger(1, 43, 20), finger(2, 58, 25), finger(4, 94, 30)});
+  assert(replaced.workspaces.empty());
+  replaced.feed({finger(1, 48, 20), finger(2, 63, 25), finger(4, 99, 30)});
+  assert(replaced.workspaces == std::vector<int32_t>{-1});
+
+  Run interrupted;
+  interrupted.feed(three());
+  interrupted.feed(three(4));
+  interrupted.feed({finger(1, 34, 20), finger(2, 49, 25)});
+  interrupted.feed(three(9));
+  interrupted.feed(three(13));
+  assert(interrupted.workspaces.empty());
+  interrupted.feed(three(18));
+  assert(interrupted.workspaces == std::vector<int32_t>{-1});
+
+  // A thumb becoming a finger as another lifts is also a change in the active three contacts.
+  Run promoted;
+  auto contacts = three();
+  contacts.push_back(finger(4, 60, 52));
+  promoted.feed(contacts);
+  contacts[0].x = unitsX(39);
+  contacts[1].x = unitsX(54);
+  contacts[2] = finger(4, 69, 52);
+  contacts.pop_back();
+  promoted.feed(contacts);
+  assert(promoted.workspaces.empty());
+  for (auto &contact : contacts) {
+    contact.x += unitsX(9);
+  }
+  promoted.feed(contacts);
+  assert(promoted.workspaces == std::vector<int32_t>{-1});
+
+  // A palm or a resting thumb cannot supply the third finger needed for a swipe.
+  for (bool palm : {false, true}) {
+    Run ignored;
+    auto contacts = three();
+    contacts[2].finger = !palm;
+    if (!palm) {
+      contacts[2].y = unitsY(52);
+    }
+    ignored.feed(contacts);
+    contacts[0].x += unitsX(10);
+    contacts[1].x += unitsX(10);
+    if (palm) {
+      contacts[2].x += unitsX(10);
+    }
+    ignored.feed(contacts);
+    assert(ignored.workspaces.empty());
+  }
+}
+
+void testThreeFingerTap() {
+  Run run;
+  run.feed(three());
+  run.feed(three(0.2));
+  run.feed({finger(1, 30.2, 20), finger(2, 45.2, 25)});
+  run.feed({finger(1, 30.2, 20)});
+  run.feed({});
+  assert(run.workspaces.empty());
+  assert(!run.total.dx && !run.total.scrollVertical && !run.total.scrollHorizontal);
+  assert(run.total.buttons.size() == 2 && run.total.buttons[0].first == 3);
+}
 
 // One finger moving slowly moves the pointer at the slow gain, four pixels a millimeter.
 void testSlowMotion() {
@@ -314,6 +481,10 @@ void testSpeed() {
 } // namespace
 
 int main() {
+  testWorkspaceSwipe();
+  testSwipeRejections();
+  testSwipeContacts();
+  testThreeFingerTap();
   testSlowMotion();
   testAcceleration();
   testTap();

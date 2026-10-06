@@ -511,6 +511,8 @@ progress and any relative pointer capture.
 
 The number after the last workspace's makes a new one, so Super+Shift with it sends a window
 to a fresh workspace; numbers past that do nothing. Previous and next stop at the ends.
+Touchpads also switch with a [three-finger horizontal swipe](#input-devices): left shows the
+next workspace and right shows the previous one, stopping at the ends like the shortcuts.
 
 A window sent elsewhere goes with its dialogs, or with the window it is a dialog of. A tiled
 one becomes the last tab of the stack focused in that workspace, or of its largest stack, and
@@ -685,8 +687,9 @@ cursor and type into the focused window. An absolute pointer's axes are handed t
 each batch it reports, since the Seat scales a position by the range of the device that reported it.
 
 A touchpad reports contacts, not motion ([touchpad.capnp](../drivers/touchpad.capnp)), and
-[gestures.h](compositor/gestures.h) turns them into the pointer reports a mouse would have made, so
-windows see a touchpad as a mouse with a wheel. It is tested on the build machine. What it does:
+[gestures.h](compositor/gestures.h) turns them into pointer reports and workspace steps. Windows
+receive its pointer input as from a mouse with a wheel; workspace swipes are compositor commands.
+It is tested on the build machine. What it does:
 
 - One finger moves the pointer, measured in millimeters of finger travel: four logical pixels a
   millimeter while slow, rising with speed to sixteen, times the speed setting and the screen's
@@ -695,6 +698,13 @@ windows see a touchpad as a mouse with a wheel. It is tested on the build machin
   fraction of a detent the fingers moved. With natural scrolling the content follows the fingers;
   without it they turn the wheel. Fingers that leave the surface still moving at 40 mm/s or more keep it
   scrolling, slowing over about a third of a second, until it stops or a finger lands.
+- Three fingers swipe horizontally between [workspaces](#workspaces): left shows the next and
+  right shows the previous. Each finger must travel at least 8 mm in the same direction, with
+  horizontal travel at least twice vertical travel, while the same three contacts stay down.
+  Crossing that distance switches once; another swipe requires lifting all fingers. Landing or
+  replacing a finger restarts the distance measurement. The gesture does not depend on natural
+  scrolling, pointer speed or screen scale. Once three fingers start a swipe, lifting them one at
+  a time does not scroll or move the pointer. A physical button press starts a drag instead.
 - Pressing a clickpad is a left click with one finger on the surface, a right click with two and a
   middle click with three. The release is the button that was pressed. While the button is held,
   the finger that moves drags.

@@ -458,7 +458,7 @@ idle_test = executable(
 )
 test('idle blanking', idle_test)
 
-# Touchpad gestures: what fingers do to the pointer, from frames with their times passed in.
+# Touchpad gestures: pointer input and workspace swipes, from frames with their times passed in.
 gestures_test = executable(
   'gestures-test',
   files('compositor/gestures_test.cpp', 'compositor/gestures.cpp'),

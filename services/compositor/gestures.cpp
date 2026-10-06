@@ -47,6 +47,10 @@ constexpr double kThumbTravel = 2.0;
 constexpr uint64_t kTapTime = 180 * 1000;
 constexpr double kTapTravel = 1.5;
 
+// Every finger must travel this far horizontally, at least twice its vertical travel, with the
+// same three contacts down. The distance is physical, independent of pointer speed and scale.
+constexpr double kSwipeTravel = 8.0;
+
 // Coasting after a two-finger flick: the speed it needs, the window it is measured over, how
 // quickly it decays, and the speed at which it stops.
 constexpr double kFlickSpeed = 40.0;
@@ -84,6 +88,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   struct Moved {
     double dx;
     double dy;
+    bool continued;
   };
   std::vector<Moved> moved;
 
@@ -110,13 +115,14 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       continue;
     }
 
+    auto wasFinger = !found->palm && !found->thumb;
     // A contact judged a palm once is ignored until it lifts, since the judgement can flicker.
     found->palm = found->palm || !contact.finger;
     if (found->thumb && (std::hypot(x - found->startX, y - found->startY) > kThumbTravel)) {
       found->thumb = false;
     }
     if (!found->palm && !found->thumb) {
-      moved.push_back({x - found->x, y - found->y});
+      moved.push_back({x - found->x, y - found->y, wasFinger});
     }
     found->x = x;
     found->y = y;
@@ -145,6 +151,8 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
       farthest_ = 0;
       clicked_ = false;
       scrolled_ = false;
+      swiping_ = false;
+      swiped_ = false;
       scrollHistory_.clear();
       scrollRemainderX_ = 0;
       scrollRemainderY_ = 0;
@@ -152,9 +160,42 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
     mostFingers_ = std::max(mostFingers_, fingers);
   }
 
+  if (fingers == 3 && !buttonDown_ && !frame.button && !clicked_) {
+    if (!swiping_) {
+      swiping_ = true;
+      scrollHistory_.clear();
+    }
+    if (lastFingers_ != 3 || moved.size() != 3 ||
+        !std::all_of(moved.begin(), moved.end(), [](const Moved &one) { return one.continued; })) {
+      // Landing, lifting or replacing a contact starts a fresh measurement, so a change in the
+      // contacts' centre cannot masquerade as a swipe.
+      for (auto &tracked : tracked_) {
+        tracked.swipeStartX = tracked.x;
+        tracked.swipeStartY = tracked.y;
+      }
+    } else if (!swiped_) {
+      bool left = true;
+      bool right = true;
+      for (const auto &tracked : tracked_) {
+        if (tracked.palm || tracked.thumb) {
+          continue;
+        }
+        auto dx = tracked.x - tracked.swipeStartX;
+        auto dy = tracked.y - tracked.swipeStartY;
+        auto horizontal = std::abs(dx) >= 2 * std::abs(dy);
+        left = left && horizontal && dx <= -kSwipeTravel;
+        right = right && horizontal && dx >= kSwipeTravel;
+      }
+      if (left || right) {
+        output.workspace = left ? 1 : -1;
+        swiped_ = true;
+      }
+    }
+  }
+
   // Motion is read only between frames with the same fingers down, since a finger landing or
   // lifting moves the contacts' centre without anything having moved.
-  if (fingers && (fingers == lastFingers_) && !moved.empty()) {
+  if ((!swiping_ || buttonDown_) && fingers && (fingers == lastFingers_) && !moved.empty()) {
     if (buttonDown_) {
       // Dragging with the button held: on a clickpad one finger presses and another moves, so the
       // finger that moved most is the one dragging.
@@ -185,7 +226,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
   }
 
   // Two fingers becoming fewer ends a scroll; one moving fast enough keeps going.
-  if ((lastFingers_ == 2) && (fingers < 2) && scrolled_ && !buttonDown_ &&
+  if (!swiping_ && (lastFingers_ == 2) && (fingers < 2) && scrolled_ && !buttonDown_ &&
       (scrollHistory_.size() >= 2)) {
     auto span = (scrollHistory_.back().time - scrollHistory_.front().time) / 1e6;
     if (span > 0) {
@@ -227,7 +268,7 @@ GestureOutput Gestures::frame(const TouchFrame &frame) {
 
 void Gestures::endTouch(uint64_t time, GestureOutput &output) {
   touching_ = false;
-  if (!settings_.tapToClick || clicked_ || scrolled_ || buttonDown_ || !mostFingers_ ||
+  if (!settings_.tapToClick || clicked_ || scrolled_ || swiped_ || buttonDown_ || !mostFingers_ ||
       (time - touchStart_ > kTapTime) || (farthest_ > kTapTravel)) {
     return;
   }
