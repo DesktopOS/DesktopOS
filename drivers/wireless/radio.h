@@ -12,6 +12,7 @@
 #include <atomic>
 #include <base/channel.h>
 #include <base/executor.h>
+#include <base/waiters.h>
 #include <coroutine>
 #include <cstdint>
 #include <functional>
@@ -112,7 +113,7 @@ public:
   // The status as last read, its generation, and the coroutines waiting for it to change.
   const bsd_wlan_status &status() const { return status_; }
   uint64_t statusGeneration() const { return statusGeneration_; }
-  ethernet::Waiters &statusChanged() { return statusChanged_; }
+  base::Waiters &statusChanged() { return statusChanged_; }
 
   // One scan at a time: a caller arriving while one runs waits for it, and shares its result when
   // it probes for the same name. `scanError` is the last scan's OpenBSD errno value.
@@ -121,7 +122,7 @@ public:
   uint64_t scanGeneration = 0;
   std::vector<bsd_wlan_network> scanned;
   int scanError = 0;
-  ethernet::Waiters scanDone;
+  base::Waiters scanDone;
 
 protected:
   void post(uint32_t index, uint64_t physical) override;
@@ -160,7 +161,7 @@ private:
 
   bsd_wlan_status status_ = {};
   uint64_t statusGeneration_ = 1;
-  ethernet::Waiters statusChanged_;
+  base::Waiters statusChanged_;
   std::vector<std::unique_ptr<Control>> controls_;
 };
 } // namespace desktop::wireless

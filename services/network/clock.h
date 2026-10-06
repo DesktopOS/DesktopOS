@@ -84,7 +84,7 @@ private:
   Stack &stack_;
   Resolver &resolver_;
   base::Timer timer_ = base::Timer::create();
-  Waiters finished_;
+  base::Waiters finished_;
 
   bool configured_ = false;
   bool enabled_ = true;

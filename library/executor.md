@@ -42,6 +42,16 @@ coroutine that calls `lock()` between the waiter's queueing and its resumption
 cannot take the lock first. The mutex is neither recursive nor thread-safe; it
 belongs to one executor.
 
+## Waiting for a change
+
+[Waiters](../user-include/base/waiters.h) holds the coroutines on one executor
+waiting for one kind of change: a link coming up, a ring retiring work, a count
+reaching zero. A coroutine awaits it directly and rechecks its condition when
+woken, `while (!condition) co_await waiters;`, and whatever makes the change
+calls `notify()`, which queues every coroutine waiting at that moment. It takes
+the list before queueing any, because a full ready queue resumes inline and the
+resumed coroutine may wait again; that wait belongs to the next `notify()`.
+
 ## Waking an executor from another thread
 
 `portSend` in [port.h](../common-include/base/system/port.h) queues a `kUser`

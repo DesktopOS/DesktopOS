@@ -23,14 +23,6 @@ constexpr size_t kPageSize = 0x1000;
 constexpr uint32_t kMaxBatch = 32;
 } // namespace
 
-void Waiters::notify() {
-  // Taken first: ready() may resume inline and register another wait.
-  auto pending = std::exchange(waiting_, {});
-  for (auto waiter : pending) {
-    executor_.ready(waiter);
-  }
-}
-
 // One caller's connection. Any connection can read the device's description and link; one at a
 // time owns the frame path.
 class Service : public rpc::Ethernet::Service {

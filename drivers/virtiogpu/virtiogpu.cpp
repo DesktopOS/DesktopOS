@@ -23,6 +23,7 @@
 #include <base/rpc/server.h>
 #include <base/system/futex.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <coroutine>
 #include <deque>
 #include <device.capnp.h>
@@ -140,31 +141,6 @@ struct SlotWaiter {
   bool fenced = false;
   Slot *granted = nullptr;
   std::coroutine_handle<> handle;
-};
-
-// Coroutines waiting for a condition this process changes, woken together to recheck it. The
-// executor is single-threaded, so nothing changes between the check and the suspension.
-class Waiters {
-public:
-  struct Awaiter {
-    Waiters &waiters;
-    bool await_ready() const noexcept { return false; }
-    void await_suspend(std::coroutine_handle<> handle) { waiters.handles_.push_back(handle); }
-    void await_resume() const noexcept {}
-  };
-
-  Awaiter wait() { return Awaiter{*this}; }
-
-  void wake(desktop::base::Executor &executor) {
-    auto woken = std::move(handles_);
-    handles_.clear();
-    for (auto handle : woken) {
-      executor.ready(handle);
-    }
-  }
-
-private:
-  std::vector<std::coroutine_handle<>> handles_;
 };
 
 // One device this driver took.
@@ -880,6 +856,9 @@ desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, Boun
 } // namespace
 
 struct GpuContextState {
+  GpuContextState(desktop::base::Executor &executor, uint32_t id, uint32_t timelines)
+      : id(id), timelines(timelines), idle(executor) {}
+
   uint32_t id = 0;
   uint32_t timelines = 0;
   uint32_t nextSequence = 1;
@@ -891,7 +870,7 @@ struct GpuContextState {
   // Commands of this context sent and not yet answered, which closing waits out: the host must not
   // see the context destroyed under a fence it has still to retire.
   uint32_t inFlight = 0;
-  Waiters idle;
+  desktop::base::Waiters idle;
 
   bool closing = false;
   bool closed = false;
@@ -932,20 +911,16 @@ private:
 // Counts a command against its context for as long as this lives. See GpuContextState::inFlight.
 class InFlight {
 public:
-  InFlight(desktop::base::Executor &executor, GpuContextState &context)
-      : executor_(executor), context_(context) {
-    ++context_.inFlight;
-  }
+  explicit InFlight(GpuContextState &context) : context_(context) { ++context_.inFlight; }
   InFlight(const InFlight &) = delete;
   InFlight &operator=(const InFlight &) = delete;
   ~InFlight() {
     if (!--context_.inFlight) {
-      context_.idle.wake(executor_);
+      context_.idle.notify();
     }
   }
 
 private:
-  desktop::base::Executor &executor_;
   GpuContextState &context_;
 };
 
@@ -988,7 +963,7 @@ public:
         co_return;
       }
 
-      InFlight counted(executor_, context_);
+      InFlight counted(context_);
       Commands commands(device_);
       auto &command =
           commands.as<desktop::virtiogpu::ResourceMapBlob>(desktop::virtiogpu::kCmdResourceMapBlob);
@@ -1093,7 +1068,7 @@ public:
       context.fail(desktop::SystemCallError::kNotReady);
       co_return;
     }
-    InFlight counted(executor_, context_);
+    InFlight counted(context_);
     Commands commands(device_);
     auto &command =
         commands.as<desktop::virtiogpu::SetScanoutBlob>(desktop::virtiogpu::kCmdSetScanoutBlob);
@@ -1161,7 +1136,7 @@ public:
     auto held = co_await lock_.lock();
     auto okay = co_await unmapResource();
     {
-      InFlight counted(executor_, context_);
+      InFlight counted(context_);
       Commands commands(device_);
       auto &detached = commands.as<desktop::virtiogpu::ContextResource>(
           desktop::virtiogpu::kCmdContextDetachResource);
@@ -1207,7 +1182,7 @@ private:
     }
     mappedView_ = {};
 
-    InFlight counted(executor_, context_);
+    InFlight counted(context_);
     Commands commands(device_);
     auto &command = commands.as<desktop::virtiogpu::ResourceUnmapBlob>(
         desktop::virtiogpu::kCmdResourceUnmapBlob);
@@ -1249,7 +1224,7 @@ public:
   GpuContextService(desktop::base::Executor &executor, BoundDevice &device, uint32_t id,
                     uint32_t timelines, desktop::base::Pageset progress,
                     desktop::base::Vmar mapping)
-      : executor_(executor), device_(device), state_{id, timelines},
+      : executor_(executor), device_(device), state_(executor, id, timelines),
         progressPages_(std::move(progress)), progressMapping_(std::move(mapping)) {
     state_.progress = reinterpret_cast<desktop_gpu_progress *>(progressMapping_.start());
   }
@@ -1280,7 +1255,7 @@ public:
       co_return;
     }
 
-    auto counted = std::make_unique<InFlight>(executor_, state_);
+    auto counted = std::make_unique<InFlight>(state_);
     Commands commands(device_);
     auto &created = commands.as<desktop::virtiogpu::ResourceCreateBlob>(
         desktop::virtiogpu::kCmdResourceCreateBlob);
@@ -1354,7 +1329,7 @@ public:
     // The host holds its answer until the GPU work on this timeline completes, so the caller is
     // answered once the command is queued, and the progress page reports completion. Other
     // commands, including this context's on other timelines, proceed meanwhile in their own slots.
-    InFlight counted(executor_, state_);
+    InFlight counted(state_);
     Commands commands(device_, sizeof(desktop::virtiogpu::Submit3d) + data.size());
     auto &submitted = commands.as<desktop::virtiogpu::Submit3d>(desktop::virtiogpu::kCmdSubmit3d);
     submitted.header.flags = desktop::virtiogpu::kFlagFence | desktop::virtiogpu::kFlagRingIndex;
@@ -1416,7 +1391,7 @@ public:
 
     // Requests already under way finish first; closing refuses new ones.
     while (state_.inFlight) {
-      co_await state_.idle.wait();
+      co_await state_.idle;
     }
 
     auto okay = true;

@@ -201,7 +201,7 @@ bool Presenter::holds(const void *owner, uint64_t begin, uint64_t end) const {
 base::Async<bool> Presenter::show(uint64_t address, const SurfaceLayout &layout, const void *owner,
                                   std::function<void()> done) {
   while (pending_ || changing_) {
-    co_await settled_.wait();
+    co_await settled_;
   }
   if (blanked_) {
     deferred_ = Surface{address, layout};
@@ -239,7 +239,7 @@ base::Async<bool> Presenter::release(const void *owner, uint64_t begin, uint64_t
   }
   co_await show(mode_.address, linear_, nullptr, {});
   while (pending_ || holds(owner, begin, end)) {
-    co_await settled_.wait();
+    co_await settled_;
   }
   co_return true;
 }
@@ -261,7 +261,7 @@ void Presenter::flipped() {
   shown_ = flip.address;
   shownTiled_ = flip.tiled;
   shownOwner_ = flip.owner;
-  settled_.wake(executor_);
+  settled_.notify();
   if (onShown_) {
     onShown_(flip.owner);
   }
@@ -310,7 +310,7 @@ base::Async<bool> Presenter::until(std::function<bool()> reached) {
 // The flip in flight completes before anything changes.
 base::Async<bool> Presenter::blank(bool blanked) {
   while (pending_ || changing_) {
-    co_await settled_.wait();
+    co_await settled_;
   }
   if (blanked == blanked_) {
     co_return true;
@@ -366,7 +366,7 @@ base::Async<bool> Presenter::blank(bool blanked) {
   }
 
   changing_ = false;
-  settled_.wake(executor_);
+  settled_.notify();
   co_return true;
 }
 

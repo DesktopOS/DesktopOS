@@ -253,22 +253,21 @@ public:
     // With `wait`, the answer waits for the flip too. The state is shared with the flip's
     // completion, which may outlive this call's frame only if the call is abandoned.
     struct Shown {
+      explicit Shown(base::Executor &executor) : waiters(executor) {}
       bool done = false;
-      Waiters waiters;
+      base::Waiters waiters;
     };
     auto wait = request.getWait();
-    auto shown = std::make_shared<Shown>();
-    auto &executor = owner_.executor();
+    auto shown = std::make_shared<Shown>(owner_.executor());
     auto &vm = native->vm();
     auto sequence = vm.nextSequence(kPresentTimeline);
-    co_await presenter->show(object_->buffer->gpu() + offset, layout, &vm,
-                             [&vm, sequence, shown, &executor] {
-                               vm.complete(kPresentTimeline, sequence);
-                               shown->done = true;
-                               shown->waiters.wake(executor);
-                             });
+    co_await presenter->show(object_->buffer->gpu() + offset, layout, &vm, [&vm, sequence, shown] {
+      vm.complete(kPresentTimeline, sequence);
+      shown->done = true;
+      shown->waiters.notify();
+    });
     while (wait && !shown->done) {
-      co_await shown->waiters.wait();
+      co_await shown->waiters;
     }
     context.results().setCompletion(token(owner_.id_, kPresentTimeline, sequence));
     context.results().setTimeline(kPresentTimeline);

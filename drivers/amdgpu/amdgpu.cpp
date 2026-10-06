@@ -22,7 +22,6 @@
 #include "server.h"
 #include "smu.h"
 #include "submitter.h"
-#include "waiters.h"
 
 #include <algorithm>
 #include <base/async.h>
@@ -38,6 +37,7 @@
 #include <base/rpc/server.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <chrono>
 #include <cstring>
 #include <device.capnp.h>
@@ -350,12 +350,12 @@ public:
   void open(NativeServer *server) {
     server_ = server;
     decided_ = true;
-    waiting_.wake(executor_);
+    waiting_.notify();
   }
 
   base::rpc::Handled capabilities(CapabilitiesContext context) override {
     while (!decided_) {
-      co_await waiting_.wait();
+      co_await waiting_;
     }
     if (!server_) {
       context.fail(SystemCallError::kNoCall);
@@ -366,7 +366,7 @@ public:
 
   base::rpc::Handled createContext(CreateContextContext context) override {
     while (!decided_) {
-      co_await waiting_.wait();
+      co_await waiting_;
     }
     if (!server_) {
       context.fail(SystemCallError::kNoCall);
@@ -379,7 +379,7 @@ private:
   base::Executor &executor_;
   NativeServer *server_ = nullptr;
   bool decided_ = false;
-  Waiters waiting_;
+  base::Waiters waiting_{executor_};
 };
 
 // Every bound device is reachable by its manager-assigned name, so the driver accepts callers and
@@ -2066,7 +2066,6 @@ private:
                           gfxVmids_,
                           kContextLimits,
                           {nullptr, &*gfxSubmitter_, &*computeSubmitter_},
-                          {},
                           presenter_.get()});
     server_ = std::make_unique<NativeServer>(*gpu_, name_);
 

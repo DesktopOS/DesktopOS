@@ -597,7 +597,7 @@ base::Async<int> NativeContext::submit(const uint8_t *command, uint32_t length, 
     if (!waiting && ring.hasRoom(buffers.size())) {
       break;
     }
-    co_await device_.retired.wait();
+    co_await device_.retired;
   }
 
   auto written = std::make_shared<uint32_t>(0);
@@ -748,7 +748,7 @@ base::Async<bool> NativeContext::waitForIssued(std::array<uint32_t, kTimelines> 
     if (!waiting) {
       co_return true;
     }
-    co_await device_.retired.wait();
+    co_await device_.retired;
   }
 }
 
@@ -798,7 +798,7 @@ void NativeContext::release(uint32_t resourceId) {
     native.free(*object);
     --native.freeing_;
     native.updateHeaps();
-    native.device_.retired.wake(native.device_.executor);
+    native.device_.retired.notify();
   }(*this, std::move(object), issued));
 }
 
@@ -814,7 +814,7 @@ base::Async<bool> NativeContext::close() {
   }
   co_await waitForIssued(issued);
   while (freeing_) {
-    co_await device_.retired.wait();
+    co_await device_.retired;
   }
 
   // Nothing runs now, so everything left goes at once; the Context unmaps and frees its buffers
@@ -845,6 +845,6 @@ void NativeContext::lose() {
   lost_ = true;
   context_->lose();
   reportAsyncError();
-  device_.retired.wake(device_.executor);
+  device_.retired.notify();
 }
 } // namespace desktop::amdgpu

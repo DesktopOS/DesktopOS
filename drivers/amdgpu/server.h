@@ -39,7 +39,7 @@ public:
   void ringFailed(uint32_t timeline);
 
   // A ring retired submissions: waiters on it recheck.
-  void retired() { device_.retired.wake(device_.executor); }
+  void retired() { device_.retired.notify(); }
 
 private:
   friend class ContextService;

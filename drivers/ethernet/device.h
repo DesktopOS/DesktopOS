@@ -10,6 +10,7 @@
 #include <base/executor.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <coroutine>
 #include <cstdint>
 #include <deque>
@@ -41,20 +42,6 @@ struct Layout {
 
   // What a transmitted frame must leave before it in its buffer, as Ethernet.info reports.
   uint32_t headroom = 0;
-};
-
-// Coroutines waiting for one kind of change. Woken all at once; each rechecks its condition.
-class Waiters {
-public:
-  explicit Waiters(base::Executor &executor) : executor_(executor) {}
-  bool await_ready() const noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> waiter) { waiting_.push_back(waiter); }
-  void await_resume() const noexcept {}
-  void notify();
-
-private:
-  base::Executor &executor_;
-  std::vector<std::coroutine_handle<>> waiting_;
 };
 
 class Service;
@@ -167,7 +154,7 @@ private:
   uint64_t linkGeneration_ = 1;
   uint64_t linkIdentity_ = 0;
   uint64_t bitsPerSecond_ = 0;
-  Waiters linkChanged_;
+  base::Waiters linkChanged_;
 
   // The frame path, present while a connection has it open. The pool is created per opening and
   // revoked at close, after `reclaim` has stopped the device using it, so a later client never
@@ -180,8 +167,8 @@ private:
   std::vector<Holder> holders_;
   std::deque<std::pair<uint32_t, uint32_t>> ready_;
   std::vector<uint32_t> free_;
-  Waiters received_;
-  Waiters freed_;
+  base::Waiters received_;
+  base::Waiters freed_;
 
   // Set once the device is gone or failed; everything after fails with kCanceled.
   bool dead_ = false;

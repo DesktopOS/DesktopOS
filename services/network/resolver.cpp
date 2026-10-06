@@ -453,7 +453,7 @@ struct Resolver::Question {
   uint16_t type = 0;
 
   bool finished = false;
-  Waiters done;
+  base::Waiters done;
 
   // kSuccess with records, or none when the name exists without records of this type; kNotFound
   // when the name does not exist; otherwise why no server answered.

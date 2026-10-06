@@ -9,6 +9,7 @@
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <coroutine>
 #include <cstdint>
 #include <memory>
@@ -21,26 +22,6 @@ struct ip_addr;
 typedef struct ip_addr ip_addr_t;
 
 namespace desktop::network {
-
-// Coroutines waiting for one kind of change. Woken all at once; each rechecks its condition.
-class Waiters {
-public:
-  explicit Waiters(base::Executor &executor) : executor_(executor) {}
-  bool await_ready() const noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> waiter) { waiting_.push_back(waiter); }
-  void await_resume() const noexcept {}
-  void notify() {
-    // Taken first: ready() may resume inline and register another wait.
-    auto pending = std::exchange(waiting_, {});
-    for (auto waiter : pending) {
-      executor_.ready(waiter);
-    }
-  }
-
-private:
-  base::Executor &executor_;
-  std::vector<std::coroutine_handle<>> waiting_;
-};
 
 // lwIP and what drives it. lwIP has no thread of its own and no locking: every call into it happens
 // on this executor's thread, and its timers run when `poke` or their own deadline wakes the timer
@@ -62,7 +43,7 @@ public:
   // to an interface, address, route or DNS server advances it.
   uint64_t generation() const { return generation_; }
   void changed();
-  Waiters &changes() { return changes_; }
+  base::Waiters &changes() { return changes_; }
 
   // Chooses the interface off-link IPv4 traffic leaves through, among those whose link is up and
   // that have an address: one with a gateway before one without, then wired before wireless, then
@@ -86,7 +67,7 @@ private:
 
   base::Executor &executor_;
   base::Timer timer_;
-  Waiters changes_;
+  base::Waiters changes_;
   uint64_t generation_ = 1;
 
   raw_pcb *icmp_ = nullptr;

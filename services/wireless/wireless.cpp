@@ -16,6 +16,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/timer.h>
+#include <base/waiters.h>
 #include <coroutine>
 #include <cstring>
 #include <ctime>
@@ -85,25 +86,6 @@ std::string printable(const Ssid &ssid) {
   }
   return text;
 }
-
-// Coroutines waiting for one kind of change. Woken all at once; each rechecks its condition.
-class Waiters {
-public:
-  explicit Waiters(base::Executor &executor) : executor_(executor) {}
-  bool await_ready() const noexcept { return false; }
-  void await_suspend(std::coroutine_handle<> waiter) { waiting_.push_back(waiter); }
-  void await_resume() const noexcept {}
-  void notify() {
-    auto pending = std::exchange(waiting_, {});
-    for (auto waiter : pending) {
-      executor_.ready(waiter);
-    }
-  }
-
-private:
-  base::Executor &executor_;
-  std::vector<std::coroutine_handle<>> waiting_;
-};
 
 struct Running {
   explicit Running(unsigned &count) : count(count) { ++count; }
@@ -357,7 +339,7 @@ private:
   unsigned running_ = 0;
 
   RadioStatus status_;
-  Waiters statusChanged_;
+  base::Waiters statusChanged_;
 
   // The network the service last asked the radio to join, and networks not to join on its own
   // again until the settings change or a caller asks: those that failed with a wrong key.
@@ -381,7 +363,7 @@ public:
   Settings &settings() { return settings_; }
 
   uint64_t generation() const { return generation_; }
-  Waiters &changes() { return changes_; }
+  base::Waiters &changes() { return changes_; }
   void changed() {
     if (!++generation_) {
       ++generation_;
@@ -483,7 +465,7 @@ private:
   base::Executor &executor_;
   Settings settings_;
   uint64_t generation_ = 1;
-  Waiters changes_;
+  base::Waiters changes_;
   std::vector<std::unique_ptr<Station>> stations_;
 };
 

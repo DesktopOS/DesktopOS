@@ -10,13 +10,13 @@
 #include "info.h"
 #include "protocol.h"
 #include "submitter.h"
-#include "waiters.h"
 
 #include <array>
 #include <base/async.h>
 #include <base/executor.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -38,10 +38,10 @@ struct Device {
   Context::Limits limits;
   // By timeline: the graphics ring at kGraphicsTimeline and the compute queue at kComputeTimeline.
   std::array<Submitter *, kTimelines> rings{};
-  // Woken whenever a ring retires submissions, or a context is lost.
-  Waiters retired;
   // What the display shows. A buffer leaves the screen before its memory is freed.
   Presenter *presenter = nullptr;
+  // Woken whenever a ring retires submissions, or a context is lost.
+  base::Waiters retired{executor};
 };
 
 // One client's side of Mesa's amdgpu native-context protocol, as virglrenderer's amdgpu renderer

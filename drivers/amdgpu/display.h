@@ -8,7 +8,6 @@
 #pragma once
 #include "backlight.h"
 #include "registers.h"
-#include "waiters.h"
 
 #include <base/async.h>
 #include <base/channel.h>
@@ -16,6 +15,7 @@
 #include <base/pageset.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <display.rpc.h>
 #include <display/showing.h>
@@ -160,7 +160,7 @@ private:
   bool changing_ = false;
   // What was shown while blanked, which the pipe takes as it is unblanked.
   std::optional<Surface> deferred_;
-  Waiters settled_;
+  base::Waiters settled_{executor_};
   std::function<void(const void *)> onShown_;
 };
 
