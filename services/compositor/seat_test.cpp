@@ -14,7 +14,7 @@
 #include <vector>
 
 // Event routing and coordinates are rules, so they are tested on the build machine, as
-// services/console/input.cpp is.
+// services/terminal/input.cpp is.
 namespace {
 
 int failures = 0;

@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console escape sequences
+ *   Terminal escape sequences
  *   Desktop Core Program
  **********************************************************/
 #pragma once
@@ -11,7 +11,7 @@
 #include <string>
 #include <string_view>
 
-namespace desktop::console {
+namespace desktop::terminal {
 
 // How much of a line or a display an erase covers, counted from the cursor.
 enum class Erase { kToEnd, kToStart, kAll };
@@ -107,4 +107,4 @@ private:
   size_t utf8Count_ = 0;
   size_t utf8Length_ = 0;
 };
-} // namespace desktop::console
+} // namespace desktop::terminal

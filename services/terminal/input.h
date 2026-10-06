@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console input
+ *   Terminal input
  *   Desktop Core Program
  **********************************************************/
 #pragma once
@@ -12,23 +12,23 @@
 #include <keyboard.capnp.h>
 #include <string>
 
-namespace desktop::console {
+namespace desktop::terminal {
 
 // The input mode, which termios calls the line discipline.
 //
-// The defaults are the traditional console behavior: line editing and echo, with the line delivered
-// on Enter. See services/terminal.md for what raw mode covers.
+// The defaults are the traditional terminal behavior: line editing and echo, with the line
+// delivered on Enter. See services/terminal.md for what raw mode covers.
 struct Mode {
   bool canonical = true;
   bool echo = true;
 
-  // Signal-key handling produces an interrupt event for the Console to deliver. The minimum read
+  // Signal-key handling produces an interrupt event for the Terminal to deliver. The minimum read
   // size round-trips but is not enforced: raw reads become ready with one byte.
   bool signals = true;
   uint8_t minimum = 1;
 };
 
-// US keyboard translation and the single input queue shared by the console's callers.
+// US keyboard translation and the single input queue shared by the terminal's callers.
 //
 // Display and RPC are kept outside, so every editing rule can be tested without a device or another
 // process.
@@ -54,7 +54,7 @@ public:
   void resetKeys();
 
   // Whether the last accepted key was the terminal's interrupt character. Taking it clears it;
-  // the event belongs to the console rather than to the byte queue a reader consumes.
+  // the event belongs to the terminal rather than to the byte queue a reader consumes.
   bool takeInterrupt() {
     auto interrupted = interrupted_;
     interrupted_ = false;
@@ -118,4 +118,4 @@ private:
   bool interrupted_ = false;
   ViewCommand viewCommand_ = ViewCommand::kNone;
 };
-} // namespace desktop::console
+} // namespace desktop::terminal

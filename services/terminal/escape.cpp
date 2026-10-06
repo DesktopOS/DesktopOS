@@ -2,13 +2,13 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console escape sequences
+ *   Terminal escape sequences
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
 #include <font/utf8.h>
 
-namespace desktop::console {
+namespace desktop::terminal {
 namespace {
 // Large enough for any screen, small enough that nothing overflows on the way to one.
 constexpr unsigned kMaximumParameter = 9999;
@@ -343,4 +343,4 @@ void Escape::write(const char *bytes, size_t count) {
     write(bytes[index]);
   }
 }
-} // namespace desktop::console
+} // namespace desktop::terminal

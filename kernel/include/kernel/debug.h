@@ -37,7 +37,7 @@ void debugPrintf(const char *filename, int line, const char *message, ...)
 //
 // The whole buffer is written under one lock, so processors do not interleave mid-character.
 // Everything the system logs passes through here: kernel printf, ACPICA traces, DbgPrintf, and
-// user-space log lines via the debugWrite system call. Program output goes to a console instead;
+// user-space log lines via the debugWrite system call. Program output goes to a terminal instead;
 // see services/output.md.
 //
 // Present without DBG, unlike DbgPrintf: panics and logs both need it.

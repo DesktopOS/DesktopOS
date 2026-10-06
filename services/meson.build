@@ -28,9 +28,9 @@ program_sources += {
     'loader/json.cpp',
   ) + boot_archive_source,
   'Volumes': files('volumes/volumes.cpp'),
-  'Console': files('console/console.cpp', 'console/screen.cpp') + console_input_source,
+  'Terminal': files('terminal/terminal.cpp', 'terminal/screen.cpp') + terminal_input_source,
   # Compositing and placement are separate files so the screen contents and window placement can be
-  # tested on the build machine, like the console's line discipline.
+  # tested on the build machine, like the terminal's line discipline.
   'Compositor': files(
     'compositor/compositor.cpp',
     'compositor/gpu-backend.cpp',
@@ -84,11 +84,11 @@ program_sources += {
   'Stats': files('stats/stats.cpp'),
 }
 
-# The Console draws, so it links the window client library, and takes its font from the appearance
+# The Terminal draws, so it links the window client library, and takes its font from the appearance
 # settings through the UI library. The Compositor implements the other side of that interface and
 # does not link the window library.
 program_libraries += {
-  'Console': ['window', 'font', 'skia', 'drawing', 'settings', 'ui'],
+  'Terminal': ['window', 'font', 'skia', 'drawing', 'settings', 'ui'],
   'Compositor': ['font', 'skia', 'drawing', 'settings', 'ui', 'gpu'],
   # A format program contains only the format; reading, caching and paging come from the library.
   # ArchiveFs is absent since an archive is already in memory.
@@ -107,7 +107,7 @@ capnp_schemas += {
   'service_registry': 'services/loader/service_registry.capnp',
   'testservice': 'services/testservice/testservice.capnp',
   'logger': 'services/logger/logger.capnp',
-  'console': 'services/console/console.capnp',
+  'terminal': 'services/terminal/terminal.capnp',
   'window': 'services/compositor/window.capnp',
   'device': 'services/devicemanager/device.capnp',
   'volume': 'services/volumes/volume.capnp',
@@ -122,11 +122,11 @@ program_schemas += {
   'Loader': ['loader', 'service_registry', 'vfs', 'filesystem', 'device', 'logger'],
   'TestService': ['testservice', 'service_registry', 'logger'],
   'Logger': ['logger', 'service_registry'],
-  # vfs and filesystem are needed to open a file, which the Console does for its cell font, at startup
+  # vfs and filesystem are needed to open a file, which the Terminal does for its cell font, at startup
   # and again when the appearance names another family.
-  'Console': [
+  'Terminal': [
     'loader',
-    'console',
+    'terminal',
     'window',
     'keyboard',
     'device',
@@ -174,7 +174,7 @@ program_extra_flags += {
   'Compositor': [
     '-I' + meson.current_source_dir() / 'compositor',
   ] + skia_public_flags + icon_include_flags,
-  'Console': skia_public_flags,
+  'Terminal': skia_public_flags,
   # Only the programs that read manifests or settings JSON get Boost's include tree.
   #
   # The Loader's arch directory describes this architecture's image format and relocation types. It
@@ -195,7 +195,7 @@ static_programs += ['Loader']
 service_programs += [
   'Loader',
   'Logger',
-  'Console',
+  'Terminal',
   'Compositor',
   'DeviceManager',
   'Volumes',
@@ -210,7 +210,7 @@ service_programs += [
 # /Desktop/Manifests/Packages rather than having them compiled in, so the set of services is data.
 service_manifests += files(
   'logger/logger.json',
-  'console/console.json',
+  'terminal/terminal.json',
   'compositor/compositor.json',
   'devicemanager/devicemanager.json',
   'volumes/volumes.json',

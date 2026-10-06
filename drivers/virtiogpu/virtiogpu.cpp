@@ -71,7 +71,7 @@ constexpr size_t kFramePages = (kFrameSize + kPageSize - 1) / kPageSize;
 constexpr uint32_t kFallbackWidth = 1024;
 constexpr uint32_t kFallbackHeight = 768;
 
-// The smallest mode passed on. A console divides the mode by its font cell, so a window dragged to
+// The smallest mode passed on. A terminal divides the mode by its font cell, so a window dragged to
 // nothing would otherwise produce a screen with no rows.
 constexpr uint32_t kMinWidth = 320;
 constexpr uint32_t kMinHeight = 200;
@@ -1592,14 +1592,14 @@ public:
   desktop::base::rpc::Handled watch(WatchContext context) override {
     // A caller that is behind is answered immediately. Uses the generation rather than a
     // subscription, since one service instance serves every caller and has nowhere to record what
-    // each was told; a call waiting forever for that reason would leave a console never learning
+    // each was told; a call waiting forever for that reason would leave a terminal never learning
     // its current size.
     if (context.params().getSince() != device_.generation) {
       answer(context);
       co_return;
     }
 
-    // Keeping the context keeps the call pending, as a console keeps a read.
+    // Keeping the context keeps the call pending, as a terminal keeps a read.
     watchers_.push_back(std::move(context));
     co_return;
   }
@@ -1787,7 +1787,7 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
     uint32_t height = 0;
     auto moved = false;
 
-    // Unlocked before notifying anyone, so a console repainting as soon as it hears does not wait.
+    // Unlocked before notifying anyone, so a terminal repainting as soon as it hears does not wait.
     {
       auto held = co_await device.display.lock();
       if (co_await readDisplayInfo(commands, device, width, height) && width &&

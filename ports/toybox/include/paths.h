@@ -9,7 +9,7 @@
 
 // mlibc keeps this header behind its glibc option, which this system does not build. The names
 // below are the ones toybox reaches for, pointed at where they are here rather than where they
-// would be on a Unix: applications live on the system volume and the console is not in a
+// would be on a Unix: applications live on the system volume and the terminal is not in a
 // namespace, so _PATH_DEVNULL names nothing that exists.
 #define _PATH_DEFPATH "/Desktop/Apps"
 #define _PATH_STDPATH "/Desktop/Apps"

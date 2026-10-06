@@ -48,8 +48,8 @@
 // For MemoryPermissions and MemoryCache, which the mapping request carries as numbers.
 #include "../../drivers/hid/report.h"
 #include "../../services/compositor/frame.h"
-#include "../../services/console/escape.h"
-#include "../../services/console/input.h"
+#include "../../services/terminal/escape.h"
+#include "../../services/terminal/input.h"
 
 #include <algorithm>
 #include <atomic>
@@ -60,8 +60,6 @@
 #include <chrono>
 #include <cmath>
 #include <condition_variable>
-#include <console.capnp.h>
-#include <console.rpc.h>
 #include <desktop/boot_archive.h>
 #include <desktop/device_table.h>
 #include <desktop/types.h>
@@ -75,6 +73,8 @@
 #include <entropy.rpc.h>
 #include <errno.h>
 #include <fcntl.h>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
 #ifdef __x86_64__
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
@@ -3152,7 +3152,7 @@ static int readBootArchive() {
       "/Desktop/Services/RamDisk",
 #endif
       "/Desktop/Manifests/Packages/logger.json",
-      "/Desktop/Manifests/Packages/console.json",
+      "/Desktop/Manifests/Packages/terminal.json",
       "/Desktop/Manifests/Packages/compositor.json",
       "/Desktop/Manifests/Packages/devicemanager.json",
       "/Desktop/Manifests/Packages/volumes.json",
@@ -4836,7 +4836,7 @@ private:
 };
 
 // Launches a program with streams this program serves, waits for it, and reads back its output and
-// exit code. A null error stream leaves the child's errors on the console.
+// exit code. A null error stream leaves the child's errors on the terminal.
 static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
                                               desktop::rpc::Loader::Client &loader,
                                               const char *name, desktop::ChannelHandle stream,
@@ -4947,7 +4947,7 @@ static bool measuring(std::string_view benchmark) {
 }
 
 // Exercises redirection: a program's output going where its parent chose rather than to the
-// console.
+// terminal.
 static int useRedirection() {
   debugf("Launching Hello with its output pointed back at this program:\n");
 
@@ -4995,7 +4995,7 @@ static int useRedirection() {
     ++failures;
   }
 
-  // Printed again, to the console, since this program was given no stream, so the two ends of the
+  // Printed again, to the terminal, since this program was given no stream, so the two ends of the
   // test go visibly different places.
   size_t start = 0;
   while (start < text.size()) {
@@ -5290,7 +5290,7 @@ static desktop::base::Task hangUpStreams(StreamHangup &ends) {
   co_return;
 }
 
-// What a program sees when the far end of its streams goes away, as when a console window is
+// What a program sees when the far end of its streams goes away, as when a terminal window is
 // closed.
 //
 // Reads are held rather than answered, so the child is waiting on one when the hangup happens. That
@@ -5336,7 +5336,7 @@ static int hungUpStreamsChild() {
   int failures = 0;
 
   // Waiting here when the far end closes, the most important case: a read already pending when a
-  // console window is closed. No bytes and no error means end of input.
+  // terminal window is closed. No bytes and no error means end of input.
   char byte = 0;
   auto pending = read(STDIN_FILENO, &byte, 1);
   if (pending != 0) {
@@ -5416,8 +5416,8 @@ static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &execut
   executor.stop();
 }
 
-// A program whose terminal disappears while in use, as closing a console window does to everything
-// connected to that Console. See services/output.md.
+// A program whose terminal disappears while in use, as closing a terminal window does to everything
+// connected to that Terminal. See services/output.md.
 static int useStreamHangup() {
   debugf("Taking a child's streams away while it is using them:\n");
 
@@ -5979,7 +5979,7 @@ static int useZsh() {
   return failures;
 }
 
-// A terminal served by this program: it responds as the console does, gives a child scripted
+// A terminal served by this program: it responds as the terminal does, gives a child scripted
 // keystrokes, and keeps what the child drew, so the line editor can be tested without a person at a
 // keyboard.
 class TerminalStream : public desktop::rpc::Stream::Service {
@@ -6010,7 +6010,7 @@ public:
   desktop::base::rpc::Handled read(ReadContext context) override {
     auto wanted = static_cast<size_t>(context.params().getCount());
 
-    // The real console recognizes ISIG Ctrl-C before it becomes a byte. Script the same terminal
+    // The real terminal recognizes ISIG Ctrl-C before it becomes a byte. Script the same terminal
     // event here so the end-to-end test reaches the descriptor table and zsh's own handler.
     if (wanted && (position_ < typed_.size()) && (typed_[position_] == '\3')) {
       ++position_;
@@ -6250,7 +6250,7 @@ static int useZle() {
                           // Ctrl-C is a terminal read event, not a byte. It abandons this line and
                           // the command after it proves the editor remains usable.
                           "echo should-not-run\3echo after-interrupt\r"
-                          // Delete is CSI 3 ~ from the console. It removes the character at the
+                          // Delete is CSI 3 ~ from the terminal. It removes the character at the
                           // cursor rather than inserting the trailing tilde into the command.
                           "echo delete:ab\33[D\33[3~\r"
                           // On a nonempty line Ctrl-D remains ZLE's delete-char-or-list widget.
@@ -6260,7 +6260,7 @@ static int useZle() {
                           {3, 4, 5});
 
   // Two channels and one terminal behind them, since a process gets a stream per descriptor, and
-  // this is one screen and one keyboard, as the console is.
+  // this is one screen and one keyboard, as the terminal is.
   auto in = desktop::base::Channel::create();
   auto out = desktop::base::Channel::create();
   desktop::rpc::Stream::Server reading(executor, in.first.handle(), terminal);
@@ -6356,8 +6356,8 @@ static int useZle() {
   }
 
   // TERM=xterm-256color reports 256 colors, and zsh also knows the conventional true-color form.
-  // These are the exact sequences the console parser consumes, checked here before a screen removes
-  // them.
+  // These are the exact sequences the terminal parser consumes, checked here before a screen
+  // removes them.
   if ((text.find("\33[38;5;1mbasic") == std::string::npos) ||
       (text.find("\33[38;5;196mindexed") == std::string::npos) ||
       (text.find("\33[38;2;18;52;86mrgb") == std::string::npos)) {
@@ -7856,7 +7856,7 @@ static desktop::base::Task watchTerminalRun(desktop::base::Executor &executor,
 }
 
 // Runs a toybox command with a terminal on both sides. The same service backs both channels, as the
-// console's keyboard and screen are one terminal reached through separate handles. `typed` is the
+// terminal's keyboard and screen are one terminal reached through separate handles. `typed` is the
 // scripted keyboard input, and the result is what was drawn.
 static desktop::base::Task
 toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
@@ -8334,7 +8334,7 @@ static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
 
 // Exercises fd 0 through libc: a program that reads standard input until end and writes it to
 // standard output, with both descriptors served by this process. The input is fixed so the test
-// never waits for a person; the console's real keyboard path can be exercised separately in QEMU.
+// never waits for a person; the terminal's real keyboard path can be exercised separately in QEMU.
 static int useInputRedirection() {
   debugf("Launching cat with input and output pointed back at this program:\n");
 
@@ -8379,10 +8379,10 @@ static int useInputRedirection() {
   return failures;
 }
 
-// Exercises the Console code that turns key events into echoed canonical lines. It is ordinary
+// Exercises the Terminal code that turns key events into echoed canonical lines. It is ordinary
 // code, not device code, so every editing rule is deterministic and needs no QEMU input.
-static int useConsoleInput() {
-  desktop::console::Input input;
+static int useTerminalInput() {
+  desktop::terminal::Input input;
   int failures = 0;
 
   auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
@@ -8438,7 +8438,7 @@ static int useConsoleInput() {
     ++failures;
   }
 
-  // Keys needing a cursor do nothing to a line the console is editing, nor do ordinary keys held
+  // Keys needing a cursor do nothing to a line the terminal is editing, nor do ordinary keys held
   // with Control.
   accept(::Key::UP, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
@@ -8451,7 +8451,7 @@ static int useConsoleInput() {
 
   // Canonical Ctrl-D commits an unterminated partial line, and on an empty line produces exactly
   // one zero-length read rather than closing the terminal permanently.
-  desktop::console::Input eof;
+  desktop::terminal::Input eof;
   eof.accept(::Key::A, ::KeyAction::PRESS);
   eof.accept(::Key::B, ::KeyAction::PRESS);
   eof.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
@@ -8477,7 +8477,7 @@ static int useConsoleInput() {
   }
 
   // ISIG Ctrl-C is an event, flushes pending input and echoes visibly in canonical mode.
-  desktop::console::Input interrupted;
+  desktop::terminal::Input interrupted;
   interrupted.accept(::Key::A, ::KeyAction::PRESS);
   interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS);
   if ((interrupted.accept(::Key::C, ::KeyAction::PRESS) != "^C\n") ||
@@ -8487,8 +8487,8 @@ static int useConsoleInput() {
   }
   interrupted.accept(::Key::LEFT_CONTROL, ::KeyAction::RELEASE);
 
-  desktop::console::Input bounded;
-  for (size_t i = 0; i < desktop::console::Input::kMaximumLine - 1; ++i) {
+  desktop::terminal::Input bounded;
+  for (size_t i = 0; i < desktop::terminal::Input::kMaximumLine - 1; ++i) {
     if (bounded.accept(::Key::A, ::KeyAction::PRESS) != "a") {
       ++failures;
       break;
@@ -8496,10 +8496,10 @@ static int useConsoleInput() {
   }
   if (!bounded.accept(::Key::A, ::KeyAction::PRESS).empty() ||
       (bounded.accept(::Key::ENTER, ::KeyAction::PRESS) != "\n") ||
-      (bounded.read(desktop::console::Input::kMaximumLine).size() !=
-       desktop::console::Input::kMaximumLine)) {
+      (bounded.read(desktop::terminal::Input::kMaximumLine).size() !=
+       desktop::terminal::Input::kMaximumLine)) {
     debugf("  the canonical line bound was not enforced at %llu bytes.\n",
-           static_cast<unsigned long long>(desktop::console::Input::kMaximumLine));
+           static_cast<unsigned long long>(desktop::terminal::Input::kMaximumLine));
     ++failures;
   }
 
@@ -8508,8 +8508,8 @@ static int useConsoleInput() {
 
 // Raw mode: one key at a time, the sequences services/terminal.md defines, and typed input carried
 // across a mode change.
-static int useConsoleModes() {
-  desktop::console::Input input;
+static int useTerminalModes() {
+  desktop::terminal::Input input;
   int failures = 0;
 
   auto accept = [&](::Key key, ::KeyAction action, const char *expected) {
@@ -8532,11 +8532,11 @@ static int useConsoleModes() {
   };
 
   if (!input.mode().canonical || !input.mode().echo) {
-    debugf("  a console did not start out editing lines.\n");
+    debugf("  a terminal did not start out editing lines.\n");
     ++failures;
   }
 
-  desktop::console::Mode raw;
+  desktop::terminal::Mode raw;
   raw.canonical = false;
   input.setMode(raw);
 
@@ -8621,7 +8621,7 @@ static int useConsoleModes() {
   }
 
   // Input typed while the mode changed belongs to this terminal, in both directions.
-  desktop::console::Input carried;
+  desktop::terminal::Input carried;
   carried.accept(::Key::L, ::KeyAction::PRESS);
   carried.accept(::Key::S, ::KeyAction::PRESS);
   carried.accept(::Key::ENTER, ::KeyAction::PRESS);
@@ -8643,10 +8643,10 @@ static int useConsoleModes() {
 
   // View shortcuts never become application input, in either discipline. Echo-disabled input
   // still returns to the live view; modifier events and key releases leave the view alone.
-  using ViewCommand = desktop::console::Input::ViewCommand;
+  using ViewCommand = desktop::terminal::Input::ViewCommand;
   for (bool canonical : {false, true}) {
-    desktop::console::Input viewing;
-    desktop::console::Mode mode;
+    desktop::terminal::Input viewing;
+    desktop::terminal::Mode mode;
     mode.canonical = canonical;
     mode.echo = false;
     viewing.setMode(mode);
@@ -8695,7 +8695,7 @@ static int useConsoleModes() {
 
 // A character-cell screen: what an escape sequence means without the pixels. Small enough that
 // wrapping and clamping are two or three characters away.
-class TextSurface : public desktop::console::Surface {
+class TextSurface : public desktop::terminal::Surface {
 public:
   TextSurface(unsigned columns, unsigned rows)
       : columns_(columns), rows_(rows), cells_(static_cast<size_t>(columns) * rows, ' '),
@@ -8749,35 +8749,35 @@ public:
 
   void moveToColumn(unsigned column) override { x_ = clamp(static_cast<long>(column), columns_); }
 
-  void eraseLine(desktop::console::Erase what) override {
+  void eraseLine(desktop::terminal::Erase what) override {
     switch (what) {
-    case desktop::console::Erase::kToEnd:
+    case desktop::terminal::Erase::kToEnd:
       blank(y_, x_, columns_);
       return;
-    case desktop::console::Erase::kToStart:
+    case desktop::terminal::Erase::kToStart:
       blank(y_, 0, x_ + 1);
       return;
-    case desktop::console::Erase::kAll:
+    case desktop::terminal::Erase::kAll:
       blank(y_, 0, columns_);
       return;
     }
   }
 
-  void eraseDisplay(desktop::console::Erase what) override {
+  void eraseDisplay(desktop::terminal::Erase what) override {
     switch (what) {
-    case desktop::console::Erase::kToEnd:
+    case desktop::terminal::Erase::kToEnd:
       blank(y_, x_, columns_);
       for (auto row = y_ + 1; row < rows_; ++row) {
         blank(row, 0, columns_);
       }
       return;
-    case desktop::console::Erase::kToStart:
+    case desktop::terminal::Erase::kToStart:
       for (unsigned row = 0; row < y_; ++row) {
         blank(row, 0, columns_);
       }
       blank(y_, 0, x_ + 1);
       return;
-    case desktop::console::Erase::kAll:
+    case desktop::terminal::Erase::kAll:
       for (unsigned row = 0; row < rows_; ++row) {
         blank(row, 0, columns_);
       }
@@ -8785,8 +8785,8 @@ public:
     }
   }
 
-  void setForeground(desktop::console::Color color) override { foreground_ = color; }
-  void setBackground(desktop::console::Color color) override { background_ = color; }
+  void setForeground(desktop::terminal::Color color) override { foreground_ = color; }
+  void setBackground(desktop::terminal::Color color) override { background_ = color; }
   void resetForeground() override { foreground_ = kDefaultForeground; }
   void resetBackground() override { background_ = kDefaultBackground; }
   void setBold(bool bold) override { bold_ = bold; }
@@ -8800,10 +8800,10 @@ public:
 
   unsigned column() const { return x_; }
   unsigned line() const { return y_; }
-  desktop::console::Color foreground(unsigned row, unsigned column) const {
+  desktop::terminal::Color foreground(unsigned row, unsigned column) const {
     return foregrounds_[static_cast<size_t>(row) * columns_ + column];
   }
-  desktop::console::Color background(unsigned row, unsigned column) const {
+  desktop::terminal::Color background(unsigned row, unsigned column) const {
     return backgrounds_[static_cast<size_t>(row) * columns_ + column];
   }
   bool bold(unsigned row, unsigned column) const {
@@ -8811,8 +8811,8 @@ public:
   }
 
 private:
-  static constexpr desktop::console::Color kDefaultForeground{0xc8, 0xc8, 0xc8};
-  static constexpr desktop::console::Color kDefaultBackground{0x00, 0x00, 0x00};
+  static constexpr desktop::terminal::Color kDefaultForeground{0xc8, 0xc8, 0xc8};
+  static constexpr desktop::terminal::Color kDefaultBackground{0x00, 0x00, 0x00};
 
   static unsigned clamp(long value, unsigned bound) {
     if (value < 0) {
@@ -8842,18 +8842,18 @@ private:
   unsigned x_ = 0;
   unsigned y_ = 0;
   std::vector<char32_t> cells_;
-  std::vector<desktop::console::Color> foregrounds_;
-  std::vector<desktop::console::Color> backgrounds_;
+  std::vector<desktop::terminal::Color> foregrounds_;
+  std::vector<desktop::terminal::Color> backgrounds_;
   std::vector<bool> weights_;
-  desktop::console::Color foreground_ = kDefaultForeground;
-  desktop::console::Color background_ = kDefaultBackground;
+  desktop::terminal::Color foreground_ = kDefaultForeground;
+  desktop::terminal::Color background_ = kDefaultBackground;
   bool bold_ = false;
 };
 
 // Escape sequence parsing, the other half of a terminal and the half a line editor writes.
-static int useConsoleEscapes() {
+static int useTerminalEscapes() {
   TextSurface surface(8, 3);
-  desktop::console::Escape escape(surface);
+  desktop::terminal::Escape escape(surface);
   int failures = 0;
 
   auto write = [&](const char *text) { escape.write(text, strlen(text)); };
@@ -8967,7 +8967,7 @@ static int useConsoleEscapes() {
   expect("the control characters a screen draws with", "dc      ", "        ", 1, 0);
 
   auto expectColor = [&](const char *what, unsigned row, unsigned column,
-                         desktop::console::Color foreground, desktop::console::Color background) {
+                         desktop::terminal::Color foreground, desktop::terminal::Color background) {
     if ((surface.foreground(row, column) != foreground) ||
         (surface.background(row, column) != background)) {
       auto seenForeground = surface.foreground(row, column);
@@ -8979,12 +8979,12 @@ static int useConsoleEscapes() {
     }
   };
 
-  constexpr desktop::console::Color defaultForeground{0xc8, 0xc8, 0xc8};
-  constexpr desktop::console::Color black{0x00, 0x00, 0x00};
-  constexpr desktop::console::Color red{0x80, 0x00, 0x00};
-  constexpr desktop::console::Color brightBlue{0x00, 0x00, 0xff};
-  constexpr desktop::console::Color cube{0xd7, 0x5f, 0xaf};
-  constexpr desktop::console::Color rgb{0x12, 0x34, 0x56};
+  constexpr desktop::terminal::Color defaultForeground{0xc8, 0xc8, 0xc8};
+  constexpr desktop::terminal::Color black{0x00, 0x00, 0x00};
+  constexpr desktop::terminal::Color red{0x80, 0x00, 0x00};
+  constexpr desktop::terminal::Color brightBlue{0x00, 0x00, 0xff};
+  constexpr desktop::terminal::Color cube{0xd7, 0x5f, 0xaf};
+  constexpr desktop::terminal::Color rgb{0x12, 0x34, 0x56};
 
   // Basic and bright palette entries with bold. Reset restores colors and weight.
   write("\33[H\33[1;31;104mA\33[0mB");
@@ -9029,13 +9029,13 @@ static int useConsoleEscapes() {
   constexpr std::u32string_view weatherCells = U"┌─┐ → 44°F!";
   for (size_t split = 0; split <= weather.size(); ++split) {
     TextSurface unicode(32, 2);
-    desktop::console::Escape parser(unicode);
+    desktop::terminal::Escape parser(unicode);
     parser.write(weather.data(), split);
     parser.write(weather.data() + split, weather.size() - split);
     auto expected = std::u32string(weatherCells);
     expected.resize(32, U' ');
     if (unicode.row(0) != expected || unicode.column() != weatherCells.size() ||
-        unicode.foreground(0, 0) != desktop::console::Color{255, 255, 0} ||
+        unicode.foreground(0, 0) != desktop::terminal::Color{255, 255, 0} ||
         unicode.foreground(0, 10) != defaultForeground) {
       debugf("  UTF-8 weather text failed at write split %zu.\n", split);
       ++failures;
@@ -9044,7 +9044,7 @@ static int useConsoleEscapes() {
 
   // Supplementary-plane scalars work too. A partial character makes no cell until completed.
   TextSurface unicode(32, 2);
-  desktop::console::Escape parser(unicode);
+  desktop::terminal::Escape parser(unicode);
   parser.write('\xf0');
   parser.write('\x9f');
   if (unicode.column() != 0) {
@@ -9077,7 +9077,7 @@ static int useConsoleEscapes() {
   };
   for (const auto &sample : broken) {
     TextSurface invalid(32, 2);
-    desktop::console::Escape decoding(invalid);
+    desktop::terminal::Escape decoding(invalid);
     for (char byte : sample.bytes) {
       decoding.write(byte);
     }
@@ -10421,7 +10421,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
   }
 
   // Watching for a mode other than the known one. A caller that is behind is answered immediately,
-  // so a console does not hang on a change it already learned about another way.
+  // so a terminal does not hang on a change it already learned about another way.
   auto behind = co_await [&] {
     auto request = display.watchRequest();
     request.setSince(generation - 1);
@@ -10537,7 +10537,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   auto pixelWidth = desktop::window::pixelsFor(width, scale);
   auto pixelHeight = desktop::window::pixelsFor(height, scale);
 
-  // How much of the screen a window gets depends on the tiling and what else is open (the Console
+  // How much of the screen a window gets depends on the tiling and what else is open (the Terminal
   // has its own window). What holds regardless is that this is a real tile: its frame fits on the
   // display and is no smaller than a frame can be dragged to.
   desktop::compositor::Frame frame(scale);
@@ -18751,7 +18751,7 @@ static int useObjects() {
 
 // The interactive shell left running once the tests are done.
 //
-// No stream is given and nothing is captured: a process given none opens the console, the keyboard
+// No stream is given and nothing is captured: a process given none opens the terminal, the keyboard
 // and screen. useZsh, by contrast, gives zsh its own channel so a script's output can be read back.
 static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
                                          desktop::rpc::Loader::Client &loader) {
@@ -18769,7 +18769,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   // settings survive a reboot; the scripted shells above keep HOME=/ and have none.
   environment.set(1, "HOME=/Home");
 
-  // The terminal ports/zsh/termcap.c describes, which is what the console is. This enables zsh's
+  // The terminal ports/zsh/termcap.c describes, which is what the terminal is. This enables zsh's
   // line editor; the scripted runs above use TERM=dumb, where zsh finds no terminal and reads lines
   // plainly, so their output is predictable.
   environment.set(2, "TERM=xterm-256color");
@@ -20705,15 +20705,15 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
 
-  if (auto result = runTest("useConsoleInput", useConsoleInput)) {
+  if (auto result = runTest("useTerminalInput", useTerminalInput)) {
     return result;
   }
 
-  if (auto result = runTest("useConsoleModes", useConsoleModes)) {
+  if (auto result = runTest("useTerminalModes", useTerminalModes)) {
     return result;
   }
 
-  if (auto result = runTest("useConsoleEscapes", useConsoleEscapes)) {
+  if (auto result = runTest("useTerminalEscapes", useTerminalEscapes)) {
     return result;
   }
 

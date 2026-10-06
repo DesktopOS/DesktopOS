@@ -66,7 +66,7 @@ page aligned and padded with zeroes. Disk files use their own pager-backed pages
 Both forms return an offset and byte size, so clients need no archive-specific path.
 
 There is no `File.read` RPC. libc reads regular files by copying from their mappings.
-Terminals and pipes instead expose [Stream](console/console.capnp), which is not
+Terminals and pipes instead expose [Stream](terminal/terminal.capnp), which is not
 mappable.
 
 ## Namespace and mounting

@@ -6,7 +6,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 #
 # A log line is not a program's output. See services/output.md for the whole of that distinction;
 # the short of it is that a service or a driver talking about what it is doing reaches this, and
-# what a program answers with goes to a console instead.
+# what a program answers with goes to a terminal instead.
 
 enum Level {
   # The order matters: a filter keeps everything at or above its level, so a new value must be

@@ -82,7 +82,7 @@
 // Each client gets its own memory to draw into. Pixels never cross a channel: a client writes to a
 // pageset the compositor created and reports the changed rectangle, which is copied to the screen.
 //
-// Nothing here uses printf. The compositor sits beneath the console that printf reaches, so
+// Nothing here uses printf. The compositor sits beneath the terminal that printf reaches, so
 // printing from here could deadlock. It logs through the Logger like every other service.
 namespace {
 
@@ -580,7 +580,7 @@ public:
   // and returns the display content size. False for the panel and overlays.
   bool resizeFloating(uint32_t window, uint32_t &width, uint32_t &height);
 
-  // Drops windows whose channels have closed. Swept rather than notified, like the console's
+  // Drops windows whose channels have closed. Swept rather than notified, like the terminal's
   // callers; a window's server reports when its loop ends, since a departed client commits no more
   // frames that would otherwise trigger a pass.
   void reap();

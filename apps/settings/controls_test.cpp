@@ -1251,10 +1251,10 @@ int tests(const char *output) {
     tree.layout(320, 36, 4);
     check(tree.root().bounds.x == 4 && tree.root().bounds.height == 28,
           "compact field fits the bar");
-    check(tree.press(12, 12) && tree.text("Console"), "compact field receives launcher input");
+    check(tree.press(12, 12) && tree.text("Terminal"), "compact field receives launcher input");
     tree.key(ui::Key::Left);
     tree.key(ui::Key::Backspace);
-    check(value.get() == "Consoe", "compact field retains native editing");
+    check(value.get() == "Terminl", "compact field retains native editing");
     tree.update(ui::field("app", "App name", value.bind(), true));
     check(tree.root().bounds.x == 4 && tree.focus() == "app", "updates preserve padding and focus");
   }
@@ -1265,7 +1265,7 @@ int tests(const char *output) {
       check(model.name.get().empty(), "submission clears the field before launching");
       launched.push_back(std::move(name));
     };
-    model.name.set("Console");
+    model.name.set("Terminal");
     model.submit();
     model.name.set("Settings");
     ui::Tree tree;
@@ -1291,16 +1291,16 @@ int tests(const char *output) {
     button = tree.find("launch");
     check(click(tree, button->bounds.x + 2, 15), "launch button receives clicks");
     model.submit();
-    check(launched == std::vector<std::string>{"Console", "Settings"},
+    check(launched == std::vector<std::string>{"Terminal", "Settings"},
           "button and Enter share submission; empty submits do nothing");
 
     // Enter in the field launches through the default button, and does nothing while it is empty.
     tree.update(model.view());
     tree.key(ui::Key::Tab);
     check(tree.focus() == "app" && !tree.key(ui::Key::Enter), "an empty field launches nothing");
-    tree.text("Console");
+    tree.text("Terminal");
     tree.update(model.view());
-    check(tree.key(ui::Key::Enter) && launched.size() == 3 && launched.back() == "Console",
+    check(tree.key(ui::Key::Enter) && launched.size() == 3 && launched.back() == "Terminal",
           "Enter in the field launches what it holds");
 
     // The right-hand group is against the right edge, which is the spacer's doing and not an

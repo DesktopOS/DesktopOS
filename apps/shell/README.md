@@ -12,7 +12,7 @@ Clicking a menu or slider's bar button again dismisses its popup. Clicking a dif
 popup button switches to that popup. This uses the shared
 [popup trigger input handling](../../library/ui/README.md#layout-and-interaction).
 
-Type an installed name such as `Settings` or `Console`, then press Enter or click
+Type an installed name such as `Settings` or `Terminal`, then press Enter or click
 Launch; Launch is the bar's default button, disabled while the field is empty. The
 power-button dialog's default is Cancel, so an Enter pressed without looking stops
 nothing. Submitting clears the field. Names are case-sensitive; a bare name resolves to an
@@ -127,18 +127,18 @@ icon had been pressed, paints it, and exits. The test suite runs it: the bar's
 layout and the icon's hit testing are checked on the build machine and the overlay
 protocol by the window tests, and this covers them together.
 
-## Console launches
+## Terminal launches
 
-`Console` opens a new terminal with zsh running in it. From an existing command
-shell, `Console [program [arguments...]]` can run another console program instead.
+`Terminal` opens a new terminal with zsh running in it. From an existing command
+shell, `Terminal [program [arguments...]]` can run another terminal program instead.
 Each instance owns its screen, input discipline and stream servers. It sends three
 separate Stream connections to its child, preserves arguments and environment,
-and waits for that child. Child exit closes the window and supplies Console's exit
+and waits for that child. Child exit closes the window and supplies Terminal's exit
 status. Closing the window terminates the immediate child and closes its streams;
 there is no process-group or recursive descendant termination facility.
 
-The service named `console` remains a fallback for programs started without streams.
-Explicit Console launches do not use that shared terminal. See
+The service named `terminal` remains a fallback for programs started without streams.
+Explicit Terminal launches do not use that shared terminal. See
 [terminal behavior](../../services/terminal.md) for stream and foreground contracts.
 
 ## Compositor integration

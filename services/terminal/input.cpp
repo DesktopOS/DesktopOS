@@ -2,12 +2,12 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console input
+ *   Terminal input
  *   Desktop Core Program
  **********************************************************/
 #include "input.h"
 
-namespace desktop::console {
+namespace desktop::terminal {
 namespace {
 bool isLetter(::Key key) { return (key >= ::Key::A) && (key <= ::Key::Z); }
 
@@ -89,7 +89,7 @@ char Input::characterFor(::Key key) const {
 }
 
 // The sequences in services/terminal.md, the same ones the screen interprets for output. Only sent
-// in raw mode: the console's line editing uses only Backspace and Enter, and keys that need a
+// in raw mode: the terminal's line editing uses only Backspace and Enter, and keys that need a
 // cursor belong to the program that controls it.
 const char *Input::sequenceFor(::Key key) {
   switch (key) {
@@ -229,7 +229,7 @@ std::string Input::accept(::Key key, ::KeyAction action) {
     viewCommand_ = ViewCommand::kLive;
   }
 
-  // ISIG is deliberately only these terminal semantics, not general signal delivery. The console
+  // ISIG is deliberately only these terminal semantics, not general signal delivery. The terminal
   // turns this marker into either a read event or a message to the foreground controller.
   if (mode_.signals && control() && (key == ::Key::C)) {
     discard();
@@ -371,4 +371,4 @@ void Input::setMode(const Mode &mode) {
   mode_ = mode;
   fill(pending);
 }
-} // namespace desktop::console
+} // namespace desktop::terminal

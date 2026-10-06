@@ -32,7 +32,7 @@ file being replaced or deleted while it is open: a process drawing with it may t
 fault, which is accepted rather than paid for with a copy in every process.
 
 A user font with a system font's name replaces it for every process that opens it
-afterwards, including the compositor and Console. A font already open is not
+afterwards, including the compositor and Terminal. A font already open is not
 reopened when the user volume attaches or changes; the next appearance change that
 names another family reopens it.
 

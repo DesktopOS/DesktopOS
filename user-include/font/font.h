@@ -12,7 +12,7 @@
 #include <memory>
 #include <string_view>
 
-// Font loading and glyph rasterization for Console and Compositor.
+// Font loading and glyph rasterization for Terminal and Compositor.
 // Text uses one glyph per codepoint; shaping is unsupported, limiting complex-script
 // rendering. See library/font/README.md.
 namespace desktop::font {

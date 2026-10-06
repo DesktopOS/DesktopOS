@@ -94,7 +94,7 @@ constexpr const char *kLoggerService = "logger";
 
 // The Stream service a program without supplied streams opens as its terminal; see
 // services/output.md.
-constexpr std::string_view kConsoleService = "console";
+constexpr std::string_view kTerminalService = "terminal";
 
 // The name of a bundle's private libraries directory, beside its program. The same name as the
 // last component of kLibrariesDirectory.
@@ -568,7 +568,7 @@ struct Session {
   bool ended = false;
 };
 
-// Optional initial stream channels. Processes without redirected streams open Console.
+// Optional initial stream channels. Processes without redirected streams open Terminal.
 // See services/output.md.
 struct Streams {
   desktop::base::Channel standardIn;
@@ -1148,21 +1148,19 @@ public:
     auto instance = running(program);
 
     // A service cannot open itself. The returned channel would lead to the caller's own server,
-    // whose loop cannot run a reply while the caller is waiting here. This happened with the
-    // Console: the C library checks whether standard output is a terminal before flushing it, so
-    // the Console asked for itself as it exited and deadlocked. Refused instead; a program with no
-    // console writes to the log, which is where a service's output belongs.
+    // whose loop cannot run a reply while the caller is waiting here. Terminal also uses the C
+    // library, which can query its standard streams while exiting. A program with no terminal
+    // writes to the debugWrite fallback, keeping service diagnostics independent of Terminal.
     if (instance && requester && (instance->id == requester)) {
       desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
                               name.c_str());
       co_return desktop::ChannelHandle();
     }
 
-    // Nor does any service get the Console as its terminal, for the same reason one step removed:
-    // the Console draws through the Compositor, so a Compositor writing to it waits on its own
-    // executor, as it did when Skia warned on standard error. Any service's output goes to the
-    // debugWrite fallback instead, since services the Console needs cannot all be listed here.
-    if (name == kConsoleService && requester) {
+    // Services cannot use Terminal as their terminal: Terminal draws through the Compositor, so
+    // a Compositor writing to it would wait on its own executor. Any service's output uses the
+    // debugWrite fallback, keeping Terminal's dependencies independent of its stream service.
+    if (name == kTerminalService && requester) {
       if (const auto *asking = sessionById(requester); asking && asking->provided) {
         desktop::base::logDebug("%s, a service, asked for %s; it writes to the log instead.",
                                 asking->name.c_str(), name.c_str());
@@ -1368,7 +1366,7 @@ public:
       environment.emplace_back(entry.cStr());
     }
 
-    // The streams the caller chose, usually none: a process given no stream opens the console
+    // The streams the caller chose, usually none: a process given no stream opens the terminal
     // itself. Claimed here so every exit path closes them, since they are already in this process's
     // table and a failed launch must not leak them.
     Streams streams;
@@ -2114,7 +2112,7 @@ private:
   // cheaper than maintaining a map and avoids a second place that could remember a collected
   // session.
   //
-  // Only a session started as a service has a provider to open connections on. `Console` is both a
+  // Only a session started as a service has a provider to open connections on. `Terminal` is both a
   // declared service and an application, and a user-launched instance is not the declared one, so
   // matching it would return a session that cannot accept connections.
   Session *running(const std::string &program) {

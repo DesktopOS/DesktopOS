@@ -54,8 +54,8 @@ int fstatfs(int fd, struct statfs *buf) {
   return fromStatvfs(&room, buf);
 }
 
-// Sets both speeds. There is no serial line under the console (it is a Stream drawing glyphs into a
-// framebuffer), so this succeeds without effect, as tcsetattr() does beneath it.
+// Sets both speeds. There is no serial line under the terminal (it is a Stream drawing glyphs into
+// a framebuffer), so this succeeds without effect, as tcsetattr() does beneath it.
 int cfsetspeed(struct termios *termios, speed_t speed) {
   if (cfsetispeed(termios, speed))
     return -1;

@@ -8,5 +8,5 @@
 #pragma once
 
 // lib/portability.h includes this on anything that is not macOS or a BSD. There are no pseudo
-// terminals: the console is a Stream (services/console/console.capnp) and termios is fiction, so
+// terminals: the terminal is a Stream (services/terminal/terminal.capnp) and termios is fiction, so
 // no command this port builds opens one.

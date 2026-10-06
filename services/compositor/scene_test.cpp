@@ -861,7 +861,7 @@ int main() {
     checkValue("compositing nothing shows nothing", scene.composite().size(), 0);
   }
 
-  // One window filling the screen, as the console does.
+  // One window filling the screen, as the terminal does.
   {
     Picture screen(64, 32, kNothing);
     Picture red(64, 32, kRed);
@@ -1218,7 +1218,7 @@ int main() {
 
     // Setting the chrome state damages only the caption.
     desktop::compositor::Chrome chrome;
-    chrome.title = "Console";
+    chrome.title = "Terminal";
     chrome.active = true;
     scene.decorate(1, chrome);
 
@@ -1242,7 +1242,7 @@ int main() {
     scene.place(1, frame, content);
     scene.show(1, red.asBuffer(scale));
     desktop::compositor::Chrome chrome;
-    chrome.title = "Console";
+    chrome.title = "Terminal";
     scene.decorate(1, chrome);
     (void)scene.composite();
 
@@ -1328,7 +1328,7 @@ int main() {
     scene.show(1, red.asBuffer(kUnitScale));
 
     desktop::compositor::Chrome chrome;
-    chrome.title = "Console";
+    chrome.title = "Terminal";
     scene.decorate(1, chrome);
     (void)scene.composite();
 

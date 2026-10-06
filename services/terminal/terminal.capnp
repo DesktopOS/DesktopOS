@@ -2,8 +2,8 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# Byte-stream interface used by Console and redirected input/output.
-# Opening Console returns a Stream channel for that client.
+# Byte-stream interface used by Terminal and redirected input/output.
+# Opening Terminal returns a Stream channel for that client.
 
 interface Stream {
   # A message, either way, fits the kernel's 64 KiB channel message limit, so the C library writes
@@ -56,10 +56,10 @@ enum ReadEvent {
 
 # Terminal line-discipline settings. See services/terminal.md.
 struct TerminalMode {
-  # Whether the console edits a line before a reader sees it. False delivers a key at a time.
+  # Whether the terminal edits a line before a reader sees it. False delivers a key at a time.
   canonical @0 :Bool;
 
-  # Whether the console echoes typed input. Line editors draw their own line and turn this off.
+  # Whether the terminal echoes typed input. Line editors draw their own line and turn this off.
   echo @1 :Bool;
 
   # Enables Ctrl-C interrupt handling through the foreground controller or a read event.

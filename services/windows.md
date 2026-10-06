@@ -2,7 +2,7 @@
 
 The Compositor owns the display framebuffer. Clients render into shared pagesets
 and submit them through the [Window interface](compositor/window.capnp).
-The Console and [drawing demo](../apps/ui-demo/README.md) are clients; the test
+The Terminal and [drawing demo](../apps/ui-demo/README.md) are clients; the test
 suite also creates windows.
 
 | Component | Responsibility |
@@ -224,7 +224,7 @@ on rounding. Placement uses whole logical units; output pixels outside the
 rounded logical extent remain background.
 
 Clients report the scale they rendered at. When it differs from the output scale,
-the compositor resamples. The Console recreates its font faces at the configured
+the compositor resamples. The Terminal recreates its font faces at the configured
 scale while retaining mapped font files. Logical units provide density-independent
 layout; the configured scale does not itself measure a display's physical density.
 
@@ -314,7 +314,7 @@ of obsolete sizes, keeping displayed memory until it is replaced.
 
 Every acquired frame must be fully initialized. Its previous contents are
 unspecified. Damage describes differences from the last accepted image, not from
-whatever an acquired buffer used to contain. The Console maintains a private
+whatever an acquired buffer used to contain. The Terminal maintains a private
 image, copies it completely into each acquired frame, and submits its dirty rows.
 It captures pixels and damage without suspending; edits made during presentation
 remain pending for the next frame.
@@ -866,13 +866,13 @@ terminal/session API; creating another window alone does not create one.
 
 ## Validation
 
-On 2026-09-10, the Skia compositor, presentation, Console and demo tests passed with
+On 2026-09-10, the Skia compositor, presentation, Terminal and demo tests passed with
 `tools/run.py test aarch64 --headless` and the corresponding `x86_64` command,
 both with and without `--hardware`, at scales 240 and 180. Host buffer ownership,
 composition, frame, input-routing, font and drawing tests also passed. Target tests
 run the window service against controlled presentation completion to check pending
 commits, protected releases, repeated configuration changes and shutdown. The
-Console test compares edits made during presentation, scrolling and cursor
+Terminal test compares edits made during presentation, scrolling and cursor
 restoration against a full redraw at scales 120, 150, 180 and 240. Host tests
 compare scaled partial composition against full redraws with padded strides.
 The host composition tests also compare incremental effect damage against full redraws
@@ -929,7 +929,7 @@ Anything else drawn meanwhile, such as the cursor, is counted with them.
 ### Composition on the laptop
 
 `measureComposition` in the x86_64 test build on the HP EliteBook 745 G6 (Ryzen with Vega 8,
-1920x1080 at a scale of 240/120, the suite's window and the Console each 948x1028 side by
+1920x1080 at a scale of 240/120, the suite's window and the Terminal each 948x1028 side by
 side, graphics clock at the 200 MHz the SMU keeps for this load), from kept logs of
 2026-09-30: the CPU columns from a run before the GPU backend existed, and the GPU columns
 from the last run of the day. Medians:

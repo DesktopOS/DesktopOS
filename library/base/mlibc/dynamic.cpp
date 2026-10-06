@@ -52,7 +52,7 @@ const desktop::base::Modules *Modules;
 constexpr mlibc::RtldConfig kConfig{false, false, false};
 
 // Reports a failure and stops, for failures before the C library works. The debug port needs no
-// setup; the console is a program reached over a channel, which is not yet possible here.
+// setup; the terminal is a program reached over a channel, which is not yet possible here.
 [[noreturn]] void fail(const char *message) {
   size_t length = 0;
   while (message[length]) {

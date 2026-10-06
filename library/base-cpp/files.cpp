@@ -7,8 +7,8 @@
  **********************************************************/
 #include "sockets.h"
 
-#include <console.capnp.h>
-#include <console.rpc.h>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
 
 #include <abi-bits/errno.h>
 #include <abi-bits/fcntl.h>
@@ -485,28 +485,28 @@ private:
   // storage stack, which a program that never opens a file should not pay for.
   bool reach();
 
-  // Connects to the console on first use. Independent of reach(): a program that only prints never
-  // opens the namespace, and one that only reads files never opens the console.
-  bool reachConsole();
+  // Connects to the terminal on first use. Independent of reach(): a program that only prints never
+  // opens the namespace, and one that only reads files never opens the terminal.
+  bool reachTerminal();
 
-  // Where one of the standard descriptors writes: the stream this process was given, or the console
-  // if none.
+  // Where one of the standard descriptors writes: the stream this process was given, or the
+  // terminal if none.
   rpc::Stream::Client *streamFor(int descriptor);
 
   // The stream this process was given for a standard descriptor, without opening anything.
-  // isTerminal() uses it, so deciding how to buffer never opens a console.
+  // isTerminal() uses it, so deciding how to buffer never opens a terminal.
   rpc::Stream::Client *givenStreamFor(int descriptor);
 
   // The channel this process was created with for a standard descriptor; invalid if none was given.
   static ChannelHandle givenChannelFor(int descriptor);
 
-  // The transport behind what streamFor() resolved: the descriptor's own stream, or the console's.
+  // The transport behind what streamFor() resolved: the descriptor's own stream, or the terminal's.
   // Used to tell whether a failed call means the far end has gone.
   base::rpc::Client *transportFor(int stream);
 
   // Whether a standard descriptor is a terminal. A stream that does not implement the mode query is
   // not (like ENOTTY): a pipe answers false, and a test capture implements no mode. A descriptor
-  // with no given stream answers yes without opening anything, since it writes to the console or
+  // with no given stream answers yes without opening anything, since it writes to the terminal or
   // debug port, both terminals.
   bool isTerminal(int stream);
 
@@ -560,7 +560,7 @@ private:
   // queries on a file return ENOTTY.
   //
   // Programs asking for terminal modes or window size are asking about what they write to, so this
-  // resolves the console the way writing does. isTerminal() must not open it.
+  // resolves the terminal the way writing does. isTerminal() must not open it.
   rpc::Stream::Client *terminalFor(int descriptor) {
     auto stream = streamOf(descriptor);
     return (stream >= 0) ? streamFor(stream) : nullptr;
@@ -608,15 +608,15 @@ private:
   std::vector<Descriptor> descriptors_;
   std::string cwd_ = "/";
 
-  bool consoleReached_ = false;
-  std::unique_ptr<base::rpc::Client> consoleTransport_;
-  std::unique_ptr<rpc::Stream::Client> console_;
+  bool terminalReached_ = false;
+  std::unique_ptr<base::rpc::Client> terminalTransport_;
+  std::unique_ptr<rpc::Stream::Client> terminal_;
 
   // The standard descriptors, resolved on first use.
   //
   // `client` is what writes use and is not always owned: a descriptor given its own stream owns the
-  // two members below, while one that fell back to the console points at the shared console client.
-  // Resolving once avoids querying the service registry on every write.
+  // two members below, while one that fell back to the terminal points at the shared terminal
+  // client. Resolving once avoids querying the service registry on every write.
   struct Stream {
     bool reached = false;
     rpc::Stream::Client *client = nullptr;
@@ -902,9 +902,9 @@ SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
   return root.isValid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
 }
 
-// Finds the console's channel, needed before it can be written to.
-base::Task reachConsoleService(base::Executor &executor, ChannelHandle &found) {
-  auto opened = co_await base::openService(executor, "console");
+// Finds the terminal's channel, needed before it can be written to.
+base::Task reachTerminalService(base::Executor &executor, ChannelHandle &found) {
+  auto opened = co_await base::openService(executor, "terminal");
   if (opened.ok()) {
     found = opened.handles.service;
   }
@@ -922,11 +922,11 @@ bool streamGone(SystemCallError status, const base::rpc::Client &transport) {
          transport.finished();
 }
 
-// One write, a message rather than a memcpy: a console is not a file and has no pages. See
+// One write, a message rather than a memcpy: a terminal is not a file and has no pages. See
 // services/files.md.
-base::Task writeToConsole(base::Executor &executor, rpc::Stream::Client &console,
-                          const void *buffer, size_t count, long &written, int &error) {
-  auto request = console.writeRequest();
+base::Task writeToTerminal(base::Executor &executor, rpc::Stream::Client &terminal,
+                           const void *buffer, size_t count, long &written, int &error) {
+  auto request = terminal.writeRequest();
   request.setData(capnp::Data::Reader(static_cast<const kj::byte *>(buffer), count));
 
   auto sent = co_await request.send();
@@ -2043,7 +2043,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
 
   // A stream this process resolved is where its bytes go, and one that stops answering is a
   // terminal that has gone, not a reason to write elsewhere. Report it: falling back to the log
-  // would leave a program whose console was closed writing to the debug port indefinitely, as a
+  // would leave a program whose terminal was closed writing to the debug port indefinitely, as a
   // redraw loop would.
   //
   // A blocking write writes everything, in messages the channel can carry; a stream taking less of
@@ -2055,7 +2055,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       auto chunk = (count - done < kStreamChunk) ? count - done : kStreamChunk;
       long written = 0;
       int error = EIO;
-      executor_.spawn(writeToConsole(executor_, *client, from + done, chunk, written, error));
+      executor_.spawn(writeToTerminal(executor_, *client, from + done, chunk, written, error));
       executor_.run();
 
       if (error) {
@@ -2075,7 +2075,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     return 0;
   }
 
-  // The debug port, for programs that cannot reach a console at all: before the Device Manager has
+  // The debug port, for programs that cannot reach a terminal at all: before the Device Manager has
   // bound a display, or on a machine without one. The log is the wrong place for output, but better
   // than nothing.
   size_t written = 0;
@@ -2100,9 +2100,9 @@ ChannelHandle Files::givenChannelFor(int descriptor) {
 }
 
 // The stream this process was given for a standard descriptor, or null. A given stream taking
-// precedence over the console is what redirection is: the process's creator chose the channel.
+// precedence over the terminal is what redirection is: the process's creator chose the channel.
 //
-// A descriptor with no given stream is left unresolved rather than opening the console, so asking
+// A descriptor with no given stream is left unresolved rather than opening the terminal, so asking
 // whether it is a terminal costs nothing. See streamFor().
 rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   if ((descriptor < 0) || (descriptor >= kStandardStreams)) {
@@ -2132,11 +2132,11 @@ rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   return stream.client;
 }
 
-// Where bytes go: the stream this process was given, or the console if none. The console is opened
-// once however many descriptors use it.
+// Where bytes go: the stream this process was given, or the terminal if none. The terminal is
+// opened once however many descriptors use it.
 //
 // Used when writing, and when a program asks for modes or width. Not used by isTerminal(), which
-// answers from what the process already holds: opening the console starts the Console service and
+// answers from what the process already holds: opening the terminal starts the Terminal service and
 // puts a window on screen, and stdio asks every stream whether it is a terminal before flushing it
 // at exit.
 rpc::Stream::Client *Files::streamFor(int descriptor) {
@@ -2154,11 +2154,11 @@ rpc::Stream::Client *Files::streamFor(int descriptor) {
   }
 
   stream.reached = true;
-  if (!reachConsole()) {
+  if (!reachTerminal()) {
     return nullptr;
   }
 
-  stream.client = console_.get();
+  stream.client = terminal_.get();
   return stream.client;
 }
 
@@ -2168,32 +2168,32 @@ base::rpc::Client *Files::transportFor(int stream) {
   }
 
   auto &entry = streams_[stream];
-  return entry.transport ? entry.transport.get() : consoleTransport_.get();
+  return entry.transport ? entry.transport.get() : terminalTransport_.get();
 }
 
-bool Files::reachConsole() {
-  if (consoleReached_) {
-    return console_ != nullptr;
+bool Files::reachTerminal() {
+  if (terminalReached_) {
+    return terminal_ != nullptr;
   }
 
-  consoleReached_ = true;
+  terminalReached_ = true;
 
   if (!base::bootstrapChannel().isValid()) {
     return false;
   }
 
   ChannelHandle service;
-  executor_.spawn(reachConsoleService(executor_, service));
+  executor_.spawn(reachTerminalService(executor_, service));
   executor_.run();
 
   if (!service.isValid()) {
     return false;
   }
 
-  consoleTransport_ =
+  terminalTransport_ =
       std::make_unique<base::rpc::Client>(executor_, service, rpc::Stream::kInterfaceId);
-  console_ = std::make_unique<rpc::Stream::Client>(*consoleTransport_);
-  consoleTransport_->start();
+  terminal_ = std::make_unique<rpc::Stream::Client>(*terminalTransport_);
+  terminalTransport_->start();
   return true;
 }
 
@@ -2310,7 +2310,7 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     }
 
     // A stream rather than a file. stdio calls fstat on every stream to choose buffering, and a
-    // console reported as an empty regular file would get seeked. The entry is asked, not the
+    // terminal reported as an empty regular file would get seeked. The entry is asked, not the
     // number, so a descriptor redirected to a file reports the file, which is what isatty() reads.
     //
     // The stream reports whether it is a terminal, so a program reading from a pipe is not told it
@@ -3026,10 +3026,10 @@ bool Files::isTerminal(int stream) {
     return cached.terminal;
   }
 
-  // No stream was given, so this descriptor would write to the console, or the debug port if there
+  // No stream was given, so this descriptor would write to the terminal, or the debug port if there
   // is none; both are terminals, so answer without opening anything.
   //
-  // Opening the console would start a Console service and put a window on screen, and stdio asks
+  // Opening the terminal would start a Terminal service and put a window on screen, and stdio asks
   // this of every stream at exit to choose buffering before flushing, whether or not anything was
   // written.
   cached.terminal = !givenChannelFor(stream).isValid();

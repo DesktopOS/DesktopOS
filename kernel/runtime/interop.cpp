@@ -54,7 +54,7 @@ extern "C" int dl_iterate_phdr(int (*callback)(struct dl_phdr_info *info, size_t
  * passed), but all three symbols must exist.
  *
  * The stream is ignored, so stdout and stderr both go to the debug port. All kernel output goes
- * there; program output goes to a console, which is a program. See services/output.md.
+ * there; program output goes to a terminal, which is a program. See services/output.md.
  */
 extern "C" {
 
@@ -66,7 +66,7 @@ __llvm_libc_stdio_cookie __llvm_libc_stdin_cookie;
 __llvm_libc_stdio_cookie __llvm_libc_stdout_cookie;
 __llvm_libc_stdio_cookie __llvm_libc_stderr_cookie;
 
-// There is no console input. Reporting end-of-file makes scanf and friends return EOF instead of
+// There is no terminal input. Reporting end-of-file makes scanf and friends return EOF instead of
 // blocking forever.
 ssize_t __llvm_libc_stdio_read(void *, char *, size_t) { return 0; }
 

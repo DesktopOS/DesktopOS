@@ -38,7 +38,7 @@
 //
 // Nothing in this program may use printf. Its own output is logged through the same libbase
 // fallback its callers use before they can reach it, which writes to this program's own target, the
-// debug port. Printing would write to the console, which is a program that logs.
+// debug port. Printing would write to the terminal, which is a program that logs.
 namespace {
 
 constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;

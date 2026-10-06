@@ -263,7 +263,7 @@ public:
     }
 
     if (input_.empty()) {
-      // Kept pending, as the console keeps a read.
+      // Kept pending, as the terminal keeps a read.
       reading_.push_back(std::move(context));
       co_return;
     }

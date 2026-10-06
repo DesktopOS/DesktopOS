@@ -113,7 +113,7 @@ with CPU virtualization disabled.
 
 Host raster previews were inspected, and host tests verify clipping, padding,
 partial damage and RGB tolerance. Interactive QEMU resizing, pause/resume, close
-and Console feel remain manual checks.
+and Terminal feel remain manual checks.
 
 Skia performance work should
 profile the image-mask adapter and compare Skia's own text caching with the

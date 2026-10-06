@@ -42,7 +42,7 @@ On macOS only the allocator source uses the upstream macOS capacity query.
 libbase. It is installed on the system volume and is not needed in the boot
 archive. It exports Skia's annotated API; service protocols carry no Skia types.
 Skia is the selected general drawing dependency for the DesktopOS-owned native
-UI framework. The demo, Console and compositor use it. Applications built in this tree
+UI framework. The demo, Terminal and compositor use it. Applications built in this tree
 use the pinned headers and library together; the exported C++ API is not a stable
 system graphics ABI or a requirement for a later Chromium port.
 

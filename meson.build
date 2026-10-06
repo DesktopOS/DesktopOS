@@ -174,7 +174,7 @@ user_volume_identifier = 'desktopfs:' + data_volume_uuid
 
 # The initial screen size.
 #
-# Only QEMU's window uses it: the display driver reads the mode from the device, and the console
+# Only QEMU's window uses it: the display driver reads the mode from the device, and the terminal
 # lays out for whatever size it is given, so the resolution is decided here once and changes when
 # the window is resized. The test build is given the same values so it can check that the driver
 # reported what was requested rather than a built-in constant.
@@ -182,13 +182,13 @@ display_width = 2560
 display_height = 1920
 
 # Production starts the desktop shell; tests start TestSuite. The desktop shell passes this session
-# environment to applications and Console launches.
+# environment to applications and Terminal launches.
 initial_program = testing ? 'TestSuite' : 'Shell'
 initial_environment = testing ? [] : [
   'PATH=/Desktop/Apps',
   'HOME=/Home',
   'TMPDIR=/Home',
-  # xterm-256color rather than a name unique to this console. TERM names share one namespace with
+  # xterm-256color rather than a name unique to this terminal. TERM names share one namespace with
   # every other terminal, and a program seeing an unknown name has nothing to look up: CPython's
   # line editor keeps built-in capability tables keyed by name and falls back to `dumb`, refusing to
   # run. Using the name every terminal emulator uses declares xterm compatibility, which
@@ -255,10 +255,10 @@ endforeach
 # implementations of the boot archive format.
 boot_archive_source = files('common/boot_archive.cpp')
 
-# The console's terminal logic, and the two parts that are rules rather than device code: key
+# The terminal's input logic, and the two parts that are rules rather than device code: key
 # interpretation and escape sequence parsing. Also compiled into TestSuite, so both can be checked
 # without a keyboard or screen.
-console_input_source = files('services/console/input.cpp', 'services/console/escape.cpp')
+terminal_input_source = files('services/terminal/input.cpp', 'services/terminal/escape.cpp')
 
 # Window frame geometry, which the Compositor draws and TestSuite measures: the suite requests a
 # window and checks it received the screen minus exactly this frame. Compiled into both, like the
@@ -279,7 +279,7 @@ device_table_source = files('common/device_table.cpp')
 lz4_source = files('common/lz4.cpp')
 
 # The fonts the system draws with, installed at /Desktop/Fonts and opened there by library/font:
-# Noto Sans for the UI and Cascadia Code for the console, each regular and bold. Committed under
+# Noto Sans for the UI and Cascadia Code for the terminal, each regular and bold. Committed under
 # fonts/ rather than taken from a submodule; fonts/README.md explains why and records each font's
 # source.
 font_files = [
@@ -747,11 +747,11 @@ base_cpp_schemas = [
   'logger',
   'vfs',
   'filesystem',
-  'console',
+  'terminal',
   'stats',
   'power',
   # spawn.cpp starts programs through the Loader and serves the started program's streams through
-  # the console's Stream.
+  # the terminal's Stream.
   'loader',
   # sockets.cpp opens sockets through the network service.
   'network',
@@ -1395,7 +1395,7 @@ endforeach
 
 # Boot archive: Loader, libraries and services needed to mount the system volume,
 # plus Logger for bootstrap diagnostics. Later programs load from the volume.
-# Manifests are those of the archive's programs, plus the Console and Compositor;
+# Manifests are those of the archive's programs, plus the Terminal and Compositor;
 # the Device Manager reads other drivers' manifests off the volume at rescan.
 # ArchiveFs is excluded from this catalog.
 # Shared libraries are stored under their sonames in /Desktop/Libraries.
@@ -1418,7 +1418,7 @@ boot_service_programs = [
 ]
 boot_service_manifests = files(
   'services/logger/logger.json',
-  'services/console/console.json',
+  'services/terminal/terminal.json',
   'services/compositor/compositor.json',
   'services/devicemanager/devicemanager.json',
   'services/volumes/volumes.json',
@@ -1500,7 +1500,7 @@ endif
 # The archive's shared objects: the three every program links, and the three needed to mount the
 # system volume (the file system library FatFs and DesktopFs use, and the two the disk driver uses).
 # Nothing that runs before mounting draws, so libwindow.so is loaded from the volume along with the
-# Console and Compositor.
+# Terminal and Compositor.
 boot_libraries = {
   'libbase.so': base_shared_library[0],
   'libc++.so': cxx_shared_library[0],
@@ -2393,7 +2393,7 @@ else
     '-smp',
     '4',
     # A window, since there is a display: virtio-gpu-device below is the PC's device on this board's
-    # transport, and the console draws into the framebuffer its driver provides.
+    # transport. Terminal draws through the Compositor, which presents through the display driver.
     '-kernel',
     arm64_image.full_path(),
     # The boot archive, passed as a ramdisk. QEMU records its location in /chosen, which the kernel

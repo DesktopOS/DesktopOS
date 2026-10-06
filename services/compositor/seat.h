@@ -163,7 +163,7 @@ struct Placement {
 
 // One pointer, one keyboard, one focus.
 //
-// One per program, since there is one of each device and one screen, like the console's Input. It
+// One per program, since there is one of each device and one screen, like the terminal's Input. It
 // owns the cursor position: drivers report raw device data, and converting motion into a position
 // needs the screen size, which only this class knows.
 //

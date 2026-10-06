@@ -203,7 +203,7 @@ Rectangle Scene::footprint(const Window &window) const {
 
 void Scene::drawShadow(SkCanvas &canvas, const Rectangle &area, const Rectangle &what) {
   // A content-only redraw would cover every shadow pixel drawn inside the opaque surface.
-  // Skip the shadows entirely there, so typing in a floating Console does not redraw its shadow.
+  // Skip the shadows entirely there, so typing in a floating Terminal does not redraw its shadow.
   if (area.empty() || area.holds(what)) {
     return;
   }

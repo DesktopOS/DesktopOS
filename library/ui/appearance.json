@@ -143,8 +143,8 @@
         },
         "monospace": {
           "type": "object",
-          "title": "Console text",
-          "description": "The fixed-width font the Console draws its cells in. A larger size gives fewer columns and rows in the same window.",
+          "title": "Terminal text",
+          "description": "The fixed-width font the Terminal draws its cells in. A larger size gives fewer columns and rows in the same window.",
           "additionalProperties": false,
           "properties": {
             "family": {"type": "string", "minLength": 1, "default": "Cascadia Code", "title": "Family", "description": "An installed family: its files are named without spaces, such as CascadiaCode-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Cascadia Code."},

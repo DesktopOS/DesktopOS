@@ -12,7 +12,7 @@ interface Loader {
   # absolute paths use VFS. Bootstrap launches use the archive until the catalog is active.
   # Returns kNotFound for absent apps and kBadFormat for unsupported images.
   # The returned handle permits observation and control; duplicate with fewer rights to delegate.
-  # Optional Stream channels supply stdin/stdout/stderr; absent streams use the default console.
+  # Optional Stream channels supply stdin/stdout/stderr; absent streams use the default terminal.
   # Channels are transferred, so duplicate first if the caller needs to retain a handle.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
@@ -71,7 +71,7 @@ interface Loader {
 # Which programs a stop applies to.
 #
 # A session that provides a service is a service; everything else is an app, the same distinction
-# the Loader uses to decide what can be opened by name. `Console` is both a declared service and an
+# the Loader uses to decide what can be opened by name. `Terminal` is both a declared service and an
 # application: a user-launched instance provides nothing and counts as an app, while the declared
 # one is a service.
 enum ProgramScope {

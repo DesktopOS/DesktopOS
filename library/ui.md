@@ -6,9 +6,8 @@ Skia supplies drawing. The compositor uses GPU rendering where supported, while 
 draw on the CPU. The initial [declarative controls](ui/README.md) and
 [Settings app](../apps/settings/README.md) are implemented.
 
-Presentation leases, the Console migration and the resizable drawing demo are
-implemented. The demo and Console use the pinned CPU Skia port; the compositor selects
-CPU or Vulkan Graphite through the same scene drawing boundary. See
+The demo and Terminal use presentation leases and the pinned CPU Skia port; the
+compositor selects CPU or Vulkan Graphite through the same scene drawing boundary. See
 [composition backends and effects](../services/windows.md#backends).
 [Drawing support](drawing/README.md) connects Skia to font resources and surfaces.
 See the [Electron proposal](../ports/electron/README.md) for the broader OS gaps.
@@ -71,7 +70,7 @@ contracts rather than adding a separate display path for each toolkit.
 Some existing limits affect the first native framework:
 
 - [Window](../user-include/window/window.h) now provides acquired frame leases and
-  paced multi-buffer commits. The Console copies its private image into each frame
+  paced multi-buffer commits. The Terminal copies its private image into each frame
   so partial damage does not depend on reused-buffer contents. See the
   [presentation contract](../services/windows.md#client-frames). Device flush
   completion supplies no physical vblank guarantee. The
@@ -104,7 +103,7 @@ renderer-independent. The project owns UI policy and platform integration while
 maintaining a pinned Skia port.
 
 The [CPU port](../ports/skia/README.md) and
-[drawing demo](../apps/ui-demo/README.md) implement the current path. The Console
+[drawing demo](../apps/ui-demo/README.md) implement the current path. The Terminal
 uses a private Skia raster surface; the compositor draws chrome and
 composes client images with Skia. Skia provides drawing primitives, not buttons,
 layout, bindings or a complete text editor.
@@ -189,7 +188,7 @@ be a separate application framework, not support for existing Electron apps.
 ## Remaining work and evidence
 
 The [drawing demo](../apps/ui-demo/README.md) exercises safe frame leases,
-resizing, clipping and paced updates through Skia. The Console and compositor
+resizing, clipping and paced updates through Skia. The Terminal and compositor
 use the same drawing engine. Settings exercises schema-generated declarative controls
 and persists edits through the settings registry.
 Text composition, richer layout, an accessibility service and GPU drawing inside clients

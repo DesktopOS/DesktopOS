@@ -44,7 +44,7 @@ CORE = [
 ]
 
 # The line editor, a separate module (zsh/zle) loaded by name the first time the shell reads a line.
-# Its keymap receives the console's Delete binding; the other sources are unmodified upstream.
+# Its keymap receives the terminal's Delete binding; the other sources are unmodified upstream.
 # This also generates the four lists Src/Zle/zle.mdd builds with sed and the module header
 # mkmakemod.sh writes.
 ZLE = [
@@ -601,7 +601,7 @@ def patched_zle_keymap(source: str) -> str:
     if marker not in source:
         raise RuntimeError("zsh zle_keymap.c no longer has the Delete binding insertion point")
     binding = (
-        "    /* The console sends CSI 3 ~ for Delete in raw mode. */\n"
+        "    /* The terminal sends CSI 3 ~ for Delete in raw mode. */\n"
         r'    bindkey(emap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
         r'    bindkey(vmap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n"
         r'    bindkey(amap, "\33[3~", refthingy(t_deletechar), NULL);' + "\n\n"

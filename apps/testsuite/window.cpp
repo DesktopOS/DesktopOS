@@ -1,5 +1,5 @@
 #include "../../services/compositor/window-service.h"
-#include "../../services/console/screen.h"
+#include "../../services/terminal/screen.h"
 #include "../settings/application.h"
 #include "../shell/model.h"
 #include "../ui-demo/application.h"
@@ -476,13 +476,13 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
   }
   test.executor.stop();
 }
-base::Task consoleTests(Harness &test) {
+base::Task terminalTests(Harness &test) {
   test.service.reconfigure(120, 80, 120);
   test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
-             "attach Console window");
-  console::Screen screen;
+             "attach Terminal window");
+  terminal::Screen screen;
   test.check(screen.attach(test.window, ui::Appearance{}.monospace),
-             "allocate Console backing image");
+             "allocate Terminal backing image");
   if (!screen.valid()) {
     test.executor.stop();
     co_return;
@@ -491,7 +491,7 @@ base::Task consoleTests(Harness &test) {
   screen.put('A');
   auto showing = screen.show();
   co_await test.submitted;
-  console::Escape escape(screen);
+  terminal::Escape escape(screen);
   auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
   write("\33]2;during presentation\7");
   screen.put('B');
@@ -502,35 +502,35 @@ base::Task consoleTests(Harness &test) {
   co_await test.submitted;
   test.hold = false;
   test.present();
-  test.check(co_await showing, "drain Console updates made during presentation");
+  test.check(co_await showing, "drain Terminal updates made during presentation");
   test.check(test.service.title() == "during presentation",
-             "Console carries titles received during a content commit");
+             "Terminal carries titles received during a content commit");
   auto delayed = test.pixels;
   test.check(first != delayed, "pending text and cursor edits reach a later frame");
-  test.check(screen.resize(), "rebuild Console reference from retained cells");
-  test.check(co_await screen.show(), "present complete Console reference");
-  test.check(test.pixels == delayed, "incremental Console output matches complete redraw");
+  test.check(screen.resize(), "rebuild Terminal reference from retained cells");
+  test.check(co_await screen.show(), "present complete Terminal reference");
+  test.check(test.pixels == delayed, "incremental Terminal output matches complete redraw");
 
   auto redecorations = test.redecorations;
   test.hold = true;
   write("\33]0;first\7\33]2;latest\33\\");
   test.check(co_await screen.show() && test.service.title() == "latest" &&
                  test.redecorations == redecorations + 1 && test.pixels == delayed,
-             "title-only output coalesces updates and preserves Console content");
+             "title-only output coalesces updates and preserves Terminal content");
   write("\33]2;\7");
   test.check(co_await screen.show() && test.service.title().empty(),
-             "title-only empty OSC clears the Console caption");
+             "title-only empty OSC clears the Terminal caption");
   test.hold = false;
 
-  screen.eraseDisplay(console::Erase::kAll);
+  screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("\33[38;5;226m┌─┐\33[0m\n→44°F");
-  test.check(co_await screen.show(), "present UTF-8 Console cells");
+  test.check(co_await screen.show(), "present UTF-8 Terminal cells");
   auto unicode = test.pixels;
   test.check(screen.resize() && co_await screen.showCursor(),
-             "rebuild Console image from retained Unicode cells");
-  test.check(test.pixels == unicode, "Unicode cells survive Console image reallocation");
-  screen.eraseDisplay(console::Erase::kAll);
+             "rebuild Terminal image from retained Unicode cells");
+  test.check(test.pixels == unicode, "Unicode cells survive Terminal image reallocation");
+  screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   screen.setForeground({255, 255, 0});
   for (char32_t character : std::u32string_view(U"┌─┐")) {
@@ -542,12 +542,12 @@ base::Task consoleTests(Harness &test) {
     screen.put(character);
   }
   test.check(co_await screen.show() && test.pixels == unicode,
-             "UTF-8 Console output matches Unicode glyph drawing and cell positions");
+             "UTF-8 Terminal output matches Unicode glyph drawing and cell positions");
 
-  screen.eraseDisplay(console::Erase::kAll);
+  screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("HHH");
-  test.check(co_await screen.show(), "present regular Console reference");
+  test.check(co_await screen.show(), "present regular Terminal reference");
   auto regular = test.pixels;
   auto weightColumns = screen.columns();
   auto weightRows = screen.rows();
@@ -557,7 +557,7 @@ base::Task consoleTests(Harness &test) {
              "SGR bold changes glyph coverage without changing the grid");
   auto bold = test.pixels;
   test.check(screen.resize() && co_await screen.showCursor() && test.pixels == bold,
-             "retained bold cells survive Console image reallocation");
+             "retained bold cells survive Terminal image reallocation");
   write("\rHHH");
   test.check(co_await screen.show() && test.pixels == regular,
              "SGR normal intensity restores regular glyph coverage");
@@ -566,8 +566,8 @@ base::Task consoleTests(Harness &test) {
              "SGR reset preserves the weight of cells already written");
   auto boldFont = ui::Appearance{}.monospace;
   boldFont.bold = true;
-  console::Screen boldReference;
-  test.check(boldReference.attach(test.window, boldFont), "open configured bold Console font");
+  terminal::Screen boldReference;
+  test.check(boldReference.attach(test.window, boldFont), "open configured bold Terminal font");
   for (char32_t character : std::u32string_view(U"HHH")) {
     boldReference.put(character);
   }
@@ -575,45 +575,45 @@ base::Task consoleTests(Harness &test) {
              "SGR bold uses the installed bold font's glyphs");
   // The proportional reference family has wider maximum advances, so changing to it narrows the
   // grid. Keep the text and cursor inside the dimensions of both fonts.
-  screen.eraseDisplay(console::Erase::kAll);
+  screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("\33[1mH\33[0m");
   test.check(co_await screen.show(), "present a bold cell before changing font family");
   auto retainedBold = test.pixels;
   test.check(screen.restyle(ui::Font{"Noto Sans", 12, false}) && co_await screen.showCursor(),
-             "restyle both Console weights to another installed family");
+             "restyle both Terminal weights to another installed family");
   test.check(screen.restyle(ui::Appearance{}.monospace) && co_await screen.showCursor() &&
                  test.pixels == retainedBold,
              "restyling restores retained cells and their bold weight");
 
-  // A larger console font makes larger cells, so fewer of them fit the same window.
+  // A larger terminal font makes larger cells, so fewer of them fit the same window.
   auto columns = screen.columns();
   auto larger = ui::Appearance{}.monospace;
   larger.size *= 2;
   test.check(screen.restyle(larger) && screen.columns() < columns,
-             "a larger console font lays out fewer columns");
+             "a larger terminal font lays out fewer columns");
   test.check(screen.restyle(ui::Appearance{}.monospace) && screen.columns() == columns,
              "and the default font lays them out again");
   for (uint32_t scale : {120u, 150u, 180u, 240u}) {
     test.service.reconfigure(127, 95, scale);
-    test.check(co_await test.window.reconfigured(), "receive Console scale change");
-    test.check(screen.resize(), "resize Skia Console image");
-    screen.eraseDisplay(console::Erase::kAll);
+    test.check(co_await test.window.reconfigured(), "receive Terminal scale change");
+    test.check(screen.resize(), "resize Skia Terminal image");
+    screen.eraseDisplay(terminal::Erase::kAll);
     screen.moveTo(0, 0);
     for (uint32_t row = 0; row < screen.rows() + 2; ++row) {
       screen.put(static_cast<char>('A' + row));
       screen.put('\n');
     }
     screen.put('Z');
-    test.check(co_await screen.show(), "present scrolled Console");
+    test.check(co_await screen.show(), "present scrolled Terminal");
     auto scrolled = test.pixels;
     screen.moveTo(0, 0);
-    test.check(co_await screen.showCursor(), "move inverted Console cursor");
+    test.check(co_await screen.showCursor(), "move inverted Terminal cursor");
     screen.moveTo(screen.rows() - 1, 1);
-    test.check(co_await screen.showCursor(), "restore inverted Console cursor");
+    test.check(co_await screen.showCursor(), "restore inverted Terminal cursor");
     test.check(test.pixels == scrolled, "cursor inversion is reversible");
-    test.check(screen.resize(), "rebuild scrolled Console from cells");
-    test.check(co_await screen.show(), "present rebuilt Console");
+    test.check(screen.resize(), "rebuild scrolled Terminal from cells");
+    test.check(co_await screen.show(), "present rebuilt Terminal");
     test.check(test.pixels == scrolled, "Skia scrolling matches complete cell redraw");
 
     // Scrolling moves the pixels of rows painted in an earlier frame rather than painting them
@@ -627,17 +627,18 @@ base::Task consoleTests(Harness &test) {
     }
     test.check(co_await screen.showCursor(), "present lines scrolled over painted ones");
     auto moved = test.pixels;
-    test.check(screen.resize() && co_await screen.showCursor(), "rebuild moved Console from cells");
+    test.check(screen.resize() && co_await screen.showCursor(),
+               "rebuild moved Terminal from cells");
     test.check(test.pixels == moved, "moved rows match complete cell redraw");
   }
   test.executor.stop();
 }
 
-base::Task consoleScrollbackTests(Harness &test) {
+base::Task terminalScrollbackTests(Harness &test) {
   test.service.reconfigure(120, 80, 120);
   test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
              "attach scrollback test window");
-  console::Screen screen, reference;
+  terminal::Screen screen, reference;
   test.check(screen.attach(test.window, ui::Appearance{}.monospace) &&
                  reference.attach(test.window, ui::Appearance{}.monospace),
              "allocate scrollback and reference grids");
@@ -668,9 +669,9 @@ base::Task consoleScrollbackTests(Harness &test) {
   test.check(screen.textWidth() + window::pixelsFor(static_cast<uint32_t>(ui::ScrollBar::kWidth),
                                                     test.window.configuration().scale) ==
                  screen.width(),
-             "Console reserves a scaled scrollbar gutter");
+             "Terminal reserves a scaled scrollbar gutter");
 
-  auto row = [](console::Screen &target, uint32_t index) {
+  auto row = [](terminal::Screen &target, uint32_t index) {
     target.setForeground({0x90, static_cast<uint8_t>(index), 0xe0});
     target.setBackground({static_cast<uint8_t>(index), 0x20, 0x40});
     target.setBold(index % 2 == 0);
@@ -682,7 +683,7 @@ base::Task consoleScrollbackTests(Harness &test) {
     target.setBold(false);
   };
   auto expected = [&](uint32_t first) {
-    reference.eraseDisplay(console::Erase::kAll);
+    reference.eraseDisplay(terminal::Erase::kAll);
     for (uint32_t y = 0; y < reference.rows(); ++y) {
       reference.moveTo(y, 0);
       row(reference, first + y);
@@ -720,7 +721,7 @@ base::Task consoleScrollbackTests(Harness &test) {
   test.check(screen.resize() && co_await screen.show() && sameText(test.pixels, history),
              "reallocating the image preserves the historical view");
 
-  screen.scrollView(-static_cast<int64_t>(console::Screen::kMaximumScrollback));
+  screen.scrollView(-static_cast<int64_t>(terminal::Screen::kMaximumScrollback));
   test.check(screen.viewOffset() == 0 && co_await screen.show() && test.pixels != live,
              "returning to the live grid shows output received while browsing");
   live = test.pixels;
@@ -796,21 +797,21 @@ base::Task consoleScrollbackTests(Harness &test) {
              "resized history paints the retained cells");
 
   // Exceed the bound while browsing, then compare the oldest retained rows with a fresh drawing.
-  for (uint32_t count = 0; count < console::Screen::kMaximumScrollback; ++count, ++next) {
+  for (uint32_t count = 0; count < terminal::Screen::kMaximumScrollback; ++count, ++next) {
     row(screen, next);
     screen.put('\n');
   }
-  test.check(screen.scrollbackRows() == console::Screen::kMaximumScrollback,
+  test.check(screen.scrollbackRows() == terminal::Screen::kMaximumScrollback,
              "scrollback discards rows beyond its bound");
   screen.scrollView(INT64_MAX);
-  expected(next - (screen.rows() - 1) - console::Screen::kMaximumScrollback);
+  expected(next - (screen.rows() - 1) - terminal::Screen::kMaximumScrollback);
   test.check(co_await reference.flush(), "paint bounded history reference");
   history = test.pixels;
   test.check(co_await screen.show() && sameText(test.pixels, history),
              "the oldest view contains the oldest retained rows");
   row(screen, next++);
   screen.put('\n');
-  expected(next - (screen.rows() - 1) - console::Screen::kMaximumScrollback);
+  expected(next - (screen.rows() - 1) - terminal::Screen::kMaximumScrollback);
   test.check(co_await reference.flush(), "paint expired history reference");
   history = test.pixels;
   test.check(co_await screen.show() && sameText(test.pixels, history),
@@ -1137,7 +1138,7 @@ int testWindowPresentation() {
   }
   {
     Harness test;
-    test.executor.spawn(consoleTests(test));
+    test.executor.spawn(terminalTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();
@@ -1146,7 +1147,7 @@ int testWindowPresentation() {
   }
   {
     Harness test;
-    test.executor.spawn(consoleScrollbackTests(test));
+    test.executor.spawn(terminalScrollbackTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();
@@ -1199,7 +1200,7 @@ int testWindowPresentation() {
   }
   {
     const char *arguments[] = {
-        "Console", "/Desktop/Apps/zsh", "-f", "-c",
+        "Terminal", "/Desktop/Apps/zsh", "-f", "-c",
         "[[ $HOME == /Home && $PWD == /Home && $PATH == /Desktop/Apps && "
         "$TERM == xterm-256color && $COLORTERM == truecolor && $DESKTOP_LAUNCH_TEST == inherited "
         "&& -t 0 && -t 1 && -t 2 ]] || exit 17"};
@@ -1207,7 +1208,7 @@ int testWindowPresentation() {
                                  "PATH=/Desktop/Apps",  "TERM=xterm-256color",
                                  "COLORTERM=truecolor", "DESKTOP_LAUNCH_TEST=inherited"};
     base::SpawnRequest request;
-    request.name = "Console";
+    request.name = "Terminal";
     request.arguments = arguments;
     request.argumentCount = 5;
     request.environment = environment;
@@ -1216,7 +1217,7 @@ int testWindowPresentation() {
     int status = -1;
     if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
         status) {
-      base::logError("Console did not preserve the child environment and terminal streams.");
+      base::logError("Terminal did not preserve the child environment and terminal streams.");
       ++failures;
     }
   }

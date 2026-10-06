@@ -5,7 +5,7 @@
 #include <cstring>
 #include <ui/paint.h>
 
-namespace desktop::console {
+namespace desktop::terminal {
 const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
   auto index = history_.size() - viewOffset_ + row;
   if (index < history_.size()) {
@@ -412,47 +412,47 @@ void Screen::moveToColumn(unsigned column) {
   x_ = (column >= columns_) ? columns_ - 1 : column;
 }
 
-void Screen::eraseLine(desktop::console::Erase what) {
+void Screen::eraseLine(desktop::terminal::Erase what) {
   lift();
   pending_ = false;
 
   switch (what) {
-  case desktop::console::Erase::kToEnd:
+  case desktop::terminal::Erase::kToEnd:
     blank(y_, x_, columns_);
     return;
-  case desktop::console::Erase::kToStart:
+  case desktop::terminal::Erase::kToStart:
     blank(y_, 0, x_ + 1);
     return;
-  case desktop::console::Erase::kAll:
+  case desktop::terminal::Erase::kAll:
     blank(y_, 0, columns_);
     return;
   }
 }
 
-void Screen::eraseDisplay(desktop::console::Erase what) {
+void Screen::eraseDisplay(desktop::terminal::Erase what) {
   lift();
   pending_ = false;
 
   switch (what) {
-  case desktop::console::Erase::kToEnd:
+  case desktop::terminal::Erase::kToEnd:
     blank(y_, x_, columns_);
     blankRows(y_ + 1, rows_ - y_ - 1);
     return;
 
-  case desktop::console::Erase::kToStart:
+  case desktop::terminal::Erase::kToStart:
     blankRows(0, y_);
     blank(y_, 0, x_ + 1);
     return;
 
-  case desktop::console::Erase::kAll:
+  case desktop::terminal::Erase::kAll:
     blankRows(0, rows_);
     return;
   }
 }
 
-void Screen::setForeground(desktop::console::Color color) { foreground_ = pixelFor(color); }
+void Screen::setForeground(desktop::terminal::Color color) { foreground_ = pixelFor(color); }
 
-void Screen::setBackground(desktop::console::Color color) { background_ = pixelFor(color); }
+void Screen::setBackground(desktop::terminal::Color color) { background_ = pixelFor(color); }
 
 void Screen::resetForeground() { foreground_ = kDefaultForeground; }
 
@@ -776,7 +776,7 @@ bool Screen::openFonts(const desktop::ui::Font &font, bool fallback) {
   if (family.file() != baseFile) {
     bold = desktop::font::Font::open(family.file());
     if (!bold) {
-      desktop::base::logWarning("Could not open %s; console bold uses %s.", family.file().c_str(),
+      desktop::base::logWarning("Could not open %s; terminal bold uses %s.", family.file().c_str(),
                                 baseFile.c_str());
     }
   }
@@ -794,7 +794,7 @@ bool Screen::attach(desktop::window::Window &window, const desktop::ui::Font &fo
   window_ = &window;
   fontSize_ = font.size;
   if (!openFonts(font, true)) {
-    desktop::base::logError("Could not open the console font %s.", font.file().c_str());
+    desktop::base::logError("Could not open the terminal font %s.", font.file().c_str());
     return false;
   }
   return resize();
@@ -809,4 +809,4 @@ bool Screen::restyle(const desktop::ui::Font &font) {
   return resize();
 }
 
-} // namespace desktop::console
+} // namespace desktop::terminal

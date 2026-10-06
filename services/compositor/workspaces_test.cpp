@@ -288,7 +288,7 @@ int main() {
   // Application names and paths match as filesystem names do, including while windows are open
   // and when saving the focused window's place.
   for (const auto &[name, variant] : std::vector<std::pair<std::string, std::string>>{
-           {"Console", "console"}, {"/User/Tools/Console", "/user/tools/console"}}) {
+           {"Terminal", "terminal"}, {"/User/Tools/Terminal", "/user/tools/terminal"}}) {
     Workspaces workspaces;
     workspaces.resize(1000, 800);
     auto &here = workspaces.shown();
@@ -344,7 +344,7 @@ int main() {
     Workspaces workspaces;
     workspaces.resize(1000, 800);
     Rectangle middle{250, 200, 500, 400};
-    workspaces.open(1, "Console", 0, middle);
+    workspaces.open(1, "Terminal", 0, middle);
     workspaces.open(2, "Editor", 1, middle);
     workspaces.shown().layout.split(2, desktop::compositor::Side::kRight);
     auto left = workspaces.shown().layout.stack(1);
@@ -353,9 +353,10 @@ int main() {
     saved.find("workspaces")
         ->asArray()[0]
         .set("remembered",
-             Value(Value::Object{{"Console", Value(Value::Object{{"stack", Value(left)}})},
-                                 {"console", Value(Value::Object{{"stack", Value(right)}})}}));
-    saved.set("floats", Value(Value::Object{{"Console", Value(true)}, {"console", Value(false)}}));
+             Value(Value::Object{{"Terminal", Value(Value::Object{{"stack", Value(left)}})},
+                                 {"terminal", Value(Value::Object{{"stack", Value(right)}})}}));
+    saved.set("floats",
+              Value(Value::Object{{"Terminal", Value(true)}, {"terminal", Value(false)}}));
 
     std::string text;
     desktop::settings::Diagnostic error;
@@ -369,11 +370,11 @@ int main() {
     check("a file with case variants restores", restored.restore(parsed, why));
     check("the last placement replaces the earlier one",
           restored.shown().remembered.size() == 1 &&
-              restored.shown().remembered.find("CONSOLE")->second.stack == right);
+              restored.shown().remembered.find("TERMINAL")->second.stack == right);
     check("the stack only the earlier variant kept is released",
           restored.shown().layout.stacks() == std::vector<uint32_t>{right});
     check("the last float choice applies to any spelling",
-          restored.open(3, "CONSOLE", 0, middle) == Workspaces::Opened::kTiled &&
+          restored.open(3, "TERMINAL", 0, middle) == Workspaces::Opened::kTiled &&
               restored.shown().layout.stack(3) == right);
     auto merged = restored.save();
     check("the next save contains one placement and one float choice",
@@ -384,7 +385,7 @@ int main() {
     again.resize(1000, 800);
     check("the merged document restores", again.restore(merged, why));
     check("and still matches another spelling",
-          again.open(4, "cOnSoLe", 0, middle) == Workspaces::Opened::kTiled &&
+          again.open(4, "tErMiNaL", 0, middle) == Workspaces::Opened::kTiled &&
               again.shown().layout.stack(4) == right);
   }
 

@@ -2,14 +2,14 @@
 
 Services and drivers use `logInfo`, `logError` and the other logging functions.
 Applications use standard output and standard error for results intended for their
-caller. Keeping service diagnostics independent of the Console avoids dependency
+caller. Keeping service diagnostics independent of the Terminal avoids dependency
 cycles while the display and terminal services start.
 
 ```text
 kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=<path>)
                                                                                 \--> logview stdout
 service/driver logs --> Logger -------------> debug port
-application stdout --> descriptor --> Stream --> Console window --> Compositor --> Display
+application stdout --> descriptor --> Stream --> Terminal window --> Compositor --> Display
 ```
 
 ## Logs
@@ -99,22 +99,22 @@ QEMU's `Data.img`.
 
 ## Standard streams
 
-[Stream](console/console.capnp) provides byte input/output, terminal modes,
+[Stream](terminal/terminal.capnp) provides byte input/output, terminal modes,
 readiness and foreground control. Descriptors 0, 1 and 2 are ordinary entries in
 `library/base-cpp/files.cpp`; `dup2` can replace them with files or other streams.
 Streams reject seeking with `ESPIPE`, and a stream the process was given is asked
 whether it is a terminal with `Stream.mode`.
 
 The Loader passes initial stream channels through the auxiliary vector. A program
-without supplied streams connects to the default Console, on the first read, write
+without supplied streams connects to the default Terminal, on the first read, write
 or terminal request. Launchers can forward existing channels or serve redirected
 descriptors as streams to their children. See the
 [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
 
-A stream whose far end has gone (closing a Console window ends that Console) is a
+A stream whose far end has gone (closing a Terminal window ends that Terminal) is a
 hangup, reported in ways a program can act on:
 
-- A write fails with `EIO`. The debug port is the fallback for a console that
+- A write fails with `EIO`. The debug port is the fallback for a terminal that
   was never reachable, not for one that went away, so output is not diverted to
   the log.
 - A read reports end of input rather than an error, since a reader told `EIO`
@@ -134,25 +134,25 @@ with `kCanceled`.
 
 Whether a descriptor is a terminal is answered without opening anything: a
 descriptor with a supplied stream asks that stream, and one without reports a
-terminal, since it would write to the Console or the `debugWrite` fallback,
+terminal, since it would write to the Terminal or the `debugWrite` fallback,
 both of which are terminals. stdio asks this of every stream at exit to choose a
 buffering mode before flushing, whether or not anything was written, so otherwise
-a program with no output would start the Console service and a window as it
+a program with no output would start the Terminal service and a window as it
 exited.
 
 The Loader refuses to open a service for the program that provides it, so the
-Console never becomes its own terminal. It also refuses the Console to every other
+Terminal never becomes its own terminal. It also refuses the Terminal to every other
 program started as a service, so a service's output always uses the `debugWrite`
 fallback. Both prevent a service from waiting on itself. The C library asks whether
 standard output is a terminal before flushing it at exit, and a service cannot answer
 a request from its own executor while that executor is blocked on the request. The
-Console draws through the Compositor, so the Compositor writing to the Console is
-the same cycle one step removed. Skia's warnings on standard error made it happen.
+Terminal draws through the Compositor, so the Compositor writing to the Terminal is
+the same cycle one step removed, including warnings from drawing libraries.
 The Logger avoids logging to itself for the same reason.
 
 ## Display path
 
-The Console renders text into a window. The Compositor owns the display framebuffer
+The Terminal renders text into a window. The Compositor owns the display framebuffer
 and combines window buffers, decorations and the cursor into it. The VirtioGpu
 driver exposes [Display](../drivers/display.capnp): mode information, a shared
 framebuffer pageset, damage flushes and a mode-generation watch.
@@ -162,8 +162,9 @@ required to update scanout. VirtioGpu supports modern MMIO and PCI transports an
 uses scatter-allocated backing for its framebuffer, separate from its command pool.
 
 See [terminal.md](terminal.md) for input and escape sequences, and
-[windows.md](windows.md) for buffer ownership and presentation. There is one
-Console and no pty service.
+[windows.md](windows.md) for buffer ownership and presentation, and
+[Terminal launches](../apps/shell/README.md#terminal-launches) for independent
+windows. The `terminal` service supplies the shared fallback; there is no pty service.
 
 ## The kernel console
 

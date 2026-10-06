@@ -16,8 +16,6 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/spawn.h>
-#include <console.capnp.h>
-#include <console.rpc.h>
 #include <errno.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
@@ -27,6 +25,8 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
 #include <thread>
 #include <unistd.h>
 #include <vector>
@@ -205,7 +205,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request,
     environment.set(index, request.environment[index]);
   }
 
-  // Absent means the child opens the console itself, which is what -1 requested.
+  // Absent means the child opens the terminal itself, which is what -1 requested.
   if (streams[0].isValid()) {
     message.handles.standardIn = base::ChannelRef(streams[0]);
   }

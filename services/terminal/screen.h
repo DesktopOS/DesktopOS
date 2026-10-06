@@ -9,19 +9,19 @@
 #include <vector>
 #include <window/window.h>
 
-namespace desktop::console {
+namespace desktop::terminal {
 // Keeps the terminal grid as cells and paints them into a private image using the configured font
 // and scale. Glyph output only changes cells; the image catches up once per frame, in flush(), so
 // output arriving faster than the display refreshes costs one paint of the rows it changed rather
 // than one per character or scrolled line. The final row and column also paint and damage the
 // unused strips beyond the grid up to the reserved scrollbar gutter.
-class Screen : public desktop::console::Surface {
-  // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
+class Screen : public desktop::terminal::Surface {
+  // Default light gray text on a black background. Little-endian 0xXXRRGGBB, as
   // drivers/display.capnp says.
   static constexpr uint32_t kDefaultForeground = 0x00c8c8c8;
   static constexpr uint32_t kDefaultBackground = 0x00000000;
 
-  // One tab stop. Eight columns, which is what everything that has ever printed a tab assumed.
+  // Tab stops are eight columns apart.
   static constexpr uint32_t kTabWidth = 8;
 
   // Retained cells preserve text across image reallocation.
@@ -49,10 +49,10 @@ public:
   void moveBy(int columns, int rows) override;
   void moveTo(unsigned row, unsigned column) override;
   void moveToColumn(unsigned column) override;
-  void eraseLine(desktop::console::Erase what) override;
-  void eraseDisplay(desktop::console::Erase what) override;
-  void setForeground(desktop::console::Color color) override;
-  void setBackground(desktop::console::Color color) override;
+  void eraseLine(desktop::terminal::Erase what) override;
+  void eraseDisplay(desktop::terminal::Erase what) override;
+  void setForeground(desktop::terminal::Color color) override;
+  void setBackground(desktop::terminal::Color color) override;
   void resetForeground() override;
   void resetBackground() override;
   void setBold(bool bold) override;
@@ -154,7 +154,7 @@ private:
   void lift();
   void place();
 
-  static uint32_t pixelFor(desktop::console::Color color) {
+  static uint32_t pixelFor(desktop::terminal::Color color) {
     return static_cast<uint32_t>(color.red) << 16 | static_cast<uint32_t>(color.green) << 8 |
            color.blue;
   }
@@ -242,4 +242,4 @@ private:
   uint32_t cursorY_ = 0;
 };
 
-} // namespace desktop::console
+} // namespace desktop::terminal

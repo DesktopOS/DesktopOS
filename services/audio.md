@@ -163,7 +163,7 @@ lease tokens return `kUnexpected` from acquisition.
 ## Trying and testing playback
 
 Run `tools/run.py production aarch64 --audio coreaudio` (or `x86_64`) and launch
-`sound-tone` from Console. The [tone client](../apps/audio/sound-tone.cpp) generates
+`sound-tone` from Terminal. The [tone client](../apps/audio/sound-tone.cpp) generates
 a quiet 440 Hz stereo tone at 48 kHz through this service, waits for drain, then
 stops. `sound-tone 5` plays five seconds, rounded up to a complete input buffer.
 Multiple instances share the mixer. Host backend options and WAV capture are

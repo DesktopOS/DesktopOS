@@ -267,7 +267,7 @@ void painting() {
   auto output = picture.asRaster();
 
   Chrome chrome;
-  chrome.title = "Console";
+  chrome.title = "Terminal";
   chrome.active = true;
 
   paint(frame, output, whole, chrome, whole);
@@ -441,7 +441,7 @@ void clipping() {
   auto strips = piecemeal.asRaster();
 
   Chrome chrome;
-  chrome.title = "Console";
+  chrome.title = "Terminal";
   chrome.active = true;
 
   paint(frame, everything, whole, chrome, whole);
@@ -473,7 +473,7 @@ void titles() {
   auto caption = frame.captionOf(whole);
 
   Chrome chrome;
-  chrome.title = "Console";
+  chrome.title = "Terminal";
   chrome.active = true;
 
   Picture picture(400, 300, kNothing);
@@ -487,7 +487,7 @@ void titles() {
   Frame wordless(240, nullptr, windowIcons());
   paint(wordless, empty, whole, chrome, whole);
 
-  // Counted rather than just detected. "Console" at this size is seven glyphs 22 pixels tall, so a
+  // Counted rather than just detected. "Terminal" at this size is eight glyphs 22 pixels tall, so a
   // face that opened but rasterized nothing (the failure this guards against) would still change a
   // pixel or two and pass a test that only checked for a difference.
   uint32_t inked = 0;
@@ -500,7 +500,7 @@ void titles() {
   }
 
   if (inked < 100) {
-    printf("a title of seven letters covered only %u pixel(s)\n", inked);
+    printf("a title of eight letters covered only %u pixel(s)\n", inked);
     ++failures;
   }
 
@@ -630,7 +630,7 @@ void tabs() {
   auto output = picture.asRaster();
   Chrome chrome;
   chrome.active = true;
-  chrome.tabs = {"Console", "Settings", "Demo"};
+  chrome.tabs = {"Terminal", "Settings", "Demo"};
   chrome.selected = 1;
   paint(frame, output, whole, chrome, whole);
 

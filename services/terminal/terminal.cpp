@@ -2,7 +2,7 @@
  *   Desktop Operating System
  *   Copyright (C) Andrew Harper
  *
- *   Console
+ *   Terminal
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
@@ -22,8 +22,6 @@
 #include <base/rpc/server.h>
 #include <base/timer.h>
 #include <base/vmar.h>
-#include <console.capnp.h>
-#include <console.rpc.h>
 #include <cstring>
 #include <deque>
 #include <device.capnp.h>
@@ -37,6 +35,8 @@
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
+#include <terminal.capnp.h>
+#include <terminal.rpc.h>
 #include <ui/appearance.h>
 #include <utility>
 #include <vector>
@@ -48,7 +48,7 @@
 // Use Logger for diagnostics; printf would send output back to this service.
 namespace {
 
-using desktop::console::Screen;
+using desktop::terminal::Screen;
 
 // One caller's stream. All callers write to the same screen; each has its own channel, which is
 // what makes redirection possible when a process is given a different one.
@@ -60,7 +60,7 @@ class StreamService : public desktop::rpc::Stream::Service {
   };
 
 public:
-  StreamService(desktop::base::Executor &executor, Screen &screen, desktop::console::Input &input)
+  StreamService(desktop::base::Executor &executor, Screen &screen, desktop::terminal::Input &input)
       : executor_(executor), screen_(screen), escape_(screen), input_(input) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
@@ -112,14 +112,14 @@ public:
 
   desktop::base::rpc::Handled setMode(SetModeContext context) override {
     auto wanted = context.params().getMode();
-    desktop::console::Mode mode;
+    desktop::terminal::Mode mode;
     mode.canonical = wanted.getCanonical();
     mode.echo = wanted.getEcho();
     mode.signals = wanted.getSignals();
     mode.minimum = wanted.getMinimum();
     input_.setMode(mode);
 
-    // Records the owner, so the console returns to line editing when it goes away. Otherwise a
+    // Records the owner, so the terminal returns to line editing when it goes away. Otherwise a
     // shell that exited without restoring the terminal would leave it unusable.
     owner_ = context.replyTarget().server;
 
@@ -196,7 +196,7 @@ public:
   // Called when the screen changes size.
   //
   // Every reader waiting for a key receives a window-change event; a program blocked on a terminal
-  // read is the only kind the console can notify. No typed input is lost, since the line
+  // read is the only kind the terminal can notify. No typed input is lost, since the line
   // discipline's buffer is in Input, not in the pending call, so a caller that reads again gets the
   // same result.
   desktop::base::Async<bool> resized() {
@@ -242,7 +242,7 @@ public:
       // schema, since the line discipline works with named keys.
       auto echo =
           input_.accept(static_cast<::Key>(event.key), static_cast<::KeyAction>(event.keyAction));
-      using ViewCommand = desktop::console::Input::ViewCommand;
+      using ViewCommand = desktop::terminal::Input::ViewCommand;
       auto page = static_cast<int64_t>(screen_.rows() > 1 ? screen_.rows() - 1 : 1);
       switch (input_.viewCommand()) {
       case ViewCommand::kPageUp:
@@ -328,7 +328,7 @@ private:
     co_return co_await screen_.showCursor();
   }
 
-  static void describe(::TerminalMode::Builder into, const desktop::console::Mode &mode) {
+  static void describe(::TerminalMode::Builder into, const desktop::terminal::Mode &mode) {
     into.setCanonical(mode.canonical);
     into.setEcho(mode.echo);
     into.setSignals(mode.signals);
@@ -414,8 +414,8 @@ private:
 
   desktop::base::Executor &executor_;
   Screen &screen_;
-  desktop::console::Escape escape_;
-  desktop::console::Input &input_;
+  desktop::terminal::Escape escape_;
+  desktop::terminal::Input &input_;
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
   bool interruptPending_ = false;
@@ -476,11 +476,11 @@ private:
   std::vector<std::unique_ptr<desktop::rpc::Stream::Server>> callers_;
 };
 
-// Follows the window's configuration while the console runs.
+// Follows the window's configuration while the terminal runs.
 //
-// A long-pending call rather than a poll: the request carries the generation the console is laid
+// A long-pending call rather than a poll: the request carries the generation the terminal is laid
 // out for, and the reply arrives when the compositor moves the window to another, so changes made
-// while the console was repainting are still seen. A screen resize and a layout change arrive as
+// while the terminal was repainting are still seen. A screen resize and a layout change arrive as
 // the same event.
 desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                 Screen &screen, StreamService &streams, const bool &stopping) {
@@ -494,7 +494,7 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
     }
 
     if (!screen.resize()) {
-      desktop::base::logDebug("Could not lay out the console in a %ux%u window.",
+      desktop::base::logDebug("Could not lay out the terminal in a %ux%u window.",
                               window.configuration().width, window.configuration().height);
       executor.stop();
       co_return;
@@ -507,13 +507,13 @@ desktop::base::Task watchWindow(desktop::base::Executor &executor, desktop::wind
   }
 }
 
-// Redraws the screen in a changed console font. The cell size changes with it, so readers hear
+// Redraws the screen in a changed terminal font. The cell size changes with it, so readers hear
 // about it as they would a window resize.
 desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
                             StreamService &streams, desktop::ui::Font font) {
   if (!screen.restyle(font)) {
-    desktop::base::logError("Could not lay out the console in %s at %u units.", font.file().c_str(),
-                            font.size);
+    desktop::base::logError("Could not lay out the terminal in %s at %u units.",
+                            font.file().c_str(), font.size);
     executor.stop();
     co_return;
   }
@@ -524,11 +524,11 @@ desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
 // Asks the compositor for a window, then stops the executor so main can continue.
 desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                bool &opened) {
-  opened = co_await window.open("Console");
+  opened = co_await window.open("Terminal");
   executor.stop();
 }
 
-// Reads this window's events while the console runs.
+// Reads this window's events while the terminal runs.
 //
 // Keys come from the compositor rather than the keyboard device, since the compositor decides which
 // window has focus; reading the device directly would keep receiving keys after another window took
@@ -543,7 +543,7 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       co_return;
     }
 
-    // Closing this window ends this Console instance and its stream connections.
+    // Closing this window ends this Terminal instance and its stream connections.
     for (const auto &event : events) {
       if (event.kind == desktop::window::Input::kClose) {
         desktop::base::logInfo("The window was closed; exiting.");
@@ -601,7 +601,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   transport.stop();
   if (!launched.ok()) {
     result = 1;
-    base::logError("Console could not launch its child (%ld).",
+    base::logError("Terminal could not launch its child (%ld).",
                    static_cast<long>(launched.status()));
     executor.stop();
     co_return;
@@ -634,7 +634,7 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
 
-  // Kept for the program's lifetime: the console copies its private image into frames acquired
+  // Kept for the program's lifetime: the terminal copies its private image into frames acquired
   // through this window, then commits the changed rows.
   desktop::window::Window window(executor);
   auto opened = false;
@@ -642,11 +642,11 @@ int main(int argc, char *argv[], char *envp[]) {
   executor.run();
 
   if (!opened) {
-    desktop::base::logError("Could not open a console window.");
+    desktop::base::logError("Could not open a terminal window.");
     return 1;
   }
 
-  // The console font, and changes to it while the console runs.
+  // The terminal font, and changes to it while the terminal runs.
   desktop::ui::AppearanceSettings appearance;
   Screen screen;
   if (!screen.attach(window, appearance.current().monospace)) {
@@ -658,7 +658,7 @@ int main(int argc, char *argv[], char *envp[]) {
                          screen.columns(), screen.rows(), screen.width(), screen.height(),
                          window.configuration().scale);
 
-  desktop::console::Input input;
+  desktop::terminal::Input input;
   StreamService streams(executor, screen, input);
   ProviderImplementation answering(executor, streams);
   std::unique_ptr<desktop::rpc::Provider::Server> server;
@@ -690,7 +690,7 @@ int main(int argc, char *argv[], char *envp[]) {
   executor.run();
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either
-  // way there is nowhere to draw, so the console exits.
+  // way there is nowhere to draw, so the terminal exits.
   //
   // Release the compositor before destroying anything. The run below resumes whichever of the two
   // loops above is suspended in a call, with everything it references still alive; destroying the

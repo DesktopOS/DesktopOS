@@ -1,16 +1,16 @@
 # Terminal behavior
 
-The Console combines a line discipline, escape parser and text grid in a compositor
-window. Programs use the [Stream interface](console/console.capnp), normally through
+The Terminal combines a line discipline, escape parser and text grid in a compositor
+window. Programs use the [Stream interface](terminal/terminal.capnp), normally through
 libc descriptors. Input arrives from the compositor's window events; window
 configuration determines the grid dimensions.
 
 `Input` and `Escape` are separate from display and RPC code so their behavior can be
-tested without a window. The Console draws its cells, scrolling and cursor with
+tested without a window. The Terminal draws its cells, scrolling and cursor with
 [Skia drawing support](../library/drawing/README.md).
 
 For independent terminal windows and child environment handling, see
-[Console launches](../apps/shell/README.md#console-launches).
+[Terminal launches](../apps/shell/README.md#terminal-launches).
 
 ## Modes and reads
 
@@ -18,7 +18,7 @@ For independent terminal windows and child environment handling, see
 `tcgetattr`/`tcsetattr`, `TIOCGWINSZ` and [polling](files.md#readiness-and-poll). Nonterminal streams report
 `terminal = false` and refuse terminal-mode changes.
 
-The mode is shared by all connections to one Console instance. It contains canonical mode,
+The mode is shared by all connections to one Terminal instance. It contains canonical mode,
 echo, signal-key handling and a minimum read size. Changing canonical mode preserves
 queued input, converting buffered lines to raw bytes or raw bytes to lines.
 Closing the connection that last set the mode restores canonical defaults.
@@ -81,11 +81,11 @@ Glyph coverage depends on the configured monospace font, with no per-glyph fallb
 | `ESC [ K` | Erase line, with the requested mode |
 | `ESC [ J` | Erase display, with the requested mode |
 | `ESC [ m` | Set graphic attributes |
-| `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the console window title |
+| `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the terminal window title |
 
 SGR supports reset, foreground/background defaults, basic and bright ANSI colors,
 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
-See [escape.cpp](console/escape.cpp) for supported attributes and parsing limits.
+See [escape.cpp](terminal/escape.cpp) for supported attributes and parsing limits.
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
 Bold (`1`) selects the same family's installed bold weight. Normal intensity (`22`)
 and reset (`0` or empty SGR) restore the configured monospace weight. Colors reset
@@ -96,7 +96,7 @@ cannot be opened or sized, bold cells use the configured face. A monospace font
 configured as bold uses that face for both SGR weights.
 
 Control strings (OSC `ESC ]`, DCS `ESC P`, APC `ESC _`, PM `ESC ^` and SOS `ESC X`)
-end at ST (`ESC \`) or BEL. OSC 0 and 2 set the console's UTF-8 window title through
+end at ST (`ESC \`) or BEL. OSC 0 and 2 set the terminal's UTF-8 window title through
 [`Window.setTitle`](compositor/window.capnp); an empty title clears it. Only a
 completed string changes the title. Updates queued before presentation coalesce to
 the latest title, and title-only output needs no content commit. Titles containing
@@ -117,7 +117,7 @@ moves can be deferred until drawing or a blocking read requires it to be visible
 
 ## Scrollback and view navigation
 
-Each Console retains up to 4,096 rows that leave the top of the live grid, including
+Each Terminal retains up to 4,096 rows that leave the top of the live grid, including
 rows displaced to keep the cursor visible during a height reduction. The oldest
 rows expire when the buffer fills. Saved rows retain their text and colors.
 Screen erases affect the live grid and leave history intact.
@@ -144,7 +144,7 @@ expires. The cursor is hidden whenever the view is above the live grid. Ordinary
 typing returns to live output, including when a program has disabled echo;
 modifier presses and key releases leave the view alone.
 
-History survives changes to the window size, scale and console font. Saved rows
+History survives changes to the window size, scale and terminal font. Saved rows
 keep their original column count: a narrower view clips them, and a wider view
 fills the extra columns with default blank cells. Neither history nor live rows
 are reflowed.
@@ -173,8 +173,8 @@ an outstanding commit marks rows for another pass. Rows are cleared from the dir
 set before sending, so later updates are not lost when the reply arrives. Failed commits restore dirty state for retry.
 
 There is no pty layer, alternate screen, mouse reporting or wrapped-line reflow.
-Console instances have independent screens, scrollback and input modes; see
-[Console launches](../apps/shell/README.md#console-launches).
+Terminal instances have independent screens, scrollback and input modes; see
+[Terminal launches](../apps/shell/README.md#terminal-launches).
 zsh supplies persistent history and basic
 completion; see its [port notes](../ports/zsh/README.md). CPython's `_pyrepl` also
 uses this terminal subset.

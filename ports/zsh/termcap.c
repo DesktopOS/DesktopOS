@@ -7,7 +7,7 @@
 
 // The terminal this system has, described to the shell that draws on it.
 //
-// Nothing here reads a terminfo database, and there is nothing to read: the console understands
+// Nothing here reads a terminfo database, and there is nothing to read: the terminal understands
 // the sequences in services/terminal.md and no others, so the capability set and the screen's
 // parser are two halves of one decision. That is why this is a table rather than a lookup.
 //
@@ -38,12 +38,12 @@ static const struct capability kStrings[] = {
     {"AB", "\33[48;5;%dm"}, // Indexed background color.
 };
 
-// The terminal name the shell looks up. Whoever starts a shell on the console sets TERM to it; any
+// The terminal name the shell looks up. Whoever starts a shell on the terminal sets TERM to it; any
 // other name is a terminal this cannot describe, which keeps a captured stream in a test on the
 // plain reader.
 //
 // xterm-256color, the name terminal emulators use and what the table below implements: ANSI
-// sequences and a 256-entry palette. A name unique to this console would leave programs with
+// sequences and a 256-entry palette. A name unique to this terminal would leave programs with
 // nothing to match; CPython's line editor, for example, keeps built-in capability tables keyed by
 // name and falls back to a dumb terminal for unknown names.
 static const char kTerminal[] = "xterm-256color";
@@ -67,7 +67,7 @@ int tgetent(char *buffer, const char *name) {
 }
 
 int tgetnum(char *name) {
-  // Indexed SGR colors, the palette the console implements.
+  // Indexed SGR colors, the palette the terminal implements.
   if (!strcmp(name, "Co")) {
     return 256;
   }
@@ -89,8 +89,8 @@ int tgetnum(char *name) {
 
 int tgetflag(char *name) {
   // The screen wraps a character written in the last column, and backspace from the first column
-  // moves to the end of the previous line. Both hold for services/console/console.cpp, and a shell
-  // told otherwise would leave a column unused and redraw wrapped lines from the wrong place.
+  // moves to the end of the previous line. Both hold for services/terminal/terminal.cpp, and a
+  // shell told otherwise would leave a column unused and redraw wrapped lines from the wrong place.
   return !strcmp(name, "am") || !strcmp(name, "bw");
 }
 

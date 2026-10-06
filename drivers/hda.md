@@ -119,7 +119,7 @@ contract; it does not emulate the ALC215's vendor coefficients or laptop amplifi
 tools/run.py test x86_64 --headless --audio none --audio-device hda
 ```
 
-On the laptop, boot the x86_64 production build, open Console, and run
+On the laptop, boot the x86_64 production build, open Terminal, and run
 `sound-tone 5`. Check the speakers, then headphones, then unplug the headphones
 while a tone is playing. [PCM playback](audio.md#trying-playback) describes the
 same diagnostic and emulator backends. Audible laptop playback and jack switching

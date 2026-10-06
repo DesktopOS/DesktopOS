@@ -24,8 +24,8 @@
 
 // Shows what the machine is doing.
 //
-// A redraw loop, not a curses program. There is no terminfo, and the console understands enough CSI
-// (see services/console/escape.cpp) that clearing the screen and homing the cursor takes two
+// A redraw loop, not a curses program. There is no terminfo, and the terminal understands enough
+// CSI (see services/terminal/escape.cpp) that clearing the screen and homing the cursor takes two
 // escapes.
 //
 // Every share is computed here as a delta. The service is stateless, so it reports totals since
@@ -94,7 +94,7 @@ unsigned rowsOfTerminal() {
 }
 
 // Whether q was pressed, or, when input is a terminal, whether the terminal has closed. A closed
-// terminal reads as end of input, and exiting then stops drawing to a closed console window. Empty
+// terminal reads as end of input, and exiting then stops drawing to a closed terminal window. Empty
 // redirected input is not a reason to exit, so this only applies to terminals.
 bool quitRequested(bool terminalInput) {
   pollfd waiting = {.fd = STDIN_FILENO, .events = POLLIN, .revents = 0};
@@ -277,7 +277,7 @@ int main(int argc, char *argv[], char *[]) {
     draw(now, before, elapsed, interactive ? rowsOfTerminal() : 0);
     fflush(stdout);
 
-    // The terminal can close while this runs (someone closes the console window), leaving nothing
+    // The terminal can close while this runs (someone closes the terminal window), leaving nothing
     // to draw on. Ignoring that would sample the machine forever with nowhere to show it.
     if (ferror(stdout)) {
       return 1;

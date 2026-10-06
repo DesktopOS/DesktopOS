@@ -63,7 +63,7 @@ changes, and clips drawing and hit testing. When its content does not fit, it ha
 scroll bar at its right edge (`ScrollBar::of` gives its parts): pressing an arrow moves a row,
 pressing the channel either side of the thumb moves a page, and the thumb drags. A held arrow
 keeps moving while the pointer stays on it, and a held channel until the thumb reaches the
-pointer. Custom cell-based surfaces such as the Console use `ScrollBar::in` and
+pointer. Custom cell-based surfaces such as the Terminal use `ScrollBar::in` and
 `paintScrollBar` to share geometry and appearance while owning their scroll position
 and interaction. The caller supplies a canvas scaled to logical units. The tree has
 no clock, so its owner calls `Tree::repeat` on `ScrollBar::kRepeatDelay` and

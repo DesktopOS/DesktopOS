@@ -177,7 +177,7 @@ zsh_generated = custom_target(
 
 # The port's own sources, compiled with its warnings enabled. Upstream sources go below, along with
 # the generated .c files, each of which is upstream code with the module hooks makepro.awk
-# would add or the console's Delete binding.
+# would add or the terminal's Delete binding.
 zsh_sources = [
   files(zsh_port_root / 'signames.c'),
   files(zsh_port_root / 'termcap.c'),
@@ -213,17 +213,17 @@ program_sources += {
     'testsuite/gpu.cpp',
     'testsuite/amdgpu.cpp',
     '../services/compositor/scene.cpp',
-    '../services/console/screen.cpp',
+    '../services/terminal/screen.cpp',
     'ui-demo/drawing.cpp',
     'ui-demo/drawing_raster.cpp',
-  ) + console_input_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source,
+  ) + terminal_input_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source,
   'Hello': files('hello/hello.cpp'),
   'zsh': zsh_sources,
 }
 
 # TestSuite draws into its own window, which makes the compositor's behavior checkable with two
 # clients rather than one. font is for drawing captions with compositor_frame_source above, and ui
-# for the console font the Console's screen takes from ui::Appearance.
+# for the terminal font the Terminal's screen takes from ui::Appearance.
 program_libraries += {
   'TestSuite': ['window', 'font', 'skia', 'drawing', 'settings', 'ui', 'gpu', 'libssl', 'libcrypto'],
 }
@@ -231,7 +231,7 @@ program_libraries += {
 # Both sides of an interface name it: the test service serves testservice, the Loader serves loader
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
-  'Hello': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
+  'Hello': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
   'TestSuite': [
     'testservice',
     'playback',
@@ -249,14 +249,14 @@ program_schemas += {
     'vfs',
     'logger',
     'display',
-    'console',
+    'terminal',
     'keyboard',
     'pointer',
     'window',
     'stats',
     'power',
   ] + (host_machine.cpu_family() == 'x86_64' ? ['acpi', 'gpio'] : []),
-  'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'console', 'logger'],
+  'zsh': ['loader', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
 
 zsh_include_flags = [
@@ -307,55 +307,55 @@ endif
 
 stats_text_source = files('stats/text.cpp')
 stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
-stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'console', 'logger']
+stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger']
 
 # Shutdown. Not a statistic, so declared separately; it shares only the naming rule with the group
 # below: lowercase, since the shell resolves /Desktop/Apps/shutdown.
 program_sources += {'shutdown': files('power/shutdown.cpp')}
-program_schemas += {'shutdown': ['power', 'service_registry', 'console', 'logger']}
+program_schemas += {'shutdown': ['power', 'service_registry', 'terminal', 'logger']}
 app_programs += ['shutdown']
 
 # Battery readings, and the average draw over a period for measuring power changes.
 program_sources += {'battery': files('power/battery.cpp')}
-program_schemas += {'battery': ['power', 'service_registry', 'console', 'logger']}
+program_schemas += {'battery': ['power', 'service_registry', 'terminal', 'logger']}
 app_programs += ['battery']
 
 # What the network service has configured, and echo requests through it; see services/network.md.
 program_sources += {'net': files('network/net.cpp')}
-program_schemas += {'net': ['network', 'service_registry', 'console', 'logger']}
+program_schemas += {'net': ['network', 'service_registry', 'terminal', 'logger']}
 app_programs += ['net']
 
 # Copies the running build onto a disk it can boot from. Named sysinstall because toybox provides
 # install. It reads the seal from a boot archive, hence the archive reader.
 program_sources += {'sysinstall': files('install/sysinstall.cpp') + boot_archive_source}
 program_schemas += {
-  'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'console', 'logger'],
+  'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
 }
 app_programs += ['sysinstall']
 
 # Reads the live kernel log ring through Logger, which holds the read-log right.
 program_sources += {'logview': files('logview/logview.cpp')}
-program_schemas += {'logview': ['logger', 'service_registry', 'console']}
+program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
 app_programs += ['logview']
 
 # Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
 # links nothing Vulkan and runs, and says so, on a machine with no ICD.
 program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}
-program_schemas += {'vkinfo': ['service_registry', 'console', 'logger']}
+program_schemas += {'vkinfo': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkinfo']
 
 # Takes the screen through VK_KHR_display and presents a cleared swapchain image each frame, timed.
 # Like vkinfo, it opens the loader at run time and says so where there is no display to present to.
 program_sources += {'vkpresent': files('vulkan/vkpresent.cpp')}
-program_schemas += {'vkpresent': ['service_registry', 'console', 'logger']}
+program_schemas += {'vkpresent': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkpresent': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkpresent']
 
 # Takes the screen through drawing::VulkanDisplay and presents a compositor-shaped frame drawn with
 # Skia Graphite each frame, timing each part.
 program_sources += {'graphitepresent': files('vulkan/graphitepresent.cpp')}
-program_schemas += {'graphitepresent': ['service_registry', 'console', 'logger']}
+program_schemas += {'graphitepresent': ['service_registry', 'terminal', 'logger']}
 # gpu and the amdgpu protocol headers are for reading the AMD GPU's clocks.
 program_libraries += {'graphitepresent': ['skia', 'drawing', 'gpu']}
 program_extra_flags += {'graphitepresent': skia_public_flags + ['-I' + src_root / 'drivers'] + amdgpu_protocol_flags}
@@ -473,7 +473,7 @@ toybox_sources = [
 program_sources += {'toybox': toybox_sources}
 program_upstream_sources += {'toybox': toybox_upstream_sources}
 program_schemas += {
-  'toybox': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
+  'toybox': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
 
 toybox_include_flags = [
@@ -593,7 +593,7 @@ python_sources = [
 program_sources += {'python': python_sources}
 program_upstream_sources += {'python': python_upstream_sources + [python_generated[0]]}
 program_schemas += {
-  'python': ['service_registry', 'vfs', 'filesystem', 'console', 'logger'],
+  'python': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
 }
 
 python_include_flags = [
@@ -749,7 +749,7 @@ program_sources += {'Settings': files('settings/main.cpp') + ui_window_sources}
 program_libraries += {'Settings': ['settings', 'ui', 'window', 'font', 'skia', 'drawing']}
 program_schemas += {'Settings': ['keyboard', 'pointer']}
 program_extra_flags += {'Settings': skia_public_flags}
-app_programs += ['Settings', 'Console']
+app_programs += ['Settings', 'Terminal']
 program_sources += {'TestSuite': program_sources['TestSuite'] + ui_window_sources}
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
@@ -787,5 +787,5 @@ app_programs += ['Shell']
 
 # A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
-program_schemas += {'sound-tone': ['playback', 'service_registry', 'console', 'logger']}
+program_schemas += {'sound-tone': ['playback', 'service_registry', 'terminal', 'logger']}
 app_programs += ['sound-tone']

@@ -32,7 +32,7 @@ struct FileInformation {
   FileKind kind = FileKind::kRegular;
 
   // The mount this belongs to. Device zero is reserved for things outside the mounted namespace,
-  // such as a process's console streams.
+  // such as a process's terminal streams.
   uint64_t device = 0;
 
   // Seconds since the epoch, or zero if the format records no times (the boot archive does not).
@@ -58,7 +58,7 @@ struct FileSpace {
 };
 
 // How the terminal behind a descriptor reads: the part of termios this system implements. It
-// repeats services/console/console.capnp's TerminalMode, because the C library's system
+// repeats services/terminal/terminal.capnp's TerminalMode, because the C library's system
 // dependencies are below the RPC stack and cannot use it.
 struct TerminalSettings {
   bool canonical = true;

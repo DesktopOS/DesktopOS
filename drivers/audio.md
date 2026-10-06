@@ -119,7 +119,7 @@ tools/run.py production x86_64 --audio coreaudio
 tools/run.py production x86_64 --audio coreaudio --audio-device hda
 ```
 
-Open Console and run `sound-tone`, or `sound-tone 5` for five seconds. This manual
+Open Terminal and run `sound-tone`, or `sound-tone 5` for five seconds. This manual
 diagnostic submits a quiet 440 Hz stereo tone through the [Audio service](../services/audio.md),
 which owns device prebuffering, mixing, and consumption replies.
 

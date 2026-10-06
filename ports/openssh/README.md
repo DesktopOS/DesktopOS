@@ -19,7 +19,7 @@ account (`user@host` or `-l`).
 
 ## What works
 
-- **Sessions.** An interactive login gets a terminal on the far side: ssh puts the Console in raw
+- **Sessions.** An interactive login gets a terminal on the far side: ssh puts the Terminal in raw
   mode, passes its `TERM` and size, and Ctrl-C reaches the remote program. A command given on the
   command line runs without one.
 - **Host keys.** Unknown hosts are confirmed at the terminal (`/dev/tty`) and recorded, or
@@ -48,7 +48,7 @@ pseudo-terminals, so everything built on them is missing or fails when used:
   [resolver](../../services/network.md#name-resolution) answers address lookups only, so
   [getrrsetbyname.c](getrrsetbyname.c) reports none.
 - **Window changes** reach the far side only when ssh happens to be reading the terminal as the
-  Console reports one, since `SIGWINCH` is delivered only during terminal reads (see
+  Terminal reports one, since `SIGWINCH` is delivered only during terminal reads (see
   [terminal.md](../../services/terminal.md)). Not tested.
 - **No file permissions.** Files carry no owner or mode, so OpenSSH's refusal of a private key or
   `config` that others could read is removed (below): there are no others.

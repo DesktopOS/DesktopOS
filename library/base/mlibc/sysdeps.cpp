@@ -738,7 +738,7 @@ int Sysdeps<Write>::operator()(int fd, const void *buffer, size_t size, ssize_t 
     return error;
   }
 
-  // No file library is linked, so there is no descriptor table or console. The debug port is what
+  // No file library is linked, so there is no descriptor table or terminal. The debug port is what
   // remains; such a program's output can only end up in the log.
   //
   // A local count because mlibc uses ssize_t and the call size_t.
@@ -1097,7 +1097,7 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
 //
 // A table rather than direct calls because reaching a file system needs a Cap'n Proto client and
 // executor, linked above this library; a program without a file library gets ENOSYS. Write is not
-// among these, since the console is not reached through a descriptor table here.
+// among these, since the terminal is not reached through a descriptor table here.
 int Sysdeps<Open>::operator()(const char *pathname, int flags, mode_t mode, int *fd) {
   // The mode is ignored until file systems have permissions; a created file is as writable as its
   // volume.
@@ -1194,7 +1194,7 @@ int Sysdeps<Close>::operator()(int fd) {
 int Sysdeps<Seek>::operator()(int fd, off_t offset, int whence, off_t *position) {
   const auto *files = desktop::base::fileOperations();
 
-  // ESPIPE rather than ENOSYS without a file library: only the console is open and it is not
+  // ESPIPE rather than ENOSYS without a file library: only the terminal is open and it is not
   // seekable, and mlibc's stdio asks every stream this to choose buffering.
   if (!files) {
     return ESPIPE;
@@ -1645,7 +1645,7 @@ int Sysdeps<Tcgetattr>::operator()(int fd, struct termios *attr) {
     return ENOTTY;
   }
 
-  // The three flags the console implements, read from the console. Everything else is fixed, so a
+  // The three flags the terminal implements, read from the terminal. Everything else is fixed, so a
   // program that reads the mode, changes one of the three and writes it back gets exactly that
   // change. See services/terminal.md.
   desktop::base::TerminalSettings mode;
