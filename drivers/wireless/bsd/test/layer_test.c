@@ -171,6 +171,20 @@ static void check_sleep(void) {
 }
 
 /* A writer holding a reader-writer lock across a sleep keeps every other writer out. */
+/* DELAY waits at least as long as asked, both spinning and sleeping, as drivers polling expect. */
+static void check_delay(void) {
+  uint64_t start = bsd_host_uptime();
+  for (int i = 0; i < 100; ++i) {
+    DELAY(10);
+  }
+  uint64_t spun = bsd_host_uptime() - start;
+  CHECK(spun >= USEC_TO_NSEC(1000));
+
+  start = bsd_host_uptime();
+  DELAY(5000);
+  CHECK(bsd_host_uptime() - start >= USEC_TO_NSEC(5000));
+}
+
 static struct rwlock lock = RWLOCK_INITIALIZER("test");
 static int holder_done;
 
@@ -640,6 +654,7 @@ int bsd_layer_test(void) {
   check_timeouts();
   check_tasks();
   check_sleep();
+  check_delay();
   check_rwlock();
   check_mbufs();
   check_crypto();

@@ -17,29 +17,23 @@ typedef uintptr_t bus_space_handle_t;
 #define BUS_SPACE_BARRIER_READ 0x01
 #define BUS_SPACE_BARRIER_WRITE 0x02
 
-#define BSD_BUS_SPACE_ACCESS(bits)                                                                 \
-  static inline uint##bits##_t bus_space_read_##bits(bus_space_tag_t t, bus_space_handle_t h,      \
-                                                     bus_size_t o) {                               \
+/* OpenBSD numbers accesses by bytes: bus_space_read_8 is 64 bits wide. */
+#define BSD_BUS_SPACE_ACCESS(bytes, bits)                                                          \
+  static inline uint##bits##_t bus_space_read_##bytes(bus_space_tag_t t, bus_space_handle_t h,     \
+                                                      bus_size_t o) {                              \
     (void)t;                                                                                       \
     return *(volatile uint##bits##_t *)(h + o);                                                    \
   }                                                                                                \
-  static inline void bus_space_write_##bits(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o, \
-                                            uint##bits##_t v) {                                    \
+  static inline void bus_space_write_##bytes(bus_space_tag_t t, bus_space_handle_t h,              \
+                                             bus_size_t o, uint##bits##_t v) {                     \
     (void)t;                                                                                       \
     *(volatile uint##bits##_t *)(h + o) = v;                                                       \
   }
-BSD_BUS_SPACE_ACCESS(8)
-BSD_BUS_SPACE_ACCESS(16)
-BSD_BUS_SPACE_ACCESS(32)
-BSD_BUS_SPACE_ACCESS(64)
+BSD_BUS_SPACE_ACCESS(1, 8)
+BSD_BUS_SPACE_ACCESS(2, 16)
+BSD_BUS_SPACE_ACCESS(4, 32)
+BSD_BUS_SPACE_ACCESS(8, 64)
 #undef BSD_BUS_SPACE_ACCESS
-
-#define bus_space_read_1 bus_space_read_8
-#define bus_space_write_1 bus_space_write_8
-#define bus_space_read_2 bus_space_read_16
-#define bus_space_write_2 bus_space_write_16
-#define bus_space_read_4 bus_space_read_32
-#define bus_space_write_4 bus_space_write_32
 
 static inline void bus_space_barrier(bus_space_tag_t t, bus_space_handle_t h, bus_size_t o,
                                      bus_size_t l, int flags) {
