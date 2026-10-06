@@ -1,14 +1,21 @@
 # Wi-Fi
 
-This is a proposal for Wi-Fi on the laptop's Intel Wireless-AC 9260, tested first
-against a simulated radio under QEMU. Nothing here is implemented. It builds on the
+This is the plan for Wi-Fi on the laptop's Intel Wireless-AC 9260, tested first
+against a simulated radio under QEMU. It builds on the
 [network plan](../services/network.md#keeping-wi-fi-open), whose decisions it keeps:
-a Wi-Fi driver presents its data path through the unchanged
-[`ethernet` class](ethernet.md), and the network service never learns about 802.11.
+a Wi-Fi driver presents its data path through the [`ethernet` class](ethernet.md),
+and the network service never learns about 802.11.
+
+Phase 1 is implemented: OpenBSD's 802.11 stack built on the
+[compatibility layer](#the-compatibility-layer), with its checks, and the
+[`wireless` class](#the-wireless-class) defined. Everything from the
+[simulator](#testing-under-qemu) on is proposed.
 
 ## The hardware
 
-From the Linux captures of 2026-09-27 (Arch, kernel 7.2.5, `~/Downloads/gpu-data/trace`):
+From the Linux captures of 2026-09-27 (Arch, kernel 7.2.5, `~/Downloads/gpu-data/trace`)
+and of 2026-10-06 by [tools/capture-wifi-linux.sh](../tools/capture-wifi-linux.sh)
+(same kernel):
 
 | | |
 |---|---|
@@ -17,8 +24,13 @@ From the Linux captures of 2026-09-27 (Arch, kernel 7.2.5, `~/Downloads/gpu-data
 | Registers | one 16 KiB BAR at `0xf0800000`; MSI, one vector |
 | Firmware | `9260-th-b0-jf-b0-46.ucode`, version `46.7e3e4b69.0`, op mode `iwlmvm` |
 | Address | `8c:8d:28:xx:xx:xx` from the card's OTP |
-| IOMMU group | 9 |
+| IOMMU group | 9, which holds nothing else |
 | Linux modules | `iwlwifi`, `iwlmvm`, `mac80211`, `cfg80211`; `rfkill` also held by `hp_wmi` |
+| Regulatory | the firmware manages it (`phy#0 (self-managed)`), country US |
+
+The home network is four access points (one SSID) offering WPA2-PSK only: no SAE, and
+protected management frames off. Linux joined one on channel 36 at 160 MHz, VHT
+MCS 9, two streams, 1733 Mb/s, signal -31 dBm.
 
 The card's Bluetooth half is a separate USB device and is not part of this plan,
 although the Wi-Fi firmware's coexistence settings have to leave it alone.
@@ -39,45 +51,80 @@ size of a TCP/IP stack, and writing one is not the point of this project.
 | FreeBSD `net80211` + `iwm(4)` | yes | BSD | wpa_supplicant only | 11n support on iwm is newer and less exercised; FreeBSD steers newer cards to LinuxKPI |
 | Linux `iwlwifi` + `mac80211` | yes | iwlwifi is GPL-2.0 OR BSD-3-Clause; mac80211 and cfg80211 are GPL-2.0 only | wpa_supplicant or iwd | The reference for the hardware, but its 802.11 layer cannot be taken |
 
-The proposal is OpenBSD's: `sys/net80211` and `sys/dev/pci/if_iwm*`, built unmodified
-where possible against a compatibility layer, with every local change kept as a patch
-the way `external/` ports are. Linux's iwlwifi stays the reference for the hardware,
-both as source (its BSD license allows reading and borrowing from it) and through
-the traces in [Data from Linux](#data-from-linux).
+The choice is OpenBSD's: `sys/net80211` and `sys/dev/pci/if_iwm*`, built unmodified
+against a compatibility layer. They are vendored in [external/openbsd](../external/openbsd/README.md)
+at one commit of the GitHub mirror, copied rather than a submodule; the README says
+why. Linux's iwlwifi stays the reference for the hardware, both as source (its BSD
+license allows reading and borrowing from it) and through the traces in
+[Data from Linux](#data-from-linux).
 
-What this gives up: **no WPA3.** OpenBSD supports WPA1 and WPA2, PSK and 802.1X,
-and SHA-256 PSK with protected management frames, but not SAE. A WPA2/WPA3
-transition network accepts a WPA2 station; a WPA3-only network does not. SAE is in
-[Later](#later), as wpa_supplicant's implementation in the wireless service, and
-which kind of network the home router runs decides whether it moves earlier.
+What this gives up:
 
-### A compatibility layer, not a rewrite
+- **No WPA3.** OpenBSD supports WPA1 and WPA2, PSK and 802.1X, and SHA-256 PSK with
+  protected management frames, but not SAE. A WPA2/WPA3 transition network accepts a
+  WPA2 station; a WPA3-only network does not. The home network is WPA2 only, so SAE
+  stays in [Later](#later).
+- **80 MHz channels at most.** net80211 can negotiate 160 MHz, but iwm programs the
+  firmware for 80 MHz at most, so the laptop's best rate on the home network is
+  about half of Linux's 1733 Mb/s.
+
+### The compatibility layer
 
 net80211 and iwm together are tens of thousands of lines. Translating them would make
-every later fix from OpenBSD a manual merge, so they are compiled as they are against a
-small emulation of the OpenBSD kernel interfaces they use, in `drivers/wireless/bsd`:
+every later fix from OpenBSD a manual merge, so they compile unmodified against a
+small emulation of the OpenBSD kernel interfaces they use, in
+[drivers/wireless/bsd](wireless/bsd). [meson.build](wireless/meson.build) builds the
+vendored files and the layer into one archive, `openbsd`, for the system, and again
+for the build machine.
 
-- **Locking.** One mutex plays OpenBSD's kernel lock, and `splnet` and friends are
-  no-ops beside it. Every entry into BSD code holds it: the interrupt thread calling
-  `iwm_intr`, a control call from the driver's executor, a `timeout(9)` firing on a
-  timer thread, a `task(9)` running on a task thread. `tsleep_nsec` releases it and
-  waits on a condition keyed by the sleep's address, so iwm's synchronous firmware
-  commands, which sleep in task context for the interrupt thread to wake them, work
-  as they do in OpenBSD.
-- **mbufs, interface queues and `ifnet`**, enough of each for net80211's input and
-  output paths and for iwm's rings. Frames cross into the [ethernet
-  pool](ethernet.md#the-frame-path) by copying at the boundary, in both directions.
-- **`bus_space` and `bus_dma`** over the register pageset and DMA pool the Device
-  Manager hands every driver, with `bus_dmamap_sync` as the fences the
-  existing drivers use.
-- **Crypto.** net80211 uses `sys/crypto` for AES, CCMP, TKIP, HMAC-SHA1 and the
-  PBKDF2 behind a passphrase; those files come with it.
-- **`malloc(9)`, `printf`, `arc4random`, `getmicrouptime`** and the rest map to the
-  heap, the logger, `getentropy` and the clock.
+- **Two environments.** The vendored files and the layer's C side
+  ([bsd/kern](wireless/bsd/kern)) compile with `-nostdlibinc` against
+  [bsd/include](wireless/bsd/include) and the vendored headers only, never the C
+  library's. Headers that only define structures and constants (`net/if.h`,
+  `sys/mbuf.h`, `netinet/if_ether.h` and others) are vendored; the layer writes the
+  ones that reach the kernel's services. Everything the layer needs from the program,
+  threads, one lock, sleep queues, clocks, memory, entropy and the log, crosses
+  [bsd/host.h](wireless/bsd/host.h), which [bsd/host.cpp](wireless/bsd/host.cpp)
+  implements with the C++ library. The program calls in through
+  [bsd/bsd.h](wireless/bsd/bsd.h). Neither header needs the other environment's.
+- **The kernel lock.** One recursive mutex plays OpenBSD's kernel lock. Every call
+  into OpenBSD code holds it, and only a sleep gives it up: `tsleep_nsec` and its
+  relatives release every level, wait on a queue keyed by the sleep's address, and
+  take the lock back. `mutex(9)` excludes nothing beside it, since OpenBSD forbids
+  sleeping with one held, so it is only checked; `rwlock(9)` is real, since iwm holds
+  its ioctl lock across firmware commands. `splnet` and the other levels are no-ops.
+- **Threads.** `timeout(9)` handlers run on one thread in deadline order, measured on
+  the host's uptime clock. Each `task(9)` queue has its own threads; `systq`,
+  `systqmp` and `net_tq` start with the layer, and `taskq_create` makes more. Both
+  hold the kernel lock while they run, so a task may sleep as OpenBSD's may.
+- **mbufs** are OpenBSD's own code over a `pool(9)` that allocates each item from the
+  heap. The mbuf memory limit is not enforced.
+- **The interface layer** ([bsd/kern/if.c](wireless/bsd/kern/if.c)) has no protocol
+  stack above it. `if_input` hands each received Ethernet frame to the interface's
+  `if_deliver` hook. The program sends a complete Ethernet frame with
+  `bsd_if_transmit`, which enters net80211 through `if_output` as OpenBSD's Ethernet
+  output would, without building a header. `if_link_state_change` and the 802.11
+  information message net80211 sends on joining call the interface's `if_link_hook`.
+  Every multicast frame is passed up; the network service filters. bpf is not built.
+- **No authority checks.** `suser` always allows: the program decides who may
+  configure the interface before it calls in. `copyin` and `copyout` copy within the
+  program.
 
-The layer and net80211 are one static library that both the simulated radio and the
-iwm driver link, so the simulator exercises the same 802.11 code the laptop runs and
-the iwm phase adds only the hardware.
+The bus pieces iwm needs, `bus_space`, `bus_dma`, PCI and `loadfirmware`, are phase
+4's. PBKDF2 is not part of the layer: whoever holds the passphrase derives the PMK.
+
+**Testing.** [bsd/test/layer_test.c](wireless/bsd/test/layer_test.c) compiles in the
+OpenBSD environment and checks the layer as net80211 sees it: timeouts firing in
+deadline order and not before their deadline, deleted ones never; tasks running once
+however often they are added, and sleeping while their caller runs; timed and woken
+sleeps; a writer holding a reader-writer lock across a sleep; mbuf chains copied,
+split and trimmed; AES (FIPS-197), AES key wrap (RFC 3394), HMAC-SHA1 (RFC 2202),
+AES-CMAC (RFC 4493), SHA-256 and MD5 against their published vectors; a CCMP round
+trip through net80211's own code, with a replay and a changed byte both refused; and
+net80211 attaching to an interface, answering the network-name ioctls and refusing to
+send while the interface is down. It runs natively as the `OpenBSD layer` Meson
+test, and in the system as `OpenBsdLayerTest`, which the suite's `useOpenBsdLayer`
+launches.
 
 ### Mechanism in the driver, policy in a wireless service
 
@@ -91,26 +138,33 @@ wireless service (services/wireless)
 driver: net80211 + iwm or the simulated radio  ---- ethernet class ---->  network service
 ```
 
-- **The `wireless` device class** is what a driver offers beside `ethernet`: its
-  capabilities (bands, channels, security), `scan`, `join` (SSID, optional BSSID,
-  security, and a PMK, never a passphrase), `leave`, and `status` with the
-  generation pattern the `ethernet` class uses for link state: state, BSSID, channel,
-  signal, rate and the last failure, distinguishing a wrong key, an authentication
-  rejection, no answer, and a deauthentication with its reason. It also reports the
-  radio's kill switches. The `ethernet` side's `Link` already has `connecting`, and
-  its `identity` changes on every association, roam included, so the network service
-  restarts DHCP and router discovery without knowing why.
+- **The `wireless` class** is the radio's control half; see
+  [The wireless class](#the-wireless-class). The `ethernet` side's `Link` already has
+  `connecting`, and its `identity` changes on every association, roam included, so
+  the network service restarts DHCP and router discovery without knowing why.
 - **The wireless service** decides which network to join and keeps it joined. It
   holds known networks, joins the strongest known one a scan finds, rejoins after a
   loss, and serves `Wireless` to the shell and `net wifi`. When SAE or 802.1X needs
   a supplicant, it lives here, and EAPOL and SAE authentication frames travel over
   the `wireless` class, never through the IP stack.
-- **One class per driver** is all the Device Manager does today: a manifest names a
-  single `class`. A Wi-Fi driver needs both `ethernet` and `wireless` for one piece of
-  hardware. The proposal is a manifest `classes` list, with the registry publishing
-  one device per class and the two paired by hardware address in `info`; whether the
-  registry's paths and `watch` take that without other changes is the first thing
-  phase 1 checks.
+
+### The wireless class
+
+[wireless.capnp](wireless.capnp) defines `Wireless`: `info` (address, the channels
+the radio may use where it is, and the security it can join), `scan`, `join` (network
+name, optional BSSID, security, and a PMK, never a passphrase), `leave`, and `status`
+with the generation pattern of the `ethernet` class's link state: state, the access
+point, channel, signal, rate, a kill switch turning the radio off, and the last
+failure, which tells a missing network, a refusal, silence, a wrong key, a
+deauthentication and lost beacons apart, with the 802.11 code behind it.
+
+A driver registers one class with the Device Manager, `ethernet`, and hands out its
+control half from [`Ethernet.wireless`](ethernet.capnp), as a display hands out its
+accelerator from `Display.accelerator`. Wired drivers do not implement it, so it
+answers `kNotFound`. The wireless service finds radios by watching the `ethernet`
+class for `wireless` media. The Device Manager stays one class per driver; a
+manifest listing several classes was the alternative, and would have needed the
+registry to pair devices that are one piece of hardware.
 
 ### Secrets
 
@@ -178,14 +232,11 @@ Each hardware step is a netboot over the wired Ethernet, which keeps working whi
 Wi-Fi does not, with [kept logs](../services/output.md#kept-logs) for anything that hangs. Each
 step's result is compared against the Linux trace of the same step.
 
-**An optional faster loop: the card passed through to QEMU on the laptop's Linux.**
-The 9260 is alone in IOMMU group 9 if the capture's grouping holds, which `vfio-pci`
-needs. Then the laptop's Linux runs the x86_64 build in QEMU/KVM with
-`-device vfio-pci,host=02:00.0`: a crash costs a QEMU restart, not a reboot, and the
-console is captured as it is on the Mac. It still exercises iwm against the real
-card and firmware, but not our interrupt routing or PCI setup on bare metal, so each
-step ends with a bare-metal netboot either way. Whether it is worth setting up
-depends on how many iterations the early steps take.
+If bare-metal iteration becomes slow, the card can instead be passed through to QEMU
+on the laptop's Linux: it is alone in IOMMU group 9, which `vfio-pci` needs, so the
+x86_64 build would run under KVM with `-device vfio-pci,host=02:00.0`, and a crash
+would cost a QEMU restart rather than a reboot. It would not exercise our interrupt
+routing or PCI setup on bare metal. It is not set up.
 
 ## Data from Linux
 
@@ -212,27 +263,18 @@ passphrase.
 
 ## Phases
 
-### 0. Data and decisions
+### 1. The compatibility layer and net80211 (implemented)
 
-Run the capture script, without `--trace`, and answer the [open
-questions](#open-questions). The answer about the router's security decides whether
-SAE comes before the laptop phases.
-
-### 1. The compatibility layer and net80211
-
-- Pin OpenBSD's source: a shallow submodule of the `openbsd/src` mirror at a release
-  tag, built selectively by `drivers/wireless/meson.build`. If the mirror is too large
-  even shallow, copy `sys/net80211`, `sys/crypto` and the iwm files at a recorded
-  commit instead, as `firmware/` records its sources.
-- Write `drivers/wireless/bsd` until net80211 links with no undefined symbols.
-- Define `drivers/wireless.capnp` and settle the two-class registration.
-- Tests: host-side unit tests of the layer's sleep, timeout and task semantics, and of
-  the crypto against the test vectors in IEEE 802.11's annexes.
+[The compatibility layer](#the-compatibility-layer) and
+[The wireless class](#the-wireless-class) describe the result.
 
 ### 2. The simulator
 
 - `WirelessSim`, its medium, the access point bridge and the second virtio network
   device in the test device sets.
+- The layer's half of a driver: delivering frames to `ethernet::Device` from the
+  layer's threads, which are not the driver's executor, and serving `Wireless` over
+  net80211's ioctls.
 - The suite's `useWireless` joins a WPA2 network by calling the driver's `wireless`
   class directly, then runs DHCP, ping and the echo server over it. Scanning,
   a wrong key, rekeying and losing the access point follow.
@@ -252,7 +294,10 @@ SAE comes before the laptop phases.
 
 Vendor the firmware into `firmware/iwlwifi` from linux-firmware at the tag the
 amdgpu files came from, with its license, after checking it matches what Linux
-loaded. The driver, `Iwm`, binds `pci:8086:2526`. Each step is a laptop run:
+loaded: Arch installs it compressed, as `iwlwifi-9260-th-b0-jf-b0-46.ucode.zst`
+with SHA-256 `f9b5b723…e679be`. Add `bus_space`, `bus_dma`, the PCI calls and
+`loadfirmware` to the layer. The driver, `Iwm`, binds `pci:8086:2526`. Each step is a
+laptop run:
 
 1. Bind, reset and read the NVM: the logged address is `8c:8d:28:xx:xx:xx`.
 2. Load the firmware and receive its alive notification.
@@ -280,10 +325,3 @@ service, with the look the rest of the shell has.
   roaming while joined.
 - Other cards: iwm covers Intel's 7000, 8000 and 9000 series; OpenBSD's `iwx` covers
   the AX200 and later over the same layer.
-
-## Open questions
-
-- What security does the home network use: WPA2, WPA2/WPA3 transition, or WPA3 only?
-  The capture script's scan answers it.
-- Whether the VFIO loop on the laptop's Linux is worth setting up before the first
-  bare-metal step.

@@ -444,14 +444,14 @@ phases build on:
 
 ## Keeping Wi-Fi open
 
-Wi-Fi for the laptop's Intel card is a separate project, proposed in
+Wi-Fi for the laptop's Intel card is a separate project, planned in
 [Wi-Fi](../drivers/wireless.md). The decisions above that keep it from being a
 redesign:
 
 - **Data and control are separate interfaces.** A Wi-Fi driver implements
-  `ethernet` for data, unchanged, and a second `wireless` class for scanning,
-  association, keys and regulatory state. The network service never learns about
-  802.11.
+  `ethernet` for data and hands out its `Wireless` control half, for scanning,
+  joining and link status, from `Ethernet.wireless`. The network service never calls
+  it and never learns about 802.11.
 - **The handshake has a home either way.** With OpenBSD's `net80211`, WPA2's
   four-way handshake runs inside the driver's 802.11 layer. With a separate
   supplicant service (wpa_supplicant), EAPOL frames travel over the `wireless`

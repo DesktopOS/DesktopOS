@@ -62,4 +62,8 @@ interface Ethernet {
 
   # Stops the frame path, cancels waits and revokes the pool. Closing the connection does the same.
   close @7 () -> ();
+
+  # A channel speaking Wireless (drivers/wireless.capnp), the radio's control half, when `medium`
+  # is wireless. Wired drivers do not implement it, so it answers kNotFound.
+  wireless @8 () -> (control :UInt32 $Rpc.handle(channel));
 }

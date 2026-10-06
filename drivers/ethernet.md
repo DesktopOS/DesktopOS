@@ -18,8 +18,8 @@ every buffer back from its hardware, and reports completions and link changes.
 `info` reports the six-byte MAC address, the MTU, the longest frame `transmit`
 accepts (`maxFrame`, the MTU plus the 14-byte Ethernet header, no check sequence),
 the `headroom` a transmitted frame must leave before it in its buffer, offload bits
-(always zero today) and the medium. A wireless driver would implement this same
-interface for its data path and report `wireless`.
+(always zero today) and the medium. A wireless driver implements this same
+interface for its data path and reports `wireless`.
 
 `linkState(since)` follows the generation pattern of the Audio service's
 `masterVolume`: generations start at 1, `since` of 0 reads at once, and a `since`
@@ -32,6 +32,10 @@ flow, and neither wired driver reports it. `bitsPerSecond` is zero when unknown,
 it always is from VirtioNet; Rtl8168 reports the negotiated speed.
 
 Any connection can call `info` and `linkState`.
+
+A wireless driver also answers `wireless` with a channel to its radio's control half,
+the [`Wireless` interface](wireless.md#the-wireless-class). Neither wired driver
+implements it, so it answers `kNotFound`.
 
 ## The frame path
 

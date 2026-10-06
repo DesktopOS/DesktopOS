@@ -1,0 +1,5 @@
+# The compatibility layer defines OpenBSD's kernel interfaces under their OpenBSD names (timeout_add,
+# m_freem, if_input), which the vendored sources call, and the host boundary they reach through
+# (bsd_host_*). Those names are ABI, not style, as the root file's notes say of C linkage.
+InheritParentConfig: true
+Checks: '-readability-identifier-naming'

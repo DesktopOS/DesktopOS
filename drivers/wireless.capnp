@@ -1,0 +1,99 @@
+@0x8dbe7735bff707ef;
+
+# The wireless device class: the control half of a Wi-Fi radio, whose frames move through the
+# ethernet class like any other interface's. A client reaches it through Ethernet.wireless on the
+# device that carries the radio's frames. It is mechanism: which network to join, and when, is the
+# wireless service's. See drivers/wireless.md.
+
+interface Wireless {
+  enum Band {
+    band2Ghz @0;
+    band5Ghz @1;
+    band6Ghz @2;
+  }
+
+  # What a network asks of a station joining it, as its beacons advertise.
+  enum Security {
+    open @0;
+    wep @1;
+    # WPA2 with a pre-shared key, including networks that also offer WPA3.
+    wpa2Personal @2;
+    # WPA3 with SAE only. Listed in scans; joining needs a supplicant (drivers/wireless.md, Later).
+    wpa3Personal @3;
+    # 802.1X. Listed in scans; joining needs a supplicant.
+    enterprise @4;
+  }
+
+  struct Channel {
+    number @0 :UInt16;
+    # The center frequency in MHz.
+    frequency @1 :UInt32;
+    band @2 :Band;
+    # Whether regulatory rules forbid transmitting before hearing an access point on it, so a scan
+    # only listens.
+    passive @3 :Bool;
+  }
+
+  # One access point a scan heard. `signal` is in dBm. `bitsPerSecond` is the fastest rate both
+  # ends support, before the radio measures what the link sustains.
+  struct Network {
+    ssid @0 :Data;
+    bssid @1 :Data;
+    channel @2 :Channel;
+    signal @3 :Int16;
+    security @4 :Security;
+    bitsPerSecond @5 :UInt64;
+  }
+
+  enum State {
+    # Not joined to anything and not trying to.
+    idle @0;
+    # Authenticating, associating or completing the key handshake.
+    joining @1;
+    # Frames flow; the ethernet side reports the link up.
+    joined @2;
+  }
+
+  # Why the radio is not joined to the network it was asked to join.
+  enum Failure {
+    none @0;
+    # No access point with that network name answered.
+    notFound @1;
+    # The access point refused authentication or association; `reason` holds its status code.
+    rejected @2;
+    # The access point stopped answering partway through joining.
+    noAnswer @3;
+    # The key handshake failed, as it does when the passphrase is wrong.
+    wrongKey @4;
+    # The access point ended the association; `reason` holds its reason code.
+    deauthenticated @5;
+    # Beacons stopped arriving.
+    lost @6;
+  }
+
+  # The radio's address, the channels it may use where it is, and the security it can join.
+  info @0 () -> (address :Data, channels :List(Channel), security :List(Security));
+
+  # Scans every channel, or probes for `ssid` when it is not empty, which finds a network that hides
+  # its name, and replies with what the scan heard once it ends. One scan runs at a time; a second
+  # caller waits for the running scan and shares its result.
+  scan @1 (ssid :Data) -> (networks :List(Network));
+
+  # Joins the network named `ssid`, through the access point `bssid` if it is not empty, or the
+  # strongest one heard otherwise. `pmk` is the 32-byte pairwise master key for wpa2Personal, which
+  # for a passphrase is PBKDF2-SHA1 of it with the network name, 4096 rounds; the radio never sees
+  # the passphrase. Replies once joining has started; status reports how it ends. Asking to join
+  # replaces any earlier request.
+  join @2 (ssid :Data, bssid :Data, security :Security, pmk :Data) -> ();
+
+  # Leaves the network, and stops trying to join one.
+  leave @3 () -> ();
+
+  # Generations start at 1; 0 reads now. A matching generation waits for a change. `ssid` is the
+  # network asked for, and the rest describe the access point joined, or being joined. `reason` is
+  # the 802.11 status or reason code behind `failure`, zero if there is none. `radioOff` is set
+  # while a kill switch turns the radio off. One outstanding wait per connection.
+  status @4 (since :UInt64) -> (generation :UInt64, state :State, ssid :Data, bssid :Data,
+                                channel :Channel, signal :Int16, bitsPerSecond :UInt64,
+                                failure :Failure, reason :UInt16, radioOff :Bool);
+}

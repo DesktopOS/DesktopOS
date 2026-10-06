@@ -1,6 +1,9 @@
 # Driver declarations. Device Manager matches manifest `devices` entries;
 # the top-level Programs and archive rules build and package these services.
 
+# OpenBSD's 802.11 stack and the compatibility layer under it. See drivers/wireless.md.
+subdir('wireless')
+
 program_sources += {
   # Two programs over one bus, for the reason the USB pair below are two: the controller is what
   # publishes a port and the ATA command set is what makes what is on one a disk, and those are
@@ -180,6 +183,7 @@ capnp_schemas += {
   'touchpad': 'drivers/touchpad.capnp',
   'ps2': 'drivers/ps2.capnp',
   'usb': 'drivers/usb.capnp',
+  'wireless': 'drivers/wireless.capnp',
 }
 
 program_schemas += {

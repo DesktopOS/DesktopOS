@@ -5196,18 +5196,9 @@ static int useVulkan() {
   return failures;
 }
 
-// Runs a program that takes the screen through VK_KHR_display and presents frames, and logs what it
-// printed.
-//
-// Where the AMD GPU drives the display every frame must be presented, and the program exits 0;
-// anywhere else it must say there is no display to present to, and exit 2. Its output is a few
-// lines, logged either way, so the kept log of a hardware run records the frame timing. See
-// ports/mesa/README.md, Presenting.
-static int runPresenter(const char *program) {
-  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
-  auto presents = gpu != nullptr;
-  desktop_gpu_close(gpu);
-
+// Runs a program from the volume with its output captured, and checks it exits with `expected`.
+// What it printed is logged either way, as errors when it failed, so a headless console says why.
+static int runProgram(const char *program, long expected) {
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
@@ -5238,8 +5229,6 @@ static int runPresenter(const char *program) {
   executor.run();
   desktop::base::handleClose(channel);
 
-  constexpr long kNoDisplay = 2;
-  auto expected = presents ? 0 : kNoDisplay;
   failures += code != expected;
 
   const auto &text = captured.captured();
@@ -5260,6 +5249,21 @@ static int runPresenter(const char *program) {
     desktop::base::logError("%s exited with %ld, expecting %ld.", program, code, expected);
   }
   return failures;
+}
+
+// Runs a program that takes the screen through VK_KHR_display and presents frames.
+//
+// Where the AMD GPU drives the display every frame must be presented, and the program exits 0;
+// anywhere else it must say there is no display to present to, and exit 2. Its output is a few
+// lines, logged either way, so the kept log of a hardware run records the frame timing. See
+// ports/mesa/README.md, Presenting.
+static int runPresenter(const char *program) {
+  auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  auto presents = gpu != nullptr;
+  desktop_gpu_close(gpu);
+
+  constexpr long kNoDisplay = 2;
+  return runProgram(program, presents ? 0 : kNoDisplay);
 }
 
 // vkpresent: 120 swapchain images cleared to a new color each, through Mesa's WSI alone.
@@ -20601,6 +20605,11 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useAudio", useAudio)) {
+    return result;
+  }
+
+  // OpenBSD's 802.11 stack and the layer under it; see drivers/wireless.md.
+  if (auto result = runTest("useOpenBsdLayer", [] { return runProgram("OpenBsdLayerTest", 0); })) {
     return result;
   }
 
