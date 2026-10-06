@@ -332,6 +332,13 @@ base::Task Interface::receive() {
         ++counters_.receiveDrops;
         pbuf_free(packet);
       }
+
+      // A lease renewed or confirmed with the address it already had changes nothing lwIP reports
+      // through the status callback, so the servers that came with it are taken up here.
+      if (dhcpReplied_) {
+        dhcpReplied_ = false;
+        statusChanged();
+      }
     }
     delivering_ = false;
     stack_.poke();
@@ -413,6 +420,7 @@ void Interface::dhcpOption(uint8_t option, uint8_t length, pbuf *packet, uint16_
     return;
   }
 
+  dhcpReplied_ = true;
   offeredDns_.clear();
   for (size_t index = 0; index < length / 4 && index < kMaxDnsServers; ++index) {
     DnsServer server;

@@ -107,7 +107,7 @@ public:
   // seconds, where zero withdraws a server and 0xffffffff never expires.
   void advertisedDns(const std::vector<std::pair<ip6_addr_t, uint32_t>> &servers);
 
-  // From lwIP's status callbacks.
+  // From lwIP's status and link callbacks, and after a frame carrying a DHCP reply.
   void statusChanged();
 
 private:
@@ -186,7 +186,10 @@ private:
   uint32_t running_ = 0;
 
   Counters counters_;
+  // The DNS servers the last DHCP reply named, and whether a reply received since the last frame
+  // was delivered named any.
   std::vector<DnsServer> offeredDns_;
+  bool dhcpReplied_ = false;
   std::vector<DnsServer> leasedDns_;
   struct Advertised {
     DnsServer server;
