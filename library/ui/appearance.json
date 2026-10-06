@@ -147,7 +147,7 @@
           "description": "The fixed-width font the Terminal draws its cells in. A larger size gives fewer columns and rows in the same window.",
           "additionalProperties": false,
           "properties": {
-            "family": {"type": "string", "minLength": 1, "default": "Cascadia Code", "title": "Family", "description": "An installed family: its files are named without spaces, such as CascadiaCode-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to Cascadia Code."},
+            "family": {"type": "string", "minLength": 1, "default": "JetBrainsMono Nerd Font Mono", "title": "Family", "description": "An installed family: its files are named without spaces, such as JetBrainsMonoNerdFontMono-Regular.ttf, in /User/Fonts or /Desktop/Fonts. One that is not installed falls back to JetBrainsMono Nerd Font Mono."},
             "size": {"type": "integer", "minimum": 8, "maximum": 24, "default": 12, "title": "Size", "x-ui-unit": "units"}
           }
         }

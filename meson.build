@@ -279,7 +279,8 @@ device_table_source = files('common/device_table.cpp')
 lz4_source = files('common/lz4.cpp')
 
 # The fonts the system draws with, installed at /Desktop/Fonts and opened there by library/font:
-# Noto Sans for the UI and Cascadia Code for the terminal, each regular and bold. Committed under
+# Noto Sans for the UI and JetBrainsMono Nerd Font Mono for the terminal; Cascadia Code is also
+# available. Each has regular and bold faces. Committed under
 # fonts/ rather than taken from a submodule; fonts/README.md explains why and records each font's
 # source.
 font_files = [
@@ -287,6 +288,8 @@ font_files = [
   'NotoSans-Bold.ttf',
   'CascadiaCode-Regular.ttf',
   'CascadiaCode-Bold.ttf',
+  'JetBrainsMonoNerdFontMono-Regular.ttf',
+  'JetBrainsMonoNerdFontMono-Bold.ttf',
 ]
 
 #############################################################
@@ -622,7 +625,7 @@ font_native_library = static_library(
   native: true,
 )
 
-# The installed fonts' location on the build machine, for tests needing a real face: the same four
+# The installed fonts' location on the build machine, for tests needing a real face: the same
 # files the system volume holds; see fonts/README.md.
 font_native_flags = [
   '-std=gnu++23',
@@ -1632,7 +1635,7 @@ endforeach
 # The installed fonts, which library/font opens at /Desktop/Fonts. On the volume rather than in the
 # boot archive, like libfont.so and libwindow.so, since nothing that runs before mounting draws.
 # fonts/README.md records each file's source and purpose.
-foreach name : font_files
+foreach name : font_files + ['OFL-JetBrainsMono.txt', 'README-JetBrainsMono-NerdFont.md']
   desktop_command += ['--entry', '/Fonts/' + name, files('fonts' / name)[0]]
   desktop_inputs += files('fonts' / name)
 endforeach

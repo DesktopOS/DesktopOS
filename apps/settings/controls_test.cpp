@@ -931,7 +931,7 @@ void appearance() {
 
   check(ui::Font{}.file() == "NotoSans-Regular" &&
             ui::Font{"Noto Sans", 12, true}.file() == "NotoSans-Bold" &&
-            ui::Appearance{}.monospace.file() == "CascadiaCode-Regular",
+            ui::Appearance{}.monospace.file() == "JetBrainsMonoNerdFontMono-Regular",
         "a family and weight name an installed font file");
 }
 

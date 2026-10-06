@@ -115,7 +115,7 @@ void faces(const std::vector<uint8_t> &sans, const std::vector<uint8_t> &mono) {
 
   auto mixedFace = Face::open({mono.data(), mono.size()}, 16);
   if (mixedFace == nullptr) {
-    check("Cascadia Code opens at sixteen pixels", false);
+    check("JetBrainsMono Nerd Font Mono opens at sixteen pixels", false);
     return;
   }
 
@@ -215,7 +215,7 @@ int main() {
   reading();
 
   auto sans = read("NotoSans-Regular.ttf");
-  auto mono = read("CascadiaCode-Regular.ttf");
+  auto mono = read("JetBrainsMonoNerdFontMono-Regular.ttf");
   if (!sans.empty() && !mono.empty()) {
     faces(sans, mono);
     glyphs(sans);

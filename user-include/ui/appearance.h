@@ -72,7 +72,7 @@ struct Export Appearance {
   Colors colors;
   Font ui;
   Font caption{"Noto Sans", 12, true};
-  Font monospace{"Cascadia Code", 12, false};
+  Font monospace{"JetBrainsMono Nerd Font Mono", 12, false};
 
   // The values a system.appearance store holds. A key that is missing, or not the shape the
   // schema declares, keeps its default here, so a store opened on another schema cannot produce a

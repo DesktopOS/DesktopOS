@@ -49,7 +49,7 @@ is not used.
 The defaults use Noto Sans at 12 units for window text (`fonts.ui`) and the same face and size in
 bold for title bars (`fonts.caption`). The two settings can be customized independently. Single-line text is
 centred in its row: 22 for controls, 18 for list and check rows. The Terminal draws its cells in
-Cascadia Code at 12 units (`fonts.monospace`).
+JetBrainsMono Nerd Font Mono at 12 units (`fonts.monospace`).
 
 Section headings use the UI family and size in bold, with regular text as a fallback. Settings
 reserves a 26-unit heading row, adding space above and below the ink between groups. Supporting
