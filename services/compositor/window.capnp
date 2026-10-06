@@ -349,4 +349,9 @@ interface Window {
   writeClipboard @11 (text :Text) -> ();
   readClipboard @12 () -> (text :Text);
 
+  # Changes the caption and, in a stack, this window's tab. Empty text clears the title.
+  # kInvalid above window::kMaximumTitleBytes (4096 bytes). The reply acknowledges the
+  # change; drawing follows asynchronously. Configuration and content buffers are unchanged.
+  setTitle @13 (title :Text) -> ();
+
 }

@@ -484,6 +484,8 @@ void Screen::place() {
   mark(cursorY_);
 }
 
+void Screen::setTitle(std::string_view title) { title_ = std::string(title); }
+
 desktop::base::Async<bool> Screen::flush() {
   if (!valid()) {
     co_return false;
@@ -491,7 +493,7 @@ desktop::base::Async<bool> Screen::flush() {
   // One flush at a time. The compositor answers a commit once the frame reaches the screen, and
   // more than one coroutine draws here: a caller's write and a key are separate, and a key can
   // arrive while a write is waiting. The commit in progress carries whatever the other marked, so a
-  // second caller has nothing left to do.
+  // second caller has nothing left to do. Pending titles are carried by the same loop.
   if (flushing_) {
     co_return true;
   }
@@ -499,10 +501,25 @@ desktop::base::Async<bool> Screen::flush() {
   flushing_ = true;
   auto everything = true;
 
-  // Repeat for anything drawn while a frame was in flight, until a pass finds nothing. Nothing can
-  // be drawn between that pass and clearing the flag, since neither is a suspension point.
+  // Repeat for anything changed while a request was in flight, until a pass finds nothing. Nothing
+  // can change between that pass and clearing the flag, since neither is a suspension point.
   for (auto pushed = true; pushed;) {
     pushed = false;
+
+    while (title_) {
+      auto title = std::move(*title_);
+      title_.reset();
+      if (!co_await window_->setTitle(title)) {
+        everything = false;
+        break;
+      }
+    }
+    if (!everything) {
+      break;
+    }
+    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, [](bool dirty) { return dirty; })) {
+      break;
+    }
 
     auto frame = co_await window_->acquire();
     if (!frame.valid()) {
@@ -563,7 +580,8 @@ desktop::base::Async<bool> Screen::flush() {
       damage.push_back({textWidth_, 0, width_ - textWidth_, height_});
     }
     if (damage.empty()) {
-      break;
+      pushed = title_.has_value();
+      continue;
     }
 
     auto result = co_await window_->commit(std::move(frame), damage.data(), damage.size());
@@ -596,12 +614,14 @@ desktop::base::Async<bool> Screen::flush() {
 }
 
 desktop::base::Async<bool> Screen::show() {
-  if (!drawn_) {
+  if (!drawn_ && !title_) {
     co_return true;
   }
 
-  drawn_ = false;
-  place();
+  if (drawn_) {
+    drawn_ = false;
+    place();
+  }
   co_return co_await flush();
 }
 

@@ -17,6 +17,7 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/clipboard.h>
+#include <window/window.h>
 
 namespace desktop::compositor {
 
@@ -105,12 +106,12 @@ public:
   WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
                 std::string title, Reposition reposition = {}, Recursor recursor = {},
                 Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {},
-                std::string *clipboard = nullptr)
+                std::string *clipboard = nullptr, std::function<void()> redecorate = {})
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
         popup_(std::move(popup)), clipboard_(clipboard), identifier_(identifier),
-        title_(std::move(title)) {}
+        title_(std::move(title)), redecorate_(std::move(redecorate)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -363,6 +364,23 @@ public:
     context.results().setY(y);
     context.results().setWidth(width);
     context.results().setHeight(height);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setTitle(SetTitleContext context) override {
+    auto title = context.params().getTitle();
+    if (title.size() > desktop::window::kMaximumTitleBytes) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    if (std::string_view(title.cStr(), title.size()) != title_) {
+      title_.assign(title.cStr(), title.size());
+      if (redecorate_) {
+        redecorate_();
+      }
+      wake_();
+    }
     context.reply();
     co_return;
   }
@@ -631,6 +649,8 @@ private:
   std::string *clipboard_;
   uint32_t identifier_;
   std::string title_;
+  // Rebuilds captions, including the visible caption when this window is a hidden tab.
+  std::function<void()> redecorate_;
 
   uint32_t width_ = 0;
   uint32_t height_ = 0;

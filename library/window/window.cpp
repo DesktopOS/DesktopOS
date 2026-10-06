@@ -374,6 +374,17 @@ base::Async<bool> Window::setGeometry(int32_t x, int32_t y, uint32_t width, uint
   co_return true;
 }
 
+base::Async<bool> Window::setTitle(std::string_view title) {
+  if (!valid() || title.size() > kMaximumTitleBytes) {
+    co_return false;
+  }
+  auto request = state_->window.setTitleRequest();
+  std::string owned(title);
+  request.setTitle(capnp::Text::Reader(owned.data(), owned.size()));
+  auto answer = co_await request.send();
+  co_return answer.ok() && valid();
+}
+
 base::Async<bool> Window::setCursor(std::string_view name) {
   if (!state_) {
     co_return false;

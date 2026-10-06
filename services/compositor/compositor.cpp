@@ -1163,7 +1163,8 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   auto service = std::make_unique<WindowService>(
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
-      std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_);
+      std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_,
+      [this] { redecorate(); });
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
 

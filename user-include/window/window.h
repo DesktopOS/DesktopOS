@@ -140,6 +140,8 @@ private:
 
 enum class CommitResult { kPresented, kReconfigured, kFailed };
 
+inline constexpr size_t kMaximumTitleBytes = 4096;
+
 // A popup's anchor or granted area, in its owner's logical content coordinates.
 struct PopupArea {
   int32_t x = 0, y = 0;
@@ -166,6 +168,11 @@ public:
   // starts one logical unit wide at the top left and is placed with setGeometry, which only
   // overlays may call.
   base::Async<bool> open(const char *title, Role role = Role::kTiled);
+
+  // Changes the caption and this window's tab in a stack. Empty clears it. False if not open,
+  // stopped, or above kMaximumTitleBytes. Acknowledges the change without waiting for presentation;
+  // configuration and content buffers are unchanged.
+  base::Async<bool> setTitle(std::string_view title);
 
   // Requests an overlay's position and size in logical units, and returns where the compositor put
   // it, which may be smaller or moved in to keep it on screen. False for a non-overlay window or a

@@ -74,6 +74,7 @@ Canonical Backspace echo uses `\b \b` to erase a cell.
 | `ESC [ K` | Erase line, with the requested mode |
 | `ESC [ J` | Erase display, with the requested mode |
 | `ESC [ m` | Set graphic attributes |
+| `ESC ] 0 ; title BEL` or `ESC ] 2 ; title BEL` | Change the console window title |
 
 SGR supports reset, foreground/background defaults, basic and bright ANSI colors,
 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
@@ -81,12 +82,16 @@ See [escape.cpp](console/escape.cpp) for supported attributes and parsing limits
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
 
 Control strings (OSC `ESC ]`, DCS `ESC P`, APC `ESC _`, PM `ESC ^` and SOS `ESC X`)
-are consumed and ignored, including OSC 0 and 2: the window protocol sets a title
-only when a window is created. A string ends at ST (`ESC \`) or BEL, and CAN or SUB
-cancels it; an escape followed by anything else starts that sequence instead. This
-keeps shell integration such as iTerm2's OSC 1337 and FinalTerm's OSC 133, sent by a
-remote zsh over `ssh`, off the screen. A string longer than 4096 bytes is abandoned
-and the rest of it drawn as text, so a lost terminator cannot hide later output.
+end at ST (`ESC \`) or BEL. OSC 0 and 2 set the console's UTF-8 window title through
+[`Window.setTitle`](compositor/window.capnp); an empty title clears it. Only a
+completed string changes the title. Updates queued before presentation coalesce to
+the latest title, and title-only output needs no content commit. Titles containing
+control bytes are ignored. Other control strings, including shell integration such
+as iTerm2's OSC 1337 and FinalTerm's OSC 133, are consumed and ignored.
+CAN or SUB cancels a string; an escape followed by anything other than ST starts
+that sequence instead. A string longer than 4096 bytes, including the OSC selector
+and semicolon, is abandoned and the rest drawn as text, so a lost terminator cannot
+hide later output.
 
 The terminal is advertised as `xterm-256color` for capability lookup, but implements
 only this subset. `COLORTERM=truecolor` advertises RGB support. zsh's local termcap

@@ -8787,6 +8787,9 @@ public:
   void setBackground(desktop::console::Color color) override { background_ = color; }
   void resetForeground() override { foreground_ = kDefaultForeground; }
   void resetBackground() override { background_ = kDefaultBackground; }
+  void setTitle(std::string_view title) override { titles.emplace_back(title); }
+
+  std::vector<std::string> titles;
 
   std::string row(unsigned row) const {
     return std::string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
@@ -8911,6 +8914,37 @@ static int useConsoleEscapes() {
   write(std::string(4094, ':').c_str());
   write("fg");
   expect("an unterminated control string", "fg      ", "        ", 2, 0);
+
+  auto expectTitle = [&](const char *what, size_t count, std::string_view title) {
+    if (surface.titles.size() != count || (count && surface.titles.back() != title)) {
+      debugf("  %s did not dispatch the expected title.\n", what);
+      ++failures;
+    }
+  };
+  expectTitle("unsupported, interrupted and overlong control strings", 0, "");
+  write("\33]0;host;directory\7");
+  expectTitle("OSC 0 with BEL and a semicolon in the title", 1, "host;directory");
+  write("\33]2;remote \xc3");
+  write("\xa9\33");
+  expectTitle("OSC split before ST", 1, "host;directory");
+  write("\\");
+  expectTitle("OSC 2 with split UTF-8 and ST", 2, "remote \xc3\xa9");
+  write("\33]2;\7");
+  expectTitle("empty title", 3, "");
+  write("\33]1;icon\7\33P2;DCS\33\\\33]02;invalid\7\33]2\7");
+  write("\33]2;cancel\30\33]0;cancel\32\33]2;bad\nname\7\33]2;bad\177name\7");
+  const char nulTitle[] = "\33]2;bad\0name\7";
+  escape.write(nulTitle, sizeof(nulTitle) - 1);
+  expectTitle("unsupported, malformed, cancelled and control-containing titles", 3, "");
+  write("\33]2;");
+  auto largestTitle = std::string(4094, 't');
+  write(largestTitle.c_str());
+  write("\33\\");
+  expectTitle("maximum control string", 4, largestTitle);
+  write("\33]2;");
+  write(largestTitle.c_str());
+  write("!\7");
+  expectTitle("overlong title must not dispatch a partial title", 4, largestTitle);
 
   // A control character with no cell is consumed rather than drawn. The bell is the one programs
   // actually send (line editors ring it when completion has nothing to offer), and drawing it would

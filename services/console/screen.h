@@ -3,6 +3,7 @@
 #include <deque>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
+#include <optional>
 #include <ui/appearance.h>
 #include <ui/controls.h>
 #include <vector>
@@ -10,10 +11,10 @@
 
 namespace desktop::console {
 // Keeps the terminal grid as cells and paints them into a private image using the configured font
-// and scale. Writing only changes cells; the image catches up once per frame, in flush(), so output
-// arriving faster than the display refreshes costs one paint of the rows it changed rather than one
-// per character or scrolled line. The final row and column also paint and damage the unused strips
-// beyond the grid up to the reserved scrollbar gutter.
+// and scale. Glyph output only changes cells; the image catches up once per frame, in flush(), so
+// output arriving faster than the display refreshes costs one paint of the rows it changed rather
+// than one per character or scrolled line. The final row and column also paint and damage the
+// unused strips beyond the grid up to the reserved scrollbar gutter.
 class Screen : public desktop::console::Surface {
   // White on black, which is what a console has always been. Little-endian 0xXXRRGGBB, as
   // drivers/display.capnp says.
@@ -53,14 +54,15 @@ public:
   void setBackground(desktop::console::Color color) override;
   void resetForeground() override;
   void resetBackground() override;
+  void setTitle(std::string_view title) override;
 
-  // Paints changed rows and the scrollbar into the private image, copies it into an acquired
-  // frame and commits the damage. Changes made during the round trip remain pending for the next
-  // frame.
+  // Sends pending titles and paints changed rows and the scrollbar into the private image,
+  // copies it into an acquired frame and commits the damage. Changes made during the round trip
+  // remain pending for the next pass. A title alone needs no content frame.
   desktop::base::Async<bool> flush();
 
-  // Presents the screen with the cursor where writing left it, and does nothing if nothing was
-  // drawn. Moving the cursor is not drawing: programs move it on the way to drawing, and a redraw
+  // Sends a pending title and presents changed cells with the cursor where writing left it.
+  // Moving the cursor is not drawing: programs move it on the way to drawing, and a redraw
   // starting with a move (vi sends the home sequence in its own write) would otherwise reach the
   // display twice.
   desktop::base::Async<bool> show();
@@ -150,6 +152,8 @@ private:
   }
 
   desktop::window::Window *window_ = nullptr;
+  // Latest completed title, coalesced until flush sends it. Empty is a pending clear.
+  std::optional<std::string> title_;
   std::vector<uint32_t> image_;
   sk_sp<SkSurface> surface_;
   uint8_t *pixels_ = nullptr;

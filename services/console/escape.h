@@ -8,6 +8,8 @@
 #pragma once
 #include <cstddef>
 #include <cstdint>
+#include <string>
+#include <string_view>
 
 namespace desktop::console {
 
@@ -50,6 +52,9 @@ public:
   virtual void setBackground(Color color) = 0;
   virtual void resetForeground() = 0;
   virtual void resetBackground() = 0;
+
+  // A completed OSC 0 or 2 names the window. Empty clears it; the bytes are UTF-8 as received.
+  virtual void setTitle(std::string_view title) = 0;
 };
 
 // The parser between a byte stream and a screen.
@@ -68,8 +73,7 @@ private:
   // Text, the byte after an escape, control sequence parameters, and the payload of a control
   // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
   // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
-  // screen is worse than none. Every control string is dropped too: the window protocol names a
-  // window only when it is created, so there is nowhere for a title to go.
+  // screen is worse than none. Only OSC 0 and 2 are dispatched; other control strings are dropped.
   enum class State { kText, kEscape, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
@@ -82,6 +86,7 @@ private:
 
   unsigned parameter(size_t index, unsigned fallback) const;
   void dispatch(char final);
+  void dispatchString();
 
   Surface &surface_;
   State state_ = State::kText;
@@ -90,5 +95,7 @@ private:
   bool digits_ = false;
   bool understood_ = true;
   size_t length_ = 0;
+  bool osc_ = false;
+  std::string string_;
 };
 } // namespace desktop::console

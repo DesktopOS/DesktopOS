@@ -159,6 +159,13 @@ void Escape::dispatch(char final) {
   }
 }
 
+void Escape::dispatchString() {
+  if (osc_ && (string_.starts_with("0;") || string_.starts_with("2;"))) {
+    surface_.setTitle(std::string_view(string_).substr(2));
+  }
+  string_.clear();
+}
+
 void Escape::write(char byte) {
   switch (state_) {
   case State::kText:
@@ -189,6 +196,8 @@ void Escape::write(char byte) {
     if ((byte == ']') || (byte == 'P') || (byte == '_') || (byte == '^') || (byte == 'X')) {
       state_ = State::kString;
       length_ = 0;
+      osc_ = byte == ']';
+      string_.clear();
       return;
     }
 
@@ -200,7 +209,13 @@ void Escape::write(char byte) {
   case State::kString:
     // ST (`ESC \`) ends any control string, and BEL ends one as xterm accepts it for OSC. CAN and
     // SUB cancel it.
-    if ((byte == '\7') || (byte == '\30') || (byte == '\32')) {
+    if (byte == '\7') {
+      dispatchString();
+      state_ = State::kText;
+      return;
+    }
+    if ((byte == '\30') || (byte == '\32')) {
+      string_.clear();
       state_ = State::kText;
       return;
     }
@@ -209,18 +224,31 @@ void Escape::write(char byte) {
       return;
     }
     if (++length_ > kMaximumString) {
+      string_.clear();
       state_ = State::kText;
       write(byte);
+    } else if (osc_) {
+      // Reject titles containing control bytes, including embedded NUL. Keep consuming the string
+      // so an invalid or unsupported OSC cannot spill into terminal cells.
+      auto value = static_cast<unsigned char>(byte);
+      if (value < 0x20 || value == 0x7f) {
+        osc_ = false;
+        string_.clear();
+      } else {
+        string_.push_back(byte);
+      }
     }
     return;
 
   case State::kStringEscape:
     // Anything but the backslash of ST abandons the string and starts the escape sequence it began.
     if (byte == '\\') {
+      dispatchString();
       state_ = State::kText;
       return;
     }
     state_ = State::kEscape;
+    string_.clear();
     write(byte);
     return;
 

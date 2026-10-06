@@ -45,6 +45,7 @@ struct Harness {
   std::string clipboard;
   bool clipboardHosted = true;
   bool hold = false;
+  unsigned redecorations = 0;
   Signal submitted{executor, false, {}};
   compositor::WindowService service{scene,
                                     buffers,
@@ -62,7 +63,8 @@ struct Harness {
                                     {},
                                     {},
                                     {},
-                                    clipboardHosted ? &clipboard : nullptr};
+                                    clipboardHosted ? &clipboard : nullptr,
+                                    [this] { ++redecorations; }};
   base::ChannelPair rawPair = base::Channel::create();
   base::ChannelPair libraryPair = base::Channel::create();
   rpc::Window::Server rawServer{executor, rawPair.first.release(), service};
@@ -177,6 +179,38 @@ void paint(window::Frame &frame, uint32_t color) {
       surface.rowAt(y)[x] = color;
     }
   }
+}
+
+base::Task titleTests(Harness &test) {
+  test.check(!co_await test.window.setTitle("closed"), "closed window refuses title changes");
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach title channel");
+  auto generation = test.service.generation();
+  test.hold = true;
+  std::string sliced = "remote \xc3\xa9 trailing";
+  test.check(co_await test.window.setTitle(std::string_view(sliced).substr(0, 9)) &&
+                 test.service.title() == "remote \xc3\xa9" && test.redecorations == 1,
+             "title update copies sliced UTF-8 text and redecorates before replying");
+  test.check(test.submitted.signaled && test.pass == 0 && test.service.generation() == generation,
+             "title schedules drawing without waiting for presentation or reconfiguring");
+  test.check(co_await test.window.setTitle("remote \xc3\xa9") && test.redecorations == 1,
+             "unchanged title does not redecorate");
+  test.check(co_await test.window.setTitle("") && test.service.title().empty(),
+             "empty title clears the caption");
+  std::string largest(window::kMaximumTitleBytes, 't');
+  test.check(co_await test.window.setTitle(largest) && test.service.title() == largest,
+             "maximum title is accepted");
+  largest.push_back('t');
+  test.check(!co_await test.window.setTitle(largest), "client refuses oversized titles");
+  auto request = test.raw.setTitleRequest();
+  request.setTitle(largest.c_str());
+  auto rejected = co_await request.send();
+  test.check(!rejected.ok() && rejected.status() == SystemCallError::kInvalid &&
+                 test.service.title().size() == window::kMaximumTitleBytes,
+             "server refuses oversized titles without changing the caption");
+  test.window.stop();
+  test.check(!co_await test.window.setTitle("stopped"), "stopped window refuses title changes");
+  test.executor.stop();
 }
 
 base::Task clipboardTests(Harness &test, bool hosted) {
@@ -457,6 +491,9 @@ base::Task consoleTests(Harness &test) {
   screen.put('A');
   auto showing = screen.show();
   co_await test.submitted;
+  console::Escape escape(screen);
+  auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
+  write("\33]2;during presentation\7");
   screen.put('B');
   screen.moveTo(0, 0);
   test.check(co_await screen.showCursor(), "cursor edit during presentation");
@@ -466,11 +503,24 @@ base::Task consoleTests(Harness &test) {
   test.hold = false;
   test.present();
   test.check(co_await showing, "drain Console updates made during presentation");
+  test.check(test.service.title() == "during presentation",
+             "Console carries titles received during a content commit");
   auto delayed = test.pixels;
   test.check(first != delayed, "pending text and cursor edits reach a later frame");
   test.check(screen.resize(), "rebuild Console reference from retained cells");
   test.check(co_await screen.show(), "present complete Console reference");
   test.check(test.pixels == delayed, "incremental Console output matches complete redraw");
+
+  auto redecorations = test.redecorations;
+  test.hold = true;
+  write("\33]0;first\7\33]2;latest\33\\");
+  test.check(co_await screen.show() && test.service.title() == "latest" &&
+                 test.redecorations == redecorations + 1 && test.pixels == delayed,
+             "title-only output coalesces updates and preserves Console content");
+  write("\33]2;\7");
+  test.check(co_await screen.show() && test.service.title().empty(),
+             "title-only empty OSC clears the Console caption");
+  test.hold = false;
 
   // A larger console font makes larger cells, so fewer of them fit the same window.
   auto columns = screen.columns();
@@ -981,6 +1031,15 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
 
 int testWindowPresentation() {
   int failures = 0;
+  {
+    Harness test;
+    test.executor.spawn(titleTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
   for (bool hosted : {false, true}) {
     Harness test(hosted);
     test.executor.spawn(clipboardTests(test, hosted));

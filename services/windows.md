@@ -292,9 +292,13 @@ nothing; the safe client API does not offer a writable lease on that buffer.
 ### Client frames
 
 [`Window`](../user-include/window/window.h) opens a window by title or takes an
-owned, dedicated Window channel through `attach`. It belongs to one executor
-thread. `acquire()` returns a move-only `Frame` containing a writable surface and
-a configuration snapshot. Only one acquisition, lease or submission may be active
+owned, dedicated Window channel through `attach`. `setTitle` changes its caption
+and tab label, including a hidden tab in a visible stack; an empty title clears it.
+The [protocol](compositor/window.capnp) specifies the size limit and acknowledgment.
+Title updates schedule decoration drawing without changing configuration or content
+buffers. It belongs to one executor thread. `acquire()` returns a move-only `Frame`
+containing a writable surface and a configuration snapshot. Only one acquisition,
+lease or submission may be active
 per window. An overlapping acquisition returns an invalid frame. Input and
 configuration watches may run concurrently. The first acquisition on a thread
 makes it interactive (`threadSetLatency`), so its processor runs at the fastest
