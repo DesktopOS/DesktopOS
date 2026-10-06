@@ -37,6 +37,13 @@ enum {
   BSD_WLAN_ENTERPRISE = 4,
 };
 
+// Ordinals of Wireless.Standard.
+enum {
+  BSD_WLAN_LEGACY = 0,
+  BSD_WLAN_HT = 1,
+  BSD_WLAN_VHT = 2,
+};
+
 enum {
   BSD_WLAN_IDLE = 0,
   BSD_WLAN_JOINING = 1,
@@ -79,6 +86,21 @@ struct bsd_wlan_status {
   struct bsd_wlan_channel channel;
   int16_t signal;
   uint64_t bits_per_second;
+
+  // How the radio transmits to the access point, as rate selection last chose: 802.11a/b/g
+  // (`mcs` and `streams` zero), 802.11n or 802.11ac, the channel width in MHz, and whether the
+  // short guard interval is used. `bits_per_second` is that rate.
+  uint8_t standard;
+  uint8_t mcs;
+  uint8_t streams;
+  uint16_t width;
+  uint8_t short_guard;
+
+  // How many traffic classes have a block acknowledgment agreement with the access point in
+  // each direction: those whose frames travel aggregated.
+  uint8_t transmit_aggregation;
+  uint8_t receive_aggregation;
+
   uint8_t failure;
   uint16_t reason;
   uint8_t radio_off;
@@ -126,6 +148,16 @@ int bsd_wlan_configure(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_lengt
 int bsd_wlan_leave(struct ifnet *ifp);
 
 void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status);
+
+// Whether two statuses differ in more than what the radio measures: signal, rate and aggregation,
+// which change all the time without anything happening to the association.
+int bsd_wlan_status_changed(const struct bsd_wlan_status *before,
+                            const struct bsd_wlan_status *after);
+
+// For a driver whose signal levels count up from a floor rather than being dBm, as iwm's do when
+// it sets ic_max_rssi: the level in dBm its zero stands for. Signals are reported as zero until a
+// driver that normalizes them says this.
+void bsd_wlan_set_signal_floor(struct ifnet *ifp, int16_t floor);
 
 // A driver passes each received 802.11 frame through this before ieee80211_input, so the reason
 // an access point gives for ending an association is seen; net80211 does not keep it.

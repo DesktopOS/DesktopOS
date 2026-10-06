@@ -212,6 +212,9 @@ public:
 
   base::rpc::Handled status(StatusContext context) override {
     auto since = context.params().getSince();
+    if (since == 0) {
+      radio_.refreshStatus();
+    }
     if (since == radio_.statusGeneration()) {
       if (waiting_) {
         context.fail(SystemCallError::kNotReady);
@@ -240,6 +243,14 @@ public:
       fillChannel(results.initChannel(), status.channel);
       results.setSignal(status.signal);
       results.setBitsPerSecond(status.bits_per_second);
+      auto rate = results.initRate();
+      rate.setStandard(static_cast<::Wireless::Standard>(status.standard));
+      rate.setMcs(status.mcs);
+      rate.setStreams(status.streams);
+      rate.setWidth(status.width);
+      rate.setShortGuard(status.short_guard != 0);
+      rate.setTransmitAggregation(status.transmit_aggregation);
+      rate.setReceiveAggregation(status.receive_aggregation);
     }
     results.setFailure(static_cast<::Wireless::Failure>(status.failure));
     results.setReason(status.reason);
@@ -398,8 +409,15 @@ void Radio::refreshStatus() {
   // ethernet side reports a new link.
   auto roamed = status_.link_up && now.link_up && now.has_bss &&
                 std::memcmp(now.bssid, status_.bssid, sizeof(now.bssid)) != 0;
-  if (std::memcmp(&now, &status_, sizeof(now)) != 0) {
-    status_ = now;
+  // What the radio measures is kept current, but changes nothing anyone waits for: watchers and
+  // the ethernet link hear only of changes to the association itself.
+  auto changed = bsd_wlan_status_changed(&status_, &now);
+  status_ = now;
+  if (!changed && linkReported_) {
+    return;
+  }
+  linkReported_ = true;
+  if (changed) {
     if (!++statusGeneration_) {
       ++statusGeneration_;
     }

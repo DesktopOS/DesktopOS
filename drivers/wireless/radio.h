@@ -164,6 +164,7 @@ private:
   std::vector<Outgoing> outgoing_;
 
   bsd_wlan_status status_ = {};
+  bool linkReported_ = false;
   uint64_t statusGeneration_ = 1;
   base::Waiters statusChanged_;
   std::vector<std::unique_ptr<Control>> controls_;

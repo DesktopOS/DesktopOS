@@ -57,6 +57,9 @@ constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kFirmware
 // iwm addresses descriptors with 36 bits.
 constexpr uint64_t kDmaLimit = uint64_t{1} << 36;
 
+// iwm hands net80211 signal levels up from IWM_MIN_DBM (if_iwmreg.h), clipped at IWM_MAX_DBM, -33.
+constexpr int16_t kSignalFloor = -100;
+
 int readFirmware(const char *name, void **data, size_t *size) {
   std::string path;
   for (const auto &[openbsd, file] : kFirmware) {
@@ -275,6 +278,9 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    bsd_host_lock();
+    bsd_wlan_set_signal_floor(interface, kSignalFloor);
+    bsd_host_unlock();
     auto &mac = kept->radio->address;
     if (std::all_of(std::begin(mac), std::end(mac), [](uint8_t byte) { return byte == 0; })) {
       base::logError("Declining %s: iwm did not read the card's address.", name.c_str());

@@ -110,6 +110,22 @@ struct RadioStatus {
   ::Wireless::Failure failure = ::Wireless::Failure::NONE;
   uint16_t reason = 0;
   bool radioOff = false;
+  struct {
+    ::Wireless::Standard standard = ::Wireless::Standard::LEGACY;
+    uint8_t mcs = 0;
+    uint8_t streams = 0;
+    uint16_t width = 0;
+    bool shortGuard = false;
+    uint8_t transmitAggregation = 0;
+    uint8_t receiveAggregation = 0;
+  } rate;
+
+  // Copies what the radio measures, which changes without advancing its generation.
+  void measured(const RadioStatus &fresh) {
+    signal = fresh.signal;
+    bitsPerSecond = fresh.bitsPerSecond;
+    rate = fresh.rate;
+  }
 
   static RadioStatus of(::Wireless::StatusResults::Reader results) {
     RadioStatus status;
@@ -129,6 +145,16 @@ struct RadioStatus {
     status.failure = results.getFailure();
     status.reason = results.getReason();
     status.radioOff = results.getRadioOff();
+    if (results.hasRate()) {
+      auto rate = results.getRate();
+      status.rate.standard = rate.getStandard();
+      status.rate.mcs = rate.getMcs();
+      status.rate.streams = rate.getStreams();
+      status.rate.width = rate.getWidth();
+      status.rate.shortGuard = rate.getShortGuard();
+      status.rate.transmitAggregation = rate.getTransmitAggregation();
+      status.rate.receiveAggregation = rate.getReceiveAggregation();
+    }
     return status;
   }
 };
@@ -312,6 +338,10 @@ public:
   };
   // What the radio hears, probing for `probe` when it is not empty.
   base::Async<Scanned> listen(const Ssid &probe);
+
+  // Reads the radio's signal and rate now, which its status updates leave as they were. False if
+  // the radio could not be asked.
+  base::Async<bool> measure();
 
 private:
   base::Task follow();
@@ -534,6 +564,19 @@ base::Task Station::run() {
 
   manager_.executor().spawn(follow());
   manager_.executor().spawn(policy());
+}
+
+base::Async<bool> Station::measure() {
+  Running running(running_);
+  if (!ready_ || ended_) {
+    co_return false;
+  }
+  auto response = co_await wireless_->statusRequest().send();
+  if (!response.ok() || ended_) {
+    co_return false;
+  }
+  status_.measured(RadioStatus::of(response.results()));
+  co_return true;
 }
 
 base::Task Station::follow() {
@@ -849,6 +892,25 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
+    if (since == 0) {
+      // By name, since a radio withdrawn while another measures leaves the list.
+      std::vector<std::string> names;
+      for (auto *station : manager_.radios()) {
+        names.push_back(station->name());
+      }
+      for (const auto &name : names) {
+        for (auto *station : manager_.radios()) {
+          if (station->name() == name && station->managed()) {
+            co_await station->measure();
+            break;
+          }
+        }
+      }
+      if (ended) {
+        context.fail(SystemCallError::kCanceled);
+        co_return;
+      }
+    }
 
     auto results = context.results();
     results.setGeneration(manager_.generation());
@@ -876,6 +938,14 @@ public:
       channel.setPassive(status.channel.passive);
       entry.setSignal(status.signal);
       entry.setBitsPerSecond(status.bitsPerSecond);
+      auto rate = entry.initRate();
+      rate.setStandard(status.rate.standard);
+      rate.setMcs(status.rate.mcs);
+      rate.setStreams(status.rate.streams);
+      rate.setWidth(status.rate.width);
+      rate.setShortGuard(status.rate.shortGuard);
+      rate.setTransmitAggregation(status.rate.transmitAggregation);
+      rate.setReceiveAggregation(status.rate.receiveAggregation);
       entry.setFailure(status.failure);
       entry.setReason(status.reason);
       entry.setRadioOff(status.radioOff);

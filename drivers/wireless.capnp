@@ -45,6 +45,29 @@ interface Wireless {
     bitsPerSecond @5 :UInt64;
   }
 
+  enum Standard {
+    # 802.11a, b or g.
+    legacy @0;
+    # 802.11n (HT).
+    ht @1;
+    # 802.11ac (VHT).
+    vht @2;
+  }
+
+  # How the radio transmits to its access point, as its rate selection last chose. `mcs` and
+  # `streams` are zero for legacy rates; `width` is the channel width in MHz. The aggregation counts
+  # are the traffic classes with a block acknowledgment agreement in each direction, whose frames
+  # travel in aggregates.
+  struct Rate {
+    standard @0 :Standard;
+    mcs @1 :UInt8;
+    streams @2 :UInt8;
+    width @3 :UInt16;
+    shortGuard @4 :Bool;
+    transmitAggregation @5 :UInt8;
+    receiveAggregation @6 :UInt8;
+  }
+
   enum State {
     # Not joined to anything and not trying to.
     idle @0;
@@ -96,8 +119,10 @@ interface Wireless {
   # Generations start at 1; 0 reads now. A matching generation waits for a change. `ssid` is the
   # network asked for, and the rest describe the access point joined, or being joined. `reason` is
   # the 802.11 status or reason code behind `failure`, zero if there is none. `radioOff` is set
-  # while a kill switch turns the radio off. One outstanding wait per connection.
+  # while a kill switch turns the radio off. `bitsPerSecond` and `rate` describe how it transmits.
+  # Signal, rate and aggregation change constantly and do not advance the generation; reading now
+  # measures them afresh. One outstanding wait per connection.
   status @4 (since :UInt64) -> (generation :UInt64, state :State, ssid :Data, bssid :Data,
                                 channel :Channel, signal :Int16, bitsPerSecond :UInt64,
-                                failure :Failure, reason :UInt16, radioOff :Bool);
+                                failure :Failure, reason :UInt16, radioOff :Bool, rate :Rate);
 }

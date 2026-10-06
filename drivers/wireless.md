@@ -186,7 +186,14 @@ name, optional BSSID, security, and a PMK, never a passphrase), `leave`, and `st
 with the generation pattern of the `ethernet` class's link state: state, the access
 point, channel, signal, rate, a kill switch turning the radio off, and the last
 failure, which tells a missing network, a refusal, silence, a wrong key, a
-deauthentication and lost beacons apart, with the 802.11 code behind it.
+deauthentication and lost beacons apart, with the 802.11 code behind it. The rate is
+the one net80211's rate selection last chose for the access point: 802.11a/b/g, n or
+ac, its MCS and spatial streams, the channel width and guard interval it is sent at,
+and how many traffic classes aggregate frames in each direction. Signal, rate and
+aggregation change constantly, so they do not advance the generation; reading the
+status now measures them afresh. A driver whose signal levels count up from a floor,
+as iwm's do, names the floor with `bsd_wlan_set_signal_floor` so they are reported in
+dBm.
 
 A driver registers one class with the Device Manager, `ethernet`, and hands out its
 control half from [`Ethernet.wireless`](ethernet.capnp), as a display hands out its
@@ -296,8 +303,8 @@ ethernet device's name, or an empty name for the first radio the service manages
   lasts until the service restarts. `forget` removes a known network and leaves it on
   any radio joined to it.
 
-`net wifi` ([apps/network/net.cpp](../apps/network/net.cpp)) shows the radios and
-known networks, and runs `scan [NAME]`, `join NAME [PASSPHRASE] [--hidden]`, `leave`
+`net wifi` ([apps/network/net.cpp](../apps/network/net.cpp)) shows the radios, with the
+rate and aggregation of a joined one, and the known networks, and runs `scan [NAME]`, `join NAME [PASSPHRASE] [--hidden]`, `leave`
 and `forget NAME` on the first radio. A passphrase given on the command line stays in
 the shell's history.
 

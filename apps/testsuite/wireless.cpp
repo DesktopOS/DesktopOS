@@ -453,6 +453,18 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
                    status.results().getFailure() == ::Wireless::Failure::NONE,
                "the joined status does not name the access point");
 
+    // The simulated radios negotiate only 802.11a/b/g, heard at the signal the access point was
+    // added with. Reading again measures afresh without advancing the generation.
+    test.check(
+        status.ok() && status.results().getSignal() == kSignal && status.results().hasRate() &&
+            status.results().getRate().getStandard() == ::Wireless::Standard::LEGACY &&
+            status.results().getRate().getWidth() == 20 && status.results().getBitsPerSecond() > 0,
+        "the joined status does not report the signal and a legacy rate");
+    auto again = co_await radio.statusRequest().send();
+    test.check(again.ok() && status.ok() &&
+                   again.results().getGeneration() == status.results().getGeneration(),
+               "measuring the status again advanced its generation");
+
     auto link = co_await station.linkStateRequest().send();
     test.check(link.ok() && link.results().getState() == ::Ethernet::Link::UP,
                "the station's link is not up once joined");

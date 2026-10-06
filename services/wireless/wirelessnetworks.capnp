@@ -35,6 +35,7 @@ interface WirelessNetworks {
     failure @10 :Wireless.Failure;
     reason @11 :UInt16;
     radioOff @12 :Bool;
+    rate @13 :Wireless.Rate;
   }
 
   # One network a scan heard, through its strongest access point. A network hiding its name that no
@@ -49,8 +50,9 @@ interface WirelessNetworks {
     known @6 :Bool;
   }
 
-  # Generations start at 1; 0 reads now. A matching generation waits for a change. One outstanding
-  # wait per connection.
+  # Generations start at 1; 0 reads now, and measures each radio's signal and rate afresh. A
+  # matching generation waits for a change, which changes in signal and rate are not. One
+  # outstanding wait per connection.
   status @0 (since :UInt64) -> (generation :UInt64, radios :List(Radio), known :List(Known));
 
   # Scans with the radio, probing for `ssid` too when it is not empty, and lists the networks heard,

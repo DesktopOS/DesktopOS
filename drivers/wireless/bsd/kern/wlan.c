@@ -18,6 +18,8 @@
 
 #include <net80211/ieee80211_var.h>
 #include <net80211/ieee80211_ioctl.h>
+#include <net80211/ieee80211_ra.h>
+#include <net80211/ieee80211_ra_vht.h>
 
 #include "bsd.h"
 #include "wlan.h"
@@ -57,6 +59,10 @@ struct wlan {
 
   /* Handshake timeouts since the join began or the handshake last completed. */
   int handshake_timeouts;
+
+  /* For a driver that normalizes signal levels: what its zero is in dBm. */
+  int has_signal_floor;
+  int16_t signal_floor;
 };
 
 static struct wlan wlans[4];
@@ -218,13 +224,96 @@ static uint64_t wlan_rate(const struct ieee80211_rateset *rates, int index) {
   return (uint64_t)(rates->rs_rates[index] & IEEE80211_RATE_VAL) * 500000;
 }
 
-/* A signal in dBm: net80211 keeps it in a byte, which drivers fill with dBm when ic_max_rssi is 0.
+/*
+ * A signal in dBm. net80211 keeps it in a byte, which drivers fill with dBm when ic_max_rssi is 0,
+ * and otherwise with a level up from a floor only the driver knows (bsd_wlan_set_signal_floor).
  */
-static int16_t wlan_signal(const struct ieee80211com *ic, const struct ieee80211_node *ni) {
-  if (ic->ic_max_rssi != 0) {
-    return 0;
+static int16_t wlan_signal(const struct wlan *w, const struct ieee80211com *ic,
+                           const struct ieee80211_node *ni) {
+  if (ic->ic_max_rssi == 0) {
+    return (int8_t)ni->ni_rssi;
   }
-  return (int8_t)ni->ni_rssi;
+  return w != NULL && w->has_signal_floor ? (int16_t)(w->signal_floor + ni->ni_rssi) : 0;
+}
+
+void bsd_wlan_set_signal_floor(struct ifnet *ifp, int16_t floor) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL) {
+    w->has_signal_floor = 1;
+    w->signal_floor = floor;
+  }
+}
+
+/*
+ * The rate rate selection chose for the access point, in net80211's tables, with the width and
+ * guard interval a driver sends it at: VHT at 80 MHz where the channel and the access point allow
+ * it, then 40, then 20, as iwm programs its firmware. A rate a table lacks reads as zero rather
+ * than reaching net80211's lookups, which panic.
+ */
+static void wlan_rate_of(struct ieee80211com *ic, struct ieee80211_node *ni,
+                         struct bsd_wlan_status *status) {
+  int chan40 = ieee80211_node_supports_ht_chan40(ni);
+  if (ni->ni_flags & IEEE80211_NODE_VHT) {
+    int chan80 =
+        (ni->ni_chan->ic_xflags & IEEE80211_CHANX_80MHZ) && ieee80211_node_supports_vht_chan80(ni);
+    int sgi = ieee80211_ra_vht_use_sgi(ni);
+    status->standard = BSD_WLAN_VHT;
+    status->mcs = (uint8_t)ni->ni_txmcs;
+    status->streams = (uint8_t)ni->ni_vht_ss;
+    status->width = chan80 ? 80 : (chan40 ? 40 : 20);
+    status->short_guard = (uint8_t)sgi;
+    status->bits_per_second = 0;
+    for (int i = 0; i < IEEE80211_VHT_NUM_RATESETS; ++i) {
+      const struct ieee80211_vht_rateset *rs = &ieee80211_std_ratesets_11ac[i];
+      if (rs->num_ss == ni->ni_vht_ss && rs->chan80 == chan80 &&
+          rs->chan40 == (chan80 ? 0 : chan40) && rs->sgi == sgi && ni->ni_txmcs >= 0 &&
+          (uint32_t)ni->ni_txmcs < rs->nrates) {
+        status->bits_per_second = (uint64_t)rs->rates[ni->ni_txmcs] * 500000;
+        break;
+      }
+    }
+  } else if (ni->ni_flags & IEEE80211_NODE_HT) {
+    int sgi = ieee80211_ra_use_ht_sgi(ni);
+    status->standard = BSD_WLAN_HT;
+    status->mcs = (uint8_t)ni->ni_txmcs;
+    status->streams = (uint8_t)(ni->ni_txmcs / 8 + 1);
+    status->width = chan40 ? 40 : 20;
+    status->short_guard = (uint8_t)sgi;
+    status->bits_per_second = 0;
+    for (int i = 0; i < IEEE80211_HT_NUM_RATESETS; ++i) {
+      const struct ieee80211_ht_rateset *rs = &ieee80211_std_ratesets_11n[i];
+      if (rs->chan40 == chan40 && rs->sgi == sgi && ni->ni_txmcs >= rs->min_mcs &&
+          ni->ni_txmcs <= rs->max_mcs) {
+        status->bits_per_second = (uint64_t)rs->rates[ni->ni_txmcs - rs->min_mcs] * 500000;
+        break;
+      }
+    }
+  } else {
+    status->standard = BSD_WLAN_LEGACY;
+    status->width = 20;
+    status->bits_per_second = wlan_rate(&ni->ni_rates, ni->ni_txrate);
+  }
+
+  for (int tid = 0; tid < IEEE80211_NUM_TID; ++tid) {
+    status->transmit_aggregation += ni->ni_tx_ba[tid].ba_state == IEEE80211_BA_AGREED;
+    status->receive_aggregation += ni->ni_rx_ba[tid].ba_state == IEEE80211_BA_AGREED;
+  }
+  (void)ic;
+}
+
+int bsd_wlan_status_changed(const struct bsd_wlan_status *before,
+                            const struct bsd_wlan_status *after) {
+  struct bsd_wlan_status a = *before, b = *after;
+  a.signal = b.signal = 0;
+  a.bits_per_second = b.bits_per_second = 0;
+  a.standard = b.standard = 0;
+  a.mcs = b.mcs = 0;
+  a.streams = b.streams = 0;
+  a.width = b.width = 0;
+  a.short_guard = b.short_guard = 0;
+  a.transmit_aggregation = b.transmit_aggregation = 0;
+  a.receive_aggregation = b.receive_aggregation = 0;
+  return memcmp(&a, &b, sizeof(a)) != 0;
 }
 
 int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
@@ -327,7 +416,7 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
     memcpy(network->ssid, ni->ni_essid, ni->ni_esslen);
     memcpy(network->bssid, ni->ni_bssid, IEEE80211_ADDR_LEN);
     wlan_channel(ic, ni->ni_chan, &network->channel);
-    network->signal = wlan_signal(ic, ni);
+    network->signal = wlan_signal(w, ic, ni);
     network->security = wlan_security(ni);
     network->bits_per_second = wlan_rate(&ni->ni_rates, -1);
   }
@@ -418,8 +507,12 @@ void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status) {
     status->has_bss = 1;
     memcpy(status->bssid, ni->ni_bssid, IEEE80211_ADDR_LEN);
     wlan_channel(ic, ni->ni_chan, &status->channel);
-    status->signal = wlan_signal(ic, ni);
-    status->bits_per_second = wlan_rate(&ni->ni_rates, ni->ni_txrate);
+    status->signal = wlan_signal(w, ic, ni);
+    if (ic->ic_state == IEEE80211_S_RUN) {
+      wlan_rate_of(ic, ni, status);
+    } else {
+      status->bits_per_second = wlan_rate(&ni->ni_rates, ni->ni_txrate);
+    }
   }
 
   status->failure = w->failure;

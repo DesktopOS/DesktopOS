@@ -280,6 +280,35 @@ std::string failureText(::Wireless::Failure failure, uint16_t reason) {
   return "?";
 }
 
+// "802.11ac MCS 9, 2 streams, 80 MHz, short guard interval, aggregating 1 out and 2 in".
+std::string rateText(::Wireless::Rate::Reader rate) {
+  std::string text;
+  switch (rate.getStandard()) {
+  case ::Wireless::Standard::LEGACY:
+    text = "802.11a/b/g";
+    break;
+  case ::Wireless::Standard::HT:
+    text = "802.11n";
+    break;
+  case ::Wireless::Standard::VHT:
+    text = "802.11ac";
+    break;
+  }
+  if (rate.getStandard() != ::Wireless::Standard::LEGACY) {
+    text += " MCS " + std::to_string(rate.getMcs()) + ", " + std::to_string(rate.getStreams()) +
+            (rate.getStreams() == 1 ? " stream" : " streams");
+  }
+  text += ", " + std::to_string(rate.getWidth()) + " MHz";
+  if (rate.getShortGuard()) {
+    text += ", short guard interval";
+  }
+  if (rate.getTransmitAggregation() || rate.getReceiveAggregation()) {
+    text += ", aggregating " + std::to_string(rate.getTransmitAggregation()) + " out and " +
+            std::to_string(rate.getReceiveAggregation()) + " in";
+  }
+  return text;
+}
+
 std::string channelText(::Wireless::Channel::Reader channel) {
   return "channel " + std::to_string(channel.getNumber()) + " (" +
          std::to_string(channel.getFrequency()) + " MHz)";
@@ -327,6 +356,9 @@ void showWireless(::WirelessNetworks::StatusResults::Reader status) {
                static_cast<unsigned long long>(radio.getBitsPerSecond() / 1'000'000));
       }
       printf("\n");
+      if (radio.getState() == ::Wireless::State::JOINED && radio.hasRate()) {
+        printf("    %s\n", rateText(radio.getRate()).c_str());
+      }
     }
   }
 
