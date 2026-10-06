@@ -7,7 +7,9 @@ zlib_zconf = configure_file(
   command: [
     libc_python,
     '-c',
-    'import pathlib, sys; text = pathlib.Path(sys.argv[1]).read_text(); pathlib.Path(sys.argv[2]).write_text(text.replace("#if HAVE_UNISTD_H-0", "#if 1").replace("#if HAVE_STDARG_H-0", "#if 1"))',
+    # Meson runs this at every configure. Leaving an unchanged header alone keeps that from recompiling
+    # everything that includes it.
+    'import pathlib, sys; text = pathlib.Path(sys.argv[1]).read_text().replace("#if HAVE_UNISTD_H-0", "#if 1").replace("#if HAVE_STDARG_H-0", "#if 1"); out = pathlib.Path(sys.argv[2]); out.exists() and out.read_text() == text or out.write_text(text)',
     '@INPUT@',
     '@OUTPUT@',
   ],
