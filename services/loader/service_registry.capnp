@@ -30,8 +30,11 @@ interface ServiceRegistry {
 # and keeps reading this channel for the next. `session` identifies the requesting program in the
 # Loader, or zero for the Loader's own opens. `application` names the program: the name it was
 # installed under in /Desktop/Apps or /Desktop/Services, the absolute path it was launched from
-# anywhere else, and empty for the Loader's own opens. The Loader supplies both on this private
-# channel; a caller cannot choose another session's identity or another program's name.
+# anywhere else, and empty for the Loader's own opens. `service` is the name that was opened, which
+# tells a program whose manifest declares several names which one the caller wants; it is empty for
+# the Loader's own opens. The Loader supplies all three on this private channel; a caller cannot
+# choose another session's identity or another program's name.
 interface Provider {
-  connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text) -> ();
+  connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
+              service :Text) -> ();
 }

@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/commandline.h>
 #include <base/executor.h>
 #include <base/handle.h>
 #include <base/interrupt.h>
@@ -448,6 +449,26 @@ public:
         pending.interruptFlags = device.interrupts[0].flags;
       }
 
+      pending.id = nextDeviceId_++;
+      queue_.push_back(std::move(pending));
+    }
+  }
+
+  // Devices no hardware describes, named by the boot command line's software= option, such as
+  // software=wirelesssim. Each is offered as software:<name>, with no registers, interrupt or
+  // ports, to whichever driver claims that identifier. See drivers/README.md.
+  void enqueueSoftware(std::string_view names) {
+    while (!names.empty()) {
+      auto comma = names.find(',');
+      auto name = names.substr(0, comma);
+      names = comma == std::string_view::npos ? std::string_view() : names.substr(comma + 1);
+      if (name.empty()) {
+        continue;
+      }
+
+      Pending pending;
+      pending.name = "software:" + std::string(name);
+      pending.identifiers.push_back(pending.name);
       pending.id = nextDeviceId_++;
       queue_.push_back(std::move(pending));
     }
@@ -1462,6 +1483,9 @@ int main(int, char *argv[], char *[]) {
     desktop::rpc::Provider::Server server(executor, provider, answering);
 
     manager.enqueue(devices);
+    if (auto software = desktop::base::commandLineOption("software")) {
+      manager.enqueueSoftware(*software);
+    }
     executor.spawn(manager.bootBind());
     executor.run();
 

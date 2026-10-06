@@ -71,6 +71,12 @@ acknowledging before reading the device's work discards. This also keeps two cli
 the same child transport. Bus publication and enumeration-complete handlers remain
 runnable while the active binding pass waits.
 
+A device no hardware describes is named on the boot command line:
+`software=wirelesssim` makes the manager offer `software:wirelesssim`, with no
+registers, interrupt or ports, to whichever driver's manifest claims that identifier.
+Names are comma-separated. It is how a driver that simulates hardware, such as the
+[simulated radio](wireless.md#testing-under-qemu), is bound in a test run.
+
 Firmware enumeration remains in the kernel. PCI and USB bus drivers publish their
 own children through device-manager channels. A manifest's `bus` permission grants
 that channel; ordinary drivers cannot publish arbitrary hardware resources.

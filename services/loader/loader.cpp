@@ -1189,6 +1189,7 @@ public:
     auto request = instance->provided->connectRequest();
     request.handles.client = pair.second.handle();
     request.setSession(requester);
+    request.setService(name);
     if (const auto *asking = sessionById(requester)) {
       request.setApplication(asking->application);
     }

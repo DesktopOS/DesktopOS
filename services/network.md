@@ -81,7 +81,8 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   option hook and from router advertisements, DHCP's first, or taken from the
   settings in place of both. DHCP's apply while a lease is held, and are taken
   from each reply, so a renewal or a reconnect that keeps the address updates
-  them too. `configuration` lists them, each with
+  them too. An interface keeps its lease while its link is down, but its servers
+  are left out until the link is back. `configuration` lists them, each with
   its port, with the default interface's first, and the service's own
   [resolver](#name-resolution) asks them in that order; lwIP's resolver is not
   built.

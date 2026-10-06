@@ -172,12 +172,17 @@ public:
   // The system.network settings, or null when they could not be read.
   settings::Store *settings() const { return settings_.get(); }
 
-  // Every interface's DNS servers, once each, the default interface's first, since that is where
-  // traffic for the rest of the world leaves.
+  // The DNS servers of every interface whose link is up, once each, the default interface's first,
+  // since that is where traffic for the rest of the world leaves. An interface keeps its lease
+  // while its link is down, as when a cable is pulled or a radio leaves its network, but servers
+  // behind it cannot be reached until it comes back.
   std::vector<DnsServer> dnsServers() const {
     std::vector<DnsServer> servers;
     auto add = [&](const Interface *interface) {
-      for (const auto &server : interface ? interface->dnsServers() : std::vector<DnsServer>{}) {
+      if (!interface || !netif_is_link_up(&interface->lwip())) {
+        return;
+      }
+      for (const auto &server : interface->dnsServers()) {
         if (std::find(servers.begin(), servers.end(), server) == servers.end()) {
           servers.push_back(server);
         }
