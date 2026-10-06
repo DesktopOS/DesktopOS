@@ -19,10 +19,13 @@
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <openssl/evp.h>
+#include <optional>
 #include <settings/registry.h>
 #include <string>
 #include <wireless.capnp.h>
 #include <wireless.rpc.h>
+#include <wirelessnetworks.capnp.h>
+#include <wirelessnetworks.rpc.h>
 #include <wirelesssim.capnp.h>
 #include <wirelesssim.rpc.h>
 
@@ -31,6 +34,11 @@
 // reaches the uplink's gateway, leaves off-link traffic on the wired interface until that goes,
 // survives a group rekey, and notices the access point going away. Runs where tools/run.py named
 // the uplink with wirelesstest=. See drivers/wireless.md.
+//
+// useWireless drives the radio's Wireless interface directly, so the wireless service is told to
+// leave the radio alone for the length of it. useWirelessService then checks the service: joining a
+// stored network when it appears, roaming, rejoining, an open network, a hidden one and a wrong
+// passphrase.
 
 namespace desktop::wireless_test {
 namespace {
@@ -38,6 +46,12 @@ constexpr const char kSsid[] = "DesktopTest";
 constexpr const char kPassphrase[] = "correct horse battery staple";
 constexpr const char kWrongPassphrase[] = "incorrect horse";
 constexpr uint16_t kChannel = 6;
+
+// The wireless service's networks, kept apart from useWireless's so neither leaves state the other
+// reads.
+constexpr const char kHomeSsid[] = "DesktopHome";
+constexpr const char kCafeSsid[] = "DesktopCafe";
+constexpr const char kHiddenSsid[] = "DesktopHidden";
 constexpr int16_t kSignal = -45;
 
 // QEMU's user network behind the uplink: tools/run.py gives it 10.0.3.0/24, so its gateway answers
@@ -48,9 +62,14 @@ constexpr uint8_t kUplinkGateway[4] = {10, 0, 3, 2};
 // whole check is given longer than the other network suites.
 constexpr uint64_t kDeadline = 90'000'000;
 
+// The service's check waits for a roam, a lost access point and a wrong key's two handshake
+// timeouts in turn.
+constexpr uint64_t kServiceDeadline = 180'000'000;
+
 struct Test {
   base::Executor &executor;
   int &failures;
+  uint64_t deadline = kDeadline;
   base::Timer timer = base::Timer::create();
   bool done = false;
   bool expired = false;
@@ -66,7 +85,7 @@ struct Test {
 };
 
 base::Task watchdog(Test &test) {
-  test.timer.set(kSystemCallTimerRelative, kDeadline);
+  test.timer.set(kSystemCallTimerRelative, test.deadline);
   for (;;) {
     (void)co_await base::Awaitable(test.executor, test.timer.handle());
     if (test.done) {
@@ -173,6 +192,61 @@ base::Async<base::Channel> openService(Test &test, const char *name) {
     co_return base::Channel{};
   }
   co_return base::Channel{base::ChannelRef(opened.handles.service)};
+}
+
+template <typename Wanted>
+base::Async<bool> waitForWireless(rpc::WirelessNetworks::Client &service, Wanted wanted) {
+  uint64_t since = 0;
+  for (;;) {
+    auto request = service.statusRequest();
+    request.setSince(since);
+    auto response = co_await request.send();
+    if (!response.ok()) {
+      co_return false;
+    }
+    if (wanted(response.results())) {
+      co_return true;
+    }
+    since = response.results().getGeneration();
+  }
+}
+
+// The wireless service's view of the radio with this address, or null when it has none yet.
+template <typename Status>
+auto radioOf(Status status, const uint8_t (&address)[6])
+    -> std::optional<decltype(status.getRadios()[0])> {
+  for (auto radio : status.getRadios()) {
+    if (same(radio.getAddress(), address, 6)) {
+      return radio;
+    }
+  }
+  return std::nullopt;
+}
+
+// Waits until the wireless service says whether it manages the radio.
+base::Async<bool> waitForService(Test &test, const uint8_t (&address)[6], bool managed) {
+  auto opened = co_await base::openService(test.executor, "wireless");
+  if (!opened.ok()) {
+    co_return false;
+  }
+  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client transport(test.executor, channel.handle(), rpc::WirelessNetworks::kInterfaceId);
+  rpc::WirelessNetworks::Client service(transport);
+  transport.start();
+  auto abandon = test.abandon;
+  test.abandon = [&] {
+    if (abandon) {
+      abandon();
+    }
+    transport.stop();
+  };
+  auto done = co_await waitForWireless(service, [&](auto status) {
+    auto radio = radioOf(status, address);
+    return radio && radio->getManaged() == managed;
+  });
+  test.abandon = abandon;
+  transport.stop();
+  co_return done;
 }
 
 // The station: the ethernet device whose medium is wireless.
@@ -286,6 +360,20 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
     simulatorTransport.stop();
     networkTransport.stop();
   };
+
+  // The wireless service manages every radio it finds; this one is left to the test in its
+  // settings, and the service is waited for until it says it let go.
+  settings::Diagnostic error;
+  auto wirelessSettings = settings::domain::open({}, "system.wireless", error);
+  auto radioKey = "radios." + addressText(stationAddress);
+  auto released = wirelessSettings &&
+                  wirelessSettings->set(radioKey + ".enabled", settings::Value(false), error) &&
+                  wirelessSettings->save(error);
+  test.check(released, "the radio could not be left out of the wireless settings");
+  if (released) {
+    test.check(co_await waitForService(test, stationAddress, false),
+               "the wireless service did not let the radio go");
+  }
 
   // Each step that later ones depend on ends the sequence when it fails, and so does the watchdog,
   // since it stops the connections the remaining steps would use.
@@ -484,6 +572,311 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
   stationTransport.stop();
   simulatorTransport.stop();
   networkTransport.stop();
+  if (wirelessSettings) {
+    test.check(wirelessSettings->reset(radioKey, error) && wirelessSettings->save(error),
+               "the radio could not be given back to the wireless service");
+  }
+  finish();
+}
+// The wireless service against simulated access points: a stored network joined when it appears,
+// with a lease through the uplink; a roam to the second access point of that network as their
+// signals cross; a rejoin to the first when the second goes; an open network and a hidden one
+// joined and remembered by request; a wrong passphrase neither joined nor remembered; and leaving
+// and forgetting.
+base::Task exerciseService(Test &test, const std::string &uplinkText) {
+  auto finish = [&] {
+    test.done = true;
+    test.timer.set(kSystemCallTimerRelative, 0);
+  };
+
+  uint8_t uplink[6];
+  uint8_t pmk[32];
+  if (!parseAddress(uplinkText, uplink) || !pmkOf(kPassphrase, kHomeSsid, pmk)) {
+    test.check(false, "wirelesstest= is not a hardware address, or PBKDF2 failed");
+    finish();
+    co_return;
+  }
+
+  uint8_t stationAddress[6];
+  auto stationChannel = co_await findStation(test, stationAddress);
+  auto simulatorChannel = co_await openService(test, "wirelesssim");
+  auto serviceChannel = co_await openService(test, "wireless");
+  auto networkChannel = co_await openService(test, "network");
+  if (!stationChannel.valid() || !simulatorChannel.valid() || !serviceChannel.valid() ||
+      !networkChannel.valid()) {
+    test.check(stationChannel.valid(), "no wireless ethernet device: the simulator did not bind");
+    test.check(simulatorChannel.valid(), "the wirelesssim service did not open");
+    test.check(serviceChannel.valid(), "the wireless service did not open");
+    test.check(networkChannel.valid(), "the network service did not open");
+    finish();
+    co_return;
+  }
+
+  base::rpc::Client simulatorTransport(test.executor, simulatorChannel.handle(),
+                                       rpc::WirelessSim::kInterfaceId);
+  rpc::WirelessSim::Client simulator(simulatorTransport);
+  simulatorTransport.start();
+  base::rpc::Client serviceTransport(test.executor, serviceChannel.handle(),
+                                     rpc::WirelessNetworks::kInterfaceId);
+  rpc::WirelessNetworks::Client service(serviceTransport);
+  serviceTransport.start();
+  base::rpc::Client networkTransport(test.executor, networkChannel.handle(),
+                                     rpc::Network::kInterfaceId);
+  rpc::Network::Client network(networkTransport);
+  networkTransport.start();
+  test.abandon = [&] {
+    simulatorTransport.stop();
+    serviceTransport.stop();
+    networkTransport.stop();
+  };
+
+  auto ssidOf = [](const char *ssid) {
+    return capnp::Data::Reader(reinterpret_cast<const uint8_t *>(ssid), strlen(ssid));
+  };
+  auto addAccessPoint = [&](const char *ssid, uint16_t channel, const uint8_t *key, bool bridged,
+                            int16_t signal, bool hidden, uint8_t (&bssid)[6]) -> base::Async<bool> {
+    auto add = simulator.addAccessPointRequest();
+    add.setSsid(ssidOf(ssid));
+    add.setChannel(channel);
+    if (key) {
+      add.setPmk(capnp::Data::Reader(key, 32));
+    }
+    if (bridged) {
+      add.setUplink(capnp::Data::Reader(uplink, sizeof(uplink)));
+    }
+    add.setSignal(signal);
+    add.setHidden(hidden);
+    auto added = co_await add.send();
+    if (!added.ok() || added.results().getBssid().size() != 6) {
+      co_return false;
+    }
+    memcpy(bssid, added.results().getBssid().begin(), 6);
+    co_return true;
+  };
+  auto removeAccessPoint = [&](const uint8_t (&bssid)[6]) {
+    auto remove = simulator.removeAccessPointRequest();
+    remove.setBssid(capnp::Data::Reader(bssid, 6));
+    return remove.send();
+  };
+  auto setSignal = [&](const uint8_t (&bssid)[6], int16_t signal) {
+    auto set = simulator.setSignalRequest();
+    set.setBssid(capnp::Data::Reader(bssid, 6));
+    set.setSignal(signal);
+    return set.send();
+  };
+  auto joinedThrough = [&](const char *ssid, const uint8_t (&bssid)[6]) {
+    return waitForWireless(service, [&](auto status) {
+      auto radio = radioOf(status, stationAddress);
+      return radio && radio->getState() == ::Wireless::State::JOINED &&
+             same(radio->getSsid(), ssid, strlen(ssid)) && same(radio->getBssid(), bssid, 6);
+    });
+  };
+  auto knows = [&](auto status,
+                   const char *ssid) -> std::optional<::WirelessNetworks::Known::Reader> {
+    for (auto known : status.getKnown()) {
+      if (same(known.getSsid(), ssid, strlen(ssid))) {
+        return known;
+      }
+    }
+    return std::nullopt;
+  };
+  auto join = [&](const char *ssid, const char *passphrase, bool hidden) {
+    auto request = service.joinRequest();
+    request.setSsid(ssidOf(ssid));
+    request.setSecurity(passphrase ? ::Wireless::Security::WPA2_PERSONAL
+                                   : ::Wireless::Security::OPEN);
+    if (passphrase) {
+      request.setPassphrase(passphrase);
+    }
+    request.setHidden(hidden);
+    return request.send();
+  };
+
+  do {
+    // The service manages the radio, and remembers nothing a failed run may have left.
+    test.check(co_await waitForService(test, stationAddress, true),
+               "the wireless service does not manage the radio");
+    auto initial = co_await service.statusRequest().send();
+    if (initial.ok()) {
+      for (auto known : initial.results().getKnown()) {
+        auto forget = service.forgetRequest();
+        forget.setSsid(known.getSsid());
+        (void)co_await forget.send();
+      }
+    }
+
+    // A stored network, joined as soon as it is stored and heard, with a lease from the uplink.
+    uint8_t first[6], second[6];
+    auto added = co_await addAccessPoint(kHomeSsid, 6, pmk, true, -45, false, first);
+    test.check(added, "the first access point could not be added");
+    if (!added) {
+      break;
+    }
+    char key[65];
+    for (int i = 0; i < 32; ++i) {
+      snprintf(key + i * 2, 3, "%02x", pmk[i]);
+    }
+    settings::Diagnostic error;
+    auto settings = settings::domain::open({}, "system.wireless", error);
+    settings::Value::Object stored;
+    stored.emplace_back("ssid", settings::Value(kHomeSsid));
+    stored.emplace_back("key", settings::Value(std::string(key)));
+    auto saved =
+        settings &&
+        settings->set("networks",
+                      settings::Value(settings::Value::Array{settings::Value(std::move(stored))}),
+                      error) &&
+        settings->save(error);
+    test.check(saved, "the known network could not be stored");
+    if (!saved || test.expired) {
+      break;
+    }
+    auto joined = co_await joinedThrough(kHomeSsid, first);
+    test.check(joined, "the stored network was not joined when it appeared");
+    if (!joined || test.expired) {
+      break;
+    }
+    auto leased = co_await waitForConfiguration(network, [&](auto configuration) {
+      for (auto interface : configuration.getInterfaces()) {
+        for (auto address : interface.getAddresses()) {
+          auto bytes = address.getAddress();
+          if (same(interface.getHardwareAddress(), stationAddress, 6) && bytes.isIpv4() &&
+              bytes.getIpv4().size() == 4 && !memcmp(bytes.getIpv4().begin(), kUplinkGateway, 3)) {
+            return true;
+          }
+        }
+      }
+      return false;
+    });
+    test.check(leased, "the stored network gave no lease");
+
+    // A second access point of the network, heard weakly until the signals cross.
+    test.check(co_await addAccessPoint(kHomeSsid, 40, pmk, true, -85, false, second),
+               "the second access point could not be added");
+    test.check((co_await setSignal(first, -85)).ok() && (co_await setSignal(second, -45)).ok(),
+               "the signals could not be changed");
+    test.check(co_await joinedThrough(kHomeSsid, second),
+               "the radio did not roam to the stronger access point");
+    if (test.expired) {
+      break;
+    }
+    auto echo = network.echoRequest();
+    memcpy(echo.initDestination().initIpv4(4).begin(), kUplinkGateway, 4);
+    echo.setTimeoutMilliseconds(5000);
+    test.check((co_await echo.send()).ok(), "echo to 10.0.3.2 after roaming was not answered");
+
+    // The access point joined goes away: the radio finds the other one, weak as it is.
+    test.check((co_await removeAccessPoint(second)).ok(), "the second access point could not go");
+    test.check(co_await joinedThrough(kHomeSsid, first),
+               "the radio did not rejoin through the remaining access point");
+    test.check((co_await removeAccessPoint(first)).ok(), "the first access point could not go");
+    if (test.expired) {
+      break;
+    }
+
+    // An open network, joined by request and remembered as open.
+    uint8_t cafe[6];
+    test.check(co_await addAccessPoint(kCafeSsid, 11, nullptr, false, -50, false, cafe),
+               "the open access point could not be added");
+    auto cafeJoined = co_await join(kCafeSsid, nullptr, false);
+    test.check(cafeJoined.ok() && cafeJoined.results().getFailure() == ::Wireless::Failure::NONE,
+               "the open network could not be joined");
+    auto cafeStatus = co_await service.statusRequest().send();
+    test.check(cafeStatus.ok() && knows(cafeStatus.results(), kCafeSsid) &&
+                   knows(cafeStatus.results(), kCafeSsid)->getSecurity() ==
+                       ::Wireless::Security::OPEN,
+               "the open network was not remembered");
+    test.check((co_await removeAccessPoint(cafe)).ok(), "the open access point could not go");
+    if (test.expired) {
+      break;
+    }
+
+    // A hidden network: heard without its name, found by it, and joined by request. A wrong
+    // passphrase first is reported and not remembered.
+    uint8_t hiddenPmk[32], hidden[6];
+    test.check(pmkOf(kPassphrase, kHiddenSsid, hiddenPmk), "PBKDF2 failed");
+    test.check(co_await addAccessPoint(kHiddenSsid, 1, hiddenPmk, false, -50, true, hidden),
+               "the hidden access point could not be added");
+    auto leave = co_await service.leaveRequest().send();
+    test.check(leave.ok(), "leaving failed");
+    auto scan = [&](const char *probe) {
+      auto request = service.scanRequest();
+      if (probe) {
+        request.setSsid(ssidOf(probe));
+      }
+      return request.send();
+    };
+    auto listed = co_await scan(nullptr);
+    auto nameless = false;
+    if (listed.ok()) {
+      for (auto heard : listed.results().getNetworks()) {
+        nameless |= heard.getSsid().size() == 0 && heard.getChannel().getNumber() == 1;
+      }
+    }
+    test.check(nameless, "the hidden network was not heard without its name");
+    auto probed = co_await scan(kHiddenSsid);
+    auto named = false;
+    if (probed.ok()) {
+      for (auto heard : probed.results().getNetworks()) {
+        named |= same(heard.getSsid(), kHiddenSsid, strlen(kHiddenSsid)) &&
+                 heard.getSecurity() == ::Wireless::Security::WPA2_PERSONAL && !heard.getKnown();
+      }
+    }
+    test.check(named, "probing did not find the hidden network by its name");
+
+    auto wrong = co_await join(kHiddenSsid, kWrongPassphrase, true);
+    test.check(wrong.ok() && wrong.results().getFailure() == ::Wireless::Failure::WRONG_KEY,
+               "a wrong passphrase was not reported as one");
+    auto afterWrong = co_await service.statusRequest().send();
+    test.check(afterWrong.ok() && !knows(afterWrong.results(), kHiddenSsid),
+               "a network joined with a wrong passphrase was remembered");
+    if (test.expired) {
+      break;
+    }
+
+    auto right = co_await join(kHiddenSsid, kPassphrase, true);
+    test.check(right.ok() && right.results().getFailure() == ::Wireless::Failure::NONE,
+               "the hidden network could not be joined");
+    auto afterRight = co_await service.statusRequest().send();
+    test.check(afterRight.ok() && knows(afterRight.results(), kHiddenSsid) &&
+                   knows(afterRight.results(), kHiddenSsid)->getHidden(),
+               "the hidden network was not remembered as hidden");
+
+    // Leaving pauses the radio; forgetting leaves the network a radio is joined to.
+    test.check((co_await join(kHiddenSsid, kPassphrase, true)).ok(), "rejoining failed");
+    auto forget = service.forgetRequest();
+    forget.setSsid(ssidOf(kHiddenSsid));
+    test.check((co_await forget.send()).ok(), "the hidden network could not be forgotten");
+    test.check(co_await waitForWireless(service,
+                                        [&](auto status) {
+                                          auto radio = radioOf(status, stationAddress);
+                                          return radio &&
+                                                 radio->getState() == ::Wireless::State::IDLE &&
+                                                 !knows(status, kHiddenSsid);
+                                        }),
+               "forgetting the joined network did not leave it");
+    (void)co_await removeAccessPoint(hidden);
+
+    auto paused = co_await service.leaveRequest().send();
+    auto pausedStatus = co_await service.statusRequest().send();
+    auto radio = pausedStatus.ok() ? radioOf(pausedStatus.results(), stationAddress) : std::nullopt;
+    test.check(paused.ok() && radio && radio->getPaused(), "leaving did not pause the radio");
+  } while (false);
+
+  // Nothing remembered outlives the check.
+  auto remaining = co_await service.statusRequest().send();
+  if (remaining.ok()) {
+    for (auto known : remaining.results().getKnown()) {
+      auto forget = service.forgetRequest();
+      forget.setSsid(known.getSsid());
+      (void)co_await forget.send();
+    }
+  }
+
+  test.abandon = {};
+  simulatorTransport.stop();
+  serviceTransport.stop();
+  networkTransport.stop();
   finish();
 }
 } // namespace
@@ -504,6 +897,27 @@ int useWireless() {
   desktop::wireless_test::Test test{executor, failures};
   executor.spawn(desktop::wireless_test::watchdog(test));
   executor.spawn(desktop::wireless_test::exercise(test, *uplink));
+  executor.run();
+  executor.drain();
+  return failures;
+}
+
+int useWirelessService() {
+  auto uplink = desktop::base::commandLineOption("wirelesstest");
+  if (!uplink) {
+    return 0;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::wireless_test::Test test{executor, failures};
+  test.deadline = desktop::wireless_test::kServiceDeadline;
+  executor.spawn(desktop::wireless_test::watchdog(test));
+  executor.spawn(desktop::wireless_test::exerciseService(test, *uplink));
   executor.run();
   executor.drain();
   return failures;

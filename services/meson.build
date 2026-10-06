@@ -583,6 +583,34 @@ program_schemas += {
 service_programs += ['Network']
 service_manifests += files('network/network.json')
 
+# Which Wi-Fi network each radio joins: policy over the radios' Wireless interfaces, with known
+# networks in system.wireless. See drivers/wireless.md, The wireless service.
+capnp_schemas += {'wirelessnetworks': 'services/wireless/wirelessnetworks.capnp'}
+program_sources += {'Wireless': files('wireless/wireless.cpp', 'wireless/policy.cpp')}
+# libcrypto for PBKDF2, which turns a passphrase into the key a radio joins with.
+program_libraries += {'Wireless': ['settings', 'libcrypto']}
+program_extra_flags += {'Wireless': openssl_include}
+program_schemas += {
+  'Wireless': [
+    'wirelessnetworks',
+    'wireless',
+    'ethernet',
+    'device',
+    'service_registry',
+    'logger',
+  ],
+}
+service_programs += ['Wireless']
+service_manifests += files('wireless/wireless.json')
+
+wireless_policy_test = executable(
+  'wireless-policy-test',
+  files('wireless/policy_test.cpp', 'wireless/policy.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('wireless network choice', wireless_policy_test)
+
 mixer_test = executable(
   'mixer-test',
   files('audio/mixer_test.cpp', 'audio/mixer.cpp'),

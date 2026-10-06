@@ -86,7 +86,10 @@ public:
     std::erase(accessPoints_, accessPoint);
     if (accessPoints_.empty()) {
       outgoing_.clear();
+      // Closing the channel is what tells the driver the frame path is free; see
+      // drivers/ethernet.md.
       transport_.stop();
+      channel_ = {};
     }
   }
 

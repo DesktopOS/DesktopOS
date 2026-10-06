@@ -1,0 +1,72 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Wireless",
+  "description": "Wi-Fi networks the system joins on its own, and the radios it joins them with.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "networks": {
+      "type": "array",
+      "title": "Known networks",
+      "description": "Networks the wireless service joins when a radio hears one, the strongest first. Joining a network adds it here.",
+      "default": [],
+      "items": {
+        "type": "object",
+        "additionalProperties": false,
+        "required": ["ssid"],
+        "properties": {
+          "ssid": {
+            "type": "string",
+            "title": "Name",
+            "description": "The network's name, as UTF-8 text.",
+            "minLength": 1,
+            "maxLength": 32
+          },
+          "security": {
+            "enum": ["open", "wpa2Personal"],
+            "title": "Security",
+            "description": "What the network asks of a station joining it: nothing, or WPA2 with a pre-shared key.",
+            "default": "wpa2Personal"
+          },
+          "key": {
+            "type": "string",
+            "title": "Key",
+            "description": "For WPA2, the pairwise master key: 64 hexadecimal digits, which a passphrase stands for. Readable by any program that reads settings.",
+            "minLength": 64,
+            "maxLength": 64
+          },
+          "hidden": {
+            "type": "boolean",
+            "title": "Hidden",
+            "description": "Whether the network leaves its name out of its beacons, so it is found by probing for the name.",
+            "default": false
+          },
+          "autoJoin": {
+            "type": "boolean",
+            "title": "Join automatically",
+            "description": "Whether the wireless service joins this network without being asked.",
+            "default": true
+          }
+        }
+      }
+    },
+    "radios": {
+      "type": "object",
+      "title": "Radios",
+      "description": "Settings for each radio, keyed by its hardware address in lowercase hexadecimal separated by colons, such as 8c:8d:28:12:34:56. A radio with no entry is managed by the wireless service.",
+      "default": {},
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "enabled": {
+            "type": "boolean",
+            "title": "Managed",
+            "description": "Whether the wireless service joins networks with this radio. A radio it does not manage is left as other programs set it.",
+            "default": true
+          }
+        }
+      }
+    }
+  }
+}

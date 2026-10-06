@@ -107,7 +107,9 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   asks them now), and `net connect HOST PORT` is a TCP client over the C library's sockets: it sends
   standard input, prints what comes back, half-closes at the end of input and
   exits when the other end closes. zsh cannot pipe a builtin into it, so input
-  comes from an external command, such as `toybox printf`.
+  comes from an external command, such as `toybox printf`. `net wifi` shows and
+  changes what the [wireless service](../drivers/wireless.md#the-wireless-service)
+  joins.
 
 The suite's `useNetwork` checks the lease of 10.0.2.15/24 from QEMU's DHCP
 server, the default route through 10.0.2.2, the DNS server 10.0.2.3, link-local

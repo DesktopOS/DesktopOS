@@ -6,11 +6,12 @@ against a simulated radio under QEMU. It builds on the
 a Wi-Fi driver presents its data path through the [`ethernet` class](ethernet.md),
 and the network service never learns about 802.11.
 
-Phases 1 and 2 are implemented: OpenBSD's 802.11 stack built on the
+Phases 1 to 3 are implemented: OpenBSD's 802.11 stack built on the
 [compatibility layer](#the-compatibility-layer), the [`wireless` class](#the-wireless-class)
-and the [radio half](#a-radio-on-both-classes) every driver on the layer shares, and the
-[simulated radio](#testing-under-qemu) the suite joins networks with. Everything from
-the [wireless service](#3-the-wireless-service) on is proposed.
+and the [radio half](#a-radio-on-both-classes) every driver on the layer shares, the
+[simulated radio](#testing-under-qemu) the suite joins networks with, and the
+[wireless service](#the-wireless-service) that remembers networks and joins them.
+Everything from [iwm on the laptop](#4-iwm-on-the-laptop) on is proposed.
 
 ## The hardware
 
@@ -131,7 +132,7 @@ launches.
 
 ```text
 shell, `net wifi`, settings
-        | Wireless (policy): known networks, auto-join, secrets
+        | WirelessNetworks (policy): known networks, auto-join, secrets
         v
 wireless service (services/wireless)
         | wireless class (mechanism): scan, join, leave, status, keys
@@ -143,10 +144,9 @@ driver: net80211 + iwm or the simulated radio  ---- ethernet class ---->  networ
   [The wireless class](#the-wireless-class). The `ethernet` side's `Link` already has
   `connecting`, and its `identity` changes on every association, roam included, so
   the network service restarts DHCP and router discovery without knowing why.
-- **The wireless service** decides which network to join and keeps it joined. It
-  holds known networks, joins the strongest known one a scan finds, rejoins after a
-  loss, and serves `Wireless` to the shell and `net wifi`. When SAE or 802.1X needs
-  a supplicant, it lives here, and EAPOL and SAE authentication frames travel over
+- **The wireless service** decides which network to join and keeps it joined; see
+  [The wireless service](#the-wireless-service). When SAE or 802.1X needs a
+  supplicant, it lives there, and EAPOL and SAE authentication frames travel over
   the `wireless` class, never through the IP stack.
 
 ### The wireless class
@@ -224,16 +224,77 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
   same way. One is not enough, since an access point's handshake timer can outlive
   an earlier attempt and deauthenticate the next.
 
+### The wireless service
+
+[services/wireless](../services/wireless/wireless.cpp) serves
+[WirelessNetworks](../services/wireless/wirelessnetworks.capnp) on the name
+`wireless`, and starts at boot. It follows the `ethernet` class through
+`DeviceRegistry.watch`, as the network service does, and treats each device whose
+`medium` is `wireless` as a radio, reaching its control half through
+`Ethernet.wireless`. Each radio has its own policy; a method naming a radio takes its
+ethernet device's name, or an empty name for the first radio the service manages.
+
+- **Settings.** `system.wireless` ([settings.json](../services/wireless/settings.json))
+  holds `networks`, the known networks in order, each a name, `open` or
+  `wpa2Personal` security, the PMK as 64 hexadecimal digits, whether it is
+  `hidden`, and whether to `autoJoin` it; and `radios`, keyed by hardware address,
+  where `enabled = false` leaves a radio to other programs, as a disabled network
+  interface is. The service writes the networks it joins and forgets to the user
+  file and follows the file for anyone else's changes. Names are UTF-8 text, so a
+  network whose name is not cannot be stored.
+- **Joining on its own.** Whenever the radio is not joined, and nothing has paused
+  it, the service scans, probes by name for the known hidden networks the scan did
+  not hear (only an idle radio can), and joins the known network heard strongest,
+  the earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp).
+  A network heard with other security than it is known by is never chosen, so an
+  open network cannot stand in for a protected one of the same name. Finding nothing,
+  it scans again after 5 seconds, doubling to a minute; a change of settings, of the
+  radio's status or a caller's command looks again at once.
+- **Keeping it joined.** A radio that loses its access point stays with net80211,
+  which goes on looking for the same network; roaming within the network is
+  net80211's too (see [Roaming](#a-radio-on-both-classes)). Once the radio reports
+  the network missing, or 10 seconds after any other failure while joining, the
+  service looks for another known network and moves to it if one is heard. A wrong
+  key ends the radio's attempt, and the service does not join that network on its own
+  again until the settings change or a caller asks.
+- **Callers.** `status` follows the generation pattern and lists each radio with its
+  `Wireless.status` and the known networks. `scan` lists what a radio hears, one entry
+  per name through its strongest access point, strongest first, marking known
+  networks. `join` takes a passphrase, derives the PMK with OpenSSL's PBKDF2, joins
+  in place of whatever the radio is on, and replies once the radio is joined or gives
+  up, with the failure; only a network that was joined is remembered, so a mistyped
+  passphrase is not. `leave` leaves and pauses the radio until the next `join`, which
+  lasts until the service restarts. `forget` removes a known network and leaves it on
+  any radio joined to it.
+
+`net wifi` ([apps/network/net.cpp](../apps/network/net.cpp)) shows the radios and
+known networks, and runs `scan [NAME]`, `join NAME [PASSPHRASE] [--hidden]`, `leave`
+and `forget NAME` on the first radio. A passphrase given on the command line stays in
+the shell's history.
+
+**Testing.** The native `wireless network choice` Meson test
+([policy_test.cpp](../services/wireless/policy_test.cpp)) checks the choice and the
+key's text form. The suite's `useWirelessService`
+([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp)) checks it in the
+system: a network written to the settings while its access point is up, joined with
+a lease from the uplink; a roam to a second access point of that network on another
+band as the signals cross, with an echo after it; a rejoin to the first when the
+second goes; an open network and a hidden one joined by request and remembered as
+such; a hidden network heard without its name and found by it; a wrong passphrase
+neither joined nor remembered; forgetting the network a radio is on; and leaving.
+`useWireless` sets its radio's `enabled` to false for its own run, since it drives
+`Wireless` directly.
+
 ### Secrets
 
 A network's key is a secret, and the system has no secret store. Joining needs the
 PMK, which for WPA2-PSK is PBKDF2 of the passphrase and SSID and is as good as the
-passphrase for that network. The proposal stores known networks under
-`system.wireless` in [settings](../library/settings.md) with the PMK, not the
-passphrase, and readable by any process that can read settings, which is every
-process today. That is no worse than `wpa_supplicant.conf` on a single-user machine,
-and it is a known weakness to fix with a secret store before the system has more
-than one user, not a design to keep.
+passphrase for that network. Known networks are kept under `system.wireless` in
+[settings](../library/settings.md) with the PMK, not the passphrase, and readable by
+any process that can read settings, which is every process today. That is no worse
+than `wpa_supplicant.conf` on a single-user machine, and it is a known weakness to
+fix with a secret store before the system has more than one user, not a design to
+keep.
 
 ## Testing under QEMU
 
@@ -307,10 +368,16 @@ service, with DHCP over the air from the uplink's QEMU network and an echo to it
 gateway, 10.0.3.2. It checks the PMK derivation against IEEE 802.11's PBKDF2 vector
 first, since the PMK is what `join` takes.
 
-Not yet tested here: hidden networks, open networks, roaming between access points,
-block-acknowledgment reordering (the simulated radios negotiate no 802.11n), signal
-changes deciding which access point is joined, and wired and wireless default routes
-together, which wait for the [wireless service](#3-the-wireless-service).
+It then checks wired and wireless together: off-link traffic of both families stays
+on the wired interface while the radio is joined, moves to the radio when the wired
+interface is disabled, and comes back with it (see
+[Routing](../services/network.md#the-network-service)). The uplink has an IPv6
+prefix of its own, `fec1::/64`, for this. Hidden and open networks and roaming are
+checked through the [wireless service](#the-wireless-service).
+
+Not yet tested here: block-acknowledgment reordering (the simulated radios negotiate
+no 802.11n), and joining a network after a reboot, which the suite cannot do within
+one run.
 
 What it cannot check: iwm, the firmware, PCI power states, interrupts from a real
 device, regulatory behavior, rate selection, power saving, real radio timing and
@@ -363,18 +430,19 @@ passphrase.
 [A radio on both classes](#a-radio-on-both-classes) and
 [Testing under QEMU](#testing-under-qemu) describe the result.
 
-### 3. The wireless service
+### 3. The wireless service (implemented)
 
-- `services/wireless`: known networks in `system.wireless`, auto-join, rejoin and
-  roaming; `net wifi` (`scan`, `join`, `leave`, `forget`, `status`).
-- The network service's route preference: `LWIP_HOOK_IP4_ROUTE` and its IPv6
-  counterpart with wired before wireless, the first point at which the service keeps
-  its own routing table.
-- Probing for hidden networks by name, which needs a way to scan with a name set
-  without joining what answers.
-- Tests: auto-join at boot from a stored network, an open network, a hidden one,
-  roaming between two simulated access points as their signals cross, wired and
-  wireless together.
+[The wireless service](#the-wireless-service), the scanning and roaming parts of
+[A radio on both classes](#a-radio-on-both-classes), and the network service's
+[routing](../services/network.md#the-network-service) describe the result. The
+decisions later phases build on:
+
+- Roaming within a network is net80211's background scan, so iwm needs nothing of
+  the service for it, only `ic_bgscan_start`, which it has.
+- Wired is preferred to wireless by choosing lwIP's default interface for IPv4 and
+  by a route hook for IPv6, without a routing table of the service's own.
+- Probing for a hidden name joins nothing, so the service can look for every known
+  hidden network before choosing.
 
 ### 4. iwm on the laptop
 

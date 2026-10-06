@@ -1,0 +1,5 @@
+{
+  "program": "Wireless",
+  "services": ["wireless"],
+  "start": "boot"
+}

@@ -20329,6 +20329,7 @@ static int useUsbHotplug() {
 int useAudio();
 int useEthernet();
 int useWireless();
+int useWirelessService();
 int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
@@ -20757,6 +20758,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useWireless", useWireless)) {
+    return result;
+  }
+
+  if (auto result = runTest("useWirelessService", useWirelessService)) {
     return result;
   }
 

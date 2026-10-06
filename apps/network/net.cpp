@@ -27,12 +27,17 @@
 #include <strings.h>
 #include <sys/socket.h>
 #include <unistd.h>
+#include <vector>
+#include <wireless.capnp.h>
+#include <wirelessnetworks.capnp.h>
+#include <wirelessnetworks.rpc.h>
 
 // Shows what the network service has configured: each interface with its addresses, then routes and
 // DNS servers. `net ping` sends echo requests from the service, since there are no ICMP sockets for
 // a program to send its own, and `net lookup` asks the service's resolver. `net time` shows how the
 // service last set the clock and can have it ask its time servers now. `net connect` is a plain
-// TCP client over the C library's sockets. See services/network.md.
+// TCP client over the C library's sockets. `net wifi` shows and changes what the wireless service
+// joins. See services/network.md and drivers/wireless.md.
 namespace {
 using namespace desktop;
 
@@ -43,6 +48,8 @@ int usage(int status) {
   fprintf(out, "       net lookup HOST\n");
   fprintf(out, "       net time [sync]\n");
   fprintf(out, "       net connect HOST PORT\n");
+  fprintf(out, "       net wifi [scan [NAME] | join NAME [PASSPHRASE] [--hidden] | leave |\n");
+  fprintf(out, "                 forget NAME]\n");
   fprintf(out, "  Without arguments, shows interfaces, addresses, routes and DNS servers.\n");
   fprintf(out, "  ping sends COUNT (default 4) echo requests to a host name or an IPv4 or IPv6\n");
   fprintf(out, "  address, one a second, and reports each reply's round trip.\n");
@@ -52,6 +59,13 @@ int usage(int status) {
   fprintf(out, "  asks the servers now.\n");
   fprintf(out, "  connect opens a TCP connection, sends what it reads from standard input and\n");
   fprintf(out, "  prints what comes back, until the other end closes.\n");
+  fprintf(out,
+          "  wifi shows each radio, what it is joined to, and the known networks. scan lists\n");
+  fprintf(out, "  the networks the first radio hears, probing for NAME if given. join joins a\n");
+  fprintf(out, "  network, open without a passphrase, and remembers it once joined; --hidden\n");
+  fprintf(out,
+          "  finds one that hides its name. leave leaves and joins nothing on its own until\n");
+  fprintf(out, "  the next join. forget forgets a known network.\n");
   return status;
 }
 
@@ -219,6 +233,219 @@ void show(::Network::ConfigurationResults::Reader configuration) {
   for (auto server : configuration.getDnsServers()) {
     printf("    %s\n", text(server).c_str());
   }
+}
+
+std::string ssidText(capnp::Data::Reader ssid) {
+  std::string text;
+  for (auto byte : ssid) {
+    text += byte >= 0x20 && byte < 0x7f ? static_cast<char>(byte) : '?';
+  }
+  return text.empty() ? "(hidden)" : text;
+}
+
+const char *securityName(::Wireless::Security security) {
+  switch (security) {
+  case ::Wireless::Security::OPEN:
+    return "open";
+  case ::Wireless::Security::WEP:
+    return "wep";
+  case ::Wireless::Security::WPA2_PERSONAL:
+    return "wpa2";
+  case ::Wireless::Security::WPA3_PERSONAL:
+    return "wpa3";
+  case ::Wireless::Security::ENTERPRISE:
+    return "802.1x";
+  }
+  return "?";
+}
+
+// Why a radio is not joined, in words.
+std::string failureText(::Wireless::Failure failure, uint16_t reason) {
+  switch (failure) {
+  case ::Wireless::Failure::NONE:
+    return "";
+  case ::Wireless::Failure::NOT_FOUND:
+    return "not found";
+  case ::Wireless::Failure::REJECTED:
+    return "refused by the access point (status " + std::to_string(reason) + ")";
+  case ::Wireless::Failure::NO_ANSWER:
+    return "the access point stopped answering";
+  case ::Wireless::Failure::WRONG_KEY:
+    return "wrong passphrase";
+  case ::Wireless::Failure::DEAUTHENTICATED:
+    return "disconnected by the access point (reason " + std::to_string(reason) + ")";
+  case ::Wireless::Failure::LOST:
+    return "lost the access point";
+  }
+  return "?";
+}
+
+std::string channelText(::Wireless::Channel::Reader channel) {
+  return "channel " + std::to_string(channel.getNumber()) + " (" +
+         std::to_string(channel.getFrequency()) + " MHz)";
+}
+
+void showWireless(::WirelessNetworks::StatusResults::Reader status) {
+  if (status.getRadios().size() == 0) {
+    printf("No radios.\n");
+  }
+  for (auto radio : status.getRadios()) {
+    auto address = radio.getAddress();
+    printf("%s", radio.getName().cStr());
+    if (address.size() == 6) {
+      printf("  %02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1], address[2], address[3],
+             address[4], address[5]);
+    }
+    if (!radio.getManaged()) {
+      printf("  left to other programs\n");
+      continue;
+    }
+    if (radio.getRadioOff()) {
+      printf("  radio off\n");
+      continue;
+    }
+    switch (radio.getState()) {
+    case ::Wireless::State::IDLE:
+      printf("  idle%s", radio.getPaused() ? ", paused" : "");
+      break;
+    case ::Wireless::State::JOINING:
+      printf("  joining %s", ssidText(radio.getSsid()).c_str());
+      break;
+    case ::Wireless::State::JOINED:
+      printf("  joined %s", ssidText(radio.getSsid()).c_str());
+      break;
+    }
+    auto failure = failureText(radio.getFailure(), radio.getReason());
+    printf("%s%s\n", failure.empty() ? "" : ": ", failure.c_str());
+    auto bssid = radio.getBssid();
+    if (radio.getState() != ::Wireless::State::IDLE && bssid.size() == 6) {
+      printf("    access point %02x:%02x:%02x:%02x:%02x:%02x, %s, %d dBm", bssid[0], bssid[1],
+             bssid[2], bssid[3], bssid[4], bssid[5], channelText(radio.getChannel()).c_str(),
+             radio.getSignal());
+      if (radio.getBitsPerSecond()) {
+        printf(", %llu Mb/s",
+               static_cast<unsigned long long>(radio.getBitsPerSecond() / 1'000'000));
+      }
+      printf("\n");
+    }
+  }
+
+  printf("Known networks\n");
+  for (auto known : status.getKnown()) {
+    printf("    %s  %s%s%s\n", ssidText(known.getSsid()).c_str(), securityName(known.getSecurity()),
+           known.getHidden() ? ", hidden" : "",
+           known.getAutoJoin() ? "" : ", not joined automatically");
+  }
+}
+
+capnp::Data::Reader dataOf(const std::string &text) {
+  return capnp::Data::Reader(reinterpret_cast<const uint8_t *>(text.data()), text.size());
+}
+
+// `net wifi` and its commands, through the wireless service.
+base::Async<int> wifi(base::Executor &executor, std::vector<std::string> arguments) {
+  auto opened = co_await base::openService(executor, "wireless");
+  if (!opened.ok()) {
+    fprintf(stderr, "net: no wireless service (%ld).\n", static_cast<long>(opened.status()));
+    co_return 1;
+  }
+  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::rpc::Client transport(executor, channel.handle(), rpc::WirelessNetworks::kInterfaceId);
+  rpc::WirelessNetworks::Client wireless(transport);
+  transport.start();
+
+  auto fail = [&](const char *what, SystemCallError status) {
+    auto reason = status == SystemCallError::kNotFound   ? "no radio"
+                  : status == SystemCallError::kNotReady ? "the radio is busy or left to others"
+                  : status == SystemCallError::kInvalid  ? "not a valid name or passphrase"
+                                                         : nullptr;
+    if (reason) {
+      fprintf(stderr, "net: %s: %s.\n", what, reason);
+    } else {
+      fprintf(stderr, "net: %s failed (%ld).\n", what, static_cast<long>(status));
+    }
+    return 1;
+  };
+
+  int status = 0;
+  auto command = arguments.empty() ? std::string("status") : arguments[0];
+  if (command == "status" && arguments.size() <= 1) {
+    auto answered = co_await wireless.statusRequest().send();
+    if (!answered.ok()) {
+      status = fail("status", answered.status());
+    } else {
+      showWireless(answered.results());
+    }
+  } else if (command == "scan" && arguments.size() <= 2) {
+    auto request = wireless.scanRequest();
+    if (arguments.size() == 2) {
+      request.setSsid(dataOf(arguments[1]));
+    }
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      status = fail("scan", answered.status());
+    } else {
+      for (auto network : answered.results().getNetworks()) {
+        printf("%-32s  %-6s  %4d dBm  %s", ssidText(network.getSsid()).c_str(),
+               securityName(network.getSecurity()), network.getSignal(),
+               channelText(network.getChannel()).c_str());
+        if (network.getAccessPoints() > 1) {
+          printf("  %u access points", network.getAccessPoints());
+        }
+        printf("%s\n", network.getKnown() ? "  known" : "");
+      }
+    }
+  } else if (command == "join" && arguments.size() >= 2) {
+    auto request = wireless.joinRequest();
+    request.setSsid(dataOf(arguments[1]));
+    request.setSecurity(::Wireless::Security::OPEN);
+    auto valid = true;
+    for (size_t index = 2; index < arguments.size(); ++index) {
+      if (arguments[index] == "--hidden") {
+        request.setHidden(true);
+      } else if (request.getPassphrase().size() == 0 && !arguments[index].empty()) {
+        request.setPassphrase(arguments[index]);
+        request.setSecurity(::Wireless::Security::WPA2_PERSONAL);
+      } else {
+        valid = false;
+      }
+    }
+    if (!valid) {
+      co_return usage(1);
+    }
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      status = fail("join", answered.status());
+    } else if (answered.results().getFailure() != ::Wireless::Failure::NONE) {
+      fprintf(stderr, "net: %s was not joined: %s.\n", arguments[1].c_str(),
+              failureText(answered.results().getFailure(), answered.results().getReason()).c_str());
+      status = 1;
+    } else {
+      printf("Joined %s.\n", arguments[1].c_str());
+    }
+  } else if (command == "leave" && arguments.size() == 1) {
+    auto answered = co_await wireless.leaveRequest().send();
+    if (!answered.ok()) {
+      status = fail("leave", answered.status());
+    }
+  } else if (command == "forget" && arguments.size() == 2) {
+    auto request = wireless.forgetRequest();
+    request.setSsid(dataOf(arguments[1]));
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      if (answered.status() == SystemCallError::kNotFound) {
+        fprintf(stderr, "net: %s is not a known network.\n", arguments[1].c_str());
+        status = 1;
+      } else {
+        status = fail("forget", answered.status());
+      }
+    }
+  } else {
+    status = usage(1);
+  }
+
+  transport.stop();
+  co_return status;
 }
 
 base::Async<int> describe(rpc::Network::Client &network) {
@@ -441,6 +668,22 @@ int main(int argc, char *argv[], char *[]) {
   auto synchronizing = false;
   if (argc > 1 && std::string_view(argv[1]) == "connect") {
     return argc == 4 ? connectTo(argv[2], argv[3]) : usage(1);
+  }
+  if (argc > 1 && std::string_view(argv[1]) == "wifi") {
+    base::Executor executor;
+    if (!executor.valid()) {
+      fprintf(stderr, "net: no executor.\n");
+      return 1;
+    }
+    int status = 0;
+    auto run = [&]() -> base::Task {
+      status = co_await wifi(executor, std::vector<std::string>(argv + 2, argv + argc));
+      executor.stop();
+    };
+    executor.spawn(run());
+    executor.run();
+    executor.drain();
+    return status;
   }
   if (timing) {
     synchronizing = argc == 3 && std::string_view(argv[2]) == "sync";
