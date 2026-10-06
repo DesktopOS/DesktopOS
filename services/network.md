@@ -444,9 +444,9 @@ phases build on:
 
 ## Keeping Wi-Fi open
 
-A Wi-Fi driver for the laptop's Intel card is a separate project, likely a port
-of OpenBSD's `iwx`/`iwm` with its `net80211` layer, or a FreeBSD equivalent. The
-decisions above that keep it from being a redesign:
+Wi-Fi for the laptop's Intel card is a separate project, proposed in
+[Wi-Fi](../drivers/wireless.md). The decisions above that keep it from being a
+redesign:
 
 - **Data and control are separate interfaces.** A Wi-Fi driver implements
   `ethernet` for data, unchanged, and a second `wireless` class for scanning,
@@ -473,7 +473,7 @@ decisions above that keep it from being a redesign:
 - **Headroom and MTU are reported, not assumed.** Wi-Fi drivers often need
   headroom for their own headers; `info` carries it from the first driver.
 - **Firmware and secrets.** Intel's cards need firmware files, which
-  `drivers/firmware` already distributes for AmdGpu. Network passwords need a
+  [firmware/](../firmware/README.md) already distributes for AmdGpu. Network passwords need a
   secret store, which does not exist and is not needed before Wi-Fi.
 
 ## Later

@@ -25,6 +25,8 @@ AMD controller and Realtek analog codec.
 
 [Ethernet devices](ethernet.md) describes the `ethernet` device class, the QEMU
 virtio network driver and the laptop's Realtek RTL8168ep driver.
+[Wi-Fi](wireless.md) proposes the `wireless` class, a simulated radio and a driver
+for the laptop's Intel Wireless-AC 9260.
 
 ## Enumeration and matching
 
