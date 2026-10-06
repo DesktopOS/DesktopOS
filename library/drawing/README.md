@@ -83,6 +83,11 @@ which on the laptop is snooped system memory. Failing that it is any host-visibl
 `desktop_gpu_resource_import` opens, and libgpu's `desktop_gpu_resource_pages` then gives
 the pageset behind it for another process to map. `rowBytes` is the image's row pitch.
 
+Window pixels are opaque BGRX even though the Vulkan format has an alpha channel. The
+Graphite wrapper forces sampled alpha to one, so the unused byte does not affect drawing
+into transparent targets or blending. The shared-image check varies that byte independently
+of RGB before and after the first draw.
+
 The image is wrapped for Graphite once, in `PREINITIALIZED` layout, so what was written
 before the first draw survives the first transition. Graphite then keeps the image in a
 sampling layout, and the CPU goes on writing it there. Vulkan defines host access only in

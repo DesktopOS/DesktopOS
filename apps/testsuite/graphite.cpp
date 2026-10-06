@@ -535,11 +535,14 @@ int testSharedImage() {
   auto *base = reinterpret_cast<uint8_t *>(
       mapping.map(pages, size, desktop::MemoryPermissions::kReadWrite,
                   static_cast<desktop::MemoryCache>(cache), 0, mapping.start()));
-  auto write = [&](uint32_t (*pattern)(int, int)) {
+  auto write = [&](uint32_t (*pattern)(int, int), bool unusedByte = false) {
     for (int y = 0; y < kSharedHeight; ++y) {
       auto *row = reinterpret_cast<uint32_t *>(base + static_cast<size_t>(y) * rowBytes);
       for (int x = 0; x < kSharedWidth; ++x) {
         row[x] = pattern(x, y);
+        if (unusedByte) {
+          row[x] = (row[x] & 0xffffff) | (static_cast<uint32_t>((x * 17 + y * 43) & 0xff) << 24);
+        }
       }
     }
   };
@@ -584,9 +587,11 @@ int testSharedImage() {
     base::logError("Shared image: no render target.");
     ++failures;
   } else {
-    write(firstPattern);
+    // Window pixels are BGRX: sampling must ignore the unused byte, including inside a
+    // transparent fade target. Test both the initial layout and later host writes.
+    write(firstPattern, true);
     check("before its first draw", firstPattern);
-    write(secondPattern);
+    write(secondPattern, true);
     check("after it", secondPattern);
 
     // The same pixels from a texture Graphite made, in the GPU's own layout and memory.

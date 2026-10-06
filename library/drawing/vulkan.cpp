@@ -701,10 +701,11 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
   shared->memorySize_ = needed.size;
   shared->owned_ = owned.get();
 
-  // Opaque: a window's buffer has no alpha, and its top byte is whatever the client left there.
+  // Unknown asks Graphite to swizzle sampled alpha to one. Opaque would trust the stored alpha,
+  // while a window buffer's top byte is unused and may contain whatever the client left there.
   // Graphite owns what was made from here, and calls the release callback even when wrapping fails.
   shared->image_ = SkImages::WrapTexture(
-      &recorder, texture, kOpaque_SkAlphaType, nullptr, skgpu::Origin::kTopLeft,
+      &recorder, texture, kUnknown_SkAlphaType, nullptr, skgpu::Origin::kTopLeft,
       [](void *context) { delete static_cast<VulkanSharedImage::Owned *>(context); },
       owned.release());
   if (!shared->image_) {
