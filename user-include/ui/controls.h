@@ -483,10 +483,13 @@ public:
   const Id &opened() const { return opened_; }
   size_t highlighted() const { return highlight_; }
   DropDown dropDown() const;
-  // A popup host supplies the list's owner-relative viewport. An empty area restores inline
-  // layout. Input still uses owner-relative coordinates; painting the popup translates them.
+  // A popup host claims the list before opening its window, so parent painting omits it while
+  // waiting for a viewport. Release the claim after closing the list and draining popup work.
+  void hostList(bool hosted) { listHosted_ = hosted; }
+  bool listInPopup() const { return listHosted_; }
+  // The host supplies the list's owner-relative viewport. An empty area leaves a hosted list
+  // without visible rows. Input uses owner-relative coordinates; popup painting translates them.
   void listViewport(Rect area);
-  bool listInPopup() const { return listArea_.width > 0 && listArea_.height > 0; }
 
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
@@ -571,6 +574,7 @@ private:
   Id opened_;
   size_t highlight_ = 0;
   Rect listArea_;
+  bool listHosted_ = false;
   size_t first_ = 0; // the first choice the open list shows
   Id wheeled_;       // the list or slider the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;

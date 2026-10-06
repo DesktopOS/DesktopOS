@@ -285,6 +285,7 @@ void ControlPopup::finish() {
     tree_.cancel();
   }
   tree_.listViewport({});
+  tree_.hostList(false);
   if (!stopped_) {
     notify();
   }
@@ -350,6 +351,7 @@ void ControlPopup::refresh() {
   } else if (!tree_.opened().empty()) {
     popupTrigger_ = tree_.opened();
     session_ = std::make_unique<Session>(executor_, tree_.opened());
+    tree_.hostList(true);
     executor_.spawn(open());
   }
 }

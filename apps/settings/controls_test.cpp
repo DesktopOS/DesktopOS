@@ -313,6 +313,13 @@ void popupLists() {
   tree.layout(100, 32);
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Space);
+  tree.hostList(true);
+  check(tree.listInPopup() && !tree.dropDown().shown,
+        "a pending popup list has no inline rows before its viewport arrives");
+  tree.release(5, 45);
+  tree.unhover();
+  check(value.get() == "First" && tree.opened() == "combo",
+        "pending popup rows cannot be selected and owner leave preserves the list");
   tree.listViewport({-20, -58, 100, 56});
   auto list = tree.dropDown();
   check(list.shown && list.count == 3 && list.list.x == -20 && list.list.y == -58,
@@ -335,6 +342,9 @@ void popupLists() {
   check(!tree.opened().empty(), "a release below a tiny popup never chooses its clipped row");
   tree.cancel();
   tree.listViewport({});
+  check(tree.listInPopup() && !tree.dropDown().shown,
+        "clearing a popup viewport keeps inline painting suppressed until release");
+  tree.hostList(false);
   check(!tree.listInPopup(), "closing the host restores inline list layout");
 }
 
@@ -1027,6 +1037,57 @@ void choicePainting(const std::vector<unsigned char> &regular,
     target->getCanvas()->drawPicture(picture);
     check(pixels == expected,
           "radio and mixed checkbox recordings retain resources after face destruction");
+  }
+}
+
+void popupPainting(const std::vector<unsigned char> &regular,
+                   const std::vector<unsigned char> &bold) {
+  for (uint32_t scale : {120u, 150u, 240u}) {
+    constexpr uint32_t width = 180, height = 120;
+    auto pw = window::pixelsFor(width, scale), ph = window::pixelsFor(height, scale);
+    std::vector<uint32_t> pixels(size_t(pw) * ph);
+    auto target = drawing::wrapRaster({pixels.data(), pw, ph, pw * 4});
+    auto faces =
+        ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 12, scale);
+    check(target && faces, "popup painting resources opened");
+    if (!target || !faces) {
+      continue;
+    }
+    ui::State<std::string> value("First");
+    ui::Tree tree;
+    tree.update(
+        ui::column("root", {ui::comboBox("combo", {"First", "Second", "Third"}, value.bind()),
+                            ui::label("underneath", "Content underneath the list")}));
+    tree.measure([&](std::string_view text) { return faces->measure(text); });
+    tree.layout(width, height);
+    tree.key(ui::Key::Tab);
+    auto paint = [&] {
+      check(ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{}),
+            "popup owner painted");
+    };
+    paint();
+    auto top = static_cast<uint32_t>(
+        std::ceil((tree.find("combo")->bounds.y + tree.find("combo")->bounds.height) * scale /
+                  window::kUnitScale));
+    std::vector<uint32_t> underneath(pixels.begin() + size_t(top) * pw, pixels.end());
+    auto preserved = [&] {
+      return std::equal(underneath.begin(), underneath.end(), pixels.begin() + size_t(top) * pw);
+    };
+    tree.key(ui::Key::Space);
+    auto viewport = tree.dropDown().list;
+    paint();
+    check(!preserved(), "an inline list covers the owner's content");
+    tree.hostList(true);
+    paint();
+    check(preserved(), "a pending popup leaves the owner's covered content visible");
+    tree.listViewport(viewport);
+    paint();
+    check(preserved(), "a granted popup keeps the list out of the owner's pixels");
+    tree.cancel();
+    tree.listViewport({});
+    tree.hostList(false);
+    paint();
+    check(preserved(), "popup closure preserves the owner's covered content");
   }
 }
 
@@ -1932,6 +1993,7 @@ int tests(const char *output) {
     icons(regular, bold);
     outlines(regular, bold);
     choicePainting(regular, bold);
+    popupPainting(regular, bold);
     colorPainting(regular, bold, output);
     raster(regular, bold, output);
   }

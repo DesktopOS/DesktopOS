@@ -153,7 +153,10 @@ the rest of the window for clients using inline lists. A client may instead host
 [owner-anchored popup](../../services/windows.md#anchored-popups), requesting up to twelve
 18-unit rows beyond the parent window; longer lists scroll. `Tree::listViewport` supplies the
 owner-relative granted area, `Tree::dropDown` lays out the visible rows, and `paintDropDown`
-paints them at the popup's local origin. Parent painting omits the hosted list. The tree reveals
+paints them at the popup's local origin. The host claims the list with `Tree::hostList` before
+starting asynchronous opening and releases it after popup work drains. Parent painting omits
+the hosted list throughout opening and closing; a hosted list without a viewport has no visible
+or selectable rows. The tree reveals
 the highlighted choice in either viewport. When some choices do not fit,
 the list has a scroll bar inside its rule that works as a scroll region's does, a row at a
 time, without moving the highlight or closing the list; the wheel scrolls it too. Losing popup

@@ -11598,6 +11598,8 @@ static int usePopups() {
           [] {}, [&] { idle.set(); });
       tree.key(desktop::ui::Key::Space);
       host.refresh();
+      check(tree.listInPopup() && !tree.dropDown().shown,
+            "combo host suppresses inline rows before asynchronous opening starts");
       co_await painted;
       if (cancel) {
         host.stop();

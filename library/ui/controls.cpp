@@ -1397,7 +1397,8 @@ bool Tree::dropScroll() {
 DropDown Tree::dropDown() const {
   DropDown result;
   const auto *combo = find(opened_);
-  if (!combo || combo->element.choices.empty()) {
+  if (!combo || combo->element.choices.empty() ||
+      (listInPopup() && (listArea_.width <= 0 || listArea_.height <= 0))) {
     return result;
   }
   const auto &b = combo->bounds;
