@@ -544,6 +544,48 @@ base::Task consoleTests(Harness &test) {
   test.check(co_await screen.show() && test.pixels == unicode,
              "UTF-8 Console output matches Unicode glyph drawing and cell positions");
 
+  screen.eraseDisplay(console::Erase::kAll);
+  screen.moveTo(0, 0);
+  write("HHH");
+  test.check(co_await screen.show(), "present regular Console reference");
+  auto regular = test.pixels;
+  auto weightColumns = screen.columns();
+  auto weightRows = screen.rows();
+  write("\r\33[1mHHH\33[22m");
+  test.check(co_await screen.show() && test.pixels != regular &&
+                 screen.columns() == weightColumns && screen.rows() == weightRows,
+             "SGR bold changes glyph coverage without changing the grid");
+  auto bold = test.pixels;
+  test.check(screen.resize() && co_await screen.showCursor() && test.pixels == bold,
+             "retained bold cells survive Console image reallocation");
+  write("\rHHH");
+  test.check(co_await screen.show() && test.pixels == regular,
+             "SGR normal intensity restores regular glyph coverage");
+  write("\r\33[1mHHH\33[0m");
+  test.check(co_await screen.show() && test.pixels == bold,
+             "SGR reset preserves the weight of cells already written");
+  auto boldFont = ui::Appearance{}.monospace;
+  boldFont.bold = true;
+  console::Screen boldReference;
+  test.check(boldReference.attach(test.window, boldFont), "open configured bold Console font");
+  for (char32_t character : std::u32string_view(U"HHH")) {
+    boldReference.put(character);
+  }
+  test.check(co_await boldReference.show() && test.pixels == bold,
+             "SGR bold uses the installed bold font's glyphs");
+  // The proportional reference family has wider maximum advances, so changing to it narrows the
+  // grid. Keep the text and cursor inside the dimensions of both fonts.
+  screen.eraseDisplay(console::Erase::kAll);
+  screen.moveTo(0, 0);
+  write("\33[1mH\33[0m");
+  test.check(co_await screen.show(), "present a bold cell before changing font family");
+  auto retainedBold = test.pixels;
+  test.check(screen.restyle(ui::Font{"Noto Sans", 12, false}) && co_await screen.showCursor(),
+             "restyle both Console weights to another installed family");
+  test.check(screen.restyle(ui::Appearance{}.monospace) && co_await screen.showCursor() &&
+                 test.pixels == retainedBold,
+             "restyling restores retained cells and their bold weight");
+
   // A larger console font makes larger cells, so fewer of them fit the same window.
   auto columns = screen.columns();
   auto larger = ui::Appearance{}.monospace;
@@ -631,11 +673,13 @@ base::Task consoleScrollbackTests(Harness &test) {
   auto row = [](console::Screen &target, uint32_t index) {
     target.setForeground({0x90, static_cast<uint8_t>(index), 0xe0});
     target.setBackground({static_cast<uint8_t>(index), 0x20, 0x40});
+    target.setBold(index % 2 == 0);
     for (uint32_t column = 0; column < target.columns(); ++column) {
       target.put(column ? U'A' + index % 26 : U'┌');
     }
     target.resetForeground();
     target.resetBackground();
+    target.setBold(false);
   };
   auto expected = [&](uint32_t first) {
     reference.eraseDisplay(console::Erase::kAll);

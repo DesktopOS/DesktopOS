@@ -52,6 +52,7 @@ public:
   virtual void setBackground(Color color) = 0;
   virtual void resetForeground() = 0;
   virtual void resetBackground() = 0;
+  virtual void setBold(bool bold) = 0;
 
   // A completed OSC 0 or 2 names the window. Empty clears it; the bytes are UTF-8 as received.
   virtual void setTitle(std::string_view title) = 0;

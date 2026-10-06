@@ -3,7 +3,6 @@
 #include <base/log.h>
 #include <cmath>
 #include <cstring>
-#include <ui/fonts.h>
 #include <ui/paint.h>
 
 namespace desktop::console {
@@ -187,7 +186,7 @@ void Screen::blank(uint32_t row, uint32_t from, uint32_t to) {
   }
 
   for (auto column = from; column < to; ++column) {
-    cellAt(column, row) = {' ', foreground_, background_};
+    cellAt(column, row) = {' ', foreground_, background_, bold_};
   }
   dirty(row);
 }
@@ -198,7 +197,7 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
 
   for (; row < last; ++row) {
     for (uint32_t column = 0; column < columns_; ++column) {
-      cellAt(column, row) = {' ', foreground_, background_};
+      cellAt(column, row) = {' ', foreground_, background_, bold_};
     }
     dirty(row);
   }
@@ -235,8 +234,8 @@ void Screen::paint(uint32_t row) {
     auto left = column * cellWidth();
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()));
-    text_->draw(canvas, cell.character, left, top + cell_.baseline,
-                drawing::opaque(cell.foreground));
+    auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
+    text.draw(canvas, cell.character, left, top + cell_.baseline, drawing::opaque(cell.foreground));
   }
 
   if (cursorShown_ && (cursorY_ == row)) {
@@ -293,7 +292,7 @@ void Screen::dirty(uint32_t row) {
 }
 
 void Screen::draw(char32_t character) {
-  cellAt(x_, y_) = {character, foreground_, background_};
+  cellAt(x_, y_) = {character, foreground_, background_, bold_};
   dirty(y_);
 }
 
@@ -458,6 +457,8 @@ void Screen::setBackground(desktop::console::Color color) { background_ = pixelF
 void Screen::resetForeground() { foreground_ = kDefaultForeground; }
 
 void Screen::resetBackground() { background_ = kDefaultBackground; }
+
+void Screen::setBold(bool bold) { bold_ = bold; }
 
 void Screen::lift() {
   if (!cursorShown_) {
@@ -635,22 +636,33 @@ bool Screen::resize() {
     return false;
   }
 
-  // The face first, since everything below is measured in cells and the scale determines a cell's
+  // The faces first, since everything below is measured in cells and the scale determines a cell's
   // pixel size. A cell has a physical size: the same text on a denser screen uses more pixels, not
   // more characters.
   //
-  // Recreated rather than kept, since a face has one size. The file is mapped once, so this costs a
-  // face and an empty cache.
+  // Recreated rather than kept, since each face has one size. Both font mappings outlive the faces
+  // and their drawing caches. Shared metrics keep the grid stable when a program changes weight.
   text_.reset();
-  face_ = font_ ? font_->at(desktop::window::pixelsFor(fontSize_, window_->configuration().scale))
-                : nullptr;
+  boldText_.reset();
+  auto pixels = desktop::window::pixelsFor(fontSize_, configuration.scale);
+  face_ = font_ ? font_->at(pixels) : nullptr;
+  boldFace_ = boldFont_ ? boldFont_->at(pixels) : nullptr;
   if (face_ == nullptr) {
     desktop::base::logError("No font face to draw cells with.");
     return false;
   }
 
   text_ = std::make_unique<drawing::Text>(*face_);
-  const auto &metrics = face_->metrics();
+  auto metrics = face_->metrics();
+  if (boldFace_) {
+    boldText_ = std::make_unique<drawing::Text>(*boldFace_);
+    const auto &bold = boldFace_->metrics();
+    metrics.advance = std::max(metrics.advance, bold.advance);
+    metrics.ascent = std::max(metrics.ascent, bold.ascent);
+    metrics.descent = std::max(metrics.descent, bold.descent);
+    metrics.lineHeight =
+        std::max({metrics.lineHeight, bold.lineHeight, metrics.ascent + metrics.descent});
+  }
   cell_.width = metrics.advance;
   cell_.height = metrics.lineHeight;
 
@@ -702,7 +714,8 @@ bool Screen::resize() {
     remember(row);
   }
 
-  std::vector<Cell> kept(static_cast<size_t>(columns) * rows, Cell{' ', foreground_, background_});
+  std::vector<Cell> kept(static_cast<size_t>(columns) * rows,
+                         Cell{' ', foreground_, background_, bold_});
   for (uint32_t row = 0; row < carried; ++row) {
     for (uint32_t column = 0; column < across; ++column) {
       kept[static_cast<size_t>(row) * columns + column] = cellAt(column, first + row);
@@ -741,36 +754,56 @@ bool Screen::resize() {
   return true;
 }
 
-bool Screen::attach(desktop::window::Window &window, const desktop::ui::Font &font) {
-  window_ = &window;
-
-  // Opened once here rather than per mode, since a resize only recreates the face. Without a font
-  // the console cannot draw cells and reports it, unlike a caption, which just goes without a
-  // title.
-  fontFile_ = font.file();
-  fontSize_ = font.size;
-  font_ = desktop::ui::openInstalled(font, desktop::ui::Appearance{}.monospace);
-  if (font_ == nullptr) {
-    desktop::base::logError("Could not open the console font %s.", fontFile_.c_str());
+bool Screen::openFonts(const desktop::ui::Font &font, bool fallback) {
+  auto family = font;
+  auto opened = desktop::font::Font::open(family.file());
+  const auto defaults = desktop::ui::Appearance{}.monospace;
+  if (!opened && fallback && font.file() != defaults.file()) {
+    desktop::base::logWarning("Using %s in place of %s.", defaults.file().c_str(),
+                              font.file().c_str());
+    family = defaults;
+    opened = desktop::font::Font::open(family.file());
+  }
+  if (!opened) {
     return false;
   }
 
+  // Open the companion from the family that actually loaded, including the attachment fallback.
+  // A configured bold base already supplies the requested weight, so needs no second mapping.
+  auto baseFile = family.file();
+  family.bold = true;
+  std::unique_ptr<desktop::font::Font> bold;
+  if (family.file() != baseFile) {
+    bold = desktop::font::Font::open(family.file());
+    if (!bold) {
+      desktop::base::logWarning("Could not open %s; console bold uses %s.", family.file().c_str(),
+                                baseFile.c_str());
+    }
+  }
+  text_.reset();
+  boldText_.reset();
+  face_.reset();
+  boldFace_.reset();
+  font_ = std::move(opened);
+  boldFont_ = std::move(bold);
+  fontFile_ = font.file();
+  return true;
+}
+
+bool Screen::attach(desktop::window::Window &window, const desktop::ui::Font &font) {
+  window_ = &window;
+  fontSize_ = font.size;
+  if (!openFonts(font, true)) {
+    desktop::base::logError("Could not open the console font %s.", font.file().c_str());
+    return false;
+  }
   return resize();
 }
 
 bool Screen::restyle(const desktop::ui::Font &font) {
-  if (auto file = font.file(); file != fontFile_) {
-    auto reopened = desktop::font::Font::open(file);
-    if (!reopened) {
-      desktop::base::logError("Could not open the font %s; keeping %s", file.c_str(),
-                              fontFile_.c_str());
-    } else {
-      // The face reads the old mapping, so it goes first.
-      text_.reset();
-      face_.reset();
-      font_ = std::move(reopened);
-      fontFile_ = std::move(file);
-    }
+  if (font.file() != fontFile_ && !openFonts(font, false)) {
+    desktop::base::logError("Could not open the font %s; keeping %s", font.file().c_str(),
+                            fontFile_.c_str());
   }
   fontSize_ = font.size;
   return resize();

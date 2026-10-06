@@ -102,14 +102,18 @@ void Escape::dispatch(char final) {
     surface_.eraseDisplay(eraseFor(parameter(0, 0)));
     return;
   case 'm': {
-    // An empty SGR is reset. Unsupported text attributes are ignored independently, so a familiar
-    // sequence such as `1;31` still gets its color even though this screen has no bold face.
+    // An empty SGR is reset. Unsupported attributes are ignored independently of supported ones.
     auto total = count_ ? count_ : 1;
     for (size_t index = 0; index < total; ++index) {
       auto value = (index < count_) ? parameters_[index] : 0;
       if (value == 0) {
         surface_.resetForeground();
         surface_.resetBackground();
+        surface_.setBold(false);
+      } else if (value == 1) {
+        surface_.setBold(true);
+      } else if (value == 22) {
+        surface_.setBold(false);
       } else if ((value >= 30) && (value <= 37)) {
         surface_.setForeground(indexedColor(value - 30));
       } else if ((value >= 40) && (value <= 47)) {

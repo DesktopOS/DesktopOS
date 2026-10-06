@@ -71,7 +71,7 @@ scrollback retain Unicode codepoints. Each codepoint occupies one cell; combinin
 marks and double-width characters do not receive special layout. Invalid UTF-8 draws
 U+FFFD for each malformed byte without consuming a following control or escape.
 An incomplete character waits for more bytes; a write boundary does not finish it.
-Glyph coverage depends on the configured monospace font, with no font fallback.
+Glyph coverage depends on the configured monospace font, with no per-glyph fallback.
 
 | Sequence | Operation |
 |---|---|
@@ -87,7 +87,13 @@ SGR supports reset, foreground/background defaults, basic and bright ANSI colors
 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
 See [escape.cpp](console/escape.cpp) for supported attributes and parsing limits.
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
-Bold (`1`) is consumed without changing the font weight.
+Bold (`1`) selects the same family's installed bold weight. Normal intensity (`22`)
+and reset (`0` or empty SGR) restore the configured monospace weight. Colors reset
+independently with `39` and `49`. Each cell retains its weight through scrollback,
+resizing and appearance changes; switching weight does not change grid dimensions.
+The grid uses the maximum advance and line metrics of both faces. If the bold file
+cannot be opened or sized, bold cells use the configured face. A monospace font
+configured as bold uses that face for both SGR weights.
 
 Control strings (OSC `ESC ]`, DCS `ESC P`, APC `ESC _`, PM `ESC ^` and SOS `ESC X`)
 end at ST (`ESC \`) or BEL. OSC 0 and 2 set the console's UTF-8 window title through

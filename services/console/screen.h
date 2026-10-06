@@ -29,6 +29,7 @@ class Screen : public desktop::console::Surface {
     char32_t character = U' ';
     uint32_t foreground = kDefaultForeground;
     uint32_t background = kDefaultBackground;
+    bool bold = false;
   };
 
 public:
@@ -54,6 +55,7 @@ public:
   void setBackground(desktop::console::Color color) override;
   void resetForeground() override;
   void resetBackground() override;
+  void setBold(bool bold) override;
   void setTitle(std::string_view title) override;
 
   // Sends pending titles and paints changed rows and the scrollbar into the private image,
@@ -71,15 +73,17 @@ public:
   // the one case where a move is all there is to show.
   desktop::base::Async<bool> showCursor();
 
-  bool valid() const { return surface_ && text_ && text_->valid(); }
+  bool valid() const {
+    return surface_ && text_ && text_->valid() && (!boldText_ || boldText_->valid());
+  }
   uint32_t columns() const { return columns_; }
   uint32_t rows() const { return rows_; }
   uint32_t width() const { return width_; }
   uint32_t textWidth() const { return textWidth_; }
   uint32_t height() const { return height_; }
 
-  // A cell is the face's widest advance by one line height. The widest rather than a sample, so no
-  // glyph overhangs its neighbor; for a monospaced face all advances are equal anyway.
+  // The cell holds the widest advance and line metrics of both weights. Changing SGR weight
+  // changes glyphs without changing grid dimensions.
   uint32_t cellWidth() const { return cell_.width; }
   uint32_t cellHeight() const { return cell_.height; }
 
@@ -103,6 +107,10 @@ public:
   bool resize();
 
 private:
+  // Opens the requested font and its bold companion as one family. On initial attachment a missing
+  // family can use the default; on restyle a missing family keeps the current mappings.
+  bool openFonts(const desktop::ui::Font &font, bool fallback);
+
   uint32_t *rowAt(uint32_t y) {
     return reinterpret_cast<uint32_t *>(pixels_ + static_cast<size_t>(y) * stride_);
   }
@@ -159,14 +167,17 @@ private:
   uint8_t *pixels_ = nullptr;
   uint32_t imageGeneration_ = 0;
 
-  // The font file, its name and the size to draw it at, and the face at this window's scale. The
-  // mapping must outlive every face made from it, since a Face reads the bytes without owning them,
-  // so they are declared in this order. See <font/font.h>.
+  // The requested base file, size, and mappings for the base and bold weights. Mappings outlive
+  // their faces, and faces outlive their drawing caches, so they are declared in this order.
+  // A bold base shares its mapping and face for both weights. See <font/font.h>.
   std::string fontFile_;
   uint32_t fontSize_ = 0;
   std::unique_ptr<desktop::font::Font> font_;
+  std::unique_ptr<desktop::font::Font> boldFont_;
   std::unique_ptr<desktop::font::Face> face_;
+  std::unique_ptr<desktop::font::Face> boldFace_;
   std::unique_ptr<desktop::drawing::Text> text_;
+  std::unique_ptr<desktop::drawing::Text> boldText_;
 
   // The cell size, taken from the face when opened rather than per glyph.
   struct {
@@ -202,6 +213,7 @@ private:
   uint32_t y_ = 0;
   uint32_t foreground_ = kDefaultForeground;
   uint32_t background_ = kDefaultBackground;
+  bool bold_ = false;
 
   // Rows changed since the last flush, one flag each. A single span from first to last would cover
   // most of the screen whenever a full-screen editor moves its cursor, since it redraws the cursor

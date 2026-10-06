@@ -5,7 +5,7 @@
 | `NotoSans-Regular.ttf` | Window text |
 | `NotoSans-Bold.ttf` | Window captions (the default `system.appearance` caption font) |
 | `CascadiaCode-Regular.ttf` | Console cells (the default `system.appearance` monospace font) |
-| `CascadiaCode-Bold.ttf` | Installed for bold console text, which the Console does not draw yet |
+| `CascadiaCode-Bold.ttf` | Console bold cells; see [terminal attributes](../services/terminal.md#screen-operations) |
 
 The system image installs these files under `/Desktop/Fonts`. The font library maps
 them read-only; a font of the same name in `/User/Fonts` replaces one for every program

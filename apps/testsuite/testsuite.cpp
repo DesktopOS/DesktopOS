@@ -8700,7 +8700,8 @@ public:
   TextSurface(unsigned columns, unsigned rows)
       : columns_(columns), rows_(rows), cells_(static_cast<size_t>(columns) * rows, ' '),
         foregrounds_(static_cast<size_t>(columns) * rows, kDefaultForeground),
-        backgrounds_(static_cast<size_t>(columns) * rows, kDefaultBackground) {}
+        backgrounds_(static_cast<size_t>(columns) * rows, kDefaultBackground),
+        weights_(static_cast<size_t>(columns) * rows, false) {}
 
   void put(char32_t character) override {
     switch (character) {
@@ -8727,6 +8728,7 @@ public:
     cells_[at] = character;
     foregrounds_[at] = foreground_;
     backgrounds_[at] = background_;
+    weights_[at] = bold_;
     if (++x_ >= columns_) {
       x_ = 0;
       down();
@@ -8787,6 +8789,7 @@ public:
   void setBackground(desktop::console::Color color) override { background_ = color; }
   void resetForeground() override { foreground_ = kDefaultForeground; }
   void resetBackground() override { background_ = kDefaultBackground; }
+  void setBold(bool bold) override { bold_ = bold; }
   void setTitle(std::string_view title) override { titles.emplace_back(title); }
 
   std::vector<std::string> titles;
@@ -8802,6 +8805,9 @@ public:
   }
   desktop::console::Color background(unsigned row, unsigned column) const {
     return backgrounds_[static_cast<size_t>(row) * columns_ + column];
+  }
+  bool bold(unsigned row, unsigned column) const {
+    return weights_[static_cast<size_t>(row) * columns_ + column];
   }
 
 private:
@@ -8827,6 +8833,7 @@ private:
       cells_[at] = ' ';
       foregrounds_[at] = foreground_;
       backgrounds_[at] = background_;
+      weights_[at] = bold_;
     }
   }
 
@@ -8837,8 +8844,10 @@ private:
   std::vector<char32_t> cells_;
   std::vector<desktop::console::Color> foregrounds_;
   std::vector<desktop::console::Color> backgrounds_;
+  std::vector<bool> weights_;
   desktop::console::Color foreground_ = kDefaultForeground;
   desktop::console::Color background_ = kDefaultBackground;
+  bool bold_ = false;
 };
 
 // Escape sequence parsing, the other half of a terminal and the half a line editor writes.
@@ -8977,8 +8986,7 @@ static int useConsoleEscapes() {
   constexpr desktop::console::Color cube{0xd7, 0x5f, 0xaf};
   constexpr desktop::console::Color rgb{0x12, 0x34, 0x56};
 
-  // Basic and bright palette entries, including a style this console ignores without losing the
-  // color beside it. The reset returns both halves to the terminal defaults.
+  // Basic and bright palette entries with bold. Reset restores colors and weight.
   write("\33[H\33[1;31;104mA\33[0mB");
   expectColor("basic color", 0, 0, red, brightBlue);
   expectColor("color reset", 0, 1, defaultForeground, black);
@@ -8996,6 +9004,24 @@ static int useConsoleEscapes() {
   write("\33[41m\33[38;2;999;1;2m\33[K");
   expectColor("invalid extended color", 0, 5, defaultForeground, red);
   expectColor("colored erase", 0, 7, defaultForeground, red);
+
+  write("\33[H\33[0m\33[38;5;240;1mA\33[22mB\33[1mC\33[mD");
+  if (!surface.bold(0, 0) || surface.bold(0, 1) || !surface.bold(0, 2) || surface.bold(0, 3)) {
+    debugf("  SGR bold, normal intensity or empty reset left incorrect weights.\n");
+    ++failures;
+  }
+  expectColor("normal intensity preserves indexed color", 0, 1, {88, 88, 88}, black);
+  write("\33[1;31mE\33[39mF\33[49mG\33[2");
+  write("2mH");
+  if (!surface.bold(0, 4) || !surface.bold(0, 5) || !surface.bold(0, 6) || surface.bold(0, 7)) {
+    debugf("  Color defaults or split normal-intensity SGR lost the bold state.\n");
+    ++failures;
+  }
+  write("\33[H\33[0;1mA\33[1;0mB");
+  if (!surface.bold(0, 0) || surface.bold(0, 1)) {
+    debugf("  Combined SGR reset and bold did not follow parameter order.\n");
+    ++failures;
+  }
 
   // Weather-style borders, arrows and degrees must each take one cell, irrespective of where a
   // stream write ends. Color escapes surrounding UTF-8 must retain their meaning.
