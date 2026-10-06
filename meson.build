@@ -2461,8 +2461,13 @@ else
   # storage controller, so unlike q35 an AHCI controller is added: the same ICH9 part, on this
   # machine's PCIe bus. Its MSI capability is what makes it usable here, since messages are the only
   # interrupts a PCI function on this board can raise; pin routing would need tables neither
-  # firmware description provides. The NVMe controller signals with MSI-X for the same reason.
+  # firmware description provides. The NVMe controller signals with MSI-X for the same reason. It
+  # sits behind a PCIe root port, which this board's firmware neither numbers nor opens, so booting
+  # depends on PciBus numbering the bus behind a bridge and opening the bridge's window onto the
+  # registers it assigns, as the laptop's Wi-Fi card does (see drivers/README.md).
   qemu_hardware_storage_args = [
+    '-device',
+    'pcie-root-port,id=port0,chassis=1',
     '-device',
     'ich9-ahci,id=ahci',
     '-drive',
@@ -2472,7 +2477,7 @@ else
     '-drive',
     'if=none,format=raw,id=desktop0,file=' + desktop_image.full_path(),
     '-device',
-    'nvme,drive=desktop0,serial=desktop0',
+    'nvme,drive=desktop0,serial=desktop0,bus=port0',
     '-drive',
     'if=none,format=raw,id=data0,file=' + data_image.full_path(),
     '-device',

@@ -21,6 +21,7 @@
 #include <desktop/device_table.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
+#include <iterator>
 #include <map>
 #include <memory>
 #include <service_registry.capnp.h>
@@ -51,7 +52,20 @@ constexpr size_t kHeaderType = 0x0e;
 constexpr size_t kBaseAddress = 0x10;
 constexpr size_t kSubsystemVendor = 0x2c;
 constexpr size_t kSubsystemId = 0x2e;
+constexpr size_t kPrimaryBus = 0x18;
 constexpr size_t kSecondaryBus = 0x19;
+constexpr size_t kSubordinateBus = 0x1a;
+
+// A bridge's non-prefetchable memory window: bits 31-20 of its first and last addresses, in bits
+// 15-4 of each register. A base above the limit is a closed window, forwarding nothing. The window
+// is 32-bit and aligned to 1 MiB.
+constexpr size_t kMemoryBase = 0x20;
+constexpr size_t kMemoryLimit = 0x22;
+constexpr uint64_t kBridgeWindowAlignment = uint64_t{1} << 20;
+
+// Host-bridge windows below this are the legacy VGA and BIOS ranges firmware describes for
+// compatibility; nothing is ever assigned there.
+constexpr uint64_t kLowestAssignable = uint64_t{1} << 20;
 constexpr size_t kCapabilities = 0x34;
 
 // The standard header, saved before a function is powered down and written back if powering it up
@@ -77,6 +91,7 @@ constexpr uint64_t kD3HotDelay = 10000;
 
 constexpr uint16_t kNoVendor = 0xffff;
 constexpr uint16_t kCommandMemory = 1 << 1;
+constexpr uint16_t kCommandBusMaster = 1 << 2;
 constexpr uint8_t kHeaderTypeMask = 0x7f;
 constexpr uint8_t kHeaderTypeBridge = 1;
 constexpr uint8_t kHeaderMultiFunction = 0x80;
@@ -104,17 +119,41 @@ struct Function {
   uint8_t interface;
 };
 
-// A function found on the bus, and where its configuration space is.
+// A function found on the bus, and where its configuration space is, with the bridges between it
+// and the root bus, outermost first.
 struct Located {
   Function function;
   volatile uint8_t *space;
+  std::vector<volatile uint8_t *> bridges;
+};
+
+// What a function's base address registers decode, by register number, after a slot for its
+// configuration space: as published, and the registers firmware left unassigned, with the size and
+// type bits each needs.
+struct Resources {
+  std::vector<uint64_t> addresses;
+  std::vector<uint64_t> busAddresses;
+  std::vector<uint64_t> sizes;
+
+  struct Unassigned {
+    unsigned index;
+    uint64_t size;
+    bool wide;
+    uint32_t type;
+  };
+  std::vector<Unassigned> unassigned;
+};
+
+// A range of bus addresses something already decodes.
+struct BusRange {
+  uint64_t start;
+  uint64_t end;
 };
 
 struct ResourceWindow {
   uint64_t address;
   uint64_t busAddress;
   uint64_t size;
-  uint64_t next;
 };
 
 // Configuration space is device memory: every access must be exactly its declared width, and none
@@ -148,6 +187,10 @@ public:
 
   static void write32(volatile uint8_t *header, size_t offset, uint32_t value) {
     *reinterpret_cast<volatile uint32_t *>(header + offset) = value;
+  }
+
+  static void write8(volatile uint8_t *header, size_t offset, uint8_t value) {
+    header[offset] = value;
   }
 
   static void write16(volatile uint8_t *header, size_t offset, uint16_t value) {
@@ -345,7 +388,7 @@ public:
       auto region = describedRegisters[i];
       if (region.getSize()) {
         auto busAddress = region.getBusAddress() ? region.getBusAddress() : region.getAddress();
-        windows_.push_back({region.getAddress(), busAddress, region.getSize(), busAddress});
+        windows_.push_back({region.getAddress(), busAddress, region.getSize()});
       }
     }
 
@@ -374,9 +417,16 @@ private:
     auto located = discover();
     auto claimed = claimedFunctions(located);
 
+    // Every register sized before any is assigned, so an assignment knows every range in use.
+    std::vector<Resources> resources;
+    for (size_t i = 0; i < located.size(); ++i) {
+      resources.push_back(measure(located[i], claimed[i]));
+    }
+    assign(located, resources);
+
     for (size_t i = 0; i < located.size(); ++i) {
       auto request = manager_->publishRequest();
-      auto name = describe(request, located[i].function, located[i].space, claimed[i]);
+      auto name = describe(request, located[i].function, resources[i]);
 
       auto response = co_await request.send();
       if (!response.ok()) {
@@ -404,66 +454,95 @@ private:
     co_return;
   }
 
-  // Every function on the root bus and the buses behind its bridges. Reads configuration space
-  // without writing it.
+  // Every function on the root bus and the buses behind its bridges, depth first. Reads
+  // configuration space without writing it, unless firmware numbered no bus: then each bridge is
+  // given the next bus number as it is found, which keeps the buses behind a bridge contiguous, as
+  // its subordinate number requires.
   std::vector<Located> discover() {
     std::vector<Located> located;
-    std::vector<uint8_t> buses{firstBus_};
+    bridges_.clear();
+    auto numbering = !firmwareNumbered();
+    unsigned next = firstBus_ + 1u;
+    scan(firstBus_, {}, numbering, next, located);
+    return located;
+  }
 
-    for (size_t at = 0; at < buses.size(); ++at) {
-      auto bus = buses[at];
-      if (!configuration_.covers(bus)) {
-        continue;
-      }
-
-      for (unsigned device = 0; device < kDevicesPerBus; ++device) {
-        auto header = configuration_.of(bus, device, 0);
-        if (Configuration::read16(header, kVendorId) == kNoVendor) {
-          continue;
-        }
-
-        // Only multi-function devices have functions past zero; probing the others reads registers
-        // that alias function zero.
-        auto functions = (Configuration::read8(header, kHeaderType) & kHeaderMultiFunction)
-                             ? kFunctionsPerDevice
-                             : 1;
-
-        for (unsigned function = 0; function < functions; ++function) {
-          auto space = configuration_.of(bus, device, function);
-          if (Configuration::read16(space, kVendorId) == kNoVendor) {
-            continue;
-          }
-
-          Function found = {};
-          found.bus = bus;
-          found.device = static_cast<uint8_t>(device);
-          found.function = static_cast<uint8_t>(function);
-          found.vendor = Configuration::read16(space, kVendorId);
-          found.identifier = Configuration::read16(space, kDeviceId);
-          found.interface = Configuration::read8(space, kClassCode);
-          found.subclass = Configuration::read8(space, kClassCode + 1);
-          found.classCode = Configuration::read8(space, kClassCode + 2);
-          found.subsystemVendor = Configuration::read16(space, kSubsystemVendor);
-          found.subsystem = Configuration::read16(space, kSubsystemId);
-
-          auto type = Configuration::read8(space, kHeaderType) & kHeaderTypeMask;
-          if (type == kHeaderTypeBridge) {
-            // Bridges are not published; the devices behind them are, and this walks there. The
-            // bridge's registers say which buses it forwards, already numbered by firmware.
-            auto secondary = Configuration::read8(space, kSecondaryBus);
-            if (secondary && (secondary != bus)) {
-              buses.push_back(secondary);
-            }
-
-            continue;
-          }
-
-          located.push_back({found, space});
+  // Whether any bridge on the root bus leads to a numbered bus.
+  bool firmwareNumbered() const {
+    for (unsigned device = 0; device < kDevicesPerBus; ++device) {
+      for (unsigned function = 0; function < kFunctionsPerDevice; ++function) {
+        auto space = configuration_.of(firstBus_, device, function);
+        if (Configuration::read16(space, kVendorId) != kNoVendor &&
+            (Configuration::read8(space, kHeaderType) & kHeaderTypeMask) == kHeaderTypeBridge &&
+            Configuration::read8(space, kSecondaryBus)) {
+          return true;
         }
       }
     }
+    return false;
+  }
 
-    return located;
+  void scan(unsigned bus, const std::vector<volatile uint8_t *> &path, bool numbering,
+            unsigned &next, std::vector<Located> &located) {
+    if (!configuration_.covers(bus)) {
+      return;
+    }
+
+    for (unsigned device = 0; device < kDevicesPerBus; ++device) {
+      auto header = configuration_.of(bus, device, 0);
+      if (Configuration::read16(header, kVendorId) == kNoVendor) {
+        continue;
+      }
+
+      // Only multi-function devices have functions past zero; probing the others reads registers
+      // that alias function zero.
+      auto functions = (Configuration::read8(header, kHeaderType) & kHeaderMultiFunction)
+                           ? kFunctionsPerDevice
+                           : 1;
+
+      for (unsigned function = 0; function < functions; ++function) {
+        auto space = configuration_.of(bus, device, function);
+        if (Configuration::read16(space, kVendorId) == kNoVendor) {
+          continue;
+        }
+
+        Function found = {};
+        found.bus = static_cast<uint8_t>(bus);
+        found.device = static_cast<uint8_t>(device);
+        found.function = static_cast<uint8_t>(function);
+        found.vendor = Configuration::read16(space, kVendorId);
+        found.identifier = Configuration::read16(space, kDeviceId);
+        found.interface = Configuration::read8(space, kClassCode);
+        found.subclass = Configuration::read8(space, kClassCode + 1);
+        found.classCode = Configuration::read8(space, kClassCode + 2);
+        found.subsystemVendor = Configuration::read16(space, kSubsystemVendor);
+        found.subsystem = Configuration::read16(space, kSubsystemId);
+
+        auto type = Configuration::read8(space, kHeaderType) & kHeaderTypeMask;
+        if (type == kHeaderTypeBridge) {
+          // Bridges are not published; the devices behind them are, and this walks there.
+          auto behind = path;
+          behind.push_back(space);
+          auto secondary = Configuration::read8(space, kSecondaryBus);
+          if (!secondary && numbering && configuration_.covers(next)) {
+            secondary = static_cast<uint8_t>(next++);
+            Configuration::write8(space, kPrimaryBus, static_cast<uint8_t>(bus));
+            Configuration::write8(space, kSecondaryBus, secondary);
+            Configuration::write8(space, kSubordinateBus, 0xff);
+            bridges_.push_back(space);
+            scan(secondary, behind, numbering, next, located);
+            Configuration::write8(space, kSubordinateBus, static_cast<uint8_t>(next - 1));
+          } else if (secondary && (secondary != bus)) {
+            bridges_.push_back(space);
+            scan(secondary, behind, numbering, next, located);
+          }
+
+          continue;
+        }
+
+        located.push_back({found, space, path});
+      }
+    }
   }
 
   // Functions decoding a range the device table assigns to another device, such as the firmware
@@ -581,11 +660,10 @@ private:
   }
 
   // Sizes every memory base address register, disabling the function's memory decoding meanwhile.
-  // Not all firmware enumerates PCI (the ARM board's does not), so a zero register is assigned from
-  // a host-bridge window; firmware-assigned registers keep their addresses. Indexes match
-  // describe's vectors.
-  void sizeBaseAddresses(volatile uint8_t *space, std::vector<uint64_t> &addresses,
-                         std::vector<uint64_t> &busAddresses, std::vector<uint64_t> &sizes) {
+  // Firmware-assigned registers keep their addresses; a zero register is noted for assign, since
+  // not all firmware assigns every function (the ARM board's assigns none, and the laptop's leaves
+  // its Wi-Fi card unassigned).
+  void sizeBaseAddresses(volatile uint8_t *space, Resources &resources) {
     // A BAR pair describes one value. Disable memory decoding while probing its mask, and write
     // both halves of a 64-bit BAR before reading either back. Restoring the low half before probing
     // the high half can make hardware return the address rather than the mask, turning a small
@@ -622,27 +700,9 @@ private:
       }
 
       if (!busAddress && size) {
-        for (auto &window : windows_) {
-          auto aligned = (window.next + size - 1) & ~(size - 1);
-          auto end = aligned + size;
-          if ((aligned < window.next) || (end < aligned) || (aligned < window.busAddress) ||
-              (end > window.busAddress + window.size) || (!wide && (end > 0x100000000ull))) {
-            continue;
-          }
-          busAddress = aligned;
-          window.next = end;
-          Configuration::write32(space, offset,
-                                 static_cast<uint32_t>(busAddress) |
-                                     (probed & ~kBaseAddressMemoryMask));
-          if (wide) {
-            Configuration::write32(space, offset + 4, static_cast<uint32_t>(busAddress >> 32));
-          }
-          break;
-        }
-      }
-
-      if (busAddress && size) {
-        record(index, busAddress, size, addresses, busAddresses, sizes);
+        resources.unassigned.push_back({index, size, wide, probed & ~kBaseAddressMemoryMask});
+      } else if (busAddress && size) {
+        record(index, busAddress, size, resources);
       }
       if (wide) {
         ++index;
@@ -661,9 +721,7 @@ private:
   // way the claimed range keeps decoding throughout. Behind a bridge, requests reach a function
   // only within the bridge's forwarding windows, which sizing leaves unchanged, so nothing is
   // routed to an intermediate address outside them.
-  void sizeClaimedBaseAddresses(volatile uint8_t *space, uint64_t claimed,
-                                std::vector<uint64_t> &addresses,
-                                std::vector<uint64_t> &busAddresses, std::vector<uint64_t> &sizes) {
+  void sizeClaimedBaseAddresses(volatile uint8_t *space, uint64_t claimed, Resources &resources) {
     for (unsigned index = 0; index < kBaseAddressCount; ++index) {
       auto offset = kBaseAddress + size_t{index} * 4;
       auto low = Configuration::read32(space, offset);
@@ -691,7 +749,7 @@ private:
         uint64_t mask = (uint64_t{probedHigh} << 32) | (probed & kBaseAddressMemoryMask);
         auto size = ~mask + 1;
         if (size) {
-          record(index, busAddress, size, addresses, busAddresses, sizes);
+          record(index, busAddress, size, resources);
         }
       }
 
@@ -703,8 +761,7 @@ private:
 
   // Fills base address register `index`'s slot, translating its bus address through whichever
   // window contains the whole range.
-  void record(unsigned index, uint64_t busAddress, uint64_t size, std::vector<uint64_t> &addresses,
-              std::vector<uint64_t> &busAddresses, std::vector<uint64_t> &sizes) const {
+  void record(unsigned index, uint64_t busAddress, uint64_t size, Resources &resources) const {
     auto address = busAddress;
     for (const auto &window : windows_) {
       if ((busAddress >= window.busAddress) && (busAddress - window.busAddress <= window.size) &&
@@ -713,16 +770,204 @@ private:
         break;
       }
     }
-    addresses[1 + index] = address;
-    busAddresses[1 + index] = busAddress;
-    sizes[1 + index] = size;
+    resources.addresses[1 + index] = address;
+    resources.busAddresses[1 + index] = busAddress;
+    resources.sizes[1 + index] = size;
+  }
+
+  // An open bridge's non-prefetchable window, as [start, end), or an empty range when closed. Both
+  // registers reset to zero, which reads as a window over the first megabyte; a window there is
+  // never real, so it counts as closed.
+  static BusRange bridgeWindow(const volatile uint8_t *bridge) {
+    uint64_t base = uint64_t{Configuration::read16(bridge, kMemoryBase) & 0xfff0u} << 16;
+    uint64_t limit = (uint64_t{Configuration::read16(bridge, kMemoryLimit) & 0xfff0u} << 16) |
+                     (kBridgeWindowAlignment - 1);
+    return base && base <= limit ? BusRange{base, limit + 1} : BusRange{0, 0};
+  }
+
+  // The lowest address in [start, end) aligned to `alignment` where `size` bytes overlap nothing in
+  // `used`, or zero.
+  static uint64_t findFree(uint64_t start, uint64_t end, uint64_t size, uint64_t alignment,
+                           const std::vector<BusRange> &used) {
+    auto at = (start + alignment - 1) & ~(alignment - 1);
+    for (;;) {
+      if (at < start || at + size < at || at + size > end) {
+        return 0;
+      }
+      auto overlapping = std::find_if(used.begin(), used.end(), [&](const BusRange &range) {
+        return range.start < at + size && at < range.end;
+      });
+      if (overlapping == used.end()) {
+        return at;
+      }
+      at = (overlapping->end + alignment - 1) & ~(alignment - 1);
+    }
+  }
+
+  // Bus addresses from a host-bridge window for `size` bytes, below 4 GiB when `low`, or zero.
+  uint64_t fromHost(uint64_t size, uint64_t alignment, bool low,
+                    const std::vector<BusRange> &used) {
+    for (const auto &window : windows_) {
+      auto start = std::max(window.busAddress, kLowestAssignable);
+      auto end = window.busAddress + window.size;
+      if (low) {
+        end = std::min<uint64_t>(end, uint64_t{1} << 32);
+      }
+      if (start >= end) {
+        continue;
+      }
+      if (auto found = findFree(start, end, size, alignment, used)) {
+        return found;
+      }
+    }
+    return 0;
+  }
+
+  // Gives every register firmware left unassigned an address its function can be reached at, the
+  // largest first so alignment wastes least. On the root bus that is any free range of a host
+  // window. Behind bridges it must also be inside each bridge's memory window: a free range of the
+  // innermost one if it is open, or, when every bridge on the way is closed, a range of a host
+  // window they are all opened onto. A function behind a mix of the two is left unassigned and
+  // published without the register.
+  void assign(const std::vector<Located> &located, std::vector<Resources> &resources) {
+    std::vector<BusRange> used;
+    for (const auto &each : resources) {
+      for (size_t i = 1; i < each.sizes.size(); ++i) {
+        if (each.sizes[i]) {
+          used.push_back({each.busAddresses[i], each.busAddresses[i] + each.sizes[i]});
+        }
+      }
+    }
+    for (auto *bridge : bridges_) {
+      auto window = bridgeWindow(bridge);
+      if (window.end) {
+        used.push_back(window);
+      }
+    }
+
+    for (size_t i = 0; i < located.size(); ++i) {
+      auto &pending = resources[i].unassigned;
+      std::sort(pending.begin(), pending.end(),
+                [](const auto &a, const auto &b) { return a.size > b.size; });
+      auto name = "pci" + hex(located[i].function.bus, 2) + ":" +
+                  hex(located[i].function.device, 2) + "." +
+                  std::to_string(located[i].function.function);
+
+      for (const auto &bar : pending) {
+        const auto &bridges = located[i].bridges;
+        uint64_t busAddress = 0;
+        if (bridges.empty()) {
+          busAddress = fromHost(bar.size, bar.size, !bar.wide, used);
+        } else {
+          auto innermost = bridgeWindow(bridges.back());
+          auto closed = std::all_of(bridges.begin(), bridges.end(),
+                                    [](auto *bridge) { return !bridgeWindow(bridge).end; });
+          if (innermost.end) {
+            // The window itself is in `used`; only what is inside it counts here.
+            std::vector<BusRange> inside;
+            std::copy_if(used.begin(), used.end(), std::back_inserter(inside),
+                         [&](const BusRange &r) {
+                           return !(r.start == innermost.start && r.end == innermost.end) &&
+                                  r.start < innermost.end && innermost.start < r.end;
+                         });
+            busAddress = findFree(innermost.start, innermost.end, bar.size, bar.size, inside);
+          } else if (closed) {
+            auto span = (bar.size + kBridgeWindowAlignment - 1) & ~(kBridgeWindowAlignment - 1);
+            auto window = fromHost(span, std::max(bar.size, kBridgeWindowAlignment), true, used);
+            if (window) {
+              for (auto *bridge : bridges) {
+                openBridge(bridge, window, span);
+              }
+              used.push_back({window, window + span});
+              busAddress = window;
+              desktop::base::logInfo("Opened the memory window of the bridge%s in front of %s at "
+                                     "%llx, %llu KiB.",
+                                     bridges.size() > 1 ? "s" : "", name.c_str(),
+                                     static_cast<unsigned long long>(window),
+                                     static_cast<unsigned long long>(span >> 10));
+            }
+          }
+        }
+
+        if (!busAddress) {
+          desktop::base::logWarning("Could not assign %s's base address register %u (%llu bytes).",
+                                    name.c_str(), bar.index,
+                                    static_cast<unsigned long long>(bar.size));
+          continue;
+        }
+
+        auto offset = kBaseAddress + size_t{bar.index} * 4;
+        Configuration::write32(located[i].space, offset,
+                               static_cast<uint32_t>(busAddress) | bar.type);
+        if (bar.wide) {
+          Configuration::write32(located[i].space, offset + 4,
+                                 static_cast<uint32_t>(busAddress >> 32));
+        }
+        record(bar.index, busAddress, bar.size, resources[i]);
+        used.push_back({busAddress, busAddress + bar.size});
+        desktop::base::logInfo("Assigned %s's base address register %u: %llx, %llu bytes.",
+                               name.c_str(), bar.index, static_cast<unsigned long long>(busAddress),
+                               static_cast<unsigned long long>(bar.size));
+      }
+      pending.clear();
+    }
+  }
+
+  // Points a closed bridge's memory window at [start, start + size) and lets it forward there, and
+  // forward what the functions behind it send upstream, which their DMA needs.
+  static void openBridge(volatile uint8_t *bridge, uint64_t start, uint64_t size) {
+    Configuration::write16(bridge, kMemoryBase, static_cast<uint16_t>((start >> 16) & 0xfff0));
+    Configuration::write16(bridge, kMemoryLimit,
+                           static_cast<uint16_t>(((start + size - 1) >> 16) & 0xfff0));
+    Configuration::write16(bridge, kCommand,
+                           static_cast<uint16_t>(Configuration::read16(bridge, kCommand) |
+                                                 kCommandMemory | kCommandBusMaster));
+  }
+
+  // Sizes one function's registers. `claimed` is the bus address of a base address register
+  // another device is using, or zero.
+  Resources measure(const Located &located, uint64_t claimed) {
+    const auto &found = located.function;
+    Resources resources;
+
+    // Configuration space first, as for a host bridge's registers: the first window a driver maps
+    // tells it what it has. A virtio function's capabilities are here, as is the MSI-X capability
+    // it needs for interrupts; neither is in a base address register, so a driver given only those
+    // could not start.
+    resources.addresses.push_back(
+        base_ + (static_cast<uint64_t>(found.bus - firstBus_) << kBusShift) +
+        (uint64_t{found.device} << kDeviceShift) + (uint64_t{found.function} << kFunctionShift));
+    resources.busAddresses.push_back(resources.addresses.back());
+    resources.sizes.push_back(uint64_t{1} << kFunctionShift);
+
+    // One slot per base address register, including empty ones, so a register's number is its
+    // index. Drivers read register numbers from capabilities, and those must be valid without
+    // knowing which were omitted.
+    resources.addresses.resize(1 + kBaseAddressCount, 0);
+    resources.busAddresses.resize(1 + kBaseAddressCount, 0);
+    resources.sizes.resize(1 + kBaseAddressCount, 0);
+
+    // A claimed function keeps decoding, and the register another device is using is published
+    // empty, since its size cannot be learned without moving it. See claimedFunctions.
+    if (claimed) {
+      sizeClaimedBaseAddresses(located.space, claimed, resources);
+      desktop::base::logInfo(
+          "Not sizing pci%s:%s.%u's base address register at %llx: another device is using a "
+          "range it decodes. Sized %zu other(s) while decoding.",
+          hex(found.bus, 2).c_str(), hex(found.device, 2).c_str(), found.function,
+          static_cast<unsigned long long>(claimed),
+          static_cast<size_t>(std::count_if(resources.sizes.begin() + 1, resources.sizes.end(),
+                                            [](auto size) { return size; })));
+    } else {
+      sizeBaseAddresses(located.space, resources);
+    }
+    return resources;
   }
 
   // Publishes one function to the manager. Returns the name it used, for the diagnostic if the call
   // fails.
-  // `claimed` is the bus address of a base address register another device is using, or zero.
   std::string describe(desktop::rpc::DeviceManager::PublishRequest &request, const Function &found,
-                       volatile uint8_t *space, uint64_t claimed) {
+                       const Resources &resources) {
     request.setParent(node_);
 
     auto name = "pci" + hex(found.bus, 2) + ":" + hex(found.device, 2) + "." +
@@ -747,45 +992,12 @@ private:
       names.set(i, capnp::Text::Reader(identifiers[i].data(), identifiers[i].size()));
     }
 
-    // Configuration space first, as for a host bridge's registers: the first window a driver maps
-    // tells it what it has. A virtio function's capabilities are here, as is the MSI-X capability
-    // it needs for interrupts; neither is in a base address register, so a driver given only those
-    // could not start.
-    std::vector<uint64_t> addresses;
-    std::vector<uint64_t> busAddresses;
-    std::vector<uint64_t> sizes;
-
-    addresses.push_back(base_ + (static_cast<uint64_t>(found.bus - firstBus_) << kBusShift) +
-                        (uint64_t{found.device} << kDeviceShift) +
-                        (uint64_t{found.function} << kFunctionShift));
-    busAddresses.push_back(addresses.back());
-    sizes.push_back(uint64_t{1} << kFunctionShift);
-
-    // One slot per base address register, including empty ones, so a register's number is its
-    // index. Drivers read register numbers from capabilities, and those must be valid without
-    // knowing which were omitted.
-    addresses.resize(1 + kBaseAddressCount, 0);
-    busAddresses.resize(1 + kBaseAddressCount, 0);
-    sizes.resize(1 + kBaseAddressCount, 0);
-
-    // A claimed function keeps decoding, and the register another device is using is published
-    // empty, since its size cannot be learned without moving it. See claimedFunctions.
-    if (claimed) {
-      sizeClaimedBaseAddresses(space, claimed, addresses, busAddresses, sizes);
-      desktop::base::logInfo("Not sizing %s's base address register at %llx: another device is "
-                             "using a range it decodes. Sized %zu other(s) while decoding.",
-                             name.c_str(), static_cast<unsigned long long>(claimed),
-                             static_cast<size_t>(std::count_if(sizes.begin() + 1, sizes.end(),
-                                                               [](auto size) { return size; })));
-    } else {
-      sizeBaseAddresses(space, addresses, busAddresses, sizes);
-    }
-
+    const auto &addresses = resources.addresses;
     auto regions = request.initRegisters(static_cast<unsigned>(addresses.size()));
     for (unsigned i = 0; i < addresses.size(); ++i) {
       regions[i].setAddress(addresses[i]);
-      regions[i].setSize(sizes[i]);
-      regions[i].setBusAddress(busAddresses[i]);
+      regions[i].setSize(resources.sizes[i]);
+      regions[i].setBusAddress(resources.busAddresses[i]);
     }
 
     // No interrupt yet. A function's interrupt is either a message, which needs a vector this
@@ -863,6 +1075,8 @@ private:
   uint16_t segment_ = 0;
   uint8_t firstBus_ = 0;
   std::vector<ResourceWindow> windows_;
+  // Every bridge discover found, whose memory windows assignment must respect.
+  std::vector<volatile uint8_t *> bridges_;
   uint32_t node_ = 0;
   size_t published_ = 0;
   std::map<uint64_t, Child> children_;

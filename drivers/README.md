@@ -98,6 +98,23 @@ the top of the 32-bit space while it is probed. `claimedFunctions` and
 reading BARs only and size the rest; this is how the [AMD GPU driver](amdgpu/README.md)
 reaches its register BAR.
 
+Firmware-assigned BARs keep their addresses. PciBus assigns the ones firmware left
+zero once every function is sized, so it knows each range in use, largest first:
+
+- On the root bus, from a host-bridge window, never below 1 MiB, where firmware
+  describes the legacy VGA and BIOS ranges.
+- Behind bridges, inside the innermost bridge's non-prefetchable memory window if it
+  is open. If every bridge on the way is closed, PciBus opens them all onto a
+  1 MiB-aligned range of a host window and enables their memory forwarding and bus
+  mastering. A function behind a mix of open and closed bridges is published without
+  the register, with a warning.
+
+The HP EliteBook 745 G6's firmware leaves the Wi-Fi card's BAR unassigned. When
+firmware numbers no bus, as QEMU's virt board's does not,
+PciBus numbers them itself, depth first so the buses behind each bridge are
+contiguous. Bridges firmware numbered are never renumbered. The aarch64 hardware set
+puts its NVMe system disk behind a PCIe root port to test numbering and opening.
+
 ### Devices with no driver
 
 After the rescan, when every installed driver has been offered every device, the
