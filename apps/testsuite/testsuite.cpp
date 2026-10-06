@@ -7803,6 +7803,7 @@ static int useBundles() {
   expect({"BundleBare"}, 1, "a bundle with no Libraries directory binds the system's");
   expect({"UiFixture"}, 0, "a bundle built with the SDK against libui and Skia");
   expect({"PngFixture"}, 0, "installed libpng and zlib through the SDK");
+  expect({"JpegFixture"}, 0, "installed libjpeg and TurboJPEG through the SDK");
 
   // Bundle libraries are read at each launch, not kept: replacing the bundle's copy with the
   // system's changes the next launch's answer. Put back afterwards, since the volume keeps writes.

@@ -635,6 +635,7 @@ subdir('ports/skia')
 subdir('ports/vulkan-loader')
 subdir('ports/zlib')
 subdir('ports/libpng')
+subdir('ports/libjpeg-turbo')
 subdir('ports/openssl')
 subdir('ports/curl')
 subdir('ports/openssh')
@@ -1001,7 +1002,7 @@ endforeach
 
 # Generated headers outside the include roots: every interface's, and the icon names. Exported into
 # one directory, since in-tree code finds both through the build root.
-sdk_inputs = [zlib_zconf, libpng_config]
+sdk_inputs = [zlib_zconf, libpng_config, libjpeg_config]
 sdk_depends = system_call_generated_headers + icon_headers
 foreach name, schema : capnp_schemas
   sdk_depends += [capnp_generated[name], capnp_rpc_generated[name]]
@@ -1022,6 +1023,10 @@ sdk_command += [
   '--header=pngconf.h=' + libpng_root / 'pngconf.h',
   '--header=pnglibconf.h=' + libpng_config.full_path(),
 ]
+sdk_command += '--header=jconfig.h=' + libjpeg_config.full_path()
+foreach header : ['jpeglib.h', 'jmorecfg.h', 'jerror.h', 'turbojpeg.h']
+  sdk_command += '--header=' + header + '=' + libjpeg_root / 'src' / header
+endforeach
 foreach header : openssl_sdk_headers + curl_sdk_headers
   sdk_command += '--header=' + header
 endforeach
@@ -1076,6 +1081,8 @@ sdk_inputs += [base_dynamic_library, compiler_rt_library]
 # base-cpp names nothing to link, since every program links it already.
 sdk_command += '--package=base-cpp='
 sdk_command += ['--package-version=libpng=1.6.59', '--package-version=zlib=1.3.2']
+
+sdk_command += ['--package-version=libjpeg=' + libjpeg_version, '--package-version=libturbojpeg=' + libjpeg_version]
 
 # OpenSSL's libraries under the names its own build gives their packages, and the openssl package
 # requiring both.
@@ -1139,7 +1146,14 @@ alias_target('sdk', sdk_export)
 if testing
   sdk_fixtures = custom_target(
     'sdk-fixtures',
-    output: ['BundleFixture', 'libbundlefixture-system.so', 'libbundlefixture-bundled.so', 'UiFixture', 'PngFixture'],
+    output: [
+      'BundleFixture',
+      'libbundlefixture-system.so',
+      'libbundlefixture-bundled.so',
+      'UiFixture',
+      'PngFixture',
+      'JpegFixture',
+    ],
     input: sdk_export,
     depend_files: files(
       'apps/testsuite/sdk/meson.build',
@@ -1149,6 +1163,7 @@ if testing
       'apps/testsuite/sdk/bundle_library.cpp',
       'apps/testsuite/sdk/ui.cpp',
       'apps/testsuite/sdk/png.c',
+      'apps/testsuite/sdk/jpeg.c',
     ),
     command: [
       find_program(src_root / 'tools' / 'build-with-sdk.py'),
@@ -1165,6 +1180,7 @@ if testing
       'bundled/libbundlefixture.so=@OUTPUT2@',
       'UiFixture=@OUTPUT3@',
       'PngFixture=@OUTPUT4@',
+      'JpegFixture=@OUTPUT5@',
     ],
     build_by_default: true,
   )
@@ -1442,6 +1458,8 @@ system_libraries = {
   'libbase.so': base_shared_library[0],
   'libz.so': zlib_shared_library[0],
   'libpng.so': libpng_shared_library[0],
+  'libjpeg.so': libjpeg_shared_library[0],
+  'libturbojpeg.so': libturbojpeg_shared_library[0],
   'libcrypto.so': openssl_crypto_library[0],
   'libssl.so': openssl_ssl_library[0],
   'libcurl.so': curl_shared_library[0],
@@ -1914,7 +1932,8 @@ boot_disk = custom_target(
 
 # Test builds place bundles built through the SDK: BundleFixture carrying its own
 # libbundlefixture.so, BundleBare with no Libraries directory, which binds against the system's, and
-# UiFixture, which links libui and Skia, and PngFixture, which uses libpng and zlib.
+# UiFixture, which links libui and Skia, PngFixture, which uses libpng and zlib, and
+# JpegFixture, which uses libjpeg and TurboJPEG.
 data_bundle_entries = []
 data_bundle_inputs = []
 if testing
@@ -1937,8 +1956,11 @@ if testing
     '--entry',
     '/Apps/PngFixture/PngFixture',
     sdk_fixtures[4],
+    '--entry',
+    '/Apps/JpegFixture/JpegFixture',
+    sdk_fixtures[5],
   ]
-  data_bundle_inputs = [sdk_fixtures[0], sdk_fixtures[2], sdk_fixtures[3], sdk_fixtures[4]]
+  data_bundle_inputs = [sdk_fixtures[0], sdk_fixtures[2], sdk_fixtures[3], sdk_fixtures[4], sdk_fixtures[5]]
 endif
 
 data_image = custom_target(

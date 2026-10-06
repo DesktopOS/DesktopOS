@@ -28,3 +28,9 @@ executable(
   'png.c',
   dependencies: [dependency('libpng', version: '>=1.6'), dependency('zlib', version: '>=1.3')],
 )
+
+executable(
+  'JpegFixture',
+  'jpeg.c',
+  dependencies: [dependency('libjpeg', version: '>=3.2'), dependency('libturbojpeg', version: '>=3.2')],
+)

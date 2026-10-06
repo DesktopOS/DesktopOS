@@ -97,7 +97,8 @@ Each `.pc` file locates the SDK through `${pcfiledir}`.
 - **A library's package** has the name declared in `user_libraries` and requires the libraries
   its public headers use, which each library declares beside its link in
   `user_library_requires`. [libpng](../ports/libpng/README.md),
-  [zlib](../ports/zlib/README.md), [curl](../ports/curl/README.md)'s `libcurl` and
+  [zlib](../ports/zlib/README.md), [libjpeg-turbo](../ports/libjpeg-turbo/README.md)'s
+  `libjpeg` and `libturbojpeg`, [curl](../ports/curl/README.md)'s `libcurl` and
   [OpenSSL](../ports/openssl/README.md)'s `libcrypto` and `libssl` carry their upstream
   versions, and an `openssl` package requires both, as upstream installs it. `skia` carries Skia's public defines and include
   directories.
@@ -121,6 +122,9 @@ test bundles the suite's `useBundles` runs:
   copy answers 1 and the bundle's 42, so the exit code says which copy the Loader bound.
 - `PngFixture`, which finds libpng and zlib through pkg-config and checks PNG and
   gzip round trips, malformed input, interlaced palette expansion and metadata.
+- `JpegFixture`, which finds libjpeg and TurboJPEG through pkg-config and checks
+  JPEG coding, higher precisions, transforms, image helpers and error recovery
+  ([port contract](../ports/libjpeg-turbo/README.md)).
 - `UiFixture`, which finds `ui` and `skia` through pkg-config, lays out and paints a
   button into a raster surface, and exits 0 only if something was drawn.
 
