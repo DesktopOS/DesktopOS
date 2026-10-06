@@ -12,7 +12,7 @@ and the [radio half](#a-radio-on-both-classes) every driver on the layer shares,
 [simulated radio](#testing-under-qemu) the suite joins networks with, and the
 [wireless service](#the-wireless-service) that remembers networks and joins them.
 Phase 4 has begun: [the iwm driver](#the-iwm-driver) and the layer's bus pieces under it
-are built, and the first two [laptop steps](#4-iwm-on-the-laptop) have passed. Everything
+are built, and the first four [laptop steps](#4-iwm-on-the-laptop) have passed. Everything
 after them is proposed.
 
 ## The hardware
@@ -511,9 +511,11 @@ decisions later phases build on:
 ### 4. iwm on the laptop
 
 The firmware, the layer's bus pieces and [the driver](#the-iwm-driver) are built. Each
-step is a laptop run. Steps 1 and 2 passed on 2026-10-06: iwm reported hardware revision
+step is a laptop run. Steps 1 to 4 passed on 2026-10-06: iwm reported hardware revision
 0x320, firmware 46.7e3e4b69.0 and the address Linux reads, once PciBus
-[assigned the card's register window](README.md) inside its bridge's window.
+[assigned the card's register window](README.md) inside its bridge's window; `net wifi
+scan` heard the home network, and `net wifi join` joined it and took a DHCP lease over
+it with the cable still in.
 
 1. Bind, reset and read the NVM: the logged address is `8c:8d:28:xx:xx:xx`.
 2. Load the firmware and receive its alive notification.
