@@ -2,11 +2,11 @@
  * Sleep queues, reader-writer locks and reference counts. Each waits on the host's sleep queues,
  * which give up the kernel lock while waiting, as OpenBSD's do.
  */
-#include <sys/mutex.h>
 #include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/mutex.h>
 #include <sys/refcnt.h>
 #include <sys/rwlock.h>
-#include <sys/systm.h>
 
 #include "host.h"
 

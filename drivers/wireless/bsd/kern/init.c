@@ -1,9 +1,9 @@
 /*
  * Starting the layer, in the order OpenBSD's main() starts the same pieces.
  */
-#include <sys/mbuf.h>
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/mbuf.h>
 
 #include "bsd.h"
 #include "host.h"
@@ -19,6 +19,7 @@ int bsd_init(void) {
     if (bsd_timeout_start() != 0 || bsd_taskq_start() != 0) {
       error = -1;
     } else {
+      bsd_if_start_watchdogs();
       bsd_started = 1;
     }
   }

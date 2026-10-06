@@ -3,31 +3,31 @@
  * interfaces net80211 does. The native test and the suite's program run them alike; see
  * drivers/wireless.md, Testing.
  */
-#include <sys/mbuf.h>
 #include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/mbuf.h>
 #include <sys/rwlock.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
-#include <sys/systm.h>
 #include <sys/task.h>
 #include <sys/timeout.h>
 
 #include <net/if.h>
 #include <net/if_media.h>
-#include <netinet/if_ether.h>
 #include <netinet/in.h>
+#include <netinet/if_ether.h>
 
 #include <crypto/aes.h>
 #include <crypto/cmac.h>
-#include <crypto/hmac.h>
-#include <crypto/key_wrap.h>
 #include <crypto/md5.h>
 #include <crypto/sha1.h>
 #include <crypto/sha2.h>
+#include <crypto/hmac.h>
+#include <crypto/key_wrap.h>
 
+#include <net80211/ieee80211_var.h>
 #include <net80211/ieee80211_crypto.h>
 #include <net80211/ieee80211_ioctl.h>
-#include <net80211/ieee80211_var.h>
 
 #include "bsd.h"
 #include "host.h"

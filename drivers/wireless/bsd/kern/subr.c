@@ -2,16 +2,16 @@
  * The OpenBSD kernel's small services: strings, the console, assertions, random numbers, clocks,
  * memory, pools and counters, over the host boundary. See drivers/wireless.md.
  */
+#include <sys/param.h>
+#include <sys/systm.h>
 #include <sys/kernel.h>
 #include <sys/malloc.h>
 #include <sys/mbuf.h>
-#include <sys/param.h>
 #include <sys/percpu.h>
 #include <sys/pool.h>
 #include <sys/proc.h>
 #include <sys/sysctl.h>
 #include <sys/syslog.h>
-#include <sys/systm.h>
 #include <sys/time.h>
 #include <uvm/uvm_extern.h>
 

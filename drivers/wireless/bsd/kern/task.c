@@ -2,9 +2,9 @@
  * task(9). Each queue's threads run its tasks in order, holding the kernel lock; a task may sleep,
  * which lets the queue's other threads, if it has any, and everything else run.
  */
-#include <sys/malloc.h>
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/malloc.h>
 #include <sys/task.h>
 
 #include "bsd.h"

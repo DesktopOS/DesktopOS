@@ -4,19 +4,20 @@
  * through if_deliver, and the program sends Ethernet frames through bsd_if_transmit, which enters
  * net80211 where OpenBSD's Ethernet output would. See drivers/wireless.md.
  */
-#include <sys/mbuf.h>
 #include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/mbuf.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
-#include <sys/systm.h>
+#include <sys/timeout.h>
 
 #include <net/if.h>
 #include <net/if_media.h>
 #include <net/if_types.h>
 #include <net/if_var.h>
 #include <net/route.h>
-#include <netinet/if_ether.h>
 #include <netinet/in.h>
+#include <netinet/if_ether.h>
 
 #include "bsd.h"
 
@@ -237,6 +238,29 @@ u_int32_t ether_crc32_le(const u_int8_t *buffer, size_t length) {
 
 u_int32_t ether_crc32_be(const u_int8_t *buffer, size_t length) {
   return ether_crc32_be_update(0xffffffffU, buffer, length);
+}
+
+/*
+ * OpenBSD's if_slowtimo: once a second, each interface whose if_timer is running counts it down and
+ * has its watchdog called when it reaches zero. net80211 times authentication and association out
+ * this way.
+ */
+static struct timeout if_slowtimo_to;
+
+static void if_slowtimo(void *argument) {
+  (void)argument;
+  struct ifnet *ifp;
+  TAILQ_FOREACH(ifp, &ifnetlist, if_list) {
+    if (ifp->if_timer > 0 && --ifp->if_timer == 0 && ifp->if_watchdog != NULL) {
+      ifp->if_watchdog(ifp);
+    }
+  }
+  timeout_add_sec(&if_slowtimo_to, 1);
+}
+
+void bsd_if_start_watchdogs(void) {
+  timeout_set(&if_slowtimo_to, if_slowtimo, NULL);
+  timeout_add_sec(&if_slowtimo_to, 1);
 }
 
 int bsd_if_transmit(struct ifnet *ifp, const void *frame, size_t length) {

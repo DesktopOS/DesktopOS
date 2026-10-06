@@ -38,6 +38,7 @@ void bsd_mbuf_free(struct mbuf *m);
 // Internal: the pieces bsd_init starts.
 int bsd_timeout_start(void);
 int bsd_taskq_start(void);
+void bsd_if_start_watchdogs(void);
 
 #ifdef __cplusplus
 }
