@@ -12,7 +12,7 @@ and the [radio half](#a-radio-on-both-classes) every driver on the layer shares,
 [simulated radio](#testing-under-qemu) the suite joins networks with, and the
 [wireless service](#the-wireless-service) that remembers networks and joins them.
 Phase 4 has begun: [the iwm driver](#the-iwm-driver) and the layer's bus pieces under it
-are built, and none of the [laptop steps](#4-iwm-on-the-laptop) has run yet. Everything
+are built, and the first two [laptop steps](#4-iwm-on-the-laptop) have passed. Everything
 after them is proposed.
 
 ## The hardware
@@ -347,7 +347,9 @@ address could not be read is declined.
   addresses descriptors with 36 bits, taken with the `contiguous-memory` right. Up to
   64 KiB an allocation rounds up to a power of two, which keeps it aligned to its size
   on the bus, and is carved from 512 KiB chunks and reused through free lists; larger
-  ones get blocks of their own, returned when freed.
+  ones get blocks of their own, returned when freed. The frame pool the network service
+  shares is the [ethernet half's](ethernet.md), which needs `scatter-memory`, as every
+  ethernet driver's does.
 - **Firmware** is linux-firmware's `iwlwifi-9260-th-b0-jf-b0-46.ucode`, installed at
   `/Desktop/Firmware/iwlwifi` (see [firmware/README.md](../firmware/README.md)); iwm asks
   for it by OpenBSD's name for the same file, `iwm-9260-46`.
@@ -509,7 +511,9 @@ decisions later phases build on:
 ### 4. iwm on the laptop
 
 The firmware, the layer's bus pieces and [the driver](#the-iwm-driver) are built. Each
-step is a laptop run, and none has run yet:
+step is a laptop run. Steps 1 and 2 passed on 2026-10-06: iwm reported hardware revision
+0x320, firmware 46.7e3e4b69.0 and the address Linux reads, once PciBus
+[assigned the card's register window](README.md) inside its bridge's window.
 
 1. Bind, reset and read the NVM: the logged address is `8c:8d:28:xx:xx:xx`.
 2. Load the firmware and receive its alive notification.
