@@ -6,7 +6,8 @@ without assigning an address, so it works beside an existing DHCP server such as
 home router, and TFTP, which serves the files. It also prints the log the loader
 sends back, including how each file was transferred. Run it with sudo, which DHCP
 needs; it builds and serves as the user who ran sudo. It keeps serving across
-rebuilds: run `ninja -C <build directory> netboot` and restart the PC.
+rebuilds: run `build test` or `build production` and restart the PC. Both commands
+wait for any other build in the directory; see tools/buildlock.py.
 Ctrl-C stops dnsmasq.
 stage is what the build runs to fill <build directory>/Netboot.
 See kernel/boot.md."""
@@ -26,6 +27,8 @@ import sys
 import tempfile
 import threading
 import time
+
+import buildlock
 
 ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 
@@ -120,6 +123,24 @@ def interface_network(interface: str) -> ipaddress.IPv4Interface:
     return ipaddress.IPv4Interface(f"{match.group(1)}/{prefix}")
 
 
+def build_directory(mode: str) -> str:
+    directory = os.path.join(ROOT, f"build-x86_64{'-production' if mode == 'production' else ''}")
+    if not os.path.exists(os.path.join(directory, "build.ninja")):
+        raise SystemExit(f"{directory} is not configured; build it once with tools/run.py {mode} --build-only.")
+    return directory
+
+
+def build_netboot(directory: str, user: str | None = None) -> None:
+    command = ["ninja", "-C", directory, "netboot"]
+    with buildlock.locked(directory):
+        subprocess.run(["sudo", "-u", user, *command] if user else command, check=True)
+
+
+def build(arguments) -> int:
+    build_netboot(build_directory(arguments.mode))
+    return 0
+
+
 def serve(arguments) -> int:
     dnsmasq = shutil.which("dnsmasq") or next(
         (path for path in ("/opt/homebrew/sbin/dnsmasq", "/usr/local/sbin/dnsmasq") if os.path.exists(path)), None
@@ -134,13 +155,8 @@ def serve(arguments) -> int:
     user = pwd.getpwnam(os.environ["SUDO_USER"])
     group = grp.getgrgid(user.pw_gid).gr_name
 
-    directory = os.path.join(ROOT, f"build-x86_64{'-production' if arguments.mode == 'production' else ''}")
-    if not os.path.exists(os.path.join(directory, "build.ninja")):
-        raise SystemExit(
-            f"{directory} is not configured; build it once with tools/run.py {arguments.mode} --build-only."
-        )
-
-    subprocess.run(["sudo", "-u", user.pw_name, "ninja", "-C", directory, "netboot"], check=True)
+    directory = build_directory(arguments.mode)
+    build_netboot(directory, user.pw_name)
     files = os.path.join(directory, "Netboot")
 
     # Written once per session rather than per build, since the build does not know about it. Empty is the build's
@@ -256,6 +272,10 @@ def main() -> int:
         "--command-line", default="", metavar="WORDS", help="the kernel command line; see library/commandline.md"
     )
     serving.set_defaults(run=serve)
+
+    building = commands.add_parser("build", help="rebuild what a running `serve` serves")
+    building.add_argument("mode", choices=("test", "production"), help="which build to rebuild")
+    building.set_defaults(run=build)
 
     staging = commands.add_parser("stage", help="fill a network boot directory; run by the build")
     staging.add_argument("--directory", required=True)

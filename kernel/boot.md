@@ -205,7 +205,9 @@ none of as files; it adds about 11 MB to the transfer.
   for that user rather than `nobody`, which cannot enter a checkout only its owner
   can. It serves on the interface of the default route unless `--interface` names
   another, and `--command-line` sets the kernel command line. It keeps serving
-  across rebuilds: `ninja -C build-x86_64 netboot`, then restart the PC. It
+  across rebuilds: `tools/netboot.py build test` (no `sudo`), then restart the
+  PC. Both wait for any other build in the directory rather than run beside it;
+  see [buildlock.py](../tools/buildlock.py). It
   timestamps dnsmasq's log and reports each file's transfer time and rate. dnsmasq
   grants windows of up to 32 blocks.
 

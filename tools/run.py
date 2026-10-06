@@ -40,6 +40,7 @@ import threading
 import time
 from contextlib import nullcontext
 
+import buildlock
 import netboot
 from utm_runtime import Runtime, Unavailable
 
@@ -350,23 +351,24 @@ def configured_trace(directory: str) -> str:
 
 
 def prepare(directory: str, mode: str, architecture: str, extra: str | None = None) -> None:
-    if os.path.exists(os.path.join(directory, "meson-info")):
+    with buildlock.locked(directory):
+        if os.path.exists(os.path.join(directory, "meson-info")):
+            verify(directory, mode)
+        else:
+            configure(directory, mode, architecture)
+
+        # Clear persistent build tracing so this run's command line controls the mask.
+        # See library/commandline.md.
+        if configured_trace(directory):
+            subprocess.run(["meson", "configure", directory, "-Dtrace_categories="], cwd=ROOT, check=True)
+
+        if mode == "test":
+            subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
+        subprocess.run(["ninja", "-C", directory], check=True)
+        if extra:
+            # Not built by default, since it contains the same bytes as the media beside it.
+            subprocess.run(["ninja", "-C", directory, extra], check=True)
         verify(directory, mode)
-    else:
-        configure(directory, mode, architecture)
-
-    # Clear persistent build tracing so this run's command line controls the mask.
-    # See library/commandline.md.
-    if configured_trace(directory):
-        subprocess.run(["meson", "configure", directory, "-Dtrace_categories="], cwd=ROOT, check=True)
-
-    if mode == "test":
-        subprocess.run(["ninja", "-C", directory, "-t", "clean", "UsbTest.img"], check=True)
-    subprocess.run(["ninja", "-C", directory], check=True)
-    if extra:
-        # Not built by default, since it contains the same bytes as the media beside it.
-        subprocess.run(["ninja", "-C", directory, extra], check=True)
-    verify(directory, mode)
 
 
 def set_command_line(
