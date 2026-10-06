@@ -1,0 +1,517 @@
+/*
+ * A radio's control half for the program: scanning, joining, leaving and status, through the
+ * ioctls ifconfig uses, plus what net80211 does not record: why an access point ended an
+ * association, and why joining failed. See bsd/wlan.h and drivers/wireless.md.
+ */
+#include <sys/param.h>
+#include <sys/systm.h>
+#include <sys/malloc.h>
+#include <sys/mbuf.h>
+#include <sys/socket.h>
+#include <sys/sockio.h>
+#include <sys/task.h>
+
+#include <net/if.h>
+#include <net/if_media.h>
+#include <netinet/in.h>
+#include <netinet/if_ether.h>
+
+#include <net80211/ieee80211_var.h>
+#include <net80211/ieee80211_ioctl.h>
+
+#include "bsd.h"
+#include "wlan.h"
+
+/* How many scans with nothing matching, after a join was asked for, report the network missing. */
+#define WLAN_NOT_FOUND_SCANS 2
+
+/*
+ * How many handshake timeouts in a row, within one join, mean the key is wrong. One can be left
+ * over from an earlier attempt: an access point's handshake timer outlives the station leaving.
+ */
+#define WLAN_WRONG_KEY_TIMEOUTS 2
+
+/* How long a scan may take before what was heard so far is reported. */
+#define WLAN_SCAN_LIMIT SEC_TO_NSEC(10)
+
+struct wlan {
+  struct ifnet *ifp;
+  struct bsd_wlan_hooks hooks;
+  int (*newstate)(struct ieee80211com *, enum ieee80211_state, int);
+
+  /* A join was asked for and has not been given up. */
+  int wanted;
+  uint8_t failure;
+  uint16_t reason;
+
+  /* ic_scan_count when the join began, to count the scans that found nothing. */
+  uint8_t join_scans;
+
+  /*
+   * A failure that ends the join, decided on an input thread and acted on by the control thread.
+   * net80211 tries again meanwhile, so it is kept apart from `failure`, which a success clears.
+   */
+  int giving_up;
+  uint8_t give_up_failure;
+  uint16_t give_up_reason;
+
+  /* Handshake timeouts since the join began or the handshake last completed. */
+  int handshake_timeouts;
+};
+
+static struct wlan wlans[4];
+static struct taskq *wlan_tq;
+
+static struct wlan *wlan_of(struct ifnet *ifp) {
+  for (size_t i = 0; i < nitems(wlans); ++i) {
+    if (wlans[i].ifp == ifp) {
+      return &wlans[i];
+    }
+  }
+  return NULL;
+}
+
+static void wlan_changed(void *argument) {
+  struct wlan *w = argument;
+  w->hooks.changed(w->hooks.argument);
+}
+
+static void wlan_fail(struct wlan *w, uint8_t failure, uint16_t reason) {
+  w->failure = failure;
+  w->reason = reason;
+}
+
+/*
+ * Every state change passes through here before the driver's handler, so a fall out of RUN or out
+ * of authentication that no frame explained can be named.
+ */
+static int wlan_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, int arg) {
+  struct wlan *w = wlan_of(&ic->ic_if);
+  enum ieee80211_state ostate = ic->ic_state;
+
+  if (w->wanted && ic->ic_opmode == IEEE80211_M_STA && w->failure == BSD_WLAN_FAILURE_NONE) {
+    if (ostate == IEEE80211_S_RUN && nstate < IEEE80211_S_RUN) {
+      wlan_fail(w, BSD_WLAN_FAILURE_LOST, 0);
+    } else if ((ostate == IEEE80211_S_AUTH || ostate == IEEE80211_S_ASSOC) &&
+               nstate == IEEE80211_S_SCAN) {
+      wlan_fail(w, BSD_WLAN_FAILURE_NO_ANSWER, 0);
+    }
+  }
+  if (nstate == IEEE80211_S_RUN && !w->giving_up) {
+    wlan_fail(w, BSD_WLAN_FAILURE_NONE, 0);
+  }
+  if (ic->ic_bss != NULL && ic->ic_bss->ni_port_valid) {
+    w->handshake_timeouts = 0;
+  }
+
+  int error = w->newstate(ic, nstate, arg);
+  wlan_changed(w);
+  return error;
+}
+
+static int wlan_ioctl(struct ifnet *ifp, u_long command, void *data) {
+  return ifp->if_ioctl(ifp, command, (caddr_t)data);
+}
+
+static int wlan_set_up(struct ifnet *ifp, int up) {
+  struct ifreq ifr;
+  memset(&ifr, 0, sizeof(ifr));
+  if (up) {
+    ifp->if_flags |= IFF_UP;
+  } else {
+    ifp->if_flags &= ~IFF_UP;
+  }
+  ifr.ifr_flags = ifp->if_flags;
+  return wlan_ioctl(ifp, SIOCSIFFLAGS, &ifr);
+}
+
+static int wlan_set_nwid(struct ifnet *ifp, const uint8_t *ssid, size_t length) {
+  struct ieee80211_nwid nwid;
+  struct ifreq ifr;
+  memset(&nwid, 0, sizeof(nwid));
+  memcpy(nwid.i_nwid, ssid, length);
+  nwid.i_len = (uint8_t)length;
+  memset(&ifr, 0, sizeof(ifr));
+  ifr.ifr_data = (caddr_t)&nwid;
+  int error = wlan_ioctl(ifp, SIOCS80211NWID, &ifr);
+  return error == ENETRESET ? 0 : error;
+}
+
+/* Sets WPA2-PSK with the given PMK, or turns WPA off when `pmk` is null. */
+static int wlan_set_wpa(struct ifnet *ifp, const uint8_t *pmk) {
+  struct ieee80211_wpapsk psk;
+  struct ieee80211_wpaparams parameters;
+  int error;
+
+  memset(&psk, 0, sizeof(psk));
+  strlcpy(psk.i_name, ifp->if_xname, sizeof(psk.i_name));
+  memset(&parameters, 0, sizeof(parameters));
+  strlcpy(parameters.i_name, ifp->if_xname, sizeof(parameters.i_name));
+
+  if (pmk != NULL) {
+    psk.i_enabled = 1;
+    memcpy(psk.i_psk, pmk, sizeof(psk.i_psk));
+    parameters.i_enabled = 1;
+    parameters.i_protos = IEEE80211_WPA_PROTO_WPA2;
+    parameters.i_akms = IEEE80211_WPA_AKM_PSK;
+    parameters.i_ciphers = IEEE80211_WPA_CIPHER_CCMP;
+    parameters.i_groupcipher = IEEE80211_WPA_CIPHER_CCMP;
+  }
+
+  /* The key first, since enabling WPA with PSK checks that one is set. */
+  error = wlan_ioctl(ifp, SIOCS80211WPAPSK, &psk);
+  if (error == 0 || error == ENETRESET) {
+    error = wlan_ioctl(ifp, SIOCS80211WPAPARMS, &parameters);
+  }
+  explicit_bzero(&psk, sizeof(psk));
+  return error == ENETRESET ? 0 : error;
+}
+
+static int wlan_set_bssid(struct ifnet *ifp, const uint8_t *bssid) {
+  struct ieee80211_bssid request;
+  memset(&request, 0, sizeof(request));
+  strlcpy(request.i_name, ifp->if_xname, sizeof(request.i_name));
+  if (bssid != NULL) {
+    memcpy(request.i_bssid, bssid, IEEE80211_ADDR_LEN);
+  }
+  int error = wlan_ioctl(ifp, SIOCS80211BSSID, &request);
+  return error == ENETRESET ? 0 : error;
+}
+
+static void wlan_channel(struct ieee80211com *ic, const struct ieee80211_channel *c,
+                         struct bsd_wlan_channel *out) {
+  out->number = (uint16_t)ieee80211_chan2ieee(ic, c);
+  out->frequency = c->ic_freq;
+  out->band = IEEE80211_IS_CHAN_5GHZ(c) ? 1 : 0;
+  out->passive = (c->ic_flags & IEEE80211_CHAN_PASSIVE) != 0;
+}
+
+/* What a node's beacons offered, judged by the strongest key management it named. */
+static uint8_t wlan_security(const struct ieee80211_node *ni) {
+  if (!(ni->ni_capinfo & IEEE80211_CAPINFO_PRIVACY)) {
+    return BSD_WLAN_OPEN;
+  }
+  if (ni->ni_rsnprotos == 0) {
+    return BSD_WLAN_WEP;
+  }
+  unsigned int akms = ni->ni_supported_rsnakms;
+  if (akms & (IEEE80211_AKM_PSK | IEEE80211_AKM_SHA256_PSK)) {
+    return BSD_WLAN_WPA2_PERSONAL;
+  }
+  if (akms & IEEE80211_AKM_SAE) {
+    return BSD_WLAN_WPA3_PERSONAL;
+  }
+  return BSD_WLAN_ENTERPRISE;
+}
+
+static uint64_t wlan_rate(const struct ieee80211_rateset *rates, int index) {
+  if (rates->rs_nrates == 0) {
+    return 0;
+  }
+  if (index < 0 || index >= rates->rs_nrates) {
+    index = rates->rs_nrates - 1;
+  }
+  return (uint64_t)(rates->rs_rates[index] & IEEE80211_RATE_VAL) * 500000;
+}
+
+/* A signal in dBm: net80211 keeps it in a byte, which drivers fill with dBm when ic_max_rssi is 0.
+ */
+static int16_t wlan_signal(const struct ieee80211com *ic, const struct ieee80211_node *ni) {
+  if (ic->ic_max_rssi != 0) {
+    return 0;
+  }
+  return (int8_t)ni->ni_rssi;
+}
+
+int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  struct wlan *w = wlan_of(NULL);
+  if (w == NULL) {
+    return ENOMEM;
+  }
+  if (wlan_tq == NULL) {
+    wlan_tq = taskq_create("wlanctl", 1, IPL_NET, 0);
+    if (wlan_tq == NULL) {
+      return ENOMEM;
+    }
+  }
+
+  memset(w, 0, sizeof(*w));
+  w->ifp = ifp;
+  w->hooks = *hooks;
+  w->newstate = ic->ic_newstate;
+  ic->ic_newstate = wlan_newstate;
+  ifp->if_deliver = hooks->deliver;
+  ifp->if_deliver_arg = hooks->argument;
+  ifp->if_link_hook = wlan_changed;
+  ifp->if_link_hook_arg = w;
+  return 0;
+}
+
+void bsd_wlan_address(struct ifnet *ifp, uint8_t address[6]) {
+  memcpy(address, ((struct ieee80211com *)ifp)->ic_myaddr, IEEE80211_ADDR_LEN);
+}
+
+size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, size_t capacity) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  size_t count = 0;
+  for (int i = 1; i <= IEEE80211_CHAN_MAX && count < capacity; ++i) {
+    if (ic->ic_channels[i].ic_flags != 0) {
+      wlan_channel(ic, &ic->ic_channels[i], &channels[count++]);
+    }
+  }
+  return count;
+}
+
+int bsd_wlan_scan(struct ifnet *ifp, struct bsd_wlan_network *networks, size_t capacity,
+                  size_t *count) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  int error;
+
+  /*
+   * Not joined to anything: scan once. With no network name set nothing matches, so a radio
+   * brought up for this only scans. Joined, report what the radio has heard; there is no
+   * background scan.
+   */
+  if (ic->ic_state != IEEE80211_S_RUN) {
+    if (!(ifp->if_flags & IFF_UP)) {
+      if ((error = wlan_set_nwid(ifp, NULL, 0)) != 0 || (error = wlan_set_up(ifp, 1)) != 0) {
+        return error;
+      }
+    }
+    uint8_t before = ic->ic_scan_count;
+    uint64_t start = nsecuptime();
+    while (ic->ic_state == IEEE80211_S_SCAN && ic->ic_scan_count == before &&
+           nsecuptime() - start < WLAN_SCAN_LIMIT) {
+      tsleep_nsec(&ic->ic_scan_count, PWAIT, "wlanscan", MSEC_TO_NSEC(50));
+    }
+  }
+
+  struct ieee80211_node *ni;
+  size_t written = 0;
+  RBT_FOREACH(ni, ieee80211_tree, &ic->ic_tree) {
+    if (written == capacity) {
+      break;
+    }
+    if (ni->ni_chan == NULL || ni->ni_chan == IEEE80211_CHAN_ANYC ||
+        !(ni->ni_capinfo & IEEE80211_CAPINFO_ESS)) {
+      continue;
+    }
+    struct bsd_wlan_network *network = &networks[written++];
+    memset(network, 0, sizeof(*network));
+    network->ssid_length = ni->ni_esslen;
+    memcpy(network->ssid, ni->ni_essid, ni->ni_esslen);
+    memcpy(network->bssid, ni->ni_bssid, IEEE80211_ADDR_LEN);
+    wlan_channel(ic, ni->ni_chan, &network->channel);
+    network->signal = wlan_signal(ic, ni);
+    network->security = wlan_security(ni);
+    network->bits_per_second = wlan_rate(&ni->ni_rates, -1);
+  }
+  *count = written;
+  return 0;
+}
+
+int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, const uint8_t *bssid,
+                  int security, const uint8_t *pmk) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  struct wlan *w = wlan_of(ifp);
+  int error;
+
+  if (ssid_length == 0 || ssid_length > IEEE80211_NWID_LEN) {
+    return EINVAL;
+  }
+  if (security != BSD_WLAN_OPEN && security != BSD_WLAN_WPA2_PERSONAL) {
+    return EOPNOTSUPP;
+  }
+
+  w->wanted = 0;
+  w->giving_up = 0;
+  if (ifp->if_flags & IFF_UP) {
+    wlan_set_up(ifp, 0);
+  }
+  if ((error = wlan_set_nwid(ifp, ssid, ssid_length)) != 0 ||
+      (error = wlan_set_wpa(ifp, security == BSD_WLAN_WPA2_PERSONAL ? pmk : NULL)) != 0 ||
+      (error = wlan_set_bssid(ifp, bssid)) != 0) {
+    return error;
+  }
+
+  wlan_fail(w, BSD_WLAN_FAILURE_NONE, 0);
+  w->wanted = 1;
+  w->join_scans = 0;
+  w->handshake_timeouts = 0;
+  error = wlan_set_up(ifp, 1);
+  /* Bringing the radio up starts a scan, which counts from zero. */
+  w->join_scans = ic->ic_scan_count;
+  wlan_changed(w);
+  return error;
+}
+
+int bsd_wlan_configure(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
+                       const uint8_t *pmk) {
+  if (ssid_length > IEEE80211_NWID_LEN) {
+    return EINVAL;
+  }
+  int error = wlan_set_nwid(ifp, ssid, ssid_length);
+  return error != 0 ? error : wlan_set_wpa(ifp, pmk);
+}
+
+int bsd_wlan_leave(struct ifnet *ifp) {
+  struct wlan *w = wlan_of(ifp);
+  w->wanted = 0;
+  w->giving_up = 0;
+  int error = wlan_set_up(ifp, 0);
+  wlan_set_wpa(ifp, NULL);
+  wlan_set_nwid(ifp, NULL, 0);
+  wlan_changed(w);
+  return error;
+}
+
+void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  struct wlan *w = wlan_of(ifp);
+  struct ieee80211_node *ni = ic->ic_bss;
+
+  memset(status, 0, sizeof(*status));
+  status->link_up = LINK_STATE_IS_UP(ifp->if_link_state) && ic->ic_state == IEEE80211_S_RUN;
+  if (!w->wanted) {
+    status->state = BSD_WLAN_IDLE;
+  } else {
+    status->state = status->link_up ? BSD_WLAN_JOINED : BSD_WLAN_JOINING;
+  }
+
+  if (w->wanted) {
+    status->ssid_length = (uint8_t)ic->ic_des_esslen;
+    memcpy(status->ssid, ic->ic_des_essid, ic->ic_des_esslen);
+  }
+  if (w->wanted && ni != NULL && ic->ic_state >= IEEE80211_S_AUTH && ni->ni_chan != NULL &&
+      ni->ni_chan != IEEE80211_CHAN_ANYC) {
+    status->has_bss = 1;
+    memcpy(status->bssid, ni->ni_bssid, IEEE80211_ADDR_LEN);
+    wlan_channel(ic, ni->ni_chan, &status->channel);
+    status->signal = wlan_signal(ic, ni);
+    status->bits_per_second = wlan_rate(&ni->ni_rates, ni->ni_txrate);
+  }
+
+  status->failure = w->failure;
+  status->reason = w->reason;
+  if (w->wanted && w->failure == BSD_WLAN_FAILURE_NONE && ic->ic_state == IEEE80211_S_SCAN &&
+      (uint8_t)(ic->ic_scan_count - w->join_scans) >= WLAN_NOT_FOUND_SCANS) {
+    status->failure = BSD_WLAN_FAILURE_NOT_FOUND;
+  }
+}
+
+/* A wrong key ends the join rather than repeating it, which would only fail the same way. */
+static void wlan_give_up(void *argument) {
+  struct wlan *w = argument;
+  if (!w->giving_up) {
+    return;
+  }
+  uint8_t failure = w->give_up_failure;
+  uint16_t reason = w->give_up_reason;
+  bsd_wlan_leave(w->ifp);
+  wlan_fail(w, failure, reason);
+  wlan_changed(w);
+}
+
+static struct task wlan_give_up_task[nitems(wlans)];
+
+void bsd_wlan_observe(struct ifnet *ifp, struct mbuf *m) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  struct wlan *w = wlan_of(ifp);
+  if (w == NULL || !w->wanted || ic->ic_opmode != IEEE80211_M_STA || ic->ic_bss == NULL) {
+    return;
+  }
+  /* Every frame read here carries a two-byte field after the header; the others are checked. */
+  int body_length = m->m_len - (int)sizeof(struct ieee80211_frame);
+  if (body_length < 2) {
+    return;
+  }
+
+  const struct ieee80211_frame *wh = mtod(m, const struct ieee80211_frame *);
+  if ((wh->i_fc[0] & IEEE80211_FC0_TYPE_MASK) != IEEE80211_FC0_TYPE_MGT ||
+      !IEEE80211_ADDR_EQ(wh->i_addr1, ic->ic_myaddr) ||
+      !IEEE80211_ADDR_EQ(wh->i_addr2, ic->ic_bss->ni_bssid)) {
+    return;
+  }
+
+  const uint8_t *body = (const uint8_t *)&wh[1];
+  switch (wh->i_fc[0] & IEEE80211_FC0_SUBTYPE_MASK) {
+  case IEEE80211_FC0_SUBTYPE_DEAUTH:
+  case IEEE80211_FC0_SUBTYPE_DISASSOC: {
+    uint16_t reason = (uint16_t)(body[0] | (body[1] << 8));
+    int handshaking = (ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid;
+    if (handshaking &&
+        (reason == IEEE80211_REASON_4WAY_TIMEOUT || reason == IEEE80211_REASON_GROUP_TIMEOUT) &&
+        ++w->handshake_timeouts >= WLAN_WRONG_KEY_TIMEOUTS) {
+      wlan_fail(w, BSD_WLAN_FAILURE_WRONG_KEY, reason);
+      w->giving_up = 1;
+      w->give_up_failure = BSD_WLAN_FAILURE_WRONG_KEY;
+      w->give_up_reason = reason;
+      struct task *t = &wlan_give_up_task[w - wlans];
+      task_set(t, wlan_give_up, w);
+      task_add(wlan_tq, t);
+    } else {
+      wlan_fail(w, BSD_WLAN_FAILURE_DEAUTHENTICATED, reason);
+    }
+    break;
+  }
+  case IEEE80211_FC0_SUBTYPE_AUTH: {
+    /* Algorithm, sequence, then status. */
+    if (body_length < 6) {
+      break;
+    }
+    uint16_t code = (uint16_t)(body[4] | (body[5] << 8));
+    if (code != 0) {
+      wlan_fail(w, BSD_WLAN_FAILURE_REJECTED, code);
+    }
+    break;
+  }
+  case IEEE80211_FC0_SUBTYPE_ASSOC_RESP:
+  case IEEE80211_FC0_SUBTYPE_REASSOC_RESP: {
+    /* Capabilities, then status. */
+    if (body_length < 4) {
+      break;
+    }
+    uint16_t code = (uint16_t)(body[2] | (body[3] << 8));
+    if (code != 0) {
+      wlan_fail(w, BSD_WLAN_FAILURE_REJECTED, code);
+    }
+    break;
+  }
+  default:
+    break;
+  }
+}
+
+struct wlan_deferred {
+  struct task task;
+  void (*function)(void *);
+  void *argument;
+};
+
+static void wlan_run_deferred(void *argument) {
+  struct wlan_deferred *deferred = argument;
+  void (*function)(void *) = deferred->function;
+  void *function_argument = deferred->argument;
+  free(deferred, M_DEVBUF, sizeof(*deferred));
+  function(function_argument);
+}
+
+int bsd_wlan_defer(void (*function)(void *), void *argument) {
+  KERNEL_ASSERT_LOCKED();
+  if (wlan_tq == NULL) {
+    wlan_tq = taskq_create("wlanctl", 1, IPL_NET, 0);
+    if (wlan_tq == NULL) {
+      return ENOMEM;
+    }
+  }
+  struct wlan_deferred *deferred = malloc(sizeof(*deferred), M_DEVBUF, M_NOWAIT | M_ZERO);
+  if (deferred == NULL) {
+    return ENOMEM;
+  }
+  deferred->function = function;
+  deferred->argument = argument;
+  task_set(&deferred->task, wlan_run_deferred, deferred);
+  task_add(wlan_tq, &deferred->task);
+  return 0;
+}

@@ -352,7 +352,44 @@ base::Task exercise(Test &test) {
     co_return;
   }
 
-  std::string name = listed.results().getDevices()[0].cStr();
+  // The first wired device that is not the simulated radio's uplink, which the network service
+  // leaves alone for WirelessSim to claim; see drivers/wireless.md.
+  std::string name;
+  auto uplink = base::commandLineOption("wirelesstest");
+  for (auto device : listed.results().getDevices()) {
+    auto open = devices.openRequest();
+    open.setName(device);
+    auto opened = co_await open.send();
+    if (!opened.ok()) {
+      continue;
+    }
+    base::Channel channel{base::ChannelRef(opened.handles.device)};
+    base::rpc::Client transport(test.executor, channel.handle(), rpc::Ethernet::kInterfaceId);
+    rpc::Ethernet::Client ethernet(transport);
+    transport.start();
+    auto described = co_await ethernet.infoRequest().send();
+    transport.stop();
+    if (!described.ok() || described.results().getMedium() != ::Ethernet::Medium::WIRED ||
+        described.results().getAddress().size() != 6) {
+      continue;
+    }
+    auto address = described.results().getAddress();
+    char text[18];
+    snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1],
+             address[2], address[3], address[4], address[5]);
+    if (uplink && *uplink == text) {
+      continue;
+    }
+    name = device.cStr();
+    break;
+  }
+  if (name.empty()) {
+    test.check(false, "no wired network device other than the uplink");
+    registryTransport.stop();
+    finish();
+    co_return;
+  }
+
   auto connect = [&]() -> base::Async<base::Channel> {
     auto open = devices.openRequest();
     open.setName(name);
@@ -596,10 +633,13 @@ base::Task exerciseService(Test &test) {
 
     // The same address set statically, with a DNS server of the settings' own in place of DHCP's,
     // then DHCP again.
+    // The interface QEMU leased the address to, which is not the simulated radio's.
     std::string key;
     for (auto interface : configuration.results().getInterfaces()) {
-      if (interface.getHardwareAddress().size() == 6) {
-        key = settingsKey(interface.getHardwareAddress().begin());
+      for (auto address : interface.getAddresses()) {
+        if (interface.getHardwareAddress().size() == 6 && isAddress(address.getAddress(), kGuest)) {
+          key = settingsKey(interface.getHardwareAddress().begin());
+        }
       }
     }
 

@@ -58,6 +58,7 @@ openbsd_layer_sources = files(
   'bsd/kern/subr.c',
   'bsd/kern/task.c',
   'bsd/kern/timeout.c',
+  'bsd/kern/wlan.c',
 )
 
 # The kernel environment: the compatibility headers ahead of the vendored tree, and nothing from
@@ -144,4 +145,57 @@ program_archives += {
 program_extra_flags += {'OpenBsdLayerTest': openbsd_include_flags}
 if testing
   app_programs += ['OpenBsdLayerTest']
+endif
+
+#############################################################
+#   The simulated radio
+#
+#   Radios on a software medium (sim/sim.c), driven by WirelessSim, which
+#   serves the station on the ethernet and wireless classes through
+#   radio.cpp, as a hardware driver would, and its test controls on the
+#   name wirelesssim. Installed only in test builds, where tools/run.py
+#   names software:wirelesssim on the boot command line.
+#############################################################
+
+capnp_schemas += {'wirelesssim': 'drivers/wireless/sim/wirelesssim.capnp'}
+
+wireless_radio_sources = files('radio.cpp', '../ethernet/device.cpp') + openbsd_host_sources
+
+program_sources += {'WirelessSim': files('sim/wirelesssim.cpp') + wireless_radio_sources}
+program_archives += {
+  'WirelessSim': [
+    static_library(
+      'wirelesssim-medium',
+      files('sim/sim.c'),
+      c_args: user_program_flags + user_visibility_flags + openbsd_flags + first_party_warning_flags,
+      pic: false,
+    ),
+    openbsd_library,
+  ],
+}
+program_schemas += {
+  'WirelessSim': ['device', 'ethernet', 'wireless', 'wirelesssim', 'service_registry', 'logger'],
+}
+program_extra_flags += {'WirelessSim': openbsd_include_flags}
+
+# The medium on the build machine: a station and an access point through a wrong key, joining,
+# frames both ways, a rekey and the access point going away. Slow by unit-test standards, since
+# net80211 takes about eight seconds to give up on an access point that stopped beaconing.
+wireless_sim_test = executable(
+  'wireless-sim-test',
+  files('sim/sim_test_main.cpp') + openbsd_host_sources,
+  cpp_args: ['-std=gnu++23'] + openbsd_include_flags + first_party_warning_flags,
+  link_whole: static_library(
+    'wirelesssim-test-native',
+    files('sim/sim.c', 'sim/sim_test.c'),
+    c_args: openbsd_flags + first_party_warning_flags,
+    native: true,
+  ),
+  link_with: openbsd_native_library,
+  native: true,
+)
+test('simulated wireless medium', wireless_sim_test, timeout: 120)
+if testing
+  service_programs += ['WirelessSim']
+  service_manifests += files('sim/wirelesssim.json')
 endif

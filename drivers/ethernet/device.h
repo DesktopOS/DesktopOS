@@ -104,6 +104,7 @@ public:
 
   uint8_t address[6] = {};
   uint32_t mtu = 1500;
+  ::Ethernet::Medium medium = ::Ethernet::Medium::WIRED;
 
 protected:
   // Offers receive buffer `index`, at physical address `physical`, to the device. Cannot fail:
@@ -129,6 +130,10 @@ protected:
 
   // Stops the device for good.
   virtual void halt() = 0;
+
+  // A channel serving Wireless for Ethernet.wireless, or an invalid one, which answers kNotFound:
+  // what a wired device has.
+  virtual base::Channel openWireless() { return {}; }
 
   base::Executor &executor_;
 

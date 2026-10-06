@@ -1,0 +1,163 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   A radio on the ethernet and wireless classes
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+#include "../ethernet/device.h"
+#include "bsd/wlan.h"
+
+#include <atomic>
+#include <base/channel.h>
+#include <base/executor.h>
+#include <coroutine>
+#include <cstdint>
+#include <functional>
+#include <memory>
+#include <mutex>
+#include <string>
+#include <vector>
+
+struct ifnet;
+
+// A radio net80211 drives, served on the ethernet class for its frames and on Wireless for its
+// control half, by any driver built on the OpenBSD layer: the simulator and, later, iwm. See
+// drivers/wireless.md, The layer's half of a driver.
+//
+// Two kinds of thread meet here. The driver's executor answers every call and owns the ethernet
+// side's state. The layer's threads run net80211, holding the kernel lock. They meet in two places:
+// frames and status changes the layer reports, queued under a mutex and handed to the executor by a
+// port packet, and net80211 calls that can sleep, which run on the layer's control thread and
+// resume the waiting coroutine by a port packet. The executor takes the kernel lock only for calls
+// that cannot sleep, so it never waits on net80211 for long.
+namespace desktop::wireless {
+
+// The handler for packets an executor's port receives outside any binding: the wakeups of
+// Wakeables and finished LayerCalls. Pass it to Executor::run.
+void dispatch(const PortPacket &packet);
+
+// Something a layer thread hands work to. The thread queues the work under the object's own lock
+// and calls wake(), which sends one packet however often it is called before the executor gets to
+// it; the executor then calls service(), which drains what was queued.
+class Wakeable {
+public:
+  explicit Wakeable(base::Executor &executor) : port_(executor.port()) {}
+  virtual ~Wakeable() = default;
+  Wakeable(const Wakeable &) = delete;
+  Wakeable &operator=(const Wakeable &) = delete;
+
+  // From any thread.
+  void wake();
+
+protected:
+  // On the executor. Implementations call serviced() before draining, so work queued meanwhile
+  // sends another packet.
+  virtual void service() = 0;
+  void serviced() { pending_ = false; }
+
+private:
+  friend void dispatch(const PortPacket &packet);
+
+  PortHandle port_;
+  std::atomic<bool> pending_ = false;
+};
+
+// Ethernet frames received on a layer thread, waiting for the executor. Bounded: a frame arriving
+// to a full inbox is dropped, as a full receive ring drops one.
+class FrameInbox {
+public:
+  // On a layer thread: copies and frees the frame. False if it was dropped.
+  bool push(mbuf *m);
+
+  // On the executor.
+  std::vector<std::vector<uint8_t>> take();
+
+private:
+  std::mutex lock_;
+  std::vector<std::vector<uint8_t>> frames_;
+};
+
+// Runs `work` on the layer's control thread, holding the kernel lock, where it may sleep, and
+// resumes the awaiting coroutine on the executor afterwards.
+class LayerCall {
+public:
+  LayerCall(base::Executor &executor, std::function<void()> work)
+      : port_(executor.port()), work_(std::move(work)) {}
+  bool await_ready() const noexcept { return false; }
+  void await_suspend(std::coroutine_handle<> waiter);
+  void await_resume() const noexcept {}
+
+private:
+  static void run(void *self);
+
+  PortHandle port_;
+  std::function<void()> work_;
+  std::coroutine_handle<> waiter_;
+};
+
+class Radio : public ethernet::Device, public Wakeable {
+public:
+  Radio(base::Executor &executor, std::string name, ifnet *interface);
+  ~Radio() override;
+
+  // Takes over the layer's hooks and reads the radio's address and status. Holding no lock.
+  bool attach();
+
+  ifnet *interface() const { return interface_; }
+
+  LayerCall layer(std::function<void()> work) { return LayerCall(executor_, std::move(work)); }
+
+  // The status as last read, its generation, and the coroutines waiting for it to change.
+  const bsd_wlan_status &status() const { return status_; }
+  uint64_t statusGeneration() const { return statusGeneration_; }
+  ethernet::Waiters &statusChanged() { return statusChanged_; }
+
+  // One scan at a time: a caller arriving while one runs waits for it and shares its result.
+  bool scanning = false;
+  uint64_t scanGeneration = 0;
+  std::vector<bsd_wlan_network> scanned;
+  ethernet::Waiters scanDone;
+
+protected:
+  void post(uint32_t index, uint64_t physical) override;
+  void send(uint32_t index, uint64_t physical, uint32_t offset, uint32_t length) override;
+  void sent() override;
+  bool reclaim() override;
+  void halt() override;
+  base::Channel openWireless() override;
+
+private:
+  class Control;
+
+  // From the layer's threads, holding the kernel lock.
+  static void deliver(void *self, mbuf *m);
+  static void changed(void *self);
+
+  // On the executor, after a wakeup.
+  void service() override;
+  void refreshStatus();
+
+  ifnet *interface_;
+
+  // Frames received by the layer and not yet handed to the frame path, and whether the status may
+  // have changed. Written by the layer's threads and drained by the executor.
+  FrameInbox inbox_;
+  std::atomic<bool> statusMayHaveChanged_ = false;
+
+  // Receive buffers the frame path has offered, and transmit buffers queued since the last batch.
+  std::vector<uint32_t> receiveFree_;
+  struct Outgoing {
+    uint32_t index;
+    uint32_t offset;
+    uint32_t length;
+  };
+  std::vector<Outgoing> outgoing_;
+
+  bsd_wlan_status status_ = {};
+  uint64_t statusGeneration_ = 1;
+  ethernet::Waiters statusChanged_;
+  std::vector<std::unique_ptr<Control>> controls_;
+};
+} // namespace desktop::wireless

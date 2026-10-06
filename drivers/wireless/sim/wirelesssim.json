@@ -1,0 +1,8 @@
+{
+  "program": "WirelessSim",
+  "services": ["driver.wirelesssim", "wirelesssim"],
+  "devices": ["software:wirelesssim"],
+  "class": "ethernet",
+  "dma": 0,
+  "system": ["scatter-memory"]
+}

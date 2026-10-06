@@ -1,0 +1,4 @@
+# sim.c includes OpenBSD headers in OpenBSD's order, sys/param.h first, since the others use what it
+# declares. Sorting them breaks the build.
+BasedOnStyle: InheritParentConfig
+SortIncludes: Never

@@ -25,9 +25,12 @@
 // driver and in a native test.
 namespace desktop::wireless::bsd {
 namespace {
+// The layer's threads run until the process ends, so what they use is never destroyed: a static
+// destructor running at exit would pull it from under them.
+//
 // The kernel lock. OpenBSD's is recursive, so the depth is per thread, and a sleep gives up every
 // level and takes them all back.
-std::mutex kernelLock;
+std::mutex &kernelLock = *new std::mutex;
 thread_local unsigned depth = 0;
 
 struct Sleeper {
@@ -36,7 +39,8 @@ struct Sleeper {
 };
 
 // Sleepers by channel, oldest first. Guarded by the kernel lock: only its holder sleeps or wakes.
-std::unordered_map<const volatile void *, std::deque<Sleeper *>> sleepers;
+std::unordered_map<const volatile void *, std::deque<Sleeper *>> &sleepers =
+    *new std::unordered_map<const volatile void *, std::deque<Sleeper *>>;
 
 void standardLog(int level, const char *text) { std::fprintf(stderr, "[%d] %s\n", level, text); }
 

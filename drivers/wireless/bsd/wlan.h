@@ -1,0 +1,138 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   OpenBSD compatibility layer: a radio's control half
+ *   Desktop Drivers
+ **********************************************************/
+#pragma once
+
+// What drivers/wireless/radio.cpp needs from net80211 to serve the Wireless interface
+// (drivers/wireless.capnp) for one radio: scanning, joining, leaving and its status, done the way
+// ifconfig does them, through net80211's ioctls. Plain C with fixed-size fields, so neither side
+// needs the other's headers. Every call needs the kernel lock; the ones that can sleep say so and
+// must not be made from a thread whose blocking would stall the radio, such as a driver's executor.
+// See drivers/wireless.md.
+
+#ifdef __cplusplus
+#include <cstddef>
+#include <cstdint>
+extern "C" {
+#elif defined(_KERNEL)
+#include <sys/types.h>
+#else
+#include <stddef.h>
+#include <stdint.h>
+#endif
+
+struct ifnet;
+struct mbuf;
+
+// Ordinals of Wireless.Security, Wireless.State and Wireless.Failure.
+enum {
+  BSD_WLAN_OPEN = 0,
+  BSD_WLAN_WEP = 1,
+  BSD_WLAN_WPA2_PERSONAL = 2,
+  BSD_WLAN_WPA3_PERSONAL = 3,
+  BSD_WLAN_ENTERPRISE = 4,
+};
+
+enum {
+  BSD_WLAN_IDLE = 0,
+  BSD_WLAN_JOINING = 1,
+  BSD_WLAN_JOINED = 2,
+};
+
+enum {
+  BSD_WLAN_FAILURE_NONE = 0,
+  BSD_WLAN_FAILURE_NOT_FOUND = 1,
+  BSD_WLAN_FAILURE_REJECTED = 2,
+  BSD_WLAN_FAILURE_NO_ANSWER = 3,
+  BSD_WLAN_FAILURE_WRONG_KEY = 4,
+  BSD_WLAN_FAILURE_DEAUTHENTICATED = 5,
+  BSD_WLAN_FAILURE_LOST = 6,
+};
+
+struct bsd_wlan_channel {
+  uint16_t number;
+  uint32_t frequency;
+  uint8_t band; // 0 for 2.4 GHz, 1 for 5 GHz, Wireless.Band's ordinals
+  uint8_t passive;
+};
+
+struct bsd_wlan_network {
+  uint8_t ssid[32];
+  uint8_t ssid_length;
+  uint8_t bssid[6];
+  struct bsd_wlan_channel channel;
+  int16_t signal; // dBm
+  uint8_t security;
+  uint64_t bits_per_second;
+};
+
+struct bsd_wlan_status {
+  uint8_t state;
+  uint8_t ssid[32];
+  uint8_t ssid_length;
+  uint8_t bssid[6];
+  uint8_t has_bss; // whether bssid, channel, signal and rate describe an access point
+  struct bsd_wlan_channel channel;
+  int16_t signal;
+  uint64_t bits_per_second;
+  uint8_t failure;
+  uint16_t reason;
+  uint8_t radio_off;
+  uint8_t link_up; // the ethernet side's link: frames flow
+};
+
+// Where the layer reports to the program, on a layer thread holding the kernel lock. `deliver` is
+// handed each received Ethernet frame, which it then owns; `changed` is told that the status may
+// have changed, and reads it later.
+struct bsd_wlan_hooks {
+  void (*deliver)(void *argument, struct mbuf *m);
+  void (*changed)(void *argument);
+  void *argument;
+};
+
+// Takes over a radio a driver has attached: its received frames, its link and state changes. Call
+// after ieee80211_media_init, once the driver has installed its own state handler.
+int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks);
+
+// The radio's address and the channels it may use.
+void bsd_wlan_address(struct ifnet *ifp, uint8_t address[6]);
+size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, size_t capacity);
+
+// Lists what the radio has heard. When it is not joined to anything this first runs one full scan,
+// bringing the radio up if it was down, so it can sleep for as long as a scan takes. Returns an
+// OpenBSD errno value; `count` is how many networks were written.
+int bsd_wlan_scan(struct ifnet *ifp, struct bsd_wlan_network *networks, size_t capacity,
+                  size_t *count);
+
+// Joins a network, replacing any earlier request: `bssid` may be null, and `pmk` is 32 bytes for
+// BSD_WLAN_WPA2_PERSONAL and ignored for BSD_WLAN_OPEN. Returns once joining has begun, or an
+// OpenBSD errno value; EOPNOTSUPP for security this layer cannot join. Can sleep.
+int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, const uint8_t *bssid,
+                  int security, const uint8_t *pmk);
+
+// Sets the network name and WPA2-PSK key (or none, when `pmk` is null) a radio uses, as
+// bsd_wlan_join does, without bringing it up or tracking a join: what a driver's own access point
+// is configured with. Can sleep.
+int bsd_wlan_configure(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
+                       const uint8_t *pmk);
+
+// Leaves whatever the radio is joined to, and takes it down. Can sleep.
+int bsd_wlan_leave(struct ifnet *ifp);
+
+void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status);
+
+// A driver passes each received 802.11 frame through this before ieee80211_input, so the reason
+// an access point gives for ending an association is seen; net80211 does not keep it.
+void bsd_wlan_observe(struct ifnet *ifp, struct mbuf *m);
+
+// Runs `function(argument)` on the layer's control thread, holding the kernel lock, where it may
+// sleep. Returns 0, or ENOMEM.
+int bsd_wlan_defer(void (*function)(void *), void *argument);
+
+#ifdef __cplusplus
+}
+#endif

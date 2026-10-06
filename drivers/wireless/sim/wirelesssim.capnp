@@ -1,0 +1,25 @@
+@0xca743d114fdd8043;
+
+# The simulated radio's own controls, which a test uses to arrange the air around the station:
+# access points to add and remove, how strongly each is heard, and when to change group keys. Served
+# on the name wirelesssim by the WirelessSim driver, which exists only in test builds. See
+# drivers/wireless.md, Testing under QEMU.
+
+interface WirelessSim {
+  # Starts an access point serving `ssid` on `channel` (1, 6, 11, 36, 40, 44 or 48), with WPA2-PSK
+  # and the 32-byte `pmk`, or open when `pmk` is empty, heard by the station at `signal` dBm.
+  # `uplink` is the hardware address of an ethernet device the access point bridges to, which must
+  # be free to claim, or empty for none. kInvalid for an unknown channel, kNotFound for an uplink no
+  # device has, and kNotReady when another program holds it.
+  addAccessPoint @0 (ssid :Data, channel :UInt16, pmk :Data, uplink :Data, signal :Int16)
+      -> (bssid :Data);
+
+  # Stops the access point, as when one is switched off, and releases its uplink.
+  removeAccessPoint @1 (bssid :Data) -> ();
+
+  # How strongly the station hears the access point, in dBm; zero puts it out of range.
+  setSignal @2 (bssid :Data, signal :Int16) -> ();
+
+  # Gives the access point's stations a new group key.
+  rekey @3 (bssid :Data) -> ();
+}

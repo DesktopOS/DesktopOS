@@ -1577,6 +1577,14 @@ foreach name, schema_file : settings_schemas
   desktop_inputs += schema_file
 endforeach
 
+# Test images keep the network service off the uplink the simulated radio's access points bridge
+# to, as a system override; see drivers/wireless.md.
+if testing
+  test_network_settings = files('drivers/wireless/sim/network.toml')[0]
+  desktop_command += ['--entry', '/Settings/System/Network.toml', test_network_settings]
+  desktop_inputs += test_network_settings
+endif
+
 # Python's standard library, beside the interpreter rather than under its own lib/: it is one file,
 # and /Desktop/Apps is where ports/python/main.c tells the interpreter to look. See apps/meson.build
 # for why it is a zip.

@@ -7345,8 +7345,10 @@ static int useNetworkUtilities() {
   }
 
   if (required) {
-    expect({"net"}, 0, {"ethernet/0", "10.0.2.15/24  dhcp", "0.0.0.0/0  via 10.0.2.2", "10.0.2.3"});
-    expect({"sysctl", "-n", "net.interface.0.name"}, 0, {"ethernet/0"});
+    // Which ethernet device QEMU's network is depends on the machine's enumeration order: test runs
+    // also attach the simulated radio's uplink, which the network service leaves alone.
+    expect({"net"}, 0, {"ethernet/", "10.0.2.15/24  dhcp", "0.0.0.0/0  via 10.0.2.2", "10.0.2.3"});
+    expect({"sysctl", "-n", "net.interface.0.name"}, 0, {"ethernet/"});
 
     // Through the host's echo server, with input from a pipe: what is sent comes back, and the
     // end of input half-closes the connection, which is what ends the server's side and then net.
@@ -20186,6 +20188,7 @@ static int useUsbHotplug() {
 
 int useAudio();
 int useEthernet();
+int useWireless();
 int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
@@ -20610,6 +20613,10 @@ int main(int argc, char *argv[], char *[]) {
 
   // OpenBSD's 802.11 stack and the layer under it; see drivers/wireless.md.
   if (auto result = runTest("useOpenBsdLayer", [] { return runProgram("OpenBsdLayerTest", 0); })) {
+    return result;
+  }
+
+  if (auto result = runTest("useWireless", useWireless)) {
     return result;
   }
 

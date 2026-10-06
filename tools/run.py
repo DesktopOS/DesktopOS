@@ -1272,6 +1272,8 @@ def main() -> int:
                 + f" nethttp={start_http_server(tls=False)} nethttps={start_http_server(tls=True)}"
                 + f" {start_ssh_server()}"
             ).strip()
+            command = add_wireless_uplink(command)
+            line = (line + f" software=wirelesssim wirelesstest={WIRELESS_UPLINK_ADDRESS}").strip()
         line = (line + " power=" + (arguments.power if arguments.headless else "none")).strip()
     if arguments.install:
         line = (line + " installtest=write").strip()
@@ -1320,6 +1322,27 @@ def main() -> int:
         report(directory)
 
     return result
+
+
+# The second virtio network device the simulated radio's access points bridge to, on a QEMU user network of its own
+# so a station joined over the simulated air gets its own lease and its own route. See drivers/wireless.md.
+WIRELESS_UPLINK_ADDRESS = "52:54:00:12:34:57"
+WIRELESS_UPLINK_NETWORK = "10.0.3.0/24"
+
+
+def add_wireless_uplink(command: list[str]) -> list[str]:
+    """Adds the uplink beside the first virtio network device, on the same transport."""
+    for index in range(1, len(command)):
+        if command[index - 1] == "-device" and command[index].startswith("virtio-net-"):
+            model = command[index].split(",")[0]
+            uplink = [
+                "-netdev",
+                f"user,id=uplink0,net={WIRELESS_UPLINK_NETWORK}",
+                "-device",
+                f"{model},netdev=uplink0,mac={WIRELESS_UPLINK_ADDRESS}",
+            ]
+            return command[: index + 1] + uplink + command[index + 1 :]
+    return command
 
 
 def report(directory: str) -> None:

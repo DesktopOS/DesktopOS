@@ -1,0 +1,432 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   A radio on the ethernet and wireless classes
+ *   Desktop Drivers
+ **********************************************************/
+#include "radio.h"
+
+#include "bsd/bsd.h"
+#include "bsd/host.h"
+
+#include <algorithm>
+#include <base/log.h>
+#include <base/port.h>
+#include <base/rpc/server.h>
+#include <cerrno>
+#include <cstring>
+#include <wireless.capnp.h>
+#include <wireless.rpc.h>
+
+namespace desktop::wireless {
+namespace {
+// Frames the layer may queue for the executor before it falls behind and drops them.
+constexpr size_t kInboxLimit = 256;
+
+// The most networks a scan reports.
+constexpr size_t kScanCapacity = 64;
+
+// A Wakeable's wakeups carry its address with the low bit set; a finished layer call's packet
+// carries its coroutine's address, which is at least two-byte aligned, as objects are.
+constexpr uintptr_t kWakeableTag = 1;
+
+// Sends a packet from a layer thread. The port holds a bounded number of packets; it is drained
+// on every loop of the executor, so a full one is retried.
+void sendPacket(PortHandle port, uintptr_t key) {
+  PortPacket packet{};
+  packet.key = key;
+  packet.type = PortPacket::Type::kUser;
+  for (int attempt = 0; attempt < 1000; ++attempt) {
+    auto status = base::portSend(port, &packet);
+    if (status != SystemCallError::kNotReady) {
+      if (status != SystemCallError::kSuccess) {
+        base::logError("A radio could not wake its executor: %ld.", static_cast<long>(status));
+      }
+      return;
+    }
+    bsd_host_delay(1000);
+  }
+  base::logError("A radio's executor stopped taking packets.");
+}
+
+SystemCallError errorOf(int bsdError) {
+  switch (bsdError) {
+  case 0:
+    return SystemCallError::kSuccess;
+  case EINVAL:
+    return SystemCallError::kInvalid;
+  case ENOMEM:
+  case ENOBUFS:
+    return SystemCallError::kNoMemory;
+  case EOPNOTSUPP:
+    return SystemCallError::kNoCall;
+  default:
+    return SystemCallError::kUnexpected;
+  }
+}
+
+::Wireless::Band bandOf(uint8_t band) {
+  return band == 1 ? ::Wireless::Band::BAND5_GHZ : ::Wireless::Band::BAND2_GHZ;
+}
+
+void fillChannel(::Wireless::Channel::Builder out, const bsd_wlan_channel &channel) {
+  out.setNumber(channel.number);
+  out.setFrequency(channel.frequency);
+  out.setBand(bandOf(channel.band));
+  out.setPassive(channel.passive != 0);
+}
+} // namespace
+
+// One caller's connection to the radio's control half.
+class Radio::Control : public rpc::Wireless::Service {
+public:
+  explicit Control(Radio &radio) : radio_(radio) {}
+
+  base::rpc::Handled info(InfoContext context) override {
+    uint8_t address[6];
+    std::vector<bsd_wlan_channel> channels(256);
+    bsd_host_lock();
+    bsd_wlan_address(radio_.interface_, address);
+    channels.resize(bsd_wlan_channels(radio_.interface_, channels.data(), channels.size()));
+    bsd_host_unlock();
+
+    auto results = context.results();
+    auto written = results.initAddress(sizeof(address));
+    std::memcpy(written.begin(), address, sizeof(address));
+    auto list = results.initChannels(static_cast<unsigned>(channels.size()));
+    for (unsigned i = 0; i < channels.size(); ++i) {
+      fillChannel(list[i], channels[i]);
+    }
+    auto security = results.initSecurity(2);
+    security.set(0, ::Wireless::Security::OPEN);
+    security.set(1, ::Wireless::Security::WPA2_PERSONAL);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled scan(ScanContext context) override {
+    // Probing for a hidden network by name is not done yet: the station would join an open network
+    // of that name the moment it answered.
+    if (context.params().getSsid().size() != 0) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+
+    if (radio_.scanning) {
+      auto generation = radio_.scanGeneration;
+      while (radio_.scanGeneration == generation) {
+        co_await radio_.scanDone;
+      }
+    } else {
+      radio_.scanning = true;
+      std::vector<bsd_wlan_network> networks(kScanCapacity);
+      size_t count = 0;
+      int error = 0;
+      co_await radio_.layer([&] {
+        error = bsd_wlan_scan(radio_.interface_, networks.data(), networks.size(), &count);
+      });
+      networks.resize(error == 0 ? count : 0);
+      radio_.scanned = std::move(networks);
+      radio_.scanning = false;
+      ++radio_.scanGeneration;
+      radio_.scanDone.notify();
+      if (error != 0) {
+        context.fail(errorOf(error));
+        co_return;
+      }
+    }
+
+    const auto &networks = radio_.scanned;
+    auto list = context.results().initNetworks(static_cast<unsigned>(networks.size()));
+    for (unsigned i = 0; i < networks.size(); ++i) {
+      const auto &network = networks[i];
+      auto out = list[i];
+      auto ssid = out.initSsid(network.ssid_length);
+      std::memcpy(ssid.begin(), network.ssid, network.ssid_length);
+      auto bssid = out.initBssid(sizeof(network.bssid));
+      std::memcpy(bssid.begin(), network.bssid, sizeof(network.bssid));
+      fillChannel(out.initChannel(), network.channel);
+      out.setSignal(network.signal);
+      out.setSecurity(static_cast<::Wireless::Security>(network.security));
+      out.setBitsPerSecond(network.bits_per_second);
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled join(JoinContext context) override {
+    auto parameters = context.params();
+    auto ssid = parameters.getSsid();
+    auto bssid = parameters.getBssid();
+    auto security = parameters.getSecurity();
+    auto pmk = parameters.getPmk();
+
+    if (ssid.size() == 0 || ssid.size() > 32 || (bssid.size() != 0 && bssid.size() != 6)) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+    if (security == ::Wireless::Security::WPA2_PERSONAL && pmk.size() != 32) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    std::vector<uint8_t> name(ssid.begin(), ssid.end());
+    std::vector<uint8_t> station(bssid.begin(), bssid.end());
+    std::vector<uint8_t> key(pmk.begin(), pmk.end());
+    auto kind = static_cast<int>(security);
+    int error = 0;
+    co_await radio_.layer([&] {
+      error = bsd_wlan_join(radio_.interface_, name.data(), name.size(),
+                            station.empty() ? nullptr : station.data(), kind,
+                            key.empty() ? nullptr : key.data());
+    });
+    std::fill(key.begin(), key.end(), 0);
+
+    if (error != 0) {
+      context.fail(errorOf(error));
+      co_return;
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled leave(LeaveContext context) override {
+    int error = 0;
+    co_await radio_.layer([&] { error = bsd_wlan_leave(radio_.interface_); });
+    if (error != 0) {
+      context.fail(errorOf(error));
+      co_return;
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled status(StatusContext context) override {
+    auto since = context.params().getSince();
+    if (since == radio_.statusGeneration()) {
+      if (waiting_) {
+        context.fail(SystemCallError::kNotReady);
+        co_return;
+      }
+      waiting_ = true;
+      while (!ended && since == radio_.statusGeneration()) {
+        co_await radio_.statusChanged();
+      }
+      waiting_ = false;
+      if (ended) {
+        context.fail(SystemCallError::kCanceled);
+        co_return;
+      }
+    }
+
+    const auto &status = radio_.status();
+    auto results = context.results();
+    results.setGeneration(radio_.statusGeneration());
+    results.setState(static_cast<::Wireless::State>(status.state));
+    auto ssid = results.initSsid(status.ssid_length);
+    std::memcpy(ssid.begin(), status.ssid, status.ssid_length);
+    if (status.has_bss) {
+      auto bssid = results.initBssid(sizeof(status.bssid));
+      std::memcpy(bssid.begin(), status.bssid, sizeof(status.bssid));
+      fillChannel(results.initChannel(), status.channel);
+      results.setSignal(status.signal);
+      results.setBitsPerSecond(status.bits_per_second);
+    }
+    results.setFailure(static_cast<::Wireless::Failure>(status.failure));
+    results.setReason(status.reason);
+    results.setRadioOff(status.radio_off != 0);
+    context.reply();
+  }
+
+  static void disconnected(void *state) {
+    auto &control = *static_cast<Control *>(state);
+    control.ended = true;
+    control.radio_.statusChanged().notify();
+  }
+
+  bool ended = false;
+  base::Channel channel;
+  std::unique_ptr<rpc::Wireless::Server> server;
+
+private:
+  Radio &radio_;
+  bool waiting_ = false;
+};
+
+Radio::Radio(base::Executor &executor, std::string name, ifnet *interface)
+    : Device(executor, std::move(name),
+             {.receiveBuffers = 64, .transmitBuffers = 64, .bufferSize = 2048, .receiveOffset = 2}),
+      Wakeable(executor), scanDone(executor), interface_(interface), statusChanged_(executor) {
+  medium = ::Ethernet::Medium::WIRELESS;
+}
+
+Radio::~Radio() = default;
+
+bool Radio::attach() {
+  bsd_wlan_hooks hooks = {.deliver = deliver, .changed = changed, .argument = this};
+  bsd_host_lock();
+  auto error = bsd_wlan_attach(interface_, &hooks);
+  if (error == 0) {
+    bsd_wlan_address(interface_, address);
+    bsd_wlan_read_status(interface_, &status_);
+  }
+  bsd_host_unlock();
+  if (error != 0) {
+    base::logError("Could not attach %s to the wireless layer: %d.", name().c_str(), error);
+    return false;
+  }
+
+  startLink(::Ethernet::Link::DOWN, 0);
+  return true;
+}
+
+void dispatch(const PortPacket &packet) {
+  if (packet.type != PortPacket::Type::kUser || packet.key == 0) {
+    return;
+  }
+  if (packet.key & kWakeableTag) {
+    reinterpret_cast<Wakeable *>(packet.key & ~kWakeableTag)->service();
+  } else {
+    std::coroutine_handle<>::from_address(reinterpret_cast<void *>(packet.key)).resume();
+  }
+}
+
+void Wakeable::wake() {
+  if (!pending_.exchange(true)) {
+    sendPacket(port_, reinterpret_cast<uintptr_t>(this) | kWakeableTag);
+  }
+}
+
+bool FrameInbox::push(mbuf *m) {
+  std::vector<uint8_t> frame(bsd_mbuf_length(m));
+  bsd_mbuf_copy(m, frame.data());
+  bsd_mbuf_free(m);
+  std::lock_guard held(lock_);
+  if (frames_.size() >= kInboxLimit) {
+    return false;
+  }
+  frames_.push_back(std::move(frame));
+  return true;
+}
+
+std::vector<std::vector<uint8_t>> FrameInbox::take() {
+  std::lock_guard held(lock_);
+  return std::exchange(frames_, {});
+}
+
+void LayerCall::await_suspend(std::coroutine_handle<> waiter) {
+  waiter_ = waiter;
+  bsd_host_lock();
+  auto error = bsd_wlan_defer(run, this);
+  bsd_host_unlock();
+  if (error != 0) {
+    // Nothing will run it, so resume with nothing done; the work's own result stays at its
+    // initial value, which callers treat as not having happened.
+    base::logError("Could not hand work to the wireless layer: %d.", error);
+    sendPacket(port_, reinterpret_cast<uintptr_t>(waiter.address()));
+  }
+}
+
+void LayerCall::run(void *self) {
+  auto &call = *static_cast<LayerCall *>(self);
+  call.work_();
+  sendPacket(call.port_, reinterpret_cast<uintptr_t>(call.waiter_.address()));
+}
+
+void Radio::deliver(void *self, mbuf *m) {
+  auto &radio = *static_cast<Radio *>(self);
+  if (radio.inbox_.push(m)) {
+    radio.wake();
+  }
+}
+
+void Radio::changed(void *self) {
+  auto &radio = *static_cast<Radio *>(self);
+  radio.statusMayHaveChanged_ = true;
+  radio.wake();
+}
+
+void Radio::service() {
+  serviced();
+  auto frames = inbox_.take();
+  auto statusChanged = statusMayHaveChanged_.exchange(false);
+
+  for (auto &frame : frames) {
+    if (!framePathOpen() || receiveFree_.empty() || frame.size() < ethernet::kHeaderSize) {
+      continue;
+    }
+    auto index = receiveFree_.back();
+    receiveFree_.pop_back();
+    auto length = std::min<size_t>(frame.size(), layout().bufferSize - layout().receiveOffset);
+    std::memcpy(buffer(index) + layout().receiveOffset, frame.data(), length);
+    completeReceive(index, static_cast<uint32_t>(length));
+  }
+
+  if (statusChanged) {
+    refreshStatus();
+  }
+}
+
+void Radio::refreshStatus() {
+  bsd_wlan_status now;
+  bsd_host_lock();
+  bsd_wlan_read_status(interface_, &now);
+  bsd_host_unlock();
+
+  if (std::memcmp(&now, &status_, sizeof(now)) != 0) {
+    status_ = now;
+    if (!++statusGeneration_) {
+      ++statusGeneration_;
+    }
+    statusChanged_.notify();
+  }
+
+  auto link = ::Ethernet::Link::DOWN;
+  if (status_.link_up) {
+    link = ::Ethernet::Link::UP;
+  } else if (status_.state == BSD_WLAN_JOINING) {
+    link = ::Ethernet::Link::CONNECTING;
+  }
+  setLink(link, status_.link_up ? status_.bits_per_second : 0);
+}
+
+void Radio::post(uint32_t index, uint64_t) { receiveFree_.push_back(index); }
+
+void Radio::send(uint32_t index, uint64_t, uint32_t offset, uint32_t length) {
+  outgoing_.push_back({index, offset, length});
+}
+
+void Radio::sent() {
+  auto batch = std::move(outgoing_);
+  outgoing_.clear();
+  bsd_host_lock();
+  for (const auto &frame : batch) {
+    bsd_if_transmit(interface_, buffer(frame.index) + frame.offset, frame.length);
+  }
+  bsd_host_unlock();
+  for (const auto &frame : batch) {
+    completeTransmit(frame.index);
+  }
+}
+
+bool Radio::reclaim() {
+  receiveFree_.clear();
+  outgoing_.clear();
+  return true;
+}
+
+void Radio::halt() { reclaim(); }
+
+base::Channel Radio::openWireless() {
+  std::erase_if(controls_,
+                [](const auto &control) { return control->ended && control->server->finished(); });
+
+  auto pair = base::Channel::create();
+  auto control = std::make_unique<Control>(*this);
+  control->channel = std::move(pair.first);
+  control->server =
+      std::make_unique<rpc::Wireless::Server>(executor_, control->channel.handle(), *control);
+  control->server->onEnded(Control::disconnected, control.get());
+  control->server->start();
+  controls_.push_back(std::move(control));
+  return std::move(pair.second);
+}
+} // namespace desktop::wireless

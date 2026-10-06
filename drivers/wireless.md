@@ -6,10 +6,11 @@ against a simulated radio under QEMU. It builds on the
 a Wi-Fi driver presents its data path through the [`ethernet` class](ethernet.md),
 and the network service never learns about 802.11.
 
-Phase 1 is implemented: OpenBSD's 802.11 stack built on the
-[compatibility layer](#the-compatibility-layer), with its checks, and the
-[`wireless` class](#the-wireless-class) defined. Everything from the
-[simulator](#testing-under-qemu) on is proposed.
+Phases 1 and 2 are implemented: OpenBSD's 802.11 stack built on the
+[compatibility layer](#the-compatibility-layer), the [`wireless` class](#the-wireless-class)
+and the [radio half](#a-radio-on-both-classes) every driver on the layer shares, and the
+[simulated radio](#testing-under-qemu) the suite joins networks with. Everything from
+the [wireless service](#3-the-wireless-service) on is proposed.
 
 ## The hardware
 
@@ -166,6 +167,53 @@ class for `wireless` media. The Device Manager stays one class per driver; a
 manifest listing several classes was the alternative, and would have needed the
 registry to pair devices that are one piece of hardware.
 
+### A radio on both classes
+
+[radio.cpp](wireless/radio.cpp) is the half of a driver that every radio on the
+layer shares: `wireless::Radio` is an `ethernet::Device` for the radio's frames and
+serves `Wireless` from `Ethernet.wireless`. The driver attaches net80211 to its
+hardware and hands `Radio` the interface. Two kinds of thread meet in it:
+
+- **Into the executor.** net80211 delivers each received Ethernet frame, and reports
+  each state or link change, on a layer thread holding the kernel lock. `Radio`
+  copies the frame into a bounded inbox, or notes the change, and sends its
+  executor's port one packet however many arrive before the executor gets to it
+  (`Wakeable`). The executor copies frames into the receive buffers the frame path
+  has posted, dropping what finds none, and reads the status again, bumping
+  `Wireless.status`'s generation and setting the ethernet link only when it
+  differs. Drivers run their executor with `wireless::dispatch` as its handler for
+  packets outside any binding.
+- **Out of the executor.** Transmitted frames are copied into mbufs and sent with
+  the kernel lock taken briefly. Scanning, joining and leaving can sleep in net80211,
+  so they run on the layer's control thread (`LayerCall`, over `bsd_wlan_defer`),
+  which resumes the waiting coroutine with a port packet; the executor never waits on
+  net80211.
+
+[bsd/wlan.h](wireless/bsd/wlan.h) is what `Radio` calls, implemented in C over
+net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
+
+- **Scanning.** With nothing joined, the radio is brought up with no network name,
+  which net80211 never matches, and one full pass over the channels is awaited;
+  joined, the scan reports what the radio has heard, since there is no background
+  scan. Probing for a hidden network by name is not supported yet: a station probing
+  by name would join an open network of that name as soon as it answered, so
+  `scan` with a name answers `kNoCall`.
+- **Joining** sets the network name, WPA2-PSK with the PMK or no security, and the
+  BSSID if one was given, and brings the radio up; net80211 scans, authenticates,
+  associates and runs the handshake. Only `open` and `wpa2Personal` can be joined.
+- **Status** is joined once the link is up, which for WPA2 is after the handshake;
+  joining while a join is wanted and the link is not up; idle otherwise.
+- **Failures** net80211 does not record are recovered from the frames the driver
+  passes through `bsd_wlan_observe` before `ieee80211_input`, and from state changes:
+  a deauthentication or disassociation's reason; a refused authentication or
+  association's status (`rejected`); authentication or association timing out
+  (`noAnswer`); falling out of RUN with no frame to explain it (`lost`); and two
+  scans with nothing matching (`notFound`, while net80211 keeps scanning). Two
+  handshake timeouts from the access point in one join, with the key never
+  installed, are `wrongKey`: the radio stops trying, since it would only fail the
+  same way. One is not enough, since an access point's handshake timer can outlive
+  an earlier attempt and deauthenticate the next.
+
 ### Secrets
 
 A network's key is a secret, and the system has no secret store. Joining needs the
@@ -180,47 +228,65 @@ than one user, not a design to keep.
 ## Testing under QEMU
 
 QEMU has no Wi-Fi device, the Mac cannot pass the laptop's PCIe card through, and a
-USB adapter passed through would test a different chip and driver. So the simulator is ours, as Linux's `mac80211_hwsim` is
-Linux's: a driver whose radios share a software medium.
+USB adapter passed through would test a different chip and driver. So the simulator
+is ours, as Linux's `mac80211_hwsim` is Linux's: a driver whose radios share a
+software medium.
 
 ```text
-station radio (net80211, station mode)  ── ethernet ──>  network service: DHCP, DNS, sockets
-      │ 802.11 frames, per-pair signal and loss
-simulated medium (in the simulator process)
+station (net80211, station mode)  ── ethernet ──>  network service: DHCP, DNS, sockets
+      │ 802.11 frames, per-pair signal
+simulated medium (sim.c, in WirelessSim)
       │
-access point radio (net80211, host AP mode)  ── bridge ──>  second virtio-net  ──>  QEMU user network
+access point (net80211, host AP mode)  ── bridge ──>  second virtio-net  ──>  QEMU user network 10.0.3.0/24
 ```
 
-- **`WirelessSim`** (`drivers/wirelesssim`) runs net80211 over radios that deliver
-  frames to every other radio on the same channel, with a configurable signal per
-  pair and a loss rate, and software crypto. Its access points are net80211 in host
-  AP mode, which runs the authenticator side of the same WPA2 handshake code, so
-  the suite tests the real handshake from both ends without porting hostapd.
-- **The access point is bridged** to a second virtio network device on its own QEMU
-  user network (`10.0.3.0/24`), so the station gets its lease, DNS and the host echo
-  server from QEMU through the simulated air, and every network test the suite
-  already has can run over Wi-Fi. That device is disabled in `system.network` by the
-  run's settings so the network service leaves it to the bridge, as `useEthernet`
-  already does for its device.
-- **How it starts.** A software driver matches no hardware. Like other knobs, the
-  boot command line enables it (`wirelesssim=` naming access points), and how it
-  publishes radios with no device table entry is a question for phase 2.
+- **The medium** ([sim/sim.c](wireless/sim/sim.c)) is a driver in the sense net80211
+  expects: it tunes channels, transmits what net80211 queues, encrypting in
+  software, steps scans along every 40 ms, and passes what it receives to
+  `ieee80211_input`. A frame reaches every other running radio tuned to the
+  sender's channel whose signal from the sender is not zero, on the medium's own
+  task queue, so one radio's transmission never runs another's input inside it.
+  Radios hear each other at -50 dBm until told otherwise. The channels are 1, 6 and
+  11 at 2.4 GHz and 36, 40, 44 and 48 at 5 GHz, with 802.11a/b/g rates.
+- **Access points** are net80211 in host AP mode, started on their channel without
+  scanning, beaconing every 100 ms. They run the authenticator side of the same
+  WPA2 handshake code, so the handshake is tested from both ends without porting
+  hostapd. A station that hears no beacon from its access point for net80211's
+  threshold, 30, probes it, and drops to scanning when that goes unanswered for
+  5 s, as iwm does when its firmware reports missed beacons.
+- **WirelessSim** ([sim/wirelesssim.cpp](wireless/sim/wirelesssim.cpp)) binds the
+  software device `software:wirelesssim`, which `tools/run.py test` names on the boot
+  command line (see [Enumeration and matching](README.md#enumeration-and-matching)),
+  and serves the station through `Radio`. On the name `wirelesssim` it serves
+  [WirelessSim](wireless/sim/wirelesssim.capnp), the test's controls: access points
+  to add and remove, the signal each is heard at, and group rekeys. It exists only
+  in test builds.
+- **The uplink.** An access point can bridge to an ethernet device, which it claims as
+  the network service would: frames from its stations for anywhere else go out
+  through it, and frames arriving on it go to the access point. `tools/run.py test`
+  adds a second virtio network device for this, at `52:54:00:12:34:57` on a QEMU user
+  network of its own, `10.0.3.0/24`, and names it on the boot command line as
+  `wirelesstest=`. Test images ship `/Desktop/Settings/System/Network.toml`
+  ([sim/network.toml](wireless/sim/network.toml)) disabling that device, so the
+  network service leaves it alone from boot.
 
-What the suite can check with it, on both architectures:
+**Testing.** The native `simulated wireless medium` Meson test
+([sim/sim_test.c](wireless/sim/sim_test.c)) runs a station and an access point
+through the medium on the build machine: a scan hearing the access point with its
+channel, signal and security; a wrong key reported as one and given up; joining;
+frames both ways; a group rekey and broadcast after it; and the access point
+stopping, reported as `lost`. It takes about nine seconds, most of it waiting for
+the station to notice the access point has gone. The suite's `useWireless`
+([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp)) runs the same
+sequence in the system through WirelessSim, `Ethernet.wireless` and the network
+service, with DHCP over the air from the uplink's QEMU network and an echo to its
+gateway, 10.0.3.2. It checks the PMK derivation against IEEE 802.11's PBKDF2 vector
+first, since the PMK is what `join` takes.
 
-- Scanning: every simulated access point appears, with its channel and signal,
-  including a hidden one only when probed by name.
-- Joining an open network and a WPA2-PSK network, then DHCP, DNS, ping and TCP over
-  it; a wrong passphrase reported as a wrong key and not retried forever.
-- Group rekeying, and broadcast traffic after it.
-- Losing the access point (the simulator stops it) reported as a link loss, and the
-  wireless service rejoining when it returns.
-- Roaming between two access points with one SSID on different channels as their
-  signals cross: a new `identity`, a new lease, and sockets surviving if the address
-  is the same.
-- Block-acknowledgment reordering, by having the medium deliver an aggregate's
-  frames out of order.
-- Wired and wireless up together, with the default route preferring wired.
+Not yet tested here: hidden networks, open networks, roaming between access points,
+block-acknowledgment reordering (the simulated radios negotiate no 802.11n), signal
+changes deciding which access point is joined, and wired and wireless default routes
+together, which wait for the [wireless service](#3-the-wireless-service).
 
 What it cannot check: iwm, the firmware, PCI power states, interrupts from a real
 device, regulatory behavior, rate selection, power saving, real radio timing and
@@ -268,17 +334,10 @@ passphrase.
 [The compatibility layer](#the-compatibility-layer) and
 [The wireless class](#the-wireless-class) describe the result.
 
-### 2. The simulator
+### 2. The simulator (implemented)
 
-- `WirelessSim`, its medium, the access point bridge and the second virtio network
-  device in the test device sets.
-- The layer's half of a driver: delivering frames to `ethernet::Device` from the
-  layer's threads, which are not the driver's executor, and serving `Wireless` over
-  net80211's ioctls.
-- The suite's `useWireless` joins a WPA2 network by calling the driver's `wireless`
-  class directly, then runs DHCP, ping and the echo server over it. Scanning,
-  a wrong key, rekeying and losing the access point follow.
-- `--headless` on aarch64 and x86_64, as every phase.
+[A radio on both classes](#a-radio-on-both-classes) and
+[Testing under QEMU](#testing-under-qemu) describe the result.
 
 ### 3. The wireless service
 
@@ -287,8 +346,11 @@ passphrase.
 - The network service's route preference: `LWIP_HOOK_IP4_ROUTE` and its IPv6
   counterpart with wired before wireless, the first point at which the service keeps
   its own routing table.
-- Tests: auto-join at boot from a stored network, roaming, wired and wireless
-  together.
+- Probing for hidden networks by name, which needs a way to scan with a name set
+  without joining what answers.
+- Tests: auto-join at boot from a stored network, an open network, a hidden one,
+  roaming between two simulated access points as their signals cross, wired and
+  wireless together.
 
 ### 4. iwm on the laptop
 

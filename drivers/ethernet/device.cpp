@@ -45,7 +45,7 @@ public:
     results.setMaxFrame(device_.mtu + kHeaderSize);
     results.setHeadroom(device_.layout_.headroom);
     results.setOffloads(0);
-    results.setMedium(::Ethernet::Medium::WIRED);
+    results.setMedium(device_.medium);
     context.reply();
     co_return;
   }
@@ -276,6 +276,23 @@ public:
       context.reply();
     }
     co_return;
+  }
+
+  // Any connection may ask, as for info: the control half carries no frames.
+  base::rpc::Handled wireless(WirelessContext context) override {
+    if (ended || device_.dead_) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto control = device_.openWireless();
+    if (!control.valid()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    context.handles.control = control.release();
+    context.reply();
   }
 
   base::rpc::Handled close(CloseContext context) override {
