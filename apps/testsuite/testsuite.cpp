@@ -8879,7 +8879,7 @@ static int useConsoleEscapes() {
   expect("erase to end of display", "        ", "        ", 0, 0);
 
   // An unimplemented sequence is consumed whole rather than drawn, as is one with a private marker.
-  write("q\33[1;2;3;4mr\33[?25ls\33Xt");
+  write("q\33[1;2;3;4mr\33[?25ls\33=t");
   expect("sequences nothing implements", "qrst    ", "        ", 4, 0);
 
   // The same sequence, split across two writes as a stream may deliver it.
@@ -8890,6 +8890,20 @@ static int useConsoleEscapes() {
   // The whole screen, as a shell clears it.
   write("\33[2J");
   expect("erase the display", "        ", "        ", 2, 1);
+
+  // Control strings are consumed through BEL or ST, whichever the program uses, as zsh's shell
+  // integration sends them around every prompt. A split terminator still ends the string, and an
+  // escape that is not ST starts the sequence it begins.
+  write("\33[H\33[J\33]1337;RemoteHost=user@host\7a\33]133;A\33\\b\33P1$r\33");
+  write("\\c\33_apc\33\\\33^pm\33\\\33Xsos\7d\33]2;title\33[2;1He");
+  expect("control strings", "abcd    ", "e       ", 1, 1);
+
+  // A string with no terminator gives up after its 4096-byte limit, counting the `0;`, rather than
+  // swallowing what follows.
+  write("\33[H\33[J\33]0;");
+  write(std::string(4094, ':').c_str());
+  write("fg");
+  expect("an unterminated control string", "fg      ", "        ", 2, 0);
 
   // A control character with no cell is consumed rather than drawn. The bell is the one programs
   // actually send (line editors ring it when completion has nothing to offer), and drawing it would

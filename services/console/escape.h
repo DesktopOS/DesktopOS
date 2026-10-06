@@ -65,13 +65,20 @@ public:
   void write(char byte);
 
 private:
-  // Text, the byte after an escape, and control sequence parameters. An unrecognized sequence is
-  // consumed through its final byte and dropped, since half a sequence on screen is worse than
-  // none.
-  enum class State { kText, kEscape, kParameters };
+  // Text, the byte after an escape, control sequence parameters, and the payload of a control
+  // string (OSC, DCS, APC, PM or SOS) with the escape that may begin its terminator. An
+  // unrecognized sequence is consumed through its final byte and dropped, since half a sequence on
+  // screen is worse than none. Every control string is dropped too: the window protocol names a
+  // window only when it is created, so there is nowhere for a title to go.
+  enum class State { kText, kEscape, kParameters, kString, kStringEscape };
 
   // Both halves of an RGB foreground/background pair, plus ordinary attributes around them.
   static constexpr size_t kMaximumParameters = 16;
+
+  // Past this many payload bytes a control string is abandoned and the rest drawn as text, so a
+  // lost terminator costs a garbled line rather than all later output. Shell integration strings
+  // (a host name and a directory) fit with room to spare.
+  static constexpr size_t kMaximumString = 4096;
 
   unsigned parameter(size_t index, unsigned fallback) const;
   void dispatch(char final);
@@ -82,5 +89,6 @@ private:
   size_t count_ = 0;
   bool digits_ = false;
   bool understood_ = true;
+  size_t length_ = 0;
 };
 } // namespace desktop::console

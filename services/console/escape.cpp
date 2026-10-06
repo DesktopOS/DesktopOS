@@ -184,9 +184,44 @@ void Escape::write(char byte) {
       return;
     }
 
+    // OSC, DCS, APC, PM and SOS all carry a string through a terminator rather than ending at a
+    // final byte.
+    if ((byte == ']') || (byte == 'P') || (byte == '_') || (byte == '^') || (byte == 'X')) {
+      state_ = State::kString;
+      length_ = 0;
+      return;
+    }
+
     // Any other two-character sequence is unimplemented, including a second escape: the following
     // byte completes the sequence.
     state_ = State::kText;
+    return;
+
+  case State::kString:
+    // ST (`ESC \`) ends any control string, and BEL ends one as xterm accepts it for OSC. CAN and
+    // SUB cancel it.
+    if ((byte == '\7') || (byte == '\30') || (byte == '\32')) {
+      state_ = State::kText;
+      return;
+    }
+    if (byte == '\33') {
+      state_ = State::kStringEscape;
+      return;
+    }
+    if (++length_ > kMaximumString) {
+      state_ = State::kText;
+      write(byte);
+    }
+    return;
+
+  case State::kStringEscape:
+    // Anything but the backslash of ST abandons the string and starts the escape sequence it began.
+    if (byte == '\\') {
+      state_ = State::kText;
+      return;
+    }
+    state_ = State::kEscape;
+    write(byte);
     return;
 
   case State::kParameters:

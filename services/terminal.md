@@ -80,6 +80,14 @@ SGR supports reset, foreground/background defaults, basic and bright ANSI colors
 See [escape.cpp](console/escape.cpp) for supported attributes and parsing limits.
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
 
+Control strings (OSC `ESC ]`, DCS `ESC P`, APC `ESC _`, PM `ESC ^` and SOS `ESC X`)
+are consumed and ignored, including OSC 0 and 2: the window protocol sets a title
+only when a window is created. A string ends at ST (`ESC \`) or BEL, and CAN or SUB
+cancels it; an escape followed by anything else starts that sequence instead. This
+keeps shell integration such as iTerm2's OSC 1337 and FinalTerm's OSC 133, sent by a
+remote zsh over `ssh`, off the screen. A string longer than 4096 bytes is abandoned
+and the rest of it drawn as text, so a lost terminator cannot hide later output.
+
 The terminal is advertised as `xterm-256color` for capability lookup, but implements
 only this subset. `COLORTERM=truecolor` advertises RGB support. zsh's local termcap
 table must stay consistent with the parser.
