@@ -287,16 +287,15 @@ void Stack::chooseDefault() {
   netif *chosen = nullptr;
   netif *candidate = nullptr;
   NETIF_FOREACH(candidate) {
-    if (candidate->flags & NETIF_FLAG_ETHARP) {
-      if (!ip4_addr_isany_val(*netif_ip4_addr(candidate)) && netif_is_link_up(candidate)) {
-        if (!ip4_addr_isany_val(*netif_ip4_gw(candidate))) {
-          chosen = candidate;
-          break;
-        }
-        if (!chosen) {
-          chosen = candidate;
-        }
-      }
+    if (!(candidate->flags & NETIF_FLAG_ETHARP) || ip4_addr_isany_val(*netif_ip4_addr(candidate)) ||
+        !netif_is_link_up(candidate)) {
+      continue;
+    }
+    auto routed = !ip4_addr_isany_val(*netif_ip4_gw(candidate));
+    auto chosenRouted = chosen && !ip4_addr_isany_val(*netif_ip4_gw(chosen));
+    if (!chosen || (routed && !chosenRouted) ||
+        (routed == chosenRouted && preferredRoute(candidate, chosen))) {
+      chosen = candidate;
     }
   }
 

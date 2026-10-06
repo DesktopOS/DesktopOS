@@ -574,6 +574,7 @@ private:
       std::string interface;
     };
     std::vector<Routed> routes;
+    auto *ipv6Routed = ipv6Default();
 
     auto interfaces = results.initInterfaces(static_cast<unsigned>(netifs.size()));
     for (size_t index = 0; index < netifs.size(); ++index) {
@@ -622,7 +623,7 @@ private:
       }
 
       // IPv6: every valid address, which lwIP keeps in /64 prefixes, the prefixes routers
-      // advertised as on this link, and the routers themselves.
+      // advertised as on this link, and the routers themselves when off-link traffic leaves here.
       for (int slot = 0; slot < LWIP_IPV6_NUM_ADDRESSES; ++slot) {
         if (!ip6_addr_isvalid(netif_ip6_addr_state(netif, slot))) {
           continue;
@@ -651,7 +652,8 @@ private:
 
       for (int slot = 0; slot < LWIP_ND6_NUM_ROUTERS; ++slot) {
         auto *router = default_router_list[slot].neighbor_entry;
-        if (router && router->netif == netif && default_router_list[slot].invalidation_timer) {
+        if (router && router->netif == netif && netif == ipv6Routed &&
+            default_router_list[slot].invalidation_timer) {
           Routed route{};
           ip_addr_copy_from_ip6(route.destination, *IP6_ADDR_ANY6);
           ip_addr_copy_from_ip6(route.gateway, router->next_hop_address);

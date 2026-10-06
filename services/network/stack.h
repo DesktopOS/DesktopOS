@@ -64,8 +64,10 @@ public:
   void changed();
   Waiters &changes() { return changes_; }
 
-  // Chooses the interface off-link traffic leaves through: the first with a gateway, else the first
-  // with an address. Called whenever an interface's addresses change.
+  // Chooses the interface off-link IPv4 traffic leaves through, among those whose link is up and
+  // that have an address: one with a gateway before one without, then wired before wireless, then
+  // the first. Called whenever an interface's addresses or link change. IPv6 is chosen per packet,
+  // by ipv6Default (interface.h).
   void chooseDefault();
 
   struct Echo;

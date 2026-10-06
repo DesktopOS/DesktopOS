@@ -81,6 +81,10 @@ public:
 
   const std::string &name() const { return name_; }
   const netif &lwip() const { return netif_; }
+
+  // Whether the device is a radio, whose interface off-link traffic uses only when no wired one
+  // can carry it. Known once the device has described itself.
+  bool wireless() const { return wireless_; }
   bool added() const { return added_; }
 
   // The servers the settings name, or else those the current DHCP lease named followed by those
@@ -152,6 +156,7 @@ private:
   uint32_t mtu_ = 0;
   uint32_t maxFrame_ = 0;
   uint32_t headroom_ = 0;
+  bool wireless_ = false;
 
   base::Pageset pages_;
   base::Vmar mapping_;
@@ -199,4 +204,15 @@ private:
   std::vector<Advertised> advertisedDns_;
   std::vector<DnsServer> dnsServers_;
 };
+// The interface an lwIP netif belongs to, or null for loopback.
+Interface *interfaceOf(const netif *netif);
+
+// Whether off-link traffic should leave through `candidate` rather than `chosen`, among interfaces
+// that can both carry it: wired before wireless, so a laptop on a cable uses the cable while its
+// radio stays joined. Null `chosen` loses to anything.
+bool preferredRoute(const netif *candidate, const netif *chosen);
+
+// Where off-link IPv6 traffic leaves: the preferred interface whose link is up, with an address
+// beyond link-local and a router advertised to it. Null when none has both.
+netif *ipv6Default();
 } // namespace desktop::network

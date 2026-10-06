@@ -1327,9 +1327,11 @@ def main() -> int:
 
 
 # The second virtio network device the simulated radio's access points bridge to, on a QEMU user network of its own
-# so a station joined over the simulated air gets its own lease and its own route. See drivers/wireless.md.
+# so a station joined over the simulated air gets its own lease, its own IPv6 prefix and its own routes. See
+# drivers/wireless.md.
 WIRELESS_UPLINK_ADDRESS = "52:54:00:12:34:57"
 WIRELESS_UPLINK_NETWORK = "10.0.3.0/24"
+WIRELESS_UPLINK_IPV6_NETWORK = "fec1::/64"
 
 
 def add_wireless_uplink(command: list[str]) -> list[str]:
@@ -1339,7 +1341,7 @@ def add_wireless_uplink(command: list[str]) -> list[str]:
             model = command[index].split(",")[0]
             uplink = [
                 "-netdev",
-                f"user,id=uplink0,net={WIRELESS_UPLINK_NETWORK}",
+                f"user,id=uplink0,net={WIRELESS_UPLINK_NETWORK},ipv6-net={WIRELESS_UPLINK_IPV6_NETWORK}",
                 "-device",
                 f"{model},netdev=uplink0,mac={WIRELESS_UPLINK_ADDRESS}",
             ]

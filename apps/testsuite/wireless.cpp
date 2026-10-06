@@ -19,6 +19,7 @@
 #include <network.capnp.h>
 #include <network.rpc.h>
 #include <openssl/evp.h>
+#include <settings/registry.h>
 #include <string>
 #include <wireless.capnp.h>
 #include <wireless.rpc.h>
@@ -27,8 +28,10 @@
 
 // Wi-Fi against the simulated radio: the station scans, fails to join with the wrong passphrase,
 // joins with the right one, gets a lease from QEMU through the simulated access point's uplink,
-// reaches the uplink's gateway, survives a group rekey, and notices the access point going away.
-// Runs where tools/run.py named the uplink with wirelesstest=. See drivers/wireless.md.
+// reaches the uplink's gateway, leaves off-link traffic on the wired interface until that goes,
+// survives a group rekey, and notices the access point going away. Runs where tools/run.py named
+// the uplink with wirelesstest=. See drivers/wireless.md.
+
 namespace desktop::wireless_test {
 namespace {
 constexpr const char kSsid[] = "DesktopTest";
@@ -102,6 +105,30 @@ bool parseAddress(const std::string &text, uint8_t (&address)[6]) {
 
 bool same(capnp::Data::Reader data, const void *expected, size_t size) {
   return data.size() == size && !memcmp(data.begin(), expected, size);
+}
+
+std::string addressText(const uint8_t *address) {
+  char text[18];
+  snprintf(text, sizeof(text), "%02x:%02x:%02x:%02x:%02x:%02x", address[0], address[1], address[2],
+           address[3], address[4], address[5]);
+  return text;
+}
+
+// Whether off-link traffic of both families leaves through the interface named `name`: the IPv4
+// default route, and every IPv6 route to a router, of which there is at least one.
+bool defaultsThrough(::Network::ConfigurationResults::Reader configuration,
+                     const std::string &name) {
+  auto ipv4 = false, ipv6 = false;
+  for (auto route : configuration.getRoutes()) {
+    if (!route.isGateway() || route.getPrefixLength() != 0) {
+      continue;
+    }
+    if (route.getInterface() != name) {
+      return false;
+    }
+    (route.getDestination().isIpv4() ? ipv4 : ipv6) = true;
+  }
+  return ipv4 && ipv6;
 }
 
 // Waits until the radio's status satisfies `wanted`. False if the connection failed, as it does
@@ -372,6 +399,57 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
       return request.send();
     };
     test.check((co_await echo()).ok(), "echo to 10.0.3.2 over the air was not answered");
+
+    // Wired and wireless together: off-link traffic stays on the wired interface QEMU's own network
+    // leases while the radio is joined, moves to the radio when the wired interface is disabled,
+    // and comes back when it returns.
+    std::string stationName, wiredName;
+    uint8_t wiredAddress[6] = {};
+    auto both = co_await waitForConfiguration(network, [&](auto configuration) {
+      for (auto interface : configuration.getInterfaces()) {
+        if (same(interface.getHardwareAddress(), stationAddress, 6)) {
+          stationName = interface.getName();
+        }
+        for (auto address : interface.getAddresses()) {
+          auto bytes = address.getAddress();
+          if (bytes.isIpv4() && bytes.getIpv4().size() == 4 && bytes.getIpv4()[2] == 2 &&
+              address.getOrigin() == ::Network::Origin::DHCP &&
+              interface.getHardwareAddress().size() == 6) {
+            wiredName = interface.getName();
+            memcpy(wiredAddress, interface.getHardwareAddress().begin(), 6);
+          }
+        }
+      }
+      return !stationName.empty() && !wiredName.empty() &&
+             defaultsThrough(configuration, wiredName);
+    });
+    test.check(both, "off-link traffic does not leave through the wired interface with both up");
+    if (both) {
+      settings::Diagnostic networkError;
+      auto networkSettings = settings::domain::open({}, "system.network", networkError);
+      auto wiredKey = "interfaces." + addressText(wiredAddress);
+      auto disabled =
+          networkSettings &&
+          networkSettings->set(wiredKey + ".enabled", settings::Value(false), networkError) &&
+          networkSettings->save(networkError);
+      test.check(disabled, "the wired interface could not be disabled");
+      if (disabled) {
+        test.check(co_await waitForConfiguration(network,
+                                                 [&](auto configuration) {
+                                                   return defaultsThrough(configuration,
+                                                                          stationName);
+                                                 }),
+                   "off-link traffic did not move to the radio without the wired interface");
+        test.check(networkSettings->reset(wiredKey, networkError) &&
+                       networkSettings->save(networkError),
+                   "the wired interface could not be enabled again");
+        test.check(co_await waitForConfiguration(network,
+                                                 [&](auto configuration) {
+                                                   return defaultsThrough(configuration, wiredName);
+                                                 }),
+                   "off-link traffic did not return to the wired interface");
+      }
+    }
 
     // A new group key, and traffic after it.
     auto rekey = simulator.rekeyRequest();

@@ -74,9 +74,16 @@ offered their devices, so interfaces get addresses without waiting for a caller.
   them from advertisements itself, since lwIP's RDNSS support only feeds its own
   resolver.
 - **Routing.** lwIP routes IPv4 to each interface's subnet, then through one
-  default interface; the service makes the first interface with a gateway the
-  default, or else the first with an address. IPv6 goes to advertised on-link
-  prefixes, then to an advertised router.
+  default interface. The service chooses it among interfaces whose link is up and
+  that have an address: one with a gateway before one without, then a wired one
+  before a wireless one (by the device's `medium`), then the first. IPv6 goes to
+  addresses' and advertised on-link prefixes, then to a router advertised on the
+  interface the same preference chooses among those with a router and an address
+  beyond link-local, through lwIP's `LWIP_HOOK_IP6_ROUTE`; a packet whose source
+  address is set leaves through that address's interface. So a laptop on a cable
+  sends through it while its radio stays joined, and moves to the radio when the
+  cable's link goes down. `configuration` lists the IPv4 default route and the IPv6
+  routers of the chosen interface only, since only those carry traffic.
 - **DNS servers.** Recorded per interface from DHCP's option 6 through lwIP's
   option hook and from router advertisements, DHCP's first, or taken from the
   settings in place of both. DHCP's apply while a lease is held, and are taken
@@ -464,10 +471,10 @@ redesign:
   may have changed, not only when the link drops.
 - **Several interfaces at once.** Interfaces are found dynamically and keyed by
   MAC; configuration is per interface; nothing assumes `ethernet/0` is the only
-  one. A route metric that prefers wired over wireless needs lwIP's
-  `LWIP_HOOK_IP4_ROUTE` and its IPv6 counterpart rather than lwIP's
-  single-default model; that is the first point at which the service needs its
-  own routing table.
+  one. Wired is preferred to wireless by choosing lwIP's default interface for
+  IPv4 and by a route hook for IPv6 (see [Routing](#the-network-service)); lwIP's
+  subnet-then-default model is enough for one preference, and a routing table of
+  the service's own waits for something that needs per-destination routes.
 - **Addresses come and go.** Sockets bound to an address that disappears fail
   rather than hang, and DNS servers are queried per lookup rather than written
   into a file.

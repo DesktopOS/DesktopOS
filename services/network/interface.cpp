@@ -15,6 +15,8 @@
 #include <lwip/etharp.h>
 #include <lwip/ethip6.h>
 #include <lwip/ip.h>
+#include <lwip/nd6.h>
+#include <lwip/priv/nd6_priv.h>
 #include <lwip/prot/dhcp.h>
 #include <lwip/timeouts.h>
 #include <netif/ethernet.h>
@@ -79,6 +81,7 @@ base::Task Interface::run() {
   mtu_ = described.results().getMtu();
   maxFrame_ = described.results().getMaxFrame();
   headroom_ = described.results().getHeadroom();
+  wireless_ = described.results().getMedium() == ::Ethernet::Medium::WIRELESS;
   described_ = true;
 
   auto configuration = lookup_(address_);
@@ -511,6 +514,45 @@ void Interface::statusChanged() {
   stack_.chooseDefault();
   stack_.changed();
 }
+
+Interface *interfaceOf(const netif *netif) {
+  return netif && netif->state && (netif->flags & NETIF_FLAG_ETHARP)
+             ? static_cast<Interface *>(netif->state)
+             : nullptr;
+}
+
+bool preferredRoute(const netif *candidate, const netif *chosen) {
+  if (!chosen) {
+    return true;
+  }
+  auto *wanted = interfaceOf(candidate);
+  auto *held = interfaceOf(chosen);
+  return wanted && held && !wanted->wireless() && held->wireless();
+}
+
+netif *ipv6Default() {
+  netif *chosen = nullptr;
+  for (int slot = 0; slot < LWIP_ND6_NUM_ROUTERS; ++slot) {
+    auto *router = default_router_list[slot].neighbor_entry;
+    if (!router || !default_router_list[slot].invalidation_timer) {
+      continue;
+    }
+    auto *candidate = router->netif;
+    if (!candidate || candidate == chosen || !netif_is_up(candidate) ||
+        !netif_is_link_up(candidate)) {
+      continue;
+    }
+    auto addressed = false;
+    for (int index = 0; index < LWIP_IPV6_NUM_ADDRESSES; ++index) {
+      addressed |= ip6_addr_isvalid(netif_ip6_addr_state(candidate, index)) &&
+                   !ip6_addr_islinklocal(netif_ip6_addr(candidate, index));
+    }
+    if (addressed && preferredRoute(candidate, chosen)) {
+      chosen = candidate;
+    }
+  }
+  return chosen;
+}
 } // namespace desktop::network
 
 // lwIP passes the netif that accepted the packet, which for a reply to an interface with no address
@@ -522,4 +564,34 @@ extern "C" void desktopDhcpOption(netif *, u8_t, u8_t option, u8_t length, pbuf 
     static_cast<desktop::network::Interface *>(netif->state)
         ->dhcpOption(option, length, packet, offset);
   }
+}
+
+// Runs before lwIP's own choice for every IPv6 destination with no scope. lwIP would send off-link
+// traffic to the first router it knows, wherever it is; this sends it through ipv6Default's
+// interface, or through the interface that holds the source address when one is given. Null leaves
+// the choice to lwIP, which it makes for on-link destinations.
+extern "C" netif *desktopIp6Route(const ip6_addr_t *source, const ip6_addr_t *destination) {
+  netif *each = nullptr;
+  NETIF_FOREACH(each) {
+    if (!netif_is_up(each) || !netif_is_link_up(each)) {
+      continue;
+    }
+    for (int index = 0; index < LWIP_IPV6_NUM_ADDRESSES; ++index) {
+      if (ip6_addr_isvalid(netif_ip6_addr_state(each, index)) &&
+          ip6_addr_net_eq(destination, netif_ip6_addr(each, index))) {
+        return nullptr;
+      }
+    }
+  }
+  for (int slot = 0; slot < LWIP_ND6_NUM_PREFIXES; ++slot) {
+    if (prefix_list[slot].netif && prefix_list[slot].invalidation_timer &&
+        ip6_addr_net_eq(destination, &prefix_list[slot].prefix)) {
+      return nullptr;
+    }
+  }
+
+  if (source && !ip6_addr_isany(source)) {
+    return nullptr;
+  }
+  return desktop::network::ipv6Default();
 }

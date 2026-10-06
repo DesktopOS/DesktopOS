@@ -49,6 +49,10 @@
 #define LWIP_HOOK_DHCP_PARSE_OPTION(netif, dhcp, state, msg, type, option, length, pbuf, offset)   \
   desktopDhcpOption(netif, type, option, length, pbuf, offset)
 
+// lwIP routes off-link IPv6 traffic to the first router it knows; the service prefers a wired
+// interface's routers to a wireless one's, as it does for IPv4's default interface.
+#define LWIP_HOOK_IP6_ROUTE(source, destination) desktopIp6Route(source, destination)
+
 // Without LWIP_DNS, lwIP leaves DNS servers out of the options its client asks for. QEMU's DHCP
 // server sends them unasked; most others, home routers included, send only what is requested.
 #define DHCP_ADD_EXTRA_REQUEST_OPTIONS , DHCP_OPTION_DNS_SERVER
