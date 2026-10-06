@@ -33,10 +33,9 @@ compositor buffer release follow the
 reads them in place on every draw, so writes appear in the next draw. The storage must
 outlive every draw of the image. The compositor draws window buffers this way.
 
-The compositor wraps client images only during synchronous raster composition.
-Those image views borrow the submitted mappings; the compositor retains each
-buffer until its release boundary. A GPU path will need imported resources and
-render/release fences rather than retaining these borrowed CPU views. See the
+The compositor retains each submitted buffer until its release boundary. Raster
+images borrow its mapping; GPU images retain the shared resource through completion.
+See [composition backends](../../services/windows.md#backends) and the
 [UI architecture](../ui.md#rendering-and-text).
 
 ## Pixel alignment

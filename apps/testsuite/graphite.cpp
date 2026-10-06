@@ -9,6 +9,7 @@
 #include <unistd.h>
 #include <vector>
 
+#include "../../services/compositor/ages.h"
 #include "../../services/compositor/frame.h"
 #include "../../services/compositor/scene.h"
 
@@ -143,6 +144,82 @@ bool drawWorkspaceSlide(SkCanvas &canvas) {
   scene.advance(1'120'000);
   (void)scene.composite(canvas);
   return true;
+}
+
+// Fade a popup over patterned content while rotating through output images. Each reused image
+// must restore the content beneath the popup before blending the next opacity over it.
+int popupFade(drawing::VulkanContext &context, skgpu::graphite::Recorder &recorder) {
+  auto info = SkImageInfo::Make(kSize, kSize, kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+  std::vector<uint32_t> cpu(kSize * kSize), gpu(kSize * kSize);
+  auto raster = SkSurfaces::WrapPixels(info, cpu.data(), kSize * sizeof(uint32_t));
+  sk_sp<SkSurface> outputs[3];
+  for (auto &output : outputs) {
+    output = SkSurfaces::RenderTarget(&recorder, info);
+    if (!output) {
+      return 1;
+    }
+  }
+  auto prepare = [&](SkCanvas &canvas, compositor::Scene &scene) {
+    auto lower = canvas.makeSurface(info);
+    auto popup = canvas.makeSurface(info.makeWH(80, 90));
+    if (!lower || !popup) {
+      return false;
+    }
+    for (int y = 0; y < kSize; y += 8) {
+      SkPaint paint;
+      paint.setColor(y % 16 ? SK_ColorBLUE : SK_ColorGREEN);
+      lower->getCanvas()->drawRect(SkRect::MakeXYWH(0, y, kSize, 8), paint);
+    }
+    popup->getCanvas()->clear(SK_ColorRED);
+    scene.attach({kSize, kSize, 120});
+    scene.place(1, {0, 0, kSize, kSize}, {0, 0, kSize, kSize});
+    scene.show(1, {lower->makeImageSnapshot(), 120});
+    scene.setEffects(true);
+    scene.place(2, {70, 60, 80, 90}, {70, 60, 80, 90}, compositor::Scene::Surface::kPopup);
+    scene.show(2, {popup->makeImageSnapshot(), 120});
+    return true;
+  };
+  compositor::Scene reference, scene;
+  if (!prepare(*raster->getCanvas(), reference) || !prepare(*outputs[0]->getCanvas(), scene)) {
+    return 1;
+  }
+  compositor::ImageAges ages;
+  auto pixels = SkPixmap(info, gpu.data(), kSize * sizeof(uint32_t));
+  for (int step = 0; step <= 24; ++step) {
+    auto now = 1'000'000 + step * 10'000;
+    if (step == 12) {
+      reference.forget(2, now);
+      scene.forget(2, now);
+    }
+    reference.advance(now);
+    scene.advance(now);
+    reference.damage({0, 0, kSize, kSize});
+    (void)reference.composite(*raster->getCanvas());
+    auto &output = *outputs[step % 3];
+    ages.begin(&output, scene);
+    (void)scene.composite(*output.getCanvas());
+    ages.finish();
+    if (!context.readPixels(recorder, output, pixels)) {
+      base::logError("Graphite: reading popup fade frame %d failed.", step);
+      return 1;
+    }
+    for (int y = 0; y < kSize; ++y) {
+      for (int x = 0; x < kSize; ++x) {
+        auto index = y * kSize + x;
+        auto tolerance = x >= 70 && x < 150 && y >= 60 && y < 150 ? 2 : kEdgeTolerance;
+        for (int shift = 0; shift < 32; shift += 8) {
+          if (std::abs(static_cast<int>((cpu[index] >> shift) & 0xff) -
+                       static_cast<int>((gpu[index] >> shift) & 0xff)) > tolerance) {
+            base::logError("Graphite: popup fade frame %d at %d,%d is %08x; CPU is %08x.", step, x,
+                           y, gpu[index], cpu[index]);
+            return 1;
+          }
+        }
+      }
+    }
+  }
+  base::logInfo("Graphite: popup fades on reused output images match CPU drawing.");
+  return 0;
 }
 
 } // namespace
@@ -323,7 +400,15 @@ int testGraphite(bool accelerated) {
     }
   }
 
-  return failures;
+  auto compositorContext = drawing::VulkanContext::create(
+      why, drawing::VulkanContext::Use::kOffscreen, drawing::VulkanContext::Paths::kAtlas);
+  auto compositorRecorder =
+      compositorContext ? compositorContext->graphite().makeRecorder() : nullptr;
+  if (!compositorRecorder) {
+    base::logError("Graphite: no context or recorder for popup fades: %s.", why.c_str());
+    return failures + 1;
+  }
+  return failures + popupFade(*compositorContext, *compositorRecorder);
 }
 
 namespace {

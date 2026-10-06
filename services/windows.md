@@ -100,8 +100,12 @@ Clipping to each damaged region leaves window movement independent of a shadow i
 
 Menus, dialogs, floating windows and tiled windows fade in over 120 ms with their first
 visible committed buffer, and fade out over 120 ms when their channel closes. Frame,
-content, shadow and emphasis share one opacity layer at the granted geometry; text is
-neither moved nor scaled. Configuration, focus and input routing take effect immediately.
+content, shadow and emphasis are drawn into one independently owned transparent surface
+and its snapshot blends at the window's opacity over the content beneath it. The surface
+covers the damaged part of the window and its shadow; a canvas unable to allocate it uses
+a saved opacity layer. Snapshot ownership keeps the intermediate image valid through GPU
+completion. Text stays at the granted geometry, neither moved nor scaled.
+Configuration, focus and input routing take effect immediately.
 The panel appears and departs immediately. Selecting an already displayed tab does not
 replay its entrance. [Workspace slides](#workspace-transitions) move the workspace as a unit
 without restarting its windows' entrance fades.

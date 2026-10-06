@@ -39,7 +39,7 @@ struct Buffer {
 
 // The screen as a stack of windows, plus what needs redrawing.
 //
-// It has no channel or display and allocates no window pixels: it draws into a caller-provided
+// It has no channel or display and allocates no client buffers: it draws into a caller-provided
 // canvas with supplied images and backing-resource ownership. The same rules serve any canvas
 // and can be tested on the build machine.
 class Scene {
@@ -249,6 +249,7 @@ private:
   void drawScene(SkCanvas &canvas, const Rectangle &what);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
+  void drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
   void drawHint(SkCanvas &canvas, const Rectangle &what);
   void advanceHint(uint64_t now);

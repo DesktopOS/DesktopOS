@@ -9,6 +9,7 @@
 #include "include/core/SkBlurTypes.h"
 #include "include/core/SkImage.h"
 #include "include/core/SkRegion.h"
+#include "include/core/SkSurface.h"
 #include <algorithm>
 #include <cmath>
 
@@ -855,27 +856,50 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
       continue;
     }
 
-    // Fade the frame, content, shadow and emphasis as one surface. Src draws inside the
-    // layer; the layer itself blends over the windows and background beneath it.
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(drawing::rectangle(what));
     if (window.opacity.value < 1) {
+      // Compose group opacity with an independently owned surface. Snapshot ownership preserves
+      // the intermediate pixels through deferred GPU sampling, including partial redraws of
+      // reused output images. Src replaces pixels inside this transparent image; the snapshot
+      // blends over the content beneath the window.
+      auto info = canvas.imageInfo()
+                      .makeWH(static_cast<int>(covered.width), static_cast<int>(covered.height))
+                      .makeAlphaType(kPremul_SkAlphaType);
+      if (auto surface = canvas.makeSurface(info)) {
+        auto *layer = surface->getCanvas();
+        layer->clear(SK_ColorTRANSPARENT);
+        layer->translate(-static_cast<float>(covered.x), -static_cast<float>(covered.y));
+        drawWindow(*layer, window, covered);
+        if (auto image = surface->makeImageSnapshot()) {
+          SkPaint paint;
+          paint.setAlphaf(window.opacity.value);
+          canvas.drawImage(image, static_cast<float>(covered.x), static_cast<float>(covered.y),
+                           SkSamplingOptions(), &paint);
+          continue;
+        }
+      }
+      // A canvas without surface allocation still supports the same group opacity contract.
       auto bounds = drawing::rectangle(covered);
       canvas.saveLayerAlphaf(&bounds, window.opacity.value);
     }
-    auto area = window.frame;
-    if (effects_ && window.castsShadow()) {
-      auto shadow = shadowBounds(area).meet(what);
-      if (!shadow.empty()) {
-        drawShadow(canvas, area, shadow);
-      }
+    drawWindow(canvas, window, what);
+  }
+}
+
+void Scene::drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what) {
+  auto area = window.frame;
+  if (effects_ && window.castsShadow()) {
+    auto shadow = shadowBounds(area).meet(what);
+    if (!shadow.empty()) {
+      drawShadow(canvas, area, shadow);
     }
-    auto part = area.meet(what);
-    if (!part.empty()) {
-      draw(canvas, window, part);
-      if (effects_) {
-        drawEmphasis(canvas, window, part);
-      }
+  }
+  auto part = area.meet(what);
+  if (!part.empty()) {
+    draw(canvas, window, part);
+    if (effects_) {
+      drawEmphasis(canvas, window, part);
     }
   }
 }
