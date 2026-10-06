@@ -26,7 +26,7 @@ class Screen : public desktop::console::Surface {
 
   // Retained cells preserve text across image reallocation.
   struct Cell {
-    char character = ' ';
+    char32_t character = U' ';
     uint32_t foreground = kDefaultForeground;
     uint32_t background = kDefaultBackground;
   };
@@ -43,7 +43,7 @@ public:
   bool restyle(const desktop::ui::Font &font);
 
   // Stores one character and moves the cursor. Nothing is painted until flush().
-  void put(char character) override;
+  void put(char32_t character) override;
 
   void moveBy(int columns, int rows) override;
   void moveTo(unsigned row, unsigned column) override;
@@ -132,7 +132,7 @@ private:
   // Blanks whole rows [row, row + count).
   void blankRows(uint32_t row, uint32_t count);
 
-  void draw(char character);
+  void draw(char32_t character);
   void newline();
   void scroll();
 

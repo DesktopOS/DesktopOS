@@ -231,12 +231,12 @@ void Screen::paint(uint32_t row) {
       continue;
     }
 
-    // The terminal parser supplies Latin-1 bytes. Glyph overhang stays inside its cell.
+    // The terminal parser supplies Unicode codepoints. Glyph overhang stays inside its cell.
     auto left = column * cellWidth();
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()));
-    text_->draw(canvas, static_cast<char32_t>(static_cast<unsigned char>(cell.character)), left,
-                top + cell_.baseline, drawing::opaque(cell.foreground));
+    text_->draw(canvas, cell.character, left, top + cell_.baseline,
+                drawing::opaque(cell.foreground));
   }
 
   if (cursorShown_ && (cursorY_ == row)) {
@@ -292,7 +292,7 @@ void Screen::dirty(uint32_t row) {
   }
 }
 
-void Screen::draw(char character) {
+void Screen::draw(char32_t character) {
   cellAt(x_, y_) = {character, foreground_, background_};
   dirty(y_);
 }
@@ -331,7 +331,7 @@ void Screen::newline() {
   }
 }
 
-void Screen::put(char character) {
+void Screen::put(char32_t character) {
   lift();
 
   switch (character) {

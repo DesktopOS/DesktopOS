@@ -66,6 +66,13 @@ The parser accepts newline, carriage return, tab, non-erasing backspace and esca
 sequences. Other control bytes, including the bell, are consumed without drawing.
 Canonical Backspace echo uses `\b \b` to erase a cell.
 
+Text is decoded as UTF-8, including characters split across writes, and the grid and
+scrollback retain Unicode codepoints. Each codepoint occupies one cell; combining
+marks and double-width characters do not receive special layout. Invalid UTF-8 draws
+U+FFFD for each malformed byte without consuming a following control or escape.
+An incomplete character waits for more bytes; a write boundary does not finish it.
+Glyph coverage depends on the configured monospace font, with no font fallback.
+
 | Sequence | Operation |
 |---|---|
 | `ESC [ n A`, `B`, `C`, `D` | Move up, down, right or left |
@@ -80,6 +87,7 @@ SGR supports reset, foreground/background defaults, basic and bright ANSI colors
 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
 See [escape.cpp](console/escape.cpp) for supported attributes and parsing limits.
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
+Bold (`1`) is consumed without changing the font weight.
 
 Control strings (OSC `ESC ]`, DCS `ESC P`, APC `ESC _`, PM `ESC ^` and SOS `ESC X`)
 end at ST (`ESC \`) or BEL. OSC 0 and 2 set the console's UTF-8 window title through

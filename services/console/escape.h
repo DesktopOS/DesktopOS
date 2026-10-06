@@ -34,10 +34,10 @@ class Surface {
 public:
   virtual ~Surface() = default;
 
-  // One character: a glyph or one of the traditional control characters (newline, carriage return,
-  // tab and backspace). Backspace moves without erasing. No other control character arrives; the
-  // parser consumes them, so the screen never has to draw a bell.
-  virtual void put(char character) = 0;
+  // One Unicode codepoint: a glyph or one of the traditional control characters (newline, carriage
+  // return, tab and backspace). Backspace moves without erasing. No other ASCII control byte
+  // arrives; the parser consumes them, so the screen never has to draw a bell.
+  virtual void put(char32_t character) = 0;
 
   // Relative and absolute cursor motion, clamped at the edges by the implementation. Rows and
   // columns count from zero here; the sequences count from one and are converted by the parser.
@@ -85,6 +85,8 @@ private:
   static constexpr size_t kMaximumString = 4096;
 
   unsigned parameter(size_t index, unsigned fallback) const;
+  void text(char byte);
+  void flushText();
   void dispatch(char final);
   void dispatchString();
 
@@ -97,5 +99,11 @@ private:
   size_t length_ = 0;
   bool osc_ = false;
   std::string string_;
+
+  // A UTF-8 character may span writes. Only text bytes enter this buffer; an ASCII byte interrupts
+  // an incomplete character before it is handled as text, a control or an escape introducer.
+  char utf8_[4] = {};
+  size_t utf8Count_ = 0;
+  size_t utf8Length_ = 0;
 };
 } // namespace desktop::console

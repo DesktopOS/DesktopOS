@@ -522,6 +522,28 @@ base::Task consoleTests(Harness &test) {
              "title-only empty OSC clears the Console caption");
   test.hold = false;
 
+  screen.eraseDisplay(console::Erase::kAll);
+  screen.moveTo(0, 0);
+  write("\33[38;5;226m┌─┐\33[0m\n→44°F");
+  test.check(co_await screen.show(), "present UTF-8 Console cells");
+  auto unicode = test.pixels;
+  test.check(screen.resize() && co_await screen.showCursor(),
+             "rebuild Console image from retained Unicode cells");
+  test.check(test.pixels == unicode, "Unicode cells survive Console image reallocation");
+  screen.eraseDisplay(console::Erase::kAll);
+  screen.moveTo(0, 0);
+  screen.setForeground({255, 255, 0});
+  for (char32_t character : std::u32string_view(U"┌─┐")) {
+    screen.put(character);
+  }
+  screen.resetForeground();
+  screen.put('\n');
+  for (char32_t character : std::u32string_view(U"→44°F")) {
+    screen.put(character);
+  }
+  test.check(co_await screen.show() && test.pixels == unicode,
+             "UTF-8 Console output matches Unicode glyph drawing and cell positions");
+
   // A larger console font makes larger cells, so fewer of them fit the same window.
   auto columns = screen.columns();
   auto larger = ui::Appearance{}.monospace;
@@ -610,7 +632,7 @@ base::Task consoleScrollbackTests(Harness &test) {
     target.setForeground({0x90, static_cast<uint8_t>(index), 0xe0});
     target.setBackground({static_cast<uint8_t>(index), 0x20, 0x40});
     for (uint32_t column = 0; column < target.columns(); ++column) {
-      target.put(static_cast<char>('A' + index % 26));
+      target.put(column ? U'A' + index % 26 : U'┌');
     }
     target.resetForeground();
     target.resetBackground();

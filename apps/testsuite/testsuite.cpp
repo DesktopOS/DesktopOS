@@ -8702,7 +8702,7 @@ public:
         foregrounds_(static_cast<size_t>(columns) * rows, kDefaultForeground),
         backgrounds_(static_cast<size_t>(columns) * rows, kDefaultBackground) {}
 
-  void put(char character) override {
+  void put(char32_t character) override {
     switch (character) {
     case '\n':
       x_ = 0;
@@ -8791,8 +8791,8 @@ public:
 
   std::vector<std::string> titles;
 
-  std::string row(unsigned row) const {
-    return std::string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
+  std::u32string row(unsigned row) const {
+    return std::u32string(cells_.data() + static_cast<size_t>(row) * columns_, columns_);
   }
 
   unsigned column() const { return x_; }
@@ -8834,7 +8834,7 @@ private:
   unsigned rows_;
   unsigned x_ = 0;
   unsigned y_ = 0;
-  std::vector<char> cells_;
+  std::vector<char32_t> cells_;
   std::vector<desktop::console::Color> foregrounds_;
   std::vector<desktop::console::Color> backgrounds_;
   desktop::console::Color foreground_ = kDefaultForeground;
@@ -8851,10 +8851,11 @@ static int useConsoleEscapes() {
 
   auto expect = [&](const char *what, const char *first, const char *second, unsigned column,
                     unsigned line) {
-    if ((surface.row(0) != first) || (surface.row(1) != second) || (surface.column() != column) ||
-        (surface.line() != line)) {
-      debugf("  %s left \"%s\" / \"%s\" with the cursor at %u,%u.\n", what, surface.row(0).c_str(),
-             surface.row(1).c_str(), surface.column(), surface.line());
+    auto ascii = [](std::string_view text) { return std::u32string(text.begin(), text.end()); };
+    if ((surface.row(0) != ascii(first)) || (surface.row(1) != ascii(second)) ||
+        (surface.column() != column) || (surface.line() != line)) {
+      debugf("  %s left unexpected cells or cursor at %u,%u.\n", what, surface.column(),
+             surface.line());
       ++failures;
     }
   };
@@ -8995,6 +8996,82 @@ static int useConsoleEscapes() {
   write("\33[41m\33[38;2;999;1;2m\33[K");
   expectColor("invalid extended color", 0, 5, defaultForeground, red);
   expectColor("colored erase", 0, 7, defaultForeground, red);
+
+  // Weather-style borders, arrows and degrees must each take one cell, irrespective of where a
+  // stream write ends. Color escapes surrounding UTF-8 must retain their meaning.
+  constexpr std::string_view weather = "\33[38;5;226m┌─┐ → 44°F\33[0m!";
+  constexpr std::u32string_view weatherCells = U"┌─┐ → 44°F!";
+  for (size_t split = 0; split <= weather.size(); ++split) {
+    TextSurface unicode(32, 2);
+    desktop::console::Escape parser(unicode);
+    parser.write(weather.data(), split);
+    parser.write(weather.data() + split, weather.size() - split);
+    auto expected = std::u32string(weatherCells);
+    expected.resize(32, U' ');
+    if (unicode.row(0) != expected || unicode.column() != weatherCells.size() ||
+        unicode.foreground(0, 0) != desktop::console::Color{255, 255, 0} ||
+        unicode.foreground(0, 10) != defaultForeground) {
+      debugf("  UTF-8 weather text failed at write split %zu.\n", split);
+      ++failures;
+    }
+  }
+
+  // Supplementary-plane scalars work too. A partial character makes no cell until completed.
+  TextSurface unicode(32, 2);
+  desktop::console::Escape parser(unicode);
+  parser.write('\xf0');
+  parser.write('\x9f');
+  if (unicode.column() != 0) {
+    debugf("  An incomplete UTF-8 character occupied a cell.\n");
+    ++failures;
+  }
+  parser.write('\x99');
+  parser.write('\x82');
+  if (unicode.row(0)[0] != U'🙂' || unicode.column() != 1) {
+    debugf("  A UTF-8 character delivered byte by byte was not decoded.\n");
+    ++failures;
+  }
+
+  // Bad text resynchronizes without swallowing ASCII, controls or escape introducers. Validation
+  // rejects overlong encodings, surrogates, values above U+10FFFF and stray continuation bytes.
+  struct BrokenText {
+    std::string_view bytes;
+    std::u32string_view cells;
+  };
+  constexpr BrokenText broken[] = {
+      {"\xc3Z", U"�Z"},
+      {"\xe2\x94\nZ", U"��"},
+      {"\xc3\33[31mZ", U"�Z"},
+      {"\xc0\xafZ", U"��Z"},
+      {"\xe0\x80\xafZ", U"���Z"},
+      {"\xed\xa0\x80Z", U"���Z"},
+      {"\xf4\x90\x80\x80Z", U"����Z"},
+      {"\x80\xffZ", U"��Z"},
+      {"\xe2\xc2\xb0Z", U"�°Z"},
+  };
+  for (const auto &sample : broken) {
+    TextSurface invalid(32, 2);
+    desktop::console::Escape decoding(invalid);
+    for (char byte : sample.bytes) {
+      decoding.write(byte);
+    }
+    auto expected = std::u32string(sample.cells);
+    expected.resize(32, U' ');
+    if (invalid.row(0) != expected) {
+      debugf("  Malformed UTF-8 did not preserve the following text.\n");
+      ++failures;
+    }
+    if (sample.bytes.find('\n') != std::string_view::npos &&
+        (invalid.row(1)[0] != U'Z' || invalid.column() != 1 || invalid.line() != 1)) {
+      debugf("  Malformed UTF-8 swallowed a newline.\n");
+      ++failures;
+    }
+    if (sample.bytes.find('\33') != std::string_view::npos &&
+        (invalid.foreground(0, 0) != defaultForeground || invalid.foreground(0, 1) != red)) {
+      debugf("  Malformed UTF-8 swallowed a color escape.\n");
+      ++failures;
+    }
+  }
 
   return failures;
 }

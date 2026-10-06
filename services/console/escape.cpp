@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "escape.h"
+#include <font/utf8.h>
 
 namespace desktop::console {
 namespace {
@@ -166,9 +167,48 @@ void Escape::dispatchString() {
   string_.clear();
 }
 
+void Escape::flushText() {
+  // Reuse the font library's scalar validation and one replacement per malformed byte. A short
+  // buffer is flushed only when another byte interrupts it, never at a write boundary.
+  auto text = std::string_view(utf8_, utf8Count_);
+  for (size_t offset = 0; offset < text.size();) {
+    surface_.put(font::next(text, offset));
+  }
+  utf8Count_ = 0;
+}
+
+void Escape::text(char byte) {
+  auto value = static_cast<unsigned char>(byte);
+  if (utf8Count_) {
+    if ((value & 0xc0) == 0x80) {
+      utf8_[utf8Count_++] = byte;
+      if (utf8Count_ == utf8Length_) {
+        flushText();
+      }
+      return;
+    }
+    flushText();
+  }
+
+  if (value < 0x80) {
+    surface_.put(value);
+  } else if (value >= 0xc2 && value <= 0xf4) {
+    utf8_[0] = byte;
+    utf8Count_ = 1;
+    utf8Length_ = value < 0xe0 ? 2 : value < 0xf0 ? 3 : 4;
+  } else {
+    surface_.put(font::kReplacement);
+  }
+}
+
 void Escape::write(char byte) {
   switch (state_) {
   case State::kText:
+    // Finish malformed text before a control changes the cursor or attributes. The control byte
+    // must still reach the escape parser rather than becoming part of a replacement character.
+    if (utf8Count_ && static_cast<unsigned char>(byte) < 0x80) {
+      flushText();
+    }
     if (byte == '\33') {
       state_ = State::kEscape;
       return;
@@ -176,7 +216,7 @@ void Escape::write(char byte) {
     if (isDiscarded(byte)) {
       return;
     }
-    surface_.put(byte);
+    text(byte);
     return;
 
   case State::kEscape:
