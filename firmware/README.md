@@ -32,3 +32,19 @@ Verify a file with `shasum -a 256`.
     fac145d69ea654c75d7c0e307cf0ae2ea2aabb5d68977b0b27da2c6fa0f3ae63  picasso_rlc.bin
     919c8a8d0d9fe0bd02129173f235efb63cebbe7014c9e32de088c6485cf61410  picasso_rlc_am4.bin
     c7f19468456f1054fb7858f9bce82ce7245c455fe7e049f9e9397989d104372d  picasso_sdma.bin
+
+## iwlwifi
+
+Microcode for Intel's Wireless-AC 9260, which the [iwm driver](../drivers/wireless.md)
+loads into the card. OpenBSD installs the same file as `iwm-9260-46`; the driver
+maps that name to this one.
+
+From <https://gitlab.com/kernel-firmware/linux-firmware>, tag `20260916`
+(commit `ab23307cfe7f9366c819025ca3e4778299bc2db2`), directory `intel/iwlwifi/`.
+Redistributable under `LICENCE.iwlwifi_firmware`, from `LICENSES/` in the same commit,
+which also forbids reverse engineering it. On 2026-10-06 it matched the copy Arch Linux
+installed on the laptop, which Arch compresses: `zstd -19 --check` of this file gives
+the SHA-256 Arch's `iwlwifi-9260-th-b0-jf-b0-46.ucode.zst` has,
+`f9b5b72373fee20ea8428418427afda7c7d418571f3c1cd167059cacf1e679be`.
+
+    05f4c12514fddfd56fea660b3d2eb6b6e6f4a87a324d5d40464050312ddca911  iwlwifi-9260-th-b0-jf-b0-46.ucode
