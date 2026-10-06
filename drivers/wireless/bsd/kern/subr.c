@@ -278,12 +278,12 @@ void bsd_free(void *memory, int type, size_t size) {
 
 void pool_init(struct pool *pp, size_t size, u_int align, int ipl, int flags, const char *wchan,
                struct pool_allocator *allocator) {
-  (void)align;
   (void)ipl;
   (void)flags;
   (void)allocator;
   memset(pp, 0, sizeof(*pp));
   pp->pr_size = (unsigned int)size;
+  pp->pr_align = align;
   pp->pr_wchan = wchan;
   pp->pr_pgsize = PAGE_SIZE;
 }
@@ -293,7 +293,7 @@ void pool_destroy(struct pool *pp) { (void)pp; }
 void pool_setlowat(struct pool *pp, int count) { (void)pp, (void)count; }
 void pool_sethiwat(struct pool *pp, int count) { (void)pp, (void)count; }
 void pool_set_constraints(struct pool *pp, const struct kmem_pa_mode *mode) {
-  (void)pp, (void)mode;
+  pp->pr_dma = mode == &kp_dma_contig;
 }
 void pool_wakeup(struct pool *pp) { (void)pp; }
 int pool_reclaim(struct pool *pp) { return (void)pp, 0; }
@@ -309,7 +309,13 @@ void *pool_get(struct pool *pp, int flags) {
   if (pp->pr_hardlimit != 0 && pp->pr_nout >= pp->pr_hardlimit) {
     return NULL;
   }
-  void *item = bsd_host_allocate(pp->pr_size, (flags & PR_ZERO) != 0);
+  void *item;
+  if (pp->pr_dma) {
+    uint64_t address;
+    item = bsd_host_dma_allocate(pp->pr_size, pp->pr_align != 0 ? pp->pr_align : 1, &address);
+  } else {
+    item = bsd_host_allocate(pp->pr_size, (flags & PR_ZERO) != 0);
+  }
   if (item == NULL && (flags & PR_WAITOK) && !(flags & PR_LIMITFAIL)) {
     bsd_panic("pool_get: %s out of memory", pp->pr_wchan);
   }
@@ -321,7 +327,11 @@ void *pool_get(struct pool *pp, int flags) {
 
 void pool_put(struct pool *pp, void *item) {
   --pp->pr_nout;
-  bsd_host_free(item);
+  if (pp->pr_dma) {
+    bsd_host_dma_free(item, pp->pr_size);
+  } else {
+    bsd_host_free(item);
+  }
 }
 
 /* One array of counters: everything counting holds the kernel lock. */

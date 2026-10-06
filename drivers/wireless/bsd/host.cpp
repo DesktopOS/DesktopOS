@@ -46,10 +46,29 @@ void standardLog(int level, const char *text) { std::fprintf(stderr, "[%d] %s\n"
 
 void (*logSink)(int, const char *) = standardLog;
 
-struct Started {
-  void (*function)(void *);
-  void *argument;
-};
+// DMA memory from the heap, whose bus addresses are its own, for programs without a device.
+void *heapAllocate(size_t size, size_t alignment, uint64_t *address) {
+  auto rounded = (size + alignment - 1) & ~(alignment - 1);
+  auto *memory = std::aligned_alloc(alignment < sizeof(void *) ? sizeof(void *) : alignment,
+                                    rounded == 0 ? alignment : rounded);
+  if (memory != nullptr) {
+    std::memset(memory, 0, size);
+    *address = reinterpret_cast<uintptr_t>(memory);
+  }
+  return memory;
+}
+
+void heapFree(void *memory, size_t) { std::free(memory); }
+
+size_t heapAddress(const void *memory, uint64_t *address) {
+  *address = reinterpret_cast<uintptr_t>(memory);
+  return SIZE_MAX - reinterpret_cast<uintptr_t>(memory);
+}
+
+constexpr bsd_host_dma heapDma = {heapAllocate, heapFree, heapAddress};
+bsd_host_dma dma = heapDma;
+
+int (*firmwareReader)(const char *, void **, size_t *) = nullptr;
 } // namespace
 } // namespace desktop::wireless::bsd
 
@@ -144,7 +163,13 @@ int bsd_host_thread(void (*function)(void *), void *argument, const char *name) 
 }
 
 void bsd_host_delay(uint64_t microseconds) {
-  std::this_thread::sleep_for(std::chrono::microseconds(microseconds));
+  auto deadline = std::chrono::steady_clock::now() + std::chrono::microseconds(microseconds);
+  if (microseconds > 1000) {
+    std::this_thread::sleep_until(deadline);
+    return;
+  }
+  while (std::chrono::steady_clock::now() < deadline) {
+  }
 }
 
 uint64_t bsd_host_uptime(void) {
@@ -164,6 +189,28 @@ void *bsd_host_allocate(size_t size, int zero) {
 }
 
 void bsd_host_free(void *memory) { std::free(memory); }
+
+void *bsd_host_dma_allocate(size_t size, size_t alignment, uint64_t *address) {
+  return dma.allocate(size, alignment, address);
+}
+
+void bsd_host_dma_free(void *memory, size_t size) { dma.free(memory, size); }
+
+size_t bsd_host_dma_address(const void *memory, uint64_t *address) {
+  return dma.address(memory, address);
+}
+
+void bsd_host_set_dma(const struct bsd_host_dma *allocator) {
+  dma = allocator ? *allocator : heapDma;
+}
+
+int bsd_host_firmware(const char *name, void **data, size_t *size) {
+  return firmwareReader ? firmwareReader(name, data, size) : 1;
+}
+
+void bsd_host_set_firmware(int (*reader)(const char *, void **, size_t *)) {
+  firmwareReader = reader;
+}
 
 void bsd_host_random(void *buffer, size_t size) {
   auto *bytes = static_cast<unsigned char *>(buffer);

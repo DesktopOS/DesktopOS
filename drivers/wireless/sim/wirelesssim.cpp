@@ -45,18 +45,6 @@ namespace {
 constexpr const char *kIdentifier = "software:wirelesssim";
 constexpr const char *kControlService = "wirelesssim";
 
-void logFromLayer(int level, const char *text) {
-  if (level <= 3) {
-    base::logError("%s", text);
-  } else if (level == 4) {
-    base::logWarning("%s", text);
-  } else if (level <= 6) {
-    base::logInfo("%s", text);
-  } else {
-    base::logDebug("%s", text);
-  }
-}
-
 // An ethernet device access points bridge to: frames from their stations go out through it, and
 // what arrives on it goes to every one of them, each passing on what is for its own stations. A
 // client of the frame path like the network service, holding it for as long as an access point
@@ -566,7 +554,7 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
-  bsd_host_set_log(wireless_sim::logFromLayer);
+  bsd_host_set_log(wireless::logFromLayer);
   if (bsd_init() != 0) {
     base::logError("The OpenBSD layer did not start.");
     return 1;

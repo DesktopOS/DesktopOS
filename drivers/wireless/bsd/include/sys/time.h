@@ -50,6 +50,7 @@ struct timespec {
 
 #define NSEC_TO_TIMEVAL(ns, tv)                                                                    \
   ((tv)->tv_sec = (ns) / 1000000000, (tv)->tv_usec = ((ns) % 1000000000) / 1000)
+#define USEC_TO_TIMEVAL(us, tv) ((tv)->tv_sec = (us) / 1000000, (tv)->tv_usec = (us) % 1000000)
 
 #ifdef _KERNEL
 void microboottime(struct timeval *);

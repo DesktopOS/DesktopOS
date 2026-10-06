@@ -445,6 +445,16 @@ static void wlan_give_up(void *argument) {
 
 static struct task wlan_give_up_task[nitems(wlans)];
 
+/*
+ * What a vendored driver compiled with -Dieee80211_inputm=bsd_wlan_inputm calls in place of
+ * net80211's, so its frames pass bsd_wlan_observe as the simulator's do without changing it.
+ */
+void bsd_wlan_inputm(struct ifnet *ifp, struct mbuf *m, struct ieee80211_node *ni,
+                     struct ieee80211_rxinfo *rxi, struct mbuf_list *ml) {
+  bsd_wlan_observe(ifp, m);
+  ieee80211_inputm(ifp, m, ni, rxi, ml);
+}
+
 void bsd_wlan_observe(struct ifnet *ifp, struct mbuf *m) {
   struct ieee80211com *ic = (struct ieee80211com *)ifp;
   struct wlan *w = wlan_of(ifp);

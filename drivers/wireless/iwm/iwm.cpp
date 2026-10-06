@@ -1,0 +1,354 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Intel Wireless 7000, 8000 and 9000 series
+ *   Desktop Drivers
+ **********************************************************/
+#include "../bsd/bsd.h"
+#include "../bsd/host.h"
+#include "../dma.h"
+#include "../radio.h"
+
+#include <algorithm>
+#include <array>
+#include <base/channel.h>
+#include <base/error.h>
+#include <base/executor.h>
+#include <base/interrupt.h>
+#include <base/log.h>
+#include <base/pageset.h>
+#include <base/port.h>
+#include <base/process.h>
+#include <base/rpc/client.h>
+#include <base/rpc/server.h>
+#include <base/vmar.h>
+#include <cstdio>
+#include <cstring>
+#include <device.capnp.h>
+#include <device.rpc.h>
+#include <memory>
+#include <pci/pci.h>
+#include <service_registry.capnp.h>
+#include <service_registry.rpc.h>
+#include <string>
+#include <string_view>
+#include <thread>
+#include <vector>
+
+// OpenBSD's driver, if_iwm.c, compiled unmodified against the layer.
+extern "C" const struct cfattach iwm_ca;
+
+// OpenBSD's iwm(4) on a PCI function the Device Manager binds: this claims the function, maps its
+// registers, programs its interrupt and hands it to iwm through the layer's PCI calls, then serves
+// the interface iwm attached through Radio, as the simulator serves its station. See
+// drivers/wireless.md, iwm on the laptop.
+namespace desktop::iwm {
+namespace {
+constexpr size_t kPageSize = 0x1000;
+
+// Where the firmware is installed, and the files OpenBSD's names stand for. OpenBSD repackages
+// linux-firmware's files under its own names; firmware/README.md records where ours came from.
+constexpr const char *kFirmwareDirectory = "/Desktop/Firmware/iwlwifi";
+constexpr std::array<std::pair<std::string_view, std::string_view>, 1> kFirmware = {{
+    {"iwm-9260-46", "iwlwifi-9260-th-b0-jf-b0-46.ucode"},
+}};
+
+// iwm addresses descriptors with 36 bits.
+constexpr uint64_t kDmaLimit = uint64_t{1} << 36;
+
+int readFirmware(const char *name, void **data, size_t *size) {
+  std::string path;
+  for (const auto &[openbsd, file] : kFirmware) {
+    if (openbsd == name) {
+      path = std::string(kFirmwareDirectory) + "/" + std::string(file);
+    }
+  }
+  if (path.empty()) {
+    base::logError("iwm asked for firmware %s, which is not installed.", name);
+    return 1;
+  }
+
+  auto *file = std::fopen(path.c_str(), "rb");
+  if (file == nullptr) {
+    base::logError("Could not open %s: %s.", path.c_str(), std::strerror(errno));
+    return 1;
+  }
+  std::fseek(file, 0, SEEK_END);
+  auto length = std::ftell(file);
+  std::fseek(file, 0, SEEK_SET);
+  auto *bytes = length > 0 ? bsd_host_allocate(static_cast<size_t>(length), 0) : nullptr;
+  if (bytes == nullptr ||
+      std::fread(bytes, 1, static_cast<size_t>(length), file) != static_cast<size_t>(length)) {
+    base::logError("Could not read %s.", path.c_str());
+    bsd_host_free(bytes);
+    std::fclose(file);
+    return 1;
+  }
+  std::fclose(file);
+  *data = bytes;
+  *size = static_cast<size_t>(length);
+  return 0;
+}
+
+// Runs iwm's interrupt handler on a thread of its own, for each message the function sends. Not on
+// the executor, which must never wait on the kernel lock for long, and not on the layer's threads,
+// which sleep in firmware commands waiting for what the handler wakes.
+//
+// The interrupt is acknowledged before the handler runs. iwm masks the function's interrupts as it
+// starts and unmasks them as it finishes, so a message sent after that must count as a new one; an
+// acknowledgment after the handler could consume it, and nothing would ever unmask again.
+class Interrupts {
+public:
+  Interrupts(base::Interrupt interrupt, bsd_pci &pci)
+      : interrupt_(std::move(interrupt)), pci_(pci), port_(base::Port::create()) {}
+
+  void start(const std::string &name) {
+    interrupt_.waitAsync(port_.handle(), kInterruptKey);
+    std::thread([this, name] { run(name); }).detach();
+  }
+
+private:
+  static constexpr uintptr_t kInterruptKey = 1;
+
+  void run(const std::string &name) {
+    for (;;) {
+      auto packet = port_.wait();
+      if (packet.status != static_cast<int32_t>(SystemCallError::kSuccess)) {
+        base::logError("Waiting for %s's interrupt failed (%d).", name.c_str(), packet.status);
+        return;
+      }
+      interrupt_.acknowledge();
+      bsd_host_lock();
+      bsd_pci_interrupt(&pci_);
+      bsd_host_unlock();
+    }
+  }
+
+  base::Interrupt interrupt_;
+  bsd_pci &pci_;
+  base::Port port_;
+};
+
+// One function and what the layer and Radio hold of it. Never destroyed once its interrupt thread
+// starts, since that thread and the layer's keep reaching it.
+struct Function {
+  base::Pageset configurationPages;
+  base::Vmar configurationMapping;
+  volatile uint8_t *configuration = nullptr;
+  pci::Function pci;
+
+  std::vector<base::Pageset> regions;
+  std::vector<base::Vmar> regionMappings;
+  volatile uint8_t *bars[6] = {};
+
+  bsd_pci layer = {};
+  std::unique_ptr<Interrupts> interrupts;
+  ::device *softc = nullptr;
+  std::unique_ptr<wireless::Radio> radio;
+};
+
+class Iwm : public rpc::DriverProvider::Service {
+public:
+  explicit Iwm(base::Executor &executor) : executor_(executor) {}
+
+  base::rpc::Handled bind(BindContext context) override {
+    auto description = context.params().getDevice();
+    std::string name = description.getName().cStr();
+    base::Channel unused{base::ChannelRef(context.paramHandles.transport)};
+    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
+    base::Interrupt wired{base::InterruptRef(context.paramHandles.interrupt)};
+
+    // Claimed first, so every exit before attaching closes them.
+    auto function = std::make_unique<Function>();
+    auto extent =
+        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
+    function->configurationPages =
+        base::Pageset(base::PagesetRef(context.paramHandles.registers, extent));
+    if (!function->configurationPages.valid() || description.getRegisterSize() < 0x1000) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    try {
+      auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
+      function->configurationMapping = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+      function->configuration =
+          reinterpret_cast<volatile uint8_t *>(function->configurationMapping.map(
+              function->configurationPages, rounded, MemoryPermissions::kReadWrite,
+              MemoryCache::kStrongUncacheable, 0, function->configurationMapping.start())) +
+          description.getRegisterOffset();
+      function->pci.probe(function->configuration);
+    } catch (const std::exception &thrown) {
+      base::logError("Could not map %s: %s.", name.c_str(), thrown.what());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
+    rpc::DeviceManager::Client manager(transport);
+    transport.start();
+
+    // iwm's registers are the first window; the MSI-X table may be in another.
+    auto needed = function->pci.neededRegisters() | 1u;
+    for (unsigned bar = 0; bar < 6; ++bar) {
+      if (!(needed & (1u << bar))) {
+        continue;
+      }
+
+      auto request = manager.regionRequest();
+      request.setIndex(1 + bar);
+      auto response = co_await request.send();
+      if (!response.ok()) {
+        base::logWarning("Declining %s: register window %u is missing.", name.c_str(), bar);
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+
+      try {
+        auto offset = static_cast<size_t>(response.results().getOffset());
+        auto size = static_cast<size_t>(response.results().getSize());
+        auto rounded = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
+        function->regions.emplace_back(base::PagesetRef(response.handles.pages, rounded));
+        function->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
+        auto mapped = function->regionMappings.back().map(
+            function->regions.back(), rounded, MemoryPermissions::kReadWrite,
+            MemoryCache::kStrongUncacheable, 0, function->regionMappings.back().start());
+        function->bars[bar] = reinterpret_cast<volatile uint8_t *>(mapped) + offset;
+        function->layer.windows[bar] = function->bars[bar];
+        function->layer.window_sizes[bar] = size;
+      } catch (const std::exception &thrown) {
+        base::logError("Could not map %s's register window %u: %s.", name.c_str(), bar,
+                       thrown.what());
+        context.fail(SystemCallError::kNotFound);
+        co_return;
+      }
+    }
+
+    // The manager allocates the vector, since that requires authority; this programs the function
+    // with it.
+    auto response = co_await manager.messageInterruptRequest().send();
+    if (!response.ok()) {
+      base::logWarning("Declining %s: it has no message interrupt (%ld).", name.c_str(),
+                       static_cast<long>(response.status()));
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    base::Interrupt interrupt{base::InterruptRef(response.handles.interrupt)};
+    const char *reason = nullptr;
+    if (!function->pci.programOneVector(function->bars, response.results().getAddress(),
+                                        response.results().getData(), reason)) {
+      base::logWarning("Declining %s: %s.", name.c_str(), reason ? reason : "no message interrupt");
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    transport.stop();
+
+    // From here a thread of its own and then the layer's reach the function, so it is kept
+    // whatever happens.
+    auto *kept = function.release();
+    functions_.emplace_back(kept);
+    kept->layer.configuration = kept->configuration;
+    kept->layer.interrupt = kept->pci.usesMsix() ? BSD_PCI_MSIX : BSD_PCI_MSI;
+    kept->interrupts = std::make_unique<Interrupts>(std::move(interrupt), kept->layer);
+    kept->interrupts->start(name);
+
+    // Attaching loads the firmware and reads the address from the card, sleeping on the way.
+    ifnet *interface = nullptr;
+    co_await wireless::LayerCall(executor_, [kept, &interface] {
+      interface = bsd_pci_attach(&kept->layer, &iwm_ca, "iwm0", &kept->softc);
+    });
+
+    if (kept->softc == nullptr) {
+      base::logInfo("Declining %s: iwm does not drive it.", name.c_str());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    if (interface == nullptr) {
+      base::logError("Declining %s: iwm did not attach.", name.c_str());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    kept->radio = std::make_unique<wireless::Radio>(executor_, name, interface);
+    if (!kept->radio->attach()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto &mac = kept->radio->address;
+    if (std::all_of(std::begin(mac), std::end(mac), [](uint8_t byte) { return byte == 0; })) {
+      base::logError("Declining %s: iwm did not read the card's address.", name.c_str());
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto provider = kept->radio->serve();
+    base::logInfo("Took %s: Intel wireless, address %02x:%02x:%02x:%02x:%02x:%02x, %s interrupts.",
+                  name.c_str(), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
+                  kept->pci.usesMsix() ? "MSI-X" : "MSI");
+    context.handles.provider = provider.release();
+    context.reply();
+  }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Function>> functions_;
+};
+
+// Called by the Loader when the Device Manager opens the name this process declares.
+class ProviderImplementation : public rpc::Provider::Service {
+public:
+  ProviderImplementation(base::Executor &executor, Iwm &driver)
+      : executor_(executor), driver_(driver) {}
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    auto server = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client, driver_);
+    server->start();
+    callers_.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+private:
+  base::Executor &executor_;
+  Iwm &driver_;
+  std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
+};
+} // namespace
+} // namespace desktop::iwm
+
+int main(int, char *[], char *[]) {
+  using namespace desktop;
+
+  auto provider = base::providerChannel();
+  if (!provider.isValid()) {
+    base::logWarning("Not started as a service.");
+    return 1;
+  }
+
+  base::Executor executor;
+  if (!executor.valid()) {
+    base::logWarning("Could not create an executor.");
+    return 1;
+  }
+
+  bsd_host_set_log(wireless::logFromLayer);
+  bsd_host_set_firmware(iwm::readFirmware);
+  wireless::useDeviceMemory(iwm::kDmaLimit);
+  if (bsd_init() != 0) {
+    base::logError("The OpenBSD layer did not start.");
+    return 1;
+  }
+
+  iwm::Iwm driver(executor);
+  iwm::ProviderImplementation answering(executor, driver);
+  rpc::Provider::Server server(executor, provider, answering);
+  server.start();
+
+  executor.run(wireless::dispatch);
+
+  base::logError("Executor returned unexpectedly.");
+  return 1;
+}

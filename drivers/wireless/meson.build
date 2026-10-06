@@ -52,8 +52,10 @@ openbsd_vendored_sources = files(
 )
 
 openbsd_layer_sources = files(
+  'bsd/kern/bus_dma.c',
   'bsd/kern/if.c',
   'bsd/kern/init.c',
+  'bsd/kern/pci.c',
   'bsd/kern/sleep.c',
   'bsd/kern/subr.c',
   'bsd/kern/task.c',
@@ -199,3 +201,34 @@ if testing
   service_programs += ['WirelessSim']
   service_manifests += files('sim/wirelesssim.json')
 endif
+
+#############################################################
+#   iwm
+#
+#   OpenBSD's driver for Intel's 7000, 8000 and 9000 series, built
+#   unmodified, on a PCI function iwm/iwm.cpp claims, served through
+#   radio.cpp as the simulator's station is. Its received frames reach
+#   net80211 through bsd_wlan_inputm, which the define below names in
+#   place of ieee80211_inputm. The firmware is installed from
+#   firmware/iwlwifi.
+#############################################################
+
+program_sources += {'Iwm': files('iwm/iwm.cpp', 'dma.cpp') + wireless_radio_sources}
+program_archives += {
+  'Iwm': [
+    static_library(
+      'iwm-openbsd',
+      files(openbsd_root / 'dev' / 'pci' / 'if_iwm.c'),
+      c_args: user_program_flags + user_visibility_flags + openbsd_flags + openbsd_vendored_warning_flags + [
+        '-Dieee80211_inputm=bsd_wlan_inputm',
+      ],
+      pic: false,
+    ),
+    openbsd_library,
+  ],
+}
+program_libraries += {'Iwm': ['pci']}
+program_schemas += {'Iwm': ['device', 'ethernet', 'wireless', 'service_registry', 'logger']}
+program_extra_flags += {'Iwm': openbsd_include_flags}
+service_programs += ['Iwm']
+service_manifests += files('iwm/iwm.json')

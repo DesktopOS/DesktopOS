@@ -289,6 +289,18 @@ bool Radio::attach() {
   return true;
 }
 
+void logFromLayer(int level, const char *text) {
+  if (level <= 3) {
+    base::logError("%s", text);
+  } else if (level == 4) {
+    base::logWarning("%s", text);
+  } else if (level <= 6) {
+    base::logInfo("%s", text);
+  } else {
+    base::logDebug("%s", text);
+  }
+}
+
 void dispatch(const PortPacket &packet) {
   if (packet.type != PortPacket::Type::kUser || packet.key == 0) {
     return;

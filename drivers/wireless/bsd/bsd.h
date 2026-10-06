@@ -14,9 +14,13 @@
 
 #ifdef __cplusplus
 #include <cstddef>
+#include <cstdint>
 extern "C" {
+#elif defined(_KERNEL)
+#include <sys/types.h>
 #else
 #include <stddef.h>
+#include <stdint.h>
 #endif
 
 struct ifnet;
@@ -34,6 +38,42 @@ int bsd_if_transmit(struct ifnet *ifp, const void *frame, size_t length);
 size_t bsd_mbuf_length(struct mbuf *m);
 void bsd_mbuf_copy(struct mbuf *m, void *output);
 void bsd_mbuf_free(struct mbuf *m);
+
+// A PCI function the program has claimed for an OpenBSD driver: its configuration space and
+// memory windows mapped, and its one message interrupt programmed into it. The driver reaches
+// them through pcivar.h and bus.h. Register windows are indexed by base address register, as the
+// Device Manager indexes them; the second half of a 64-bit register has no window of its own.
+enum {
+  BSD_PCI_NO_INTERRUPT = 0,
+  BSD_PCI_MSI = 1,
+  BSD_PCI_MSIX = 2,
+};
+
+struct bsd_pci {
+  volatile void *configuration; // 4 KiB of configuration space
+  volatile void *windows[6];
+  uint64_t window_sizes[6];
+  int interrupt; // BSD_PCI_MSI or BSD_PCI_MSIX, whichever the program programmed
+
+  // Set by the layer.
+  int (*handler)(void *);
+  void *handler_argument;
+};
+
+struct cfattach;
+struct device;
+
+// Attaches an OpenBSD driver, as autoconf(9) would, naming it `name` ("iwm0"), then runs any hook
+// it deferred to config_mountroot. Returns the network interface it attached, or null if the
+// driver did not match or gave up; either way `*device` is its softc, or null if it did not match.
+// Can sleep, as attach hooks load firmware.
+struct ifnet *bsd_pci_attach(struct bsd_pci *pci, const struct cfattach *driver, const char *name,
+                             struct device **device);
+
+// Runs the driver's interrupt handler, as the interrupt arriving would. Returns what it does: 0 if
+// the device had nothing to say. Must not be called from a thread that sleeps in the layer, since
+// the driver's sleeps wait on what the handler wakes.
+int bsd_pci_interrupt(struct bsd_pci *pci);
 
 // Internal: the pieces bsd_init starts.
 int bsd_timeout_start(void);

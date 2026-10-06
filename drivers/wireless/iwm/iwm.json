@@ -1,0 +1,8 @@
+{
+  "program": "Iwm",
+  "services": ["driver.iwm"],
+  "devices": ["pci:8086:2526"],
+  "class": "ethernet",
+  "dma": 0,
+  "system": ["contiguous-memory"]
+}

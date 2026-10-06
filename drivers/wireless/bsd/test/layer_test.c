@@ -5,12 +5,18 @@
  */
 #include <sys/param.h>
 #include <sys/systm.h>
+#include <sys/device.h>
 #include <sys/mbuf.h>
 #include <sys/rwlock.h>
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/task.h>
 #include <sys/timeout.h>
+
+#include <machine/bus.h>
+#include <dev/pci/pcidevs.h>
+#include <dev/pci/pcireg.h>
+#include <dev/pci/pcivar.h>
 
 #include <net/if.h>
 #include <net/if_media.h>
@@ -412,6 +418,222 @@ static void check_attach(void) {
   if_detach(ifp);
 }
 
+/*
+ * Device memory for the bus_dma checks: a buffer whose bus addresses are not its own, so a map
+ * that loaded without translating would show it.
+ */
+#define TEST_DMA_SIZE (64 * 1024)
+#define TEST_DMA_BUS 0x40000000ULL
+static uint8_t test_dma[TEST_DMA_SIZE] __attribute__((aligned(PAGE_SIZE)));
+static size_t test_dma_used;
+
+static void *test_dma_allocate(size_t size, size_t alignment, uint64_t *address) {
+  size_t at = (test_dma_used + alignment - 1) & ~(alignment - 1);
+  if (at + size > TEST_DMA_SIZE) {
+    return NULL;
+  }
+  test_dma_used = at + size;
+  memset(test_dma + at, 0, size);
+  *address = TEST_DMA_BUS + at;
+  return test_dma + at;
+}
+
+static void test_dma_free(void *memory, size_t size) { (void)memory, (void)size; }
+
+static size_t test_dma_address(const void *memory, uint64_t *address) {
+  const uint8_t *at = memory;
+  if (at < test_dma || at >= test_dma + TEST_DMA_SIZE) {
+    return 0;
+  }
+  *address = TEST_DMA_BUS + (uint64_t)(at - test_dma);
+  return (size_t)(test_dma + TEST_DMA_SIZE - at);
+}
+
+static const struct bsd_host_dma test_dma_allocator = {
+    test_dma_allocate,
+    test_dma_free,
+    test_dma_address,
+};
+
+static uint64_t bus_of(const void *memory) {
+  return TEST_DMA_BUS + (uint64_t)((const uint8_t *)memory - test_dma);
+}
+
+static void check_bus_dma(void) {
+  bsd_host_set_dma(&test_dma_allocator);
+  test_dma_used = 0;
+
+  bus_dma_segment_t segment;
+  int segments = 0;
+  caddr_t memory = NULL;
+  CHECK(bus_dmamem_alloc(&bsd_bus_dma_tag, 8192, PAGE_SIZE, 0, &segment, 1, &segments,
+                         BUS_DMA_NOWAIT) == 0);
+  CHECK(segments == 1 && segment.ds_len == 8192 && (segment.ds_addr & PAGE_MASK) == 0);
+  CHECK(bus_dmamem_map(&bsd_bus_dma_tag, &segment, 1, 8192, &memory, BUS_DMA_NOWAIT) == 0);
+  CHECK(memory != NULL && bus_of(memory) == segment.ds_addr);
+
+  /* Segments split at the map's segment size... */
+  bus_dmamap_t map;
+  CHECK(bus_dmamap_create(&bsd_bus_dma_tag, 8192, 4, 1024, 0, BUS_DMA_NOWAIT, &map) == 0);
+  CHECK(bus_dmamap_load(&bsd_bus_dma_tag, map, memory, 3000, NULL, BUS_DMA_NOWAIT) == 0);
+  CHECK(map->dm_nsegs == 3 && map->dm_mapsize == 3000);
+  CHECK(map->dm_segs[0].ds_addr == segment.ds_addr && map->dm_segs[0].ds_len == 1024);
+  CHECK(map->dm_segs[1].ds_addr == segment.ds_addr + 1024 && map->dm_segs[1].ds_len == 1024);
+  CHECK(map->dm_segs[2].ds_addr == segment.ds_addr + 2048 && map->dm_segs[2].ds_len == 952);
+
+  /* ...and are refused when there are too many. */
+  CHECK(bus_dmamap_load(&bsd_bus_dma_tag, map, memory, 5000, NULL, BUS_DMA_NOWAIT) == EFBIG);
+  CHECK(map->dm_nsegs == 0);
+  bus_dmamap_destroy(&bsd_bus_dma_tag, map);
+
+  /* A boundary splits a segment that would cross it. */
+  CHECK(bus_dmamap_create(&bsd_bus_dma_tag, 8192, 2, 8192, 4096, BUS_DMA_NOWAIT, &map) == 0);
+  CHECK(bus_dmamap_load(&bsd_bus_dma_tag, map, memory + 3000, 2000, NULL, BUS_DMA_NOWAIT) == 0);
+  CHECK(map->dm_nsegs == 2 && map->dm_segs[0].ds_len == 1096 && map->dm_segs[1].ds_len == 904);
+  CHECK(map->dm_segs[1].ds_addr == segment.ds_addr + 4096);
+
+  /* Memory that is not the device's cannot be loaded. */
+  uint8_t elsewhere[64];
+  CHECK(bus_dmamap_load(&bsd_bus_dma_tag, map, elsewhere, sizeof(elsewhere), NULL,
+                        BUS_DMA_NOWAIT) == EINVAL);
+  bus_dmamap_destroy(&bsd_bus_dma_tag, map);
+  bus_dmamem_free(&bsd_bus_dma_tag, &segment, 1);
+
+  /* mbufs and their clusters are device memory, so a chain loads one segment per mbuf. */
+  struct mbuf *m = m_gethdr(M_DONTWAIT, MT_DATA);
+  struct mbuf *cluster = m_get(M_DONTWAIT, MT_DATA);
+  CHECK(m != NULL && cluster != NULL);
+  if (m != NULL && cluster != NULL) {
+    MCLGET(cluster, M_DONTWAIT);
+    CHECK(cluster->m_flags & M_EXT);
+    m->m_len = 100;
+    cluster->m_len = 1500;
+    m->m_next = cluster;
+    m->m_pkthdr.len = 1600;
+    CHECK(bus_dmamap_create(&bsd_bus_dma_tag, MCLBYTES, 4, MCLBYTES, 0, BUS_DMA_NOWAIT, &map) == 0);
+    CHECK(bus_dmamap_load_mbuf(&bsd_bus_dma_tag, map, m, BUS_DMA_NOWAIT) == 0);
+    CHECK(map->dm_nsegs == 2 && map->dm_mapsize == 1600);
+    CHECK(map->dm_segs[0].ds_addr == bus_of(mtod(m, void *)) && map->dm_segs[0].ds_len == 100);
+    CHECK(map->dm_segs[1].ds_addr == bus_of(mtod(cluster, void *)) &&
+          map->dm_segs[1].ds_len == 1500);
+    bus_dmamap_unload(&bsd_bus_dma_tag, map);
+    CHECK(map->dm_nsegs == 0);
+    bus_dmamap_destroy(&bsd_bus_dma_tag, map);
+  }
+  m_freem(m);
+
+  bsd_host_set_dma(NULL);
+}
+
+/*
+ * A PCI function in configuration space alone: an Intel 9260 with power management and PCI Express
+ * capabilities, and one 64-bit memory window.
+ */
+static uint32_t test_configuration[1024];
+static uint8_t test_window[0x100];
+
+struct test_softc {
+  struct device dev;
+  struct ifnet interface;
+  int express;
+  int msix;
+  int msi;
+  bus_space_handle_t registers;
+  bus_size_t size;
+  int hooked;
+  int hooked_during_attach;
+  int interrupts;
+};
+
+static const struct pci_matchid test_ids[] = {
+    {PCI_VENDOR_INTEL, PCI_PRODUCT_INTEL_WL_9260_1},
+};
+
+static int test_match(struct device *parent, void *match, void *aux) {
+  (void)parent, (void)match;
+  return pci_matchbyid(aux, test_ids, nitems(test_ids));
+}
+
+static int test_interrupt(void *argument) {
+  struct test_softc *sc = argument;
+  ++sc->interrupts;
+  return 1;
+}
+
+static void test_hook(struct device *self) { ((struct test_softc *)self)->hooked = 1; }
+
+static void test_attach(struct device *parent, struct device *self, void *aux) {
+  (void)parent;
+  struct test_softc *sc = (struct test_softc *)self;
+  struct pci_attach_args *pa = aux;
+  int offset = 0;
+  sc->express =
+      pci_get_capability(pa->pa_pc, pa->pa_tag, PCI_CAP_PCIEXPRESS, &offset, NULL) ? offset : -1;
+  CHECK(!pci_get_capability(pa->pa_pc, pa->pa_tag, PCI_CAP_MSI, NULL, NULL));
+
+  pcireg_t type = pci_mapreg_type(pa->pa_pc, pa->pa_tag, PCI_MAPREG_START);
+  CHECK(type == (PCI_MAPREG_TYPE_MEM | PCI_MAPREG_MEM_TYPE_64BIT));
+  CHECK(pci_mapreg_map(pa, PCI_MAPREG_START, type, 0, NULL, &sc->registers, NULL, &sc->size, 0) ==
+        0);
+  CHECK(pci_mapreg_map(pa, PCI_MAPREG_START + 8, type, 0, NULL, &sc->registers, NULL, NULL, 0) ==
+        EINVAL);
+
+  pci_intr_handle_t ih;
+  sc->msix = pci_intr_map_msix(pa, 0, &ih) == 0;
+  sc->msi = pci_intr_map_msi(pa, &ih) == 0;
+  CHECK(pci_intr_establish(pa->pa_pc, ih, IPL_NET, test_interrupt, sc, self->dv_xname) != NULL);
+
+  config_mountroot(self, test_hook);
+  sc->hooked_during_attach = sc->hooked;
+
+  strlcpy(sc->interface.if_xname, self->dv_xname, IFNAMSIZ);
+  if_attach(&sc->interface);
+}
+
+static const struct cfattach test_ca = {sizeof(struct test_softc), test_match, test_attach, NULL,
+                                        NULL};
+
+static void check_pci(void) {
+  memset(test_configuration, 0, sizeof(test_configuration));
+  test_configuration[PCI_ID_REG / 4] = PCI_VENDOR_INTEL | (PCI_PRODUCT_INTEL_WL_9260_1 << 16);
+  test_configuration[PCI_COMMAND_STATUS_REG / 4] = PCI_STATUS_CAPLIST_SUPPORT;
+  test_configuration[PCI_CAPLISTPTR_REG / 4] = 0x40;
+  test_configuration[0x40 / 4] = PCI_CAP_PWRMGMT | (0x50 << 8);
+  test_configuration[0x50 / 4] = PCI_CAP_PCIEXPRESS;
+  test_configuration[PCI_MAPREG_START / 4] = PCI_MAPREG_TYPE_MEM | PCI_MAPREG_MEM_TYPE_64BIT;
+
+  struct bsd_pci pci;
+  memset(&pci, 0, sizeof(pci));
+  pci.configuration = test_configuration;
+  pci.windows[0] = test_window;
+  pci.window_sizes[0] = sizeof(test_window);
+  pci.interrupt = BSD_PCI_MSIX;
+
+  struct device *device = NULL;
+  struct ifnet *ifp = bsd_pci_attach(&pci, &test_ca, "test0", &device);
+  struct test_softc *sc = (struct test_softc *)device;
+  CHECK(sc != NULL && ifp == &sc->interface);
+  if (sc != NULL) {
+    CHECK(strcmp(sc->dev.dv_xname, "test0") == 0);
+    CHECK(sc->express == 0x50);
+    CHECK(sc->registers == (bus_space_handle_t)test_window && sc->size == sizeof(test_window));
+    CHECK(sc->msix && !sc->msi);
+    /* The hook runs once attaching is over, not inside it. */
+    CHECK(sc->hooked && !sc->hooked_during_attach);
+    CHECK(bsd_pci_interrupt(&pci) == 1 && sc->interrupts == 1);
+    pci_conf_write(&pci, 0, 0x44, 0x1234);
+    CHECK(test_configuration[0x44 / 4] == 0x1234);
+    if_detach(&sc->interface);
+    free(sc, M_DEVBUF, sizeof(*sc));
+  }
+
+  /* Another device is not matched, and nothing is allocated for it. */
+  test_configuration[PCI_ID_REG / 4] = PCI_VENDOR_INTEL | (PCI_PRODUCT_INTEL_WL_8265_1 << 16);
+  memset(&pci, 0, sizeof(pci));
+  pci.configuration = test_configuration;
+  CHECK(bsd_pci_attach(&pci, &test_ca, "test1", &device) == NULL && device == NULL);
+}
+
 int bsd_layer_test(void) {
   failures = 0;
   bsd_host_lock();
@@ -423,6 +645,8 @@ int bsd_layer_test(void) {
   check_crypto();
   check_ccmp();
   check_attach();
+  check_bus_dma();
+  check_pci();
   bsd_host_unlock();
   return failures;
 }

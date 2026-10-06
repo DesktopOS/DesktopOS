@@ -1,5 +1,6 @@
 /*
- * pool(9) over the host's heap: each item is its own allocation.
+ * pool(9) over the host's heap: each item is its own allocation. A pool constrained to memory a
+ * device can reach, as the mbuf pools are, allocates from the host's DMA allocator instead.
  */
 #ifndef _SYS_POOL_H_
 #define _SYS_POOL_H_
@@ -30,6 +31,7 @@ struct pool {
   unsigned int pr_nout;
   unsigned int pr_hardlimit;
   unsigned int pr_pgsize;
+  int pr_dma;
 };
 
 extern struct pool_allocator pool_allocator_single;

@@ -44,7 +44,8 @@ void bsd_host_wakeup(const volatile void *channel, int one);
 // returns. Returns 0 on success.
 int bsd_host_thread(void (*function)(void *), void *argument, const char *name);
 
-// Waits without giving up the lock, as OpenBSD's DELAY spins.
+// Waits without giving up the lock, as OpenBSD's DELAY does: spinning for a millisecond or less,
+// which drivers polling a register expect to be short, and sleeping for longer.
 void bsd_host_delay(uint64_t microseconds);
 
 uint64_t bsd_host_uptime(void);   // nanoseconds since an arbitrary point, never going back
@@ -52,6 +53,31 @@ uint64_t bsd_host_realtime(void); // nanoseconds since 1970
 
 void *bsd_host_allocate(size_t size, int zero);
 void bsd_host_free(void *memory);
+
+// Memory a device can reach: zeroed, contiguous on the bus, aligned there to `alignment` (a power
+// of two no larger than a page), with its bus address written to `address`. Null if none is left.
+void *bsd_host_dma_allocate(size_t size, size_t alignment, uint64_t *address);
+void bsd_host_dma_free(void *memory, size_t size);
+
+// The bus address of a byte of memory from bsd_host_dma_allocate, and how many bytes from it on are
+// contiguous on the bus. Zero for memory that did not come from there.
+size_t bsd_host_dma_address(const void *memory, uint64_t *address);
+
+// Where the three calls above go. Until a program names an allocator they use the heap, and a
+// byte's bus address is its own address: enough for anything that never hands memory to a device,
+// such as the simulator and the native tests.
+struct bsd_host_dma {
+  void *(*allocate)(size_t size, size_t alignment, uint64_t *address);
+  void (*free)(void *memory, size_t size);
+  size_t (*address)(const void *memory, uint64_t *address);
+};
+void bsd_host_set_dma(const struct bsd_host_dma *dma);
+
+// Reads the firmware file a driver names, as OpenBSD's loadfirmware does, into memory from
+// bsd_host_allocate. Returns 0, or nonzero if it cannot be read. Until a program names a reader,
+// every file is missing.
+int bsd_host_firmware(const char *name, void **data, size_t *size);
+void bsd_host_set_firmware(int (*reader)(const char *name, void **data, size_t *size));
 void bsd_host_random(void *buffer, size_t size);
 
 // Levels as OpenBSD's syslog numbers them: 3 is an error, 4 a warning, 6 information, 7 debug.

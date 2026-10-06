@@ -24,8 +24,8 @@
 struct ifnet;
 
 // A radio net80211 drives, served on the ethernet class for its frames and on Wireless for its
-// control half, by any driver built on the OpenBSD layer: the simulator and, later, iwm. See
-// drivers/wireless.md, The layer's half of a driver.
+// control half, by any driver built on the OpenBSD layer: the simulator and iwm. See
+// drivers/wireless.md, A radio on both classes.
 //
 // Two kinds of thread meet here. The driver's executor answers every call and owns the ethernet
 // side's state. The layer's threads run net80211, holding the kernel lock. They meet in two places:
@@ -34,6 +34,10 @@ struct ifnet;
 // resume the waiting coroutine by a port packet. The executor takes the kernel lock only for calls
 // that cannot sleep, so it never waits on net80211 for long.
 namespace desktop::wireless {
+
+// Where a driver sends what the layer prints (bsd_host_set_log): the system log, at the level the
+// layer gives.
+void logFromLayer(int level, const char *text);
 
 // The handler for packets an executor's port receives outside any binding: the wakeups of
 // Wakeables and finished LayerCalls. Pass it to Executor::run.

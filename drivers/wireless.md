@@ -11,7 +11,9 @@ Phases 1 to 3 are implemented: OpenBSD's 802.11 stack built on the
 and the [radio half](#a-radio-on-both-classes) every driver on the layer shares, the
 [simulated radio](#testing-under-qemu) the suite joins networks with, and the
 [wireless service](#the-wireless-service) that remembers networks and joins them.
-Everything from [iwm on the laptop](#4-iwm-on-the-laptop) on is proposed.
+Phase 4 has begun: [the iwm driver](#the-iwm-driver) and the layer's bus pieces under it
+are built, and none of the [laptop steps](#4-iwm-on-the-laptop) has run yet. Everything
+after them is proposed.
 
 ## The hardware
 
@@ -84,7 +86,9 @@ for the build machine.
   [bsd/include](wireless/bsd/include) and the vendored headers only, never the C
   library's. Headers that only define structures and constants (`net/if.h`,
   `sys/mbuf.h`, `netinet/if_ether.h` and others) are vendored; the layer writes the
-  ones that reach the kernel's services. Everything the layer needs from the program,
+  ones that reach the kernel's services, and the PCI constants iwm uses
+  (`dev/pci/pcireg.h` and `pcidevs.h`), whose OpenBSD files carry an advertising clause
+  the vendored tree otherwise does not. Everything the layer needs from the program,
   threads, one lock, sleep queues, clocks, memory, entropy and the log, crosses
   [bsd/host.h](wireless/bsd/host.h), which [bsd/host.cpp](wireless/bsd/host.cpp)
   implements with the C++ library. The program calls in through
@@ -112,8 +116,28 @@ for the build machine.
   configure the interface before it calls in. `copyin` and `copyout` copy within the
   program.
 
-The bus pieces iwm needs, `bus_space`, `bus_dma`, PCI and `loadfirmware`, are phase
-4's. PBKDF2 is not part of the layer: whoever holds the passphrase derives the PMK.
+- **Devices.** A driver of real hardware attaches to a PCI function the program has
+  already claimed ([bsd/kern/pci.c](wireless/bsd/kern/pci.c)): `struct bsd_pci` in
+  `bsd.h` carries the mapped configuration space, the mapped register windows by base
+  address register, and whether the program programmed MSI-X or MSI. `bsd_pci_attach`
+  matches and attaches the driver as autoconf would, runs the hooks it deferred to
+  `config_mountroot` as soon as its attach function returns, and hands back the
+  interface it attached. `bus_space` is volatile access through those mappings. Line
+  interrupts are never offered; `pci_intr_establish` records the handler, which the
+  program runs with `bsd_pci_interrupt`. `loadfirmware` reads through a reader the
+  program names (`bsd_host_set_firmware`). `DELAY` spins for a millisecond or less, as
+  drivers polling a register expect, and sleeps for longer, holding the lock either way.
+- **DMA.** Memory a device reaches comes from a DMA allocator the program names
+  (`bsd_host_set_dma`), which knows each byte's bus address. `bus_dmamem_alloc`
+  allocates from it, and so do the pools OpenBSD constrains to device memory, which are
+  the mbuf and cluster pools, so every mbuf a driver loads is device memory and
+  [bsd/kern/bus_dma.c](wireless/bsd/kern/bus_dma.c) only looks addresses up: no bounce
+  buffers, so a driver that forgets a `bus_dmamap_sync` still sees its data. Syncing is
+  a fence, since device memory is coherent on both architectures. Loading anything else
+  fails. Without an allocator, as in the simulator and the native tests, DMA memory is
+  the heap and a bus address is the virtual one.
+
+PBKDF2 is not part of the layer: whoever holds the passphrase derives the PMK.
 
 **Testing.** [bsd/test/layer_test.c](wireless/bsd/test/layer_test.c) compiles in the
 OpenBSD environment and checks the layer as net80211 sees it: timeouts firing in
@@ -122,9 +146,14 @@ however often they are added, and sleeping while their caller runs; timed and wo
 sleeps; a writer holding a reader-writer lock across a sleep; mbuf chains copied,
 split and trimmed; AES (FIPS-197), AES key wrap (RFC 3394), HMAC-SHA1 (RFC 2202),
 AES-CMAC (RFC 4493), SHA-256 and MD5 against their published vectors; a CCMP round
-trip through net80211's own code, with a replay and a changed byte both refused; and
+trip through net80211's own code, with a replay and a changed byte both refused;
 net80211 attaching to an interface, answering the network-name ioctls and refusing to
-send while the interface is down. It runs natively as the `OpenBSD layer` Meson
+send while the interface is down; maps loaded from an allocator whose bus addresses
+differ from its memory's, split at their segment size and boundary, refusing too many
+segments and memory that is not the device's, and an mbuf chain loading one segment
+per mbuf; and a driver attaching to a function in configuration space alone, finding
+its capabilities and window, taking MSI-X, and its deferred hook running only after
+attaching. It runs natively as the `OpenBSD layer` Meson
 test, and in the system as `OpenBsdLayerTest`, which the suite's `useOpenBsdLayer`
 launches.
 
@@ -296,6 +325,39 @@ than `wpa_supplicant.conf` on a single-user machine, and it is a known weakness 
 fix with a secret store before the system has more than one user, not a design to
 keep.
 
+### The iwm driver
+
+`Iwm` ([iwm/iwm.cpp](wireless/iwm/iwm.cpp)) binds `pci:8086:2526`, the 9260. It
+maps the function's configuration space and registers, has the Device Manager allocate
+its message interrupt and programs it, MSI-X where the function has it, and attaches
+OpenBSD's `if_iwm.c`, built unmodified, with `bsd_pci_attach`. Attaching runs on the
+layer's control thread, since iwm loads its firmware and reads the card's address there,
+sleeping until the firmware answers. The interface it attached is then served through
+[`Radio`](#a-radio-on-both-classes), as the simulator's station is; a card whose
+address could not be read is declined.
+
+- **Interrupts** run on a thread of the driver's own, waiting on a port bound to the
+  interrupt, never on the executor or a layer thread: the layer's threads sleep in
+  firmware commands until the handler wakes them. The interrupt is acknowledged before
+  iwm's handler runs. iwm masks the function's interrupts as it starts and unmasks them
+  as it finishes, so a message after that is a new one, which an acknowledgment after
+  the handler could consume, leaving the function masked for good.
+- **Memory** for the device is [dma.cpp](wireless/dma.cpp), installed as the layer's
+  DMA allocator before `bsd_init`: physically contiguous memory below 2^36, since iwm
+  addresses descriptors with 36 bits, taken with the `contiguous-memory` right. Up to
+  64 KiB an allocation rounds up to a power of two, which keeps it aligned to its size
+  on the bus, and is carved from 512 KiB chunks and reused through free lists; larger
+  ones get blocks of their own, returned when freed.
+- **Firmware** is linux-firmware's `iwlwifi-9260-th-b0-jf-b0-46.ucode`, installed at
+  `/Desktop/Firmware/iwlwifi` (see [firmware/README.md](../firmware/README.md)); iwm asks
+  for it by OpenBSD's name for the same file, `iwm-9260-46`.
+- **Failure reasons.** `if_iwm.c` is compiled with `ieee80211_inputm` renamed to
+  `bsd_wlan_inputm`, which passes each frame through `bsd_wlan_observe` before net80211,
+  as the simulator does by hand.
+
+Power states (`iwm_activate`) are not connected to the [Power service](../services/power.md)
+yet; that is step 7.
+
 ## Testing under QEMU
 
 QEMU has no Wi-Fi device, the Mac cannot pass the laptop's PCIe card through, and a
@@ -446,12 +508,8 @@ decisions later phases build on:
 
 ### 4. iwm on the laptop
 
-Vendor the firmware into `firmware/iwlwifi` from linux-firmware at the tag the
-amdgpu files came from, with its license, after checking it matches what Linux
-loaded: Arch installs it compressed, as `iwlwifi-9260-th-b0-jf-b0-46.ucode.zst`
-with SHA-256 `f9b5b723…e679be`. Add `bus_space`, `bus_dma`, the PCI calls and
-`loadfirmware` to the layer. The driver, `Iwm`, binds `pci:8086:2526`. Each step is a
-laptop run:
+The firmware, the layer's bus pieces and [the driver](#the-iwm-driver) are built. Each
+step is a laptop run, and none has run yet:
 
 1. Bind, reset and read the NVM: the logged address is `8c:8d:28:xx:xx:xx`.
 2. Load the firmware and receive its alive notification.
