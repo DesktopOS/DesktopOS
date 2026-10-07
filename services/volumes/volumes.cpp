@@ -175,10 +175,9 @@ uint32_t checksum(const uint8_t *from, size_t size) {
 }
 
 // One block device, held open for the life of the process: the volumes carved from it forward to
-// it, so its channel and client outlive discovery.
+// it, so its client, which owns its channel, outlives discovery.
 struct Disk {
   std::string name;
-  base::Channel channel;
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Block::Client> block;
   uint32_t blockSize = 0;
@@ -327,9 +326,9 @@ private:
 
 class Registry : public rpc::VolumeRegistry::Service {
 public:
-  Registry(base::Executor &executor, ChannelHandle registry)
+  Registry(base::Executor &executor, base::Channel registry)
       : executor_(executor),
-        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -351,7 +350,7 @@ public:
     }
 
     devicesTransport_ = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.service.release(), rpc::DeviceRegistry::kInterfaceId);
+        executor_, opened.handles.service.take(), rpc::DeviceRegistry::kInterfaceId);
     devices_ = std::make_unique<rpc::DeviceRegistry::Client>(*devicesTransport_);
     devicesTransport_->start();
 
@@ -582,8 +581,7 @@ private:
 
     auto disk = std::make_unique<Disk>();
     disk->name = name;
-    disk->channel = device.handles.device.take();
-    disk->transport = std::make_unique<base::rpc::Client>(executor_, disk->channel.handle(),
+    disk->transport = std::make_unique<base::rpc::Client>(executor_, device.handles.device.take(),
                                                           rpc::Block::kInterfaceId);
     disk->block = std::make_unique<rpc::Block::Client>(*disk->transport);
     disk->transport->start();
@@ -687,7 +685,6 @@ private:
 
     disk.block.reset();
     disk.transport.reset();
-    disk.channel = {};
     if (changed) {
       membershipChanged();
     }
@@ -905,7 +902,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   auto registryChannel = desktop::base::connectRegistry();
-  desktop::volumes::Registry registry(executor, registryChannel.handle());
+  desktop::volumes::Registry registry(executor, std::move(registryChannel));
 
   try {
     // Read the tables first, then serve, on the one executor, as the Device Manager enumerates

@@ -62,7 +62,6 @@ struct desktop_gpu {
   // The driver's own call, whose end stops the executor. Used only by the driving thread.
   Completion *driverCall = nullptr;
 
-  std::unique_ptr<desktop::base::Channel> channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Gpu::Client> client;
   std::string device;
@@ -80,7 +79,6 @@ struct desktop_gpu {
 
 struct desktop_gpu_context {
   desktop_gpu *gpu = nullptr;
-  std::unique_ptr<desktop::base::Channel> channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::GpuContext::Client> client;
 
@@ -94,7 +92,6 @@ struct desktop_gpu_resource {
   desktop_gpu *gpu = nullptr;
   // The context that made it, or null for an import.
   desktop_gpu_context *context = nullptr;
-  std::unique_ptr<desktop::base::Channel> channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::GpuResource::Client> client;
   desktop::base::Pageset pages;
@@ -142,8 +139,7 @@ constexpr uint32_t kAnyProtocol = UINT32_MAX;
 // Otherwise closes it, leaving `gpu` without a channel.
 desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channel,
                                  uint32_t protocol) {
-  gpu.channel = std::make_unique<desktop::base::Channel>(std::move(channel));
-  gpu.transport = std::make_unique<desktop::base::rpc::Client>(gpu.executor, gpu.channel->handle(),
+  gpu.transport = std::make_unique<desktop::base::rpc::Client>(gpu.executor, std::move(channel),
                                                                desktop::rpc::Gpu::kInterfaceId);
   gpu.client = std::make_unique<desktop::rpc::Gpu::Client>(*gpu.transport);
   gpu.transport->start();
@@ -170,7 +166,6 @@ desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channe
   gpu.transport->stop();
   gpu.client.reset();
   gpu.transport.reset();
-  gpu.channel.reset();
   co_return false;
 }
 
@@ -192,7 +187,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
   }
 
   desktop::base::Channel devicesChannel = devices.handles.service.take();
-  desktop::base::rpc::Client devicesTransport(gpu.executor, devicesChannel.handle(),
+  desktop::base::rpc::Client devicesTransport(gpu.executor, std::move(devicesChannel),
                                               desktop::rpc::DeviceRegistry::kInterfaceId);
   desktop::rpc::DeviceRegistry::Client deviceRegistry(devicesTransport);
   devicesTransport.start();
@@ -222,7 +217,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
     auto display = co_await openDisplay.send();
     if (display.ok()) {
       desktop::base::Channel displayChannel = display.handles.device.take();
-      desktop::base::rpc::Client displayTransport(gpu.executor, displayChannel.handle(),
+      desktop::base::rpc::Client displayTransport(gpu.executor, std::move(displayChannel),
                                                   desktop::rpc::Display::kInterfaceId);
       desktop::rpc::Display::Client displayClient(displayTransport);
       displayTransport.start();
@@ -266,9 +261,8 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
       done.signal();
       co_return;
     }
-    context->channel = std::make_unique<desktop::base::Channel>(created.handles.context.take());
     context->transport = std::make_unique<desktop::base::rpc::Client>(
-        gpu.executor, context->channel->handle(), desktop::rpc::GpuContext::kInterfaceId);
+        gpu.executor, created.handles.context.take(), desktop::rpc::GpuContext::kInterfaceId);
     context->client = std::make_unique<desktop::rpc::GpuContext::Client>(*context->transport);
     context->transport->start();
     result = context.release();
@@ -314,12 +308,11 @@ desktop::base::Task submit(desktop_gpu_context &context, const void *command, si
 // Takes `channel` as a GpuResource driven through `context`'s GPU, reading its size and command ID.
 // Null, with the channel closed, if it does not answer.
 desktop::base::Async<desktop_gpu_resource *> adoptResource(desktop_gpu &gpu,
-                                                           desktop::ChannelHandle channel) {
+                                                           desktop::base::Channel channel) {
   auto resource = std::make_unique<desktop_gpu_resource>();
   resource->gpu = &gpu;
-  resource->channel = std::make_unique<desktop::base::Channel>(desktop::base::ChannelRef(channel));
   resource->transport = std::make_unique<desktop::base::rpc::Client>(
-      gpu.executor, resource->channel->handle(), desktop::rpc::GpuResource::kInterfaceId);
+      gpu.executor, std::move(channel), desktop::rpc::GpuResource::kInterfaceId);
   resource->client = std::make_unique<desktop::rpc::GpuResource::Client>(*resource->transport);
   resource->transport->start();
 
@@ -356,7 +349,7 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     co_return;
   }
 
-  result = co_await adoptResource(*context.gpu, created.handles.resource.release());
+  result = co_await adoptResource(*context.gpu, created.handles.resource.take());
   if (result) {
     result->context = &context;
   }
@@ -365,7 +358,7 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
 
 desktop::base::Task importResource(desktop_gpu &gpu, desktop::ChannelHandle channel,
                                    desktop_gpu_resource *&result, Completion &done) {
-  result = co_await adoptResource(gpu, channel);
+  result = co_await adoptResource(gpu, desktop::base::Channel(channel));
   if (result) {
     result->imported = true;
   }

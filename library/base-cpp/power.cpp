@@ -25,10 +25,10 @@
 namespace desktop::power {
 namespace {
 
-base::Task reachService(base::Executor &executor, ChannelHandle &found) {
+base::Task reachService(base::Executor &executor, base::Channel &found) {
   auto opened = co_await base::openService(executor, "power");
   if (opened.ok()) {
-    found = opened.handles.service.release();
+    found = opened.handles.service.take();
   } else {
     base::logError("Could not reach the power service: %ld.", static_cast<long>(opened.status()));
   }
@@ -105,14 +105,15 @@ public:
       return nullptr;
     }
 
-    ChannelHandle found;
+    base::Channel found;
     executor_.spawn(reachService(executor_, found));
     executor_.run();
-    if (!found.isValid()) {
+    if (!found.valid()) {
       return nullptr;
     }
 
-    transport_ = std::make_unique<base::rpc::Client>(executor_, found, rpc::Power::kInterfaceId);
+    transport_ =
+        std::make_unique<base::rpc::Client>(executor_, std::move(found), rpc::Power::kInterfaceId);
     transport_->start();
     power_ = std::make_unique<rpc::Power::Client>(*transport_);
     return power_.get();

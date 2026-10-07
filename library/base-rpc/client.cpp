@@ -14,8 +14,11 @@ namespace desktop::base::rpc {
 Client::~Client() {
   stop();
 
-  // Last, so anything stop() woke was woken while the client still existed. The reader checks this
-  // when it next wakes.
+  // After stop(), so anything it woke was woken while the client still existed. The reader checks
+  // this when it next wakes.
+  //
+  // Before the channel closes as a member afterwards: closing cancels the reader's binding with
+  // kCanceled, which wakes a reader suspended on the channel to find this false, as for Server.
   *alive_ = false;
 }
 
@@ -106,7 +109,7 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
 
   SystemCallError status;
   try {
-    status = send(channel_, header, request, handles, handleCount);
+    status = send(channel_.handle(), header, request, handles, handleCount);
   } catch (...) {
     release(pending);
     throw;
@@ -132,7 +135,7 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
   header.kind = MessageKind::kOneWay;
   header.flags = MessageFlags::kNone;
 
-  return send(channel_, header, request, handles, handleCount);
+  return send(channel_.handle(), header, request, handles, handleCount);
 }
 
 // `alive` is a parameter rather than read from the client here, since parameters are copied
@@ -145,14 +148,15 @@ Task Client::reader(std::shared_ptr<bool> alive) {
 
   while (running_) {
     Message message;
-    auto status = message.receive(channel_);
+    auto status = message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
       // A channel is a counting source, so this binding repeats and the wait can be made again.
-      co_await Awaitable(executor_, channel_);
+      co_await Awaitable(executor_, channel_.handle());
 
       // Everything below touches the client, and this is the only point where it can have been
-      // destroyed while this frame was suspended.
+      // destroyed while this frame was suspended. Destroying it closes the channel, which cancels
+      // this wait, so a destroyed client's reader reaches this check once its executor next runs.
       if (!*alive) {
         co_return;
       }

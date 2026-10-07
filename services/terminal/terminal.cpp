@@ -54,7 +54,6 @@ using desktop::terminal::Screen;
 // what makes redirection possible when a process is given a different one.
 class StreamService : public desktop::rpc::Stream::Service {
   struct ForegroundConnection {
-    desktop::base::Channel channel;
     std::unique_ptr<desktop::base::rpc::Client> transport;
     std::unique_ptr<desktop::rpc::TerminalForeground::Client> client;
   };
@@ -156,9 +155,8 @@ public:
     }
 
     foreground_ = std::make_unique<ForegroundConnection>();
-    foreground_->channel = std::move(channel);
     foreground_->transport = std::make_unique<desktop::base::rpc::Client>(
-        executor_, foreground_->channel.handle(), desktop::rpc::TerminalForeground::kInterfaceId);
+        executor_, std::move(channel), desktop::rpc::TerminalForeground::kInterfaceId);
     foreground_->client =
         std::make_unique<desktop::rpc::TerminalForeground::Client>(*foreground_->transport);
     foreground_->transport->start();
@@ -390,8 +388,7 @@ private:
   void clearForeground() {
     foregroundOwner_ = nullptr;
     if (foreground_) {
-      foreground_->transport->stop();
-      foreground_->channel.close();
+      foreground_->transport->close();
       retiredForegrounds_.push_back(std::move(foreground_));
     }
 
@@ -573,7 +570,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
     co_return;
   }
   base::Channel channel = opened.handles.service.take();
-  base::rpc::Client transport(executor, channel.handle(), rpc::Loader::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(channel), rpc::Loader::kInterfaceId);
   rpc::Loader::Client loader(transport);
   transport.start();
   auto request = loader.launchRequest();

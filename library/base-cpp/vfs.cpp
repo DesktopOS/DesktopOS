@@ -117,7 +117,6 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
   // stopped.
   std::vector<std::unique_ptr<base::rpc::Client>> walked;
   std::vector<std::unique_ptr<rpc::Directory::Client>> clients;
-  std::vector<ChannelHandle> passed;
 
   auto *at = &from;
   unsigned follows = 0;
@@ -135,7 +134,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       auto file = co_await request.send();
       if (file.ok()) {
         opened.status = SystemCallError::kSuccess;
-        opened.file = file.handles.file.release();
+        opened.file = file.handles.file.take();
         if (auto changed = file.results().getDevice()) {
           opened.device = changed;
         }
@@ -148,7 +147,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       auto directory = co_await directoryRequest.send();
       if (directory.ok()) {
         opened.status = SystemCallError::kSuccess;
-        opened.directory = directory.handles.directory.release();
+        opened.directory = directory.handles.directory.take();
         if (auto changed = directory.results().getDevice()) {
           opened.device = changed;
         }
@@ -225,13 +224,12 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       opened.device = changed;
     }
 
-    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.handle(),
+    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.take(),
                                                          rpc::Directory::kInterfaceId);
     transport->start();
 
     // Kept alive, since `at` refers to it for the rest of the walk.
     walked.push_back(std::move(transport));
-    passed.push_back(step.handles.directory.release());
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
     at = clients.back().get();
     ++index;
@@ -239,11 +237,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
 
   // Close every intermediate directory, so a walk costs one handle rather than one per component.
   for (auto &transport : walked) {
-    transport->stop();
-  }
-
-  for (auto channel : passed) {
-    base::handleClose(channel);
+    transport->close();
   }
 
   co_return opened;
@@ -271,7 +265,6 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
 
   std::vector<std::unique_ptr<base::rpc::Client>> walked;
   std::vector<std::unique_ptr<rpc::Directory::Client>> clients;
-  std::vector<ChannelHandle> passed;
 
   auto *at = &from;
   unsigned follows = 0;
@@ -319,16 +312,15 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
     // they do get clients.
     if (index + 1 == names.size()) {
       parent.status = SystemCallError::kSuccess;
-      parent.directory = step.handles.directory.release();
+      parent.directory = step.handles.directory.take();
       break;
     }
 
-    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.handle(),
+    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.take(),
                                                          rpc::Directory::kInterfaceId);
     transport->start();
 
     walked.push_back(std::move(transport));
-    passed.push_back(step.handles.directory.release());
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
     at = clients.back().get();
     ++index;
@@ -336,11 +328,7 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
 
   // Close every directory passed through, as openPath does.
   for (auto &transport : walked) {
-    transport->stop();
-  }
-
-  for (auto channel : passed) {
-    base::handleClose(channel);
+    transport->close();
   }
 
   co_return parent;
@@ -359,8 +347,8 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::Directory::Client> owned;
     auto *at = &from;
-    if (parent.directory.isValid()) {
-      transport = std::make_unique<base::rpc::Client>(executor, parent.directory,
+    if (parent.directory.valid()) {
+      transport = std::make_unique<base::rpc::Client>(executor, std::move(parent.directory),
                                                       rpc::Directory::kInterfaceId);
       transport->start();
       owned = std::make_unique<rpc::Directory::Client>(*transport);
@@ -371,20 +359,19 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     request.setName(parent.name.c_str());
     auto linked = co_await request.send();
     if (!linked.ok()) {
+      // Not a link, so the parent stands, and its directory goes back to the caller.
       if (transport) {
-        transport->stop();
+        parent.directory = transport->take();
       }
       co_return parent;
     }
 
     auto target = std::string(linked.results().getTarget().cStr());
     if (transport) {
-      transport->stop();
-      base::handleClose(parent.directory);
+      transport->close();
     }
 
     if ((follows + 1 == kMaximumFollows) || target.empty()) {
-      parent.directory = {};
       parent.status = SystemCallError::kTooManyLinks;
       co_return parent;
     }
@@ -399,7 +386,6 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     // independent of the temporary clients above.
     std::vector<std::string> names;
     if (!components(current, names) || names.empty()) {
-      parent.directory = {};
       parent.status = SystemCallError::kInvalid;
       co_return parent;
     }

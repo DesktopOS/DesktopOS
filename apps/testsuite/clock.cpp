@@ -193,11 +193,11 @@ void fixture(Checks &checks, const std::string &good, const std::string &refusin
     auto testService = co_await base::openService(executor, "testservice");
     if (checks.check(network.ok() && testService.ok(), "a service could not be opened")) {
       base::Channel networkChannel = network.handles.service.take();
-      base::rpc::Client networkTransport(executor, networkChannel.handle(),
+      base::rpc::Client networkTransport(executor, std::move(networkChannel),
                                          rpc::Network::kInterfaceId);
       rpc::Network::Client networkClient(networkTransport);
       base::Channel testChannel = testService.handles.service.take();
-      base::rpc::Client testTransport(executor, testChannel.handle(),
+      base::rpc::Client testTransport(executor, std::move(testChannel),
                                       rpc::TestService::kInterfaceId);
       rpc::TestService::Client testClient(testTransport);
       networkTransport.start();

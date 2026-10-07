@@ -1888,7 +1888,7 @@ public:
         }
       }
 
-      desktop::base::rpc::Client transport(executor_, told.handle(),
+      desktop::base::rpc::Client transport(executor_, std::move(told),
                                            desktop::rpc::DeviceManager::kInterfaceId);
       desktop::rpc::DeviceManager::Client manager(transport);
       transport.start();

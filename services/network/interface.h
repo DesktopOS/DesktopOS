@@ -148,7 +148,6 @@ private:
   bool described_ = false;
   bool disabled_ = false;
   bool forgotten_ = false;
-  base::Channel channel_;
   base::rpc::Client transport_;
   rpc::Ethernet::Client device_;
 

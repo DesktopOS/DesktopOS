@@ -54,10 +54,10 @@ Lifecycle lifecycleOf(::ProcessInfo::Lifecycle state) {
   return Lifecycle::kExited;
 }
 
-base::Task reachService(base::Executor &executor, ChannelHandle &found) {
+base::Task reachService(base::Executor &executor, base::Channel &found) {
   auto opened = co_await base::openService(executor, "stats");
   if (opened.ok()) {
-    found = opened.handles.service.release();
+    found = opened.handles.service.take();
   } else {
     base::logError("Could not reach the statistics service: %ld.",
                    static_cast<long>(opened.status()));
@@ -417,14 +417,15 @@ public:
       return nullptr;
     }
 
-    ChannelHandle found;
+    base::Channel found;
     executor_.spawn(reachService(executor_, found));
     executor_.run();
-    if (!found.isValid()) {
+    if (!found.valid()) {
       return nullptr;
     }
 
-    transport_ = std::make_unique<base::rpc::Client>(executor_, found, rpc::Stats::kInterfaceId);
+    transport_ =
+        std::make_unique<base::rpc::Client>(executor_, std::move(found), rpc::Stats::kInterfaceId);
     transport_->start();
     stats_ = std::make_unique<rpc::Stats::Client>(*transport_);
     return stats_.get();

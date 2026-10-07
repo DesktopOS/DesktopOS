@@ -298,9 +298,9 @@ private:
 
 class Namespace : public rpc::Vfs::Service {
 public:
-  Namespace(base::Executor &executor, ChannelHandle registry)
+  Namespace(base::Executor &executor, base::Channel registry)
       : executor_(executor),
-        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -309,9 +309,9 @@ public:
 
   // Mounts a source again and returns a fresh root. Sending a handle transfers it, so the held one
   // cannot be handed out; the file system service's caching makes remounting cheap.
-  base::Async<ChannelHandle> remount(const std::string &source, size_t format, bool readOnly) {
+  base::Async<base::Channel> remount(const std::string &source, size_t format, bool readOnly) {
     if (format >= formats_.size()) {
-      co_return ChannelHandle();
+      co_return base::Channel();
     }
 
     auto request = formats_[format]->client->mountRequest();
@@ -322,10 +322,10 @@ public:
     if (!mounted.ok()) {
       desktop::base::logError("Mounting %s again failed with %ld.", source.c_str(),
                               static_cast<long>(mounted.status()));
-      co_return ChannelHandle();
+      co_return base::Channel();
     }
 
-    co_return mounted.handles.root.release();
+    co_return mounted.handles.root.take();
   }
 
   // Builds the tree before anyone can request it.
@@ -814,11 +814,11 @@ private:
   // returning false leaves the link unpublished rather than dangling.
   base::Async<bool> ensureHome(const std::string &source, size_t format) {
     auto root = co_await remount(source, format, false);
-    if (!root.isValid()) {
+    if (!root.valid()) {
       co_return false;
     }
 
-    base::rpc::Client transport(executor_, root, rpc::Directory::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(root), rpc::Directory::kInterfaceId);
     rpc::Directory::Client directory(transport);
     transport.start();
 
@@ -827,8 +827,7 @@ private:
     request.setDirectory(true);
 
     auto made = co_await request.send();
-    transport.stop();
-    base::handleClose(root);
+    transport.close();
 
     if (!made.ok() && (made.status() != SystemCallError::kExists)) {
       desktop::base::logError("Making %s on %s failed with %ld.", kHomeDirectory, source.c_str(),
@@ -840,7 +839,7 @@ private:
   }
 
   // A ServiceRegistry open, awaited.
-  base::Async<ChannelHandle> open(const char *name) {
+  base::Async<base::Channel> open(const char *name) {
     auto request = registry_.openRequest();
     request.setName(name);
 
@@ -848,10 +847,10 @@ private:
     if (!opened.ok()) {
       desktop::base::logError("The namespace could not reach \"%s\": %ld.", name,
                               static_cast<long>(opened.status()));
-      co_return ChannelHandle();
+      co_return base::Channel();
     }
 
-    co_return opened.handles.service.release();
+    co_return opened.handles.service.take();
   }
 
   // Every volume the partition layer found. An empty list cannot contain the configured system
@@ -860,12 +859,12 @@ private:
     std::vector<std::string> names;
 
     auto reached = co_await open("volumes");
-    if (!reached.isValid()) {
+    if (!reached.valid()) {
       co_return names;
     }
 
-    volumesTransport_ =
-        std::make_unique<base::rpc::Client>(executor_, reached, rpc::VolumeRegistry::kInterfaceId);
+    volumesTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(reached),
+                                                            rpc::VolumeRegistry::kInterfaceId);
     volumeRegistry_ = std::make_unique<rpc::VolumeRegistry::Client>(*volumesTransport_);
     volumesTransport_->start();
 
@@ -999,14 +998,14 @@ private:
 
     for (const auto &name : names_) {
       auto reached = co_await open(name.c_str());
-      if (!reached.isValid()) {
+      if (!reached.valid()) {
         continue;
       }
 
       auto format = std::make_unique<Format>();
       format->service = name;
-      format->transport =
-          std::make_unique<base::rpc::Client>(executor_, reached, rpc::FileSystem::kInterfaceId);
+      format->transport = std::make_unique<base::rpc::Client>(executor_, std::move(reached),
+                                                              rpc::FileSystem::kInterfaceId);
       format->client = std::make_unique<rpc::FileSystem::Client>(*format->transport);
       format->transport->start();
       formats_.push_back(std::move(format));
@@ -1162,12 +1161,12 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   // never retains a vector address across that await.
   auto selected = *point;
   auto root = co_await owner_.remount(selected.source, selected.format, selected.readOnly);
-  if (!root.isValid()) {
+  if (!root.valid()) {
     context.fail(SystemCallError::kUnexpected);
     co_return;
   }
 
-  context.handles.directory = base::Channel(root);
+  context.handles.directory = std::move(root);
   context.results().setDevice(selected.device);
   context.reply();
   co_return;
@@ -1230,7 +1229,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   auto registryChannel = desktop::base::connectRegistry();
-  desktop::vfs::Namespace tree(executor, registryChannel.handle());
+  desktop::vfs::Namespace tree(executor, std::move(registryChannel));
 
   try {
     // Assemble first, then serve, on the one executor, as every service below this one does. The

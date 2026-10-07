@@ -4558,7 +4558,7 @@ static int useRpc() {
   TestServiceImplementation service;
   desktop::rpc::TestService::Server server(executor, desktop::base::Channel(serverEnd), service);
 
-  desktop::base::rpc::Client transport(executor, clientEnd,
+  desktop::base::rpc::Client transport(executor, desktop::base::Channel(clientEnd),
                                        desktop::rpc::TestService::kInterfaceId);
   desktop::rpc::TestService::Client testService(transport);
 
@@ -4567,9 +4567,6 @@ static int useRpc() {
   executor.spawn(testServiceClient(executor, testService, failures));
 
   executor.run();
-
-  debugf("  closing the client's end: %ld.\n",
-         static_cast<long>(desktop::base::handleClose(clientEnd)));
 
   return failures;
 }
@@ -4615,7 +4612,7 @@ static int useRpcNonsense() {
 // makes this one conversation, which is what a registry request is.
 static desktop::base::Task openClient(desktop::base::Executor &executor,
                                       desktop::rpc::ServiceRegistry::Client &serviceRegistry,
-                                      const char *name, desktop::ChannelHandle &channel,
+                                      const char *name, desktop::base::Channel &channel,
                                       desktop::SystemCallError &status) {
   auto request = serviceRegistry.openRequest();
   request.setName(name);
@@ -4626,13 +4623,13 @@ static desktop::base::Task openClient(desktop::base::Executor &executor,
   if (response.ok()) {
     // ok() already means a handle arrived and is a channel. It outlives the reply, so it is taken
     // out of the response.
-    channel = response.handles.service.release();
+    channel = response.handles.service.take();
   }
 
   executor.stop();
 }
 
-static desktop::SystemCallError openService(const char *name, desktop::ChannelHandle &channel) {
+static desktop::SystemCallError openService(const char *name, desktop::base::Channel &channel) {
   auto registry = desktop::base::connectRegistry();
   if (!registry.valid()) {
     debugf("This process was created holding no channel, so there is nothing to ask.\n");
@@ -4645,7 +4642,7 @@ static desktop::SystemCallError openService(const char *name, desktop::ChannelHa
   }
 
   auto status = desktop::SystemCallError::kSuccess;
-  desktop::base::rpc::Client transport(executor, registry.handle(),
+  desktop::base::rpc::Client transport(executor, std::move(registry),
                                        desktop::rpc::ServiceRegistry::kInterfaceId);
   desktop::rpc::ServiceRegistry::Client serviceRegistry(transport);
 
@@ -4750,14 +4747,14 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 // Exercises the Loader's own interface, which this process reaches through the service registry it
 // was created with, where the Loader is one of the services available.
 static int useLoader() {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
   debugf("Asking the Loader for another program, on channel %llu:\n",
-         static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+         static_cast<unsigned long long>(static_cast<uint64_t>(channel.handle())));
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
@@ -4766,16 +4763,15 @@ static int useLoader() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
 
   transport.start();
   executor.spawn(loaderClient(executor, loader, failures));
   executor.run();
 
-  debugf("  closing the loader channel: %ld.\n",
-         static_cast<long>(desktop::base::handleClose(channel)));
-
+  transport.close();
   return failures;
 }
 
@@ -4907,7 +4903,7 @@ static desktop::base::Task endProgramsCaller(desktop::base::Executor &executor,
 static int refusesToEndPrograms() {
   debugf("Asking the Loader to stop every program:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -4919,14 +4915,15 @@ static int refusesToEndPrograms() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
   executor.spawn(endProgramsCaller(executor, loader, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -4955,7 +4952,7 @@ static bool measuring(std::string_view benchmark) {
 static int useRedirection() {
   debugf("Launching Hello with its output pointed back at this program:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -4973,7 +4970,8 @@ static int useRedirection() {
   desktop::rpc::Stream::Server server(executor, std::move(pair.first), captured);
   server.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -4982,7 +4980,7 @@ static int useRedirection() {
                                     desktop::ChannelHandle{}, code, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
 
   // Its output, which never reached the screen. Hello prints three lines and names itself in the
   // first, identifying the output as the child's.
@@ -5024,7 +5022,7 @@ static int useLogview() {
     return 1;
   }
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening loader for logview failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -5032,7 +5030,6 @@ static int useLogview() {
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::handleClose(channel);
     return 1;
   }
 
@@ -5041,7 +5038,8 @@ static int useLogview() {
   desktop::rpc::Stream::Server server(executor, std::move(pair.first), captured);
   server.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -5050,7 +5048,7 @@ static int useLogview() {
   executor.spawn(redirectedLauncher(executor, loader, "logview", pair.second.release(),
                                     desktop::ChannelHandle{}, code, failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   if (code != 0) {
     debugf("  logview exited with %ld.\n", code);
@@ -5141,7 +5139,7 @@ static int useVulkan() {
   debugf("Running vkinfo, %s:\n",
          accelerated ? "expecting a Vulkan device" : "expecting no Vulkan device");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -5162,7 +5160,8 @@ static int useVulkan() {
   outputServer.start();
   errorServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -5171,7 +5170,7 @@ static int useVulkan() {
                                     errors.second.release(), code, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
 
   // 0 is a completed submission, 2 is no device, and anything else is a failure.
   constexpr long kNoDevice = 2;
@@ -5203,7 +5202,7 @@ static int useVulkan() {
 // Runs a program from the volume with its output captured, and checks it exits with `expected`.
 // What it printed is logged either way, as errors when it failed, so a headless console says why.
 static int runProgram(const char *program, long expected) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -5223,7 +5222,8 @@ static int runProgram(const char *program, long expected) {
   outputServer.start();
   errorServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -5231,7 +5231,7 @@ static int runProgram(const char *program, long expected) {
   executor.spawn(redirectedLauncher(executor, loader, program, output.second.release(),
                                     errors.second.release(), code, failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   failures += code != expected;
 
@@ -5421,7 +5421,7 @@ static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &execut
 static int useStreamHangup() {
   debugf("Taking a child's streams away while it is using them:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -5445,7 +5445,8 @@ static int useStreamHangup() {
   inputServer.start();
   outputServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -5453,8 +5454,7 @@ static int useStreamHangup() {
                                        output.second.release(), failures));
   executor.run();
 
-  transport.stop();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -5620,7 +5620,7 @@ static desktop::base::Task heldStreamReadLauncher(desktop::base::Executor &execu
 static int useHeldStreamRead() {
   debugf("Making descriptor calls while another thread waits to read a stream:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -5641,7 +5641,8 @@ static int useHeldStreamRead() {
   inputServer.start();
   outputServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -5653,7 +5654,7 @@ static int useHeldStreamRead() {
   inputServer.stop();
   outputServer.stop();
   executor.drain();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -5866,7 +5867,7 @@ static int useZsh() {
     return 1;
   }
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     return 1;
   }
@@ -5886,13 +5887,14 @@ static int useZsh() {
   inputServer.start();
   outputServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(
       zshLauncher(executor, loader, input.second.release(), output.second.release(), failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   const auto &text = captured.captured();
   const char *expected[] = {
@@ -5982,7 +5984,6 @@ static int useZsh() {
 // keyboard.
 class TerminalStream : public desktop::rpc::Stream::Service {
   struct ForegroundConnection {
-    desktop::base::Channel channel;
     std::unique_ptr<desktop::base::rpc::Client> transport;
     std::unique_ptr<desktop::rpc::TerminalForeground::Client> client;
   };
@@ -6086,9 +6087,8 @@ public:
     }
 
     foreground_ = std::make_unique<ForegroundConnection>();
-    foreground_->channel = std::move(channel);
     foreground_->transport = std::make_unique<desktop::base::rpc::Client>(
-        executor_, foreground_->channel.handle(), desktop::rpc::TerminalForeground::kInterfaceId);
+        executor_, std::move(channel), desktop::rpc::TerminalForeground::kInterfaceId);
     foreground_->client =
         std::make_unique<desktop::rpc::TerminalForeground::Client>(*foreground_->transport);
     foreground_->transport->start();
@@ -6141,8 +6141,7 @@ private:
   void clearForeground() {
     ++foregroundGeneration_;
     if (foreground_) {
-      foreground_->transport->stop();
-      foreground_->channel.close();
+      foreground_->transport->close();
       retiredForegrounds_.push_back(std::move(foreground_));
     }
     std::erase_if(retiredForegrounds_,
@@ -6211,7 +6210,7 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
 static int useZle() {
   debugf("Running zsh's line editor against a terminal of this program's own:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     return 1;
   }
@@ -6266,13 +6265,14 @@ static int useZle() {
   reading.start();
   writing.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(
       zleLauncher(executor, loader, in.second.release(), out.second.release(), failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   const auto &text = terminal.captured();
   if (!terminal.edits()) {
@@ -6426,7 +6426,7 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
 // One command from start to finish. A separate launch per command rather than one shell running
 // several, so this tests toybox and the Loader but not zsh.
 static std::string runToybox(const std::vector<std::string> &command, long &code, int &failures) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     ++failures;
     return {};
@@ -6435,7 +6435,6 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   desktop::base::Executor executor;
   if (!executor.valid()) {
     ++failures;
-    desktop::base::handleClose(channel);
     return {};
   }
 
@@ -6455,13 +6454,14 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   outServer.start();
   errorServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(toyboxLauncher(executor, loader, out.second.release(), error.second.release(),
                                 command, code, failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   return captured.captured();
 }
@@ -7909,7 +7909,7 @@ toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::
 
 static std::string runToyboxTerminal(const std::vector<std::string> &command, std::string typed,
                                      long &code, int &failures) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     ++failures;
     return {};
@@ -7918,7 +7918,6 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
   desktop::base::Executor executor;
   if (!executor.valid()) {
     ++failures;
-    desktop::base::handleClose(channel);
     return {};
   }
 
@@ -7930,13 +7929,14 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
   inputServer.start();
   outputServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
                                         output.second.release(), command, code, failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
   return terminal.captured();
 }
 
@@ -7947,7 +7947,7 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
 // it opens its controlling terminal to read is the same stream it prints to.
 static std::string runToyboxPiped(const std::vector<std::string> &command, std::string piped,
                                   std::string typed, long &code, int &failures) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     ++failures;
     return {};
@@ -7956,7 +7956,6 @@ static std::string runToyboxPiped(const std::vector<std::string> &command, std::
   desktop::base::Executor executor;
   if (!executor.valid()) {
     ++failures;
-    desktop::base::handleClose(channel);
     return {};
   }
 
@@ -7969,14 +7968,15 @@ static std::string runToyboxPiped(const std::vector<std::string> &command, std::
   inputServer.start();
   outputServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(toyboxTerminalLauncher(executor, loader, input.second.release(),
                                         output.second.release(), command, code, failures,
                                         &terminal));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
   return terminal.captured();
 }
 
@@ -8336,7 +8336,7 @@ static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
 static int useInputRedirection() {
   debugf("Launching cat with input and output pointed back at this program:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -8357,7 +8357,8 @@ static int useInputRedirection() {
   inputServer.start();
   outputServer.start();
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -8365,7 +8366,7 @@ static int useInputRedirection() {
   executor.spawn(
       stdinLauncher(executor, loader, input.second.release(), output.second.release(), failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   if (captured.captured() != kLine) {
     debugf("  cat returned %llu bytes instead of the expected %llu.\n",
@@ -9365,7 +9366,7 @@ static int measureWrites() {
 static int benchmarkLaunch() {
   constexpr int kRuns = 10;
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  the benchmark could not reach the Loader: %ld.\n", static_cast<long>(status));
     return 1;
@@ -9374,21 +9375,20 @@ static int benchmarkLaunch() {
   desktop::base::Executor executor;
   if (!executor.valid()) {
     debugf("  the benchmark has no executor.\n");
-    desktop::base::handleClose(channel);
     return 1;
   }
 
   int failures = 0;
   uint64_t durations[kRuns] = {};
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
 
   transport.start();
   executor.spawn(launchBenchmark(executor, loader, durations, kRuns, failures));
   executor.run();
-  transport.stop();
-  desktop::base::handleClose(channel);
+  transport.close();
 
   if (failures) {
     return failures;
@@ -9577,7 +9577,7 @@ static int useServices() {
 
   int failures = 0;
   for (int turn = 1; turn <= 2; ++turn) {
-    desktop::ChannelHandle channel;
+    desktop::base::Channel channel;
     if (auto status = openService("testservice", channel);
         status != desktop::SystemCallError::kSuccess) {
       debugf("  turn %d: opening \"testservice\" failed with %ld.\n", turn,
@@ -9586,14 +9586,14 @@ static int useServices() {
     }
 
     debugf("  turn %d: opened \"testservice\" and got channel %llu.\n", turn,
-           static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+           static_cast<unsigned long long>(static_cast<uint64_t>(channel.handle())));
 
     desktop::base::Executor executor;
     if (!executor.valid()) {
       return failures + 1;
     }
 
-    desktop::base::rpc::Client transport(executor, channel,
+    desktop::base::rpc::Client transport(executor, std::move(channel),
                                          desktop::rpc::TestService::kInterfaceId);
     desktop::rpc::TestService::Client testService(transport);
 
@@ -9601,12 +9601,12 @@ static int useServices() {
     executor.spawn(testServiceCaller(executor, testService, turn, failures));
     executor.run();
 
-    desktop::base::handleClose(channel);
+    transport.close();
   }
 
   // A name no manifest declares. The registry must answer that it does not know the name, rather
   // than stopping or starting something that fails later.
-  desktop::ChannelHandle nothing;
+  desktop::base::Channel nothing;
   auto status = openService("nothing", nothing);
   debugf("  opening a name nothing declares answered %ld.\n", static_cast<long>(status));
 
@@ -9637,7 +9637,9 @@ static int useRegistryChannels() {
       return 1;
     }
 
-    desktop::base::rpc::Client transport(executor, desktop::base::bootstrapChannel(),
+    // Lent to the client and taken back below: the process keeps using its bootstrap channel.
+    desktop::base::rpc::Client transport(executor,
+                                         desktop::base::Channel(desktop::base::bootstrapChannel()),
                                          desktop::rpc::ServiceRegistry::kInterfaceId);
     desktop::rpc::ServiceRegistry::Client registry(transport);
     transport.start();
@@ -9656,7 +9658,7 @@ static int useRegistryChannels() {
       executor.stop();
     }(executor, registry, status));
     executor.run();
-    transport.stop();
+    (void)transport.take().release();
     executor.drain();
 
     debugf("  opening on the bootstrap channel answered %ld.\n", static_cast<long>(status));
@@ -9713,7 +9715,7 @@ static int useRegistryChannels() {
   // Each channel answers its own interface. A channel to anything else would drop the call.
   auto namespaceAnswered = desktop::SystemCallError::kCanceled;
   {
-    desktop::base::rpc::Client transport(second, namespaceChannel.handle(),
+    desktop::base::rpc::Client transport(second, std::move(namespaceChannel),
                                          desktop::rpc::Vfs::kInterfaceId);
     desktop::rpc::Vfs::Client vfs(transport);
     transport.start();
@@ -9733,7 +9735,7 @@ static int useRegistryChannels() {
 
   auto loaderAnswered = desktop::SystemCallError::kCanceled;
   {
-    desktop::base::rpc::Client transport(first, loaderChannel.handle(),
+    desktop::base::rpc::Client transport(first, std::move(loaderChannel),
                                          desktop::rpc::Loader::kInterfaceId);
     desktop::rpc::Loader::Client loader(transport);
     transport.start();
@@ -9834,7 +9836,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
              static_cast<long>(entropyDevice.status()));
       ++failures;
     } else {
-      desktop::base::rpc::Client entropyTransport(executor, entropyDevice.handles.device.handle(),
+      desktop::base::rpc::Client entropyTransport(executor, entropyDevice.handles.device.take(),
                                                   desktop::rpc::Entropy::kInterfaceId);
       desktop::rpc::Entropy::Client entropy(entropyTransport);
       entropyTransport.start();
@@ -9864,8 +9866,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         ++failures;
       }
 
-      entropyTransport.stop();
-      desktop::base::handleClose(entropyDevice.handles.device.release());
+      entropyTransport.close();
     }
   }
 
@@ -9913,7 +9914,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         continue;
       }
 
-      desktop::base::rpc::Client blockTransport(executor, blockDevice.handles.device.handle(),
+      desktop::base::rpc::Client blockTransport(executor, blockDevice.handles.device.take(),
                                                 desktop::rpc::Block::kInterfaceId);
       desktop::rpc::Block::Client disk(blockTransport);
       blockTransport.start();
@@ -9923,8 +9924,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         debugf("  asking %s about itself failed with %ld.\n", name.cStr(),
                static_cast<long>(described.status()));
         ++failures;
-        blockTransport.stop();
-        desktop::base::handleClose(blockDevice.handles.device.release());
+        blockTransport.close();
         continue;
       }
 
@@ -9933,8 +9933,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
              described.results().getBlockSize(),
              described.results().getReadOnly() ? ", read only" : "");
 
-      blockTransport.stop();
-      desktop::base::handleClose(blockDevice.handles.device.release());
+      blockTransport.close();
     }
   }
 
@@ -9994,7 +9993,7 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
       continue;
     }
 
-    desktop::base::rpc::Client blockTransport(executor, opened.handles.device.handle(),
+    desktop::base::rpc::Client blockTransport(executor, opened.handles.device.take(),
                                               desktop::rpc::Block::kInterfaceId);
     desktop::rpc::Block::Client disk(blockTransport);
     blockTransport.start();
@@ -10008,8 +10007,7 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
       ++failures;
     }
 
-    blockTransport.stop();
-    desktop::base::handleClose(opened.handles.device.release());
+    blockTransport.close();
   }
 
   executor.stop();
@@ -10019,7 +10017,7 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
 static int usePreparedDevices() {
   debugf("Reading every disk after preparing the devices for a stop:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -10031,7 +10029,7 @@ static int usePreparedDevices() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel,
+  desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::DeviceRegistry::kInterfaceId);
   desktop::rpc::DeviceRegistry::Client devices(transport);
 
@@ -10039,14 +10037,14 @@ static int usePreparedDevices() {
   executor.spawn(preparedDevicesCaller(executor, devices, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
 static int useDevices() {
   debugf("Asking what the device manager bound:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -10058,7 +10056,7 @@ static int useDevices() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel,
+  desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::DeviceRegistry::kInterfaceId);
   desktop::rpc::DeviceRegistry::Client devices(transport);
 
@@ -10066,7 +10064,7 @@ static int useDevices() {
   executor.spawn(deviceRegistryCaller(executor, devices, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -10074,7 +10072,7 @@ static int useDevices() {
 // its interface.
 static desktop::base::Task openDevice(desktop::base::Executor &executor,
                                       desktop::rpc::DeviceRegistry::Client &devices,
-                                      const char *name, desktop::ChannelHandle &channel,
+                                      const char *name, desktop::base::Channel &channel,
                                       int &failures) {
   auto request = devices.openRequest();
   request.setName(name);
@@ -10087,7 +10085,7 @@ static desktop::base::Task openDevice(desktop::base::Executor &executor,
     co_return;
   }
 
-  channel = opened.handles.device.release();
+  channel = opened.handles.device.take();
   executor.stop();
 }
 
@@ -10177,14 +10175,14 @@ static int presentOnAmdGpu() {
     return 1;
   }
   int failures = 0;
-  desktop::ChannelHandle devices;
+  desktop::base::Channel devices;
   if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
-  desktop::ChannelHandle device;
+  desktop::base::Channel device;
   {
-    desktop::base::rpc::Client transport(executor, devices,
+    desktop::base::rpc::Client transport(executor, std::move(devices),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
@@ -10192,15 +10190,15 @@ static int presentOnAmdGpu() {
     executor.run();
     transport.stop();
   }
-  desktop::base::handleClose(devices);
-  if (!device.isValid()) {
+  if (!device.valid()) {
     return failures ? failures : 1;
   }
 
   uint32_t width = 0;
   uint32_t height = 0;
   {
-    desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+    desktop::base::rpc::Client transport(executor, std::move(device),
+                                         desktop::rpc::Display::kInterfaceId);
     desktop::rpc::Display::Client display(transport);
     transport.start();
     executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &display,
@@ -10215,7 +10213,6 @@ static int presentOnAmdGpu() {
     executor.run();
     transport.stop();
   }
-  desktop::base::handleClose(device);
   if (!width || !height) {
     debugf("  display/0 reported no mode.\n");
     return 1;
@@ -10483,7 +10480,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   }
 
   desktop::base::Channel window = made.handles.window.take();
-  desktop::base::rpc::Client transport(executor, window.handle(),
+  desktop::base::rpc::Client transport(executor, std::move(window),
                                        desktop::rpc::Window::kInterfaceId);
   desktop::rpc::Window::Client client(transport);
   transport.start();
@@ -10884,7 +10881,7 @@ static desktop::base::Async<bool> shellSmoke(desktop::base::Executor &executor,
 static int useShell() {
   debugf("Drawing the desktop bar and shell controls:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -10896,7 +10893,8 @@ static int useShell() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -10914,7 +10912,7 @@ static int useShell() {
   executor.run();
   transport.stop();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -10949,9 +10947,9 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
 
   desktop::base::Channel tiled{desktop::base::ChannelRef(tiledChannel)};
   desktop::base::Channel overlay{desktop::base::ChannelRef(overlayChannel)};
-  desktop::base::rpc::Client tiledTransport(executor, tiled.handle(),
+  desktop::base::rpc::Client tiledTransport(executor, std::move(tiled),
                                             desktop::rpc::Window::kInterfaceId);
-  desktop::base::rpc::Client overlayTransport(executor, overlay.handle(),
+  desktop::base::rpc::Client overlayTransport(executor, std::move(overlay),
                                               desktop::rpc::Window::kInterfaceId);
   desktop::rpc::Window::Client tiledClient(tiledTransport);
   desktop::rpc::Window::Client overlayClient(overlayTransport);
@@ -11051,16 +11049,16 @@ static int useWindows() {
   uint32_t displayHeight = 0;
 
   {
-    desktop::ChannelHandle devices;
+    desktop::base::Channel devices;
     if (auto status = openService("devices", devices);
         status != desktop::SystemCallError::kSuccess) {
       debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
       return 1;
     }
 
-    desktop::ChannelHandle device;
+    desktop::base::Channel device;
     {
-      desktop::base::rpc::Client transport(executor, devices,
+      desktop::base::rpc::Client transport(executor, std::move(devices),
                                            desktop::rpc::DeviceRegistry::kInterfaceId);
       desktop::rpc::DeviceRegistry::Client registry(transport);
       transport.start();
@@ -11069,14 +11067,13 @@ static int useWindows() {
       transport.stop();
     }
 
-    desktop::base::handleClose(devices);
-
-    if (!device.isValid()) {
+    if (!device.valid()) {
       debugf("  nothing answers to display/0, and the build gives both machines one.\n");
       return 1;
     }
 
-    desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+    desktop::base::rpc::Client transport(executor, std::move(device),
+                                         desktop::rpc::Display::kInterfaceId);
     desktop::rpc::Display::Client display(transport);
     transport.start();
     executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Display::Client &display,
@@ -11089,8 +11086,7 @@ static int useWindows() {
       executor.stop();
     }(executor, display, displayWidth, displayHeight));
     executor.run();
-    transport.stop();
-    desktop::base::handleClose(device);
+    transport.close();
   }
 
   if (!displayWidth || !displayHeight) {
@@ -11098,14 +11094,15 @@ static int useWindows() {
     return 1;
   }
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
   {
-    desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+    desktop::base::rpc::Client transport(executor, std::move(channel),
+                                         desktop::rpc::Compositor::kInterfaceId);
     desktop::rpc::Compositor::Client compositor(transport);
     transport.start();
     executor.spawn(windowCaller(executor, compositor, displayWidth, displayHeight, failures));
@@ -11115,10 +11112,8 @@ static int useWindows() {
     transport.stop();
   }
 
-  desktop::base::handleClose(channel);
-
   {
-    desktop::ChannelHandle overlays;
+    desktop::base::Channel overlays;
     if (auto status = openService("windows", overlays);
         status != desktop::SystemCallError::kSuccess) {
       debugf("  opening \"windows\" for the overlay case failed with %ld.\n",
@@ -11126,14 +11121,13 @@ static int useWindows() {
       return failures + 1;
     }
 
-    desktop::base::rpc::Client transport(executor, overlays,
+    desktop::base::rpc::Client transport(executor, std::move(overlays),
                                          desktop::rpc::Compositor::kInterfaceId);
     desktop::rpc::Compositor::Client compositor(transport);
     transport.start();
     executor.spawn(overlayCaller(executor, compositor, displayWidth, displayHeight, failures));
     executor.run();
-    transport.stop();
-    desktop::base::handleClose(overlays);
+    transport.close();
   }
 
   // A configure for the window's current generation stays pending, so a client cannot miss a change
@@ -11143,14 +11137,14 @@ static int useWindows() {
   // wakes its waiters, and what they touch must still exist when the executor next runs. This
   // function's locals do; a finished coroutine's do not.
   {
-    desktop::ChannelHandle watched;
+    desktop::base::Channel watched;
     if (auto status = openService("windows", watched);
         status != desktop::SystemCallError::kSuccess) {
       debugf("  opening \"windows\" a second time failed with %ld.\n", static_cast<long>(status));
       return failures + 1;
     }
 
-    desktop::base::rpc::Client compositorTransport(executor, watched,
+    desktop::base::rpc::Client compositorTransport(executor, std::move(watched),
                                                    desktop::rpc::Compositor::kInterfaceId);
     desktop::rpc::Compositor::Client compositor(compositorTransport);
     compositorTransport.start();
@@ -11160,13 +11154,12 @@ static int useWindows() {
     executor.run();
 
     if (!windowChannel.isValid()) {
-      compositorTransport.stop();
-      desktop::base::handleClose(watched);
+      compositorTransport.close();
       return failures + 1;
     }
 
     desktop::base::Channel window{desktop::base::ChannelRef(windowChannel)};
-    desktop::base::rpc::Client windowTransport(executor, window.handle(),
+    desktop::base::rpc::Client windowTransport(executor, std::move(window),
                                                desktop::rpc::Window::kInterfaceId);
     desktop::rpc::Window::Client client(windowTransport);
     windowTransport.start();
@@ -11522,10 +11515,8 @@ static int usePopups() {
     check(co_await parent.openPopup(replacement, {8, 8, 40, 22}, 100, 80),
           "owner replaces an existing popup");
     check(co_await waitFor(popup, Input::kClose), "replacement dismisses previous popup");
-    popup.stop();
     popup.close();
     check(co_await waitFor(replacement, Input::kFocused), "replacement takes focus");
-    replacement.stop();
     replacement.close();
     check(co_await waitFor(parent, Input::kFocused),
           "closing the focused popup restores owner focus");
@@ -11543,7 +11534,6 @@ static int usePopups() {
     check(co_await dialog.openPopup(popup, {8, 8, 100, 22}, 100, 74), "dialog owns a popup");
     check(co_await dialog.setSize(240, 80), "owner resizes while popup is open");
     check(co_await waitFor(popup, Input::kClose), "owner placement change dismisses its popup");
-    popup.stop();
     popup.close();
     check(co_await waitFor(dialog, Input::kFocused), "resized owner regains focus");
     check(co_await dialog.reconfigured(), "resized owner configuration arrives");
@@ -11560,7 +11550,6 @@ static int usePopups() {
           "a tooltip replaces its owner's previous tooltip");
     check(co_await waitFor(replacement, Input::kClose), "replaced tooltip receives closure");
     for (auto *tip : {&popup, &replacement, &refused}) {
-      tip->stop();
       tip->close();
     }
     // The popup host owns rendering/input coroutines separately from the parent's loop.
@@ -11813,14 +11802,15 @@ static int useWorkspaces() {
   if (!executor.valid()) {
     return 1;
   }
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
   desktop::rpc::Compositor::Client compositor(transport);
   transport.start();
   desktop::window::Window window(executor);
@@ -11970,7 +11960,7 @@ static int useWorkspaces() {
   executor.drain();
   other.close();
   window.close();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -11986,7 +11976,7 @@ static int keepWorkspaces() {
   if (!executor.valid()) {
     return 1;
   }
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -11997,7 +11987,8 @@ static int keepWorkspaces() {
     debugf("  %s\n", what);
     ++failures;
   };
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
   desktop::rpc::Compositor::Client compositor(transport);
   transport.start();
   desktop::window::Window window(executor);
@@ -12101,7 +12092,7 @@ static int keepWorkspaces() {
 
   transport.stop();
   executor.drain();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -12218,12 +12209,13 @@ static int measureComposition() {
   if (!executor.valid()) {
     return 1;
   }
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("windows", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"windows\" failed with %ld.\n", static_cast<long>(status));
     return 1;
   }
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Compositor::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Compositor::kInterfaceId);
   desktop::rpc::Compositor::Client compositor(transport);
   transport.start();
 
@@ -12284,8 +12276,7 @@ static int measureComposition() {
   executor.run();
   if (!opened) {
     debugf("  the window library could not open a window.\n");
-    transport.stop();
-    desktop::base::handleClose(channel);
+    transport.close();
     return 1;
   }
 
@@ -12519,8 +12510,7 @@ static int measureComposition() {
   window.stop();
   executor.drain();
   window.close();
-  transport.stop();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -12720,7 +12710,7 @@ static int readHidReports() {
 static int usePointer() {
   debugf("Asking the pointer what it is:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -12733,10 +12723,10 @@ static int usePointer() {
 
   int failures = 0;
   bool relative = false;
-  desktop::ChannelHandle device;
+  desktop::base::Channel device;
 
   {
-    desktop::base::rpc::Client transport(executor, channel,
+    desktop::base::rpc::Client transport(executor, std::move(channel),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client devices(transport);
     transport.start();
@@ -12762,27 +12752,26 @@ static int usePointer() {
     transport.stop();
   }
 
-  desktop::base::handleClose(channel);
-
-  if (!device.isValid()) {
+  if (!device.valid()) {
     debugf("  nothing answers to pointer/0, and the build gives both machines one.\n");
     return 1;
   }
 
-  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Pointer::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(device),
+                                       desktop::rpc::Pointer::kInterfaceId);
   desktop::rpc::Pointer::Client pointer(transport);
   transport.start();
   executor.spawn(pointerCaller(executor, pointer, failures, relative));
   executor.run();
 
-  desktop::base::handleClose(device);
+  transport.close();
   return failures;
 }
 
 static int useDisplay() {
   debugf("Drawing on the display:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"devices\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -12795,10 +12784,10 @@ static int useDisplay() {
 
   int failures = 0;
   bool firmware = false;
-  desktop::ChannelHandle device;
+  desktop::base::Channel device;
 
   {
-    desktop::base::rpc::Client transport(executor, channel,
+    desktop::base::rpc::Client transport(executor, std::move(channel),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client devices(transport);
     transport.start();
@@ -12826,20 +12815,19 @@ static int useDisplay() {
     transport.stop();
   }
 
-  desktop::base::handleClose(channel);
-
-  if (!device.isValid()) {
+  if (!device.valid()) {
     debugf("  nothing answers to display/0, and the build gives both machines one.\n");
     return 1;
   }
 
-  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Display::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(device),
+                                       desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(transport);
   transport.start();
   executor.spawn(displayCaller(executor, display, failures, firmware));
   executor.run();
 
-  desktop::base::handleClose(device);
+  transport.close();
   return failures;
 }
 
@@ -12881,7 +12869,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     co_return;
   }
 
-  desktop::base::rpc::Client transport(executor, opened.handles.volume.handle(),
+  desktop::base::rpc::Client transport(executor, opened.handles.volume.take(),
                                        desktop::rpc::Block::kInterfaceId);
   desktop::rpc::Block::Client volume(transport);
   transport.start();
@@ -12891,8 +12879,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     debugf("  asking %s about itself failed with %ld.\n", names[0].cStr(),
            static_cast<long>(described.status()));
     ++failures;
-    transport.stop();
-    desktop::base::handleClose(opened.handles.volume.release());
+    transport.close();
     executor.stop();
     co_return;
   }
@@ -13015,8 +13002,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   debugf("  %u of %u overlapping reads of one volume were answered.\n", answered, kAtOnce);
 
-  transport.stop();
-  desktop::base::handleClose(opened.handles.volume.release());
+  transport.close();
   executor.stop();
   co_return;
 }
@@ -13347,7 +13333,7 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
 static int useStats() {
   debugf("Asking what the machine says about itself:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("stats", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"stats\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -13359,21 +13345,22 @@ static int useStats() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Stats::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Stats::kInterfaceId);
   desktop::rpc::Stats::Client stats(transport);
 
   transport.start();
   executor.spawn(statsCaller(executor, stats, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
 static int useVolumes() {
   debugf("Asking what the partition layer found:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("volumes", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"volumes\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -13385,7 +13372,7 @@ static int useVolumes() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel,
+  desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::VolumeRegistry::kInterfaceId);
   desktop::rpc::VolumeRegistry::Client volumes(transport);
 
@@ -13393,7 +13380,7 @@ static int useVolumes() {
   executor.spawn(volumeRegistryCaller(executor, volumes, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -13569,7 +13556,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, mounted.handles.root.release(),
+  desktop::base::rpc::Client rootTransport(executor, mounted.handles.root.take(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -13614,7 +13601,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client testTransport(executor, test.handles.directory.release(),
+  desktop::base::rpc::Client testTransport(executor, test.handles.directory.take(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client testDirectory(testTransport);
   testTransport.start();
@@ -13633,7 +13620,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client fileTransport(executor, opened.handles.file.release(),
+  desktop::base::rpc::Client fileTransport(executor, opened.handles.file.take(),
                                            desktop::rpc::File::kInterfaceId);
   desktop::rpc::File::Client file(fileTransport);
   fileTransport.start();
@@ -13708,7 +13695,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     debugf("  opening SECTORS.TXT failed with %ld.\n", static_cast<long>(again.status()));
     ++failures;
   } else {
-    desktop::base::rpc::Client againTransport(executor, again.handles.file.handle(),
+    desktop::base::rpc::Client againTransport(executor, again.handles.file.take(),
                                               desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client same(againTransport);
     againTransport.start();
@@ -13722,8 +13709,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
              static_cast<unsigned long long>(measured.results().getSize()));
     }
 
-    againTransport.stop();
-    desktop::base::handleClose(again.handles.file.release());
+    againTransport.close();
   }
 
   // Directory lookup ignores case too: the volume holds "Test".
@@ -13865,14 +13851,14 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, got.handles.root.release(),
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root.take(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
 
   auto data =
       co_await desktop::vfs::openPath(executor, root, testDataRoot, got.results().getDevice());
-  if (!data.ok() || !data.directory.isValid()) {
+  if (!data.ok() || !data.directory.valid()) {
     debugf("  walking to %s failed with %ld.\n", testDataRoot.c_str(),
            static_cast<long>(data.status));
     ++failures;
@@ -13880,7 +13866,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client dataTransport(executor, data.directory,
+  desktop::base::rpc::Client dataTransport(executor, std::move(data.directory),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client writable(dataTransport);
   dataTransport.start();
@@ -13902,7 +13888,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client fileTransport(executor, created.handles.file.release(),
+  desktop::base::rpc::Client fileTransport(executor, created.handles.file.take(),
                                            desktop::rpc::File::kInterfaceId);
   desktop::rpc::File::Client file(fileTransport);
   fileTransport.start();
@@ -13969,11 +13955,11 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   //
   // Open the source of the selected mount, since another attached volume can have the same label.
   if (inode) {
-    desktop::ChannelHandle volumes;
+    desktop::base::Channel volumes;
     if (openService("volumes", volumes) != desktop::SystemCallError::kSuccess) {
       ++failures;
     } else {
-      desktop::base::rpc::Client volumesTransport(executor, volumes,
+      desktop::base::rpc::Client volumesTransport(executor, std::move(volumes),
                                                   desktop::rpc::VolumeRegistry::kInterfaceId);
       desktop::rpc::VolumeRegistry::Client registry(volumesTransport);
       volumesTransport.start();
@@ -13986,7 +13972,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
                static_cast<long>(opened.status()));
         ++failures;
       } else {
-        desktop::base::rpc::Client blockTransport(executor, opened.handles.volume.release(),
+        desktop::base::rpc::Client blockTransport(executor, opened.handles.volume.take(),
                                                   desktop::rpc::Block::kInterfaceId);
         desktop::rpc::Block::Client block(blockTransport);
         blockTransport.start();
@@ -14019,7 +14005,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   if (!reopened.ok()) {
     ++failures;
   } else {
-    desktop::base::rpc::Client againTransport(executor, reopened.handles.file.release(),
+    desktop::base::rpc::Client againTransport(executor, reopened.handles.file.take(),
                                               desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client again(againTransport);
     againTransport.start();
@@ -14068,7 +14054,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
              static_cast<long>(inside.status()));
       ++failures;
     } else {
-      desktop::base::rpc::Client insideTransport(executor, inside.handles.directory.release(),
+      desktop::base::rpc::Client insideTransport(executor, inside.handles.directory.take(),
                                                  desktop::rpc::Directory::kInterfaceId);
       desktop::rpc::Directory::Client held(insideTransport);
       insideTransport.start();
@@ -14130,10 +14116,10 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   // bug in the first two cannot get around.
   auto system =
       co_await desktop::vfs::openPath(executor, root, "/Desktop/Test", got.results().getDevice());
-  if (!system.ok() || !system.directory.isValid()) {
+  if (!system.ok() || !system.directory.valid()) {
     ++failures;
   } else {
-    desktop::base::rpc::Client systemTransport(executor, system.directory,
+    desktop::base::rpc::Client systemTransport(executor, std::move(system.directory),
                                                desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client protectedDirectory(systemTransport);
     systemTransport.start();
@@ -14158,7 +14144,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     if (!opened.ok()) {
       ++failures;
     } else {
-      desktop::base::rpc::Client protectedTransport(executor, opened.handles.file.release(),
+      desktop::base::rpc::Client protectedTransport(executor, opened.handles.file.take(),
                                                     desktop::rpc::File::kInterfaceId);
       desktop::rpc::File::Client sectors(protectedTransport);
       protectedTransport.start();
@@ -14352,7 +14338,7 @@ static int useStandardFilesystem() {
 static int useWritableFiles() {
   debugf("Writing to a volume:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -14364,14 +14350,15 @@ static int useWritableFiles() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(transport);
 
   transport.start();
   executor.spawn(writableCaller(executor, vfs, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -14465,7 +14452,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, got.handles.root.release(),
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root.take(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -14481,14 +14468,14 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   }
 
   auto opened = co_await desktop::vfs::openPath(executor, root, kPath, got.results().getDevice());
-  if (!opened.ok() || !opened.directory.isValid()) {
+  if (!opened.ok() || !opened.directory.valid()) {
     debugf("  walking to %s failed with %ld.\n", kPath, static_cast<long>(opened.status));
     ++failures;
     executor.stop();
     co_return;
   }
 
-  desktop::base::rpc::Client transport(executor, opened.directory,
+  desktop::base::rpc::Client transport(executor, std::move(opened.directory),
                                        desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client directory(transport);
   transport.start();
@@ -14560,7 +14547,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     if (!reached.ok()) {
       ++failures;
     } else {
-      desktop::base::rpc::Client fileTransport(executor, reached.handles.file.release(),
+      desktop::base::rpc::Client fileTransport(executor, reached.handles.file.take(),
                                                desktop::rpc::File::kInterfaceId);
       desktop::rpc::File::Client file(fileTransport);
       fileTransport.start();
@@ -14678,31 +14665,31 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
   // Two opens of one directory are the same directory: a change through either channel is listed
   // and reported through the other.
   if (co_await create("twice", true)) {
-    desktop::ChannelHandle opened[2];
+    desktop::base::Channel opened[2];
     auto openTwice = [&](unsigned which) -> desktop::base::Task {
       auto request = directory.openDirectoryRequest();
       request.setName("twice");
       auto reached = co_await request.send();
       if (reached.ok()) {
-        opened[which] = reached.handles.directory.release();
+        opened[which] = reached.handles.directory.take();
       }
     };
     executor.spawn(openTwice(0));
     executor.spawn(openTwice(1));
-    for (unsigned waited = 0; (!opened[0].isValid() || !opened[1].isValid()) && (waited < 200);
+    for (unsigned waited = 0; (!opened[0].valid() || !opened[1].valid()) && (waited < 200);
          ++waited) {
       (void)co_await pause();
     }
 
-    if (!opened[0].isValid() || !opened[1].isValid()) {
+    if (!opened[0].valid() || !opened[1].valid()) {
       debugf("  opening a directory twice at once did not answer.\n");
       ++failures;
     } else {
-      desktop::base::rpc::Client firstTransport(executor, opened[0],
+      desktop::base::rpc::Client firstTransport(executor, std::move(opened[0]),
                                                 desktop::rpc::Directory::kInterfaceId);
       desktop::rpc::Directory::Client first(firstTransport);
       firstTransport.start();
-      desktop::base::rpc::Client secondTransport(executor, opened[1],
+      desktop::base::rpc::Client secondTransport(executor, std::move(opened[1]),
                                                  desktop::rpc::Directory::kInterfaceId);
       desktop::rpc::Directory::Client second(secondTransport);
       secondTransport.start();
@@ -14740,10 +14727,8 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
       auto removed = first.removeRequest();
       removed.setName("inside");
       (void)co_await removed.send();
-      firstTransport.stop();
-      secondTransport.stop();
-      desktop::base::handleClose(opened[0]);
-      desktop::base::handleClose(opened[1]);
+      firstTransport.close();
+      secondTransport.close();
     }
     (void)co_await remove("twice");
   }
@@ -14756,7 +14741,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     if (!reached.ok()) {
       ++failures;
     } else {
-      desktop::base::rpc::Client goneTransport(executor, reached.handles.directory.release(),
+      desktop::base::rpc::Client goneTransport(executor, reached.handles.directory.take(),
                                                desktop::rpc::Directory::kInterfaceId);
       desktop::rpc::Directory::Client gone(goneTransport);
       goneTransport.start();
@@ -14784,7 +14769,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
 static int watchesDirectories() {
   debugf("Watching a directory:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -14796,15 +14781,15 @@ static int watchesDirectories() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(transport);
 
   transport.start();
   executor.spawn(watchCaller(executor, vfs, failures));
   executor.run();
 
-  transport.stop();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -14953,7 +14938,7 @@ static desktop::base::Task flushCaller(desktop::base::Executor &executor,
 static int flushesEveryVolume() {
   debugf("Flushing every volume:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -14965,14 +14950,15 @@ static int flushesEveryVolume() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(transport);
 
   transport.start();
   executor.spawn(flushCaller(executor, vfs, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -15202,7 +15188,7 @@ static desktop::base::Task faultingChildLauncher(desktop::base::Executor &execut
 }
 
 static int runFaultingChild(const char *argument) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -15214,14 +15200,14 @@ static int runFaultingChild(const char *argument) {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(faultingChildLauncher(executor, loader, argument, failures));
   executor.run();
 
-  transport.stop();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -15241,7 +15227,7 @@ static int faultsInLabelledMemory() {
 static int readsConcurrentFills() {
   debugf("Filling pages of several compressed files at once:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -15253,14 +15239,14 @@ static int readsConcurrentFills() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(concurrentFillsLauncher(executor, loader, failures));
   executor.run();
 
-  transport.stop();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -15271,7 +15257,7 @@ static int useFileSystem() {
   // matches a volume to a format service by asking each one; this asks the service directly, since
   // it checks reading rather than matching. FAT is read the same way against the data volume, in
   // useWritableFiles.
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("filesystem.desktopfs", channel);
       status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"filesystem.desktopfs\" failed with %ld.\n", static_cast<long>(status));
@@ -15284,14 +15270,15 @@ static int useFileSystem() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::FileSystem::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::FileSystem::kInterfaceId);
   desktop::rpc::FileSystem::Client fileSystem(transport);
 
   transport.start();
   executor.spawn(fileSystemCaller(executor, fileSystem, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -15311,7 +15298,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, got.handles.root.release(),
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root.take(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -15398,7 +15385,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // is mounted at /Home.
   {
     auto opened = co_await desktop::vfs::openPath(executor, root, "/Home", rootDevice);
-    if (!opened.ok() || !opened.directory.isValid()) {
+    if (!opened.ok() || !opened.directory.valid()) {
       debugf("  walking to /Home failed with %ld.\n", static_cast<long>(opened.status));
       ++failures;
     } else {
@@ -15406,8 +15393,6 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
         debugf("  walking to /Home did not cross onto the user volume.\n");
         ++failures;
       }
-
-      desktop::base::handleClose(opened.directory);
     }
   }
 
@@ -15420,7 +15405,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
 
   for (const auto &want : images) {
     auto opened = co_await desktop::vfs::openPath(executor, root, want.path, rootDevice);
-    if (!opened.ok() || !opened.file.isValid()) {
+    if (!opened.ok() || !opened.file.valid()) {
       debugf("  walking to %s failed with %ld.\n", want.path, static_cast<long>(opened.status));
       ++failures;
       continue;
@@ -15431,7 +15416,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       ++failures;
     }
 
-    desktop::base::rpc::Client transport(executor, opened.file, desktop::rpc::File::kInterfaceId);
+    desktop::base::rpc::Client transport(executor, std::move(opened.file),
+                                         desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client imageFile(transport);
     transport.start();
 
@@ -15454,8 +15440,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       failures += image.offset != 0;
     }
 
-    transport.stop();
-    desktop::base::handleClose(opened.file);
+    transport.close();
   }
 
   // /Desktop/Manifests holds only a directory and no files, which catches a directory walk that
@@ -15464,10 +15449,8 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
                                                 "/Desktop/Manifests/Packages/vfs.json", rootDevice);
   debugf("  walking to a manifest two directories down said %ld.\n",
          static_cast<long>(nested.status));
-  if (!nested.ok() || !nested.file.isValid()) {
+  if (!nested.ok() || !nested.file.valid()) {
     ++failures;
-  } else {
-    desktop::base::handleClose(nested.file);
   }
 
   // The selected system volume is at /Desktop. Other copies may appear under /Volumes. The
@@ -15476,7 +15459,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // Nothing above distinguishes the two formats; each volume was mounted by whichever service
   // claimed it.
   auto volumesOpened = co_await desktop::vfs::openPath(executor, root, "/Volumes", rootDevice);
-  if (!volumesOpened.ok() || !volumesOpened.directory.isValid()) {
+  if (!volumesOpened.ok() || !volumesOpened.directory.valid()) {
     debugf("  walking to /Volumes failed with %ld.\n", static_cast<long>(volumesOpened.status));
     ++failures;
     executor.stop();
@@ -15487,7 +15470,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  desktop::base::rpc::Client volumesTransport(executor, volumesOpened.directory,
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumesOpened.directory),
                                               desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client mounted(volumesTransport);
   volumesTransport.start();
@@ -15558,16 +15541,16 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  volumesTransport.stop();
-  desktop::base::handleClose(volumesOpened.directory);
+  volumesTransport.close();
 
   constexpr const char *path = "/Desktop/Test/Sectors.txt";
   auto sectors = co_await desktop::vfs::openPath(executor, root, path, rootDevice);
-  if (!sectors.ok() || !sectors.file.isValid()) {
+  if (!sectors.ok() || !sectors.file.valid()) {
     debugf("  walking to %s failed with %ld.\n", path, static_cast<long>(sectors.status));
     ++failures;
   } else {
-    desktop::base::rpc::Client transport(executor, sectors.file, desktop::rpc::File::kInterfaceId);
+    desktop::base::rpc::Client transport(executor, std::move(sectors.file),
+                                         desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client file(transport);
     transport.start();
 
@@ -15593,8 +15576,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       }
     }
 
-    transport.stop();
-    desktop::base::handleClose(sectors.file);
+    transport.close();
   }
 
   // The two symbolic links beside that fixture, which reach the same file by another name. A
@@ -15610,13 +15592,13 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     }
 
     auto followed = co_await desktop::vfs::openPath(executor, root, link, rootDevice);
-    if (!followed.ok() || !followed.file.isValid()) {
+    if (!followed.ok() || !followed.file.valid()) {
       debugf("  walking to %s failed with %ld.\n", link, static_cast<long>(followed.status));
       ++failures;
       continue;
     }
 
-    desktop::base::rpc::Client linkTransport(executor, followed.file,
+    desktop::base::rpc::Client linkTransport(executor, std::move(followed.file),
                                              desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client target(linkTransport);
     linkTransport.start();
@@ -15630,8 +15612,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
              static_cast<unsigned long long>(measured.results().getSize()));
     }
 
-    linkTransport.stop();
-    desktop::base::handleClose(followed.file);
+    linkTransport.close();
   }
 
   // The walker refuses ".." rather than resolving it: a directory handle is the capability, and
@@ -15653,13 +15634,13 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   // A program run from the volume through the namespace. Nothing is copied to start it: its
   // read-execute segments are windows onto the pageset the file system caches the file in, the same
   // one a reader would get, and its libraries come from the volume the same way.
-  desktop::ChannelHandle loaderChannel;
+  desktop::base::Channel loaderChannel;
   if (auto status = openService("loader", loaderChannel);
       status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     ++failures;
   } else {
-    desktop::base::rpc::Client loaderTransport(executor, loaderChannel,
+    desktop::base::rpc::Client loaderTransport(executor, std::move(loaderChannel),
                                                desktop::rpc::Loader::kInterfaceId);
     desktop::rpc::Loader::Client loader(loaderTransport);
     loaderTransport.start();
@@ -15691,8 +15672,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       desktop::base::handleClose(process);
     }
 
-    loaderTransport.stop();
-    desktop::base::handleClose(loaderChannel);
+    loaderTransport.close();
   }
 
   rootTransport.stop();
@@ -15714,7 +15694,7 @@ static int useNamespace() {
   }
   const std::string dataIdentifier = userVolume->asString();
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("vfs", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"vfs\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -15726,14 +15706,15 @@ static int useNamespace() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(transport);
 
   transport.start();
   executor.spawn(namespaceCaller(executor, vfs, dataIdentifier, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -16381,7 +16362,7 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
 static int useSnapshots() {
   debugf("Keeping a volume as it is:\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("filesystem.desktopfs", channel);
       status != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"filesystem.desktopfs\" failed with %ld.\n", static_cast<long>(status));
@@ -16394,14 +16375,15 @@ static int useSnapshots() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::FileSystem::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::FileSystem::kInterfaceId);
   desktop::rpc::FileSystem::Client fileSystem(transport);
 
   transport.start();
   executor.spawn(snapshotCaller(executor, fileSystem, failures));
   executor.run();
 
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -16984,24 +16966,24 @@ static desktop::base::Task resetSnapshots(desktop::base::Executor &executor,
 }
 
 static int resetSnapshots(const char *keep) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("filesystem.desktopfs", channel) != desktop::SystemCallError::kSuccess) {
     return 1;
   }
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::handleClose(channel);
     return 1;
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::FileSystem::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::FileSystem::kInterfaceId);
   desktop::rpc::FileSystem::Client fileSystem(transport);
   transport.start();
   executor.spawn(resetSnapshots(executor, fileSystem, keep, failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -18812,7 +18794,7 @@ static desktop::base::Task stopCaller(desktop::base::Executor &executor,
 }
 
 static void stopMachine(bool restarting) {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("power", channel) != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("The power service could not be reached, so nothing can stop.");
     return;
@@ -18820,22 +18802,22 @@ static void stopMachine(bool restarting) {
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::handleClose(channel);
     return;
   }
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Power::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Power::kInterfaceId);
   desktop::rpc::Power::Client power(transport);
   transport.start();
   executor.spawn(stopCaller(executor, power, restarting));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 }
 
 static void startShell() {
   printf("Starting a shell.\n");
 
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (openService("loader", channel) != desktop::SystemCallError::kSuccess) {
     printf("The Loader could not be reached, so there is no shell to start.\n");
     return;
@@ -18843,16 +18825,16 @@ static void startShell() {
 
   desktop::base::Executor executor;
   if (!executor.valid()) {
-    desktop::base::handleClose(channel);
     return;
   }
 
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
   executor.spawn(shellLauncher(executor, loader));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
 }
 
 // A program that allocates memory and never frees it, under a limit it sets on itself.
@@ -18977,7 +18959,7 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
 }
 
 static int endsAProcessOverItsLimit() {
-  desktop::ChannelHandle channel;
+  desktop::base::Channel channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
     debugf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
     return 1;
@@ -18989,13 +18971,14 @@ static int endsAProcessOverItsLimit() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(transport);
 
   transport.start();
   executor.spawn(killerClient(executor, loader, failures));
   executor.run();
-  desktop::base::handleClose(channel);
+  transport.close();
   return failures;
 }
 
@@ -19201,7 +19184,6 @@ static bool checkUsbFiles(const std::string &root, bool writeFile) {
 
 struct HeldBlock {
   std::string name;
-  desktop::base::Channel channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Block::Client> block;
 };
@@ -19220,9 +19202,8 @@ holdBlocks(desktop::base::Executor &executor, desktop::rpc::DeviceRegistry::Clie
     }
     HeldBlock item;
     item.name = name;
-    item.channel = response.handles.device.take();
     item.transport = std::make_unique<desktop::base::rpc::Client>(
-        executor, item.channel.handle(), desktop::rpc::Block::kInterfaceId);
+        executor, response.handles.device.take(), desktop::rpc::Block::kInterfaceId);
     item.block = std::make_unique<desktop::rpc::Block::Client>(*item.transport);
     item.transport->start();
     held.push_back(std::move(item));
@@ -19244,9 +19225,8 @@ holdVolumes(desktop::base::Executor &executor, desktop::rpc::VolumeRegistry::Cli
     }
     HeldBlock item;
     item.name = name;
-    item.channel = response.handles.volume.take();
     item.transport = std::make_unique<desktop::base::rpc::Client>(
-        executor, item.channel.handle(), desktop::rpc::Block::kInterfaceId);
+        executor, response.handles.volume.take(), desktop::rpc::Block::kInterfaceId);
     item.block = std::make_unique<desktop::rpc::Block::Client>(*item.transport);
     item.transport->start();
     held.push_back(std::move(item));
@@ -19365,8 +19345,7 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
   }
 
   {
-    desktop::base::Channel channel = claimed.handles.volume.take();
-    desktop::base::rpc::Client transport(executor, channel.handle(),
+    desktop::base::rpc::Client transport(executor, claimed.handles.volume.take(),
                                          desktop::rpc::Block::kInterfaceId);
     desktop::rpc::Block::Client block(transport);
     transport.start();
@@ -19454,8 +19433,8 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
 static int useVolumeClaim() {
   debugf("Describing and claiming partitions:\n");
 
-  desktop::ChannelHandle volumesChannel;
-  desktop::ChannelHandle vfsChannel;
+  desktop::base::Channel volumesChannel;
+  desktop::base::Channel vfsChannel;
   if (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess ||
       openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) {
     debugf("  opening \"volumes\" or \"vfs\" failed.\n");
@@ -19468,10 +19447,11 @@ static int useVolumeClaim() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client volumesTransport(executor, volumesChannel,
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
                                               desktop::rpc::VolumeRegistry::kInterfaceId);
   desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
-  desktop::base::rpc::Client vfsTransport(executor, vfsChannel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
+                                          desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(vfsTransport);
 
   volumesTransport.start();
@@ -19479,8 +19459,8 @@ static int useVolumeClaim() {
   executor.spawn(volumeClaimCaller(executor, volumes, vfs, failures));
   executor.run();
 
-  desktop::base::handleClose(volumesChannel);
-  desktop::base::handleClose(vfsChannel);
+  volumesTransport.close();
+  vfsTransport.close();
   return failures;
 }
 
@@ -19583,8 +19563,8 @@ static desktop::base::Task installedCaller(desktop::base::Executor &executor,
 }
 
 static int useInstalledSystem() {
-  desktop::ChannelHandle volumesChannel;
-  desktop::ChannelHandle vfsChannel;
+  desktop::base::Channel volumesChannel;
+  desktop::base::Channel vfsChannel;
   if (openService("volumes", volumesChannel) != desktop::SystemCallError::kSuccess ||
       openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) {
     return 1;
@@ -19596,18 +19576,19 @@ static int useInstalledSystem() {
   }
 
   int failures = 0;
-  desktop::base::rpc::Client volumesTransport(executor, volumesChannel,
+  desktop::base::rpc::Client volumesTransport(executor, std::move(volumesChannel),
                                               desktop::rpc::VolumeRegistry::kInterfaceId);
   desktop::rpc::VolumeRegistry::Client volumes(volumesTransport);
-  desktop::base::rpc::Client vfsTransport(executor, vfsChannel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
+                                          desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(vfsTransport);
   volumesTransport.start();
   vfsTransport.start();
   executor.spawn(installedCaller(executor, volumes, vfs, failures));
   executor.run();
 
-  desktop::base::handleClose(volumesChannel);
-  desktop::base::handleClose(vfsChannel);
+  volumesTransport.close();
+  vfsTransport.close();
   return failures;
 }
 
@@ -19681,20 +19662,18 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
     executor.stop();
     co_return;
   }
-  desktop::base::Channel rootChannel = rootAnswer.handles.root.take();
-  desktop::base::rpc::Client rootTransport(executor, rootChannel.handle(),
+  desktop::base::rpc::Client rootTransport(executor, rootAnswer.handles.root.take(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
   auto openedFile = co_await desktop::vfs::openPath(
       executor, root, "/Volumes/USBTEST/UsbFixture.txt", rootAnswer.results().getDevice());
-  if (!openedFile.ok() || !openedFile.file.isValid()) {
+  if (!openedFile.ok() || !openedFile.file.valid()) {
     ++failures;
     executor.stop();
     co_return;
   }
-  desktop::base::Channel fileChannel(desktop::base::ChannelRef(openedFile.file));
-  desktop::base::rpc::Client fileTransport(executor, fileChannel.handle(),
+  desktop::base::rpc::Client fileTransport(executor, std::move(openedFile.file),
                                            desktop::rpc::File::kInterfaceId);
   desktop::rpc::File::Client oldFile(fileTransport);
   fileTransport.start();
@@ -19873,7 +19852,7 @@ static int readAcpiBatteries() {
     return 1;
   }
 
-  desktop::ChannelHandle devices;
+  desktop::base::Channel devices;
   if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("ACPI-POWER: opening \"devices\" failed with %ld.",
                             static_cast<long>(status));
@@ -19881,9 +19860,9 @@ static int readAcpiBatteries() {
   }
 
   int failures = 0;
-  desktop::ChannelHandle device;
+  desktop::base::Channel device;
   {
-    desktop::base::rpc::Client transport(executor, devices,
+    desktop::base::rpc::Client transport(executor, std::move(devices),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
@@ -19892,13 +19871,12 @@ static int readAcpiBatteries() {
     transport.stop();
   }
 
-  desktop::base::handleClose(devices);
-
-  if (!device.isValid()) {
+  if (!device.valid()) {
     return 0;
   }
 
-  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Acpi::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(device),
+                                       desktop::rpc::Acpi::kInterfaceId);
   desktop::rpc::Acpi::Client firmware(transport);
   transport.start();
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
@@ -20006,7 +19984,7 @@ static int evaluateAcpiObject() {
     return 1;
   }
 
-  desktop::ChannelHandle devices;
+  desktop::base::Channel devices;
   if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("ACPI: opening \"devices\" failed with %ld.",
                             static_cast<long>(status));
@@ -20014,9 +19992,9 @@ static int evaluateAcpiObject() {
   }
 
   int failures = 0;
-  desktop::ChannelHandle device;
+  desktop::base::Channel device;
   {
-    desktop::base::rpc::Client transport(executor, devices,
+    desktop::base::rpc::Client transport(executor, std::move(devices),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
@@ -20025,14 +20003,13 @@ static int evaluateAcpiObject() {
     transport.stop();
   }
 
-  desktop::base::handleClose(devices);
-
-  if (!device.isValid()) {
+  if (!device.valid()) {
     // A machine with no ACPI has no firmware/0 and nothing to ask.
     return 0;
   }
 
-  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Acpi::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(device),
+                                       desktop::rpc::Acpi::kInterfaceId);
   desktop::rpc::Acpi::Client firmware(transport);
   transport.start();
   executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
@@ -20166,7 +20143,7 @@ static int watchAcpiPowerButton() {
     return 1;
   }
 
-  desktop::ChannelHandle devices;
+  desktop::base::Channel devices;
   if (auto status = openService("devices", devices); status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("ACPI: opening \"devices\" failed with %ld.",
                             static_cast<long>(status));
@@ -20174,9 +20151,9 @@ static int watchAcpiPowerButton() {
   }
 
   int failures = 0;
-  desktop::ChannelHandle device;
+  desktop::base::Channel device;
   {
-    desktop::base::rpc::Client transport(executor, devices,
+    desktop::base::rpc::Client transport(executor, std::move(devices),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
@@ -20185,9 +20162,7 @@ static int watchAcpiPowerButton() {
     transport.stop();
   }
 
-  desktop::base::handleClose(devices);
-
-  if (!device.isValid()) {
+  if (!device.valid()) {
     // A machine with no ACPI has no firmware/0 and no events to wait for.
     return 0;
   }
@@ -20198,7 +20173,8 @@ static int watchAcpiPowerButton() {
     return 1;
   }
 
-  desktop::base::rpc::Client transport(executor, device, desktop::rpc::Acpi::kInterfaceId);
+  desktop::base::rpc::Client transport(executor, std::move(device),
+                                       desktop::rpc::Acpi::kInterfaceId);
   desktop::rpc::Acpi::Client firmware(transport);
   transport.start();
 
@@ -20262,10 +20238,10 @@ static int useUsbHotplug() {
     return 0;
   }
 
-  desktop::ChannelHandle deviceChannel;
-  desktop::ChannelHandle volumeChannel;
-  desktop::ChannelHandle vfsChannel;
-  desktop::ChannelHandle loaderChannel;
+  desktop::base::Channel deviceChannel;
+  desktop::base::Channel volumeChannel;
+  desktop::base::Channel vfsChannel;
+  desktop::base::Channel loaderChannel;
   if ((openService("devices", deviceChannel) != desktop::SystemCallError::kSuccess) ||
       (openService("volumes", volumeChannel) != desktop::SystemCallError::kSuccess) ||
       (openService("vfs", vfsChannel) != desktop::SystemCallError::kSuccess) ||
@@ -20275,15 +20251,16 @@ static int useUsbHotplug() {
 
   desktop::base::Executor executor;
   int failures = 0;
-  desktop::base::rpc::Client deviceTransport(executor, deviceChannel,
+  desktop::base::rpc::Client deviceTransport(executor, std::move(deviceChannel),
                                              desktop::rpc::DeviceRegistry::kInterfaceId);
   desktop::rpc::DeviceRegistry::Client devices(deviceTransport);
-  desktop::base::rpc::Client volumeTransport(executor, volumeChannel,
+  desktop::base::rpc::Client volumeTransport(executor, std::move(volumeChannel),
                                              desktop::rpc::VolumeRegistry::kInterfaceId);
   desktop::rpc::VolumeRegistry::Client volumes(volumeTransport);
-  desktop::base::rpc::Client vfsTransport(executor, vfsChannel, desktop::rpc::Vfs::kInterfaceId);
+  desktop::base::rpc::Client vfsTransport(executor, std::move(vfsChannel),
+                                          desktop::rpc::Vfs::kInterfaceId);
   desktop::rpc::Vfs::Client vfs(vfsTransport);
-  desktop::base::rpc::Client loaderTransport(executor, loaderChannel,
+  desktop::base::rpc::Client loaderTransport(executor, std::move(loaderChannel),
                                              desktop::rpc::Loader::kInterfaceId);
   desktop::rpc::Loader::Client loader(loaderTransport);
   deviceTransport.start();
@@ -20296,10 +20273,10 @@ static int useUsbHotplug() {
   volumeTransport.stop();
   vfsTransport.stop();
   loaderTransport.stop();
-  desktop::base::handleClose(deviceChannel);
-  desktop::base::handleClose(volumeChannel);
-  desktop::base::handleClose(vfsChannel);
-  desktop::base::handleClose(loaderChannel);
+  deviceTransport.close();
+  volumeTransport.close();
+  vfsTransport.close();
+  loaderTransport.close();
   return failures;
 }
 

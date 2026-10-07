@@ -122,9 +122,9 @@ uint64_t uncharged(const Processors &processors, uint64_t id) {
 
 class StatsImplementation : public rpc::Stats::Service {
 public:
-  StatsImplementation(base::Executor &executor, ChannelHandle registry)
+  StatsImplementation(base::Executor &executor, base::Channel registry)
       : executor_(executor),
-        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -501,7 +501,7 @@ private:
     }
 
     networkTransport_ = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.service.release(), rpc::Network::kInterfaceId);
+        executor_, opened.handles.service.take(), rpc::Network::kInterfaceId);
     networkClient_ = std::make_unique<rpc::Network::Client>(*networkTransport_);
     networkTransport_->start();
     co_return networkClient_.get();
@@ -525,7 +525,7 @@ private:
     }
 
     devicesTransport_ = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.service.release(), rpc::DeviceRegistry::kInterfaceId);
+        executor_, opened.handles.service.take(), rpc::DeviceRegistry::kInterfaceId);
     devicesClient_ = std::make_unique<rpc::DeviceRegistry::Client>(*devicesTransport_);
     devicesTransport_->start();
     co_return devicesClient_.get();
@@ -551,7 +551,7 @@ private:
     }
 
     namespaceTransport_ = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.service.release(), rpc::Vfs::kInterfaceId);
+        executor_, opened.handles.service.take(), rpc::Vfs::kInterfaceId);
     namespaceClient_ = std::make_unique<rpc::Vfs::Client>(*namespaceTransport_);
     namespaceTransport_->start();
     co_return namespaceClient_.get();
@@ -615,7 +615,7 @@ int main(int, char *argv[], char *[]) {
   auto registryChannel = desktop::base::connectRegistry();
 
   try {
-    desktop::stats::StatsImplementation service(executor, registryChannel.handle());
+    desktop::stats::StatsImplementation service(executor, std::move(registryChannel));
     desktop::stats::ProviderImplementation provided(executor, service);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();

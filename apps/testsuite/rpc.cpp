@@ -39,7 +39,7 @@ void failedWrite(Checks &checks, FailedWrite failure) {
   base::Executor executor;
   auto pair = base::Channel::create();
   auto original = base::Pageset::create(0x1000);
-  base::rpc::Client transport(executor, pair.first.handle(), rpc::Block::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::Block::kInterfaceId);
   rpc::Block::Client block(transport);
   transport.start();
 
@@ -50,7 +50,7 @@ void failedWrite(Checks &checks, FailedWrite failure) {
   } else if (failure == FailedWrite::kFull) {
     SystemCallError status;
     do {
-      status = base::channelWrite(pair.first.handle(), nullptr, 0, nullptr, 0);
+      status = base::channelWrite(transport.channel(), nullptr, 0, nullptr, 0);
     } while (status == SystemCallError::kSuccess);
     checks.check(status == SystemCallError::kNotReady, "could not fill the channel queue");
     expected = SystemCallError::kNotReady;
@@ -90,7 +90,7 @@ void oversizedWrite(Checks &checks) {
   base::Executor executor;
   auto pair = base::Channel::create();
   auto original = base::Pageset::create(0x1000);
-  base::rpc::Client transport(executor, pair.first.handle(), rpc::Block::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::Block::kInterfaceId);
   transport.start();
 
   PagesetHandle supplied;
@@ -121,7 +121,7 @@ void writtenCall(Checks &checks, bool canceled) {
   base::Executor executor;
   auto pair = base::Channel::create();
   auto original = base::Pageset::create(0x1000);
-  base::rpc::Client transport(executor, pair.first.handle(), rpc::Block::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::Block::kInterfaceId);
   rpc::Block::Client block(transport);
   transport.start();
 
@@ -173,7 +173,7 @@ void writtenCall(Checks &checks, bool canceled) {
 void unclaimedResult(Checks &checks) {
   base::Executor executor;
   auto pair = base::Channel::create();
-  base::rpc::Client transport(executor, pair.first.handle(), rpc::TestService::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
   rpc::TestService::Client service(transport);
   transport.start();
 
@@ -245,13 +245,12 @@ void failedReply(Checks &checks) {
   // Written, then the caller's end closed before the service reads the call, so the reply has
   // nowhere to go.
   {
-    base::rpc::Client transport(executor, pair.first.handle(), rpc::TestService::kInterfaceId);
+    base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
     rpc::TestService::Client caller(transport);
     auto request = caller.attachRequest();
     request.setName("abandoned");
     checks.check(request.send().sent(), "the attach call was not written");
   }
-  pair.first.close();
 
   server.start();
   executor.drain();

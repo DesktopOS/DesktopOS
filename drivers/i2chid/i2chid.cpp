@@ -135,8 +135,8 @@ class HidService;
 class HidDevice {
 public:
   HidDevice(base::Executor &executor, std::string name, base::Channel transport)
-      : executor_(executor), name_(std::move(name)), channel_(std::move(transport)),
-        transport_(executor, channel_.handle(), rpc::I2cDevice::kInterfaceId), i2c_(transport_),
+      : executor_(executor), name_(std::move(name)),
+        transport_(executor, std::move(transport), rpc::I2cDevice::kInterfaceId), i2c_(transport_),
         lock_(executor) {
     transport_.start();
     auto signal = base::Channel::create();
@@ -292,15 +292,15 @@ private:
                   .level = connection.getLevel(),
                   .activeLow = connection.getActiveLow()};
 
-    gpioChannel_ = co_await drivers::openByFirmwareName(executor_, "gpio", interrupt_.controller,
-                                                        kGpioPatience);
-    if (!gpioChannel_.valid()) {
+    auto gpioChannel = co_await drivers::openByFirmwareName(executor_, "gpio",
+                                                            interrupt_.controller, kGpioPatience);
+    if (!gpioChannel.valid()) {
       base::logInfo("%s's interrupt is on %s, which has no driver.", name_.c_str(),
                     interrupt_.controller.c_str());
       co_return false;
     }
 
-    gpioTransport_ = std::make_unique<base::rpc::Client>(executor_, gpioChannel_.handle(),
+    gpioTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(gpioChannel),
                                                          rpc::Gpio::kInterfaceId);
     gpio_ = std::make_unique<rpc::Gpio::Client>(*gpioTransport_);
     gpioTransport_->start();
@@ -432,7 +432,7 @@ private:
       co_return std::nullopt;
     }
 
-    base::rpc::Client transport(executor_, firmware.handle(), rpc::Acpi::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(firmware), rpc::Acpi::kInterfaceId);
     rpc::Acpi::Client acpi(transport);
     transport.start();
 
@@ -513,7 +513,6 @@ private:
 
   base::Executor &executor_;
   std::string name_;
-  base::Channel channel_;
   base::rpc::Client transport_;
   rpc::I2cDevice::Client i2c_;
 
@@ -527,7 +526,6 @@ private:
   unsigned failures_ = 0;
 
   Interrupt interrupt_;
-  base::Channel gpioChannel_;
   std::unique_ptr<base::rpc::Client> gpioTransport_;
   std::unique_ptr<rpc::Gpio::Client> gpio_;
   base::Channel events_;
@@ -682,13 +680,13 @@ private:
   // ACPI service and several transfers; publishing afterwards starts a binding pass of its own.
   // Then brings the device up and publishes it.
   base::Task run(HidDevice &device, uint32_t node, std::unique_ptr<base::Channel> told) {
-    base::rpc::Client transport(executor_, told->handle(), rpc::DeviceManager::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(*told), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
     transport.start();
     co_await manager.enumeratedRequest().send();
 
     if (!(co_await device.start())) {
-      transport.stop();
+      *told = transport.take();
       managers_.push_back(std::move(told));
       co_return;
     }
@@ -744,7 +742,7 @@ private:
                      static_cast<long>(response.status()));
     }
 
-    transport.stop();
+    *told = transport.take();
     managers_.push_back(std::move(told));
     executor_.spawn(device.follow());
   }

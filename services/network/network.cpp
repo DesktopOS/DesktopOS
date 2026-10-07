@@ -132,8 +132,8 @@ public:
       co_return;
     }
 
-    registryChannel_ = opened.handles.service.take();
-    transport_ = std::make_unique<base::rpc::Client>(stack_.executor(), registryChannel_.handle(),
+    auto registryChannel = opened.handles.service.take();
+    transport_ = std::make_unique<base::rpc::Client>(stack_.executor(), std::move(registryChannel),
                                                      rpc::DeviceRegistry::kInterfaceId);
     registry_ = std::make_unique<rpc::DeviceRegistry::Client>(*transport_);
     transport_->start();
@@ -328,7 +328,6 @@ private:
   Stack &stack_;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> watcher_;
-  base::Channel registryChannel_;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::DeviceRegistry::Client> registry_;
   std::vector<std::string> present_;

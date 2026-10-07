@@ -105,9 +105,9 @@ public:
 
 class PowerImplementation : public rpc::Power::Service {
 public:
-  PowerImplementation(base::Executor &executor, ChannelHandle registry)
+  PowerImplementation(base::Executor &executor, base::Channel registry)
       : executor_(executor),
-        registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
     Executor = &executor;
@@ -499,7 +499,7 @@ private:
     }
 
     firmwareTransport_ = std::make_unique<base::rpc::Client>(
-        executor_, opened.handles.device.release(), rpc::Acpi::kInterfaceId);
+        executor_, opened.handles.device.take(), rpc::Acpi::kInterfaceId);
     firmwareClient_ = std::make_unique<rpc::Acpi::Client>(*firmwareTransport_);
     firmwareTransport_->start();
     co_return firmwareClient_.get();
@@ -519,7 +519,7 @@ private:
     }
 
     transport =
-        std::make_unique<base::rpc::Client>(executor_, opened.handles.service.release(), interface);
+        std::make_unique<base::rpc::Client>(executor_, opened.handles.service.take(), interface);
     client = std::make_unique<Client>(*transport);
     transport->start();
     co_return true;
@@ -631,7 +631,7 @@ int main(int, char *[], char *[]) {
   auto registryChannel = desktop::base::connectRegistry();
 
   try {
-    desktop::power::PowerImplementation service(executor, registryChannel.handle());
+    desktop::power::PowerImplementation service(executor, std::move(registryChannel));
     desktop::power::ProviderImplementation provided(executor, service);
     desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();

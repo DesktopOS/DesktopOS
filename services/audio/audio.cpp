@@ -68,7 +68,7 @@ private:
 class Stream;
 class Audio : public rpc::Provider::Service {
 public:
-  Audio(base::Executor &executor, ChannelHandle registry);
+  Audio(base::Executor &executor, base::Channel registry);
   base::rpc::Handled connect(ConnectContext context) override;
   base::Async<SystemCallError> prepare();
   base::Task pump();
@@ -94,7 +94,6 @@ private:
   std::vector<std::unique_ptr<Caller>> callers_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
-  base::Channel outputChannel_;
   std::unique_ptr<base::rpc::Client> outputTransport_;
   std::unique_ptr<rpc::AudioOutput::Client> output_;
   base::Pageset outputPages_;
@@ -397,9 +396,9 @@ public:
   bool configured = false, ended = false, canceled = false, draining = false;
 };
 
-Audio::Audio(base::Executor &executor, ChannelHandle registry)
+Audio::Audio(base::Executor &executor, base::Channel registry)
     : executor(executor), controls(executor), changed(executor),
-      registryTransport_(executor, registry, rpc::ServiceRegistry::kInterfaceId),
+      registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
       registry_(registryTransport_) {
   registryTransport_.start();
   settings::Diagnostic error;
@@ -511,7 +510,7 @@ base::Async<SystemCallError> Audio::prepare() {
     co_return opened.status();
   }
   base::Channel devicesChannel = opened.handles.service.take();
-  base::rpc::Client devicesTransport(executor, devicesChannel.handle(),
+  base::rpc::Client devicesTransport(executor, std::move(devicesChannel),
                                      rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client devices(devicesTransport);
   devicesTransport.start();
@@ -531,8 +530,7 @@ base::Async<SystemCallError> Audio::prepare() {
     if (!device.ok()) {
       co_return device.status();
     }
-    outputChannel_ = device.handles.device.take();
-    outputTransport_ = std::make_unique<base::rpc::Client>(executor, outputChannel_.handle(),
+    outputTransport_ = std::make_unique<base::rpc::Client>(executor, device.handles.device.take(),
                                                            rpc::AudioOutput::kInterfaceId);
     output_ = std::make_unique<rpc::AudioOutput::Client>(*outputTransport_);
     outputTransport_->start();
@@ -595,7 +593,6 @@ base::Async<SystemCallError> Audio::prepare() {
     }
     output_.reset();
     outputTransport_.reset();
-    outputChannel_ = {};
   }
   co_return status;
 }
@@ -693,7 +690,6 @@ base::Task Audio::pump() {
   outputTransport_->stop();
   output_.reset();
   outputTransport_.reset();
-  outputChannel_ = {};
   pcm_ = nullptr;
   rate = 0;
   pumping = false;
@@ -716,7 +712,7 @@ int main(int, char *[], char *[]) {
   if (!registry.valid()) {
     return 1;
   }
-  audio::Audio service(executor, registry.handle());
+  audio::Audio service(executor, std::move(registry));
   rpc::Provider::Server server(executor, desktop::base::Channel(provider), service);
   server.start();
   executor.run();

@@ -48,8 +48,8 @@ namespace {
 class Mounter : public rpc::FileSystem::Service {
 public:
   Mounter(base::Executor &executor, const std::function<std::unique_ptr<Format>()> &make)
-      : executor_(executor), registryChannel_(base::connectRegistry()),
-        registryTransport_(executor, registryChannel_.handle(), rpc::ServiceRegistry::kInterfaceId),
+      : executor_(executor),
+        registryTransport_(executor, base::connectRegistry(), rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_), make_(make) {
     registryTransport_.start();
   }
@@ -65,7 +65,7 @@ public:
                               static_cast<long>(opened.status()));
     } else {
       volumesTransport_ = std::make_unique<base::rpc::Client>(
-          executor_, opened.handles.service.release(), rpc::VolumeRegistry::kInterfaceId);
+          executor_, opened.handles.service.take(), rpc::VolumeRegistry::kInterfaceId);
       volumes_ = std::make_unique<rpc::VolumeRegistry::Client>(*volumesTransport_);
       volumesTransport_->start();
     }
@@ -311,7 +311,6 @@ private:
   base::Executor &executor_;
 
   // Declared before the client reading it, so it is closed after the client is gone.
-  base::Channel registryChannel_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
   std::function<std::unique_ptr<Format>()> make_;

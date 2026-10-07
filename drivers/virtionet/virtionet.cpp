@@ -384,7 +384,7 @@ public:
     // A PCI function's registers are wherever its capabilities say, not where bind pointed. Each is
     // requested by the number its capability gives.
     if (onPci) {
-      base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
+      base::rpc::Client transport(executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
       rpc::DeviceManager::Client manager(transport);
       transport.start();
 

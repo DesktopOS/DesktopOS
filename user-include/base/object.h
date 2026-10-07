@@ -41,8 +41,8 @@ public:
   constexpr HandleType handle() const { return handle_; }
 
   // Implicit, so a wrapper can be passed to the system call it wraps and to calls this layer does
-  // not wrap yet. The kind is kept, so this is not the erasure the typed handles prevent. The cost
-  // is that handleClose(vmar) compiles for an owning wrapper, whose destructor then gets kBadFile.
+  // not wrap yet. The kind is kept, so this is not the erasure the typed handles prevent. Closing
+  // an owning wrapper this way is refused; see handleClose below Owned.
   constexpr operator HandleType() const { return handle_; }
 
   // Necessary but not sufficient, as with Handle::isValid.
@@ -157,4 +157,8 @@ private:
     }
   }
 };
+
+// Closing an owner's handle behind its back would leave it holding the number, which its destructor
+// would close again, by then perhaps another object's. An owner is closed with close() or reset().
+template <typename Ref> SystemCallError handleClose(const Owned<Ref> &) = delete;
 } // namespace desktop::base

@@ -914,7 +914,7 @@ public:
         // Intel's traffic class selection is in the low three bits of TCSEL.
         bound->configuration[0x44] = static_cast<uint8_t>(bound->configuration[0x44] & ~7);
       }
-      base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
+      base::rpc::Client transport(executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
       rpc::DeviceManager::Client manager(transport);
       transport.start();
       auto needed = bound->pci.neededRegisters() | 1;

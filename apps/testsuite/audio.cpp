@@ -40,7 +40,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     co_return false;
   }
   base::Channel registryChannel = registryOpened.handles.service.take();
-  base::rpc::Client registryTransport(executor, registryChannel.handle(),
+  base::rpc::Client registryTransport(executor, std::move(registryChannel),
                                       rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client devices(registryTransport);
   registryTransport.start();
@@ -64,7 +64,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     co_return false;
   }
   base::Channel channel = opened.handles.device.take();
-  base::rpc::Client transport(executor, channel.handle(), rpc::AudioOutput::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(channel), rpc::AudioOutput::kInterfaceId);
   rpc::AudioOutput::Client output(transport);
   transport.start();
   auto described = co_await output.infoRequest().send();
@@ -223,8 +223,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     executor.stop();
     co_return;
   }
-  base::Channel channel = opened.handles.service.take();
-  base::rpc::Client transport(executor, channel.handle(), rpc::Audio::kInterfaceId);
+  base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Audio::kInterfaceId);
   rpc::Audio::Client audio(transport);
   transport.start();
   auto tests = [&]() -> base::Async<bool> {
@@ -273,7 +272,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     check(controlOpened.ok(), "control connection did not open");
     if (controlOpened.ok()) {
       base::Channel controlChannel = controlOpened.handles.service.take();
-      base::rpc::Client controlTransport(executor, controlChannel.handle(),
+      base::rpc::Client controlTransport(executor, std::move(controlChannel),
                                          rpc::Audio::kInterfaceId);
       rpc::Audio::Client control(controlTransport);
       controlTransport.start();
@@ -472,7 +471,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
       co_return false;
     }
     base::Channel secondChannel = second.handles.service.take();
-    base::rpc::Client secondTransport(executor, secondChannel.handle(), rpc::Audio::kInterfaceId);
+    base::rpc::Client secondTransport(executor, std::move(secondChannel), rpc::Audio::kInterfaceId);
     rpc::Audio::Client other(secondTransport);
     secondTransport.start();
     auto secondConfigure = other.configureRequest();
@@ -579,15 +578,14 @@ base::Task exercise(base::Executor &executor, int &failures) {
       check((co_await stale.send()).status() == SystemCallError::kInvalid,
             "old session lease accepted");
       // Closing the owning connection must release the device without a stop request.
-      transport.stop();
-      channel = {};
+      transport.close();
       auto reopened = co_await base::openService(executor, "audio");
       if (!reopened.ok()) {
         check(false, "connection after disconnect failed");
         co_return false;
       }
       base::Channel newChannel = reopened.handles.service.take();
-      base::rpc::Client newTransport(executor, newChannel.handle(), rpc::Audio::kInterfaceId);
+      base::rpc::Client newTransport(executor, std::move(newChannel), rpc::Audio::kInterfaceId);
       rpc::Audio::Client next(newTransport);
       newTransport.start();
       auto fresh = next.configureRequest();

@@ -377,10 +377,8 @@ private:
 
   Manager &manager_;
   std::string name_;
-  base::Channel device_;
   base::rpc::Client deviceTransport_;
   rpc::Ethernet::Client ethernet_;
-  base::Channel control_;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Wireless::Client> wireless_;
 
@@ -486,7 +484,7 @@ public:
       co_return;
     }
     base::Channel registryChannel = opened.handles.service.take();
-    base::rpc::Client transport(executor_, registryChannel.handle(),
+    base::rpc::Client transport(executor_, std::move(registryChannel),
                                 rpc::DeviceRegistry::kInterfaceId);
     rpc::DeviceRegistry::Client registry(transport);
     transport.start();
@@ -546,7 +544,7 @@ public:
       co_return;
     }
     base::Channel registryChannel = opened.handles.service.take();
-    base::rpc::Client registryTransport(executor_, registryChannel.handle(),
+    base::rpc::Client registryTransport(executor_, std::move(registryChannel),
                                         rpc::DeviceRegistry::kInterfaceId);
     rpc::DeviceRegistry::Client registry(registryTransport);
     registryTransport.start();
@@ -559,7 +557,7 @@ public:
     }
 
     base::Channel channel = device.handles.device.take();
-    base::rpc::Client transport(executor_, channel.handle(), rpc::Acpi::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(channel), rpc::Acpi::kInterfaceId);
     rpc::Acpi::Client firmware(transport);
     transport.start();
 
@@ -603,8 +601,8 @@ private:
 };
 
 Station::Station(Manager &manager, std::string name, base::Channel device)
-    : manager_(manager), name_(std::move(name)), device_(std::move(device)),
-      deviceTransport_(manager.executor(), device_.handle(), rpc::Ethernet::kInterfaceId),
+    : manager_(manager), name_(std::move(name)),
+      deviceTransport_(manager.executor(), std::move(device), rpc::Ethernet::kInterfaceId),
       ethernet_(deviceTransport_), statusChanged_(manager.executor()) {
   deviceTransport_.start();
 }
@@ -647,9 +645,8 @@ base::Task Station::run() {
     end();
     co_return;
   }
-  control_ = controlled.handles.control.take();
-  transport_ = std::make_unique<base::rpc::Client>(manager_.executor(), control_.handle(),
-                                                   rpc::Wireless::kInterfaceId);
+  transport_ = std::make_unique<base::rpc::Client>(
+      manager_.executor(), controlled.handles.control.take(), rpc::Wireless::kInterfaceId);
   wireless_ = std::make_unique<rpc::Wireless::Client>(*transport_);
   transport_->start();
 

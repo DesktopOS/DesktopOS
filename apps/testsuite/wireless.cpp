@@ -230,7 +230,8 @@ base::Async<bool> waitForService(Test &test, const uint8_t (&address)[6], bool m
     co_return false;
   }
   base::Channel channel = opened.handles.service.take();
-  base::rpc::Client transport(test.executor, channel.handle(), rpc::WirelessNetworks::kInterfaceId);
+  base::rpc::Client transport(test.executor, std::move(channel),
+                              rpc::WirelessNetworks::kInterfaceId);
   rpc::WirelessNetworks::Client service(transport);
   transport.start();
   auto abandon = test.abandon;
@@ -255,7 +256,7 @@ base::Async<base::Channel> findStation(Test &test, uint8_t (&address)[6]) {
   if (!registryChannel.valid()) {
     co_return base::Channel{};
   }
-  base::rpc::Client registryTransport(test.executor, registryChannel.handle(),
+  base::rpc::Client registryTransport(test.executor, std::move(registryChannel),
                                       rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client registry(registryTransport);
   registryTransport.start();
@@ -272,16 +273,15 @@ base::Async<base::Channel> findStation(Test &test, uint8_t (&address)[6]) {
       if (!opened.ok()) {
         continue;
       }
-      base::Channel channel = opened.handles.device.take();
-      base::rpc::Client transport(test.executor, channel.handle(), rpc::Ethernet::kInterfaceId);
+      base::rpc::Client transport(test.executor, opened.handles.device.take(),
+                                  rpc::Ethernet::kInterfaceId);
       rpc::Ethernet::Client ethernet(transport);
       transport.start();
       auto described = co_await ethernet.infoRequest().send();
-      transport.stop();
       if (described.ok() && described.results().getMedium() == ::Ethernet::Medium::WIRELESS &&
           described.results().getAddress().size() == 6) {
         memcpy(address, described.results().getAddress().begin(), 6);
-        found = std::move(channel);
+        found = transport.take();
         break;
       }
     }
@@ -326,15 +326,15 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
     co_return;
   }
 
-  base::rpc::Client stationTransport(test.executor, stationChannel.handle(),
+  base::rpc::Client stationTransport(test.executor, std::move(stationChannel),
                                      rpc::Ethernet::kInterfaceId);
   rpc::Ethernet::Client station(stationTransport);
   stationTransport.start();
-  base::rpc::Client simulatorTransport(test.executor, simulatorChannel.handle(),
+  base::rpc::Client simulatorTransport(test.executor, std::move(simulatorChannel),
                                        rpc::WirelessSim::kInterfaceId);
   rpc::WirelessSim::Client simulator(simulatorTransport);
   simulatorTransport.start();
-  base::rpc::Client networkTransport(test.executor, networkChannel.handle(),
+  base::rpc::Client networkTransport(test.executor, std::move(networkChannel),
                                      rpc::Network::kInterfaceId);
   rpc::Network::Client network(networkTransport);
   networkTransport.start();
@@ -349,7 +349,7 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
     co_return;
   }
   base::Channel radioChannel = controlled.handles.control.take();
-  base::rpc::Client radioTransport(test.executor, radioChannel.handle(),
+  base::rpc::Client radioTransport(test.executor, std::move(radioChannel),
                                    rpc::Wireless::kInterfaceId);
   rpc::Wireless::Client radio(radioTransport);
   radioTransport.start();
@@ -653,15 +653,15 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
     co_return;
   }
 
-  base::rpc::Client simulatorTransport(test.executor, simulatorChannel.handle(),
+  base::rpc::Client simulatorTransport(test.executor, std::move(simulatorChannel),
                                        rpc::WirelessSim::kInterfaceId);
   rpc::WirelessSim::Client simulator(simulatorTransport);
   simulatorTransport.start();
-  base::rpc::Client serviceTransport(test.executor, serviceChannel.handle(),
+  base::rpc::Client serviceTransport(test.executor, std::move(serviceChannel),
                                      rpc::WirelessNetworks::kInterfaceId);
   rpc::WirelessNetworks::Client service(serviceTransport);
   serviceTransport.start();
-  base::rpc::Client networkTransport(test.executor, networkChannel.handle(),
+  base::rpc::Client networkTransport(test.executor, std::move(networkChannel),
                                      rpc::Network::kInterfaceId);
   rpc::Network::Client network(networkTransport);
   networkTransport.start();

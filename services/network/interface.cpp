@@ -58,8 +58,7 @@ bool Configuration::operator==(const Configuration &other) const {
 
 Interface::Interface(Stack &stack, std::string name, base::Channel channel, Lookup lookup)
     : stack_(stack), name_(std::move(name)), lookup_(std::move(lookup)),
-      channel_(std::move(channel)),
-      transport_(stack.executor(), channel_.handle(), rpc::Ethernet::kInterfaceId),
+      transport_(stack.executor(), std::move(channel), rpc::Ethernet::kInterfaceId),
       device_(transport_) {
   transport_.start();
 }
@@ -173,8 +172,7 @@ void Interface::retire() {
 
   // Closing the channel is what tells the driver the frame path is free; see drivers/ethernet.md.
   finished_ = true;
-  transport_.stop();
-  channel_ = {};
+  transport_.close();
 }
 
 void Interface::apply(const Configuration &configuration) {

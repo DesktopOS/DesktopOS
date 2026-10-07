@@ -53,15 +53,16 @@ public:
       return false;
     }
 
-    ChannelHandle service;
+    base::Channel service;
     executor_.spawn(open(executor_, service));
     executor_.run();
 
-    if (!service.isValid()) {
+    if (!service.valid()) {
       return false;
     }
 
-    transport_ = std::make_unique<base::rpc::Client>(executor_, service, rpc::Logger::kInterfaceId);
+    transport_ = std::make_unique<base::rpc::Client>(executor_, std::move(service),
+                                                     rpc::Logger::kInterfaceId);
     client_ = std::make_unique<rpc::Logger::Client>(*transport_);
     transport_->start();
     return true;
@@ -136,10 +137,10 @@ public:
   }
 
 private:
-  static base::Task open(base::Executor &executor, ChannelHandle &found) {
+  static base::Task open(base::Executor &executor, base::Channel &found) {
     auto opened = co_await base::openService(executor, "logger");
     if (opened.ok()) {
-      found = opened.handles.service.release();
+      found = opened.handles.service.take();
     }
 
     executor.stop();

@@ -376,10 +376,9 @@ public:
                            static_cast<unsigned long long>(description.getRegisterAddress()));
 
     transport_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, told.handle(), desktop::rpc::DeviceManager::kInterfaceId);
+        executor_, std::move(told), desktop::rpc::DeviceManager::kInterfaceId);
     manager_ = std::make_unique<desktop::rpc::DeviceManager::Client>(*transport_);
     transport_->start();
-    told_ = std::move(told);
 
     node_ = description.getNode();
     base_ = description.getRegisterAddress();
@@ -1063,7 +1062,6 @@ private:
   desktop::base::Pageset registers_;
   desktop::base::Pageset dma_;
   desktop::base::Vmar mapping_;
-  desktop::base::Channel told_;
   std::unique_ptr<desktop::base::rpc::Client> transport_;
   std::unique_ptr<desktop::rpc::DeviceManager::Client> manager_;
   Configuration configuration_;

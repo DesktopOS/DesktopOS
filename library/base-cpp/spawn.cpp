@@ -186,7 +186,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     co_return;
   }
 
-  base::rpc::Client loaderTransport(executor, opened.handles.service.release(),
+  base::rpc::Client loaderTransport(executor, opened.handles.service.take(),
                                     ::desktop::rpc::Loader::kInterfaceId);
   ::desktop::rpc::Loader::Client loader(loaderTransport);
   loaderTransport.start();

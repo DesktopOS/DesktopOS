@@ -52,8 +52,8 @@ constexpr const char *kControlService = "wirelesssim";
 class Uplink {
 public:
   Uplink(base::Executor &executor, base::Channel channel, capnp::Data::Reader address)
-      : executor_(executor), channel_(std::move(channel)),
-        transport_(executor, channel_.handle(), rpc::Ethernet::kInterfaceId), device_(transport_) {
+      : executor_(executor), transport_(executor, std::move(channel), rpc::Ethernet::kInterfaceId),
+        device_(transport_) {
     std::memcpy(address_, address.begin(), sizeof(address_));
     transport_.start();
   }
@@ -76,8 +76,7 @@ public:
       outgoing_.clear();
       // Closing the channel is what tells the driver the frame path is free; see
       // drivers/ethernet.md.
-      transport_.stop();
-      channel_ = {};
+      transport_.close();
     }
   }
 
@@ -184,7 +183,6 @@ private:
   }
 
   base::Executor &executor_;
-  base::Channel channel_;
   base::rpc::Client transport_;
   rpc::Ethernet::Client device_;
   base::Pageset pages_;
@@ -435,7 +433,7 @@ private:
       co_return base::Channel{};
     }
     base::Channel registryChannel = opened.handles.service.take();
-    base::rpc::Client registryTransport(executor_, registryChannel.handle(),
+    base::rpc::Client registryTransport(executor_, std::move(registryChannel),
                                         rpc::DeviceRegistry::kInterfaceId);
     rpc::DeviceRegistry::Client registry(registryTransport);
     registryTransport.start();
@@ -452,15 +450,14 @@ private:
         if (!device.ok()) {
           continue;
         }
-        base::Channel channel = device.handles.device.take();
-        base::rpc::Client transport(executor_, channel.handle(), rpc::Ethernet::kInterfaceId);
+        base::rpc::Client transport(executor_, device.handles.device.take(),
+                                    rpc::Ethernet::kInterfaceId);
         rpc::Ethernet::Client ethernet(transport);
         transport.start();
         auto described = co_await ethernet.infoRequest().send();
-        transport.stop();
         if (described.ok() && described.results().getAddress().size() == 6 &&
             std::memcmp(described.results().getAddress().begin(), address.begin(), 6) == 0) {
-          found = std::move(channel);
+          found = transport.take();
           break;
         }
       }

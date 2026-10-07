@@ -26,14 +26,12 @@ namespace desktop::window {
 
 struct Window::State {
   State(base::Executor &executor, base::Channel channel)
-      : windowChannel(std::move(channel)),
-        windowTransport(executor, windowChannel.handle(), desktop::rpc::Window::kInterfaceId),
+      : windowTransport(executor, std::move(channel), desktop::rpc::Window::kInterfaceId),
         window(windowTransport) {
     windowTransport.start();
   }
   ~State() { windowTransport.stop(); }
 
-  base::Channel windowChannel;
   base::rpc::Client windowTransport;
   desktop::rpc::Window::Client window;
 };
@@ -110,21 +108,21 @@ base::Async<bool> Window::open(const char *title, Role role) {
     co_return false;
   }
 
-  desktop::ChannelHandle compositor;
+  base::Channel compositor;
   if (auto opened = co_await base::openService(executor_, "windows"); opened.ok()) {
-    compositor = opened.handles.service.release();
+    compositor = opened.handles.service.take();
   }
 
-  if (!compositor.isValid()) {
+  if (!compositor.valid()) {
     base::logWarning("Could not reach the compositor.");
     co_return false;
   }
 
-  base::Channel compositorChannel{base::ChannelRef(compositor)};
-  desktop::ChannelHandle window;
+  base::Channel window;
 
   {
-    base::rpc::Client transport(executor_, compositor, desktop::rpc::Compositor::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(compositor),
+                                desktop::rpc::Compositor::kInterfaceId);
     desktop::rpc::Compositor::Client client(transport);
     transport.start();
 
@@ -134,7 +132,7 @@ base::Async<bool> Window::open(const char *title, Role role) {
 
     auto made = co_await request.send();
     if (made.ok()) {
-      window = made.handles.window.release();
+      window = made.handles.window.take();
     } else {
       base::logWarning("The compositor refused a window with %ld.",
                        static_cast<long>(made.status()));
@@ -143,11 +141,11 @@ base::Async<bool> Window::open(const char *title, Role role) {
     transport.stop();
   }
 
-  if (!window.isValid()) {
+  if (!window.valid()) {
     co_return false;
   }
 
-  co_return co_await attach(base::Channel(base::ChannelRef(window)));
+  co_return co_await attach(std::move(window));
 }
 
 base::Async<bool> Window::attach(base::Channel channel) {

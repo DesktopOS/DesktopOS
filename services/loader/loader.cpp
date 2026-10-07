@@ -297,7 +297,7 @@ struct MappedImage {
 // so this mapping and the process's read-execute segments share the same pages. Nothing is copied,
 // and nothing is read until relocation or execution touches it.
 desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
-                                    desktop::ChannelHandle channel, MappedImage &into);
+                                    desktop::base::Channel channel, MappedImage &into);
 
 // A single namespace file, standing in for the install's library directory while an object opened
 // by path is bound.
@@ -395,18 +395,18 @@ private:
 };
 
 desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
-                                    desktop::ChannelHandle channel, MappedImage &into) {
-  desktop::base::rpc::Client transport(executor, channel, desktop::rpc::File::kInterfaceId);
+                                    desktop::base::Channel channel, MappedImage &into) {
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::File::kInterfaceId);
   desktop::rpc::File::Client file(transport);
   transport.start();
 
   auto placed = co_await file.mapRequest().send();
-  transport.stop();
+  transport.close();
 
   if (!placed.ok()) {
     desktop::base::logError("Mapping %s failed with %ld.", into.name.c_str(),
                             static_cast<long>(placed.status()));
-    desktop::base::handleClose(channel);
     co_return false;
   }
 
@@ -432,11 +432,9 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
     into.payload.size = static_cast<size_t>(size);
   } catch (const std::exception &thrown) {
     desktop::base::logError("Mapping %s failed: %s.", into.name.c_str(), thrown.what());
-    desktop::base::handleClose(channel);
     co_return false;
   }
 
-  desktop::base::handleClose(channel);
   co_return true;
 }
 
@@ -475,7 +473,7 @@ desktop::base::Async<bool> NamespaceSource::fill(desktop::base::Executor &execut
 
       auto mapped = std::make_unique<MappedImage>();
       mapped->name = name;
-      if (co_await mapImage(executor, opened.handles.file.release(), *mapped)) {
+      if (co_await mapImage(executor, opened.handles.file.take(), *mapped)) {
         files_.push_back(std::move(mapped));
       }
     }
@@ -551,10 +549,9 @@ struct Session {
   std::unique_ptr<desktop::rpc::ServiceRegistry::Service> registry;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
 
-  // The reverse direction, for a program a manifest declares as a provider: the loader's end of the
-  // channel callers arrive on, and the client that sends connect requests over it. Absent for a
-  // program that provides nothing.
-  desktop::base::Channel provider;
+  // The reverse direction, for a program a manifest declares as a provider: the client that sends
+  // connect requests over the loader's end of the channel callers arrive on. Absent for a program
+  // that provides nothing.
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Provider::Client> provided;
 
@@ -843,7 +840,7 @@ public:
       // answering for this name.
       SystemCallError status = SystemCallError::kSuccess;
       auto namespaceChannel = co_await connectTo(kNamespaceService, status);
-      if (!namespaceChannel.isValid()) {
+      if (!namespaceChannel.valid()) {
         if (status == SystemCallError::kBadFormat) {
           desktop::base::logError(
               "The system volume mounted but its /Desktop was rejected; nothing will start. The "
@@ -860,15 +857,14 @@ public:
 
       // Needed only for the activation it carried, so it is closed at the end of this scope. The
       // loader opens its own namespace connection whenever it starts a program from the volume.
-      desktop::base::Channel mounted(namespaceChannel);
+      auto mounted = std::move(namespaceChannel);
 
       // Answers after attempting to open the file and copy the retained log. A warning rather than
       // a failure: the system runs without a kept log.
       if (keepLog_) {
-        auto loggerChannel = co_await connectTo(kLoggerService, status);
-        if (loggerChannel.isValid()) {
-          desktop::base::Channel logger(loggerChannel);
-          desktop::base::rpc::Client transport(executor_, logger.handle(),
+        auto logger = co_await connectTo(kLoggerService, status);
+        if (logger.valid()) {
+          desktop::base::rpc::Client transport(executor_, std::move(logger),
                                                desktop::rpc::Logger::kInterfaceId);
           desktop::rpc::Logger::Client client(transport);
           transport.start();
@@ -893,10 +889,9 @@ public:
       //
       // A warning rather than a failure: a machine that binds nothing can still run, and the
       // initial program should get the chance to report what it found.
-      auto deviceChannel = co_await connectTo(kDeviceService, status);
-      if (deviceChannel.isValid()) {
-        desktop::base::Channel devices(deviceChannel);
-        desktop::base::rpc::Client transport(executor_, devices.handle(),
+      auto devices = co_await connectTo(kDeviceService, status);
+      if (devices.valid()) {
+        desktop::base::rpc::Client transport(executor_, std::move(devices),
                                              desktop::rpc::DeviceRegistry::kInterfaceId);
         desktop::rpc::DeviceRegistry::Client registry(transport);
         transport.start();
@@ -940,14 +935,12 @@ public:
   // service runs on, as one does after its last caller leaves.
   desktop::base::Task startService(std::string name) {
     SystemCallError status = SystemCallError::kSuccess;
-    auto channel = co_await connectTo(name, status);
-    if (!channel.isValid()) {
+    auto opened = co_await connectTo(name, status);
+    if (!opened.valid()) {
       desktop::base::logWarning("%s could not be started at boot: %ld.", name.c_str(),
                                 static_cast<long>(status));
       co_return;
     }
-
-    desktop::base::Channel opened(channel);
   }
 
   // Starts a program and keeps its session.
@@ -1033,10 +1026,6 @@ public:
                    arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
-      // Only now: until the process is built, the session may be dropped, and a channel already
-      // moved into it would never be closed.
-      session->provider = std::move(provided.first);
-
       // The program can now make registry requests. Starting the server after the process is fine,
       // since the channel queues whatever arrives before it is read.
       session->registry = std::make_unique<SessionRegistry>(*this, session->id, true);
@@ -1048,7 +1037,7 @@ public:
       // anything, for the same reason.
       if (service) {
         session->transport = std::make_unique<desktop::base::rpc::Client>(
-            executor_, session->provider.handle(), desktop::rpc::Provider::kInterfaceId);
+            executor_, std::move(provided.first), desktop::rpc::Provider::kInterfaceId);
         session->provided = std::make_unique<desktop::rpc::Provider::Client>(*session->transport);
         session->transport->start();
       }
@@ -1103,12 +1092,12 @@ public:
 
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(name, status, session);
-    if (!service.isValid()) {
+    if (!service.valid()) {
       context.fail(status);
       co_return;
     }
 
-    context.handles.service = desktop::base::Channel(service);
+    context.handles.service = std::move(service);
     context.reply();
     co_return;
   }
@@ -1119,14 +1108,14 @@ public:
   // Implements ServiceRegistry::open, and is also used by the loader to reach services itself (such
   // as the namespace), since it is the registry. `requester` is the requesting session, or zero for
   // the loader's own opens.
-  desktop::base::Async<desktop::ChannelHandle>
+  desktop::base::Async<desktop::base::Channel>
   connectTo(const std::string &name, SystemCallError &status, uint64_t requester = 0) {
     status = SystemCallError::kNotFound;
 
     auto declaration = declarationFor(name);
     if (!declaration) {
       desktop::base::logDebug("No manifest declares a service called %s.", name.c_str());
-      co_return desktop::ChannelHandle();
+      co_return desktop::base::Channel();
     }
 
     // A successful namespace activation replaces declarations_ while this call may be suspended on
@@ -1146,7 +1135,7 @@ public:
     if (instance && requester && (instance->id == requester)) {
       desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
                               name.c_str());
-      co_return desktop::ChannelHandle();
+      co_return desktop::base::Channel();
     }
 
     // Services cannot use Terminal as their terminal: Terminal draws through the Compositor, so
@@ -1156,7 +1145,7 @@ public:
       if (const auto *asking = sessionById(requester); asking && asking->provided) {
         desktop::base::logDebug("%s, a service, asked for %s; it writes to the log instead.",
                                 asking->name.c_str(), name.c_str());
-        co_return desktop::ChannelHandle();
+        co_return desktop::base::Channel();
       }
     }
 
@@ -1165,7 +1154,7 @@ public:
 
       instance = co_await startNamed(program, true, systemRights);
       if (!instance) {
-        co_return desktop::ChannelHandle();
+        co_return desktop::base::Channel();
       }
     }
 
@@ -1190,7 +1179,7 @@ public:
                                 static_cast<long>(response.status()));
 
       status = response.status();
-      co_return desktop::ChannelHandle();
+      co_return desktop::base::Channel();
     }
 
     // The first accepted namespace connection is the boundary between bootstrap and the installed
@@ -1198,11 +1187,11 @@ public:
     // adopted the catalog mounted there; concurrent callers wait for that one decision.
     if ((name == kNamespaceService) && !co_await activateIfNeeded(*instance)) {
       status = SystemCallError::kBadFormat;
-      co_return desktop::ChannelHandle();
+      co_return desktop::base::Channel();
     }
 
     status = SystemCallError::kSuccess;
-    co_return pair.first.release();
+    co_return std::move(pair.first);
   }
 
   // Starts a program from the namespace: the normal path once the system volume is mounted. The
@@ -1221,13 +1210,13 @@ public:
     desktop::base::traceBegin(kTrace, "reachNamespace");
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
-    if (!service.isValid()) {
+    if (!service.valid()) {
       desktop::base::logError("The loader could not reach the namespace: %ld.",
                               static_cast<long>(status));
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client namespaceTransport(executor_, service,
+    desktop::base::rpc::Client namespaceTransport(executor_, std::move(service),
                                                   desktop::rpc::Vfs::kInterfaceId);
     desktop::rpc::Vfs::Client namespaces(namespaceTransport);
     namespaceTransport.start();
@@ -1240,7 +1229,7 @@ public:
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root.handle(),
+    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root.take(),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();
@@ -1251,8 +1240,6 @@ public:
 
     rootTransport.stop();
     namespaceTransport.stop();
-    desktop::base::handleClose(rooted.handles.root.release());
-    desktop::base::handleClose(service);
     co_return session;
   }
 
@@ -1278,19 +1265,15 @@ public:
     if (path.empty()) {
       co_return nullptr;
     }
-    if (!opened.ok() || !opened.file.isValid()) {
+    if (!opened.ok() || !opened.file.valid()) {
       desktop::base::logWarning("%s could not be opened as a program: %ld.", path.c_str(),
                                 static_cast<long>(opened.status));
-      if (opened.directory.isValid()) {
-        desktop::base::handleClose(opened.directory);
-      }
       co_return nullptr;
     }
 
     auto lastSlash = path.rfind('/');
     if (!lastSlash || (lastSlash == std::string::npos)) {
       desktop::base::logWarning("%s does not name a program inside a directory.", path.c_str());
-      desktop::base::handleClose(opened.file);
       co_return nullptr;
     }
 
@@ -1300,7 +1283,7 @@ public:
     auto program = std::make_unique<MappedImage>();
     program->name = name;
     desktop::base::traceBegin(kTrace, "mapProgram");
-    auto mapped = co_await mapImage(executor_, opened.file, *program);
+    auto mapped = co_await mapImage(executor_, std::move(opened.file), *program);
     desktop::base::traceEnd(kTrace, "mapProgram");
     if (!mapped) {
       co_return nullptr;
@@ -1684,14 +1667,14 @@ private:
   desktop::base::Async<bool> mapPath(desktop::rpc::Directory::Client &root, std::string_view path,
                                      MappedImage &image) {
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
-    if (!opened.ok() || !opened.file.isValid()) {
+    if (!opened.ok() || !opened.file.valid()) {
       desktop::base::logDebug("Walking to %.*s returned %ld.", static_cast<int>(path.size()),
                               path.data(), static_cast<long>(opened.status));
       co_return false;
     }
 
     image.name = path;
-    co_return co_await mapImage(executor_, opened.file, image);
+    co_return co_await mapImage(executor_, std::move(opened.file), image);
   }
 
   // One namespace file, mapped for reading. Null if nothing is at the path or the file fails to
@@ -1703,13 +1686,13 @@ private:
   desktop::base::Async<std::unique_ptr<MappedImage>> mapFileAt(const std::string &path) {
     auto status = SystemCallError::kSuccess;
     auto service = co_await connectTo(kNamespaceService, status);
-    if (!service.isValid()) {
+    if (!service.valid()) {
       desktop::base::logError("The loader could not reach the namespace: %ld.",
                               static_cast<long>(status));
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client namespaceTransport(executor_, service,
+    desktop::base::rpc::Client namespaceTransport(executor_, std::move(service),
                                                   desktop::rpc::Vfs::kInterfaceId);
     desktop::rpc::Vfs::Client namespaces(namespaceTransport);
     namespaceTransport.start();
@@ -1719,32 +1702,29 @@ private:
       desktop::base::logError("The namespace did not return a root: %ld.",
                               static_cast<long>(rooted.status()));
       namespaceTransport.stop();
-      desktop::base::handleClose(service);
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root.handle(),
+    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root.take(),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();
 
     std::unique_ptr<MappedImage> file;
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
-    if (!opened.ok() || !opened.file.isValid()) {
+    if (!opened.ok() || !opened.file.valid()) {
       desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
                               static_cast<long>(opened.status));
     } else {
       file = std::make_unique<MappedImage>();
       file->name = path;
-      if (!co_await mapImage(executor_, opened.file, *file)) {
+      if (!co_await mapImage(executor_, std::move(opened.file), *file)) {
         file.reset();
       }
     }
 
     rootTransport.stop();
     namespaceTransport.stop();
-    desktop::base::handleClose(rooted.handles.root.release());
-    desktop::base::handleClose(service);
     co_return file;
   }
 
@@ -1767,13 +1747,13 @@ private:
     desktop::base::traceBegin(kTrace, "walkToLibraries");
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
     desktop::base::traceEnd(kTrace, "walkToLibraries");
-    if (!opened.ok() || !opened.directory.isValid()) {
+    if (!opened.ok() || !opened.directory.valid()) {
       desktop::base::logDebug("Walking to %s returned %ld.", path.c_str(),
                               static_cast<long>(opened.status));
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client transport(executor_, opened.directory,
+    desktop::base::rpc::Client transport(executor_, std::move(opened.directory),
                                          desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client directory(transport);
     transport.start();
@@ -1783,7 +1763,6 @@ private:
     auto filled = co_await source->fill(executor_, directory, path);
     desktop::base::traceEnd(kTrace, "fillLibraries");
     transport.stop();
-    desktop::base::handleClose(opened.directory);
 
     if (!filled) {
       co_return nullptr;
@@ -1807,16 +1786,13 @@ private:
     if (opened.status == SystemCallError::kNotFound) {
       co_return true;
     }
-    if (!opened.ok() || !opened.directory.isValid()) {
+    if (!opened.ok() || !opened.directory.valid()) {
       desktop::base::logError("%s is not a directory of libraries: %ld.", path.c_str(),
                               static_cast<long>(opened.status));
-      if (opened.file.isValid()) {
-        desktop::base::handleClose(opened.file);
-      }
       co_return false;
     }
 
-    desktop::base::rpc::Client transport(executor_, opened.directory,
+    desktop::base::rpc::Client transport(executor_, std::move(opened.directory),
                                          desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client directory(transport);
     transport.start();
@@ -1826,7 +1802,6 @@ private:
     auto filled = co_await source->fill(executor_, directory, path);
     desktop::base::traceEnd(kTrace, "fillBundleLibraries");
     transport.stop();
-    desktop::base::handleClose(opened.directory);
 
     if (!filled) {
       co_return false;
@@ -1841,14 +1816,13 @@ private:
   desktop::base::Async<bool> listFiles(desktop::rpc::Directory::Client &root, std::string_view path,
                                        std::vector<std::string> &files) {
     auto opened = co_await desktop::vfs::openPath(executor_, root, path);
-    if (!opened.ok() || !opened.directory.isValid()) {
+    if (!opened.ok() || !opened.directory.valid()) {
       desktop::base::logDebug("Walking to %.*s returned %ld.", static_cast<int>(path.size()),
                               path.data(), static_cast<long>(opened.status));
       co_return false;
     }
 
-    desktop::base::Channel directoryChannel(opened.directory);
-    desktop::base::rpc::Client transport(executor_, directoryChannel.handle(),
+    desktop::base::rpc::Client transport(executor_, std::move(opened.directory),
                                          desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client directory(transport);
     transport.start();
@@ -1985,7 +1959,7 @@ private:
                               static_cast<long>(connected.status()));
       co_return false;
     }
-    desktop::base::rpc::Client namespaceTransport(executor_, pair.first.handle(),
+    desktop::base::rpc::Client namespaceTransport(executor_, std::move(pair.first),
                                                   desktop::rpc::Vfs::kInterfaceId);
     desktop::rpc::Vfs::Client namespaces(namespaceTransport);
     namespaceTransport.start();
@@ -1999,7 +1973,7 @@ private:
     }
 
     desktop::base::Channel rootChannel = rooted.handles.root.take();
-    desktop::base::rpc::Client rootTransport(executor_, rootChannel.handle(),
+    desktop::base::rpc::Client rootTransport(executor_, std::move(rootChannel),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();

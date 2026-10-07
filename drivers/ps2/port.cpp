@@ -14,13 +14,12 @@ namespace desktop::ps2 {
 base::Async<bool> Port::open(std::string name, base::Channel transport, uint32_t expected,
                              std::vector<uint8_t> &identity) {
   name_ = std::move(name);
-  channel_ = std::move(transport);
-  if (!channel_.valid()) {
+  if (!transport.valid()) {
     co_return false;
   }
 
-  transport_ =
-      std::make_unique<base::rpc::Client>(executor_, channel_.handle(), rpc::Ps2Port::kInterfaceId);
+  transport_ = std::make_unique<base::rpc::Client>(executor_, std::move(transport),
+                                                   rpc::Ps2Port::kInterfaceId);
   port_ = std::make_unique<rpc::Ps2Port::Client>(*transport_);
   transport_->start();
   online_ = true;
@@ -105,9 +104,7 @@ base::Async<std::vector<uint8_t>> Port::read(uint32_t count) {
 void Port::detach() {
   online_ = false;
   if (transport_) {
-    transport_->stop();
+    transport_->close();
   }
-
-  channel_ = base::Channel();
 }
 } // namespace desktop::ps2

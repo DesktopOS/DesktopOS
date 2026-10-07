@@ -337,7 +337,7 @@ public:
     // requested by the number its capability gives, which is why the bus driver publishes a window
     // per base address register, including empty ones.
     if (onPci) {
-      desktop::base::rpc::Client transport(executor_, told.handle(),
+      desktop::base::rpc::Client transport(executor_, std::move(told),
                                            desktop::rpc::DeviceManager::kInterfaceId);
       desktop::rpc::DeviceManager::Client manager(transport);
       transport.start();

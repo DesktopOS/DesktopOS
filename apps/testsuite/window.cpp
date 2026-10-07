@@ -69,7 +69,7 @@ struct Harness {
   base::ChannelPair libraryPair = base::Channel::create();
   rpc::Window::Server rawServer{executor, std::move(rawPair.first), service};
   rpc::Window::Server libraryServer{executor, std::move(libraryPair.first), service};
-  base::rpc::Client transport{executor, rawPair.second.handle(), rpc::Window::kInterfaceId};
+  base::rpc::Client transport{executor, std::move(rawPair.second), rpc::Window::kInterfaceId};
   rpc::Window::Client raw{transport};
   window::Window window{executor};
   int failures = 0;

@@ -264,8 +264,7 @@ std::string settingsKey(const uint8_t *address) {
 base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
                                     rpc::Ethernet::Client &two,
                                     std::unique_ptr<base::rpc::Client> &secondTransport,
-                                    base::Channel &second, const uint8_t *address,
-                                    uint32_t headroom) {
+                                    const uint8_t *address, uint32_t headroom) {
   // The previous owner's disconnect reaches the driver on its own schedule.
   auto timer = base::Timer::create();
   for (unsigned attempt = 0; attempt < 100; ++attempt) {
@@ -301,9 +300,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
   test.check(held.ok(), "reopen after close failed");
   if (held.ok()) {
     base::Pageset pages = held.handles.pages.take();
-    secondTransport->stop();
     secondTransport.reset();
-    second = {};
 
     auto status = SystemCallError::kNotReady;
     for (unsigned attempt = 0; attempt < 100 && status == SystemCallError::kNotReady; ++attempt) {
@@ -336,7 +333,7 @@ base::Task exercise(Test &test) {
   }
 
   base::Channel registryChannel = registryOpened.handles.service.take();
-  base::rpc::Client registryTransport(test.executor, registryChannel.handle(),
+  base::rpc::Client registryTransport(test.executor, std::move(registryChannel),
                                       rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client devices(registryTransport);
   registryTransport.start();
@@ -364,7 +361,7 @@ base::Task exercise(Test &test) {
       continue;
     }
     base::Channel channel = opened.handles.device.take();
-    base::rpc::Client transport(test.executor, channel.handle(), rpc::Ethernet::kInterfaceId);
+    base::rpc::Client transport(test.executor, std::move(channel), rpc::Ethernet::kInterfaceId);
     rpc::Ethernet::Client ethernet(transport);
     transport.start();
     auto described = co_await ethernet.infoRequest().send();
@@ -409,10 +406,10 @@ base::Task exercise(Test &test) {
     co_return;
   }
 
-  base::rpc::Client firstTransport(test.executor, first.handle(), rpc::Ethernet::kInterfaceId);
+  base::rpc::Client firstTransport(test.executor, std::move(first), rpc::Ethernet::kInterfaceId);
   rpc::Ethernet::Client one(firstTransport);
   firstTransport.start();
-  auto secondTransport = std::make_unique<base::rpc::Client>(test.executor, second.handle(),
+  auto secondTransport = std::make_unique<base::rpc::Client>(test.executor, std::move(second),
                                                              rpc::Ethernet::kInterfaceId);
   rpc::Ethernet::Client two(*secondTransport);
   secondTransport->start();
@@ -453,7 +450,7 @@ base::Task exercise(Test &test) {
       test.check(false, "network service did not open");
     } else {
       base::Channel networkChannel = networkOpened.handles.service.take();
-      base::rpc::Client networkTransport(test.executor, networkChannel.handle(),
+      base::rpc::Client networkTransport(test.executor, std::move(networkChannel),
                                          rpc::Network::kInterfaceId);
       rpc::Network::Client network(networkTransport);
       networkTransport.start();
@@ -479,8 +476,7 @@ base::Task exercise(Test &test) {
             co_await waitForConfiguration(
                 network, [&](auto configuration) { return !listsInterface(configuration, name); }),
             "network service did not let the interface go");
-        (void)co_await exerciseFramePath(test, one, two, secondTransport, second, address,
-                                         headroom);
+        (void)co_await exerciseFramePath(test, one, two, secondTransport, address, headroom);
         test.check(store->reset(key, error) && store->save(error),
                    "interface could not be enabled again in the network settings");
       }
@@ -514,7 +510,7 @@ base::Task exerciseService(Test &test) {
   }
 
   base::Channel channel = opened.handles.service.take();
-  base::rpc::Client transport(test.executor, channel.handle(), rpc::Network::kInterfaceId);
+  base::rpc::Client transport(test.executor, std::move(channel), rpc::Network::kInterfaceId);
   rpc::Network::Client network(transport);
   transport.start();
   test.abandon = [&] { transport.stop(); };

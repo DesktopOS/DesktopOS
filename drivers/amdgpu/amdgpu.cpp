@@ -440,11 +440,16 @@ public:
     configurationPages_ = base::Pageset(base::PagesetRef(
         context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    told_ = context.paramHandles.manager.take();
-    if (!configurationPages_.valid() || !told_.valid()) {
+    auto told = context.paramHandles.manager.take();
+    if (!configurationPages_.valid() || !told.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+
+    managerTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(told),
+                                                            rpc::DeviceManager::kInterfaceId);
+    manager_ = std::make_unique<rpc::DeviceManager::Client>(*managerTransport_);
+    managerTransport_->start();
 
     const char *reason = nullptr;
     try {
@@ -602,14 +607,10 @@ private:
   }
 
   base::Async<bool> mapRegisters(const char *&reason) {
-    base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
 
-    auto request = manager.regionRequest();
+    auto request = manager_->regionRequest();
     request.setIndex(1 + kRegisterBar);
     auto response = co_await request.send();
-    transport.stop();
     if (!response.ok() || !response.results().getSize()) {
       reason = "its register BAR was not published";
       co_return false;
@@ -977,12 +978,8 @@ private:
   // IH's ring, then starts the pump and the check. The vector is in the register BAR, already
   // mapped. False, with `reason` set, if there is no interrupt to take.
   base::Async<bool> startInterrupts(uint64_t work, const char *&reason) {
-    base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
-    auto request = manager.messageInterruptRequest();
+    auto request = manager_->messageInterruptRequest();
     auto response = co_await request.send();
-    transport.stop();
     if (!response.ok()) {
       reason = "the function could not be given a message interrupt";
       co_return false;
@@ -1650,13 +1647,9 @@ private:
   // Maps the doorbell BAR, then sets up the compute queue as amdgpu sets up its kernel interface
   // queue. False if the BAR is missing.
   base::Async<bool> startCompute() {
-    base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
-    auto request = manager.regionRequest();
+    auto request = manager_->regionRequest();
     request.setIndex(1 + kDoorbellBar);
     auto response = co_await request.send();
-    transport.stop();
     if (!response.ok() || !response.results().getSize()) {
       base::logError("Not starting a compute queue: the doorbell BAR was not published.");
       co_return false;
@@ -2221,7 +2214,8 @@ private:
   const Chip *chip_ = nullptr;
   uint16_t device_ = 0;
   uint8_t pciRevision_ = 0;
-  base::Channel told_;
+  std::unique_ptr<base::rpc::Client> managerTransport_;
+  std::unique_ptr<rpc::DeviceManager::Client> manager_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
   Callers callers_{executor_};
   std::unique_ptr<Presenter> presenter_;

@@ -138,7 +138,7 @@ bool withNetwork(std::function<base::Async<bool>(rpc::Network::Client &)> body) 
     auto opened = co_await base::openService(executor, "network");
     if (opened.ok()) {
       base::Channel channel = opened.handles.service.take();
-      base::rpc::Client transport(executor, channel.handle(), rpc::Network::kInterfaceId);
+      base::rpc::Client transport(executor, std::move(channel), rpc::Network::kInterfaceId);
       rpc::Network::Client network(transport);
       transport.start();
       result = co_await body(network);

@@ -713,9 +713,8 @@ int SocketData::pending(int *bytes) {
 
 SocketControl::SocketControl(base::Executor &executor, base::Channel channel,
                              std::shared_ptr<SocketData> data)
-    : executor_(executor), channel_(std::move(channel)),
-      transport_(executor, channel_.handle(), rpc::Socket::kInterfaceId), client_(transport_),
-      data_(std::move(data)) {
+    : executor_(executor), transport_(executor, std::move(channel), rpc::Socket::kInterfaceId),
+      client_(transport_), data_(std::move(data)) {
   transport_.start();
 }
 
@@ -1010,21 +1009,20 @@ bool NetworkConnection::reach() {
   }
   reached_ = true;
 
-  ChannelHandle found;
+  base::Channel found;
   complete(executor_, [&]() -> base::Async<bool> {
     auto opened = co_await base::openService(executor_, "network");
     if (opened.ok()) {
-      found = opened.handles.service.release();
+      found = opened.handles.service.take();
     }
     co_return true;
   });
-  if (!found.isValid()) {
+  if (!found.valid()) {
     return false;
   }
 
-  channel_ = base::Channel{base::ChannelRef(found)};
   transport_ =
-      std::make_unique<base::rpc::Client>(executor_, channel_.handle(), rpc::Network::kInterfaceId);
+      std::make_unique<base::rpc::Client>(executor_, std::move(found), rpc::Network::kInterfaceId);
   client_ = std::make_unique<rpc::Network::Client>(*transport_);
   transport_->start();
   return true;

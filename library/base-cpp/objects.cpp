@@ -420,26 +420,25 @@ struct Placed {
 // Opened per call rather than kept: these calls are rare, and a kept channel would make the Loader
 // hold a connection for every process that ever called dlopen. The cost is one extra round trip per
 // dlopen.
-Async<ChannelHandle> reachLoader(Executor &executor, SystemCallError &status) {
+Async<Channel> reachLoader(Executor &executor, SystemCallError &status) {
   auto opened = co_await openService(executor, "loader");
   if (!opened.ok()) {
     status = opened.status();
-    co_return ChannelHandle();
+    co_return Channel();
   }
 
-  co_return opened.handles.service.release();
+  co_return opened.handles.service.take();
 }
 
 Task askLoader(Executor &executor, const char *name, bool global, Placed &placed,
                SystemCallError &status) {
   auto reached = co_await reachLoader(executor, status);
-  if (!reached.isValid()) {
+  if (!reached.valid()) {
     executor.stop();
     co_return;
   }
 
-  Channel channel(reached);
-  rpc::Client transport(executor, channel.handle(), ::desktop::rpc::Loader::kInterfaceId);
+  rpc::Client transport(executor, std::move(reached), ::desktop::rpc::Loader::kInterfaceId);
   ::desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
@@ -483,13 +482,12 @@ Task askLoader(Executor &executor, const char *name, bool global, Placed &placed
 
 Task tellLoader(Executor &executor, uintptr_t base, SystemCallError &status) {
   auto reached = co_await reachLoader(executor, status);
-  if (!reached.isValid()) {
+  if (!reached.valid()) {
     executor.stop();
     co_return;
   }
 
-  Channel channel(reached);
-  rpc::Client transport(executor, channel.handle(), ::desktop::rpc::Loader::kInterfaceId);
+  rpc::Client transport(executor, std::move(reached), ::desktop::rpc::Loader::kInterfaceId);
   ::desktop::rpc::Loader::Client loader(transport);
   transport.start();
 

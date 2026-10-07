@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <base/async.h>
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/system/handle.h>
 #include <desktop/export.h>
@@ -27,11 +28,11 @@
 namespace desktop::vfs {
 
 // The result of a walk. Exactly one member is valid; a path naming a directory returns `directory`,
-// and the caller reads the one it asked for.
+// and the caller reads the one it asked for. Either closes with the result unless taken.
 struct Opened {
   SystemCallError status = SystemCallError::kNotFound;
-  ChannelHandle file;
-  ChannelHandle directory;
+  base::Channel file;
+  base::Channel directory;
 
   // The device the opened object belongs to. Directory operations return zero while a walk stays on
   // its mount and a nonzero replacement when it crosses into another.
@@ -48,10 +49,9 @@ struct Opened {
   bool ok() const { return status == SystemCallError::kSuccess; }
 };
 
-// A channel to this process's root directory (the one open() walks from), and its device. The
-// caller owns the channel. Separate from the C library's, so it can be used with openPath on the
-// caller's own executor.
-Export SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
+// A channel to this process's root directory (the one open() walks from), and its device. Separate
+// from the C library's, so it can be used with openPath on the caller's own executor.
+Export SystemCallError openRoot(base::Channel &root, uint64_t &device);
 
 // Walks path from the supplied Directory, ignoring leading/repeated slashes. Dot and dot-dot
 // components are rejected; callers must normalize them before this capability-relative walk.
@@ -71,7 +71,7 @@ struct Parent {
 
   // The directory containing the name. Invalid when the path has one component, meaning the
   // directory the walk started from, which the caller already has.
-  ChannelHandle directory;
+  base::Channel directory;
 
   // The last component: what to create, remove or rename within `directory`.
   std::string name;

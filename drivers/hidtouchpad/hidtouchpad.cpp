@@ -46,9 +46,10 @@ uint64_t now() {
 } // namespace
 
 struct BoundDevice {
-  BoundDevice(base::Executor &executor, std::string name, base::Channel transport)
-      : name(std::move(name)), channel(std::move(transport)),
-        transport(executor, channel.handle(), rpc::HidDevice::kInterfaceId), hid(this->transport) {
+  BoundDevice(base::Executor &executor, std::string name, base::Channel channel)
+      : name(std::move(name)),
+        transport(executor, std::move(channel), rpc::HidDevice::kInterfaceId),
+        hid(this->transport) {
     this->transport.start();
     auto signal = base::Channel::create();
     readyRead = std::move(signal.first);
@@ -56,7 +57,6 @@ struct BoundDevice {
   }
 
   std::string name;
-  base::Channel channel;
   base::rpc::Client transport;
   rpc::HidDevice::Client hid;
 

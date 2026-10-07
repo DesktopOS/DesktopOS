@@ -198,14 +198,14 @@ public:
   explicit Services(desktop::base::Executor &executor) : executor_(executor) {}
 
   desktop::base::Async<bool> connect() {
-    registryChannel_ = desktop::base::connectRegistry();
-    if (!registryChannel_.valid()) {
+    auto registryChannel = desktop::base::connectRegistry();
+    if (!registryChannel.valid()) {
       fprintf(stderr, "sysinstall: started without a channel to the services.\n");
       co_return false;
     }
 
     registryTransport_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, registryChannel_.handle(), desktop::rpc::ServiceRegistry::kInterfaceId);
+        executor_, std::move(registryChannel), desktop::rpc::ServiceRegistry::kInterfaceId);
     registry_ = std::make_unique<desktop::rpc::ServiceRegistry::Client>(*registryTransport_);
     registryTransport_->start();
 
@@ -215,14 +215,12 @@ public:
       co_return false;
     }
 
-    volumesChannel_ = std::move(volumes);
     volumesTransport_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, volumesChannel_.handle(), desktop::rpc::VolumeRegistry::kInterfaceId);
+        executor_, std::move(volumes), desktop::rpc::VolumeRegistry::kInterfaceId);
     volumes_ = std::make_unique<desktop::rpc::VolumeRegistry::Client>(*volumesTransport_);
     volumesTransport_->start();
 
-    vfsChannel_ = std::move(vfs);
-    vfsTransport_ = std::make_unique<desktop::base::rpc::Client>(executor_, vfsChannel_.handle(),
+    vfsTransport_ = std::make_unique<desktop::base::rpc::Client>(executor_, std::move(vfs),
                                                                  desktop::rpc::Vfs::kInterfaceId);
     vfs_ = std::make_unique<desktop::rpc::Vfs::Client>(*vfsTransport_);
     vfsTransport_->start();
@@ -246,27 +244,23 @@ private:
   }
 
   desktop::base::Executor &executor_;
-  desktop::base::Channel registryChannel_;
   std::unique_ptr<desktop::base::rpc::Client> registryTransport_;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Client> registry_;
-  desktop::base::Channel volumesChannel_;
   std::unique_ptr<desktop::base::rpc::Client> volumesTransport_;
   std::unique_ptr<desktop::rpc::VolumeRegistry::Client> volumes_;
-  desktop::base::Channel vfsChannel_;
   std::unique_ptr<desktop::base::rpc::Client> vfsTransport_;
   std::unique_ptr<desktop::rpc::Vfs::Client> vfs_;
 };
 
 // One partition's Block channel.
 struct Disk {
-  desktop::base::Channel channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::Block::Client> block;
   uint32_t blockSize = 0;
 
-  Disk(desktop::base::Executor &executor, desktop::base::Channel handle, uint32_t size)
-      : channel(std::move(handle)), blockSize(size) {
-    transport = std::make_unique<desktop::base::rpc::Client>(executor, channel.handle(),
+  Disk(desktop::base::Executor &executor, desktop::base::Channel channel, uint32_t size)
+      : blockSize(size) {
+    transport = std::make_unique<desktop::base::rpc::Client>(executor, std::move(channel),
                                                              desktop::rpc::Block::kInterfaceId);
     block = std::make_unique<desktop::rpc::Block::Client>(*transport);
     transport->start();

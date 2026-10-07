@@ -675,7 +675,7 @@ private:
   // enumeration-complete report. Both ports are published under the same identifier, since this
   // cannot know which one has the keyboard.
   base::Task enumerate(std::unique_ptr<base::Channel> told, bool controller) {
-    base::rpc::Client transport(executor_, told->handle(), rpc::DeviceManager::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(*told), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
     transport.start();
 
@@ -721,7 +721,7 @@ private:
     }
 
     co_await manager.enumeratedRequest().send();
-    transport.stop();
+    *told = transport.take();
     managerChannels_.push_back(std::move(told));
     co_return;
   }

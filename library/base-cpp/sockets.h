@@ -133,7 +133,6 @@ public:
 
 private:
   base::Executor &executor_;
-  base::Channel channel_;
   base::rpc::Client transport_;
   rpc::Socket::Client client_;
   std::shared_ptr<SocketData> data_;
@@ -161,7 +160,6 @@ private:
 
   base::Executor &executor_;
   bool reached_ = false;
-  base::Channel channel_;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Network::Client> client_;
 };

@@ -153,12 +153,11 @@ base::Async<bool> Interface::readReportDescriptor(size_t length) {
 
 base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   name_ = std::move(name);
-  channel_ = std::move(transport);
-  if (!channel_.valid()) {
+  if (!transport.valid()) {
     co_return false;
   }
 
-  transport_ = std::make_unique<base::rpc::Client>(executor_, channel_.handle(),
+  transport_ = std::make_unique<base::rpc::Client>(executor_, std::move(transport),
                                                    rpc::UsbDevice::kInterfaceId);
   usb_ = std::make_unique<rpc::UsbDevice::Client>(*transport_);
   transport_->start();

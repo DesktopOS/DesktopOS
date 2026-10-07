@@ -380,8 +380,8 @@ public:
       co_return;
     }
 
-    auto loaderHandle = opened.handles.service.release();
-    base::rpc::Client loaderTransport(executor_, loaderHandle, rpc::Loader::kInterfaceId);
+    base::rpc::Client loaderTransport(executor_, opened.handles.service.take(),
+                                      rpc::Loader::kInterfaceId);
     rpc::Loader::Client loader(loaderTransport);
     loaderTransport.start();
 
@@ -475,8 +475,7 @@ public:
       }
     }
 
-    loaderTransport.stop();
-    base::handleClose(loaderHandle);
+    loaderTransport.close();
     launching_ = false;
     stopIfDone();
   }

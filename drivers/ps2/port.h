@@ -74,7 +74,6 @@ private:
   std::string name_;
   bool online_ = false;
 
-  base::Channel channel_;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Ps2Port::Client> port_;
 };

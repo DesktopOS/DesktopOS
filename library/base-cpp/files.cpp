@@ -478,7 +478,7 @@ public:
   int setStatusFlags(int descriptor, int flags);
 
   // A second channel to the root open() walks from. See desktop::vfs::openRoot.
-  SystemCallError openRoot(ChannelHandle &root, uint64_t &device);
+  SystemCallError openRoot(base::Channel &root, uint64_t &device);
 
 private:
   // Connects to the namespace on first need rather than at startup: opening it starts the whole
@@ -673,7 +673,10 @@ Files::Files() {
 Files &files() {
   // Created on first use, so a program linking this library but never opening a file creates no
   // port or executor.
-  static Files instance;
+  //
+  // Never destroyed: mlibc's exit flushes stdio after static destructors have run, and that flush
+  // writes through this. Exiting closes every handle it holds.
+  [[clang::no_destroy]] static Files instance;
   return instance;
 }
 
@@ -832,20 +835,20 @@ void Files::finishRead(StreamRead &read) {
 }
 
 // Finds the namespace's channel, the only non-file message this library sends.
-base::Task reachNamespace(base::Executor &executor, ChannelHandle &found) {
+base::Task reachNamespace(base::Executor &executor, base::Channel &found) {
   auto opened = co_await base::openService(executor, "vfs");
   if (opened.ok()) {
-    found = opened.handles.service.release();
+    found = opened.handles.service.take();
   }
 
   executor.stop();
 }
 
-base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, ChannelHandle &found,
+base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, base::Channel &found,
                   uint64_t &device) {
   auto rooted = co_await namespaces.rootRequest().send();
   if (rooted.ok()) {
-    found = rooted.handles.root.release();
+    found = rooted.handles.root.take();
     device = rooted.results().getDevice();
   }
 
@@ -863,35 +866,35 @@ bool Files::reach() {
     return false;
   }
 
-  ChannelHandle service;
+  base::Channel service;
   executor_.spawn(reachNamespace(executor_, service));
   executor_.run();
 
-  if (!service.isValid()) {
+  if (!service.valid()) {
     return false;
   }
 
   namespaceTransport_ =
-      std::make_unique<base::rpc::Client>(executor_, service, rpc::Vfs::kInterfaceId);
+      std::make_unique<base::rpc::Client>(executor_, std::move(service), rpc::Vfs::kInterfaceId);
   rpc::Vfs::Client namespaces(*namespaceTransport_);
   namespaceTransport_->start();
 
-  ChannelHandle rooted;
+  base::Channel rooted;
   executor_.spawn(rootOf(executor_, namespaces, rooted, rootDevice_));
   executor_.run();
 
-  if (!rooted.isValid()) {
+  if (!rooted.valid()) {
     return false;
   }
 
-  rootTransport_ =
-      std::make_unique<base::rpc::Client>(executor_, rooted, rpc::Directory::kInterfaceId);
+  rootTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(rooted),
+                                                       rpc::Directory::kInterfaceId);
   root_ = std::make_unique<rpc::Directory::Client>(*rootTransport_);
   rootTransport_->start();
   return true;
 }
 
-SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
+SystemCallError Files::openRoot(base::Channel &root, uint64_t &device) {
   if (!reach()) {
     return SystemCallError::kNotFound;
   }
@@ -899,14 +902,14 @@ SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
   rpc::Vfs::Client namespaces(*namespaceTransport_);
   executor_.spawn(rootOf(executor_, namespaces, root, device));
   executor_.run();
-  return root.isValid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
+  return root.valid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
 }
 
 // Finds the terminal's channel, needed before it can be written to.
-base::Task reachTerminalService(base::Executor &executor, ChannelHandle &found) {
+base::Task reachTerminalService(base::Executor &executor, base::Channel &found) {
   auto opened = co_await base::openService(executor, "terminal");
   if (opened.ok()) {
-    found = opened.handles.service.release();
+    found = opened.handles.service.take();
   }
 
   executor.stop();
@@ -1121,7 +1124,7 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     co_return;
   }
 
-  if (opened.directory.isValid()) {
+  if (opened.directory.valid()) {
     directory = true;
     error = 0;
 
@@ -1129,7 +1132,8 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     // directory's own attributes are in its parent's entry, and each component was opened by name
     // rather than listed. A backend that records nothing returns zero, and one that does not answer
     // leaves zero; neither fails the open. See Directory.info in services/filesystem.capnp.
-    base::rpc::Client transport(executor, opened.directory, rpc::Directory::kInterfaceId);
+    base::rpc::Client transport(executor, std::move(opened.directory),
+                                rpc::Directory::kInterfaceId);
     rpc::Directory::Client asked(transport);
     transport.start();
 
@@ -1140,25 +1144,23 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
       into.inode = described.results().getInode();
     }
 
-    transport.stop();
-    base::handleClose(opened.directory);
+    transport.close();
     executor.stop();
     co_return;
   }
 
-  base::rpc::Client transport(executor, opened.file, rpc::File::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(opened.file), rpc::File::kInterfaceId);
   rpc::File::Client file(transport);
   transport.start();
 
   auto placed = co_await file.mapRequest().send();
-  transport.stop();
 
   // Kept for writers, closed for readers: setting the length and writing back are requests to the
   // file, so a descriptor that can do either keeps its channel.
   if (into.writable) {
-    into.channel = base::Channel(opened.file);
+    into.channel = transport.take();
   } else {
-    base::handleClose(opened.file);
+    transport.close();
   }
 
   if (!placed.ok()) {
@@ -1224,8 +1226,8 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
   std::unique_ptr<rpc::Directory::Client> owned;
   auto *held = &root;
 
-  if (parent.directory.isValid()) {
-    transport = std::make_unique<base::rpc::Client>(executor, parent.directory,
+  if (parent.directory.valid()) {
+    transport = std::make_unique<base::rpc::Client>(executor, std::move(parent.directory),
                                                     rpc::Directory::kInterfaceId);
     transport->start();
     owned = std::make_unique<rpc::Directory::Client>(*transport);
@@ -1283,8 +1285,7 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
   }
 
   if (transport) {
-    transport->stop();
-    base::handleClose(parent.directory);
+    transport->close();
   }
 
   executor.stop();
@@ -1308,8 +1309,8 @@ base::Task changeModified(base::Executor &executor, rpc::Directory::Client &root
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Directory::Client> owned;
   auto *held = &root;
-  if (parent.directory.isValid()) {
-    transport = std::make_unique<base::rpc::Client>(executor, parent.directory,
+  if (parent.directory.valid()) {
+    transport = std::make_unique<base::rpc::Client>(executor, std::move(parent.directory),
                                                     rpc::Directory::kInterfaceId);
     transport->start();
     owned = std::make_unique<rpc::Directory::Client>(*transport);
@@ -1328,24 +1329,24 @@ base::Task changeModified(base::Executor &executor, rpc::Directory::Client &root
                                                    : EIO;
 
   if (transport) {
-    transport->stop();
-    base::handleClose(parent.directory);
+    transport->close();
   }
   executor.stop();
   co_return;
 }
 
 // Sets a file's length or writes back what was written. Both are requests to the file, not its
-// pages, which is why writable descriptors keep their channel.
-base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flushing,
+// pages, which is why writable descriptors keep their channel. Lent to the call's client and given
+// back when it is done.
+base::Task changeFile(base::Executor &executor, base::Channel &channel, bool flushing,
                       uint64_t length, uint64_t &size, int &error) {
   error = EBADF;
-  if (!channel.isValid()) {
+  if (!channel.valid()) {
     executor.stop();
     co_return;
   }
 
-  base::rpc::Client transport(executor, channel, rpc::File::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(channel), rpc::File::kInterfaceId);
   rpc::File::Client file(transport);
   transport.start();
 
@@ -1365,22 +1366,22 @@ base::Task changeFile(base::Executor &executor, ChannelHandle channel, bool flus
     }
   }
 
-  transport.stop();
+  channel = transport.take();
   executor.stop();
   co_return;
 }
 
 // Prepares a range of a file for a store through its mapping: grows the file to reach it and has
 // the volume allocate it, so a full volume fails here rather than as a fault in the store.
-base::Task allocateFile(base::Executor &executor, ChannelHandle channel, uint64_t offset,
+base::Task allocateFile(base::Executor &executor, base::Channel &channel, uint64_t offset,
                         uint64_t length, uint64_t &size, int &error) {
   error = EBADF;
-  if (!channel.isValid()) {
+  if (!channel.valid()) {
     executor.stop();
     co_return;
   }
 
-  base::rpc::Client transport(executor, channel, rpc::File::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(channel), rpc::File::kInterfaceId);
   rpc::File::Client file(transport);
   transport.start();
 
@@ -1396,7 +1397,7 @@ base::Task allocateFile(base::Executor &executor, ChannelHandle channel, uint64_
     error = (allocated.status() == SystemCallError::kAccess) ? EROFS : ENOSPC;
   }
 
-  transport.stop();
+  channel = transport.take();
   executor.stop();
   co_return;
 }
@@ -1421,22 +1422,18 @@ base::Async<uint64_t> inodeOf(base::Executor &executor, rpc::Directory::Client &
   if (!opened.ok()) {
     co_return uint64_t{0};
   }
-  if (!opened.directory.isValid()) {
-    if (opened.file.isValid()) {
-      base::handleClose(opened.file);
-    }
+  if (!opened.directory.valid()) {
     co_return uint64_t{0};
   }
 
-  base::rpc::Client transport(executor, opened.directory, rpc::Directory::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(opened.directory), rpc::Directory::kInterfaceId);
   rpc::Directory::Client asked(transport);
   transport.start();
 
   auto described = co_await asked.infoRequest().send();
   auto inode = described.ok() ? described.results().getInode() : uint64_t{0};
 
-  transport.stop();
-  base::handleClose(opened.directory);
+  transport.close();
   co_return inode;
 }
 
@@ -1447,22 +1444,20 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
 
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Directory::Client> openedClient;
-  ChannelHandle openedHandle;
   auto *directory = &root;
   into.device = rootDevice;
 
   if (path != "/") {
     auto opened = co_await vfs::openPath(executor, root, path, rootDevice);
-    if (!opened.ok() || !opened.directory.isValid()) {
+    if (!opened.ok() || !opened.directory.valid()) {
       error = opened.ok() ? ENOTDIR : ENOENT;
       executor.stop();
       co_return;
     }
 
     into.device = opened.device;
-    openedHandle = opened.directory;
-    transport =
-        std::make_unique<base::rpc::Client>(executor, openedHandle, rpc::Directory::kInterfaceId);
+    transport = std::make_unique<base::rpc::Client>(executor, std::move(opened.directory),
+                                                    rpc::Directory::kInterfaceId);
     openedClient = std::make_unique<rpc::Directory::Client>(*transport);
     transport->start();
     directory = openedClient.get();
@@ -1509,8 +1504,7 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
   }
 
   if (transport) {
-    transport->stop();
-    base::handleClose(openedHandle);
+    transport->close();
   }
   executor.stop();
 }
@@ -2016,8 +2010,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     // kills the process.
     uint64_t size = 0;
     auto error = EIO;
-    executor_.spawn(
-        allocateFile(executor_, file.channel.handle(), file.position, count, size, error));
+    executor_.spawn(allocateFile(executor_, file.channel, file.position, count, size, error));
     executor_.run();
     if (error) {
       return error;
@@ -2122,8 +2115,10 @@ rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   }
 
   stream.reached = true;
-  stream.transport =
-      std::make_unique<base::rpc::Client>(executor_, given, rpc::Stream::kInterfaceId);
+  // The client owns the process's standard channel from here. It is never replaced, and this
+  // library's state is never destroyed, so the channel stays open until the process exits.
+  stream.transport = std::make_unique<base::rpc::Client>(executor_, base::Channel(given),
+                                                         rpc::Stream::kInterfaceId);
   stream.owned = std::make_unique<rpc::Stream::Client>(*stream.transport);
   stream.transport->start();
   stream.client = stream.owned.get();
@@ -2180,16 +2175,16 @@ bool Files::reachTerminal() {
     return false;
   }
 
-  ChannelHandle service;
+  base::Channel service;
   executor_.spawn(reachTerminalService(executor_, service));
   executor_.run();
 
-  if (!service.isValid()) {
+  if (!service.valid()) {
     return false;
   }
 
   terminalTransport_ =
-      std::make_unique<base::rpc::Client>(executor_, service, rpc::Stream::kInterfaceId);
+      std::make_unique<base::rpc::Client>(executor_, std::move(service), rpc::Stream::kInterfaceId);
   terminal_ = std::make_unique<rpc::Stream::Client>(*terminalTransport_);
   terminalTransport_->start();
   return true;
@@ -2551,7 +2546,7 @@ int Files::setLength(FileDescription &file, uint64_t length) {
 
   uint64_t size = 0;
   auto error = EIO;
-  executor_.spawn(changeFile(executor_, file.channel.handle(), false, length, size, error));
+  executor_.spawn(changeFile(executor_, file.channel, false, length, size, error));
   executor_.run();
   if (error) {
     return error;
@@ -2601,7 +2596,7 @@ int Files::flush(FileDescription &file) {
 
   uint64_t size = 0;
   auto error = EIO;
-  executor_.spawn(changeFile(executor_, file.channel.handle(), true, 0, size, error));
+  executor_.spawn(changeFile(executor_, file.channel, true, 0, size, error));
   executor_.run();
   if (!error) {
     file.dirty = false;
@@ -3734,7 +3729,7 @@ const Install kInstalled;
 } // namespace desktop::files
 
 namespace desktop::vfs {
-SystemCallError openRoot(ChannelHandle &root, uint64_t &device) {
+SystemCallError openRoot(base::Channel &root, uint64_t &device) {
   files::Entry held;
   return files::files().openRoot(root, device);
 }

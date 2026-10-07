@@ -6,11 +6,13 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/rpc/message.h>
 #include <coroutine>
 #include <desktop/export.h>
 #include <memory>
+#include <utility>
 #include <vector>
 
 namespace desktop::base::rpc {
@@ -20,12 +22,13 @@ namespace desktop::base::rpc {
 // transaction and continuation state are not synchronized.
 // Keep the client and dependencies alive until its reader finishes or the executor is torn
 // down. stop() requests shutdown; finished() confirms that the reader has ended.
+//
+// The client owns its channel and closes it when destroyed, which tells the far end the connection
+// is over. The executor is not owned.
 class Export Client {
 public:
-  // Neither the channel nor the executor is owned. The channel outlives this, and closing it stops
-  // the reader.
-  Client(Executor &executor, ChannelHandle channel, uint64_t interfaceId)
-      : executor_(executor), channel_(channel), interfaceId_(interfaceId) {}
+  Client(Executor &executor, Channel channel, uint64_t interfaceId)
+      : executor_(executor), channel_(std::move(channel)), interfaceId_(interfaceId) {}
 
   ~Client();
 
@@ -39,6 +42,22 @@ public:
   // not come.
   void stop();
 
+  // Stops and closes the channel now rather than when this is destroyed, for an owner that wants
+  // the far end to see the connection end while it waits for finished(). Closing wakes a reader
+  // waiting on the channel, so unlike stop() alone this needs nothing to arrive.
+  void close() {
+    stop();
+    channel_.reset();
+  }
+
+  // Stops and gives up the channel without closing it, for a caller that keeps the connection past
+  // this client, as when a client is made for one call over a channel something else holds. The
+  // reader, if it is waiting on the channel, ends when the channel next reports.
+  Channel take() {
+    stop();
+    return std::move(channel_);
+  }
+
   // Whether the reader has ended. Calling stop() is not enough: it is noticed when the reader next
   // wakes, and until then a frame still has work. Server::finished() is the same in the other
   // direction.
@@ -46,7 +65,8 @@ public:
   // The reader also ends when the far end closes, as when the process on the other end exits.
   bool finished() const { return finished_; }
 
-  ChannelHandle channel() const { return channel_; }
+  // The channel, still owned here.
+  ChannelHandle channel() const { return channel_.handle(); }
 
   // One outstanding call and its reply.
   //
@@ -132,7 +152,7 @@ private:
   void release(Pending *pending);
 
   Executor &executor_;
-  ChannelHandle channel_;
+  Channel channel_;
   uint64_t interfaceId_;
   uint32_t txid_ = 0;
   bool running_ = false;

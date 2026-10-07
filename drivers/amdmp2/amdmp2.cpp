@@ -170,7 +170,7 @@ public:
 
   // Maps the mailbox and its interrupt. False, with `reason`, for a function this cannot drive.
   base::Async<bool> attach(rpc::DriverProvider::Service::BindContext &context,
-                           const base::Channel &told, const char *&reason) {
+                           base::rpc::Client &told, const char *&reason) {
     auto description = context.params().getDevice();
     configurationPages_ = base::Pageset(base::PagesetRef(
         context.paramHandles.registers.release(),
@@ -178,7 +178,7 @@ public:
     dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
                                           static_cast<size_t>(description.getDmaSize())));
 
-    if (!configurationPages_.valid() || !told.valid() || !dma_.valid() ||
+    if (!configurationPages_.valid() || !told.channel().isValid() || !dma_.valid() ||
         (description.getDmaSize() < kMaximumLength + 1)) {
       reason = "the function arrived without its configuration space, manager or buffer";
       co_return false;
@@ -194,9 +194,7 @@ public:
                          description.getRegisterOffset();
     pci_.probe(configuration);
 
-    base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
+    rpc::DeviceManager::Client manager(told);
 
     auto needed = pci_.neededRegisters() | (1u << kMailboxBar);
     for (unsigned bar = 0; bar < 6; ++bar) {
@@ -209,7 +207,6 @@ public:
       auto response = co_await request.send();
       if (!response.ok()) {
         reason = "a required base address register was not assigned";
-        transport.stop();
         co_return false;
       }
 
@@ -230,7 +227,6 @@ public:
     mailbox_ = bars_[kMailboxBar];
     if (!mailbox_ || (mailboxSize_ < kMailboxEnd)) {
       reason = "the mailbox's base address register is absent or too small";
-      transport.stop();
       co_return false;
     }
 
@@ -240,7 +236,6 @@ public:
 
     auto request = manager.messageInterruptRequest();
     auto response = co_await request.send();
-    transport.stop();
     if (!response.ok()) {
       reason = "the function could not be given a message interrupt";
       co_return false;
@@ -632,7 +627,9 @@ public:
         co_return;
       }
 
-      auto told = std::make_unique<base::Channel>(context.paramHandles.manager.take());
+      auto told = std::make_unique<base::rpc::Client>(
+          executor_, context.paramHandles.manager.take(), rpc::DeviceManager::kInterfaceId);
+      told->start();
       const char *reason = nullptr;
       auto attached = false;
       try {
@@ -665,11 +662,15 @@ public:
     auto bus = std::make_unique<Bus>();
     bus->node = description.getNode();
     bus->name = name;
-    bus->manager = context.paramHandles.manager.take();
-    if (!bus->manager.valid()) {
+    auto told = context.paramHandles.manager.take();
+    if (!told.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+    bus->managerTransport = std::make_unique<base::rpc::Client>(executor_, std::move(told),
+                                                                rpc::DeviceManager::kInterfaceId);
+    bus->manager = std::make_unique<rpc::DeviceManager::Client>(*bus->managerTransport);
+    bus->managerTransport->start();
 
     reply(context);
     buses_.push_back(std::move(bus));
@@ -681,7 +682,8 @@ private:
   struct Bus {
     uint32_t node = 0;
     std::string name;
-    base::Channel manager;
+    std::unique_ptr<base::rpc::Client> managerTransport;
+    std::unique_ptr<rpc::DeviceManager::Client> manager;
     unsigned number = 0;
     uint32_t speed = 0;
     bool described = false;
@@ -706,12 +708,11 @@ private:
     context.reply();
   }
 
-  base::Task finish(std::unique_ptr<base::Channel> told) {
-    base::rpc::Client transport(executor_, told->handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
+  // Kept afterwards, since closing the channel would end the conversation with the manager.
+  base::Task finish(std::unique_ptr<base::rpc::Client> told) {
+    rpc::DeviceManager::Client manager(*told);
     co_await manager.enumeratedRequest().send();
-    transport.stop();
+    told->stop();
     managers_.push_back(std::move(told));
   }
 
@@ -719,30 +720,25 @@ private:
   // its devices are published, since the mailbox may never arrive and the manager's pass would wait
   // for it; a device published later starts a pass of its own.
   base::Task describe(Bus &bus) {
-    {
-      base::rpc::Client transport(executor_, bus.manager.handle(),
-                                  rpc::DeviceManager::kInterfaceId);
-      rpc::DeviceManager::Client manager(transport);
-      transport.start();
-      co_await manager.enumeratedRequest().send();
-      transport.stop();
-    }
+    co_await bus.manager->enumeratedRequest().send();
 
-    // One conversation at a time on the one firmware channel, since two clients on a channel would
-    // take each other's replies.
+    // Opened once, by whichever bus is described first; the others wait for it here.
     auto held = co_await firmwareLock_.lock();
-    if (!firmware_.valid()) {
-      firmware_ = co_await drivers::openFirmware(executor_);
+    if (!firmware_) {
+      auto channel = co_await drivers::openFirmware(executor_);
+      if (channel.valid()) {
+        firmwareTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(channel),
+                                                                 rpc::Acpi::kInterfaceId);
+        firmware_ = std::make_unique<rpc::Acpi::Client>(*firmwareTransport_);
+        firmwareTransport_->start();
+      }
     }
 
-    if (!firmware_.valid()) {
+    if (!firmware_) {
       base::logError("%s cannot be described without the ACPI service.", bus.name.c_str());
       co_return;
     }
-
-    base::rpc::Client transport(executor_, firmware_.handle(), rpc::Acpi::kInterfaceId);
-    rpc::Acpi::Client acpi(transport);
-    transport.start();
+    auto &acpi = *firmware_;
 
     auto uid = acpi.evaluateRequest();
     auto path = bus.name + "._UID";
@@ -751,7 +747,6 @@ private:
     if (!number.ok() || !number.results().getResult().isInteger() ||
         (number.results().getResult().getInteger() >= kBusCount)) {
       base::logError("%s has no _UID naming an MP2 bus.", bus.name.c_str());
-      transport.stop();
       co_return;
     }
     bus.number = static_cast<unsigned>(number.results().getResult().getInteger());
@@ -759,7 +754,6 @@ private:
     auto listing = acpi.i2cDevicesRequest();
     listing.setController(bus.name.c_str());
     auto listed = co_await listing.send();
-    transport.stop();
     if (!listed.ok()) {
       base::logError("Listing the devices on %s failed with %ld.", bus.name.c_str(),
                      static_cast<long>(listed.status()));
@@ -819,10 +813,6 @@ private:
     base::logInfo("Took %s: MP2 I2C bus %u, %zu device(s).", bus.name.c_str(), bus.number,
                   bus.children.size());
 
-    base::rpc::Client transport(executor_, bus.manager.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
-
     for (const auto &child : bus.children) {
       auto pair = base::Channel::create();
       services_.push_back(std::make_unique<DeviceService>(mp2_, bus.number, bus.speed,
@@ -832,7 +822,7 @@ private:
       server->start();
       servers_.push_back(std::move(server));
 
-      auto request = manager.publishRequest();
+      auto request = bus.manager->publishRequest();
       request.setParent(bus.node);
       request.setName(child.name.c_str());
       auto names = request.initIdentifiers(static_cast<unsigned>(child.identifiers.size()));
@@ -855,17 +845,16 @@ private:
       base::logInfo("%s is at 0x%02x on MP2 I2C bus %u.", child.name.c_str(), child.address,
                     bus.number);
     }
-
-    transport.stop();
   }
 
   base::Executor &executor_;
   Mp2 mp2_;
   BusCallers callers_;
   base::AsyncMutex firmwareLock_;
-  base::Channel firmware_;
+  std::unique_ptr<base::rpc::Client> firmwareTransport_;
+  std::unique_ptr<rpc::Acpi::Client> firmware_;
   std::vector<std::unique_ptr<Bus>> buses_;
-  std::vector<std::unique_ptr<base::Channel>> managers_;
+  std::vector<std::unique_ptr<base::rpc::Client>> managers_;
   std::vector<std::unique_ptr<rpc::DeviceProvider::Server>> providers_;
   std::vector<std::unique_ptr<DeviceService>> services_;
   std::vector<std::unique_ptr<rpc::I2cDevice::Server>> servers_;

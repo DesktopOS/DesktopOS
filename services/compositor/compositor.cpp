@@ -386,9 +386,8 @@ private:
         sending_ = false;
         co_return;
       }
-      channel_ = opened.handles.service.take();
-      transport_ = std::make_unique<desktop::base::rpc::Client>(executor_, channel_.handle(),
-                                                                desktop::rpc::Audio::kInterfaceId);
+      transport_ = std::make_unique<desktop::base::rpc::Client>(
+          executor_, opened.handles.service.take(), desktop::rpc::Audio::kInterfaceId);
       client_ = std::make_unique<desktop::rpc::Audio::Client>(*transport_);
       transport_->start();
     }
@@ -405,7 +404,6 @@ private:
         client_.reset();
         transport_->stop();
         transport_.reset();
-        channel_ = {};
         break;
       }
     }
@@ -415,7 +413,6 @@ private:
   desktop::base::Executor &executor_;
   std::deque<bool> pending_;
   bool sending_ = false;
-  desktop::base::Channel channel_;
   std::unique_ptr<desktop::base::rpc::Client> transport_;
   std::unique_ptr<desktop::rpc::Audio::Client> client_;
 };
@@ -527,7 +524,7 @@ public:
   Screen(desktop::base::Executor &executor, uint32_t scale, desktop::ui::Appearance appearance);
   ~Screen();
 
-  bool attach(desktop::ChannelHandle device);
+  bool attach(desktop::rpc::Display::Client &display);
   void serve(desktop::rpc::Display::Client &display) { display_ = &display; }
 
   // Composes on the GPU from here on where it can, and says which it chose. Called once, after
@@ -2321,7 +2318,7 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
   executor.stop();
 }
 
-bool Screen::attach(desktop::ChannelHandle device) {
+bool Screen::attach(desktop::rpc::Display::Client &display) {
   // Before the display, since an unreadable font only means captions without text, not a failure;
   // Font::open has already logged which file failed. Opened once here rather than per mode, since a
   // resize only recreates the face.
@@ -2339,10 +2336,6 @@ bool Screen::attach(desktop::ChannelHandle device) {
     }
   }
 
-  desktop::base::rpc::Client transport(executor_, device, desktop::rpc::Display::kInterfaceId);
-  desktop::rpc::Display::Client display(transport);
-  transport.start();
-
   desktop::PagesetHandle pages;
   uint64_t size = 0;
   uint32_t width = 0;
@@ -2351,7 +2344,6 @@ bool Screen::attach(desktop::ChannelHandle device) {
 
   executor_.spawn(readMode(executor_, display, width, height, stride, generation_, pages, size));
   executor_.run();
-  transport.stop();
 
   if (!pages.isValid()) {
     desktop::base::logError("The display returned no framebuffer.");
@@ -3333,10 +3325,10 @@ private:
   std::vector<Caller> callers_;
 };
 
-desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle &found) {
+desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::base::Channel &found) {
   auto opened = co_await desktop::base::openService(executor, "devices");
   if (opened.ok()) {
-    found = opened.handles.service.release();
+    found = opened.handles.service.take();
   }
 
   executor.stop();
@@ -3344,12 +3336,12 @@ desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::Chan
 
 desktop::base::Task attachDevice(desktop::base::Executor &executor,
                                  desktop::rpc::DeviceRegistry::Client &devices, const char *name,
-                                 desktop::ChannelHandle &found) {
+                                 desktop::base::Channel &found) {
   auto request = devices.openRequest();
   request.setName(name);
   auto opened = co_await request.send();
   if (opened.ok()) {
-    found = opened.handles.device.release();
+    found = opened.handles.device.take();
   }
   executor.stop();
 }
@@ -3586,10 +3578,10 @@ desktop::base::Task readKeyboard(std::string name, desktop::rpc::Keyboard::Clien
 // or a touchpad whose driver is on the system volume and binds after the compositor starts.
 class InputDevices {
 public:
-  InputDevices(desktop::base::Executor &executor, desktop::ChannelHandle devices, Screen &screen,
+  InputDevices(desktop::base::Executor &executor, desktop::base::Channel devices, Screen &screen,
                const InputSettings &settings)
       : executor_(executor), screen_(screen), settings_(settings),
-        transport_(executor, devices, desktop::rpc::DeviceRegistry::kInterfaceId),
+        transport_(executor, std::move(devices), desktop::rpc::DeviceRegistry::kInterfaceId),
         registry_(transport_) {
     transport_.start();
   }
@@ -3648,19 +3640,19 @@ private:
     auto attached = std::make_unique<Attached>();
     if (deviceClass == "pointer") {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.device.release(), desktop::rpc::Pointer::kInterfaceId);
+          executor_, opened.handles.device.take(), desktop::rpc::Pointer::kInterfaceId);
       attached->pointer = std::make_unique<desktop::rpc::Pointer::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readPointer(name, *attached->pointer, screen_, settings_));
     } else if (deviceClass == "touchpad") {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.device.release(), desktop::rpc::Touchpad::kInterfaceId);
+          executor_, opened.handles.device.take(), desktop::rpc::Touchpad::kInterfaceId);
       attached->touchpad = std::make_unique<desktop::rpc::Touchpad::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readTouchpad(name, *attached->touchpad, executor_, screen_, settings_));
     } else {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.device.release(), desktop::rpc::Keyboard::kInterfaceId);
+          executor_, opened.handles.device.take(), desktop::rpc::Keyboard::kInterfaceId);
       attached->keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readKeyboard(name, *attached->keyboard, screen_));
@@ -3779,20 +3771,20 @@ int main(int, char *argv[], char *[]) {
     return 1;
   }
 
-  desktop::ChannelHandle devices;
+  desktop::base::Channel devices;
   executor.spawn(openDevices(executor, devices));
   executor.run();
 
-  if (!devices.isValid()) {
+  if (!devices.valid()) {
     desktop::base::logError("Could not reach the device registry.");
     return 1;
   }
 
-  desktop::ChannelHandle device;
-  desktop::ChannelHandle firmwareDevice;
+  desktop::base::Channel device;
+  desktop::base::Channel firmwareDevice;
 
   {
-    desktop::base::rpc::Client transport(executor, devices,
+    desktop::base::rpc::Client transport(executor, std::move(devices),
                                          desktop::rpc::DeviceRegistry::kInterfaceId);
     desktop::rpc::DeviceRegistry::Client registry(transport);
     transport.start();
@@ -3800,26 +3792,28 @@ int main(int, char *argv[], char *[]) {
     executor.run();
     executor.spawn(attachDevice(executor, registry, "firmware/0", firmwareDevice));
     executor.run();
-    transport.stop();
+
+    // Back for InputDevices below.
+    devices = transport.take();
   }
 
-  if (!device.isValid()) {
+  if (!device.valid()) {
     desktop::base::logError("No display to compose onto.");
     return 1;
   }
 
-  DisplaySettings displaySettings;
-  desktop::ui::AppearanceSettings appearanceSettings;
-  Screen screen(executor, displaySettings.scale(), appearanceSettings.current());
-  if (!screen.attach(device)) {
-    return 1;
-  }
-
   // Kept for the life of the program, since every frame flushes through it.
-  desktop::base::rpc::Client displayTransport(executor, device,
+  desktop::base::rpc::Client displayTransport(executor, std::move(device),
                                               desktop::rpc::Display::kInterfaceId);
   desktop::rpc::Display::Client display(displayTransport);
   displayTransport.start();
+
+  DisplaySettings displaySettings;
+  desktop::ui::AppearanceSettings appearanceSettings;
+  Screen screen(executor, displaySettings.scale(), appearanceSettings.current());
+  if (!screen.attach(display)) {
+    return 1;
+  }
   screen.serve(display);
   screen.chooseBackend();
 
@@ -3867,7 +3861,7 @@ int main(int, char *argv[], char *[]) {
   // later are followed as they do.
   InputSettings inputSettings;
   inputSettings.follow(executor);
-  InputDevices input(executor, devices, screen, inputSettings);
+  InputDevices input(executor, std::move(devices), screen, inputSettings);
   input.follow();
 
   // Brightness keys, from the keyboard or, on some laptops, the firmware, step the brightness.
@@ -3888,9 +3882,9 @@ int main(int, char *argv[], char *[]) {
   screen.onVolumeKey([&volumeKeys](bool up) { volumeKeys.press(up); });
   std::unique_ptr<desktop::base::rpc::Client> firmwareTransport;
   std::unique_ptr<desktop::rpc::Acpi::Client> firmwareClient;
-  if (firmwareDevice.isValid()) {
+  if (firmwareDevice.valid()) {
     firmwareTransport = std::make_unique<desktop::base::rpc::Client>(
-        executor, firmwareDevice, desktop::rpc::Acpi::kInterfaceId);
+        executor, std::move(firmwareDevice), desktop::rpc::Acpi::kInterfaceId);
     firmwareClient = std::make_unique<desktop::rpc::Acpi::Client>(*firmwareTransport);
     firmwareTransport->start();
     executor.spawn(watchFirmware(*firmwareClient, screen, stepBrightness));

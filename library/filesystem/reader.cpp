@@ -120,7 +120,6 @@ struct Pool {
 // Per-reader state, out of line so the header costs includers only the base library.
 struct Reader::State {
   base::Executor &executor;
-  base::Channel channel;
   base::rpc::Client transport;
   rpc::Block::Client block;
   Pool pools[kPools] = {Pool(kPoolBufferSize[kReadPool]), Pool(kPoolBufferSize[kFillPool])};
@@ -138,8 +137,8 @@ struct Reader::State {
   void cacheDrop(uint64_t block, uint32_t count);
 
   State(base::Executor &running, ChannelHandle volume)
-      : executor(running), channel(base::ChannelRef(volume)),
-        transport(running, channel.handle(), rpc::Block::kInterfaceId), block(transport) {
+      : executor(running), transport(running, base::Channel(volume), rpc::Block::kInterfaceId),
+        block(transport) {
     transport.start();
   }
 
@@ -516,6 +515,6 @@ base::Async<Held> Reader::claim() {
 
 void Reader::cancel() {
   state_->active = false;
-  state_->channel = {};
+  state_->transport.close();
 }
 } // namespace desktop::filesystem

@@ -913,7 +913,7 @@ public:
       co_return;
     }
 
-    base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
+    base::rpc::Client transport(executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
     rpc::DeviceManager::Client manager(transport);
     transport.start();
 

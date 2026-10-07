@@ -100,7 +100,6 @@ struct Driver {
   // Created the first time a device is offered to this driver and kept: one channel serves every
   // device it takes, and reopening the name would start a second connection to a program already
   // running.
-  desktop::base::Channel channel;
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::DriverProvider::Client> provider;
 
@@ -178,7 +177,8 @@ struct Bound {
   std::string driver;
   bool active = true;
   bool accepting = true;
-  desktop::base::Channel provider;
+
+  // The channel callers reach the device through, owned by its client.
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::DeviceProvider::Client> connect;
 };
@@ -232,9 +232,10 @@ public:
   ~Manager();
 
   Manager(desktop::base::Executor &executor, desktop::SystemHandle system,
-          desktop::ChannelHandle registry)
+          desktop::base::Channel registry)
       : executor_(executor), bindingLock_(executor), system_(system),
-        registryTransport_(executor, registry, desktop::rpc::ServiceRegistry::kInterfaceId),
+        registryTransport_(executor, std::move(registry),
+                           desktop::rpc::ServiceRegistry::kInterfaceId),
         registry_(registryTransport_) {
     registryTransport_.start();
   }
@@ -265,32 +266,30 @@ public:
   // Read with this executor's own calls rather than the C library's blocking ones, so the manager
   // keeps answering while the file system works.
   desktop::base::Async<size_t> readInstalledManifests() {
-    desktop::ChannelHandle rootHandle;
+    desktop::base::Channel root;
     uint64_t device = 0;
-    auto error = desktop::vfs::openRoot(rootHandle, device);
+    auto error = desktop::vfs::openRoot(root, device);
     if (error != desktop::SystemCallError::kSuccess) {
       desktop::base::logWarning("Could not reach the namespace to read installed drivers: %ld.",
                                 static_cast<long>(error));
       co_return 0;
     }
 
-    desktop::base::Channel root(rootHandle);
-    desktop::base::rpc::Client rootTransport(executor_, root.handle(),
+    desktop::base::rpc::Client rootTransport(executor_, std::move(root),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client rootDirectory(rootTransport);
     rootTransport.start();
     auto opened = co_await desktop::vfs::openPath(executor_, rootDirectory,
                                                   kPackageManifestDirectory, device);
     rootTransport.stop();
-    if (!opened.ok() || !opened.directory.isValid()) {
+    if (!opened.ok() || !opened.directory.valid()) {
       desktop::base::logWarning("Could not open the installed %.*s: %ld.",
                                 static_cast<int>(kPackageManifestDirectory.size()),
                                 kPackageManifestDirectory.data(), static_cast<long>(opened.status));
       co_return 0;
     }
 
-    desktop::base::Channel directoryChannel(opened.directory);
-    desktop::base::rpc::Client transport(executor_, directoryChannel.handle(),
+    desktop::base::rpc::Client transport(executor_, std::move(opened.directory),
                                          desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client directory(transport);
     transport.start();
@@ -332,7 +331,7 @@ public:
       }
 
       desktop::base::Channel fileChannel = file.handles.file.take();
-      desktop::base::rpc::Client fileTransport(executor_, fileChannel.handle(),
+      desktop::base::rpc::Client fileTransport(executor_, std::move(fileChannel),
                                                desktop::rpc::File::kInterfaceId);
       desktop::rpc::File::Client reader(fileTransport);
       fileTransport.start();
@@ -548,9 +547,9 @@ public:
                 continue;
               }
 
-              driver.channel = response.handles.service.take();
               driver.transport = std::make_unique<desktop::base::rpc::Client>(
-                  executor_, driver.channel.handle(), desktop::rpc::DriverProvider::kInterfaceId);
+                  executor_, response.handles.service.take(),
+                  desktop::rpc::DriverProvider::kInterfaceId);
               driver.provider =
                   std::make_unique<desktop::rpc::DriverProvider::Client>(*driver.transport);
               driver.transport->start();
@@ -716,9 +715,9 @@ public:
             bound->driver = driver.service;
             bound->name =
                 driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
-            bound->provider = response.handles.provider.take();
             bound->transport = std::make_unique<desktop::base::rpc::Client>(
-                executor_, bound->provider.handle(), desktop::rpc::DeviceProvider::kInterfaceId);
+                executor_, response.handles.provider.take(),
+                desktop::rpc::DeviceProvider::kInterfaceId);
             bound->connect =
                 std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
             bound->transport->start();
@@ -1229,7 +1228,6 @@ private:
 
     device.connect.reset();
     device.transport.reset();
-    device.provider = {};
     co_return true;
   }
 
@@ -1262,9 +1260,8 @@ private:
   // Held indirectly so a Bound * stays valid across awaits during which the vector may grow: open()
   // holds one across the connect it sends, and a later binding pass may append meanwhile.
   std::vector<std::unique_ptr<Bound>> bound_;
-  // The manager's end of every open driver connection. One vector rather than three, since the
-  // three parts share a lifetime and must be destroyed together in Conversation's declaration
-  // order.
+  // The manager's end of every open driver connection. One vector rather than two, since the two
+  // parts share a lifetime and must be destroyed together in Conversation's declaration order.
   std::vector<std::unique_ptr<Conversation>> conversations_;
   std::unordered_map<std::string, uint64_t> nextClassIndex_;
   uint64_t nextDeviceId_ = 1;
@@ -1427,7 +1424,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   auto registryChannel = desktop::base::connectRegistry();
-  Manager manager(executor, system, registryChannel.handle());
+  Manager manager(executor, system, std::move(registryChannel));
 
   try {
     auto archive = mapRead(desktop::base::PagesetRef::bootArchive());

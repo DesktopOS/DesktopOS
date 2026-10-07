@@ -221,13 +221,18 @@ public:
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
     dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
                                           static_cast<size_t>(description.getDmaSize())));
-    told_ = context.paramHandles.manager.take();
+    auto told = context.paramHandles.manager.take();
 
-    if (!registerPages_.valid() || !dma_.valid() || !told_.valid() ||
+    if (!registerPages_.valid() || !dma_.valid() || !told.valid() ||
         (description.getDmaSize() != kDmaPoolSize)) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
+
+    managerTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(told),
+                                                            rpc::DeviceManager::kInterfaceId);
+    manager_ = std::make_unique<rpc::DeviceManager::Client>(*managerTransport_);
+    managerTransport_->start();
 
     const char *reason = nullptr;
 
@@ -251,11 +256,6 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-
-    managerTransport_ = std::make_unique<base::rpc::Client>(executor_, told_.handle(),
-                                                            rpc::DeviceManager::kInterfaceId);
-    manager_ = std::make_unique<rpc::DeviceManager::Client>(*managerTransport_);
-    managerTransport_->start();
 
     auto pair = base::Channel::create();
     providerServer_ = std::make_unique<rpc::DeviceProvider::Server>(
@@ -399,9 +399,6 @@ private:
   // The controller's registers, which are always in the sixth base address register, and the
   // message it signals interrupts with.
   base::Async<bool> attach(const char *&reason) {
-    base::rpc::Client transport(executor_, told_.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
 
     constexpr unsigned kAhciRegisterIndex = 5;
     auto needed = pci_.neededRegisters() | (1u << kAhciRegisterIndex);
@@ -410,12 +407,11 @@ private:
         continue;
       }
 
-      auto request = manager.regionRequest();
+      auto request = manager_->regionRequest();
       request.setIndex(1 + bar);
       auto response = co_await request.send();
       if (!response.ok()) {
         reason = "a required base address register was not assigned";
-        transport.stop();
         co_return false;
       }
 
@@ -433,26 +429,22 @@ private:
     registers_ = bars_[kAhciRegisterIndex];
     if (!registers_) {
       reason = "the base address register holding the AHCI registers is absent";
-      transport.stop();
       co_return false;
     }
 
-    auto request = manager.messageInterruptRequest();
+    auto request = manager_->messageInterruptRequest();
     auto response = co_await request.send();
     if (!response.ok()) {
       reason = "the function could not be given a message interrupt";
-      transport.stop();
       co_return false;
     }
 
     interrupt_ = response.handles.interrupt.take();
     if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
                                reason)) {
-      transport.stop();
       co_return false;
     }
 
-    transport.stop();
     co_return true;
   }
 
@@ -890,7 +882,6 @@ private:
   // growing vector would move them.
   std::vector<std::unique_ptr<Port>> ports_;
 
-  base::Channel told_;
   std::unique_ptr<base::rpc::Client> managerTransport_;
   std::unique_ptr<rpc::DeviceManager::Client> manager_;
 

@@ -62,9 +62,7 @@ Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &execu
         rpc::Client::Result(rpc::Message(), SystemCallError::kNoCall));
   }
 
-  // Declared after the channel, so the client is destroyed first and its reader sees the channel
-  // close rather than outliving it.
-  rpc::Client transport(executor, channel.handle(), ServiceRegistry::kInterfaceId);
+  rpc::Client transport(executor, std::move(channel), ServiceRegistry::kInterfaceId);
   ServiceRegistry::Client registry(transport);
   transport.start();
 

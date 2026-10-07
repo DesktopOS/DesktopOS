@@ -139,7 +139,6 @@ struct BoundDevice {
   uint64_t blockCount = 0;
   bool readOnly = false;
 
-  base::Channel usbChannel;
   std::unique_ptr<base::rpc::Client> usbTransport;
   std::unique_ptr<rpc::UsbDevice::Client> usb;
 
@@ -613,13 +612,13 @@ public:
     auto description = context.params().getDevice();
     auto device = std::make_unique<BoundDevice>(executor_);
     device->name = description.getName().cStr();
-    device->usbChannel = context.paramHandles.transport.take();
-    if (!device->usbChannel.valid()) {
+    auto usbChannel = context.paramHandles.transport.take();
+    if (!usbChannel.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    device->usbTransport = std::make_unique<base::rpc::Client>(
-        executor_, device->usbChannel.handle(), rpc::UsbDevice::kInterfaceId);
+    device->usbTransport = std::make_unique<base::rpc::Client>(executor_, std::move(usbChannel),
+                                                               rpc::UsbDevice::kInterfaceId);
     device->usb = std::make_unique<rpc::UsbDevice::Client>(*device->usbTransport);
     device->usbTransport->start();
 

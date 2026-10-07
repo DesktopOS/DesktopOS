@@ -40,7 +40,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     co_return;
   }
   base::Channel audioChannel = opened.handles.service.take();
-  base::rpc::Client transport(executor, audioChannel.handle(), rpc::Audio::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(audioChannel), rpc::Audio::kInterfaceId);
   rpc::Audio::Client audio(transport);
   transport.start();
   constexpr uint32_t rate = 48000;
@@ -174,7 +174,7 @@ int main(int argc, char *argv[], char *[]) {
   desktop::base::Executor executor;
   if (!executor.valid())
     return 1;
-  desktop::base::rpc::Client transport(executor, registry.handle(),
+  desktop::base::rpc::Client transport(executor, std::move(registry),
                                        desktop::rpc::ServiceRegistry::kInterfaceId);
   desktop::rpc::ServiceRegistry::Client services(transport);
   transport.start();

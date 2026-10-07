@@ -73,7 +73,7 @@ desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &res
   }
 
   desktop::base::Channel channel{desktop::base::ChannelRef(found)};
-  desktop::base::rpc::Client transport(executor, channel.handle(),
+  desktop::base::rpc::Client transport(executor, std::move(channel),
                                        desktop::rpc::Logger::kInterfaceId);
   desktop::rpc::Logger::Client logger(transport);
   transport.start();

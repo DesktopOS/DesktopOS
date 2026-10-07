@@ -440,10 +440,16 @@ public:
       co_return;
     }
 
+    // For attach, and open until the bind returns.
+    base::rpc::Client managerTransport(executor_, std::move(told),
+                                       rpc::DeviceManager::kInterfaceId);
+    rpc::DeviceManager::Client manager(managerTransport);
+    managerTransport.start();
+
     const char *reason = nullptr;
     try {
       pci_.probe(mapConfiguration(description));
-      if (!co_await attach(told, reason)) {
+      if (!co_await attach(manager, reason)) {
         base::logDebug("Declining %s: %s.", name_.c_str(), reason);
         context.fail(SystemCallError::kNotFound);
         co_return;
@@ -548,10 +554,7 @@ private:
 
   // The controller's registers, in the first base address register (3.1.4), and the message its
   // queues signal completions with.
-  base::Async<bool> attach(base::Channel &told, const char *&reason) {
-    base::rpc::Client transport(executor_, told.handle(), rpc::DeviceManager::kInterfaceId);
-    rpc::DeviceManager::Client manager(transport);
-    transport.start();
+  base::Async<bool> attach(rpc::DeviceManager::Client &manager, const char *&reason) {
 
     constexpr unsigned kRegisterIndex = 0;
     auto needed = pci_.neededRegisters() | (1u << kRegisterIndex);
@@ -565,7 +568,6 @@ private:
       auto response = co_await request.send();
       if (!response.ok()) {
         reason = "a required base address register was not assigned";
-        transport.stop();
         co_return false;
       }
 
@@ -583,7 +585,6 @@ private:
     registers_ = bars_[kRegisterIndex];
     if (!registers_) {
       reason = "the base address register holding the controller's registers is absent";
-      transport.stop();
       co_return false;
     }
 
@@ -591,18 +592,15 @@ private:
     auto response = co_await request.send();
     if (!response.ok()) {
       reason = "the function could not be given a message interrupt";
-      transport.stop();
       co_return false;
     }
 
     interrupt_ = response.handles.interrupt.take();
     if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
                                reason)) {
-      transport.stop();
       co_return false;
     }
 
-    transport.stop();
     co_return true;
   }
 

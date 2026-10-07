@@ -603,10 +603,9 @@ public:
     }
 
     manager_ = std::make_unique<desktop::base::rpc::Client>(
-        executor_, told.handle(), desktop::rpc::DeviceManager::kInterfaceId);
+        executor_, std::move(told), desktop::rpc::DeviceManager::kInterfaceId);
     devices_ = std::make_unique<desktop::rpc::DeviceManager::Client>(*manager_);
     manager_->start();
-    told_ = std::move(told);
     node_ = description.getNode();
 
     // A bus has nothing to open but must still accept callers, since every bound device is
@@ -861,7 +860,6 @@ private:
 
   desktop::base::Executor &executor_;
   desktop::base::Interrupt sci_;
-  desktop::base::Channel told_;
   std::unique_ptr<desktop::base::rpc::Client> manager_;
   std::unique_ptr<desktop::rpc::DeviceManager::Client> devices_;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;

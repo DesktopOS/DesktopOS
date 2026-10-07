@@ -307,9 +307,11 @@ and generated fields own their handles (see
 [carried.h](../user-include/base/rpc/carried.h)).
 Lists of handles are not supported, so variable resource collections use repeated
 requests. A per-caller channel identifies a connection; it does not expose peer
-credentials. The [server](../user-include/base/rpc/server.h) reading a channel owns it
-and closes it when destroyed, so a service that drops a finished server releases that
-connection's handle.
+credentials. The [server](../user-include/base/rpc/server.h) and
+[client](../user-include/base/rpc/client.h) on a channel own it and close it when
+destroyed, so dropping either releases that connection's handle; `close()` ends a
+connection sooner, and `Client::take()` hands the channel back for a client made for
+one call.
 
 ## Device removal and USB
 

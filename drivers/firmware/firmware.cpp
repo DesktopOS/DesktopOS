@@ -56,7 +56,7 @@ base::Async<base::Channel> openFirmware(base::Executor &executor) {
     co_return base::Channel();
   }
 
-  base::rpc::Client transport(executor, devices.handle(), rpc::DeviceRegistry::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(devices), rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client registry(transport);
   transport.start();
   auto firmware = co_await open(registry, "firmware/0");
@@ -71,7 +71,7 @@ base::Async<base::Channel> openByFirmwareName(base::Executor &executor, std::str
     co_return base::Channel();
   }
 
-  base::rpc::Client transport(executor, devices.handle(), rpc::DeviceRegistry::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(devices), rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client registry(transport);
   transport.start();
 

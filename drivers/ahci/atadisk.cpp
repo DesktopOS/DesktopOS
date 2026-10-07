@@ -164,7 +164,6 @@ struct BoundDevice {
   uint32_t outstanding = 0;
   base::Executor *executor = nullptr;
 
-  base::Channel portChannel;
   std::unique_ptr<base::rpc::Client> portTransport;
   std::unique_ptr<rpc::AtaPort::Client> port;
 
@@ -456,15 +455,15 @@ public:
     auto device = std::make_unique<BoundDevice>();
     device->name = description.getName().cStr();
     device->executor = &executor_;
-    device->portChannel = context.paramHandles.transport.take();
+    auto portChannel = context.paramHandles.transport.take();
 
-    if (!device->portChannel.valid()) {
+    if (!portChannel.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    device->portTransport = std::make_unique<base::rpc::Client>(
-        executor_, device->portChannel.handle(), rpc::AtaPort::kInterfaceId);
+    device->portTransport = std::make_unique<base::rpc::Client>(executor_, std::move(portChannel),
+                                                                rpc::AtaPort::kInterfaceId);
     device->port = std::make_unique<rpc::AtaPort::Client>(*device->portTransport);
     device->portTransport->start();
 

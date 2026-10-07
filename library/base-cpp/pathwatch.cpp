@@ -45,15 +45,6 @@ std::string prefixOf(const std::vector<std::string> &components, size_t count) {
   return path;
 }
 
-void closeOpened(const Opened &opened) {
-  if (opened.file.isValid()) {
-    base::handleClose(opened.file);
-  }
-  if (opened.directory.isValid()) {
-    base::handleClose(opened.directory);
-  }
-}
-
 } // namespace
 
 struct PathWatch::State {
@@ -70,8 +61,7 @@ struct PathWatch::State {
   // or from inside `changed`.
   bool stopped = false;
 
-  // The root paths are walked from, held while following.
-  ChannelHandle rootChannel;
+  // The root paths are walked from, open while following.
   uint64_t rootDevice = 0;
   std::unique_ptr<base::rpc::Client> rootTransport;
   std::unique_ptr<rpc::Directory::Client> root;
@@ -122,7 +112,8 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
     co_return;
   }
 
-  if (auto status = openRoot(following.rootChannel, following.rootDevice);
+  base::Channel rootChannel;
+  if (auto status = openRoot(rootChannel, following.rootDevice);
       status != SystemCallError::kSuccess) {
     base::logWarning("Cannot follow %s: the namespace returned %ld.", following.path.c_str(),
                      static_cast<long>(status));
@@ -130,7 +121,7 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
   }
 
   following.rootTransport = std::make_unique<base::rpc::Client>(
-      following.executor, following.rootChannel, rpc::Directory::kInterfaceId);
+      following.executor, std::move(rootChannel), rpc::Directory::kInterfaceId);
   following.root = std::make_unique<rpc::Directory::Client>(*following.rootTransport);
   following.rootTransport->start();
 
@@ -138,30 +129,27 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
   while (!following.stopped) {
     // The deepest directory that exists, which is the root when nothing below it does.
     auto depth = last;
-    ChannelHandle held;
+    base::Channel held;
     for (; depth > 0; --depth) {
       auto opened = co_await openPath(following.executor, *following.root,
                                       prefixOf(components, depth), following.rootDevice);
-      if (opened.ok() && opened.directory.isValid() && !opened.file.isValid()) {
-        held = opened.directory;
+      if (opened.ok() && opened.directory.valid() && !opened.file.valid()) {
+        held = std::move(opened.directory);
         break;
       }
-      closeOpened(opened);
       if (following.stopped) {
         break;
       }
     }
 
     if (following.stopped) {
-      if (held.isValid()) {
-        base::handleClose(held);
-      }
       break;
     }
 
     auto outcome = Outcome::kStop;
-    if (held.isValid()) {
-      base::rpc::Client transport(following.executor, held, rpc::Directory::kInterfaceId);
+    if (held.valid()) {
+      base::rpc::Client transport(following.executor, std::move(held),
+                                  rpc::Directory::kInterfaceId);
       rpc::Directory::Client directory(transport);
       transport.start();
 
@@ -169,8 +157,7 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
       outcome = co_await follow(following, directory, components, depth);
       following.watching = nullptr;
 
-      transport.stop();
-      base::handleClose(held);
+      transport.close();
     } else {
       following.watching = following.rootTransport.get();
       outcome = co_await follow(following, *following.root, components, depth);
@@ -183,8 +170,7 @@ base::Task run(std::shared_ptr<PathWatch::State> state) {
     }
   }
 
-  following.rootTransport->stop();
-  base::handleClose(following.rootChannel);
+  following.rootTransport->close();
 }
 
 // Watches one directory: the one holding the path's last component when `depth` is that component's
@@ -212,8 +198,7 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
     // Opened between the walk and the count, so no change after the count will be missed.
     auto opened =
         co_await openPath(executor, root, prefixOf(components, depth + 1), state.rootDevice);
-    auto reached = opened.ok() && opened.directory.isValid();
-    closeOpened(opened);
+    auto reached = opened.ok() && opened.directory.valid();
     if (stopped) {
       co_return Outcome::kStop;
     }
