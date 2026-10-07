@@ -307,18 +307,6 @@ public:
     co_return;
   }
 
-  desktop::base::rpc::Handled setWirelessLight(SetWirelessLightContext context) override {
-    WirelessButton work;
-    work.on = context.params().getOn();
-    co_await OnAcpiThread(port_, runSetWirelessLight, &work);
-
-    if (!work.present) {
-      context.fail(desktop::SystemCallError::kNotFound);
-      co_return;
-    }
-    context.reply();
-  }
-
   desktop::base::rpc::Handled i2cDevices(I2cDevicesContext context) override {
     Connections work = {.controller = context.params().getController().cStr()};
     co_await OnAcpiThread(port_, runI2cDevices, &work);
@@ -470,7 +458,6 @@ private:
   struct WirelessButton {
     bool present = false;
     uint64_t presses = 0;
-    bool on = false;
   };
 
   // Everything below runs on the ACPI thread. None of it touches the executor or its state; results
@@ -549,11 +536,6 @@ private:
   static void runWirelessButton(void *state) {
     auto &work = *static_cast<WirelessButton *>(state);
     work.present = desktop::acpi::readWirelessButton(work.presses);
-  }
-
-  static void runSetWirelessLight(void *state) {
-    auto &work = *static_cast<WirelessButton *>(state);
-    work.present = desktop::acpi::setWirelessLight(work.on);
   }
 
   desktop::PortHandle port_;

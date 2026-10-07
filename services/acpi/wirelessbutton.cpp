@@ -65,22 +65,4 @@ bool readWirelessButton(uint64_t &presses) {
   presses = Presses.load(std::memory_order_acquire);
   return !Buttons.empty();
 }
-
-bool setWirelessLight(bool on) {
-  auto lit = false;
-  for (auto *button : Buttons) {
-    ACPI_OBJECT argument = {};
-    argument.Type = ACPI_TYPE_INTEGER;
-    argument.Integer.Value = on ? 1 : 0;
-    ACPI_OBJECT_LIST arguments = {1, &argument};
-    char method[] = "WLED";
-    auto status = AcpiEvaluateObject(button, method, &arguments, nullptr);
-    if (ACPI_SUCCESS(status)) {
-      lit = true;
-    } else if (status != AE_NOT_FOUND) {
-      base::logWarning("Setting the wireless light failed: %s", AcpiFormatException(status));
-    }
-  }
-  return lit;
-}
 } // namespace desktop::acpi

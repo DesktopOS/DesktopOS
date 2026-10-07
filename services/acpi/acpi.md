@@ -340,16 +340,20 @@ the radios off and on, is counted, logged at info and reported through `watch` a
 `wirelessButton`. Since `watch` reports only the latest event, the `wirelessButton`
 call returns the count, and a caller acts on its change after each `watch` reply; a
 press is then neither lost to another event nor taken for a new one when it predates
-the caller. `setWirelessLight` evaluates the device's `WLED` method, HP's, with 1 or 0.
-The firmware changes nothing itself; the
+the caller. The firmware changes nothing itself; the
 [wireless service](../../drivers/wireless.md#turning-the-radio-off) turns Wi-Fi off or on.
 
 On the HP EliteBook 745 G6 the device is `\_SB.WLBU`. Its `_STA` reports it present
 only when `_OSI` answers Windows 8 or later, which ACPICA's does; otherwise the
 firmware's `_E02` sends the key to HP's WMI device instead, which nothing here reads.
 The key also sends the PS/2 code `e0 78`, which the keyboard driver drops. The key
-reached the service on the laptop on 2026-10-06; what `WLED`'s argument does to the
-light is not yet checked. Neither QEMU machine has such a device.
+reached the service on the laptop on 2026-10-06. Neither QEMU machine has such a device.
+
+The device's `WLED` method looks like the key's light: it passes its argument to the
+firmware's SMI handler (`SSMI` 0xEA90), which nothing documents. Calling it with 1
+while Wi-Fi was off and 0 while it was on changed nothing on the laptop (2026-10-06),
+and the light stays lit throughout, so it is not called. `_STA` also marks every radio
+on in `\WDDA`, the radio table HP's WMI reports, which may be what the light follows.
 
 ## Not implemented
 

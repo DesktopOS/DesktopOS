@@ -85,10 +85,6 @@ interface Acpi {
   # started. A caller acts on the change in `presses` after each watch reply, since watch reports
   # only the latest event and a press can be replaced by another before the caller asks again.
   wirelessButton @9 () -> (present :Bool, presses :UInt64);
-
-  # Lights or darkens the wireless button's light through the device's WLED method, which HP's
-  # firmware provides. kNotFound when no wireless button has one.
-  setWirelessLight @10 (on :Bool) -> ();
 }
 
 # One device on an I2C bus, from its _CRS.

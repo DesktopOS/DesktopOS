@@ -306,10 +306,9 @@ Three things turn a radio off, each in a different place.
   counts the notification and reports it as `wirelessButton`, and the wireless
   service, watching `Acpi.watch`, turns Wi-Fi off or on once for each press the count
   says happened since it last looked. The firmware turns nothing off itself. The key
-  also sends PS/2 code `e0 78`, which the keyboard driver drops. The service keeps the
-  key's light lit while Wi-Fi is off, through `WLBU`'s `WLED` method with 1 for lit;
-  the firmware leaves the light on until told, and `WLED`'s argument is undocumented,
-  so that meaning is a guess for the laptop to confirm.
+  also sends PS/2 code `e0 78`, which the keyboard driver drops. The key's light stays
+  lit whatever Wi-Fi does: `WLBU`'s `WLED` method changed nothing on the laptop (see
+  [the ACPI service](../services/acpi/acpi.md#the-wireless-button)).
 
 **Stopping the machine.** The radio answers the [Power service's](../services/power.md)
 `prepareToStop` by leaving its network, deauthenticating, and stopping, which for iwm
@@ -616,8 +615,9 @@ build measured 103–134 Mb/s down and no change up.
 7. The radio kill switch, the HP wireless key, and leaving the radio off when no
    network is wanted, alongside the [Power service](../services/power.md). Implemented
    (see [Turning the radio off](#turning-the-radio-off)). On the laptop on 2026-10-06
-   the key reached `\_SB.WLBU` and Wi-Fi stayed off across a restart; the light and a
-   shutdown's deauthentication are still to check.
+   the key reached `\_SB.WLBU`, turned Wi-Fi off and on from the first press, and Wi-Fi
+   stayed off across a restart. The key's light is not driven. A shutdown's
+   deauthentication is not checked.
 
 ### 5. The shell
 
