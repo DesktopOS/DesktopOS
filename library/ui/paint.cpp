@@ -349,7 +349,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     SkAutoCanvasRestore fieldRestore(&canvas, true);
     canvas.clipRect(rect(inset(field, 2)));
-    auto value = e.text.get();
+    auto value = e.displayText();
     float caret = writer.width(std::string_view(value).substr(0, node.caret));
     // Text starts 4 in. An empty compact field shows its label as a grey hint.
     float x = field.x + 4 - node.textOffset;
@@ -462,6 +462,13 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
         picture(canvas, *pictures.volume, b, palette(tint, colors));
       } else if (e.icon == Icon::Brightness && pictures.brightness) {
         picture(canvas, *pictures.brightness, b, palette(tint, colors));
+      } else if (e.icon == Icon::Wireless && pictures.wireless) {
+        picture(canvas, *pictures.wireless, b,
+                palette(e.value > 0 ? tint : colors.grayText, colors));
+      } else if (e.icon == Icon::WirelessOff && pictures.wirelessOff) {
+        picture(canvas, *pictures.wirelessOff, b, palette(tint, colors));
+      } else if (e.icon == Icon::WirelessJoining && pictures.wirelessJoining) {
+        picture(canvas, *pictures.wirelessJoining, b, palette(tint, colors));
       }
     }
     if (focused) {
@@ -625,7 +632,9 @@ Pictures::Pictures(const drawing::Icons &set)
       brightness(set.find(icons::controls::kBrightness)),
       charging(set.find(icons::controls::kCharging)), check(set.find(icons::controls::kCheck)),
       plug(set.find(icons::controls::kPlug)), power(set.find(icons::controls::kPower)),
-      volume(set.find(icons::controls::kVolume)) {}
+      volume(set.find(icons::controls::kVolume)), wireless(set.find(icons::controls::kWireless)),
+      wirelessOff(set.find(icons::controls::kWirelessOff)),
+      wirelessJoining(set.find(icons::controls::kWirelessJoining)) {}
 
 bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
            const Colors &colors) {

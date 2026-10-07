@@ -606,7 +606,8 @@ bool Tree::update(Element root) {
       node.offset = old.offset;
       node.textOffset = old.textOffset;
       if (old.element.text.same(node.element.text) &&
-          old.element.maxLength == node.element.maxLength) {
+          old.element.maxLength == node.element.maxLength &&
+          old.element.secret == node.element.secret) {
         node.editing = std::move(old.editing);
       }
     } else {
@@ -986,7 +987,8 @@ void Tree::revealCaret(Node &node) {
   auto width = [&](std::string_view text) {
     return measure_ ? measure_(text) : static_cast<float>(text.size()) * 8;
   };
-  auto value = std::string_view(node.editing.value);
+  auto displayed = node.element.displayText();
+  auto value = std::string_view(displayed);
   float visible = std::max(0.0f, textBox(node).width - 9);
   float caret = width(value.substr(0, node.caret));
   // Keep the viewport stable until the active end crosses an edge, including after resize.
@@ -994,7 +996,8 @@ void Tree::revealCaret(Node &node) {
   node.textOffset = std::max(0.0f, std::clamp(node.textOffset, caret - visible, caret));
 }
 size_t Tree::caretAt(const Node &node, float x) const {
-  auto value = std::string_view(node.editing.value);
+  auto displayed = node.element.displayText();
+  auto value = std::string_view(displayed);
   auto width = [&](size_t count) {
     return measure_ ? measure_(value.substr(0, count)) : static_cast<float>(count) * 8;
   };
@@ -1180,7 +1183,8 @@ std::optional<TextTarget> Tree::textTarget() {
   return TextTarget{focus_,
                     node->editing.identity,
                     node->editing.revision,
-                    {node->editing.value, node->caret, node->anchor}};
+                    {node->editing.value, node->caret, node->anchor},
+                    node->element.secret};
 }
 bool Tree::matches(const TextTarget &target) {
   auto current = textTarget();

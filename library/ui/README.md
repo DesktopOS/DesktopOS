@@ -277,6 +277,11 @@ Backspace/Delete. `Element::maxLength` limits the resulting edited value (4096 b
 by default); deletion remains possible for an externally supplied longer value.
 Applications must bind printable ASCII values. Settings caps its fields to declared
 schema limits, and Shell explicitly limits launcher and workspace names to 64 bytes.
+`Element::secret` masks each byte with an asterisk; painting, caret hit testing,
+selection geometry and horizontal scrolling measure those mask glyphs. Secret
+fields retain ordinary editing and paste, but expose no selection for copy or cut,
+including in their context menu. Callers release their tree's editing history when
+closing a credential dialog; masking does not provide a secret store.
 
 Left/Right collapse a selection toward that edge, or move one character. Home/End go
 to the ends. Shift extends from the selection anchor; Ctrl+Left/Right and

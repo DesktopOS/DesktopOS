@@ -1,4 +1,5 @@
 #pragma once
+#include "wireless.h"
 #include <base/power.h>
 #include <cmath>
 #include <cstdio>
@@ -10,7 +11,7 @@
 namespace desktop::shell {
 
 // What the bar and the surfaces it opens are made of: the power menu, the power button's dialog,
-// the brightness and volume sliders, and the workspace menu with its rename dialog.
+// the brightness and volume sliders, the workspace menu with its rename dialog, and Wi-Fi.
 //
 // The views share the state they are drawn from: what the power menu offers and what the dialog
 // offers are the same two actions, the battery the bar draws is the
@@ -19,6 +20,7 @@ class Model {
 public:
   ui::State<std::string> name{""};
   ui::Lifetime lifetime;
+  WirelessModel wireless;
 
   std::function<void(std::string)> launch;
   std::function<void()> menu;
@@ -266,6 +268,10 @@ public:
                                                                   }});
       icon.tooltip = "Volume: " + std::to_string(std::lround(volume.get())) + "%";
       children.push_back(std::move(icon));
+    }
+
+    if (!wireless.radios.empty()) {
+      children.push_back(wireless.icon());
     }
 
     children.push_back(std::move(time));

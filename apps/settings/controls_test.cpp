@@ -1040,6 +1040,36 @@ void choicePainting(const std::vector<unsigned char> &regular,
   }
 }
 
+void secretPainting(const std::vector<unsigned char> &regular,
+                    const std::vector<unsigned char> &bold) {
+  auto faces =
+      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 14, 120);
+  check(bool(faces), "secret field font loaded");
+  if (!faces) {
+    return;
+  }
+  constexpr uint32_t width = 200, height = 40;
+  auto draw = [&](std::string password) {
+    ui::State<std::string> value(std::move(password));
+    ui::Tree tree;
+    auto field = ui::field("secret", "Password", value.bind(), true);
+    field.secret = true;
+    tree.update(std::move(field));
+    tree.measure([&](std::string_view text) { return faces->measure(text); });
+    tree.layout(width, height, 4);
+    tree.key(ui::Key::Tab);
+    tree.key(ui::Key::SelectAll);
+    std::vector<uint32_t> pixels(width * height);
+    auto surface = drawing::wrapRaster({pixels.data(), width, height, width * 4});
+    check(surface &&
+              ui::paint(*surface->getCanvas(), tree, *faces, controlPictures(), ui::Colors{}),
+          "secret field painted with selection and caret");
+    return pixels;
+  };
+  check(draw("iiiiiiii") == draw("WWWWWWWW"),
+        "secret text, selection and caret draw only masked glyphs");
+}
+
 void popupPainting(const std::vector<unsigned char> &regular,
                    const std::vector<unsigned char> &bold) {
   for (uint32_t scale : {120u, 150u, 240u}) {
@@ -1304,6 +1334,92 @@ void cursors() {
 }
 
 int tests(const char *output) {
+  {
+    ui::State<std::string> value("WWWW");
+    ui::Tree tree;
+    auto field = ui::field("password", "Password", value.bind(), true);
+    field.secret = true;
+    tree.update(std::move(field));
+    tree.measure([](std::string_view text) {
+      float width = 0;
+      for (char c : text) {
+        width += c == '*' ? 6 : 20;
+      }
+      return width;
+    });
+    tree.layout(80, 30, 4);
+    click(tree, 20, 12);
+    check(tree.find("password")->caret == 2, "secret caret hit testing measures mask glyphs");
+    tree.key(ui::Key::SelectAll);
+    auto target = tree.textTarget();
+    check(target && target->selected().empty(), "secret selections expose no clipboard text");
+    check(tree.replace(*target, "new password") && value.get() == "new password",
+          "secret fields accept replacement text for paste");
+  }
+  {
+    shell::Model model;
+    auto &wifi = model.wireless;
+    ui::Tree tree;
+    tree.update(model.view());
+    check(!tree.find("wireless"), "a machine without radios has no Wi-Fi icon");
+    wifi.radios.push_back({"radio0", "Home", "", true, false, false,
+                           shell::WirelessModel::State::Joined, -45, 36, 585000000});
+    wifi.reconcile();
+    bool opened = false;
+    wifi.open = [&] { opened = true; };
+    tree.update(model.view());
+    tree.layout(1280, 28, 3);
+    auto icon = tree.find("wireless");
+    check(icon && click(tree, icon->bounds.x + 2, icon->bounds.y + 2) && opened,
+          "Wi-Fi icon opens the picker");
+    check(icon->element.tooltip.find("Home") != std::string::npos &&
+              icon->element.tooltip.find("585 Mb/s") != std::string::npos,
+          "Wi-Fi tooltip describes the joined network and link rate");
+    using Security = shell::WirelessModel::Security;
+    wifi.networks = {
+        {"Home", Security::Wpa2, -45}, {"Future", Security::Wpa3, -50}, {"", Security::Open, -60}};
+    wifi.scanned = true;
+    tree.update(wifi.menuView());
+    tree.layout(420, 360);
+    check(tree.find("network-0")->element.mark == ui::MenuMark::Radio &&
+              !tree.find("network-1")->element.enabled && !tree.find("network-2")->element.enabled,
+          "picker marks the connection and disables unsupported and unnamed networks");
+    wifi.off = true;
+    tree.update(wifi.menuView());
+    check(!tree.find("network-0")->element.enabled && !tree.find("rescan")->element.enabled,
+          "Wi-Fi off disables scan and connect");
+    wifi.off = false;
+    wifi.joining = {"Home", Security::Wpa2};
+    wifi.password.set("short");
+    check(!wifi.validJoin(), "a short WPA2 password cannot submit");
+    wifi.password.set("long enough");
+    check(wifi.validJoin(), "a WPA2 password can submit");
+    wifi.password.set(std::string(64, 'z'));
+    check(!wifi.validJoin(), "64 bytes must be a hexadecimal key");
+    wifi.password.set(std::string(64, 'a'));
+    check(wifi.validJoin(), "64 hexadecimal digits can submit");
+    wifi.manual = true;
+    wifi.ssid.set("Hidden");
+    wifi.unprotected.set(true);
+    wifi.password.set("");
+    bool submitted = false;
+    wifi.submit = [&] { submitted = true; };
+    tree.update(wifi.joinView());
+    tree.layout(420, shell::WirelessModel::joinHeight(true), 8);
+    tree.key(ui::Key::Tab);
+    check(tree.key(ui::Key::Enter) && submitted,
+          "Enter submits an open hidden network without a key");
+    check(tree.find("password")->element.secret && !tree.find("password")->element.enabled,
+          "password field is masked and disabled for an open network");
+    auto buttons = tree.find("buttons")->bounds;
+    check(buttons.y + buttons.height <= shell::WirelessModel::joinHeight(true) - 8,
+          "connection dialog fits its controls");
+    check(shell::WirelessModel::name(std::string("a\0b", 3)) == "a\\x00b",
+          "binary network names are escaped for display");
+    wifi.known = {{"Home", Security::Wpa2}};
+    check(wifi.remembered({"Home", Security::Wpa2}) && !wifi.remembered({"Home", Security::Open}),
+          "an open network cannot use a protected network's saved identity");
+  }
   {
     ui::State<std::string> value("");
     ui::Tree tree;
@@ -1993,6 +2109,7 @@ int tests(const char *output) {
     icons(regular, bold);
     outlines(regular, bold);
     choicePainting(regular, bold);
+    secretPainting(regular, bold);
     popupPainting(regular, bold);
     colorPainting(regular, bold, output);
     raster(regular, bold, output);

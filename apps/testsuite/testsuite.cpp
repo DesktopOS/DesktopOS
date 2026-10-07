@@ -10844,35 +10844,29 @@ static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &clie
   answered = true;
 }
 
-// Runs the desktop shell far enough to draw its bar and the power menu under it.
-//
-// `--smoke` opens the panel, paints the bar, opens the menu as though the power icon had been
-// pressed, paints it, and exits. This covers the shell requesting an overlay, placing it under the
-// icon and drawing into it. The bar's layout and the icon's hit testing are checked on the build
-// machine, and the overlay protocol by useWindows.
-static desktop::base::Task shellSmoke(desktop::base::Executor &executor,
-                                      desktop::rpc::Loader::Client &loader, int &failures) {
+// Paints the bar and power menu, then the Wi-Fi picker after a scan and its connection dialog when
+// the simulator is available. Control editing is checked on the host; this covers service watches,
+// popup/dialog transport, and closing with those watches outstanding.
+static desktop::base::Async<bool> shellSmoke(desktop::base::Executor &executor,
+                                             desktop::rpc::Loader::Client &loader,
+                                             const char *mode) {
   auto request = loader.launchRequest();
   request.setName("Shell");
   auto arguments = request.initArguments(2);
   arguments.set(0, "Shell");
-  arguments.set(1, "--smoke");
+  arguments.set(1, mode);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
     debugf("  launching the shell failed with %ld.\n", static_cast<long>(launched.status()));
-    ++failures;
-    executor.stop();
-    co_return;
+    co_return false;
   }
 
   desktop::base::Process shell{desktop::base::ProcessRef(launched.handles.process)};
   auto ended = co_await desktop::base::Awaitable(executor, shell.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for the shell failed with %ld.\n", static_cast<long>(ended));
-    ++failures;
-    executor.stop();
-    co_return;
+    co_return false;
   }
 
   long code = -1;
@@ -10884,14 +10878,12 @@ static desktop::base::Task shellSmoke(desktop::base::Executor &executor,
 
   if (code != 0) {
     desktop::base::logError("The shell's smoke run exited with %ld.", code);
-    ++failures;
   }
-
-  executor.stop();
+  co_return code == 0;
 }
 
 static int useShell() {
-  debugf("Drawing the desktop bar and the power menu:\n");
+  debugf("Drawing the desktop bar and shell controls:\n");
 
   desktop::ChannelHandle channel;
   if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
@@ -10909,7 +10901,17 @@ static int useShell() {
   desktop::rpc::Loader::Client loader(transport);
   transport.start();
 
-  executor.spawn(shellSmoke(executor, loader, failures));
+  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+                    int &failures) -> desktop::base::Task {
+    if (!co_await shellSmoke(executor, loader, "--smoke")) {
+      ++failures;
+    }
+    if (desktop::base::commandLineOption("wirelesstest") &&
+        !co_await shellSmoke(executor, loader, "--smoke-wireless")) {
+      ++failures;
+    }
+    executor.stop();
+  }(executor, loader, failures));
   executor.run();
   transport.stop();
 

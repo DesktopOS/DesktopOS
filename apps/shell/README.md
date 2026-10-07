@@ -4,7 +4,8 @@ Production boots `Shell` with the environment configured in the root Meson file.
 The top bar is one row: the shown workspace's name, an app-name field and a Launch
 button on the left, then a spacer, then the battery if there is one, the power
 icon, the brightness icon if the display has a backlight the system sets, the
-volume icon once Audio answers, and a local-time clock at the far right.
+volume icon once Audio answers, the Wi-Fi icon when a radio is present, and a
+local-time clock at the far right.
 Nothing is positioned manually, which gives the icons hit testing; a row divides
 leftover width among zero-width children, and the spacer is the only one.
 
@@ -61,7 +62,7 @@ a plug takes its place regardless of charge level. A battery whose last full cha
 the firmware does not report is drawn without a fill or percentage; the bolt or plug
 can still show its power state.
 
-Hovering over the battery, volume, brightness or clock for half a second opens a
+Hovering over the battery, volume, brightness, Wi-Fi or clock for half a second opens a
 [tooltip](../../library/ui/README.md#tooltips) without taking keyboard focus or intercepting
 pointer input. Volume and brightness show their current percentages. The clock shows the full
 local weekday, date, year and time with seconds and timezone. The battery tooltip describes the
@@ -126,6 +127,52 @@ applies it to all streams, and saves `system.audio.volume` after the changes set
 icon had been pressed, paints it, and exits. The test suite runs it: the bar's
 layout and the icon's hit testing are checked on the build machine and the overlay
 protocol by the window tests, and this covers them together.
+
+## Wi-Fi
+
+The shell uses [WirelessNetworks](../../services/wireless/wirelessnetworks.capnp)
+from the [wireless service](../../drivers/wireless.md#the-wireless-service). The service
+owns radio policy and saved credentials. The icon is grey while disconnected, has
+dots while connecting, and a slash while Wi-Fi or the hardware kill switch is off.
+Its tooltip names the connection or failure and, while connected, the signal in
+dBm, channel and link rate. Signal and rate are snapshots: status changes refresh
+them, and opening the picker asks for a fresh reading. This indicates the radio's
+association; the network service can still prefer a wired route.
+
+Pressing the icon opens a scrolling menu below it and scans. The service lists
+networks by strongest signal; each row shows its security and signal, marks the
+connected network, and identifies saved networks. While connected, a scan reads
+what the radio has heard without leaving the network. WPA3-only, WEP and 802.1X
+networks are shown but disabled, as are unnamed hidden networks. If several radios
+are present, the menu selects one; it initially selects the first managed radio.
+Radios left to other programs and radios held off by a hardware switch show their
+status and disable scanning and joining.
+
+Choosing an open network connects immediately. Choosing a new WPA2 network opens
+a connection dialog with a masked password field. Connect, the default button,
+is enabled for 8–63 bytes or a 64-digit hexadecimal key. Other Network… opens a
+dialog with a name, an Open network option, and a Hidden network option selected
+initially. Manually entered names are limited to 32 printable ASCII bytes by the
+field; scanned and saved SSIDs preserve their original bytes and escape non-ASCII
+bytes for display. Password fields accept paste and disable copy and cut. Closing
+the dialog clears its draft password and editing history. Closing after submission
+leaves the service's join request running. A failed join displays the service's
+failure and permits another password; the service remembers successful joins only.
+
+Saved Networks… lists remembered networks, including ones outside the current
+scan, with Connect and Forget actions. Connect uses `WirelessNetworks.joinKnown`,
+so the shell reads no stored key and preserves the service's hidden-network flag.
+Forget removes the entry and leaves it on radios using it. Disconnect leaves the
+selected radio and pauses automatic joining until another connection request or
+service restart. Turn Wi-Fi Off/On applies to every managed radio and is saved by
+the service; the laptop's wireless key reaches the same state and updates the shell.
+
+`Shell --smoke-wireless` waits for a radio, paints the picker after scanning, opens
+the Other Network dialog, paints it and exits with the service watch outstanding.
+The test suite runs it with the simulated radio. Host control tests cover the
+picker's enabled states, connection validation and masked text geometry; the window
+tests check password clipboard behavior. See [wireless testing](../../drivers/wireless.md#testing-under-qemu)
+for service and radio coverage.
 
 ## Terminal launches
 

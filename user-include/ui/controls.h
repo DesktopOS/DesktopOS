@@ -121,6 +121,12 @@ enum class Icon : uint8_t {
 
   // A speaker with sound waves, for master output volume.
   Volume,
+
+  // Wi-Fi connection, hardware/software off, and connection in progress. Wireless uses a
+  // nonpositive value for a grey disconnected indicator.
+  Wireless,
+  WirelessOff,
+  WirelessJoining,
 };
 
 // What a battery icon shows in its middle: the percentage `value` stands for, a charging bolt,
@@ -135,6 +141,7 @@ struct Element {
   std::string tooltip; // Plain text; newlines separate tooltip rows. Empty means no tooltip.
   bool enabled = true;
   bool compact = false; // Text fields use the label as a hint instead of a caption.
+  bool secret = false;  // Text fields draw asterisks and allow paste, but neither copy nor cut.
   LabelStyle labelStyle = LabelStyle::Normal;
 
   // A push button Enter activates when focus is not on another push button. See Tree::key.
@@ -166,6 +173,10 @@ struct Element {
   // Single-line fields accept at most this many printable ASCII bytes per edited value.
   size_t maxLength = 4096;
   Binding<std::string> text;
+  std::string displayText() const {
+    auto value = text.get();
+    return secret ? std::string(value.size(), '*') : value;
+  }
   Binding<bool> checked;
   Binding<CheckState> checkState; // Alternative to checked for a mixed-state checkbox.
   std::string choice;             // A radio button selects this value in its shared text binding.
@@ -282,7 +293,11 @@ struct TextTarget {
   Id id;
   uint64_t identity = 0, revision = 0;
   TextSnapshot state;
+  bool secret = false;
   std::string selected() const {
+    if (secret) {
+      return {};
+    }
     auto first = std::min(state.caret, state.anchor);
     return state.value.substr(first, std::max(state.caret, state.anchor) - first);
   }

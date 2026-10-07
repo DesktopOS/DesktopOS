@@ -1,22 +1,14 @@
 # Wi-Fi
 
-This is the plan for Wi-Fi on the laptop's Intel Wireless-AC 9260, tested first
-against a simulated radio under QEMU. It builds on the
-[network plan](../services/network.md#keeping-wi-fi-open), whose decisions it keeps:
-a Wi-Fi driver presents its data path through the [`ethernet` class](ethernet.md),
-and the network service never learns about 802.11.
-
-Phases 1 to 3 are implemented: OpenBSD's 802.11 stack built on the
-[compatibility layer](#the-compatibility-layer), the [`wireless` class](#the-wireless-class)
-and the [radio half](#a-radio-on-both-classes) every driver on the layer shares, the
-[simulated radio](#testing-under-qemu) the suite joins networks with, and the
-[wireless service](#the-wireless-service) that remembers networks and joins them.
-Phase 4 has begun: [the iwm driver](#the-iwm-driver) and the layer's bus pieces under it
-are built, the first five [laptop steps](#4-iwm-on-the-laptop) have passed, and the
-sixth's rates and throughput are measured. The seventh,
-the [kill switch, the wireless key and turning Wi-Fi off](#turning-the-radio-off), is
-implemented and checked under QEMU; its laptop run is pending. Everything after it is
-proposed.
+Wi-Fi on the laptop's Intel Wireless-AC 9260 uses OpenBSD's 802.11 stack over
+[the compatibility layer](#the-compatibility-layer), with an
+[iwm driver](#the-iwm-driver) and a [simulated radio](#testing-under-qemu).
+A radio presents its data path through the [`ethernet` class](ethernet.md), so the
+network service never learns about 802.11. The
+[wireless service](#the-wireless-service) owns joining and saved networks;
+[the desktop shell](../apps/shell/README.md#wi-fi) provides its status indicator,
+network picker and connection controls. [Laptop validation](#laptop-validation)
+records hardware results and remaining limitations.
 
 ## The hardware
 
@@ -358,7 +350,11 @@ ethernet device's name, or an empty name for the first radio the service manages
   networks. `join` takes a passphrase, derives the PMK with OpenSSL's PBKDF2, joins
   in place of whatever the radio is on, and replies once the radio is joined or gives
   up, with the failure; only a network that was joined is remembered, so a mistyped
-  passphrase is not. `leave` leaves and pauses the radio until the next `join`, which
+  passphrase is not. `joinKnown` joins with the stored security, key and hidden flag,
+  even when the network does not join automatically; unknown names answer `kNotFound`.
+  It returns the same failure result as `join`, and neither call is allowed while
+  Wi-Fi or the radio's kill switch is off or the radio is unmanaged (`kNotReady`).
+  `leave` leaves and pauses the radio until the next `join` or `joinKnown`, which
   lasts until the service restarts. `forget` removes a known network and leaves it on
   any radio joined to it.
 
@@ -366,7 +362,8 @@ ethernet device's name, or an empty name for the first radio the service manages
 rate and aggregation of a joined one, and the known networks, runs `scan [NAME]`,
 `join NAME [PASSPHRASE] [--hidden]`, `leave` and `forget NAME` on the first radio, and
 `on` and `off` for every radio. A passphrase given on the command line stays in
-the shell's history.
+the shell's history. The desktop shell's [Wi-Fi controls](../apps/shell/README.md#wi-fi)
+use the same service without passing credentials through a command line.
 
 **Testing.** The native `wireless network choice` Meson test
 ([policy_test.cpp](../services/wireless/policy_test.cpp)) checks the choice and the
@@ -377,7 +374,9 @@ a lease from the uplink; Wi-Fi turned off, leaving the network and refusing a jo
 and on, rejoining it; a roam to a second access point of that network on another
 band as the signals cross, with an echo after it; a rejoin to the first when the
 second goes; an open network and a hidden one joined by request and remembered as
-such; a hidden network heard without its name and found by it; a wrong passphrase
+such; reconnecting the saved hidden network without its passphrase, and refusing
+a forgotten network or a saved-network join while Wi-Fi is off; a hidden network
+heard without its name and found by it; a wrong passphrase
 neither joined nor remembered; forgetting the network a radio is on; and leaving.
 `useWireless` sets its radio's `enabled` to false for its own run, since it drives
 `Wireless` directly.
@@ -533,7 +532,7 @@ routing or PCI setup on bare metal. It is not set up.
 ## Data from Linux
 
 [tools/capture-wifi-linux.sh](../tools/capture-wifi-linux.sh) collects, into one
-directory, what each phase needs from the laptop's Linux:
+directory, the hardware and connection data from the laptop's Linux:
 
 - The device: `lspci -vvv -nn` for `02:00.0`, the members of its IOMMU group, the
   `iwlwifi` and `iwlmvm` module parameters, and every `iwlwifi` line from `dmesg`.
@@ -553,43 +552,16 @@ pairwise and group keys. They are useless once that session ends, but the trace
 should not be shared beyond this work. Nothing the script collects contains the
 passphrase.
 
-## Phases
+## Laptop validation
 
-### 1. The compatibility layer and net80211 (implemented)
-
-[The compatibility layer](#the-compatibility-layer) and
-[The wireless class](#the-wireless-class) describe the result.
-
-### 2. The simulator (implemented)
-
-[A radio on both classes](#a-radio-on-both-classes) and
-[Testing under QEMU](#testing-under-qemu) describe the result.
-
-### 3. The wireless service (implemented)
-
-[The wireless service](#the-wireless-service), the scanning and roaming parts of
-[A radio on both classes](#a-radio-on-both-classes), and the network service's
-[routing](../services/network.md#the-network-service) describe the result. The
-decisions later phases build on:
-
-- Roaming within a network is net80211's background scan, so iwm needs nothing of
-  the service for it, only `ic_bgscan_start`, which it has.
-- Wired is preferred to wireless by choosing lwIP's default interface for IPv4 and
-  by a route hook for IPv6, without a routing table of the service's own.
-- Probing for a hidden name joins nothing, so the service can look for every known
-  hidden network before choosing.
-
-### 4. iwm on the laptop
-
-The firmware, the layer's bus pieces and [the driver](#the-iwm-driver) are built. Each
-step is a laptop run. Steps 1 to 5 passed on 2026-10-06: iwm reported hardware revision
+In laptop netboot runs on 2026-10-06, iwm reported hardware revision
 0x320, firmware 46.7e3e4b69.0 and the address Linux reads, once PciBus
 [assigned the card's register window](README.md) inside its bridge's window; `net wifi
 scan` heard the home network, and `net wifi join` joined it, taking a DHCP lease and an
 IPv6 address from the router's advertisements; with the cable unplugged, `net lookup`,
 `curl` and `ssh` worked over it.
 
-Throughput for step 6, measured 2026-10-06 from the laptop's usual spot against
+Throughput measured 2026-10-06 from the laptop's usual spot against
 [tools/throughput.py](../tools/throughput.py) on a wired Mac, with the `curl` commands
 it documents (500 MB down, 200 MB up), at 30eb45a4. Our runs used the production netboot build,
 joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux uses 160 MHz on this
@@ -604,25 +576,11 @@ network, which iwm cannot.
 Download depends on lwIP sending selective acknowledgements: without them, the same
 build measured 103–134 Mb/s down and no change up.
 
-1. Bind, reset and read the NVM: the logged address is `8c:8d:28:xx:xx:xx`.
-2. Load the firmware and receive its alive notification.
-3. Scan: the networks match Linux's scan of the same place.
-4. Join the home network: authentication, association and the handshake, ending in
-   link up.
-5. DHCP, `net lookup`, `curl` and `ssh` over Wi-Fi with the cable unplugged.
-6. 802.11n and 802.11ac rates with aggregation, compared against Linux's
-   `station dump` from the same spot.
-7. The radio kill switch, the HP wireless key, and leaving the radio off when no
-   network is wanted, alongside the [Power service](../services/power.md). Implemented
-   (see [Turning the radio off](#turning-the-radio-off)). On the laptop on 2026-10-06
-   the key reached `\_SB.WLBU`, turned Wi-Fi off and on from the first press, and Wi-Fi
-   stayed off across a restart. The key's light is not driven. A shutdown's
-   deauthentication is not checked.
-
-### 5. The shell
-
-A status indicator and a network picker, using `Wireless` from the wireless
-service, with the look the rest of the shell has.
+The HP wireless key reached `\_SB.WLBU` on 2026-10-06, turned Wi-Fi off and on
+from the first press, and Wi-Fi stayed off across a restart; see
+[Turning the radio off](#turning-the-radio-off). The key's light is not driven.
+A shutdown's deauthentication is not checked. Shell controls are checked with the
+simulated radio; their laptop interaction remains a hardware check.
 
 ## Later
 

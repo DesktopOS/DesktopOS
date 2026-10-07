@@ -322,6 +322,19 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   test.check(!co_await input.clipboard(tree, test.window) &&
                  tree.textTarget()->selected() == "alpha beta",
              "empty clipboard paste preserves selection");
+  auto secret = ui::field("field", "Password", value.bind(), true);
+  secret.secret = true;
+  tree.update(std::move(secret));
+  tree.key(ui::Key::SelectAll);
+  (void)co_await edit(window::Input::kCopy);
+  test.check(!input.clipboardPending(), "secret fields do not queue clipboard copies");
+  (void)co_await edit(window::Input::kCut);
+  test.check(!input.clipboardPending() && value.get() == "alpha beta",
+             "secret fields do not queue clipboard cuts");
+  test.check(co_await test.window.writeClipboard("replacement"), "write a password to paste");
+  (void)co_await edit(window::Input::kPaste);
+  test.check(co_await input.clipboard(tree, test.window) && value.get() == "replacement",
+             "secret fields still accept clipboard paste");
   test.window.stop();
   read = "unchanged";
   test.check(!co_await test.window.readClipboard(read) && read == "unchanged" &&

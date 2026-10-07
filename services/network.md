@@ -25,7 +25,7 @@ network service                        lwIP, one executor thread
         | Ethernet channel per device (control, Cap'n Proto)
         | driver-owned shared frame pools (data)
         v
-drivers: VirtioNet (QEMU), Realtek (laptop), later a Wi-Fi driver
+drivers: wired Ethernet and Wi-Fi, both through the ethernet class
 ```
 
 Three boundaries carry the design:
@@ -462,7 +462,7 @@ phases build on:
 
 ## Keeping Wi-Fi open
 
-Wi-Fi for the laptop's Intel card is a separate project, planned in
+Wi-Fi for the laptop's Intel card is described in
 [Wi-Fi](../drivers/wireless.md). The decisions above that keep it from being a
 redesign:
 
@@ -505,7 +505,6 @@ redesign:
   `network`. Restricting service discovery restricts networking, which the
   [Electron proposal](../ports/electron/README.md)'s renderer confinement needs.
 - ICMP sockets for `ping` without raw-socket authority, as Linux's ping sockets do.
-- A shell indicator, which waits for Wi-Fi, where it matters.
 - Throughput measurement against a host fixture, with `--trace`, before
   committing to the ring transport for driver frames or replacing lwIP.
 
