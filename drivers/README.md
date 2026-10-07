@@ -311,7 +311,11 @@ credentials. The [server](../user-include/base/rpc/server.h) and
 [client](../user-include/base/rpc/client.h) on a channel own it and close it when
 destroyed, so dropping either releases that connection's handle; `close()` ends a
 connection sooner, and `Client::take()` hands the channel back for a client made for
-one call.
+one call. A call can outlive the server's receive loop, in a handler suspended on other
+work or a context kept to answer later, so a service drops a server only once
+`finished()` and `idle()` both hold. `idle()` counts generated call contexts and their
+handler frames, not one-way calls; a context whose server was destroyed anyway fails to
+reply rather than reaching it.
 
 ## Device removal and USB
 

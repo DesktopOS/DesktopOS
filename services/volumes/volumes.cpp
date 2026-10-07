@@ -407,6 +407,9 @@ public:
       co_return;
     }
 
+    // Channels whose volume has been reaped hold their access nowhere else.
+    std::erase_if(named->opened, [](const auto &access) { return access.use_count() == 1; });
+
     auto access = std::make_shared<Access>();
     named->opened.push_back(access);
     context.handles.volume = base::Channel(serve(*named, std::move(access), nullptr));
@@ -524,6 +527,12 @@ private:
   // tells a driver about a caller, the partition layer replies itself. `claimed` is set for a
   // claim, whose end returns the partition.
   ChannelHandle serve(Named &named, std::shared_ptr<Access> access, Named *claimed) {
+    // Channels whose callers have gone, swept when another opens. A finished server can still have
+    // a call forwarded to the disk and using its volume, so it waits for those too.
+    std::erase_if(channels_, [](const auto &channel) {
+      return channel->server->finished() && channel->server->idle();
+    });
+
     auto pair = base::Channel::create();
     auto channel = std::make_unique<Served>();
     channel->registry = this;
@@ -540,9 +549,8 @@ private:
     return pair.first.release();
   }
 
-  // One served channel, owned by its server. Kept for the life of the process, channel included: a
-  // call forwarded to the disk can still be using the volume after the server's loop has ended, and
-  // nothing records when the last one finishes.
+  // One served channel, owned by its server. The server is declared after the volume it serves so
+  // it is destroyed first.
   struct Served {
     Registry *registry = nullptr;
     std::unique_ptr<Volume> volume;
@@ -869,6 +877,10 @@ public:
       : executor_(executor), registry_(registry) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_,
+                  [](const auto &caller) { return caller->finished() && caller->idle(); });
+
     auto server = std::make_unique<rpc::VolumeRegistry::Server>(
         executor_, context.paramHandles.client.take(), registry_);
     server->start();

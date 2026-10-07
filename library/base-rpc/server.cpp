@@ -13,8 +13,9 @@
 namespace desktop::base::rpc {
 
 void Handled::promise_type::unhandled_exception() noexcept {
-  // No server to answer on, so there is nothing to send.
-  if (target_.server == nullptr) {
+  // No server to answer on, so there is nothing to send: the handler's arguments named none, or it
+  // has been destroyed.
+  if (server_.get() == nullptr) {
     return;
   }
 
@@ -42,27 +43,27 @@ void Handled::promise_type::unhandled_exception() noexcept {
   }
 
   MessageHeader header = {};
-  header.txid = target_.txid;
-  header.ordinal = target_.ordinal;
+  header.txid = txid_;
+  header.ordinal = ordinal_;
 
-  target_.server->fail(header, status);
+  server_.fail(header, status);
 }
 
 Server::~Server() {
-  // The loop reads this when it next wakes. A call still being answered owns its own message, so
-  // nothing else here concerns it.
+  // The loop and every reference read this before touching the server. A call still being answered
+  // owns its own message, and its reference now answers nothing.
   //
-  // Set before the channel closes as a member afterwards. A loop suspended on the channel is woken
-  // by that close, since closing a handle cancels its bindings with kCanceled, and finds this false
-  // before touching anything. That wake is also what lets a loop on a server destroyed before its
-  // far end closed finish rather than wait forever.
-  *alive_ = false;
+  // Cleared before the channel closes as a member afterwards. A loop suspended on the channel is
+  // woken by that close, since closing a handle cancels its bindings with kCanceled, and finds this
+  // null before touching anything. That wake is also what lets a loop on a server destroyed before
+  // its far end closed finish rather than wait forever.
+  shared_->server = nullptr;
 }
 
 void Server::start() {
   if (!running_) {
     running_ = true;
-    executor_.spawn(serve(alive_));
+    executor_.spawn(serve(shared_));
   }
 }
 
@@ -102,11 +103,11 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
   return send(channel_.handle(), header);
 }
 
-// `alive` is a parameter rather than read from the server here, since parameters are copied
+// `shared` is a parameter rather than read from the server here, since parameters are copied
 // into the frame when it is created, and a spawned task first runs only when the executor reaches
 // it: a server started and destroyed before then would otherwise be read after it was freed.
-Task Server::serve(std::shared_ptr<bool> alive) {
-  if (!*alive) {
+Task Server::serve(std::shared_ptr<Shared> shared) {
+  if (shared->server == nullptr) {
     co_return;
   }
 
@@ -121,7 +122,7 @@ Task Server::serve(std::shared_ptr<bool> alive) {
       // Everything below touches the server, and this is the only point where it can have been
       // destroyed while this frame was suspended. Destroying it closes the channel, which cancels
       // this wait, so a destroyed server's loop reaches this check once its executor next runs.
-      if (!*alive) {
+      if (shared->server == nullptr) {
         co_return;
       }
 
@@ -158,7 +159,8 @@ Task Server::serve(std::shared_ptr<bool> alive) {
 
   // Set after running_, since they mean different things: running_ says the loop was asked to stop,
   // this says it has. Nothing suspends between here and the frame destroying itself, so an observer
-  // of this flag holds a server nothing can reach.
+  // of this flag knows the loop will not touch the server again. Calls already handed out may; see
+  // idle().
   finished_ = true;
 
   // Last, so nothing after it touches a member. This still runs inside the loop's frame, so it must

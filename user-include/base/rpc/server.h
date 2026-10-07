@@ -18,14 +18,189 @@
 namespace desktop::base::rpc {
 
 class Server;
+struct Handled;
 
 // Error-reply destination captured by a handler coroutine's promise. The promise finds it
 // among the handler arguments, including the implicit service argument. Unhandled decode
 // or handler exceptions become error replies instead of terminating a detached Task.
+//
+// `server` is null once the server has been destroyed. Services also compare it with their own
+// servers, to tell callers apart.
 struct ReplyTarget {
   Server *server = nullptr;
   uint32_t txid = 0;
   uint16_t ordinal = 0;
+};
+
+// Serves one caller's channel. Handlers own their messages, so requests can overlap while
+// sharing a service object and its single-threaded executor. New connections arrive through
+// Provider::connect; the channel identifies the connection without peer credentials.
+//
+// The server owns its channel and closes it when destroyed, which tells the far end the
+// connection is over.
+//
+// The detached receive loop can outlive stop(), and a call can outlive the loop: a handler
+// suspended on other work, or a context it stored to answer later, still refers to the server. An
+// owner reaping servers destroys one once finished() and idle() both hold, which releases the
+// connection's handle with it. A server destroyed earlier is not touched afterwards, but its
+// remaining calls can no longer be answered, and whatever else they use (the service object, the
+// executor) must still exist.
+class Export Server {
+public:
+  // Called once per message that passed the framing checks. Takes the message by value since it
+  // owns it from then on, including its handles.
+  //
+  // `state` is the value given at construction, passed back unchanged, since a generated dispatcher
+  // is a plain function with nowhere else to find its service.
+  //
+  // A handler that may answer after its first suspension holds a ServerReference, as generated
+  // contexts do, so idle() knows about it.
+  using Handler = Handled (*)(Server &server, Message message, void *state);
+
+  Server(Executor &executor, Channel channel, uint64_t interfaceId, Handler handler,
+         void *state = nullptr)
+      : executor_(executor), channel_(std::move(channel)), interfaceId_(interfaceId),
+        handler_(handler), state_(state) {}
+
+  ~Server();
+
+  Server(const Server &) = delete;
+  Server &operator=(const Server &) = delete;
+
+  void start();
+  void stop() { running_ = false; }
+
+  // Stops and closes the channel now rather than when this is destroyed, for an owner that wants
+  // the far end to see the connection end while it waits for finished(). Closing wakes a loop
+  // waiting on the channel, so unlike stop() alone this needs nothing to arrive. Replies sent
+  // afterwards fail.
+  void close() {
+    running_ = false;
+    channel_.reset();
+  }
+
+  // Called once, on the executor's thread, when the loop ends: the far end closed, or stop() was
+  // noticed. Without it a service holding many servers would have to poll, and one driven entirely
+  // by its callers has no occasion to (the compositor repaints only when a window commits or the
+  // pointer moves, and an exited client does neither). Set before start(); optional.
+  //
+  // Calls can still be in flight, and often this is what ends them: a service wakes the handlers
+  // waiting for something on the caller's behalf. Nothing is called when the last of them
+  // finishes, so an owner reaps at its next occasion, such as the next connection.
+  //
+  // Runs inside the loop's frame, so it must not destroy this server; it should queue cleanup to
+  // run elsewhere.
+  using Ended = void (*)(void *);
+  void onEnded(Ended ended, void *state) {
+    ended_ = ended;
+    endedState_ = state;
+  }
+
+  // Whether the loop has ended.
+  //
+  // Calling stop() is not enough: it is noticed when the loop next wakes, and until then a frame
+  // still holds a message. The loop sets this as its last action with nothing suspending
+  // afterwards, so a caller on the executor thread seeing true knows no new call will arrive. Calls
+  // already dispatched may still be running; see idle().
+  //
+  // The loop also ends when the far end closes, as when a process exits; this is how the loader
+  // learns a session is over.
+  bool finished() const { return finished_; }
+
+  // Whether no call that arrived here is still being answered: every ServerReference to this
+  // server, which a generated context and its handler's frame each hold, is gone. With finished(),
+  // this is what makes destroying the server safe for its calls.
+  //
+  // One-way calls do not count, since they have nothing to answer and hold no reference. A service
+  // whose one-way handlers suspend using per-caller state tracks those itself.
+  bool idle() const { return shared_->calls == 0; }
+
+  // The channel, still owned here.
+  ChannelHandle channel() const { return channel_.handle(); }
+  uint64_t interfaceId() const { return interfaceId_; }
+
+  // Replies to a call with results.
+  SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
+                        const Handle *handles = nullptr, size_t handleCount = 0);
+
+  // Replies to a call with a failure the interface cannot describe (an unimplemented ordinal, an
+  // undecodable payload). One-way messages and events have no transaction, so this does nothing for
+  // them.
+  SystemCallError fail(const MessageHeader &to, SystemCallError status);
+
+private:
+  friend class ServerReference;
+
+  // What outlives the server: whether it still exists, for the loop and for references to check,
+  // and how many references there are. Belongs to the executor's thread, so neither is atomic.
+  struct Shared {
+    Server *server = nullptr;
+    size_t calls = 0;
+  };
+
+  Task serve(std::shared_ptr<Shared> shared);
+
+  Executor &executor_;
+  Channel channel_;
+  uint64_t interfaceId_;
+  Handler handler_;
+  void *state_;
+  Ended ended_ = nullptr;
+  void *endedState_ = nullptr;
+  bool running_ = false;
+  bool finished_ = false;
+
+  // Shared because the answer must outlive the server; see Client's alive_. The destructor clears
+  // `server`.
+  std::shared_ptr<Shared> shared_ = std::make_shared<Shared>(Shared{this, 0});
+};
+
+// A call's hold on the server it arrived on. While one exists the server is not idle(), and once
+// the server is destroyed it answers nothing rather than reaching freed memory. Use on the
+// executor's thread.
+class ServerReference {
+public:
+  ServerReference() = default;
+  explicit ServerReference(Server &server) : shared_(server.shared_) { ++shared_->calls; }
+
+  ServerReference(ServerReference &&other) noexcept : shared_(std::move(other.shared_)) {}
+  ServerReference &operator=(ServerReference &&other) noexcept {
+    if (this != &other) {
+      reset();
+      shared_ = std::move(other.shared_);
+    }
+    return *this;
+  }
+
+  ServerReference(const ServerReference &) = delete;
+  ServerReference &operator=(const ServerReference &) = delete;
+
+  ~ServerReference() { reset(); }
+
+  // The server, or null once it has been destroyed or for an empty reference.
+  Server *get() const { return shared_ ? shared_->server : nullptr; }
+
+  // As Server's, failing with kBadFile once the server is gone, as a reply after close() does.
+  SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
+                        const Handle *handles = nullptr, size_t handleCount = 0) const {
+    auto *server = get();
+    return server ? server->reply(to, results, handles, handleCount) : SystemCallError::kBadFile;
+  }
+
+  SystemCallError fail(const MessageHeader &to, SystemCallError status) const {
+    auto *server = get();
+    return server ? server->fail(to, status) : SystemCallError::kBadFile;
+  }
+
+private:
+  void reset() {
+    if (shared_) {
+      --shared_->calls;
+      shared_.reset();
+    }
+  }
+
+  std::shared_ptr<Server::Shared> shared_;
 };
 
 // Handler arguments that know where a reply goes.
@@ -62,110 +237,25 @@ struct Export Handled {
     // avoiding that is up to the raw form's callers.
     void bind() {}
 
+    // The reference keeps the server from looking idle until this frame is gone, and lets an
+    // exception thrown after the context was moved elsewhere (and the server destroyed) be dropped
+    // rather than sent through a freed server.
     template <typename First, typename... Rest> void bind(First &first, Rest &...rest) {
       if constexpr (Answerable<First>) {
-        target_ = first.replyTarget();
+        auto target = first.replyTarget();
+        txid_ = target.txid;
+        ordinal_ = target.ordinal;
+        if (target.server != nullptr) {
+          server_ = ServerReference(*target.server);
+        }
       } else {
         bind(rest...);
       }
     }
 
-    ReplyTarget target_;
+    ServerReference server_;
+    uint32_t txid_ = 0;
+    uint16_t ordinal_ = 0;
   };
-};
-
-// Serves one caller's channel. Handlers own their messages, so requests can overlap while
-// sharing a service object and its single-threaded executor. New connections arrive through
-// Provider::connect; the channel identifies the connection without peer credentials.
-//
-// The server owns its channel and closes it when destroyed, which tells the far end the
-// connection is over. A service reaping finished servers therefore releases each connection's
-// handle with its server.
-//
-// The detached receive loop can outlive stop(). Keep the server and its dependencies alive
-// until the loop finishes or its executor is torn down; finished() reports loop completion.
-class Export Server {
-public:
-  // Called once per message that passed the framing checks. Takes the message by value since it
-  // owns it from then on, including its handles.
-  //
-  // `state` is the value given at construction, passed back unchanged, since a generated dispatcher
-  // is a plain function with nowhere else to find its service.
-  using Handler = Handled (*)(Server &server, Message message, void *state);
-
-  Server(Executor &executor, Channel channel, uint64_t interfaceId, Handler handler,
-         void *state = nullptr)
-      : executor_(executor), channel_(std::move(channel)), interfaceId_(interfaceId),
-        handler_(handler), state_(state) {}
-
-  ~Server();
-
-  Server(const Server &) = delete;
-  Server &operator=(const Server &) = delete;
-
-  void start();
-  void stop() { running_ = false; }
-
-  // Stops and closes the channel now rather than when this is destroyed, for an owner that wants
-  // the far end to see the connection end while it waits for finished(). Closing wakes a loop
-  // waiting on the channel, so unlike stop() alone this needs nothing to arrive. Replies sent
-  // afterwards fail.
-  void close() {
-    running_ = false;
-    channel_.reset();
-  }
-
-  // Called once, on the executor's thread, when the loop ends: the far end closed, or stop() was
-  // noticed. Without it a service holding many servers would have to poll, and one driven entirely
-  // by its callers has no occasion to (the compositor repaints only when a window commits or the
-  // pointer moves, and an exited client does neither). Set before start(); optional.
-  //
-  // Runs inside the loop's frame, so it must not destroy this server; it should queue cleanup to
-  // run elsewhere.
-  using Ended = void (*)(void *);
-  void onEnded(Ended ended, void *state) {
-    ended_ = ended;
-    endedState_ = state;
-  }
-
-  // Whether the loop has ended.
-  //
-  // Calling stop() is not enough: it is noticed when the loop next wakes, and until then a frame
-  // still holds a message. The loop sets this as its last action with nothing suspending
-  // afterwards, so a caller on the executor thread seeing true knows nothing can reach this server
-  // anymore.
-  //
-  // The loop also ends when the far end closes, as when a process exits; this is how the loader
-  // learns a session is over.
-  bool finished() const { return finished_; }
-
-  // The channel, still owned here.
-  ChannelHandle channel() const { return channel_.handle(); }
-  uint64_t interfaceId() const { return interfaceId_; }
-
-  // Replies to a call with results.
-  SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
-                        const Handle *handles = nullptr, size_t handleCount = 0);
-
-  // Replies to a call with a failure the interface cannot describe (an unimplemented ordinal, an
-  // undecodable payload). One-way messages and events have no transaction, so this does nothing for
-  // them.
-  SystemCallError fail(const MessageHeader &to, SystemCallError status);
-
-private:
-  Task serve(std::shared_ptr<bool> alive);
-
-  Executor &executor_;
-  Channel channel_;
-  uint64_t interfaceId_;
-  Handler handler_;
-  void *state_;
-  Ended ended_ = nullptr;
-  void *endedState_ = nullptr;
-  bool running_ = false;
-  bool finished_ = false;
-
-  // Whether this object still exists, for the loop to check; see Client's alive_.
-  std::shared_ptr<bool> alive_ = std::make_shared<bool>(true);
 };
 } // namespace desktop::base::rpc

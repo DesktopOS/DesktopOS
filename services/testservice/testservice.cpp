@@ -214,8 +214,13 @@ public:
         "New caller on channel %llu.",
         static_cast<unsigned long long>(static_cast<uint64_t>(channel.handle())));
 
-    // Kept, since the server reads the channel from a coroutine that outlives this call. Never
-    // collected; this process runs until shutdown.
+    // Callers that have gone, swept here since a connection is the next thing to happen in a
+    // service driven by its callers. Each takes its channel with it. A finished server can still
+    // have calls in flight, so it waits for those too.
+    std::erase_if(callers_,
+                  [](const auto &caller) { return caller->finished() && caller->idle(); });
+
+    // Kept, since the server reads the channel from a coroutine that outlives this call.
     auto server = std::make_unique<desktop::rpc::TestService::Server>(executor_, std::move(channel),
                                                                       service_);
     server->start();

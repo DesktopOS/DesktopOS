@@ -156,11 +156,20 @@ struct Volume::State {
 
   std::vector<std::unique_ptr<Directory>> directories;
 
-  // Every service created, kept for the life of the process. See the note on Volume.
-  std::vector<std::unique_ptr<DirectoryService>> directoryServices;
-  std::vector<std::unique_ptr<FileService>> fileServices;
-  std::vector<std::unique_ptr<rpc::Directory::Server>> directoryServers;
-  std::vector<std::unique_ptr<rpc::File::Server>> fileServers;
+  // One served channel and the service answering it. The server is declared after its service so
+  // it is destroyed first.
+  template <typename Service, typename Server> struct Served {
+    std::unique_ptr<Service> service;
+    std::unique_ptr<Server> server;
+
+    // The caller has gone and no call is still being answered, so destroying this is safe.
+    bool over() const { return server->finished() && server->idle(); }
+  };
+
+  // Every channel served and not yet reaped. Reaped when the next of its kind opens, since a
+  // finished server can still have calls in flight, and nothing is told when the last ends.
+  std::vector<Served<DirectoryService, rpc::Directory::Server>> directoryChannels;
+  std::vector<Served<FileService, rpc::File::Server>> fileChannels;
 
   // Both defined at the end of this file, where the services are complete types; the constructor
   // must be able to unwind, which destroys those vectors.
@@ -973,6 +982,8 @@ base::Async<Volume::State::Directory *> Volume::State::openDirectory(Inode inode
 }
 
 ChannelHandle Volume::State::serveDirectory(Directory &directory) {
+  std::erase_if(directoryChannels, [](const auto &channel) { return channel.over(); });
+
   auto service = std::make_unique<DirectoryService>(*this, directory);
   auto pair = base::Channel::create();
 
@@ -982,20 +993,20 @@ ChannelHandle Volume::State::serveDirectory(Directory &directory) {
                   service.get());
   server->start();
 
-  directoryServices.push_back(std::move(service));
-  directoryServers.push_back(std::move(server));
+  directoryChannels.push_back({std::move(service), std::move(server)});
   return pair.first.release();
 }
 
 ChannelHandle Volume::State::serveFile(size_t index) {
+  std::erase_if(fileChannels, [](const auto &channel) { return channel.over(); });
+
   auto service = std::make_unique<FileService>(*this, index);
   auto pair = base::Channel::create();
 
   auto server = std::make_unique<rpc::File::Server>(executor, std::move(pair.second), *service);
   server->start();
 
-  fileServices.push_back(std::move(service));
-  fileServers.push_back(std::move(server));
+  fileChannels.push_back({std::move(service), std::move(server)});
   return pair.first.release();
 }
 

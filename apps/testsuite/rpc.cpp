@@ -15,6 +15,8 @@
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <capnp/message.h>
+#include <memory>
+#include <optional>
 #include <string>
 #include <testservice.capnp.h>
 #include <testservice.rpc.h>
@@ -303,6 +305,73 @@ void ownedChannel(Checks &checks) {
   checks.check(message.receive(pair.first.handle()) == SystemCallError::kNotFound,
                "closing a server left its channel open");
 }
+
+// Keeps its call to answer later, as a service waiting on other work for its caller does.
+class Holder final : public rpc::TestService::Service {
+public:
+  base::rpc::Handled attach(AttachContext context) override {
+    held.emplace(std::move(context));
+    co_return;
+  }
+
+  std::optional<AttachContext> held;
+};
+
+// A server whose caller sent one attach call and closed, which `service` holds.
+std::unique_ptr<rpc::TestService::Server> heldCall(Checks &checks, base::Executor &executor,
+                                                   Holder &service) {
+  auto pair = base::Channel::create();
+  auto server =
+      std::make_unique<rpc::TestService::Server>(executor, std::move(pair.second), service);
+  checks.check(server->idle(), "a new server was not idle");
+
+  {
+    base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
+    rpc::TestService::Client caller(transport);
+    auto request = caller.attachRequest();
+    request.setName("held");
+    checks.check(request.send().sent(), "the attach call was not written");
+  }
+
+  server->start();
+  executor.drain();
+  checks.check(server->finished(), "the server did not finish after its caller closed");
+  checks.check(service.held.has_value(), "the service was not called");
+  checks.check(!server->idle(), "a server whose call was still held reported idle");
+  return server;
+}
+
+// A call outlives its server's loop: the server is not idle while its context exists, and a context
+// whose server was destroyed fails to reply rather than reaching it.
+void heldCalls(Checks &checks) {
+  base::Executor executor;
+
+  {
+    Holder service;
+    auto server = heldCall(checks, executor, service);
+    service.held.reset();
+    checks.check(server->idle(), "a server was not idle after its last call ended");
+  }
+
+  Holder service;
+  auto server = heldCall(checks, executor, service);
+  if (!service.held) {
+    return;
+  }
+
+  server.reset();
+  auto &context = *service.held;
+  checks.check(context.replyTarget().server == nullptr,
+               "a reply target still named a destroyed server");
+
+  context.handles.pages = base::Pageset::create(0x1000);
+  auto pages = context.handles.pages.handle();
+  checks.check(context.reply() == SystemCallError::kBadFile,
+               "a reply through a destroyed server did not fail");
+  service.held.reset();
+  checks.check(base::handleClose(pages) == SystemCallError::kBadFile,
+               "a reply through a destroyed server leaked its result handle");
+}
 } // namespace
 
 int testRpcHandleCleanup() {
@@ -316,6 +385,7 @@ int testRpcHandleCleanup() {
   unclaimedResult(checks);
   failedReply(checks);
   ownedChannel(checks);
+  heldCalls(checks);
   return checks.failures;
 }
 } // namespace desktop
