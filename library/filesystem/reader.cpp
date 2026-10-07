@@ -425,11 +425,29 @@ base::Async<bool> Reader::write(uint64_t block, uint32_t count, const Held &held
     co_return false;
   }
 
-  co_return co_await writeFrom(block, count, held.pages(), 0);
+  // The transfer counts itself as one write, so any other count means another write overlapped
+  // this one and the bytes here may not be what the volume holds.
+  auto writes = state_->writes;
+  if (!co_await writeFrom(block, count, held.pages(), 0)) {
+    co_return false;
+  }
+
+  auto length = size_t{count} * blockSize_;
+  if ((length <= kCacheableBytes) && (state_->writes == writes + 1)) {
+    state_->cacheStore(block, count, held.data(), length);
+  }
+  co_return true;
 }
 
-// The only path through the cache. readInto fills file cache pages, a buffer's worth of data read
-// once and then held by the pager, which would gain nothing and evict everything.
+base::Async<Held> Reader::buffer() {
+  if (!state_->active) {
+    co_return Held();
+  }
+  co_return Held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
+}
+
+// The only path that reads from the cache. readInto fills file cache pages, a buffer's worth of
+// data read once and then held by the pager, which would gain nothing and evict everything.
 base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   if (!count || (size_t{count} * blockSize_ > kReadBufferSize)) {
     co_return Held();

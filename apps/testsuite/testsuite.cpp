@@ -9618,6 +9618,202 @@ static int measureWrites() {
   return failures;
 }
 
+// Where the boot disk's FAT volume, labeled BOOT, is mounted, or empty when this machine booted
+// without one: a network boot, or the second boot of tools/run.py --install.
+static std::string bootVolumeMount() {
+  auto directory = opendir("/Volumes");
+  if (!directory) {
+    return {};
+  }
+  std::string result;
+  while (auto entry = readdir(directory)) {
+    std::string_view name(entry->d_name);
+    if (name == "BOOT" || name.starts_with("BOOT (")) {
+      result = "/Volumes/" + std::string(name);
+      break;
+    }
+  }
+  closedir(directory);
+  return result;
+}
+
+// Writes new files to the boot disk's FAT volume and logs how long each took to write, to sync and
+// to remove: 4 MB in writes of 4 KB and 64 KB, and 1 MB and 8 MB in one write each, as sysinstall
+// writes the kernel and the boot archive. See services/storage.md, FAT.
+static int measureFatWrites() {
+  auto mount = bootVolumeMount();
+  if (mount.empty()) {
+    desktop::base::logError("Measuring FAT writes: no BOOT volume is mounted.");
+    return 1;
+  }
+
+  const std::string path = mount + "/MeasureWrites.bin";
+  struct Case {
+    size_t length;
+    size_t chunk;
+  };
+  int failures = 0;
+  for (auto [length, chunk] : {Case{4 << 20, 4096}, Case{4 << 20, 65536}, Case{1 << 20, 1 << 20},
+                               Case{8 << 20, 8 << 20}}) {
+    unlink(path.c_str());
+    std::vector<unsigned char> buffer(chunk, 0x5a);
+    auto start = nowMicroseconds();
+    auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (descriptor < 0) {
+      desktop::base::logError("Measuring FAT writes: open said errno %d.", errno);
+      return failures + 1;
+    }
+    size_t done = 0;
+    while (done < length) {
+      if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
+        desktop::base::logError("Measuring FAT writes: write said errno %d.", errno);
+        ++failures;
+        break;
+      }
+      done += chunk;
+    }
+    auto written = nowMicroseconds();
+    failures += fsync(descriptor) != 0;
+    failures += close(descriptor) != 0;
+    auto synced = nowMicroseconds();
+    failures += unlink(path.c_str()) != 0;
+    auto removed = nowMicroseconds();
+    desktop::base::logInfo("Measuring FAT writes: %zu KB in %zu-byte writes: writing %llu ms, "
+                           "syncing %llu ms, removing %llu ms; %llu KB/s overall.",
+                           done >> 10, chunk,
+                           static_cast<unsigned long long>((written - start) / 1000),
+                           static_cast<unsigned long long>((synced - written) / 1000),
+                           static_cast<unsigned long long>((removed - synced) / 1000),
+                           static_cast<unsigned long long>(
+                               synced > start ? (done >> 10) * 1000000 / (synced - start) : 0));
+  }
+  return failures;
+}
+
+// The byte at `at` of what writesFatFiles writes. It changes with every 512 bytes as well as with
+// every byte, so a cluster stored in the wrong place does not read back the same, which a pattern
+// repeating every 256 bytes would on a volume of 512-byte clusters.
+static unsigned char fatPatternAt(size_t at) {
+  return static_cast<unsigned char>(at * 31 + (at >> 9) * 7 + 1);
+}
+
+// Whether `path` is `length` bytes long and holds fatPatternAt's bytes before `zeroFrom` and zeros
+// from there.
+static bool holdsFatPattern(const std::string &path, size_t length, size_t zeroFrom) {
+  std::vector<unsigned char> contents(length + 1);
+  auto descriptor = open(path.c_str(), O_RDONLY);
+  if (descriptor < 0) {
+    debugf("  opening %s said errno %d.\n", path.c_str(), errno);
+    return false;
+  }
+  size_t got = 0;
+  for (ssize_t read = 1; (read > 0) && (got < contents.size()); got += static_cast<size_t>(read)) {
+    read = ::read(descriptor, contents.data() + got, contents.size() - got);
+    if (read < 0) {
+      read = 0;
+    }
+  }
+  close(descriptor);
+  if (got != length) {
+    debugf("  %s is %zu bytes rather than %zu.\n", path.c_str(), got, length);
+    return false;
+  }
+  for (size_t at = 0; at < length; ++at) {
+    if (contents[at] != ((at < zeroFrom) ? fatPatternAt(at) : 0)) {
+      debugf("  byte %zu of %s is %u.\n", at, path.c_str(), contents[at]);
+      return false;
+    }
+  }
+  return true;
+}
+
+static uint64_t freeBytes(const std::string &path);
+
+// Writing, shrinking and growing a file on the boot disk's FAT volume, the space each takes and
+// gives back, and a growth the volume cannot hold, which must change nothing. The writes are of
+// 40,000 bytes, a whole number of neither clusters nor pages, so each ends partway through both.
+// Skipped on a machine that booted without a BOOT volume. The second boot of tools/run.py
+// --install checks what sysinstall wrote from the medium itself, since the firmware boots it.
+static int writesFatFiles() {
+  debugf("Writing to a FAT volume:\n");
+  auto mount = bootVolumeMount();
+  if (mount.empty()) {
+    debugf("  no BOOT volume is mounted, so nothing is written.\n");
+    return 0;
+  }
+
+  const std::string path = mount + "/FatWrite.bin";
+  constexpr size_t kLength = 1024 * 1024 + 1000;
+  constexpr size_t kChunk = 40000;
+  constexpr size_t kShorter = 300001;
+  constexpr size_t kLonger = 400000;
+  int failures = 0;
+
+  // Created before the free space is read, since a name can take a cluster for the directory,
+  // which removing it does not give back.
+  unlink(path.c_str());
+  auto descriptor = open(path.c_str(), O_CREAT | O_RDWR | O_TRUNC, 0644);
+  if (descriptor < 0) {
+    debugf("  creating %s said errno %d.\n", path.c_str(), errno);
+    return 1;
+  }
+  auto before = freeBytes(mount);
+
+  // More than the volume has free: refused, with nothing taken.
+  errno = 0;
+  if ((ftruncate(descriptor, static_cast<off_t>(before + 1024 * 1024)) != -1) ||
+      (errno != ENOSPC) || (freeBytes(mount) != before)) {
+    debugf("  growing past the free space said errno %d, and %llu bytes of %llu are free.\n", errno,
+           static_cast<unsigned long long>(freeBytes(mount)),
+           static_cast<unsigned long long>(before));
+    ++failures;
+  }
+
+  std::vector<unsigned char> buffer(kChunk);
+  for (size_t done = 0; done < kLength;) {
+    auto chunk = std::min(kChunk, kLength - done);
+    for (size_t index = 0; index < chunk; ++index) {
+      buffer[index] = fatPatternAt(done + index);
+    }
+    if (write(descriptor, buffer.data(), chunk) != static_cast<ssize_t>(chunk)) {
+      debugf("  writing at %zu said errno %d.\n", done, errno);
+      ++failures;
+      break;
+    }
+    done += chunk;
+  }
+  failures += fsync(descriptor) != 0;
+  failures += close(descriptor) != 0;
+
+  auto written = freeBytes(mount);
+  if (!holdsFatPattern(path, kLength, kLength) || (before - written < kLength)) {
+    debugf("  after writing, %llu bytes of %llu are free.\n",
+           static_cast<unsigned long long>(written), static_cast<unsigned long long>(before));
+    ++failures;
+  }
+
+  // Shrinking frees clusters, and growing again must read as zeros past the shorter length: the
+  // end of the cluster it ended in, and the clusters added.
+  if (truncate(path.c_str(), kShorter) || !holdsFatPattern(path, kShorter, kShorter) ||
+      (freeBytes(mount) <= written)) {
+    debugf("  shrinking to %zu bytes failed.\n", kShorter);
+    ++failures;
+  }
+  if (truncate(path.c_str(), kLonger) || !holdsFatPattern(path, kLonger, kShorter)) {
+    debugf("  growing to %zu bytes failed.\n", kLonger);
+    ++failures;
+  }
+
+  failures += unlink(path.c_str()) != 0;
+  if (freeBytes(mount) != before) {
+    debugf("  after removing the file, %llu bytes of %llu are free.\n",
+           static_cast<unsigned long long>(freeBytes(mount)),
+           static_cast<unsigned long long>(before));
+    ++failures;
+  }
+  return failures;
+}
+
 static int benchmarkLaunch() {
   constexpr int kRuns = 10;
 
@@ -20643,6 +20839,11 @@ int main(int argc, char *argv[], char *[]) {
       return result;
     }
   }
+  if (measuring("fatwrites")) {
+    if (auto result = runTest("measureFatWrites", measureFatWrites)) {
+      return result;
+    }
+  }
 
   // tools/run.py --install boots twice: once to install, and once from what was installed.
   auto install = bootOption("installtest", "");
@@ -21116,6 +21317,10 @@ int main(int argc, char *argv[], char *[]) {
     if (auto result = runTest("measureComposition", measureComposition)) {
       return result;
     }
+  }
+
+  if (auto result = runTest("writesFatFiles", writesFatFiles)) {
+    return result;
   }
 
   if (auto result = runTest("useVolumes", useVolumes)) {

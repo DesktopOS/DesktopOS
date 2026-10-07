@@ -7,6 +7,7 @@
  **********************************************************/
 #include "fatformat.h"
 
+#include <algorithm>
 #include <base/log.h>
 #include <filesystem/name.h>
 #include <stdio.h>
@@ -114,7 +115,15 @@ base::Async<FatFormat::Chain> FatFormat::chainOf(Reader &reader, Inode file) {
     }
   }
 
-  auto shared = std::make_shared<const std::vector<uint32_t>>(std::move(chain));
+  // Another request may have walked the same chain while this one read, and a modification may
+  // have changed it since. The cached copy is the one kept up to date, so it wins.
+  for (const auto &known : chains_) {
+    if (known.first == file) {
+      co_return known.second;
+    }
+  }
+
+  auto shared = std::make_shared<std::vector<uint32_t>>(std::move(chain));
   chains_.emplace_back(file, shared);
   co_return shared;
 }
@@ -126,6 +135,25 @@ void FatFormat::forgetChain(Inode file) {
       return;
     }
   }
+}
+
+std::vector<uint32_t> *FatFormat::changeChain(Inode file) {
+  for (auto &known : chains_) {
+    if (known.first == file) {
+      if (known.second.use_count() > 1) {
+        known.second = std::make_shared<std::vector<uint32_t>>(*known.second);
+      }
+      return known.second.get();
+    }
+  }
+  return nullptr;
+}
+
+base::AsyncMutex &FatFormat::changing(Reader &reader) {
+  if (!changing_) {
+    changing_.emplace(reader.executor());
+  }
+  return *changing_;
 }
 
 base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<Entry> &into) {
@@ -305,11 +333,16 @@ base::Async<bool> FatFormat::editRecords(Reader &reader, Chain chain, uint32_t f
       co_return false;
     }
 
+    // An edit that changes nothing, as rewriting a record with the time it already holds does, is
+    // not written: FAT keeps times to two seconds, so most of a file's writes leave its record as
+    // it was.
+    auto *records = held.data() + offset * fat::kRecordSize;
+    std::vector<uint8_t> before(records, records + here * fat::kRecordSize);
     for (uint32_t index = 0; index < here; ++index) {
-      edit(held.data() + (offset + index) * fat::kRecordSize, done + index);
+      edit(records + index * fat::kRecordSize, done + index);
     }
 
-    if (!co_await reader.write(block, 1, held)) {
+    if (memcmp(before.data(), records, before.size()) && !co_await reader.write(block, 1, held)) {
       co_return false;
     }
 
@@ -324,34 +357,39 @@ base::Async<bool> FatFormat::countFree(Reader &reader) {
     co_return true;
   }
 
-  // Counts from the table itself, a block at a time, not from the FSInfo hint, which fat.h
-  // documents as a cache: the table is authoritative, and a stale hint left by another system would
-  // otherwise be reported.
-  std::vector<uint8_t> table(geometry_.bytesPerBlock);
+  // Counts from the table itself, not from the FSInfo hint, which fat.h documents as a cache: the
+  // table is authoritative, and a stale hint left by another system would otherwise be reported.
+  // A buffer at a time, since the whole table is read and these reads are not worth caching.
+  auto limit = fat::kFirstCluster + geometry_.clusterCount;
+  auto perBlock = geometry_.entriesPerBlock();
+  auto perRead = static_cast<uint32_t>(reader.bufferSize() / geometry_.bytesPerBlock);
   uint64_t free = 0;
-  uint64_t cached = 0;
-  auto anyCached = false;
 
-  for (uint32_t cluster = fat::kFirstCluster; cluster < fat::kFirstCluster + geometry_.clusterCount;
-       ++cluster) {
-    uint64_t block = 0;
-    uint32_t offset = 0;
-    fat::fatEntry(geometry_, cluster, block, offset);
+  uint64_t block = 0;
+  uint64_t lastBlock = 0;
+  uint32_t offset = 0;
+  fat::fatEntry(geometry_, fat::kFirstCluster, block, offset);
+  fat::fatEntry(geometry_, limit - 1, lastBlock, offset);
 
-    if (!anyCached || (block != cached)) {
-      auto held = co_await reader.read(block, 1);
-      if (!held) {
-        co_return false;
+  while (block <= lastBlock) {
+    auto count = static_cast<uint32_t>(std::min<uint64_t>(perRead, lastBlock - block + 1));
+    auto held = co_await reader.read(block, count);
+    if (!held) {
+      co_return false;
+    }
+
+    // The clusters whose entries this read holds, less the two reserved ones at the table's start
+    // and the unused ones past the volume's end.
+    auto base = static_cast<uint32_t>(block - geometry_.firstFatBlock) * perBlock;
+    auto from = std::max(base, fat::kFirstCluster);
+    auto to = std::min(base + count * perBlock, limit);
+    for (auto cluster = from; cluster < to; ++cluster) {
+      if (fat::readEntry(held.data(), (cluster - base) * 4) == fat::kFreeCluster) {
+        ++free;
       }
-
-      memcpy(table.data(), held.data(), table.size());
-      cached = block;
-      anyCached = true;
     }
 
-    if (fat::readEntry(table.data(), offset) == fat::kFreeCluster) {
-      ++free;
-    }
+    block += count;
   }
 
   // Worth logging when the volume disagrees with itself, since it reveals a volume another system
@@ -368,8 +406,13 @@ base::Async<bool> FatFormat::countFree(Reader &reader) {
 }
 
 base::Async<bool> FatFormat::space(Reader &reader, Space &into) {
-  if (!co_await countFree(reader)) {
-    co_return false;
+  // Counted under the lock, so a modification cannot change the table partway through the count
+  // and leave it wrong for the rest of the mount. Once counted, it is maintained.
+  if (!countedFree_) {
+    auto guard = co_await changing(reader).lock();
+    if (!co_await countFree(reader)) {
+      co_return false;
+    }
   }
 
   // The format's block is the cluster, not the device sector: callers multiply blocks by block size
@@ -407,143 +450,280 @@ base::Async<bool> FatFormat::setEntry(Reader &reader, uint32_t cluster, uint32_t
   co_return true;
 }
 
-base::Async<uint32_t> FatFormat::takeCluster(Reader &reader) {
+base::Async<FatFormat::TableBlock *> FatFormat::tableBlock(Reader &reader, TableEdit &edit,
+                                                           uint64_t block) {
+  if (auto found = edit.find(block); found != edit.end()) {
+    co_return &found->second;
+  }
+
+  auto held = co_await reader.read(block, 1);
+  if (!held) {
+    co_return nullptr;
+  }
+
+  // std::map, so the pointer stays valid as other blocks are added.
+  auto &added = edit[block];
+  added.bytes.assign(held.data(), held.data() + geometry_.bytesPerBlock);
+  co_return &added;
+}
+
+base::Async<bool> FatFormat::writeTableBlocks(Reader &reader, TableEdit &edit,
+                                              const std::vector<uint64_t> &blocks) {
+  if (blocks.empty()) {
+    co_return true;
+  }
+
+  auto buffer = co_await reader.buffer();
+  if (!buffer) {
+    co_return false;
+  }
+
+  auto size = geometry_.bytesPerBlock;
+  auto most = static_cast<uint32_t>(reader.bufferSize() / size);
+  for (size_t index = 0; index < blocks.size();) {
+    // A run of consecutive blocks, as allocating from contiguous free space changes, in one
+    // transfer per copy.
+    auto first = blocks[index];
+    uint32_t count = 0;
+    while ((index + count < blocks.size()) && (count < most) &&
+           (blocks[index + count] == first + count)) {
+      memcpy(buffer.data() + size_t{count} * size, edit[first + count].bytes.data(), size);
+      ++count;
+    }
+
+    // Every FAT copy: volumes keep several so torn writes can be recovered, which only works if
+    // every write reaches all of them.
+    for (uint32_t copy = 0; copy < geometry_.fatCount; ++copy) {
+      if (!co_await reader.write(geometry_.mirrorOf(first, copy), count, buffer)) {
+        co_return false;
+      }
+    }
+
+    index += count;
+  }
+
+  co_return true;
+}
+
+base::Async<bool> FatFormat::writeTable(Reader &reader, TableEdit &edit, uint64_t last) {
+  std::vector<uint64_t> blocks;
+  auto lastChanged = false;
+  for (const auto &[block, contents] : edit) {
+    if (!contents.changed) {
+      continue;
+    }
+
+    if (block == last) {
+      lastChanged = true;
+    } else {
+      blocks.push_back(block);
+    }
+  }
+
+  // Separately, even when it is next to the others: the blocks of one transfer can reach the medium
+  // in any order, and this one must not arrive before them.
+  if (!co_await writeTableBlocks(reader, edit, blocks)) {
+    co_return false;
+  }
+
+  co_return !lastChanged || co_await writeTableBlocks(reader, edit, {last});
+}
+
+base::Async<bool> FatFormat::readHints(Reader &reader) {
   if (!hintsRead_ && geometry_.fsInfoBlock) {
     auto held = co_await reader.read(geometry_.fsInfoBlock, 1);
     if (held) {
       fat::readFreeHints(held.data(), geometry_.bytesPerBlock, hints_);
     }
-
-    hintsRead_ = true;
   }
 
-  auto perBlock = geometry_.entriesPerBlock();
-  auto limit = fat::kFirstCluster + geometry_.clusterCount;
+  hintsRead_ = true;
+  co_return true;
+}
+
+base::Async<bool> FatFormat::appendClusters(Reader &reader, uint32_t after, size_t count,
+                                            std::vector<uint32_t> &taken) {
+  taken.clear();
+  if (!count) {
+    co_return true;
+  }
+
+  // Checked before anything is written, so a request the volume cannot satisfy fails cleanly
+  // rather than leaving part of what it asked for allocated. The hints first, so counting can
+  // compare the volume's figure with its own.
+  (void)co_await readHints(reader);
+  if (!co_await countFree(reader)) {
+    co_return false;
+  }
+
+  if (count > freeClusters_) {
+    desktop::base::logWarning("%zu clusters were asked for and the volume has %llu free.", count,
+                              static_cast<unsigned long long>(freeClusters_));
+    co_return false;
+  }
 
   // Starting where the volume last reported free space, wrapping once. The hint is only a starting
   // point; the table, which this reads, is authoritative.
-  auto start = hints_.nextFree;
-  if ((start < fat::kFirstCluster) || (start >= limit)) {
-    start = fat::kFirstCluster;
+  auto limit = fat::kFirstCluster + geometry_.clusterCount;
+  auto cluster = hints_.nextFree;
+  if ((cluster < fat::kFirstCluster) || (cluster >= limit)) {
+    cluster = fat::kFirstCluster;
   }
 
-  uint64_t cached = 0;
-  auto anyCached = false;
-  std::vector<uint8_t> table(geometry_.bytesPerBlock);
-
-  for (uint32_t looked = 0; looked < geometry_.clusterCount; ++looked) {
-    auto cluster = start + looked;
-    if (cluster >= limit) {
-      cluster -= geometry_.clusterCount;
-    }
-
+  // Each free cluster found becomes the end of the new chain, and the one before it points to it.
+  // Only in memory: nothing reaches the volume until every cluster has been found.
+  TableEdit edit;
+  for (uint32_t looked = 0; (looked < geometry_.clusterCount) && (taken.size() < count);) {
     uint64_t block = 0;
     uint32_t offset = 0;
     fat::fatEntry(geometry_, cluster, block, offset);
 
-    if (!anyCached || (block != cached)) {
-      auto held = co_await reader.read(block, 1);
-      if (!held) {
-        co_return 0;
+    auto *table = co_await tableBlock(reader, edit, block);
+    if (!table) {
+      co_return false;
+    }
+
+    for (; (offset < geometry_.bytesPerBlock) && (cluster < limit) &&
+           (looked < geometry_.clusterCount) && (taken.size() < count);
+         offset += 4, ++cluster, ++looked) {
+      if (fat::readEntry(table->bytes.data(), offset) != fat::kFreeCluster) {
+        continue;
       }
 
-      memcpy(table.data(), held.data(), table.size());
-      cached = block;
-      anyCached = true;
+      fat::writeEntry(table->bytes.data(), offset, fat::kEndOfChain);
+      table->changed = true;
+
+      // The previous cluster's block is in the edit: it changed when that cluster was taken.
+      if (!taken.empty()) {
+        uint64_t previousBlock = 0;
+        uint32_t previousOffset = 0;
+        fat::fatEntry(geometry_, taken.back(), previousBlock, previousOffset);
+        fat::writeEntry(edit[previousBlock].bytes.data(), previousOffset, cluster);
+      }
+
+      taken.push_back(cluster);
     }
 
-    if (fat::readEntry(table.data(), offset) != fat::kFreeCluster) {
-      continue;
+    // A block passed over unchanged is not kept, so a long search holds only what it will write.
+    if (!table->changed) {
+      edit.erase(block);
     }
 
-    // Marked as the end of a chain before anything refers to it, so a crash before the following
-    // link leaves an orphaned cluster rather than one shared by two files.
-    if (!co_await setEntry(reader, cluster, fat::kEndOfChain)) {
-      co_return 0;
+    if (cluster >= limit) {
+      cluster = fat::kFirstCluster;
     }
-
-    // Cleared before anything can read it. It holds whatever was written before, likely a deleted
-    // file's data, which must not be exposed. This also makes the unwritten part of a file read as
-    // zeros.
-    if (!co_await reader.zero(geometry_.blockOf(cluster), geometry_.blocksPerCluster)) {
-      (void)co_await setEntry(reader, cluster, fat::kFreeCluster);
-      co_return 0;
-    }
-
-    hints_.nextFree = (cluster + 1 < limit) ? cluster + 1 : fat::kFirstCluster;
-    // The hint is maintained only once a count exists; before that there is nothing to decrement,
-    // and the eventual scan reads the table as it is then.
-    if (countedFree_ && freeClusters_) {
-      --freeClusters_;
-    }
-
-    if (hints_.freeCount && (hints_.freeCount != fat::kUnknownHint)) {
-      --hints_.freeCount;
-    }
-
-    hintsDirty_ = true;
-    (void)perBlock;
-    co_return cluster;
   }
 
-  desktop::base::logWarning("The volume has no free clusters left.");
-  co_return 0;
+  if (taken.size() < count) {
+    desktop::base::logError("The free-cluster count said %llu but the table has %zu.",
+                            static_cast<unsigned long long>(freeClusters_), taken.size());
+    countedFree_ = false;
+    taken.clear();
+    co_return false;
+  }
+
+  // The link from the existing chain, which makes the new clusters part of it.
+  uint64_t linkBlock = ~uint64_t{0};
+  if (after) {
+    uint32_t offset = 0;
+    fat::fatEntry(geometry_, after, linkBlock, offset);
+    auto *table = co_await tableBlock(reader, edit, linkBlock);
+    if (!table) {
+      taken.clear();
+      co_return false;
+    }
+
+    fat::writeEntry(table->bytes.data(), offset, taken.front());
+    table->changed = true;
+  }
+
+  // Cleared before anything can read them. They hold whatever was written before, likely a deleted
+  // file's data, which must not be exposed. This also makes the unwritten part of a file read as
+  // zeros. A run of consecutive clusters is one request.
+  for (size_t index = 0; index < taken.size();) {
+    size_t run = 1;
+    while ((index + run < taken.size()) && (taken[index + run] == taken[index] + run)) {
+      ++run;
+    }
+
+    if (!co_await reader.zero(geometry_.blockOf(taken[index]),
+                              static_cast<uint32_t>(run * geometry_.blocksPerCluster))) {
+      taken.clear();
+      co_return false;
+    }
+    index += run;
+  }
+
+  // The new chain first and the link last, so a crash between them leaves orphaned clusters rather
+  // than a file reaching clusters the table still records as free.
+  if (!co_await writeTable(reader, edit, linkBlock)) {
+    // Some of the table may have been written, so the count is no longer known.
+    countedFree_ = false;
+    taken.clear();
+    co_return false;
+  }
+
+  freeClusters_ -= taken.size();
+  hints_.nextFree = (taken.back() + 1 < limit) ? taken.back() + 1 : fat::kFirstCluster;
+  hintsDirty_ = true;
+  co_return true;
 }
 
 base::Async<bool> FatFormat::freeChain(Reader &reader, uint32_t from) {
-  std::vector<uint8_t> table(geometry_.bytesPerBlock);
-  uint64_t cached = 0;
-  auto anyCached = false;
+  (void)co_await readHints(reader);
 
+  TableEdit edit;
+  uint64_t freed = 0;
+  auto lowest = from;
   for (auto cluster = from; geometry_.holds(cluster);) {
     uint64_t block = 0;
     uint32_t offset = 0;
     fat::fatEntry(geometry_, cluster, block, offset);
 
-    if (!anyCached || (block != cached)) {
-      auto held = co_await reader.read(block, 1);
-      if (!held) {
-        co_return false;
-      }
-
-      memcpy(table.data(), held.data(), table.size());
-      cached = block;
-      anyCached = true;
-    }
-
-    auto next = fat::readEntry(table.data(), offset);
-    if (!co_await setEntry(reader, cluster, fat::kFreeCluster)) {
+    auto *table = co_await tableBlock(reader, edit, block);
+    if (!table) {
       co_return false;
     }
 
-    // The cached block has just been modified, so its copy is stale.
-    anyCached = false;
-
-    if (countedFree_) {
-      ++freeClusters_;
+    // A free entry is not part of any chain. It is also what a chain that loops back finds at a
+    // cluster already freed here, which ends the walk.
+    auto next = fat::readEntry(table->bytes.data(), offset);
+    if (next == fat::kFreeCluster) {
+      break;
     }
 
-    if (hints_.freeCount != fat::kUnknownHint) {
-      ++hints_.freeCount;
-    }
+    fat::writeEntry(table->bytes.data(), offset, fat::kFreeCluster);
+    table->changed = true;
+    ++freed;
+    lowest = std::min(lowest, cluster);
 
-    hints_.nextFree = cluster;
-    hintsDirty_ = true;
-
-    if ((next >= fat::kEndOfChain) || (next == fat::kBadCluster) || (next == cluster)) {
+    if ((next >= fat::kEndOfChain) || (next == fat::kBadCluster)) {
       break;
     }
 
     cluster = next;
   }
 
+  // Whatever pointed to the chain already does not, so the order of these writes does not matter.
+  if (!co_await writeTable(reader, edit, ~uint64_t{0})) {
+    countedFree_ = false;
+    co_return false;
+  }
+
+  if (countedFree_) {
+    freeClusters_ += freed;
+  } else if (hints_.freeCount != fat::kUnknownHint) {
+    hints_.freeCount += static_cast<uint32_t>(freed);
+  }
+
+  hints_.nextFree = lowest;
+  hintsDirty_ = true;
   co_return true;
 }
 
 base::Async<bool> FatFormat::extendChain(Reader &reader, uint32_t &first, size_t clusters) {
-  auto last = first;
   size_t held = 0;
-
+  uint32_t last = 0;
   if (first) {
     auto chain = co_await chainOf(reader, first);
     if (!chain) {
@@ -554,22 +734,23 @@ base::Async<bool> FatFormat::extendChain(Reader &reader, uint32_t &first, size_t
     last = chain->empty() ? 0 : chain->back();
   }
 
-  while (held < clusters) {
-    auto taken = co_await takeCluster(reader);
-    if (!taken) {
-      co_return false;
-    }
+  if (held >= clusters) {
+    co_return true;
+  }
 
-    if (last) {
-      if (!co_await setEntry(reader, last, taken)) {
-        co_return false;
-      }
-    } else {
-      first = taken;
-    }
+  std::vector<uint32_t> taken;
+  if (!co_await appendClusters(reader, last, clusters - held, taken)) {
+    co_return false;
+  }
 
-    last = taken;
-    ++held;
+  // The cached chain grows rather than being walked again, which for a file written in pieces
+  // would read its whole table each time.
+  if (!first) {
+    first = taken.front();
+    forgetChain(first);
+    chains_.emplace_back(first, std::make_shared<std::vector<uint32_t>>(std::move(taken)));
+  } else if (auto *chain = changeChain(first)) {
+    chain->insert(chain->end(), taken.begin(), taken.end());
   }
 
   co_return true;
@@ -624,6 +805,11 @@ base::Async<bool> FatFormat::makeDotRecords(Reader &reader, uint32_t cluster, In
 base::Async<bool> FatFormat::saveHints(Reader &reader) {
   if (!hintsDirty_ || !geometry_.fsInfoBlock) {
     co_return true;
+  }
+
+  // Once counted, the count is the table's, which also corrects a stale figure another system left.
+  if (countedFree_) {
+    hints_.freeCount = static_cast<uint32_t>(freeClusters_);
   }
 
   auto held = co_await reader.read(geometry_.fsInfoBlock, 1);
@@ -699,26 +885,11 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
     co_return false;
   }
 
-  forgetChain(directory);
+  // The added cluster is already cleared, as every allocated cluster is, and a directory's space
+  // after its last name must be end-of-directory markers, which are zeros.
   auto grown = co_await chainOf(reader, directory);
   if (!grown || (grown->size() < wanted)) {
     co_return false;
-  }
-
-  // Cleared, since a directory's space after its last name must be end-of-directory markers and the
-  // cluster holds old data.
-  auto added = grown->back();
-  auto blocks = geometry_.blocksPerCluster;
-  auto scratch = co_await reader.read(geometry_.blockOf(added), 1);
-  if (!scratch) {
-    co_return false;
-  }
-
-  memset(scratch.data(), 0, geometry_.bytesPerBlock);
-  for (uint32_t block = 0; block < blocks; ++block) {
-    if (!co_await reader.write(geometry_.blockOf(added) + block, 1, scratch)) {
-      co_return false;
-    }
   }
 
   first = static_cast<uint32_t>(grown->size() - 1) * perCluster;
@@ -732,6 +903,7 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
     co_return false;
   }
 
+  auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
   if (!found.found || found.entry.directory || found.entry.readOnly) {
     co_return false;
@@ -761,9 +933,6 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
 
   // A file with no clusters now has one, which changes its identity: FAT identifies a file by its
   // first cluster. The record must be updated before anything else can find it.
-  forgetChain(found.entry.cluster);
-  forgetChain(first);
-
   auto chain = co_await chainOf(reader, first);
   if (!chain || (chain->size() < wanted)) {
     co_return false;
@@ -778,8 +947,6 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
                             updated)) {
     co_return false;
   }
-
-  (void)co_await saveHints(reader);
 
   into = Entry{.name = name,
                .inode = first,
@@ -796,6 +963,7 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
     co_return false;
   }
 
+  auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
   if (!found.found || found.entry.directory || found.entry.readOnly) {
     co_return false;
@@ -847,6 +1015,8 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
       }
     }
 
+    // Released first, so the cache's chain grows in place rather than being copied.
+    chain = nullptr;
     if (!co_await extendChain(reader, first, wanted)) {
       co_return false;
     }
@@ -854,21 +1024,36 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
     // Clusters past the new length are freed, and the one before them becomes the chain's end. A
     // file truncated to zero loses its first cluster too, so it has none rather than an empty one.
     auto from = (*chain)[wanted];
+    auto end = wanted ? (*chain)[wanted - 1] : fat::kFreeCluster;
+    chain = nullptr;
     if (wanted) {
-      if (!co_await setEntry(reader, (*chain)[wanted - 1], fat::kEndOfChain)) {
+      if (!co_await setEntry(reader, end, fat::kEndOfChain)) {
         co_return false;
       }
     } else {
+      // The record lets go of the chain before it is freed, as remove() does, so a crash between
+      // the two orphans the clusters rather than leaving a record that names free ones.
       first = fat::kFreeCluster;
+      auto released = [&](uint8_t *record, uint32_t) {
+        fat::updateRecord(record, first, size, modified);
+      };
+      auto parent = co_await chainOf(reader, directory);
+      if (!co_await editRecords(reader, parent, found.entry.first + found.entry.records - 1, 1,
+                                released)) {
+        co_return false;
+      }
     }
 
     if (!co_await freeChain(reader, from)) {
       co_return false;
     }
-  }
 
-  forgetChain(found.entry.cluster);
-  forgetChain(first);
+    if (!wanted) {
+      forgetChain(found.entry.cluster);
+    } else if (auto *kept = changeChain(first)) {
+      kept->resize(wanted);
+    }
+  }
 
   auto updated = [&](uint8_t *record, uint32_t) {
     fat::updateRecord(record, first, size, modified);
@@ -879,8 +1064,6 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
                             updated)) {
     co_return false;
   }
-
-  (void)co_await saveHints(reader);
 
   into = Entry{.name = name,
                .inode = first,
@@ -897,6 +1080,7 @@ base::Async<bool> FatFormat::setModified(Reader &reader, Inode directory, const 
     co_return false;
   }
 
+  auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
   if (!found.found || found.entry.readOnly) {
     co_return false;
@@ -968,6 +1152,7 @@ base::Async<bool> FatFormat::rename(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
+  auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
   if (!found.found) {
     co_return false;
@@ -1025,6 +1210,7 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
+  auto guard = co_await changing(reader).lock();
   auto existing = co_await locate(reader, directory, name);
   if (existing.found) {
     co_return false;
@@ -1039,10 +1225,11 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
   // cannot be read. A file gets none until written.
   uint32_t cluster = fat::kFreeCluster;
   if (isDirectory) {
-    cluster = co_await takeCluster(reader);
-    if (!cluster) {
+    std::vector<uint32_t> taken;
+    if (!co_await appendClusters(reader, 0, 1, taken)) {
       co_return false;
     }
+    cluster = taken.front();
   }
 
   uint32_t first = 0;
@@ -1072,8 +1259,6 @@ base::Async<bool> FatFormat::create(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
-  (void)co_await saveHints(reader);
-
   into = Entry{.name = name,
                .inode = cluster,
                .size = 0,
@@ -1088,6 +1273,7 @@ base::Async<bool> FatFormat::remove(Reader &reader, Inode directory, const std::
     co_return false;
   }
 
+  auto guard = co_await changing(reader).lock();
   auto found = co_await locate(reader, directory, name);
   if (!found.found || found.entry.readOnly) {
     co_return false;
@@ -1122,8 +1308,16 @@ base::Async<bool> FatFormat::remove(Reader &reader, Inode directory, const std::
     forgetChain(found.entry.cluster);
   }
 
-  (void)co_await saveHints(reader);
   co_return true;
+}
+
+base::Async<bool> FatFormat::commit(Reader &reader) {
+  if (reader.readOnly()) {
+    co_return true;
+  }
+
+  auto guard = co_await changing(reader).lock();
+  co_return co_await saveHints(reader);
 }
 
 } // namespace desktop::filesystem

@@ -241,6 +241,68 @@ The seal detects changes relative to its stored digest. It is not authenticated:
 an attacker who can replace the image can also replace the digest. There is no
 trusted signing key or verified-boot chain in this implementation.
 
+## FAT
+
+[fatformat.cpp](fatfs/fatformat.cpp) reads and writes FAT32 volumes, and
+[fat.cpp](fatfs/fat.cpp) decodes their structures. A file's inode is its first
+cluster. Operations that change the volume run one at a time behind a lock in the
+format, since each reads the allocation table or a directory, decides, and writes,
+and two interleaved would take the same free cluster or the same free records.
+Reads, including locating a file's bytes for writeback, do not take it.
+
+Growing a file, whether by `setSize` or by `File.allocate`, takes every cluster it
+needs in one pass:
+
+1. The free-cluster count is checked first, so a growth the volume cannot hold fails
+   having written nothing. It is counted from the table on a mount's first
+   allocation or `statvfs`, and maintained after that.
+2. The search starts at the FSInfo next-free hint and chains the free clusters it
+   finds to one another, in memory.
+3. The new clusters are cleared, one request per run of consecutive clusters.
+4. The changed table blocks are written to every FAT copy, consecutive blocks in one
+   request, and the block holding the link from the file's old last cluster after
+   all the others.
+5. The directory record takes the new first cluster, length and time. A record
+   edit that changes nothing is not written, as when a write inside the file's
+   length lands within the same two seconds, FAT's timestamp resolution, as the
+   last.
+
+Freeing a chain also changes the table in memory and writes each changed block
+once. The FSInfo hints are written by `commit`, at the library's flush points,
+rather than with each change.
+
+The writes are sent in the order above, but nothing waits on a flush barrier
+between them, so a device with a volatile write cache may store them in another
+order. In the order they are sent, a crash leaves:
+
+| Interrupted | Left on the volume |
+|---|---|
+| Growing, before the link is written (for a file that had no clusters, the record) | Clusters marked used that no file reaches; a checker such as `fsck.fat` reclaims them |
+| Growing, after the link and before the record | A chain longer than the file's recorded length |
+| Shrinking, while freeing what is past the new end | Clusters marked used that no file reaches |
+| Before the hints are written | A stale free count and search start, which are advisory; this service counts from the table |
+
+Removing a file, and truncating one to nothing, rewrites its record before freeing
+its chain, so in the order sent no record names free clusters.
+
+### FAT write throughput
+
+`tools/run.py test x86_64 --headless --command-line measure=fatwrites` writes new
+files to the boot disk's FAT volume (`BOOT`, 512-byte clusters), syncs and removes
+them, and logs each; see `measureFatWrites` in
+[testsuite.cpp](../apps/testsuite/testsuite.cpp). On 2026-10-07, with QEMU's
+interpreter (TCG) on an Apple M1 Pro:
+
+| Written as | Writing | Syncing | Removing | Overall |
+|---|---:|---:|---:|---:|
+| 4 MB in 4 KB writes | 4.1 s | 0.03 s | 0.07 s | 1.0 MB/s |
+| 4 MB in 64 KB writes | 0.41 s | 0.03 s | 0.06 s | 9.3 MB/s |
+| 1 MB in one write | 0.04 s | 0.01 s | 0.02 s | 21 MB/s |
+| 8 MB in one write | 0.24 s | 0.10 s | 0.13 s | 24 MB/s |
+
+Writes of 4 KB, which toybox's `cp` makes, are bound by each write's
+`File.allocate` round trip and the directory and table reads it makes.
+
 ## Metadata and images
 
 Desktopfs stores file type, executable/read-only flags and timestamps, but no Unix

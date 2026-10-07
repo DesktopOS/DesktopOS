@@ -10,7 +10,9 @@
 
 #include <filesystem/format.h>
 #include <functional>
+#include <map>
 #include <memory>
+#include <optional>
 #include <string>
 #include <utility>
 #include <vector>
@@ -26,6 +28,10 @@ namespace desktop::filesystem {
 // A file's inode is its first cluster, which its directory record holds and its chain starts from.
 // A zero-length file has no first cluster, so inode zero; all such files share a cache entry, which
 // costs one unread page of zeros.
+//
+// Operations that modify the volume run one at a time (see changing_), and each writes a block of
+// the allocation table once however many of its entries it changes. See services/storage.md, FAT,
+// for the order of those writes and what a crash between them leaves.
 class FatFormat : public Format {
 public:
   const char *name() const override { return "FAT32"; }
@@ -52,6 +58,9 @@ public:
   base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
                            const std::string &to, Entry &into) override;
 
+  // Writes the free-cluster hints, which modifications only change in memory.
+  base::Async<bool> commit(Reader &reader) override;
+
 private:
   // The clusters an object occupies, in order.
   //
@@ -60,6 +69,15 @@ private:
   // disappear from under its reader. Shared ownership keeps it alive while in use; forgetting it
   // only stops the cache from returning it.
   using Chain = std::shared_ptr<const std::vector<uint32_t>>;
+
+  // Allocation table blocks an operation is changing, by the first FAT copy's block number.
+  // Entries are changed here and the changed blocks written together by writeTable. Ordered, so
+  // consecutive blocks go to the device in one transfer.
+  struct TableBlock {
+    std::vector<uint8_t> bytes;
+    bool changed = false;
+  };
+  using TableEdit = std::map<uint64_t, TableBlock>;
 
   // One directory entry found by name: the records it occupies and their contents.
   struct Located {
@@ -81,16 +99,32 @@ private:
   // writes can be recovered, which only works if every write reaches all of them.
   base::Async<bool> setEntry(Reader &reader, uint32_t cluster, uint32_t value);
 
+  // A table block in `edit`, read into it if it is not there yet. Null if the read failed.
+  base::Async<TableBlock *> tableBlock(Reader &reader, TableEdit &edit, uint64_t block);
+
+  // Writes the changed blocks of `edit` to every FAT copy, with `last` (if it changed) after all
+  // the others: the one whose change makes the rest reachable.
+  base::Async<bool> writeTable(Reader &reader, TableEdit &edit, uint64_t last);
+
+  // Writes the listed blocks of `edit`, given in ascending order, to every FAT copy, each run of
+  // consecutive blocks in one transfer.
+  base::Async<bool> writeTableBlocks(Reader &reader, TableEdit &edit,
+                                     const std::vector<uint64_t> &blocks);
+
   // The number of free clusters according to the FAT, counted once and cached.
   //
-  // Counted on first request rather than at mount, since only df asks, and maintained as clusters
-  // are allocated and freed, so the scan happens at most once per mount.
+  // Counted on first request rather than at mount, since only df and allocation ask, and maintained
+  // as clusters are allocated and freed, so the scan happens at most once per mount. Allocation
+  // checks it first, so a request the volume cannot satisfy changes nothing.
   base::Async<bool> countFree(Reader &reader);
   uint64_t freeClusters_ = 0;
   bool countedFree_ = false;
 
-  // Allocates an unused cluster, marked as a chain end. Zero when the volume is full.
-  base::Async<uint32_t> takeCluster(Reader &reader);
+  // Takes `count` unused clusters, cleared, as a chain of their own, and makes `after` (the last
+  // cluster of an existing chain, or zero for none) point to the first of them. `taken` receives
+  // them in order. Fails without changing the volume when it has fewer than `count` free.
+  base::Async<bool> appendClusters(Reader &reader, uint32_t after, size_t count,
+                                   std::vector<uint32_t> &taken);
 
   // Frees the chain starting at `from`.
   base::Async<bool> freeChain(Reader &reader, uint32_t from);
@@ -105,6 +139,10 @@ private:
   base::Async<bool> makeDotRecords(Reader &reader, uint32_t cluster, Inode parent,
                                    uint64_t modified);
 
+  // Reads the free-cluster hints, once. True even for a volume without them, which has nothing to
+  // read; the hints are advisory.
+  base::Async<bool> readHints(Reader &reader);
+
   // Writes the free-cluster hints back, if the volume has any. A wrong hint only affects where the
   // next search starts, so failure here does not fail the write.
   base::Async<bool> saveHints(Reader &reader);
@@ -115,17 +153,30 @@ private:
                             fat::Name &into);
 
   // Where a name's records will go: a run of `count` free records in `directory`, growing it by a
-  // cluster if needed. Returns the record index, or the directory's length if it could not grow.
+  // cluster if needed. `first` receives the run's record index; false if there is no room and the
+  // directory could not grow.
   base::Async<bool> makeRoom(Reader &reader, Inode directory, unsigned count, uint32_t &first);
 
-  // The chain a file or directory occupies, walked once and cached. Dropped when it changes.
+  // The chain a file or directory occupies, walked once and cached. Kept up to date as it grows
+  // and shrinks, and dropped when the object goes.
   base::Async<Chain> chainOf(Reader &reader, Inode file);
   void forgetChain(Inode file);
+
+  // The cached chain of `file`, to change in place: the cache's own vector when nothing else holds
+  // it, otherwise a copy that replaces it, so a holder's chain does not change under it. Null when
+  // the chain is not cached.
+  std::vector<uint32_t> *changeChain(Inode file);
+
+  // Serializes the operations that modify the volume. They read the table, decide, and write, with
+  // awaits in between, so two at once would take the same free cluster or the same free records.
+  // Created on first use, since the executor comes with the reader.
+  base::AsyncMutex &changing(Reader &reader);
+  std::optional<base::AsyncMutex> changing_;
 
   fat::Geometry geometry_;
   std::string label_;
   std::string identifier_;
-  std::vector<std::pair<Inode, Chain>> chains_;
+  std::vector<std::pair<Inode, std::shared_ptr<std::vector<uint32_t>>>> chains_;
 
   // The volume's last reported free space, and whether it has changed since.
   fat::FreeHints hints_;

@@ -88,7 +88,7 @@ wrapper uses `statvfs` as well.
 | Format | Space accounting |
 |---|---|
 | desktopfs | Free-map population count; replaced blocks remain unavailable until commit, and snapshot retention can delay reclamation |
-| FAT | Allocation-table scan on the first query, then a maintained count; FSInfo is only a hint |
+| FAT | Allocation-table scan on the first query or allocation, then a maintained count; FSInfo is only a hint |
 | Boot archive | Total size with no free space |
 | Unsupported format query | `kNoCall`; `df` prints unavailable values |
 

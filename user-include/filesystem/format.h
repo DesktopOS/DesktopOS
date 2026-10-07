@@ -174,7 +174,14 @@ public:
 
   // Writes one of this reader's buffers, as a format updating its metadata does (read, modify,
   // write back). `count` blocks must fit in the buffer.
+  //
+  // A write small enough to cache replaces what read() caches for the same blocks once it lands,
+  // so a format rewriting a block it reads again does not read it back from the device.
   base::Async<bool> write(uint64_t block, uint32_t count, const Held &held);
+
+  // A buffer from read()'s pool, for a format that assembles blocks itself and passes them to
+  // write(). It holds whatever its last use left.
+  base::Async<Held> buffer();
 
   // Waits until everything already written is on the medium.
   //
