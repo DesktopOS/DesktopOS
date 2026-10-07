@@ -319,16 +319,30 @@ base::Task Interface::receive() {
         break;
       }
 
-      auto &held = received_[buffer];
-      held.custom.custom_free_function = freeReceived;
-      held.owner = this;
-      held.buffer = buffer;
-      ++lent_;
-
+      // A frame is lent to lwIP in the driver's buffer, which stays lent for as long as lwIP holds
+      // the frame: briefly for most, but as long as a gap stays open for TCP segments held out of
+      // order. Once half the pool is lent, frames are copied and their buffers go straight back,
+      // so a connection's window, which may hold more segments than the pool has buffers, never
+      // leaves the driver nothing to receive into.
       auto length = static_cast<u16_t>(frame.getLength());
-      auto packet =
-          pbuf_alloced_custom(PBUF_RAW, length, PBUF_REF, &held.custom,
-                              pool_ + size_t{buffer} * stride_ + frame.getOffset(), length);
+      auto *bytes = pool_ + size_t{buffer} * stride_ + frame.getOffset();
+      pbuf *packet = nullptr;
+      if (lent_ < receiveBuffers_ / 2) {
+        auto &held = received_[buffer];
+        held.custom.custom_free_function = freeReceived;
+        held.owner = this;
+        held.buffer = buffer;
+        ++lent_;
+        packet = pbuf_alloced_custom(PBUF_RAW, length, PBUF_REF, &held.custom, bytes, length);
+      } else {
+        returned_.push_back(buffer);
+        packet = pbuf_alloc(PBUF_RAW, length, PBUF_RAM);
+        if (!packet) {
+          ++counters_.receiveDrops;
+          continue;
+        }
+        memcpy(packet->payload, bytes, length);
+      }
       ++counters_.receivedFrames;
       counters_.receivedBytes += length;
       if (netif_.input(packet, &netif_) != ERR_OK) {

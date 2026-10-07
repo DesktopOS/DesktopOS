@@ -91,9 +91,11 @@
 // is set rather than left at half the buffer.
 #define TCP_SNDLOWAT (32 * 1024)
 
-// Segments held out of order are received pbufs over the driver's buffers, which a driver has only
-// dozens of; a larger window must not let one connection hold them all.
-#define TCP_OOSEQ_MAX_PBUFS 32
+// Selective acknowledgements tell a sender which segments after a loss arrived, so it resends only
+// the missing ones rather than one per round trip or everything after the gap. A whole window may
+// be held out of order; Interface::receive copies frames once lwIP holds half a driver's buffers.
+#define LWIP_TCP_SACK_OUT 1
+#define TCP_OOSEQ_MAX_BYTES TCP_WND
 
 // Protocol counters for Network.counters, 32 bits wide rather than 16. They still wrap.
 #define LWIP_STATS 1

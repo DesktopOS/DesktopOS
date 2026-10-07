@@ -356,7 +356,8 @@ forward by that day to within five seconds of the time measured on the monotonic
 | Compression | zlib (in use; [port](../ports/zlib/README.md)) | curl, OpenSSH and Python's `zlib`. | |
 | Trust store | Mozilla's CA bundle as distributed by curl (in use) | One PEM file in the system volume that OpenSSL is configured to read, `/Desktop/Data/ssl/cert.pem`. | |
 
-lwIP's known limits are throughput (no SACK, one thread) and a simple routing
+lwIP's known limits are throughput (it sends selective acknowledgements but
+retransmits without the peer's, and runs on one thread) and a simple routing
 model (subnet match, then the default interface). Keeping it behind the network
 service and our own socket protocol means it can be replaced without touching
 drivers or applications if measurements call for it. Its own sockets layer
