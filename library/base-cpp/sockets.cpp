@@ -778,9 +778,9 @@ int SocketControl::accept(std::shared_ptr<SocketControl> &accepted, sockaddr *ad
     }
 
     auto results = response.results();
-    base::Channel channel{base::ChannelRef(response.handles.socket)};
-    base::Pageset pages{base::PagesetRef(response.handles.pages)};
-    base::Event event{base::EventRef(response.handles.event)};
+    base::Channel channel = response.handles.socket.take();
+    base::Pageset pages = response.handles.pages.take();
+    base::Event event = response.handles.event.take();
     try {
       auto data =
           std::make_shared<SocketData>(data_->family(), data_->type(), std::move(pages),
@@ -1014,7 +1014,7 @@ bool NetworkConnection::reach() {
   complete(executor_, [&]() -> base::Async<bool> {
     auto opened = co_await base::openService(executor_, "network");
     if (opened.ok()) {
-      found = opened.handles.service;
+      found = opened.handles.service.release();
     }
     co_return true;
   });
@@ -1060,9 +1060,9 @@ int NetworkConnection::open(int family, int type, int protocol,
       co_return true;
     }
 
-    base::Channel channel{base::ChannelRef(response.handles.socket)};
-    base::Pageset pages{base::PagesetRef(response.handles.pages)};
-    base::Event event{base::EventRef(response.handles.event)};
+    base::Channel channel = response.handles.socket.take();
+    base::Pageset pages = response.handles.pages.take();
+    base::Event event = response.handles.event.take();
     try {
       auto data = std::make_shared<SocketData>(family, kind, std::move(pages),
                                                static_cast<size_t>(response.results().getSize()),

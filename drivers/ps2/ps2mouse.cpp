@@ -376,7 +376,7 @@ public:
 
     base::logInfo("Took %s: PS/2 pointer, %s.", name.c_str(),
                   device->wheel ? "three buttons and a wheel" : "three buttons");
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

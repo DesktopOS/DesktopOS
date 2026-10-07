@@ -191,15 +191,13 @@ public:
       configured = true;
       canceled = false;
       lastMixed = 0;
-      context.handles.pages = shared.handle();
+      context.handles.pages = std::move(shared);
       context.results().setSize(kPoolSize);
       context.results().setMaxFrames(kFrames);
       context.results().setQueueBuffers(kBuffers);
       context.results().setOutputRate(audio.rate);
       context.results().setOutputPeriodFrames(audio.frames);
-      if (context.reply() == SystemCallError::kSuccess) {
-        shared.release();
-      } else {
+      if (context.reply() != SystemCallError::kSuccess) {
         cancel();
       }
     } catch (const std::exception &thrown) {
@@ -514,7 +512,7 @@ base::Async<SystemCallError> Audio::prepare() {
   if (!opened.ok()) {
     co_return opened.status();
   }
-  base::Channel devicesChannel{base::ChannelRef(opened.handles.service)};
+  base::Channel devicesChannel = opened.handles.service.take();
   base::rpc::Client devicesTransport(executor, devicesChannel.handle(),
                                      rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client devices(devicesTransport);
@@ -535,7 +533,7 @@ base::Async<SystemCallError> Audio::prepare() {
     if (!device.ok()) {
       co_return device.status();
     }
-    outputChannel_ = base::Channel{base::ChannelRef(device.handles.device)};
+    outputChannel_ = device.handles.device.take();
     outputTransport_ = std::make_unique<base::rpc::Client>(executor, outputChannel_.handle(),
                                                            rpc::AudioOutput::kInterfaceId);
     output_ = std::make_unique<rpc::AudioOutput::Client>(*outputTransport_);
@@ -566,7 +564,7 @@ base::Async<SystemCallError> Audio::prepare() {
     if (!configured.ok()) {
       co_return configured.status();
     }
-    outputPages_ = base::Pageset{base::PagesetRef(configured.handles.pages)};
+    outputPages_ = configured.handles.pages.take();
     auto size = configured.results().getSize();
     SystemCallError status = SystemCallError::kSuccess;
     try {

@@ -60,7 +60,7 @@ public:
     auto pages =
         frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
                          PagesetRights::kDuplicate | PagesetRights::kObserve);
-    context.handles.pages = pages.release();
+    context.handles.pages = std::move(pages);
     context.results().setSize(frameSize_);
     context.reply();
     co_return;
@@ -204,7 +204,7 @@ public:
       devices_.push_back(std::move(device));
       base::logInfo("Firmware framebuffer: %ux%u, scanout stride %u, %u bytes per pixel.",
                     layout.width, layout.height, layout.stride, layout.bytesPerPixel);
-      context.handles.provider = pair.second.release();
+      context.handles.provider = std::move(pair.second);
       context.reply();
     } catch (const std::exception &error) {
       base::logError("Could not map firmware framebuffer: %s.", error.what());

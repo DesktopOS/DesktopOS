@@ -191,7 +191,7 @@ base::Async<base::Channel> openService(Test &test, const char *name) {
   if (!opened.ok()) {
     co_return base::Channel{};
   }
-  co_return base::Channel{base::ChannelRef(opened.handles.service)};
+  co_return opened.handles.service.take();
 }
 
 template <typename Wanted>
@@ -229,7 +229,7 @@ base::Async<bool> waitForService(Test &test, const uint8_t (&address)[6], bool m
   if (!opened.ok()) {
     co_return false;
   }
-  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::Channel channel = opened.handles.service.take();
   base::rpc::Client transport(test.executor, channel.handle(), rpc::WirelessNetworks::kInterfaceId);
   rpc::WirelessNetworks::Client service(transport);
   transport.start();
@@ -272,7 +272,7 @@ base::Async<base::Channel> findStation(Test &test, uint8_t (&address)[6]) {
       if (!opened.ok()) {
         continue;
       }
-      base::Channel channel{base::ChannelRef(opened.handles.device)};
+      base::Channel channel = opened.handles.device.take();
       base::rpc::Client transport(test.executor, channel.handle(), rpc::Ethernet::kInterfaceId);
       rpc::Ethernet::Client ethernet(transport);
       transport.start();
@@ -348,7 +348,7 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
     finish();
     co_return;
   }
-  base::Channel radioChannel{base::ChannelRef(controlled.handles.control)};
+  base::Channel radioChannel = controlled.handles.control.take();
   base::rpc::Client radioTransport(test.executor, radioChannel.handle(),
                                    rpc::Wireless::kInterfaceId);
   rpc::Wireless::Client radio(radioTransport);

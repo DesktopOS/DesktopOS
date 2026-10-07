@@ -36,7 +36,7 @@ base::Async<base::Channel> openRegistry(base::Executor &executor) {
     co_return base::Channel();
   }
 
-  co_return base::Channel(base::ChannelRef(opened.handles.service));
+  co_return opened.handles.service.take();
 }
 
 base::Async<base::Channel> open(rpc::DeviceRegistry::Client &registry, const std::string &name) {
@@ -46,7 +46,7 @@ base::Async<base::Channel> open(rpc::DeviceRegistry::Client &registry, const std
   if (!opened.ok()) {
     co_return base::Channel();
   }
-  co_return base::Channel(base::ChannelRef(opened.handles.device));
+  co_return opened.handles.device.take();
 }
 } // namespace
 

@@ -500,8 +500,8 @@ private:
       co_return nullptr;
     }
 
-    networkTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
-                                                            rpc::Network::kInterfaceId);
+    networkTransport_ = std::make_unique<base::rpc::Client>(
+        executor_, opened.handles.service.release(), rpc::Network::kInterfaceId);
     networkClient_ = std::make_unique<rpc::Network::Client>(*networkTransport_);
     networkTransport_->start();
     co_return networkClient_.get();
@@ -524,8 +524,8 @@ private:
       co_return nullptr;
     }
 
-    devicesTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
-                                                            rpc::DeviceRegistry::kInterfaceId);
+    devicesTransport_ = std::make_unique<base::rpc::Client>(
+        executor_, opened.handles.service.release(), rpc::DeviceRegistry::kInterfaceId);
     devicesClient_ = std::make_unique<rpc::DeviceRegistry::Client>(*devicesTransport_);
     devicesTransport_->start();
     co_return devicesClient_.get();
@@ -550,8 +550,8 @@ private:
       co_return nullptr;
     }
 
-    namespaceTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
-                                                              rpc::Vfs::kInterfaceId);
+    namespaceTransport_ = std::make_unique<base::rpc::Client>(
+        executor_, opened.handles.service.release(), rpc::Vfs::kInterfaceId);
     namespaceClient_ = std::make_unique<rpc::Vfs::Client>(*namespaceTransport_);
     namespaceTransport_->start();
     co_return namespaceClient_.get();

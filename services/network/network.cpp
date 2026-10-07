@@ -132,7 +132,7 @@ public:
       co_return;
     }
 
-    registryChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    registryChannel_ = opened.handles.service.take();
     transport_ = std::make_unique<base::rpc::Client>(stack_.executor(), registryChannel_.handle(),
                                                      rpc::DeviceRegistry::kInterfaceId);
     registry_ = std::make_unique<rpc::DeviceRegistry::Client>(*transport_);
@@ -317,7 +317,7 @@ private:
       }
 
       interfaces_.push_back(std::make_unique<Interface>(
-          stack_, name, base::Channel{base::ChannelRef(opened.handles.device)},
+          stack_, name, opened.handles.device.take(),
           [this](const uint8_t *hardware) { return lookup(hardware); }));
       stack_.executor().spawn(interfaces_.back()->run());
     }
@@ -513,17 +513,13 @@ public:
       co_return;
     }
 
-    // A reply that cannot be delivered leaves the handles here, and closing the channel's far end
-    // ends the socket.
+    // A reply that cannot be delivered leaves the handles in the context, which closes them, and
+    // closing the channel's far end ends the socket.
     context.results().setSize(handed.size);
-    context.handles.socket = handed.channel.handle();
-    context.handles.pages = handed.pages.handle();
-    context.handles.event = handed.event.handle();
-    if (context.reply() == SystemCallError::kSuccess) {
-      (void)handed.channel.release();
-      (void)handed.pages.release();
-      (void)handed.event.release();
-    }
+    context.handles.socket = std::move(handed.channel);
+    context.handles.pages = std::move(handed.pages);
+    context.handles.event = std::move(handed.event);
+    context.reply();
   }
 
   static void disconnected(void *state) {

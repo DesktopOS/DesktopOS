@@ -332,7 +332,7 @@ public:
         continue;
       }
 
-      desktop::base::Channel fileChannel(file.handles.file);
+      desktop::base::Channel fileChannel = file.handles.file.take();
       desktop::base::rpc::Client fileTransport(executor_, fileChannel.handle(),
                                                desktop::rpc::File::kInterfaceId);
       desktop::rpc::File::Client reader(fileTransport);
@@ -348,8 +348,8 @@ public:
       auto offset = static_cast<size_t>(placed.results().getOffset());
       auto size = static_cast<size_t>(placed.results().getSize());
       auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
-      auto mapping =
-          mapRead(desktop::base::Pageset(desktop::base::PagesetRef(placed.handles.pages, extent)));
+      auto mapping = mapRead(desktop::base::Pageset(
+          desktop::base::PagesetRef(placed.handles.pages.release(), extent)));
       auto driver = parseDriver({static_cast<const char *>(mapping.base) + offset, size}, path);
       if (driver) {
         found.push_back(std::move(*driver));
@@ -549,8 +549,7 @@ public:
                 continue;
               }
 
-              driver.channel =
-                  desktop::base::Channel(desktop::base::ChannelRef(response.handles.service));
+              driver.channel = response.handles.service.take();
               driver.transport = std::make_unique<desktop::base::rpc::Client>(
                   executor_, driver.channel.handle(), desktop::rpc::DriverProvider::kInterfaceId);
               driver.provider =
@@ -718,8 +717,7 @@ public:
             bound->driver = driver.service;
             bound->name =
                 driver.deviceClass + "/" + std::to_string(nextClassIndex_[driver.deviceClass]++);
-            bound->provider =
-                desktop::base::Channel(desktop::base::ChannelRef(response.handles.provider));
+            bound->provider = response.handles.provider.take();
             bound->transport = std::make_unique<desktop::base::rpc::Client>(
                 executor_, bound->provider.handle(), desktop::rpc::DeviceProvider::kInterfaceId);
             bound->connect =
@@ -818,7 +816,7 @@ public:
 
       context.results().setOffset(offset);
       context.results().setSize(device.registers[index].size);
-      context.handles.pages = pageset.release();
+      context.handles.pages = std::move(pageset);
     } catch (const std::exception &thrown) {
       desktop::base::logError(
           "%s's window %u at %llx+%llu could not be minted: %s.", device.name.c_str(), index,
@@ -846,7 +844,7 @@ public:
                                                              address, data);
       context.results().setAddress(address);
       context.results().setData(data);
-      context.handles.interrupt = line.release();
+      context.handles.interrupt = std::move(line);
     } catch (const std::exception &thrown) {
       desktop::base::logError("A message interrupt could not be allocated: %s.", thrown.what());
       context.fail(desktop::SystemCallError::kNoCall);
@@ -1051,7 +1049,7 @@ public:
       co_return;
     }
 
-    context.handles.device = pair.first.release();
+    context.handles.device = std::move(pair.first);
     context.reply();
     co_return;
   }

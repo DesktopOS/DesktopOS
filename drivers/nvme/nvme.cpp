@@ -473,7 +473,7 @@ public:
                   volatileCache_ ? ", write cache" : "", autonomousPowerStates_ ? ", idle to " : "",
                   autonomousPowerStates_ ? powerStates_.summary.c_str() : "");
 
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
     co_return;
   }
@@ -573,7 +573,7 @@ private:
       auto offset = static_cast<size_t>(response.results().getOffset());
       auto extent = offset + static_cast<size_t>(response.results().getSize());
       auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-      barPages_.emplace_back(base::PagesetRef(response.handles.pages, rounded));
+      barPages_.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
       barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
       auto mapped =
           barMappings_.back().map(barPages_.back(), rounded, MemoryPermissions::kReadWrite,
@@ -596,7 +596,7 @@ private:
       co_return false;
     }
 
-    interrupt_ = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+    interrupt_ = response.handles.interrupt.take();
     if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
                                reason)) {
       transport.stop();

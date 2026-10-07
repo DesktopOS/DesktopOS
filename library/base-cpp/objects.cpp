@@ -427,7 +427,7 @@ Async<ChannelHandle> reachLoader(Executor &executor, SystemCallError &status) {
     co_return ChannelHandle();
   }
 
-  co_return opened.handles.service;
+  co_return opened.handles.service.release();
 }
 
 Task askLoader(Executor &executor, const char *name, bool global, Placed &placed,

@@ -485,7 +485,7 @@ public:
                      static_cast<long>(opened.status()));
       co_return;
     }
-    base::Channel registryChannel{base::ChannelRef(opened.handles.service)};
+    base::Channel registryChannel = opened.handles.service.take();
     base::rpc::Client transport(executor_, registryChannel.handle(),
                                 rpc::DeviceRegistry::kInterfaceId);
     rpc::DeviceRegistry::Client registry(transport);
@@ -530,8 +530,7 @@ public:
                            static_cast<long>(device.status()));
           continue;
         }
-        stations_.push_back(std::make_unique<Station>(
-            *this, name, base::Channel{base::ChannelRef(device.handles.device)}));
+        stations_.push_back(std::make_unique<Station>(*this, name, device.handles.device.take()));
         executor_.spawn(stations_.back()->run());
       }
       changed();
@@ -546,7 +545,7 @@ public:
     if (!opened.ok()) {
       co_return;
     }
-    base::Channel registryChannel{base::ChannelRef(opened.handles.service)};
+    base::Channel registryChannel = opened.handles.service.take();
     base::rpc::Client registryTransport(executor_, registryChannel.handle(),
                                         rpc::DeviceRegistry::kInterfaceId);
     rpc::DeviceRegistry::Client registry(registryTransport);
@@ -559,7 +558,7 @@ public:
       co_return;
     }
 
-    base::Channel channel{base::ChannelRef(device.handles.device)};
+    base::Channel channel = device.handles.device.take();
     base::rpc::Client transport(executor_, channel.handle(), rpc::Acpi::kInterfaceId);
     rpc::Acpi::Client firmware(transport);
     transport.start();
@@ -648,7 +647,7 @@ base::Task Station::run() {
     end();
     co_return;
   }
-  control_ = base::Channel{base::ChannelRef(controlled.handles.control)};
+  control_ = controlled.handles.control.take();
   transport_ = std::make_unique<base::rpc::Client>(manager_.executor(), control_.handle(),
                                                    rpc::Wireless::kInterfaceId);
   wireless_ = std::make_unique<rpc::Wireless::Client>(*transport_);

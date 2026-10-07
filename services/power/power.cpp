@@ -498,8 +498,8 @@ private:
       co_return nullptr;
     }
 
-    firmwareTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.device,
-                                                             rpc::Acpi::kInterfaceId);
+    firmwareTransport_ = std::make_unique<base::rpc::Client>(
+        executor_, opened.handles.device.release(), rpc::Acpi::kInterfaceId);
     firmwareClient_ = std::make_unique<rpc::Acpi::Client>(*firmwareTransport_);
     firmwareTransport_->start();
     co_return firmwareClient_.get();
@@ -518,7 +518,8 @@ private:
       co_return false;
     }
 
-    transport = std::make_unique<base::rpc::Client>(executor_, opened.handles.service, interface);
+    transport =
+        std::make_unique<base::rpc::Client>(executor_, opened.handles.service.release(), interface);
     client = std::make_unique<Client>(*transport);
     transport->start();
     co_return true;

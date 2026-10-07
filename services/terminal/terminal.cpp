@@ -140,7 +140,7 @@ public:
 
   // One state for every caller, since there is one keyboard. Writes never wait.
   desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = readiness_.subscribe();
+    context.handles.event = desktop::base::Event(readiness_.subscribe());
     context.reply();
     co_return;
   }
@@ -563,7 +563,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   auto opened = co_await base::openService(executor, "loader");
   if (stopping) {
     if (opened.ok()) {
-      desktop::base::handleClose(opened.handles.service);
+      desktop::base::handleClose(opened.handles.service.release());
     }
     co_return;
   }
@@ -572,7 +572,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
     executor.stop();
     co_return;
   }
-  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::Channel channel = opened.handles.service.take();
   base::rpc::Client transport(executor, channel.handle(), rpc::Loader::kInterfaceId);
   rpc::Loader::Client loader(transport);
   transport.start();
@@ -606,7 +606,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
     executor.stop();
     co_return;
   }
-  child = base::Process{base::ProcessRef(launched.handles.process)};
+  child = launched.handles.process.take();
   if (stopping) {
     (void)base::processTerminate(child.handle(), 0);
     co_return;

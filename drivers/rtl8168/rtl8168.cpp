@@ -936,7 +936,7 @@ public:
         auto offset = static_cast<size_t>(response.results().getOffset());
         auto extent = offset + static_cast<size_t>(response.results().getSize());
         auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-        device->regions.emplace_back(base::PagesetRef(response.handles.pages, rounded));
+        device->regions.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
         device->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
         auto mapped = device->regionMappings.back().map(
             device->regions.back(), rounded, MemoryPermissions::kReadWrite,
@@ -969,7 +969,7 @@ public:
       co_return;
     }
 
-    device->interrupt = base::Interrupt{base::InterruptRef(response.handles.interrupt)};
+    device->interrupt = response.handles.interrupt.take();
     const char *reason = nullptr;
     if (!device->pci.programOneVector(device->bars, response.results().getAddress(),
                                       response.results().getData(), reason)) {
@@ -997,7 +997,7 @@ public:
 
     executor_.spawn(pump(*device));
 
-    context.handles.provider = provider.release();
+    context.handles.provider = std::move(provider);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

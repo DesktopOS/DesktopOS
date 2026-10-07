@@ -4247,7 +4247,8 @@ static int useRpcEnvelope() {
 
   desktop::Handle carried[4] = {};
   size_t carriedCount = 0;
-  TestService::AttachResultsHandles outgoing = {pageset};
+  TestService::AttachResultsHandles outgoing;
+  outgoing.pages = desktop::base::Pageset(pageset);
   outgoing.put(results, carried, carriedCount);
 
   auto flat = capnp::messageToFlatArray(builder);
@@ -4274,6 +4275,9 @@ static int useRpcEnvelope() {
 
   auto written = desktop::base::channelWrite(client, message, sizeof(sent) + payloadSize, carried,
                                              carriedCount);
+  if (written == desktop::SystemCallError::kSuccess) {
+    outgoing.release();
+  }
 
   alignas(8) uint8_t received[1024];
   desktop::HandleInfo delivered[4] = {};
@@ -4308,10 +4312,10 @@ static int useRpcEnvelope() {
   debugf("  its payload reads size %llu, and its handle came back %s as %llu.\n",
          static_cast<unsigned long long>(body.getSize()),
          handles == HandleError::kValid ? "checked" : "refused",
-         static_cast<unsigned long long>(static_cast<uint64_t>(incoming.pages)));
+         static_cast<unsigned long long>(static_cast<uint64_t>(incoming.pages.handle())));
 
   debugf("  allocating through the pageset that arrived: %ld.\n",
-         static_cast<long>(desktop::base::pagesetAlloc(incoming.pages, 0, 0x1000)));
+         static_cast<long>(desktop::base::pagesetAlloc(incoming.pages.handle(), 0, 0x1000)));
 
   // A handle of the wrong kind, as a peer using a different build of the interface would send. The
   // marker says a handle is present and one is, so only the kind check catches it.
@@ -4345,7 +4349,7 @@ static int useRpcEnvelope() {
       static_cast<int>(readHeader(&untracked, sizeof(untracked), kTestServiceInterface, ignored)));
 
   debugf("  closing the pageset that arrived: %ld, and both ends: %ld, %ld.\n",
-         static_cast<long>(desktop::base::handleClose(incoming.pages)),
+         static_cast<long>(desktop::base::handleClose(incoming.pages.release())),
          static_cast<long>(desktop::base::handleClose(client)),
          static_cast<long>(desktop::base::handleClose(server)));
 
@@ -4394,7 +4398,7 @@ public:
 
     // The pageset is named here rather than written into the payload; sending turns it into a
     // marker plus a handle in the channel's array.
-    context.handles.pages = pageset;
+    context.handles.pages = desktop::base::Pageset(pageset);
 
     context.reply();
     co_return;
@@ -4441,9 +4445,10 @@ static desktop::base::Task testServiceClient(desktop::base::Executor &executor,
       // ok() already means the handle arrived and is a pageset, so there is nothing more to check.
       debugf("  attach answered size %llu, and allocating through its handle: %ld.\n",
              static_cast<unsigned long long>(response.results().getSize()),
-             static_cast<long>(desktop::base::pagesetAlloc(response.handles.pages, 0, 0x1000)));
+             static_cast<long>(
+                 desktop::base::pagesetAlloc(response.handles.pages.handle(), 0, 0x1000)));
 
-      kept = response.handles.pages;
+      kept = response.handles.pages.release();
     }
   }
 
@@ -4623,7 +4628,7 @@ static desktop::base::Task openClient(desktop::base::Executor &executor,
   if (response.ok()) {
     // ok() already means a handle arrived and is a channel. It outlives the reply, so it is taken
     // out of the response.
-    channel = response.handles.service;
+    channel = response.handles.service.release();
   }
 
   executor.stop();
@@ -4689,7 +4694,7 @@ static desktop::base::Task loaderClient(desktop::base::Executor &executor,
 
     // ok() already means a handle arrived and is a process. It outlives the reply, so it is taken
     // out of the response.
-    auto started = response.handles.process;
+    auto started = response.handles.process.release();
     debugf("  turn %d: the Loader started Hello, answering with process handle %llu.\n", turn,
            static_cast<unsigned long long>(static_cast<uint64_t>(started)));
 
@@ -4862,7 +4867,7 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
 
   // Waiting makes the capture complete: everything it printed was written before it exited, and
   // each reply this program sent acknowledged a write that had already arrived.
@@ -5319,7 +5324,7 @@ public:
 
   // Never readable, since reads are held.
   desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = readiness_.subscribe();
+    context.handles.event = desktop::base::Event(readiness_.subscribe());
     context.reply();
     co_return;
   }
@@ -5397,7 +5402,7 @@ static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &execut
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
       status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("Waiting for the hangup child failed with %ld.",
@@ -5598,7 +5603,7 @@ static desktop::base::Task heldStreamReadLauncher(desktop::base::Executor &execu
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
       status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("Waiting for the held-read child failed with %ld.",
@@ -5832,7 +5837,7 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (co_await desktop::base::Awaitable(executor, child.handle()) !=
       desktop::SystemCallError::kSuccess) {
     debugf("  waiting for zsh failed.\n");
@@ -6074,7 +6079,7 @@ public:
   }
 
   desktop::base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = readiness_.subscribe();
+    context.handles.event = desktop::base::Event(readiness_.subscribe());
     context.reply();
     co_return;
   }
@@ -6200,7 +6205,7 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (co_await desktop::base::Awaitable(executor, child.handle()) !=
       desktop::SystemCallError::kSuccess) {
     debugf("  waiting for the interactive zsh failed.\n");
@@ -6414,7 +6419,7 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (co_await desktop::base::Awaitable(executor, child.handle()) !=
       desktop::SystemCallError::kSuccess) {
     debugf("  waiting for toybox failed.\n");
@@ -7895,7 +7900,7 @@ toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (watched) {
     executor.spawn(watchTerminalRun(executor, *watched, child.handle()));
   }
@@ -8320,7 +8325,7 @@ static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   auto ended = co_await desktop::base::Awaitable(executor, child.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for cat failed with %ld.\n", static_cast<long>(ended));
@@ -9293,7 +9298,7 @@ static desktop::base::Task launchBenchmark(desktop::base::Executor &executor,
       break;
     }
 
-    auto process = response.handles.process;
+    auto process = response.handles.process.release();
 
     // The launch is not finished when the call returns: the first thread has been started but has
     // not run. Waiting for the process to exit makes this measure starting a program, not
@@ -9654,7 +9659,7 @@ static int useRegistryChannels() {
       auto opened = co_await request.send();
       status = opened.status();
       if (opened.ok()) {
-        desktop::base::handleClose(opened.handles.service);
+        desktop::base::handleClose(opened.handles.service.release());
       }
       executor.stop();
     }(executor, registry, status));
@@ -9681,7 +9686,7 @@ static int useRegistryChannels() {
     auto opened = co_await desktop::base::openService(executor, name);
     status = opened.status();
     if (opened.ok()) {
-      found = opened.handles.service;
+      found = opened.handles.service.release();
     }
     executor.stop();
   };
@@ -9725,7 +9730,7 @@ static int useRegistryChannels() {
       auto got = co_await vfs.rootRequest().send();
       status = got.status();
       if (got.ok()) {
-        desktop::base::handleClose(got.handles.root);
+        desktop::base::handleClose(got.handles.root.release());
       }
       executor.stop();
     }(second, vfs, namespaceAnswered));
@@ -9813,8 +9818,8 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   }
 
   debugf("  opened %s and got channel %llu.\n", names[0].cStr(),
-         static_cast<unsigned long long>(static_cast<uint64_t>(opened.handles.device)));
-  desktop::base::handleClose(opened.handles.device);
+         static_cast<unsigned long long>(static_cast<uint64_t>(opened.handles.device.handle())));
+  desktop::base::handleClose(opened.handles.device.release());
 
   // The entropy class. A machine without such a device is not a failure (the PC's hardware set has
   // none), so this asks and continues if nothing is found.
@@ -9837,7 +9842,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
              static_cast<long>(entropyDevice.status()));
       ++failures;
     } else {
-      desktop::base::rpc::Client entropyTransport(executor, entropyDevice.handles.device,
+      desktop::base::rpc::Client entropyTransport(executor, entropyDevice.handles.device.handle(),
                                                   desktop::rpc::Entropy::kInterfaceId);
       desktop::rpc::Entropy::Client entropy(entropyTransport);
       entropyTransport.start();
@@ -9868,7 +9873,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
       }
 
       entropyTransport.stop();
-      desktop::base::handleClose(entropyDevice.handles.device);
+      desktop::base::handleClose(entropyDevice.handles.device.release());
     }
   }
 
@@ -9892,7 +9897,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
       debugf("  opening %s failed with %ld.\n", name.cStr(), static_cast<long>(keyboard.status()));
       ++failures;
     } else {
-      desktop::base::handleClose(keyboard.handles.device);
+      desktop::base::handleClose(keyboard.handles.device.release());
     }
   }
 
@@ -9916,7 +9921,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
         continue;
       }
 
-      desktop::base::rpc::Client blockTransport(executor, blockDevice.handles.device,
+      desktop::base::rpc::Client blockTransport(executor, blockDevice.handles.device.handle(),
                                                 desktop::rpc::Block::kInterfaceId);
       desktop::rpc::Block::Client disk(blockTransport);
       blockTransport.start();
@@ -9927,7 +9932,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
                static_cast<long>(described.status()));
         ++failures;
         blockTransport.stop();
-        desktop::base::handleClose(blockDevice.handles.device);
+        desktop::base::handleClose(blockDevice.handles.device.release());
         continue;
       }
 
@@ -9937,7 +9942,7 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
              described.results().getReadOnly() ? ", read only" : "");
 
       blockTransport.stop();
-      desktop::base::handleClose(blockDevice.handles.device);
+      desktop::base::handleClose(blockDevice.handles.device.release());
     }
   }
 
@@ -9997,7 +10002,7 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
       continue;
     }
 
-    desktop::base::rpc::Client blockTransport(executor, opened.handles.device,
+    desktop::base::rpc::Client blockTransport(executor, opened.handles.device.handle(),
                                               desktop::rpc::Block::kInterfaceId);
     desktop::rpc::Block::Client disk(blockTransport);
     blockTransport.start();
@@ -10012,7 +10017,7 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
     }
 
     blockTransport.stop();
-    desktop::base::handleClose(opened.handles.device);
+    desktop::base::handleClose(opened.handles.device.release());
   }
 
   executor.stop();
@@ -10090,7 +10095,7 @@ static desktop::base::Task openDevice(desktop::base::Executor &executor,
     co_return;
   }
 
-  channel = opened.handles.device;
+  channel = opened.handles.device.release();
   executor.stop();
 }
 
@@ -10299,7 +10304,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Pageset pixels(desktop::base::PagesetRef(frame.handles.pages, extent));
+  desktop::base::Pageset pixels(desktop::base::PagesetRef(frame.handles.pages.release(), extent));
   auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *base = reinterpret_cast<uint8_t *>(
       reservation.map(pixels, extent, desktop::MemoryPermissions::kReadWrite,
@@ -10485,7 +10490,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Channel window(desktop::base::ChannelRef(made.handles.window));
+  desktop::base::Channel window = made.handles.window.take();
   desktop::base::rpc::Client transport(executor, window.handle(),
                                        desktop::rpc::Window::kInterfaceId);
   desktop::rpc::Window::Client client(transport);
@@ -10595,7 +10600,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Pageset pages(desktop::base::PagesetRef(first.handles.pages, extent));
+  desktop::base::Pageset pages(desktop::base::PagesetRef(first.handles.pages.release(), extent));
   auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *base = reinterpret_cast<uint8_t *>(
       reservation.map(pages, extent, desktop::MemoryPermissions::kReadWrite,
@@ -10665,7 +10670,8 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   }
 
   auto secondBuffer = second.results().getBuffer();
-  desktop::base::Pageset secondPages(desktop::base::PagesetRef(second.handles.pages, extent));
+  desktop::base::Pageset secondPages(
+      desktop::base::PagesetRef(second.handles.pages.release(), extent));
   auto secondReservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *secondBase = reinterpret_cast<uint8_t *>(
       secondReservation.map(secondPages, extent, desktop::MemoryPermissions::kReadWrite,
@@ -10808,7 +10814,7 @@ static desktop::base::Task makeWindow(desktop::base::Executor &executor,
 
   auto made = co_await request.send();
   if (made.ok()) {
-    found = made.handles.window;
+    found = made.handles.window.release();
   } else {
     debugf("  making a window failed with %ld.\n", static_cast<long>(made.status()));
     ++failures;
@@ -10863,7 +10869,7 @@ static desktop::base::Async<bool> shellSmoke(desktop::base::Executor &executor,
     co_return false;
   }
 
-  desktop::base::Process shell{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process shell = launched.handles.process.take();
   auto ended = co_await desktop::base::Awaitable(executor, shell.handle());
   if (ended != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for the shell failed with %ld.\n", static_cast<long>(ended));
@@ -10937,7 +10943,7 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
     request.setRole(role);
 
     auto made = co_await request.send();
-    co_return made.ok() ? made.handles.window : desktop::ChannelHandle();
+    co_return made.ok() ? made.handles.window.release() : desktop::ChannelHandle();
   };
 
   auto tiledChannel = co_await make("Overlay neighbour", ::WindowRole::TILED);
@@ -12883,7 +12889,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     co_return;
   }
 
-  desktop::base::rpc::Client transport(executor, opened.handles.volume,
+  desktop::base::rpc::Client transport(executor, opened.handles.volume.handle(),
                                        desktop::rpc::Block::kInterfaceId);
   desktop::rpc::Block::Client volume(transport);
   transport.start();
@@ -12894,7 +12900,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
            static_cast<long>(described.status()));
     ++failures;
     transport.stop();
-    desktop::base::handleClose(opened.handles.volume);
+    desktop::base::handleClose(opened.handles.volume.release());
     executor.stop();
     co_return;
   }
@@ -13018,7 +13024,7 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   debugf("  %u of %u overlapping reads of one volume were answered.\n", answered, kAtOnce);
 
   transport.stop();
-  desktop::base::handleClose(opened.handles.volume);
+  desktop::base::handleClose(opened.handles.volume.release());
   executor.stop();
   co_return;
 }
@@ -13462,8 +13468,8 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
 
   // A pageset received over a channel carries no size, so it is adopted at the size the window
   // needs.
-  mapped.pages = desktop::base::Pageset(
-      desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(window + mapped.extent)));
+  mapped.pages = desktop::base::Pageset(desktop::base::PagesetRef(
+      placed.handles.pages.release(), static_cast<size_t>(window + mapped.extent)));
   mapped.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace,
                                              static_cast<size_t>(mapped.extent));
   // A writable window is refused when the handle lacks the write right, as a read-only mount's
@@ -13571,7 +13577,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, mounted.handles.root,
+  desktop::base::rpc::Client rootTransport(executor, mounted.handles.root.release(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -13616,7 +13622,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client testTransport(executor, test.handles.directory,
+  desktop::base::rpc::Client testTransport(executor, test.handles.directory.release(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client testDirectory(testTransport);
   testTransport.start();
@@ -13635,7 +13641,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client fileTransport(executor, opened.handles.file,
+  desktop::base::rpc::Client fileTransport(executor, opened.handles.file.release(),
                                            desktop::rpc::File::kInterfaceId);
   desktop::rpc::File::Client file(fileTransport);
   fileTransport.start();
@@ -13710,7 +13716,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     debugf("  opening SECTORS.TXT failed with %ld.\n", static_cast<long>(again.status()));
     ++failures;
   } else {
-    desktop::base::rpc::Client againTransport(executor, again.handles.file,
+    desktop::base::rpc::Client againTransport(executor, again.handles.file.handle(),
                                               desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client same(againTransport);
     againTransport.start();
@@ -13725,7 +13731,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
     }
 
     againTransport.stop();
-    desktop::base::handleClose(again.handles.file);
+    desktop::base::handleClose(again.handles.file.release());
   }
 
   // Directory lookup ignores case too: the volume holds "Test".
@@ -13737,7 +13743,7 @@ static desktop::base::Task fileSystemCaller(desktop::base::Executor &executor,
   if (!folded.ok()) {
     ++failures;
   } else {
-    desktop::base::handleClose(folded.handles.directory);
+    desktop::base::handleClose(folded.handles.directory.release());
   }
 
   // A name the directory does not hold is refused.
@@ -13867,7 +13873,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, got.handles.root,
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root.release(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -13904,7 +13910,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client fileTransport(executor, created.handles.file,
+  desktop::base::rpc::Client fileTransport(executor, created.handles.file.release(),
                                            desktop::rpc::File::kInterfaceId);
   desktop::rpc::File::Client file(fileTransport);
   fileTransport.start();
@@ -13988,7 +13994,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
                static_cast<long>(opened.status()));
         ++failures;
       } else {
-        desktop::base::rpc::Client blockTransport(executor, opened.handles.volume,
+        desktop::base::rpc::Client blockTransport(executor, opened.handles.volume.release(),
                                                   desktop::rpc::Block::kInterfaceId);
         desktop::rpc::Block::Client block(blockTransport);
         blockTransport.start();
@@ -14021,7 +14027,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
   if (!reopened.ok()) {
     ++failures;
   } else {
-    desktop::base::rpc::Client againTransport(executor, reopened.handles.file,
+    desktop::base::rpc::Client againTransport(executor, reopened.handles.file.release(),
                                               desktop::rpc::File::kInterfaceId);
     desktop::rpc::File::Client again(againTransport);
     againTransport.start();
@@ -14070,7 +14076,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
              static_cast<long>(inside.status()));
       ++failures;
     } else {
-      desktop::base::rpc::Client insideTransport(executor, inside.handles.directory,
+      desktop::base::rpc::Client insideTransport(executor, inside.handles.directory.release(),
                                                  desktop::rpc::Directory::kInterfaceId);
       desktop::rpc::Directory::Client held(insideTransport);
       insideTransport.start();
@@ -14160,7 +14166,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     if (!opened.ok()) {
       ++failures;
     } else {
-      desktop::base::rpc::Client protectedTransport(executor, opened.handles.file,
+      desktop::base::rpc::Client protectedTransport(executor, opened.handles.file.release(),
                                                     desktop::rpc::File::kInterfaceId);
       desktop::rpc::File::Client sectors(protectedTransport);
       protectedTransport.start();
@@ -14467,7 +14473,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, got.handles.root,
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root.release(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -14508,9 +14514,6 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     request.setName(name);
     request.setDirectory(isDirectory);
     auto made = co_await request.send();
-    if (made.ok() && made.handles.file.isValid()) {
-      desktop::base::handleClose(made.handles.file);
-    }
     if (!made.ok()) {
       debugf("  creating %s failed with %ld.\n", name, static_cast<long>(made.status()));
       ++failures;
@@ -14565,7 +14568,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     if (!reached.ok()) {
       ++failures;
     } else {
-      desktop::base::rpc::Client fileTransport(executor, reached.handles.file,
+      desktop::base::rpc::Client fileTransport(executor, reached.handles.file.release(),
                                                desktop::rpc::File::kInterfaceId);
       desktop::rpc::File::Client file(fileTransport);
       fileTransport.start();
@@ -14689,7 +14692,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
       request.setName("twice");
       auto reached = co_await request.send();
       if (reached.ok()) {
-        opened[which] = reached.handles.directory;
+        opened[which] = reached.handles.directory.release();
       }
     };
     executor.spawn(openTwice(0));
@@ -14720,9 +14723,6 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
       made.setName("inside");
       made.setDirectory(false);
       auto answered = co_await made.send();
-      if (answered.ok() && answered.handles.file.isValid()) {
-        desktop::base::handleClose(answered.handles.file);
-      }
 
       if (!co_await answeredWithin(executor, other, kPatience) || !other.ok() ||
           (other.changes != decltype(other.changes){{"inside", Kind::ADDED}})) {
@@ -14764,7 +14764,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
     if (!reached.ok()) {
       ++failures;
     } else {
-      desktop::base::rpc::Client goneTransport(executor, reached.handles.directory,
+      desktop::base::rpc::Client goneTransport(executor, reached.handles.directory.release(),
                                                desktop::rpc::Directory::kInterfaceId);
       desktop::rpc::Directory::Client gone(goneTransport);
       goneTransport.start();
@@ -15089,7 +15089,7 @@ static desktop::base::Task concurrentFillsLauncher(desktop::base::Executor &exec
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
       status != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for the reading child failed with %ld.\n", static_cast<long>(status));
@@ -15188,7 +15188,7 @@ static desktop::base::Task faultingChildLauncher(desktop::base::Executor &execut
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (auto status = co_await desktop::base::Awaitable(executor, child.handle());
       status != desktop::SystemCallError::kSuccess) {
     debugf("  waiting for TestSuite %s failed with %ld.\n", argument, static_cast<long>(status));
@@ -15319,7 +15319,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::rpc::Client rootTransport(executor, got.handles.root,
+  desktop::base::rpc::Client rootTransport(executor, got.handles.root.release(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
   rootTransport.start();
@@ -15682,7 +15682,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
       ++failures;
     } else {
       constexpr long kHelloExitCode = 7;
-      auto process = started.handles.process;
+      auto process = started.handles.process.release();
 
       if (auto status = co_await desktop::base::Awaitable(executor, process);
           status != desktop::SystemCallError::kSuccess) {
@@ -15704,7 +15704,7 @@ static desktop::base::Task namespaceCaller(desktop::base::Executor &executor,
   }
 
   rootTransport.stop();
-  desktop::base::handleClose(got.handles.root);
+  desktop::base::handleClose(got.handles.root.release());
   executor.stop();
   co_return;
 }
@@ -18775,7 +18775,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Process child{desktop::base::ProcessRef(launched.handles.process)};
+  desktop::base::Process child = launched.handles.process.take();
   if (co_await desktop::base::Awaitable(executor, child.handle()) !=
       desktop::SystemCallError::kSuccess) {
     printf("Waiting for the shell failed.\n");
@@ -18936,7 +18936,7 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
     co_return;
   }
 
-  auto started = response.handles.process;
+  auto started = response.handles.process.release();
   if (auto status = co_await desktop::base::Awaitable(executor, started);
       status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("Waiting for the bounded child failed with %ld.",
@@ -19228,7 +19228,7 @@ holdBlocks(desktop::base::Executor &executor, desktop::rpc::DeviceRegistry::Clie
     }
     HeldBlock item;
     item.name = name;
-    item.channel = desktop::base::Channel(desktop::base::ChannelRef(response.handles.device));
+    item.channel = response.handles.device.take();
     item.transport = std::make_unique<desktop::base::rpc::Client>(
         executor, item.channel.handle(), desktop::rpc::Block::kInterfaceId);
     item.block = std::make_unique<desktop::rpc::Block::Client>(*item.transport);
@@ -19252,7 +19252,7 @@ holdVolumes(desktop::base::Executor &executor, desktop::rpc::VolumeRegistry::Cli
     }
     HeldBlock item;
     item.name = name;
-    item.channel = desktop::base::Channel(desktop::base::ChannelRef(response.handles.volume));
+    item.channel = response.handles.volume.take();
     item.transport = std::make_unique<desktop::base::rpc::Client>(
         executor, item.channel.handle(), desktop::rpc::Block::kInterfaceId);
     item.block = std::make_unique<desktop::rpc::Block::Client>(*item.transport);
@@ -19373,7 +19373,7 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
   }
 
   {
-    desktop::base::Channel channel(desktop::base::ChannelRef(claimed.handles.volume));
+    desktop::base::Channel channel = claimed.handles.volume.take();
     desktop::base::rpc::Client transport(executor, channel.handle(),
                                          desktop::rpc::Block::kInterfaceId);
     desktop::rpc::Block::Client block(transport);
@@ -19689,7 +19689,7 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
     executor.stop();
     co_return;
   }
-  desktop::base::Channel rootChannel(desktop::base::ChannelRef(rootAnswer.handles.root));
+  desktop::base::Channel rootChannel = rootAnswer.handles.root.take();
   desktop::base::rpc::Client rootTransport(executor, rootChannel.handle(),
                                            desktop::rpc::Directory::kInterfaceId);
   desktop::rpc::Directory::Client root(rootTransport);
@@ -19724,15 +19724,14 @@ static desktop::base::Task usbHotplugCaller(desktop::base::Executor &executor,
   arguments.set(1, "--usb-stale-map");
   auto childAnswer = co_await childRequest.send();
   if (!childAnswer.ok() ||
-      co_await desktop::base::Awaitable(executor, childAnswer.handles.process) !=
+      co_await desktop::base::Awaitable(executor, childAnswer.handles.process.handle()) !=
           desktop::SystemCallError::kSuccess) {
     ++failures;
     executor.stop();
     co_return;
   }
   long childCode = 0;
-  desktop::base::processGetExitCode(childAnswer.handles.process, &childCode);
-  desktop::base::handleClose(childAnswer.handles.process);
+  desktop::base::processGetExitCode(childAnswer.handles.process.handle(), &childCode);
   if (childCode != -1) {
     desktop::base::logError("The stale USB mapping child exited with %ld.", childCode);
     ++failures;

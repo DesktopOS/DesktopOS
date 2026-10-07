@@ -229,7 +229,7 @@ public:
         auto offset = static_cast<size_t>(response.results().getOffset());
         auto size = static_cast<size_t>(response.results().getSize());
         auto rounded = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
-        function->regions.emplace_back(base::PagesetRef(response.handles.pages, rounded));
+        function->regions.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
         function->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
         auto mapped = function->regionMappings.back().map(
             function->regions.back(), rounded, MemoryPermissions::kReadWrite,
@@ -254,7 +254,7 @@ public:
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
-    base::Interrupt interrupt{base::InterruptRef(response.handles.interrupt)};
+    base::Interrupt interrupt = response.handles.interrupt.take();
     const char *reason = nullptr;
     if (!function->pci.programOneVector(function->bars, response.results().getAddress(),
                                         response.results().getData(), reason)) {
@@ -310,7 +310,7 @@ public:
     base::logInfo("Took %s: Intel wireless, address %02x:%02x:%02x:%02x:%02x:%02x, %s interrupts.",
                   name.c_str(), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5],
                   kept->pci.usesMsix() ? "MSI-X" : "MSI");
-    context.handles.provider = provider.release();
+    context.handles.provider = std::move(provider);
     context.reply();
   }
 

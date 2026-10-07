@@ -457,11 +457,9 @@ public:
       co_return;
     }
     device_.prepared = device_.accepting = true;
-    context.handles.pages = shared.handle();
+    context.handles.pages = std::move(shared);
     context.results().setSize(kPayloadSize);
-    if (context.reply() == SystemCallError::kSuccess)
-      shared.release();
-    else
+    if (context.reply() != SystemCallError::kSuccess)
       co_await release(device_);
     co_return;
   }
@@ -777,7 +775,8 @@ public:
           auto extent = offset + static_cast<size_t>(response.results().getSize());
           auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
 
-          device->regions.emplace_back(desktop::base::PagesetRef(response.handles.pages, rounded));
+          device->regions.emplace_back(
+              desktop::base::PagesetRef(response.handles.pages.release(), rounded));
           device->regionMappings.push_back(
               desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded));
 
@@ -815,8 +814,7 @@ public:
         co_return;
       }
 
-      device->interrupt =
-          desktop::base::Interrupt{desktop::base::InterruptRef(response.handles.interrupt)};
+      device->interrupt = response.handles.interrupt.take();
       device->messageAddress = response.results().getAddress();
       device->messageData = response.results().getData();
 
@@ -870,7 +868,7 @@ public:
                            devicePointer->transport->deviceId(),
                            devicePointer->transport->vendorId(), description.getInterruptNumber());
 
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
 
     context.reply();
     co_return;

@@ -417,7 +417,7 @@ base::rpc::Handled DisplayService::frame(FrameContext context) {
   auto pages =
       frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
                        PagesetRights::kDuplicate | PagesetRights::kObserve);
-  context.handles.pages = pages.release();
+  context.handles.pages = std::move(pages);
   context.results().setSize(frameSize_);
   context.reply();
   co_return;
@@ -473,7 +473,7 @@ base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
   server->start();
   (void)pair.first.release();
   accelerators_.push_back(std::move(server));
-  context.handles.gpu = pair.second.release();
+  context.handles.gpu = std::move(pair.second);
   context.reply();
   co_return;
 }

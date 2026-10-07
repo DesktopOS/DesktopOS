@@ -59,7 +59,7 @@ desktop::base::Task view(desktop::base::Executor &executor, bool watch, int &res
   {
     auto opened = co_await desktop::base::openService(executor, "logger");
     if (opened.ok()) {
-      found = opened.handles.service;
+      found = opened.handles.service.release();
     } else {
       fprintf(stderr, "logview: opening Logger failed (%ld).\n",
               static_cast<long>(opened.status()));

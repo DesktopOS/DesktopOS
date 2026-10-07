@@ -10,13 +10,14 @@
 
 namespace desktop::base::rpc {
 
-// A parameter handle field of a generated request or of a service's call context. `Owner` is the
-// kind's owning wrapper, such as base::Channel, so whatever holds the field closes the handle
-// unless it is sent or taken out first.
+// A handle field of a generated request, response or service call context. `Owner` is the kind's
+// owning wrapper, such as base::Channel, so whatever holds the field closes the handle unless it is
+// sent or taken out first.
 //
-// The generated send() releases the fields once the channel write has transferred them, and leaves
-// them owned when the write fails. Received fields are owned from the moment they are claimed, so a
-// handler that ignores one closes it.
+// The generated send() and reply() release the fields once the channel write has transferred them,
+// and leave them owned when the write fails. Received fields, a handler's parameters and a
+// response's results, are owned from the moment they are claimed, so code that ignores one closes
+// it.
 //
 // It holds the owner rather than deriving from it, so the field converts to nothing: code using it
 // says whether it borrows the handle (handle()) or takes it (take(), or release() for a bare

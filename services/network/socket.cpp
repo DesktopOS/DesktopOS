@@ -702,14 +702,10 @@ base::rpc::Handled Socket::accept(AcceptContext context) {
   auto &handed = socket->handed();
   context.results().setSize(handed.size);
   setEndpoint(context.results().initRemote(), socket->remoteAddress(), socket->remotePort());
-  context.handles.socket = handed.channel.handle();
-  context.handles.pages = handed.pages.handle();
-  context.handles.event = handed.event.handle();
-  if (context.reply() == SystemCallError::kSuccess) {
-    (void)handed.channel.release();
-    (void)handed.pages.release();
-    (void)handed.event.release();
-  }
+  context.handles.socket = std::move(handed.channel);
+  context.handles.pages = std::move(handed.pages);
+  context.handles.event = std::move(handed.event);
+  context.reply();
 }
 
 base::rpc::Handled Socket::shutdown(ShutdownContext context) {

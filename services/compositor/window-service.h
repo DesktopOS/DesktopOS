@@ -328,7 +328,7 @@ public:
       context.fail(error);
       co_return;
     }
-    context.handles.window = channel;
+    context.handles.window = desktop::base::Channel(channel);
     context.results().setX(x);
     context.results().setY(y);
     context.results().setWidth(width);
@@ -426,7 +426,7 @@ public:
       co_return;
     }
 
-    context.handles.window = channel;
+    context.handles.window = desktop::base::Channel(channel);
     context.reply();
     co_return;
   }
@@ -490,7 +490,7 @@ public:
     context.results().setBuffer(buffer.identifier);
     context.results().setSize(buffer.memory.size);
     context.results().setStride(buffer.memory.stride);
-    context.handles.pages = copy;
+    context.handles.pages = desktop::base::Pageset(copy);
     storage_.push_back(std::move(buffer));
 
     context.reply();

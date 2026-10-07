@@ -280,7 +280,7 @@ private:
       invalidate();
       co_return;
     }
-    base::Channel channel{base::ChannelRef(opened.handles.service)};
+    base::Channel channel = opened.handles.service.take();
     base::rpc::Client transport(executor_, channel.handle(), rpc::Loader::kInterfaceId);
     rpc::Loader::Client loader(transport);
     transport.start();
@@ -299,7 +299,7 @@ private:
     auto launched = co_await request.send();
     transport.stop();
     if (launched.ok()) {
-      base::Process child{base::ProcessRef(launched.handles.process)};
+      base::Process child = launched.handles.process.take();
       status_.clear();
     } else {
       status_ = "Could not launch " + name;
@@ -394,7 +394,7 @@ private:
       co_return nullptr;
     }
 
-    powerChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    powerChannel_ = opened.handles.service.take();
     powerTransport_ = std::make_unique<base::rpc::Client>(executor_, powerChannel_.handle(),
                                                           rpc::Power::kInterfaceId);
     powerClient_ = std::make_unique<rpc::Power::Client>(*powerTransport_);
@@ -508,7 +508,7 @@ private:
       co_return false;
     }
 
-    compositorChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    compositorChannel_ = opened.handles.service.take();
     compositorTransport_ = std::make_unique<base::rpc::Client>(
         executor_, compositorChannel_.handle(), rpc::Compositor::kInterfaceId);
     compositorClient_ = std::make_unique<rpc::Compositor::Client>(*compositorTransport_);
@@ -593,7 +593,7 @@ private:
     if (!opened.ok() || !running_) {
       co_return;
     }
-    audioChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    audioChannel_ = opened.handles.service.take();
     audioTransport_ = std::make_unique<base::rpc::Client>(executor_, audioChannel_.handle(),
                                                           rpc::Audio::kInterfaceId);
     audioClient_ = std::make_unique<rpc::Audio::Client>(*audioTransport_);
@@ -779,7 +779,7 @@ private:
     if (!opened.ok() || !running_) {
       co_return;
     }
-    wirelessChannel_ = base::Channel{base::ChannelRef(opened.handles.service)};
+    wirelessChannel_ = opened.handles.service.take();
     wirelessTransport_ = std::make_unique<base::rpc::Client>(executor_, wirelessChannel_.handle(),
                                                              rpc::WirelessNetworks::kInterfaceId);
     wirelessClient_ = std::make_unique<rpc::WirelessNetworks::Client>(*wirelessTransport_);

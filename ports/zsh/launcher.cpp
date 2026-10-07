@@ -175,7 +175,7 @@ public:
 
   // Both endpoints watch one state: the reader asks about readable and the writer about writable.
   base::rpc::Handled readinessEvent(ReadinessEventContext context) override {
-    context.handles.event = readiness_.subscribe();
+    context.handles.event = base::Event(readiness_.subscribe());
     context.reply();
     co_return;
   }
@@ -338,7 +338,7 @@ public:
       (void)files->readinessEvent(descriptor_, &event);
     }
 
-    context.handles.event = event;
+    context.handles.event = base::Event(event);
     context.reply();
     co_return;
   }
@@ -383,7 +383,7 @@ public:
       co_return;
     }
 
-    auto loaderHandle = opened.handles.service;
+    auto loaderHandle = opened.handles.service.release();
     base::rpc::Client loaderTransport(executor_, loaderHandle, rpc::Loader::kInterfaceId);
     rpc::Loader::Client loader(loaderTransport);
     loaderTransport.start();
@@ -464,7 +464,7 @@ public:
         break;
       }
 
-      children_[index] = base::Process(base::ProcessRef(launched.handles.process));
+      children_[index] = launched.handles.process.take();
       ++running_;
       executor_.spawn(wait(index));
 

@@ -658,11 +658,9 @@ public:
     }
     device_.owner = this;
     device_.prepared = device_.accepting = true;
-    context.handles.pages = shared.handle();
+    context.handles.pages = std::move(shared);
     context.results().setSize(kPayloadSize);
-    if (context.reply() == SystemCallError::kSuccess)
-      shared.release();
-    else
+    if (context.reply() != SystemCallError::kSuccess)
       co_await stopDevice();
     co_return;
   }
@@ -934,7 +932,7 @@ public:
           require(response.results().getSize() >= 0x400, "HDA register BAR is too small");
         auto offset = response.results().getOffset();
         auto length = (offset + response.results().getSize() + kPageSize - 1) & ~(kPageSize - 1);
-        bound->regions.emplace_back(base::PagesetRef(response.handles.pages));
+        bound->regions.emplace_back(response.handles.pages.take());
         bound->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, length));
         bound->bars[bar] = reinterpret_cast<volatile uint8_t *>(bound->regionMappings.back().map(
                                bound->regions.back(), length, MemoryPermissions::kReadWrite,
@@ -944,7 +942,7 @@ public:
       bound->mmio = bound->bars[0];
       auto response = co_await manager.messageInterruptRequest().send();
       require(response.ok(), "HDA MSI interrupt allocation failed");
-      bound->interrupt = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+      bound->interrupt = response.handles.interrupt.take();
       const char *reason = nullptr;
       if (!bound->pci.programOneVector(bound->bars, response.results().getAddress(),
                                        response.results().getData(), reason))
@@ -972,7 +970,7 @@ public:
     executor_.spawn(watchJack(*bound));
     base::logInfo("Took %s: HDA codec %#x, output stream %u, stereo S16 at 48000 Hz.",
                   bound->name.c_str(), bound->codecId, bound->streamIndex);
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
     co_return;
   }

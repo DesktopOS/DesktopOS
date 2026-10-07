@@ -191,7 +191,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
     co_return;
   }
 
-  desktop::base::Channel devicesChannel{desktop::base::ChannelRef(devices.handles.service)};
+  desktop::base::Channel devicesChannel = devices.handles.service.take();
   desktop::base::rpc::Client devicesTransport(gpu.executor, devicesChannel.handle(),
                                               desktop::rpc::DeviceRegistry::kInterfaceId);
   desktop::rpc::DeviceRegistry::Client deviceRegistry(devicesTransport);
@@ -209,10 +209,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
       auto openGpuDevice = deviceRegistry.openRequest();
       openGpuDevice.setName(name.c_str());
       auto device = co_await openGpuDevice.send();
-      if (device.ok() &&
-          (co_await adopt(gpu,
-                          desktop::base::Channel(desktop::base::ChannelRef(device.handles.device)),
-                          protocol))) {
+      if (device.ok() && (co_await adopt(gpu, device.handles.device.take(), protocol))) {
         okay = true;
         break;
       }
@@ -224,7 +221,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
     openDisplay.setName("display/0");
     auto display = co_await openDisplay.send();
     if (display.ok()) {
-      desktop::base::Channel displayChannel{desktop::base::ChannelRef(display.handles.device)};
+      desktop::base::Channel displayChannel = display.handles.device.take();
       desktop::base::rpc::Client displayTransport(gpu.executor, displayChannel.handle(),
                                                   desktop::rpc::Display::kInterfaceId);
       desktop::rpc::Display::Client displayClient(displayTransport);
@@ -233,9 +230,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
       auto accelerated = co_await displayClient.acceleratorRequest().send();
       displayTransport.stop();
       if (accelerated.ok()) {
-        okay = co_await adopt(
-            gpu, desktop::base::Channel(desktop::base::ChannelRef(accelerated.handles.gpu)),
-            protocol);
+        okay = co_await adopt(gpu, accelerated.handles.gpu.take(), protocol);
       }
       if (okay && mode.ok()) {
         gpu.displayWidth = mode.results().getWidth();
@@ -259,8 +254,8 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
     context->gpu = &gpu;
     try {
       constexpr size_t kPage = 0x1000;
-      context->progressPages =
-          desktop::base::Pageset{desktop::base::PagesetRef(created.handles.progress, kPage)};
+      context->progressPages = desktop::base::Pageset{
+          desktop::base::PagesetRef(created.handles.progress.release(), kPage)};
       context->progressMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPage);
       context->progress = reinterpret_cast<desktop_gpu_progress *>(context->progressMapping.map(
           context->progressPages, kPage, desktop::MemoryPermissions::kRead,
@@ -271,8 +266,7 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
       done.signal();
       co_return;
     }
-    context->channel = std::make_unique<desktop::base::Channel>(
-        desktop::base::ChannelRef(created.handles.context));
+    context->channel = std::make_unique<desktop::base::Channel>(created.handles.context.take());
     context->transport = std::make_unique<desktop::base::rpc::Client>(
         gpu.executor, context->channel->handle(), desktop::rpc::GpuContext::kInterfaceId);
     context->client = std::make_unique<desktop::rpc::GpuContext::Client>(*context->transport);
@@ -362,7 +356,7 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
     co_return;
   }
 
-  result = co_await adoptResource(*context.gpu, created.handles.resource);
+  result = co_await adoptResource(*context.gpu, created.handles.resource.release());
   if (result) {
     result->context = &context;
   }
@@ -382,7 +376,7 @@ desktop::base::Task shareResource(desktop_gpu_resource &resource, desktop::Chann
                                   Completion &done) {
   auto answer = co_await resource.client->shareRequest().send();
   if (answer.ok()) {
-    shared = answer.handles.resource;
+    shared = answer.handles.resource.release();
   } else if (answer.status() != desktop::SystemCallError::kNoCall) {
     desktop::base::logWarning("Sharing a GPU blob failed with %ld.",
                               static_cast<long>(answer.status()));
@@ -405,8 +399,8 @@ desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested,
   auto mapped = co_await resource.client->mapRequest().send();
   if (mapped.ok() && mapped.results().getSize() == resource.size) {
     try {
-      resource.pages =
-          desktop::base::Pageset{desktop::base::PagesetRef(mapped.handles.pages, resource.size)};
+      resource.pages = desktop::base::Pageset{
+          desktop::base::PagesetRef(mapped.handles.pages.release(), resource.size)};
       resource.mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, resource.size,
                                                       reinterpret_cast<uintptr_t>(requested));
       resource.address = reinterpret_cast<void *>(resource.mapping.map(
@@ -434,7 +428,7 @@ desktop::base::Task resourcePages(desktop_gpu_resource &resource, uint64_t &page
   auto mapped = co_await resource.client->mapRequest().send();
   okay = mapped.ok();
   if (okay) {
-    pages = static_cast<uint64_t>(mapped.handles.pages);
+    pages = static_cast<uint64_t>(mapped.handles.pages.release());
     size = mapped.results().getSize();
     cache = mapped.results().getCache();
   } else {

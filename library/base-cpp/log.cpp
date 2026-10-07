@@ -139,7 +139,7 @@ private:
   static base::Task open(base::Executor &executor, ChannelHandle &found) {
     auto opened = co_await base::openService(executor, "logger");
     if (opened.ok()) {
-      found = opened.handles.service;
+      found = opened.handles.service.release();
     }
 
     executor.stop();

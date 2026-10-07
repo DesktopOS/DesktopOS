@@ -386,7 +386,7 @@ private:
         sending_ = false;
         co_return;
       }
-      channel_ = desktop::base::Channel{desktop::base::ChannelRef(opened.handles.service)};
+      channel_ = opened.handles.service.take();
       transport_ = std::make_unique<desktop::base::rpc::Client>(executor_, channel_.handle(),
                                                                 desktop::rpc::Audio::kInterfaceId);
       client_ = std::make_unique<desktop::rpc::Audio::Client>(*transport_);
@@ -2317,7 +2317,7 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
 
     auto frame = co_await display.frameRequest().send();
     if (frame.ok()) {
-      pages = frame.handles.pages;
+      pages = frame.handles.pages.release();
       size = frame.results().getSize();
     }
   }
@@ -3153,7 +3153,7 @@ public:
       co_return;
     }
 
-    context.handles.window = window;
+    context.handles.window = desktop::base::Channel(window);
     context.reply();
     co_return;
   }
@@ -3340,7 +3340,7 @@ private:
 desktop::base::Task openDevices(desktop::base::Executor &executor, desktop::ChannelHandle &found) {
   auto opened = co_await desktop::base::openService(executor, "devices");
   if (opened.ok()) {
-    found = opened.handles.service;
+    found = opened.handles.service.release();
   }
 
   executor.stop();
@@ -3353,7 +3353,7 @@ desktop::base::Task attachDevice(desktop::base::Executor &executor,
   request.setName(name);
   auto opened = co_await request.send();
   if (opened.ok()) {
-    found = opened.handles.device;
+    found = opened.handles.device.release();
   }
   executor.stop();
 }
@@ -3652,19 +3652,19 @@ private:
     auto attached = std::make_unique<Attached>();
     if (deviceClass == "pointer") {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.device, desktop::rpc::Pointer::kInterfaceId);
+          executor_, opened.handles.device.release(), desktop::rpc::Pointer::kInterfaceId);
       attached->pointer = std::make_unique<desktop::rpc::Pointer::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readPointer(name, *attached->pointer, screen_, settings_));
     } else if (deviceClass == "touchpad") {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.device, desktop::rpc::Touchpad::kInterfaceId);
+          executor_, opened.handles.device.release(), desktop::rpc::Touchpad::kInterfaceId);
       attached->touchpad = std::make_unique<desktop::rpc::Touchpad::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readTouchpad(name, *attached->touchpad, executor_, screen_, settings_));
     } else {
       attached->transport = std::make_unique<desktop::base::rpc::Client>(
-          executor_, opened.handles.device, desktop::rpc::Keyboard::kInterfaceId);
+          executor_, opened.handles.device.release(), desktop::rpc::Keyboard::kInterfaceId);
       attached->keyboard = std::make_unique<desktop::rpc::Keyboard::Client>(*attached->transport);
       attached->transport->start();
       executor_.spawn(readKeyboard(name, *attached->keyboard, screen_));

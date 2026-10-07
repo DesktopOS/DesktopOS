@@ -350,8 +350,8 @@ public:
       co_return;
     }
 
-    devicesTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
-                                                            rpc::DeviceRegistry::kInterfaceId);
+    devicesTransport_ = std::make_unique<base::rpc::Client>(
+        executor_, opened.handles.service.release(), rpc::DeviceRegistry::kInterfaceId);
     devices_ = std::make_unique<rpc::DeviceRegistry::Client>(*devicesTransport_);
     devicesTransport_->start();
 
@@ -410,7 +410,7 @@ public:
 
     auto access = std::make_shared<Access>();
     named->opened.push_back(access);
-    context.handles.volume = serve(*named, std::move(access), nullptr);
+    context.handles.volume = base::Channel(serve(*named, std::move(access), nullptr));
     context.reply();
     co_return;
   }
@@ -455,7 +455,7 @@ public:
     membershipChanged();
     desktop::base::logInfo("%s was claimed.", named->name.c_str());
 
-    context.handles.volume = serve(*named, named->claimed, named);
+    context.handles.volume = base::Channel(serve(*named, named->claimed, named));
     context.reply();
     co_return;
   }
@@ -583,7 +583,7 @@ private:
 
     auto disk = std::make_unique<Disk>();
     disk->name = name;
-    disk->channel = base::Channel(base::ChannelRef(device.handles.device));
+    disk->channel = device.handles.device.take();
     disk->transport = std::make_unique<base::rpc::Client>(executor_, disk->channel.handle(),
                                                           rpc::Block::kInterfaceId);
     disk->block = std::make_unique<rpc::Block::Client>(*disk->transport);

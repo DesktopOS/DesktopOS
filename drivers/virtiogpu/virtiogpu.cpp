@@ -1013,7 +1013,7 @@ public:
           desktop::PagesetRights::kDuplicate | desktop::PagesetRights::kTransfer |
           desktop::PagesetRights::kObserve | desktop::PagesetRights::kRead |
           desktop::PagesetRights::kWrite);
-      context.handles.pages = shared.release();
+      context.handles.pages = std::move(shared);
       context.results().setSize(size_);
       context.results().setCache(static_cast<uint32_t>(cache_));
       context.reply();
@@ -1292,7 +1292,7 @@ public:
     (void)pair.first.release();
     resources_.push_back({std::move(resource), std::move(server)});
 
-    context.handles.resource = pair.second.release();
+    context.handles.resource = std::move(pair.second);
     context.reply();
     co_return;
   }
@@ -1515,8 +1515,8 @@ public:
     (void)pair.first.release();
     contexts_.push_back({std::move(service), std::move(server)});
 
-    context.handles.context = pair.second.release();
-    context.handles.progress = shared;
+    context.handles.context = std::move(pair.second);
+    context.handles.progress = desktop::base::Pageset(shared);
     context.reply();
     co_return;
   }
@@ -1605,7 +1605,7 @@ public:
       co_return;
     }
 
-    context.handles.pages = copy;
+    context.handles.pages = desktop::base::Pageset(copy);
     context.results().setSize(kFrameSize);
     context.reply();
     co_return;
@@ -1696,7 +1696,7 @@ public:
     (void)pair.first.release();
     gpuCallers_.push_back({std::move(service), std::move(server)});
 
-    context.handles.gpu = pair.second.release();
+    context.handles.gpu = std::move(pair.second);
     context.reply();
     co_return;
   }
@@ -1918,7 +1918,8 @@ public:
           auto extent = offset + static_cast<size_t>(response.results().getSize());
           auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
 
-          device->regions.emplace_back(desktop::base::PagesetRef(response.handles.pages, rounded));
+          device->regions.emplace_back(
+              desktop::base::PagesetRef(response.handles.pages.release(), rounded));
           device->regionMappings.push_back(
               desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded));
 
@@ -1953,8 +1954,7 @@ public:
         co_return;
       }
 
-      device->interrupt =
-          desktop::base::Interrupt{desktop::base::InterruptRef(response.handles.interrupt)};
+      device->interrupt = response.handles.interrupt.take();
       device->messageAddress = response.results().getAddress();
       device->messageData = response.results().getData();
 
@@ -2029,7 +2029,7 @@ public:
                              static_cast<unsigned long long>(running.apertureSize / (1024 * 1024)));
     }
 
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
     co_return;
   }

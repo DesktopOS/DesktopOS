@@ -135,7 +135,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       auto file = co_await request.send();
       if (file.ok()) {
         opened.status = SystemCallError::kSuccess;
-        opened.file = file.handles.file;
+        opened.file = file.handles.file.release();
         if (auto changed = file.results().getDevice()) {
           opened.device = changed;
         }
@@ -148,7 +148,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       auto directory = co_await directoryRequest.send();
       if (directory.ok()) {
         opened.status = SystemCallError::kSuccess;
-        opened.directory = directory.handles.directory;
+        opened.directory = directory.handles.directory.release();
         if (auto changed = directory.results().getDevice()) {
           opened.device = changed;
         }
@@ -225,13 +225,13 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       opened.device = changed;
     }
 
-    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory,
+    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.handle(),
                                                          rpc::Directory::kInterfaceId);
     transport->start();
 
     // Kept alive, since `at` refers to it for the rest of the walk.
     walked.push_back(std::move(transport));
-    passed.push_back(step.handles.directory);
+    passed.push_back(step.handles.directory.release());
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
     at = clients.back().get();
     ++index;
@@ -319,16 +319,16 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
     // they do get clients.
     if (index + 1 == names.size()) {
       parent.status = SystemCallError::kSuccess;
-      parent.directory = step.handles.directory;
+      parent.directory = step.handles.directory.release();
       break;
     }
 
-    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory,
+    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.handle(),
                                                          rpc::Directory::kInterfaceId);
     transport->start();
 
     walked.push_back(std::move(transport));
-    passed.push_back(step.handles.directory);
+    passed.push_back(step.handles.directory.release());
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
     at = clients.back().get();
     ++index;

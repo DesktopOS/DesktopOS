@@ -98,7 +98,7 @@ public:
     auto size = static_cast<size_t>(results.getSize());
     stride_ = results.getStride();
     try {
-      pages_ = base::Pageset(base::PagesetRef(opened.handles.pages, size));
+      pages_ = base::Pageset(base::PagesetRef(opened.handles.pages.release(), size));
       mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
       pool_ =
           reinterpret_cast<uint8_t *>(mapping_.map(pages_, size, MemoryPermissions::kReadWrite,
@@ -287,7 +287,7 @@ public:
     auto &mac = station_->address;
     base::logInfo("Took %s: a simulated station, address %02x:%02x:%02x:%02x:%02x:%02x.",
                   name.c_str(), mac[0], mac[1], mac[2], mac[3], mac[4], mac[5]);
-    context.handles.provider = provider.release();
+    context.handles.provider = std::move(provider);
     context.reply();
   }
 
@@ -434,7 +434,7 @@ private:
     if (!opened.ok()) {
       co_return base::Channel{};
     }
-    base::Channel registryChannel{base::ChannelRef(opened.handles.service)};
+    base::Channel registryChannel = opened.handles.service.take();
     base::rpc::Client registryTransport(executor_, registryChannel.handle(),
                                         rpc::DeviceRegistry::kInterfaceId);
     rpc::DeviceRegistry::Client registry(registryTransport);
@@ -452,7 +452,7 @@ private:
         if (!device.ok()) {
           continue;
         }
-        base::Channel channel{base::ChannelRef(device.handles.device)};
+        base::Channel channel = device.handles.device.take();
         base::rpc::Client transport(executor_, channel.handle(), rpc::Ethernet::kInterfaceId);
         rpc::Ethernet::Client ethernet(transport);
         transport.start();

@@ -689,7 +689,7 @@ public:
                   static_cast<unsigned long long>(device->blockCount), device->blockSize,
                   device->readOnly ? ", read only" : "",
                   device->maxLun ? ", additional LUNs deferred" : "");
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

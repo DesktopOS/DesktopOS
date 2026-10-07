@@ -612,7 +612,7 @@ public:
 
     base::logInfo("Took %s: the PS/2 %s, interrupt %u.", name.c_str(),
                   controller ? "controller" : "auxiliary port", description.getInterruptNumber());
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
 
     // After the reply, since the manager is inside this call and cannot accept a publish until it

@@ -616,7 +616,7 @@ public:
     providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
         executor_, provider_.handle(), callers_);
     providerServer_->start();
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
 
     // Replied before enumerating, as every bus does: the manager is inside this bind call and
     // cannot accept published devices until it returns.

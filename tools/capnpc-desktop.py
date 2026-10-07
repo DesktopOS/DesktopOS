@@ -268,31 +268,26 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
     """The struct that moves one method's handles between the payload's markers and the channel's handle array."""
     struct = f"{interface.scope}{interface.name}::{capitalise(method.name)}{which}"
     name = f"{capitalise(method.name)}{which}Handles"
-    owning = which == "Params"
 
     out.append(f"  // The handles {method.name}'s {which.lower()} carry, in the order the schema declares them.")
-    if owning:
-        out.append("  // Each field owns its handle; see base/rpc/carried.h.")
+    out.append("  // Each field owns its handle; see base/rpc/carried.h.")
     out.append(f"  struct {name} {{")
     out.append(f"    static constexpr size_t kCount = {len(handles)};")
     out.append("")
 
     for handle in handles:
-        out.append(f"    {handle.field_type if owning else handle.type} {handle.name};")
+        out.append(f"    {handle.field_type} {handle.name};")
 
     out.append("")
     out.append("    // Writes each field's marker and appends its handles to `handles`, which must have room for")
-    if owning:
-        out.append("    // kCount more. `count` advances by the number appended. The fields keep their handles until")
-        out.append("    // release().")
-    else:
-        out.append("    // kCount more. `count` advances by the number appended.")
+    out.append("    // kCount more. `count` advances by the number appended. The fields keep their handles until")
+    out.append("    // release().")
     out.append(f"    void put({struct}::Builder builder, desktop::Handle *handles, size_t &count) const {{")
 
     for handle in handles:
-        out.append(f"      if ({handle.name}.{'valid' if owning else 'isValid'}()) {{")
+        out.append(f"      if ({handle.name}.valid()) {{")
         out.append(f"        builder.set{capitalise(handle.name)}(::desktop::base::rpc::kHandlePresent);")
-        out.append(f"        handles[count++] = {handle.name}{'.handle()' if owning else ''};")
+        out.append(f"        handles[count++] = {handle.name}.handle();")
         out.append("      } else {")
         out.append(f"        builder.set{capitalise(handle.name)}(::desktop::base::rpc::kHandleAbsent);")
         out.append("      }")
@@ -300,14 +295,13 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
     out.append("    }")
     out.append("")
 
-    if owning:
-        out.append("    // Gives up every field's handle without closing it, once a channel write has transferred")
-        out.append("    // them.")
-        out.append("    void release() {")
-        for handle in handles:
-            out.append(f"      {handle.name}.release();")
-        out.append("    }")
-        out.append("")
+    out.append("    // Gives up every field's handle without closing it, once a channel write has transferred")
+    out.append("    // them.")
+    out.append("    void release() {")
+    for handle in handles:
+        out.append(f"      {handle.name}.release();")
+    out.append("    }")
+    out.append("")
 
     out.append("    // Reads the markers, takes one handle per claim in declaration order, and checks each")
     out.append("    // against the kind the schema declares. Nothing is filled in unless every check passes.")
@@ -341,13 +335,9 @@ def emit_handles(out: list[str], interface: Interface, method: Method, which: st
     out.append("      }")
     out.append("")
 
-    if owning:
-        out.append("      // Owned only now, since the message closes every handle it carried when this fails.")
+    out.append("      // Owned only now, since the message closes every handle it carried when this fails.")
     for handle in handles:
-        if owning:
-            out.append(f"      {handle.name} = {handle.owner}({handle.name}Taken);")
-        else:
-            out.append(f"      {handle.name} = {handle.name}Taken;")
+        out.append(f"      {handle.name} = {handle.owner}({handle.name}Taken);")
 
     out.append("      return HandleError::kValid;")
     out.append("    }")
@@ -400,7 +390,7 @@ def emit_response(out: list[str], interface: Interface, method: Method) -> None:
 
     if method.results:
         out.append("")
-        out.append("    // Already claimed and kind-checked; the caller closes them.")
+        out.append("    // Already claimed and kind-checked. They close with the response unless moved out.")
         out.append(f"    {name}ResultsHandles handles;")
 
     out.append("")
@@ -666,7 +656,8 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
 
     if method.results:
         out.append("")
-        out.append("    // The results to send. Set these rather than the marker fields.")
+        out.append("    // The results to send. Set these rather than the marker fields. A written reply gives the")
+        out.append("    // handles away; after a failed write they are still here, and close with the context.")
         out.append(f"    {name}ResultsHandles handles;")
 
     out.append("")
@@ -681,7 +672,15 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
         out.append("      (void)built;")
 
     out.append("")
-    out.append("      return server_->reply(message_.header(), *response_, carried, count);")
+    out.append("      auto status = server_->reply(message_.header(), *response_, carried, count);")
+
+    if method.results:
+        out.append("      if (status == ::desktop::SystemCallError::kSuccess) {")
+        out.append("        handles.release();")
+        out.append("      }")
+
+    out.append("")
+    out.append("      return status;")
     out.append("    }")
     out.append("")
     out.append("    ::desktop::SystemCallError fail(::desktop::SystemCallError status) {")

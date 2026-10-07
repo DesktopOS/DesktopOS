@@ -28,7 +28,7 @@ namespace {
 base::Task reachService(base::Executor &executor, ChannelHandle &found) {
   auto opened = co_await base::openService(executor, "power");
   if (opened.ok()) {
-    found = opened.handles.service;
+    found = opened.handles.service.release();
   } else {
     base::logError("Could not reach the power service: %ld.", static_cast<long>(opened.status()));
   }

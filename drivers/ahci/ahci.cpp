@@ -263,7 +263,7 @@ public:
     providerServer_ =
         std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), busCallers_);
     providerServer_->start();
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
 
     base::logInfo("Took %s: AHCI %x.%02x, %u port(s), up to %s Gb/s%s.", name_.c_str(),
                   version_ >> 16, (version_ >> 8) & 0xff, static_cast<unsigned>(ports_.size()),
@@ -424,7 +424,7 @@ private:
       auto offset = static_cast<size_t>(response.results().getOffset());
       auto extent = offset + static_cast<size_t>(response.results().getSize());
       auto rounded = alignUp(extent, kPageSize);
-      barPages_.emplace_back(base::PagesetRef(response.handles.pages, rounded));
+      barPages_.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
       barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
       auto mapped =
           barMappings_.back().map(barPages_.back(), rounded, MemoryPermissions::kReadWrite,
@@ -447,7 +447,7 @@ private:
       co_return false;
     }
 
-    interrupt_ = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+    interrupt_ = response.handles.interrupt.take();
     if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
                                reason)) {
       transport.stop();

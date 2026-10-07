@@ -113,7 +113,8 @@ base::Task rawTests(Harness &test) {
     test.executor.stop();
     co_return;
   }
-  base::Pageset pages{base::PagesetRef(acquired.handles.pages, acquired.results().getSize())};
+  base::Pageset pages{
+      base::PagesetRef(acquired.handles.pages.release(), acquired.results().getSize())};
   auto id = acquired.results().getBuffer();
   auto show = [&](uint32_t generation) {
     auto request = test.raw.commitRequest();
@@ -148,7 +149,8 @@ base::Task rawTests(Harness &test) {
     test.executor.stop();
     co_return;
   }
-  base::Pageset secondPages{base::PagesetRef(second.handles.pages, second.results().getSize())};
+  base::Pageset secondPages{
+      base::PagesetRef(second.handles.pages.release(), second.results().getSize())};
   auto original = id;
   id = second.results().getBuffer();
   auto stale = co_await show(0);

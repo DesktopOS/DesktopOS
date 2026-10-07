@@ -476,7 +476,7 @@ public:
     providerServer_ =
         std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), callers_);
     providerServer_->start();
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
     executor_.spawn(bringUp());
     co_return;
@@ -619,7 +619,7 @@ private:
     auto offset = static_cast<size_t>(response.results().getOffset());
     registerSize_ = static_cast<size_t>(response.results().getSize());
     auto rounded = alignUp(offset + registerSize_, kPageSize);
-    registerPages_ = base::Pageset(base::PagesetRef(response.handles.pages, rounded));
+    registerPages_ = base::Pageset(base::PagesetRef(response.handles.pages.release(), rounded));
     registerMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
     auto mapped =
         registerMapping_.map(registerPages_, rounded, MemoryPermissions::kReadWrite,
@@ -989,7 +989,7 @@ private:
       co_return false;
     }
 
-    interrupt_ = base::Interrupt(base::InterruptRef(response.handles.interrupt));
+    interrupt_ = response.handles.interrupt.take();
     pci_.probe(configuration_);
     volatile uint8_t *bars[6] = {};
     bars[kRegisterBar] = registers_;
@@ -1666,7 +1666,7 @@ private:
     auto offset = static_cast<size_t>(response.results().getOffset());
     auto size = static_cast<size_t>(response.results().getSize());
     auto rounded = alignUp(offset + size, kPageSize);
-    doorbellPages_ = base::Pageset(base::PagesetRef(response.handles.pages, rounded));
+    doorbellPages_ = base::Pageset(base::PagesetRef(response.handles.pages.release(), rounded));
     doorbellMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
     doorbells_ = reinterpret_cast<volatile uint8_t *>(doorbellMapping_.map(
                      doorbellPages_, rounded, MemoryPermissions::kReadWrite,

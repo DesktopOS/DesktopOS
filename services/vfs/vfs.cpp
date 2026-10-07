@@ -325,7 +325,7 @@ public:
       co_return ChannelHandle();
     }
 
-    co_return mounted.handles.root;
+    co_return mounted.handles.root.release();
   }
 
   // Builds the tree before anyone can request it.
@@ -646,7 +646,7 @@ public:
       co_return;
     }
 
-    context.handles.root = serve(*root_);
+    context.handles.root = base::Channel(serve(*root_));
     context.results().setDevice(kNamespaceDevice);
     context.reply();
     co_return;
@@ -852,7 +852,7 @@ private:
       co_return ChannelHandle();
     }
 
-    co_return opened.handles.service;
+    co_return opened.handles.service.release();
   }
 
   // Every volume the partition layer found. An empty list cannot contain the configured system
@@ -1155,7 +1155,7 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
   // The one mount point this layer serves itself: /Volumes holds only mount points, so there is no
   // file system to ask.
   if (point->source.empty()) {
-    context.handles.directory = owner_.serve(*owner_.volumes());
+    context.handles.directory = base::Channel(owner_.serve(*owner_.volumes()));
     context.reply();
     co_return;
   }
@@ -1169,7 +1169,7 @@ base::rpc::Handled Mounts::openDirectory(OpenDirectoryContext context) {
     co_return;
   }
 
-  context.handles.directory = root;
+  context.handles.directory = base::Channel(root);
   context.results().setDevice(selected.device);
   context.reply();
   co_return;

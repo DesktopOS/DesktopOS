@@ -419,7 +419,7 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
     // reports. The whole pageset is mapped, not just the file's pages, so a pageset offset is also
     // an offset into this mapping.
     into.pages = desktop::base::Pageset(
-        desktop::base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
+        desktop::base::PagesetRef(placed.handles.pages.release(), static_cast<size_t>(extent)));
     into.reservation =
         desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, static_cast<size_t>(extent));
 
@@ -475,7 +475,7 @@ desktop::base::Async<bool> NamespaceSource::fill(desktop::base::Executor &execut
 
       auto mapped = std::make_unique<MappedImage>();
       mapped->name = name;
-      if (co_await mapImage(executor, opened.handles.file, *mapped)) {
+      if (co_await mapImage(executor, opened.handles.file.release(), *mapped)) {
         files_.push_back(std::move(mapped));
       }
     }
@@ -1104,7 +1104,7 @@ public:
       local_.push_back(std::move(connection));
 
       // Released because the reply moves it to the caller.
-      context.handles.service = pair.second.release();
+      context.handles.service = std::move(pair.second);
       context.reply();
       co_return;
     }
@@ -1116,7 +1116,7 @@ public:
       co_return;
     }
 
-    context.handles.service = service;
+    context.handles.service = desktop::base::Channel(service);
     context.reply();
     co_return;
   }
@@ -1248,7 +1248,7 @@ public:
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root,
+    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root.handle(),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();
@@ -1259,7 +1259,7 @@ public:
 
     rootTransport.stop();
     namespaceTransport.stop();
-    desktop::base::handleClose(rooted.handles.root);
+    desktop::base::handleClose(rooted.handles.root.release());
     desktop::base::handleClose(service);
     co_return session;
   }
@@ -1387,7 +1387,7 @@ public:
     // gets all rights, which it needs to wait for the process and read its exit code.
     try {
       auto copy = session->launched.process.duplicate(desktop::ProcessRights::kAll);
-      context.handles.process = copy.release();
+      context.handles.process = std::move(copy);
     } catch (const std::exception &thrown) {
       context.fail(desktop::base::errorOf(thrown));
       co_return;
@@ -1731,7 +1731,7 @@ private:
       co_return nullptr;
     }
 
-    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root,
+    desktop::base::rpc::Client rootTransport(executor_, rooted.handles.root.handle(),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client root(rootTransport);
     rootTransport.start();
@@ -1751,7 +1751,7 @@ private:
 
     rootTransport.stop();
     namespaceTransport.stop();
-    desktop::base::handleClose(rooted.handles.root);
+    desktop::base::handleClose(rooted.handles.root.release());
     desktop::base::handleClose(service);
     co_return file;
   }
@@ -2006,7 +2006,7 @@ private:
       co_return false;
     }
 
-    desktop::base::Channel rootChannel(rooted.handles.root);
+    desktop::base::Channel rootChannel = rooted.handles.root.take();
     desktop::base::rpc::Client rootTransport(executor_, rootChannel.handle(),
                                              desktop::rpc::Directory::kInterfaceId);
     desktop::rpc::Directory::Client root(rootTransport);

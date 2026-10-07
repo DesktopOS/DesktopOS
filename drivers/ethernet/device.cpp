@@ -133,10 +133,8 @@ public:
     results.setBufferSize(layout.bufferSize);
     results.setReceiveBuffers(layout.receiveBuffers);
     results.setTransmitBuffers(layout.transmitBuffers);
-    context.handles.pages = shared.handle();
-    if (context.reply() == SystemCallError::kSuccess) {
-      shared.release();
-    } else {
+    context.handles.pages = std::move(shared);
+    if (context.reply() != SystemCallError::kSuccess) {
       device_.closeFramePath();
     }
   }
@@ -283,7 +281,7 @@ public:
       co_return;
     }
 
-    context.handles.control = control.release();
+    context.handles.control = std::move(control);
     context.reply();
   }
 

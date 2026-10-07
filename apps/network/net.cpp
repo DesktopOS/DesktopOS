@@ -385,7 +385,7 @@ base::Async<int> wifi(base::Executor &executor, std::vector<std::string> argumen
     fprintf(stderr, "net: no wireless service (%ld).\n", static_cast<long>(opened.status()));
     co_return 1;
   }
-  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::Channel channel = opened.handles.service.take();
   base::rpc::Client transport(executor, channel.handle(), rpc::WirelessNetworks::kInterfaceId);
   rpc::WirelessNetworks::Client wireless(transport);
   transport.start();
@@ -778,7 +778,7 @@ int main(int argc, char *argv[], char *[]) {
       co_return;
     }
 
-    base::Channel channel{base::ChannelRef(opened.handles.service)};
+    base::Channel channel = opened.handles.service.take();
     base::rpc::Client transport(executor, channel.handle(), rpc::Network::kInterfaceId);
     rpc::Network::Client network(transport);
     transport.start();

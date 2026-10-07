@@ -485,7 +485,7 @@ public:
       base::logInfo("Took %s: USB pointer %04x:%04x, relative.", name.c_str(),
                     device->interface.vendor(), device->interface.product());
     }
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

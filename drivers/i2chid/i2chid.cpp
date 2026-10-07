@@ -316,7 +316,7 @@ private:
       co_return false;
     }
 
-    events_ = base::Channel(base::ChannelRef(claimed.handles.events));
+    events_ = claimed.handles.events.take();
     co_return true;
   }
 
@@ -669,7 +669,7 @@ public:
     provider->start();
     providers_.push_back(std::move(provider));
     channels_.push_back(std::move(pair.first));
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
 
     devices_.push_back(

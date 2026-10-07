@@ -147,7 +147,7 @@ base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint
     co_return false;
   }
 
-  base::Pageset pages{base::PagesetRef(opened.handles.pages)};
+  base::Pageset pages = opened.handles.pages.take();
   auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
   auto *pool = reinterpret_cast<uint8_t *>(
       mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
@@ -271,7 +271,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
   for (unsigned attempt = 0; attempt < 100; ++attempt) {
     auto free = co_await one.openRequest().send();
     if (free.ok()) {
-      base::Pageset pages{base::PagesetRef(free.handles.pages)};
+      base::Pageset pages = free.handles.pages.take();
       test.check((co_await one.closeRequest().send()).ok(), "close of a free frame path failed");
       break;
     }
@@ -287,7 +287,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
   auto opened = co_await one.openRequest().send();
   test.check(opened.ok(), "first open failed");
   if (opened.ok()) {
-    base::Pageset pages{base::PagesetRef(opened.handles.pages)};
+    base::Pageset pages = opened.handles.pages.take();
     test.check((co_await two.openRequest().send()).status() == SystemCallError::kNotReady,
                "second owner accepted");
     test.check((co_await one.closeRequest().send()).ok(), "close failed");
@@ -300,7 +300,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
   auto held = co_await two.openRequest().send();
   test.check(held.ok(), "reopen after close failed");
   if (held.ok()) {
-    base::Pageset pages{base::PagesetRef(held.handles.pages)};
+    base::Pageset pages = held.handles.pages.take();
     secondTransport->stop();
     secondTransport.reset();
     second = {};
@@ -310,7 +310,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
       auto reopened = co_await one.openRequest().send();
       status = reopened.status();
       if (reopened.ok()) {
-        base::Pageset reopenedPages{base::PagesetRef(reopened.handles.pages)};
+        base::Pageset reopenedPages = reopened.handles.pages.take();
         test.check((co_await one.closeRequest().send()).ok(), "close after reopen failed");
         break;
       }
@@ -335,7 +335,7 @@ base::Task exercise(Test &test) {
     co_return;
   }
 
-  base::Channel registryChannel{base::ChannelRef(registryOpened.handles.service)};
+  base::Channel registryChannel = registryOpened.handles.service.take();
   base::rpc::Client registryTransport(test.executor, registryChannel.handle(),
                                       rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client devices(registryTransport);
@@ -363,7 +363,7 @@ base::Task exercise(Test &test) {
     if (!opened.ok()) {
       continue;
     }
-    base::Channel channel{base::ChannelRef(opened.handles.device)};
+    base::Channel channel = opened.handles.device.take();
     base::rpc::Client transport(test.executor, channel.handle(), rpc::Ethernet::kInterfaceId);
     rpc::Ethernet::Client ethernet(transport);
     transport.start();
@@ -397,7 +397,7 @@ base::Task exercise(Test &test) {
     if (!opened.ok()) {
       co_return base::Channel{};
     }
-    co_return base::Channel{base::ChannelRef(opened.handles.device)};
+    co_return opened.handles.device.take();
   };
 
   auto first = co_await connect();
@@ -452,7 +452,7 @@ base::Task exercise(Test &test) {
     if (!networkOpened.ok()) {
       test.check(false, "network service did not open");
     } else {
-      base::Channel networkChannel{base::ChannelRef(networkOpened.handles.service)};
+      base::Channel networkChannel = networkOpened.handles.service.take();
       base::rpc::Client networkTransport(test.executor, networkChannel.handle(),
                                          rpc::Network::kInterfaceId);
       rpc::Network::Client network(networkTransport);
@@ -513,7 +513,7 @@ base::Task exerciseService(Test &test) {
     co_return;
   }
 
-  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::Channel channel = opened.handles.service.take();
   base::rpc::Client transport(test.executor, channel.handle(), rpc::Network::kInterfaceId);
   rpc::Network::Client network(transport);
   transport.start();

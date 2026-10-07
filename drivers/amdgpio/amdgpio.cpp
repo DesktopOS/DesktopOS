@@ -273,7 +273,7 @@ public:
     base::logInfo("GPIO pin %u is an interrupt, %s, active %s.", pin,
                   context.params().getLevel() ? "level-triggered" : "edge-triggered",
                   context.params().getActiveLow() ? "low" : "high");
-    context.handles.events = pair.second.release();
+    context.handles.events = std::move(pair.second);
     context.reply();
     co_return;
   }
@@ -345,7 +345,7 @@ public:
     base::logInfo("Took %s: AMD GPIO controller, interrupt %u.", name.c_str(),
                   description.getInterruptNumber());
     held_.push_back(std::move(held));
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     context.reply();
     co_return;
   }

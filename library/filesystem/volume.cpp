@@ -281,7 +281,8 @@ public:
       co_return;
     }
 
-    context.handles.file = volume_.serveFile(volume_.openFile(directory_.inode, *entry));
+    context.handles.file =
+        base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, *entry)));
     context.reply();
     co_return;
   }
@@ -321,7 +322,8 @@ public:
     // A directory returns no handle; the caller then uses openDirectory. A call returning either
     // interface could not be typed.
     if (!directory) {
-      context.handles.file = volume_.serveFile(volume_.openFile(directory_.inode, made));
+      context.handles.file =
+          base::Channel(volume_.serveFile(volume_.openFile(directory_.inode, made)));
     }
 
     context.reply();
@@ -586,7 +588,7 @@ public:
       co_return;
     }
 
-    context.handles.directory = volume_.serveDirectory(*opened);
+    context.handles.directory = base::Channel(volume_.serveDirectory(*opened));
     context.reply();
     co_return;
   }
@@ -697,8 +699,7 @@ public:
 
     auto shared = file.pages.duplicate(rights);
 
-    context.handles.pages = shared.handle();
-    shared.release();
+    context.handles.pages = std::move(shared);
 
     context.results().setOffset(0);
     context.results().setSize(file.size);

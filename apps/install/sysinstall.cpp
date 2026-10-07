@@ -242,7 +242,7 @@ private:
               static_cast<long>(opened.status()));
       co_return desktop::base::Channel();
     }
-    co_return desktop::base::Channel(desktop::base::ChannelRef(opened.handles.service));
+    co_return opened.handles.service.take();
   }
 
   desktop::base::Executor &executor_;
@@ -264,8 +264,8 @@ struct Disk {
   std::unique_ptr<desktop::rpc::Block::Client> block;
   uint32_t blockSize = 0;
 
-  Disk(desktop::base::Executor &executor, desktop::ChannelHandle handle, uint32_t size)
-      : channel(desktop::base::ChannelRef(handle)), blockSize(size) {
+  Disk(desktop::base::Executor &executor, desktop::base::Channel handle, uint32_t size)
+      : channel(std::move(handle)), blockSize(size) {
     transport = std::make_unique<desktop::base::rpc::Client>(executor, channel.handle(),
                                                              desktop::rpc::Block::kInterfaceId);
     block = std::make_unique<desktop::rpc::Block::Client>(*transport);
@@ -646,7 +646,7 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
             static_cast<long>(opened.status()));
     co_return false;
   }
-  Disk from(executor, opened.handles.volume, source->blockSize);
+  Disk from(executor, opened.handles.volume.take(), source->blockSize);
 
   auto claimRequest = services.volumes().claimRequest();
   claimRequest.setName(plan.slot->name.c_str());
@@ -656,7 +656,7 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
             static_cast<long>(claimed.status()));
     co_return false;
   }
-  Disk to(executor, claimed.handles.volume, plan.slot->blockSize);
+  Disk to(executor, claimed.handles.volume.take(), plan.slot->blockSize);
 
   Buffer reading;
   Buffer checking;

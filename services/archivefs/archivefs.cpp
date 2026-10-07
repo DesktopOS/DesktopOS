@@ -207,8 +207,7 @@ base::rpc::Handled ArchiveFile::map(MapContext context) {
   auto shared = mapping.pageset.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                           PagesetRights::kRead | PagesetRights::kExecute);
 
-  context.handles.pages = shared.handle();
-  shared.release();
+  context.handles.pages = std::move(shared);
 
   context.results().setOffset(static_cast<uint64_t>(at));
   context.results().setSize(file_.size);
@@ -239,7 +238,7 @@ base::rpc::Handled ArchiveDirectory::open(OpenContext context) {
     co_return;
   }
 
-  context.handles.file = volume_.serveFile(volume_.tree().file(entry->index));
+  context.handles.file = base::Channel(volume_.serveFile(volume_.tree().file(entry->index)));
   context.reply();
   co_return;
 }
@@ -252,7 +251,7 @@ base::rpc::Handled ArchiveDirectory::openDirectory(OpenDirectoryContext context)
     co_return;
   }
 
-  context.handles.directory = volume_.serveDirectory(entry->index);
+  context.handles.directory = base::Channel(volume_.serveDirectory(entry->index));
   context.reply();
   co_return;
 }
@@ -305,7 +304,7 @@ public:
       co_return;
     }
 
-    context.handles.root = archive_->serveDirectory(archive::Tree::kRoot);
+    context.handles.root = base::Channel(archive_->serveDirectory(archive::Tree::kRoot));
     context.results().setLabel(kArchiveLabel);
     context.results().setIdentifier("archive");
     context.results().setFormat("archive");

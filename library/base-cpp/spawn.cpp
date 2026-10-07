@@ -116,7 +116,7 @@ public:
       (void)files->readinessEvent(descriptor_, &event);
     }
 
-    context.handles.event = event;
+    context.handles.event = base::Event(event);
     context.reply();
     co_return;
   }
@@ -187,7 +187,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     co_return;
   }
 
-  base::rpc::Client loaderTransport(executor, opened.handles.service,
+  base::rpc::Client loaderTransport(executor, opened.handles.service.release(),
                                     ::desktop::rpc::Loader::kInterfaceId);
   ::desktop::rpc::Loader::Client loader(loaderTransport);
   loaderTransport.start();
@@ -219,7 +219,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     co_return;
   }
 
-  process = launched.handles.process;
+  process = launched.handles.process.release();
   error = 0;
   executor.stop();
 }

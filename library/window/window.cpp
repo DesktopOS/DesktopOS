@@ -112,7 +112,7 @@ base::Async<bool> Window::open(const char *title, Role role) {
 
   desktop::ChannelHandle compositor;
   if (auto opened = co_await base::openService(executor_, "windows"); opened.ok()) {
-    compositor = opened.handles.service;
+    compositor = opened.handles.service.release();
   }
 
   if (!compositor.isValid()) {
@@ -134,7 +134,7 @@ base::Async<bool> Window::open(const char *title, Role role) {
 
     auto made = co_await request.send();
     if (made.ok()) {
-      window = made.handles.window;
+      window = made.handles.window.release();
     } else {
       base::logWarning("The compositor refused a window with %ld.",
                        static_cast<long>(made.status()));
@@ -230,8 +230,8 @@ base::Async<Frame> Window::acquire() {
     buffer->identifier = acquired.results().getBuffer();
     auto extent = acquired.results().getSize();
     auto stride = acquired.results().getStride();
-    buffer->pages =
-        base::Pageset(base::PagesetRef(acquired.handles.pages, static_cast<size_t>(extent)));
+    buffer->pages = base::Pageset(
+        base::PagesetRef(acquired.handles.pages.release(), static_cast<size_t>(extent)));
     bool mapped = false;
     if (extent <= SIZE_MAX && stride >= uint64_t(configuration.pixelWidth()) * 4 &&
         extent >= uint64_t(stride) * configuration.pixelHeight()) {
@@ -297,7 +297,7 @@ base::Async<bool> Window::openDialog(Window &dialog, const char *title) {
     co_return false;
   }
 
-  co_return co_await dialog.attach(base::Channel(base::ChannelRef(made.handles.window)));
+  co_return co_await dialog.attach(made.handles.window.take());
 }
 
 base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t width,
@@ -322,7 +322,7 @@ base::Async<bool> Window::openPopup(Window &popup, PopupArea anchor, uint32_t wi
     *granted = {made.results().getX(), made.results().getY(), made.results().getWidth(),
                 made.results().getHeight()};
   }
-  co_return co_await popup.attach(base::Channel(base::ChannelRef(made.handles.window)));
+  co_return co_await popup.attach(made.handles.window.take());
 }
 
 base::Async<bool> Window::setSize(uint32_t width, uint32_t height, uint32_t *grantedWidth,

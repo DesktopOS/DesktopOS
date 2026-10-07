@@ -143,7 +143,7 @@ public:
     }
     auto pair = base::Channel::create();
     serve(std::move(pair.first));
-    context.handles.resource = pair.second.release();
+    context.handles.resource = std::move(pair.second);
     context.reply();
   }
 
@@ -180,7 +180,7 @@ public:
       auto shared =
           pages->duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                            PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
-      context.handles.pages = shared.release();
+      context.handles.pages = std::move(shared);
       context.results().setSize(size_);
       context.results().setCache(static_cast<uint32_t>(cache));
       context.reply();
@@ -346,7 +346,7 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
   auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
   service->serve(std::move(pair.first));
   resources_.push_back({std::move(service)});
-  context.handles.resource = pair.second.release();
+  context.handles.resource = std::move(pair.second);
   context.reply();
 }
 
@@ -476,8 +476,8 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
   server->start();
   (void)pair.first.release();
   contexts_.push_back({std::move(service), std::move(server)});
-  context.handles.context = pair.second.release();
-  context.handles.progress = progress;
+  context.handles.context = std::move(pair.second);
+  context.handles.progress = base::Pageset(progress);
   context.reply();
 }
 

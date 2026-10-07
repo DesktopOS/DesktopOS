@@ -190,7 +190,7 @@ public:
       ends_.push_back(std::move(pair.first));
       providers_.push_back(std::move(provider));
       disks_.push_back(std::move(disk));
-      context.handles.provider = pair.second.release();
+      context.handles.provider = std::move(pair.second);
       context.reply();
     } catch (const std::exception &error) {
       base::logError("Could not map %s: %s.", name.c_str(), error.what());

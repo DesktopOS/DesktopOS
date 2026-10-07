@@ -499,7 +499,7 @@ public:
 
     base::logInfo("Took %s: PS/2 keyboard %02x %02x.", name.c_str(), identity[0],
                   identity.size() > 1 ? identity[1] : 0);
-    context.handles.provider = pair.second.release();
+    context.handles.provider = std::move(pair.second);
     devices_.push_back(std::move(device));
     context.reply();
     co_return;

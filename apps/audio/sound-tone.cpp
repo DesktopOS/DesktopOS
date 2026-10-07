@@ -39,7 +39,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
     finish("cannot open Audio service");
     co_return;
   }
-  base::Channel audioChannel{base::ChannelRef(opened.handles.service)};
+  base::Channel audioChannel = opened.handles.service.take();
   base::rpc::Client transport(executor, audioChannel.handle(), rpc::Audio::kInterfaceId);
   rpc::Audio::Client audio(transport);
   transport.start();
@@ -57,7 +57,8 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   printf("Playing a 440 Hz stereo tone for %u second(s) at %u Hz.\n", seconds, rate);
   fflush(stdout);
   auto poolSize = configured.results().getSize();
-  base::Pageset pages{base::PagesetRef(configured.handles.pages, static_cast<size_t>(poolSize))};
+  base::Pageset pages{
+      base::PagesetRef(configured.handles.pages.release(), static_cast<size_t>(poolSize))};
   if (!poolSize || poolSize > SIZE_MAX) {
     finish("invalid PCM pool size");
     co_return;

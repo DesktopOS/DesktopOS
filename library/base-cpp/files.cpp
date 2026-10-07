@@ -835,7 +835,7 @@ void Files::finishRead(StreamRead &read) {
 base::Task reachNamespace(base::Executor &executor, ChannelHandle &found) {
   auto opened = co_await base::openService(executor, "vfs");
   if (opened.ok()) {
-    found = opened.handles.service;
+    found = opened.handles.service.release();
   }
 
   executor.stop();
@@ -845,7 +845,7 @@ base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, Channe
                   uint64_t &device) {
   auto rooted = co_await namespaces.rootRequest().send();
   if (rooted.ok()) {
-    found = rooted.handles.root;
+    found = rooted.handles.root.release();
     device = rooted.results().getDevice();
   }
 
@@ -906,7 +906,7 @@ SystemCallError Files::openRoot(ChannelHandle &root, uint64_t &device) {
 base::Task reachTerminalService(base::Executor &executor, ChannelHandle &found) {
   auto opened = co_await base::openService(executor, "terminal");
   if (opened.ok()) {
-    found = opened.handles.service;
+    found = opened.handles.service.release();
   }
 
   executor.stop();
@@ -1046,7 +1046,7 @@ base::Task readinessEventOfStream(base::Executor &executor, rpc::Stream::Client 
     // would fail poll(), and a caller polling around a delay would lose the delay.
     error = streamGone(answered.status(), transport) ? 0 : EIO;
   } else {
-    event = base::Event(answered.handles.event);
+    event = answered.handles.event.take();
     error = 0;
   }
 
@@ -1182,7 +1182,8 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     // A received pageset does not say its size, so it is adopted at the window's size. The whole
     // pageset is mapped, not just the file's pages, so an offset in the pageset is an offset in
     // this mapping too, which reads rely on.
-    into.pages = base::Pageset(base::PagesetRef(placed.handles.pages, static_cast<size_t>(extent)));
+    into.pages = base::Pageset(
+        base::PagesetRef(placed.handles.pages.release(), static_cast<size_t>(extent)));
     into.reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
 
     // A writable mapping for a writable descriptor. The kernel refuses one over a handle without
@@ -1241,10 +1242,7 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
     auto made = co_await request.send();
     answer = made.status();
 
-    // A file created this way is reopened later, so the handle returned here is not needed.
-    if (made.ok() && made.handles.file.isValid()) {
-      base::handleClose(made.handles.file);
-    }
+    // A file created this way is reopened later, so the handle returned here closes with `made`.
   } else if (operation == kRemove) {
     auto request = held->removeRequest();
     request.setName(parent.name.c_str());

@@ -16,6 +16,7 @@
 #include <capnp/message.h>
 #include <string>
 #include <testservice.capnp.h>
+#include <testservice.rpc.h>
 
 namespace desktop {
 namespace {
@@ -167,6 +168,99 @@ void writtenCall(Checks &checks, bool canceled) {
   checks.check(base::pagesetAlloc(original.handle(), 0, 0x1000) == SystemCallError::kSuccess,
                "reply failure invalidated the original buffer");
 }
+// A response owns the handles its results carry, and closes any its caller leaves in it.
+void unclaimedResult(Checks &checks) {
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  base::rpc::Client transport(executor, pair.first.handle(), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client service(transport);
+  transport.start();
+
+  auto request = service.attachRequest();
+  request.setName("unclaimed");
+  auto sending = request.send();
+
+  base::rpc::Message incoming;
+  if (incoming.receive(pair.second.handle()) == SystemCallError::kSuccess &&
+      incoming.validate(rpc::TestService::kInterfaceId) == base::rpc::HeaderError::kValid) {
+    capnp::MallocMessageBuilder builder;
+    builder.initRoot<::TestService::AttachResults>().setSize(0x1000);
+    rpc::TestService::AttachResultsHandles outgoing;
+    outgoing.pages = base::Pageset::create(0x1000);
+    Handle carried[rpc::TestService::AttachResultsHandles::kCount];
+    size_t count = 0;
+    outgoing.put(builder.getRoot<::TestService::AttachResults>(), carried, count);
+
+    auto header = incoming.header();
+    header.kind = base::rpc::MessageKind::kReply;
+    header.flags = base::rpc::MessageFlags::kNone;
+    if (base::rpc::send(pair.second.handle(), header, builder, carried, count) ==
+        SystemCallError::kSuccess) {
+      outgoing.release();
+    } else {
+      checks.check(false, "the attach reply could not be written");
+    }
+  } else {
+    checks.check(false, "the attach call could not be received");
+  }
+
+  // A queued reply is read before peer closure.
+  pair.second.close();
+  executor.drain();
+  checks.check(sending.await_ready(), "the attach call did not finish");
+
+  PagesetHandle received;
+  {
+    auto response = sending.await_resume();
+    checks.check(response.ok() && response.handles.pages.valid(),
+                 "the attach reply did not carry its pageset");
+    received = response.handles.pages.handle();
+  }
+  checks.check(base::handleClose(received) == SystemCallError::kBadFile,
+               "a response leaked a result handle nobody took");
+}
+
+// The service half of failedReply: answers with a new pageset and records how that went.
+class Attacher final : public rpc::TestService::Service {
+public:
+  base::rpc::Handled attach(AttachContext context) override {
+    context.handles.pages = base::Pageset::create(0x1000);
+    offered = context.handles.pages.handle();
+    replied = context.reply();
+    co_return;
+  }
+
+  PagesetHandle offered;
+  SystemCallError replied = SystemCallError::kSuccess;
+};
+
+// A reply that cannot be written leaves its handles in the context, which closes them.
+void failedReply(Checks &checks) {
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  Attacher service;
+  rpc::TestService::Server server(executor, pair.second.handle(), service);
+
+  // Written, then the caller's end closed before the service reads the call, so the reply has
+  // nowhere to go.
+  {
+    base::rpc::Client transport(executor, pair.first.handle(), rpc::TestService::kInterfaceId);
+    rpc::TestService::Client caller(transport);
+    auto request = caller.attachRequest();
+    request.setName("abandoned");
+    checks.check(request.send().sent(), "the attach call was not written");
+  }
+  pair.first.close();
+
+  server.start();
+  executor.drain();
+  checks.check(server.finished(), "the server did not finish after its caller closed");
+  checks.check(service.offered.isValid(), "the service was not called");
+  checks.check(service.replied != SystemCallError::kSuccess,
+               "a reply to a closed caller was written");
+  checks.check(base::handleClose(service.offered) == SystemCallError::kBadFile,
+               "a reply that was not written leaked its result handle");
+}
 } // namespace
 
 int testRpcHandleCleanup() {
@@ -177,6 +271,8 @@ int testRpcHandleCleanup() {
   oversizedWrite(checks);
   writtenCall(checks, false);
   writtenCall(checks, true);
+  unclaimedResult(checks);
+  failedReply(checks);
   return checks.failures;
 }
 } // namespace desktop

@@ -64,8 +64,8 @@ public:
       desktop::base::logError("The file system could not reach the partition layer: %ld.",
                               static_cast<long>(opened.status()));
     } else {
-      volumesTransport_ = std::make_unique<base::rpc::Client>(executor_, opened.handles.service,
-                                                              rpc::VolumeRegistry::kInterfaceId);
+      volumesTransport_ = std::make_unique<base::rpc::Client>(
+          executor_, opened.handles.service.release(), rpc::VolumeRegistry::kInterfaceId);
       volumes_ = std::make_unique<rpc::VolumeRegistry::Client>(*volumesTransport_);
       volumesTransport_->start();
     }
@@ -180,7 +180,7 @@ public:
     context.results().setIdentifier(known->volume->identifier().c_str());
     context.results().setReadOnly(known->volume->readOnly());
     context.results().setFormat(known->volume->format());
-    context.handles.root = known->volume->serveRoot();
+    context.handles.root = base::Channel(known->volume->serveRoot());
     context.reply();
     co_return;
   }
@@ -284,8 +284,8 @@ private:
 
     std::unique_ptr<Volume> volume;
     try {
-      volume = std::make_unique<Volume>(executor_, make_(),
-                                        std::make_unique<Reader>(executor_, opened.handles.volume));
+      volume = std::make_unique<Volume>(
+          executor_, make_(), std::make_unique<Reader>(executor_, opened.handles.volume.release()));
     } catch (const std::exception &thrown) {
       desktop::base::logError("Reading %s failed: %s.", source.c_str(), thrown.what());
       co_return nullptr;

@@ -39,7 +39,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "device registry did not open");
     co_return false;
   }
-  base::Channel registryChannel{base::ChannelRef(registryOpened.handles.service)};
+  base::Channel registryChannel = registryOpened.handles.service.take();
   base::rpc::Client registryTransport(executor, registryChannel.handle(),
                                       rpc::DeviceRegistry::kInterfaceId);
   rpc::DeviceRegistry::Client devices(registryTransport);
@@ -63,7 +63,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "output did not open");
     co_return false;
   }
-  base::Channel channel{base::ChannelRef(opened.handles.device)};
+  base::Channel channel = opened.handles.device.take();
   base::rpc::Client transport(executor, channel.handle(), rpc::AudioOutput::kInterfaceId);
   rpc::AudioOutput::Client output(transport);
   transport.start();
@@ -98,7 +98,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "invalid output pool size");
     co_return false;
   }
-  base::Pageset pages{base::PagesetRef(configured.handles.pages)};
+  base::Pageset pages = configured.handles.pages.take();
   auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
   auto *pcm = reinterpret_cast<uint8_t *>(
       mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
@@ -166,7 +166,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "output reconfiguration failed");
     co_return false;
   }
-  base::Pageset nextPages{base::PagesetRef(next.handles.pages)};
+  base::Pageset nextPages = next.handles.pages.take();
   auto nextMapping =
       base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(next.results().getSize()));
   auto *nextPcm = reinterpret_cast<uint8_t *>(nextMapping.map(
@@ -198,7 +198,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "minimum output period refused");
     co_return false;
   }
-  base::Pageset shortestPages{base::PagesetRef(shortest.handles.pages)};
+  base::Pageset shortestPages = shortest.handles.pages.take();
   auto old = output.discardRequest();
   old.setBuffer(leases[0].buffer);
   old.setLease(leases[0].token);
@@ -223,7 +223,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     executor.stop();
     co_return;
   }
-  base::Channel channel{base::ChannelRef(opened.handles.service)};
+  base::Channel channel = opened.handles.service.take();
   base::rpc::Client transport(executor, channel.handle(), rpc::Audio::kInterfaceId);
   rpc::Audio::Client audio(transport);
   transport.start();
@@ -272,7 +272,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     auto controlOpened = co_await base::openService(executor, "audio");
     check(controlOpened.ok(), "control connection did not open");
     if (controlOpened.ok()) {
-      base::Channel controlChannel{base::ChannelRef(controlOpened.handles.service)};
+      base::Channel controlChannel = controlOpened.handles.service.take();
       base::rpc::Client controlTransport(executor, controlChannel.handle(),
                                          rpc::Audio::kInterfaceId);
       rpc::Audio::Client control(controlTransport);
@@ -396,7 +396,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
               configured.results().getOutputPeriodFrames() > 0 &&
               configured.results().getOutputPeriodFrames() <= 1024,
           "invalid output mixing quantum");
-    base::Pageset pages{base::PagesetRef(configured.handles.pages)};
+    base::Pageset pages = configured.handles.pages.take();
     if (!size || size > uint64_t{1024} * 1024 || !frames || !count || count > 32) {
       check(false, "invalid pool metadata");
       co_return false;
@@ -471,7 +471,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
       check(false, "second connection failed");
       co_return false;
     }
-    base::Channel secondChannel{base::ChannelRef(second.handles.service)};
+    base::Channel secondChannel = second.handles.service.take();
     base::rpc::Client secondTransport(executor, secondChannel.handle(), rpc::Audio::kInterfaceId);
     rpc::Audio::Client other(secondTransport);
     secondTransport.start();
@@ -484,7 +484,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     base::Vmar secondMapping;
     std::deque<rpc::Audio::SubmitSend> pending;
     if (secondConfigured.ok()) {
-      secondPages = base::Pageset{base::PagesetRef(secondConfigured.handles.pages)};
+      secondPages = secondConfigured.handles.pages.take();
       auto secondSize = static_cast<size_t>(secondConfigured.results().getSize());
       secondMapping = base::Vmar::reserve(kCurrentAddressSpace, secondSize);
       auto *samples = reinterpret_cast<uint8_t *>(
@@ -571,7 +571,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     auto restarted = co_await configure(48000, 2);
     check(restarted.ok(), "reconfiguration after stop failed");
     if (restarted.ok()) {
-      base::Pageset restartedPages{base::PagesetRef(restarted.handles.pages)};
+      base::Pageset restartedPages = restarted.handles.pages.take();
       auto stale = audio.submitRequest();
       stale.setBuffer(leases[0].buffer);
       stale.setLease(leases[0].token);
@@ -586,7 +586,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
         check(false, "connection after disconnect failed");
         co_return false;
       }
-      base::Channel newChannel{base::ChannelRef(reopened.handles.service)};
+      base::Channel newChannel = reopened.handles.service.take();
       base::rpc::Client newTransport(executor, newChannel.handle(), rpc::Audio::kInterfaceId);
       rpc::Audio::Client next(newTransport);
       newTransport.start();
@@ -596,7 +596,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
       auto freshConfigured = co_await fresh.send();
       check(freshConfigured.ok(), "disconnect did not release the stream/device");
       if (freshConfigured.ok()) {
-        base::Pageset freshPages{base::PagesetRef(freshConfigured.handles.pages)};
+        base::Pageset freshPages = freshConfigured.handles.pages.take();
         check((co_await next.stopRequest().send()).ok(), "fresh stop failed");
       }
       newTransport.stop();
