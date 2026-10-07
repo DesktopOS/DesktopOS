@@ -32,7 +32,9 @@ the log and trace settings to child environments.
 over the kernel and the kernel over the driver, which is why it is off unless
 asked for, and why it is a bring-up tool rather than something to leave on.
 
-Command-line values override the `system.boot` and `system.log` settings. An empty `trace=` disables
+Command-line values override the `system.boot` and `system.log` settings. `loglevel`
+changes log levels after boot; see
+[changing levels while running](../services/output.md#changing-levels-while-running). An empty `trace=` disables
 configured tracing. Unknown keys and words without `=` are ignored. The shared
 `logWalkSpecification` parser keeps Logger and fallback log filtering consistent.
 The Loader also applies trace settings to the kernel through `traceControl`.

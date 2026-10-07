@@ -342,6 +342,11 @@ program_sources += {'logview': files('logview/logview.cpp')}
 program_schemas += {'logview': ['logger', 'service_registry', 'terminal']}
 app_programs += ['logview']
 
+# Shows and changes the Logger's levels while the system runs.
+program_sources += {'loglevel': files('loglevel/loglevel.cpp')}
+program_schemas += {'loglevel': ['logger', 'service_registry', 'terminal']}
+app_programs += ['loglevel']
+
 # Reports Vulkan devices and runs one fenced submission. It opens the loader at run time, so it
 # links nothing Vulkan and runs, and says so, on a machine with no ICD.
 program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}

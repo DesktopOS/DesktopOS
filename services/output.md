@@ -51,8 +51,17 @@ or unwinder can prevent these later diagnostics from completing.
 
 ### Changing levels while running
 
-`Logger.setLevel` and `Logger.clearLevel` change the filter while the system runs,
-and `Logger.levels` lists it. A change reaches every program at once, without a
+`loglevel` lists the filter, and changes it while the system runs:
+
+```sh
+loglevel                    # the default level and each tag's own level
+loglevel debug,Vfs=trace    # log='s syntax, applied now
+loglevel Vfs=default        # Vfs follows the default again
+```
+
+It calls `Logger.levels`, `Logger.setLevel` and `Logger.clearLevel`
+([loglevel.cpp](../apps/loglevel/loglevel.cpp)). Unlike `log=`, it applies nothing
+if any item names no level. A change reaches every program at once, without a
 message to each: the Logger publishes the level for each tag in one read-only page
 that every program maps. A program asks `Logger.levelOf` for its own tag the first
 time it checks a level, and then reads its slot in that page before each line

@@ -4839,13 +4839,21 @@ private:
 
 // Launches a program with streams this program serves, waits for it, and reads back its output and
 // exit code. A null error stream leaves the child's errors on the terminal.
-static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
-                                              desktop::rpc::Loader::Client &loader,
-                                              const char *name, desktop::ChannelHandle stream,
-                                              desktop::ChannelHandle errors, long &code,
-                                              int &failures) {
+static desktop::base::Task
+redirectedLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &loader,
+                   const char *name, desktop::ChannelHandle stream, desktop::ChannelHandle errors,
+                   long &code, int &failures, std::vector<std::string> arguments = {}) {
   auto request = loader.launchRequest();
   request.setName(name);
+
+  // The program's name first, as argv[0].
+  if (!arguments.empty()) {
+    auto list = request.initArguments(static_cast<unsigned>(arguments.size() + 1));
+    list.set(0, name);
+    for (size_t at = 0; at < arguments.size(); ++at) {
+      list.set(static_cast<unsigned>(at + 1), arguments[at]);
+    }
+  }
 
   // Moved, not shared: the far end goes into the child's table as the process is created, and this
   // end is served above.
@@ -5060,6 +5068,110 @@ static int useLogview() {
     debugf("  logview output did not contain the log marker.\n");
     ++failures;
   }
+  return failures;
+}
+
+// Runs loglevel with these arguments, and returns what it printed.
+static std::string runLoglevel(std::vector<std::string> arguments, int &failures) {
+  desktop::base::Channel channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  Opening the loader for loglevel failed with %ld.\n", static_cast<long>(status));
+    ++failures;
+    return {};
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    ++failures;
+    return {};
+  }
+
+  auto pair = desktop::base::Channel::create();
+  CapturedStream captured;
+  desktop::rpc::Stream::Server server(executor, std::move(pair.first), captured);
+  server.start();
+
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+  transport.start();
+
+  long code = -1;
+  executor.spawn(redirectedLauncher(executor, loader, "loglevel", pair.second.release(),
+                                    desktop::ChannelHandle{}, code, failures,
+                                    std::move(arguments)));
+  executor.run();
+  transport.close();
+
+  if (code != 0) {
+    debugf("  loglevel exited with %ld.\n", code);
+    ++failures;
+  }
+
+  return captured.captured();
+}
+
+// The level loglevel listed for a name, or empty if it listed none.
+static std::string listedLevel(const std::string &listing, const std::string &name) {
+  for (size_t line = 0; line < listing.size();) {
+    auto end = listing.find('\n', line);
+    end = (end == std::string::npos) ? listing.size() : end;
+    auto text = listing.substr(line, end - line);
+    if (text.starts_with(name + " ")) {
+      return text.substr(text.find_last_of(' ') + 1);
+    }
+
+    line = end + 1;
+  }
+
+  return {};
+}
+
+// Changes this program's level with loglevel, a separate program, and lists it. The change must
+// reach this program's own check, as changeLogLevels shows for a change it makes itself.
+static int useLoglevel() {
+  const auto *tag = desktop::base::logTag();
+  if (!tag) {
+    return 1;
+  }
+
+  int failures = 0;
+
+  // What this run configured, so it can be put back.
+  auto before = runLoglevel({}, failures);
+  auto original = listedLevel(before, tag);
+  if (listedLevel(before, "(default)").empty()) {
+    debugf("  loglevel did not list the default level:\n%s", before.c_str());
+    ++failures;
+  }
+
+  runLoglevel({std::string(tag) + "=trace"}, failures);
+  if (!desktop::base::logEnabled(desktop::base::LogLevel::kTrace)) {
+    debugf("  Trace was still dropped after loglevel lowered this program's level to it.\n");
+    ++failures;
+  }
+
+  auto listed = runLoglevel({}, failures);
+  if (listedLevel(listed, tag) != "trace") {
+    debugf("  loglevel did not list the level it set:\n%s", listed.c_str());
+    ++failures;
+  }
+
+  runLoglevel({std::string(tag) + "=" + (original.empty() ? std::string("default") : original)},
+              failures);
+  auto after = runLoglevel({}, failures);
+  auto restored = original.empty() ? listedLevel(after, "(default)") : original;
+  if (listedLevel(after, tag) != original) {
+    debugf("  loglevel did not put this program's level back:\n%s", after.c_str());
+    ++failures;
+  }
+
+  if (desktop::base::logEnabled(desktop::base::LogLevel::kTrace) != (restored == "trace")) {
+    debugf("  After loglevel put this program's level back, trace was %s.\n",
+           desktop::base::logEnabled(desktop::base::LogLevel::kTrace) ? "kept" : "dropped");
+    ++failures;
+  }
+
   return failures;
 }
 
@@ -20830,6 +20942,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("logview", useLogview)) {
+    return result;
+  }
+
+  if (auto result = runTest("loglevel", useLoglevel)) {
     return result;
   }
 
