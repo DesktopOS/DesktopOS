@@ -1185,7 +1185,8 @@ def main() -> int:
     parser.add_argument(
         "--timeout",
         type=float,
-        help="how long a headless run waits (seconds); 300 by default, and 600 for each boot of --install",
+        default=300.0,
+        help="how long a headless run waits (seconds); each boot of --install waits this long",
     )
     parser.add_argument("--build-only", action="store_true", help="build, and do not start QEMU")
     parser.add_argument(
@@ -1197,10 +1198,6 @@ def main() -> int:
         " write trace.json and print a report of where the time went. See library/trace.md.",
     )
     arguments = parser.parse_args()
-    # Each boot of --install writes about 10 MB, and the first about 20 MB, to a FAT volume, which the FAT service wrote
-    # at about 90 KB/s under TCG (this command, x86_64, 2026-10-07): over three minutes of each boot.
-    if arguments.timeout is None:
-        arguments.timeout = 600.0 if arguments.install else 300.0
 
     if arguments.usb and arguments.headless:
         raise SystemExit(
