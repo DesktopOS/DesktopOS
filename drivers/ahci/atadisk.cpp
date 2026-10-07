@@ -383,8 +383,11 @@ private:
     request.setTimeoutMilliseconds(beginCommand(device_));
     request.handles.buffer = buffer.handle();
 
-    auto response = co_await request.send();
-    buffer.release();
+    auto sending = request.send();
+    if (sending.sent()) {
+      buffer.release();
+    }
+    auto response = co_await sending;
     endCommand(device_);
 
     // No separate diagnostic for a device error: the controller already logged the task file
@@ -545,8 +548,11 @@ private:
     auto copy = pages.duplicate(PagesetRights::kAll);
     request.handles.buffer = copy.handle();
 
-    auto response = co_await request.send();
-    copy.release();
+    auto sending = request.send();
+    if (sending.sent()) {
+      copy.release();
+    }
+    auto response = co_await sending;
 
     if (!response.ok() || (response.results().getTransferred() < kIdentifyLength)) {
       base::logWarning("Declining %s: IDENTIFY failed (%ld).", device.name.c_str(),

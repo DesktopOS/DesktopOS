@@ -306,8 +306,11 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
       request.setCount(count);
       request.setOffset(done);
       request.handles.buffer = share.handle();
-      share.release();
-      auto answer = co_await request.send();
+      auto sending = request.send();
+      if (sending.sent()) {
+        share.release();
+      }
+      auto answer = co_await sending;
       if (!answer.ok()) {
         fprintf(stderr, "sysinstall: writing at byte %llu failed (%ld).\n",
                 static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));
@@ -320,8 +323,11 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
       request.setCount(count);
       request.setOffset(done);
       request.handles.buffer = share.handle();
-      share.release();
-      auto answer = co_await request.send();
+      auto sending = request.send();
+      if (sending.sent()) {
+        share.release();
+      }
+      auto answer = co_await sending;
       if (!answer.ok()) {
         fprintf(stderr, "sysinstall: reading at byte %llu failed (%ld).\n",
                 static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));

@@ -218,20 +218,17 @@ public:
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    // Taken from the context before anything can fail, since a handler that fails without taking it
-    // leaks the handle.
-    auto buffer = context.paramHandles.buffer;
+    // Own the received handle until the downstream channel write consumes it.
+    base::Pageset buffer(base::PagesetRef(context.paramHandles.buffer, 0));
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
     if (!usable()) {
-      base::handleClose(buffer);
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
 
     if (!within(block, count)) {
-      base::handleClose(buffer);
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
     }
@@ -240,9 +237,13 @@ public:
     request.setBlock(first_ + block);
     request.setCount(count);
     request.setOffset(context.params().getOffset());
-    request.handles.buffer = buffer;
+    request.handles.buffer = buffer.handle();
+    auto sending = request.send();
+    if (sending.sent()) {
+      buffer.release();
+    }
 
-    auto answer = co_await request.send();
+    auto answer = co_await sending;
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -258,18 +259,16 @@ public:
   }
 
   base::rpc::Handled write(WriteContext context) override {
-    auto buffer = context.paramHandles.buffer;
+    base::Pageset buffer(base::PagesetRef(context.paramHandles.buffer, 0));
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
     if (!usable()) {
-      base::handleClose(buffer);
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
 
     if (!within(block, count)) {
-      base::handleClose(buffer);
       context.fail(SystemCallError::kOutOfBounds);
       co_return;
     }
@@ -278,9 +277,13 @@ public:
     request.setBlock(first_ + block);
     request.setCount(count);
     request.setOffset(context.params().getOffset());
-    request.handles.buffer = buffer;
+    request.handles.buffer = buffer.handle();
+    auto sending = request.send();
+    if (sending.sent()) {
+      buffer.release();
+    }
 
-    auto answer = co_await request.send();
+    auto answer = co_await sending;
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -633,8 +636,11 @@ private:
       readRequest.setOffset(0);
       readRequest.handles.buffer = copy.handle();
 
-      auto answer = co_await readRequest.send();
-      copy.release();
+      auto sending = readRequest.send();
+      if (sending.sent()) {
+        copy.release();
+      }
+      auto answer = co_await sending;
       if (!answer.ok() || (answer.results().getTransferred() != blocks)) {
         desktop::base::logError("Reading the front of %s failed with %ld.", name.c_str(),
                                 static_cast<long>(answer.status()));

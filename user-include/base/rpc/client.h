@@ -86,11 +86,17 @@ public:
 
   // Suspends until the reply to one call arrives.
   //
-  // The call was already written when this is created, so a failed write is ready immediately with
-  // the write's error.
+  // The write was already attempted when this is created, so a failed write is ready immediately
+  // with the write's error.
   class Awaiter {
   public:
-    Awaiter(Client &client, Pending *pending) : client_(client), pending_(pending) {}
+    Awaiter(Client &client, Pending *pending, bool sent)
+        : client_(client), pending_(pending), sent_(sent) {}
+
+    // Whether the channel write succeeded and consumed the parameter handles. Release their
+    // owners before awaiting the reply when true; retain them for cleanup when false. A later
+    // service error, cancellation or malformed reply does not change who owns those handles.
+    bool sent() const noexcept { return sent_; }
 
     bool await_ready() const noexcept { return pending_->done; }
     void await_suspend(std::coroutine_handle<> handle) noexcept { pending_->waiter = handle; }
@@ -99,12 +105,13 @@ public:
   private:
     Client &client_;
     Pending *pending_;
+    bool sent_;
   };
 
   // Encodes and writes a call, returning what to await for its reply.
   //
   // `name` is the round trip's trace name, "Interface.method", supplied by the generated request
-  // (the only place both parts are known at compile time). Null traces the call by ordinal, as for
+  // (the only place both parts are known at compile time). Null uses "rpc call", as for
   // hand-written callers.
   Awaiter call(uint16_t ordinal, capnp::MessageBuilder &request, const Handle *handles = nullptr,
                size_t handleCount = 0, const char *name = nullptr);

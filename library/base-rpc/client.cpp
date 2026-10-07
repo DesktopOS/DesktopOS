@@ -104,15 +104,22 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
   header.kind = MessageKind::kCall;
   header.flags = MessageFlags::kNone;
 
-  if (auto status = send(channel_, header, request, handles, handleCount);
-      status != SystemCallError::kSuccess) {
+  SystemCallError status;
+  try {
+    status = send(channel_, header, request, handles, handleCount);
+  } catch (...) {
+    release(pending);
+    throw;
+  }
+
+  if (status != SystemCallError::kSuccess) {
     // A call that was never written will not be answered, so it is complete before it is awaited
     // and await_ready says so.
     pending->status = status;
     pending->done = true;
   }
 
-  return Awaiter(*this, pending);
+  return Awaiter(*this, pending, status == SystemCallError::kSuccess);
 }
 
 SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,

@@ -836,9 +836,13 @@ private:
       request.setInterruptNumber(0);
       request.setInterruptFlags(0);
       request.setMessageRequester(0xffffffffu);
-      request.handles.transport = pair.second.release();
+      request.handles.transport = pair.second.handle();
 
-      auto response = co_await request.send();
+      auto sending = request.send();
+      if (sending.sent()) {
+        pair.second.release();
+      }
+      auto response = co_await sending;
       if (!response.ok()) {
         base::logError("Publishing %s failed with %ld.", childName.c_str(),
                        static_cast<long>(response.status()));

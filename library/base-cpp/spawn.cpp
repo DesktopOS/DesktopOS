@@ -178,8 +178,8 @@ std::map<uint64_t, Child> &children() {
 }
 
 // Sends the launch request, a single message once the streams are ready.
-base::Task launch(base::Executor &executor, const SpawnRequest &request,
-                  const ChannelHandle streams[3], ProcessHandle &process, int &error) {
+base::Task launch(base::Executor &executor, const SpawnRequest &request, base::Channel streams[3],
+                  ProcessHandle &process, int &error) {
   auto opened = co_await base::openService(executor, "loader");
   if (!opened.ok()) {
     error = ENOSYS;
@@ -206,17 +206,23 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request,
   }
 
   // Absent means the child opens the terminal itself, which is what -1 requested.
-  if (streams[0].isValid()) {
-    message.handles.standardIn = base::ChannelRef(streams[0]);
+  if (streams[0].valid()) {
+    message.handles.standardIn = streams[0].handle();
   }
-  if (streams[1].isValid()) {
-    message.handles.standardOut = base::ChannelRef(streams[1]);
+  if (streams[1].valid()) {
+    message.handles.standardOut = streams[1].handle();
   }
-  if (streams[2].isValid()) {
-    message.handles.standardError = base::ChannelRef(streams[2]);
+  if (streams[2].valid()) {
+    message.handles.standardError = streams[2].handle();
   }
 
-  auto launched = co_await message.send();
+  auto sending = message.send();
+  if (sending.sent()) {
+    for (int index = 0; index < 3; ++index) {
+      streams[index].release();
+    }
+  }
+  auto launched = co_await sending;
   loaderTransport.stop();
   if (!launched.ok()) {
     error = ENOENT;
@@ -260,7 +266,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   // the launch, and this end is served once the child exists.
   const int descriptors[3] = {request.input, request.output, request.error};
   base::Channel served[3];
-  ChannelHandle handouts[3];
+  base::Channel handouts[3];
 
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] < 0) {
@@ -269,7 +275,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
 
     auto pair = base::Channel::create();
     served[index] = std::move(pair.first);
-    handouts[index] = pair.second.release();
+    handouts[index] = std::move(pair.second);
   }
 
   const auto *files = fileOperations();

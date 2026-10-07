@@ -168,8 +168,11 @@ public:
     request.setLength(static_cast<uint32_t>(length));
     auto copy = device_.buffer.duplicate(PagesetRights::kAll);
     request.handles.buffer = copy.handle();
-    auto response = co_await request.send();
-    copy.release();
+    auto sending = request.send();
+    if (sending.sent()) {
+      copy.release();
+    }
+    auto response = co_await sending;
     if (!response.ok()) {
       auto status = response.status();
       if (!device_.online || (status == SystemCallError::kNotFound)) {
@@ -192,15 +195,16 @@ public:
     request.setIndex(index);
     request.setOffset(offset);
     request.setLength(static_cast<uint32_t>(length));
-    std::unique_ptr<base::Pageset> copy;
+    base::Pageset copy;
     if (length) {
-      copy = std::make_unique<base::Pageset>(device_.buffer.duplicate(PagesetRights::kAll));
-      request.handles.buffer = copy->handle();
+      copy = device_.buffer.duplicate(PagesetRights::kAll);
+      request.handles.buffer = copy.handle();
     }
-    auto response = co_await request.send();
-    if (copy) {
-      copy->release();
+    auto sending = request.send();
+    if (sending.sent()) {
+      copy.release();
     }
+    auto response = co_await sending;
     if (!response.ok()) {
       auto status = response.status();
       if (!device_.online || (status == SystemCallError::kNotFound)) {

@@ -696,7 +696,15 @@ public:
 
             desktop::base::logDebug("Binding %s to %s.", driver.service.c_str(),
                                     device.name.c_str());
-            auto response = co_await request.send();
+            auto sending = request.send();
+            if (sending.sent()) {
+              registers.release();
+              line.release();
+              dma.release();
+              manager.release();
+              childTransport.release();
+            }
+            auto response = co_await sending;
             if (!response.ok()) {
               if (driver.bus) {
                 busFinished();
@@ -709,18 +717,8 @@ public:
                                         device.name.c_str(), static_cast<long>(response.status()));
               }
 
-              // Left to the wrappers, which handle both cases: handles already written belong to
-              // the driver, and closing them here returns an error rather than failing; handles not
-              // written must be closed.
               continue;
             }
-
-            // Written, so they now belong to the driver.
-            registers.release();
-            line.release();
-            dma.release();
-            manager.release();
-            childTransport.release();
 
             auto bound = std::make_unique<Bound>();
             bound->deviceId = device.id;
@@ -1053,7 +1051,11 @@ public:
     auto request = device->connect->connectRequest();
     request.handles.client = pair.second.handle();
 
-    auto response = co_await request.send();
+    auto sending = request.send();
+    if (sending.sent()) {
+      pair.second.release();
+    }
+    auto response = co_await sending;
     if (!response.ok()) {
       desktop::base::logWarning("%s refused a connection: %ld.", device->name.c_str(),
                                 static_cast<long>(response.status()));
@@ -1061,7 +1063,6 @@ public:
       co_return;
     }
 
-    pair.second.release();
     context.handles.device = pair.first.release();
     context.reply();
     co_return;

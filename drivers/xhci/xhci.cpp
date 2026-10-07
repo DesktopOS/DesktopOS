@@ -1537,8 +1537,12 @@ private:
       request.setInterruptNumber(0);
       request.setInterruptFlags(0);
       request.setMessageRequester(0xffffffffu);
-      request.handles.transport = pair.second.release();
-      auto response = co_await request.send();
+      request.handles.transport = pair.second.handle();
+      auto sending = request.send();
+      if (sending.sent()) {
+        pair.second.release();
+      }
+      auto response = co_await sending;
       if (!response.ok()) {
         continue;
       }

@@ -51,16 +51,17 @@ base::Async<Interface::Io> Interface::control(uint8_t requestType, uint8_t reque
   message.setOffset(offset);
   message.setLength(static_cast<uint32_t>(length));
 
-  std::unique_ptr<base::Pageset> copy;
+  base::Pageset copy;
   if (length) {
-    copy = std::make_unique<base::Pageset>(buffer_.duplicate(PagesetRights::kAll));
-    message.handles.buffer = copy->handle();
+    copy = buffer_.duplicate(PagesetRights::kAll);
+    message.handles.buffer = copy.handle();
   }
 
-  auto response = co_await message.send();
-  if (copy) {
-    copy->release();
+  auto sending = message.send();
+  if (sending.sent()) {
+    copy.release();
   }
+  auto response = co_await sending;
   if (!response.ok()) {
     co_return Io{response.status(), 0};
   }
@@ -79,8 +80,11 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
   auto copy = buffer_.duplicate(PagesetRights::kAll);
   message.handles.buffer = copy.handle();
 
-  auto response = co_await message.send();
-  copy.release();
+  auto sending = message.send();
+  if (sending.sent()) {
+    copy.release();
+  }
+  auto response = co_await sending;
   if (!response.ok()) {
     // A canceled transfer means the device is gone: the controller ends pending transfers for a
     // detached device.

@@ -316,17 +316,17 @@ base::Async<bool> Reader::describe() {
 // request types, so the loop cannot hold one request, but it can share this.
 //
 // The buffer is duplicated per transfer, since sending a handle gives it away and this pageset is
-// reused. The alternative is a buffer registered once and named in later calls, which
-// drivers/block.capnp describes as the addition to make if this becomes costly.
+// reused. The duplicate stays owned until the channel write succeeds; registered buffers are
+// unsupported by drivers/block.capnp.
 template <typename Request>
-static void describeTransfer(Request &request, uint64_t block, uint32_t count, uint64_t offset,
-                             const base::PagesetRef &buffer) {
+static base::Pageset describeTransfer(Request &request, uint64_t block, uint32_t count,
+                                      uint64_t offset, const base::PagesetRef &buffer) {
   auto lent = buffer.duplicate(PagesetRights::kAll);
   request.setBlock(block);
   request.setCount(count);
   request.setOffset(offset);
   request.handles.buffer = lent.handle();
-  lent.release();
+  return lent;
 }
 
 base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
@@ -378,9 +378,13 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count,
     uint32_t moved = 0;
     if (writing) {
       auto request = state_->block.writeRequest();
-      describeTransfer(request, at, left, into, buffer);
+      auto lent = describeTransfer(request, at, left, into, buffer);
+      auto sending = request.send();
+      if (sending.sent()) {
+        lent.release();
+      }
 
-      auto answer = co_await request.send();
+      auto answer = co_await sending;
       if (!answer.ok()) {
         co_return false;
       }
@@ -388,9 +392,13 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count,
       moved = answer.results().getTransferred();
     } else {
       auto request = state_->block.readRequest();
-      describeTransfer(request, at, left, into, buffer);
+      auto lent = describeTransfer(request, at, left, into, buffer);
+      auto sending = request.send();
+      if (sending.sent()) {
+        lent.release();
+      }
 
-      auto answer = co_await request.send();
+      auto answer = co_await sending;
       if (!answer.ok()) {
         co_return false;
       }

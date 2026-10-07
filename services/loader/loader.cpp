@@ -1192,21 +1192,18 @@ public:
       request.setApplication(asking->application);
     }
 
-    auto response = co_await request.send();
+    auto sending = request.send();
+    if (sending.sent()) {
+      pair.second.release();
+    }
+    auto response = co_await sending;
     if (!response.ok()) {
       desktop::base::logWarning("%s refused a connection: %ld.", program.c_str(),
                                 static_cast<long>(response.status()));
 
-      // Both ends are closed on the way out. The far end is gone if the call was written and still
-      // here if not; closing an already-transferred handle returns an error rather than failing, so
-      // the wrappers handle both cases.
       status = response.status();
       co_return desktop::ChannelHandle();
     }
-
-    // Written, so the far end now belongs to the service. Released rather than closed, which would
-    // only return kBadFile.
-    pair.second.release();
 
     // The first accepted namespace connection is the boundary between bootstrap and the installed
     // system. The caller does not receive a usable namespace until the Loader has validated and
@@ -1997,14 +1994,16 @@ private:
     request.handles.client = pair.second.handle();
     request.setSession(0);
 
-    auto connected = co_await request.send();
+    auto sending = request.send();
+    if (sending.sent()) {
+      pair.second.release();
+    }
+    auto connected = co_await sending;
     if (!connected.ok()) {
       desktop::base::logError("Vfs refused the Loader's catalog connection: %ld.",
                               static_cast<long>(connected.status()));
       co_return false;
     }
-    pair.second.release();
-
     desktop::base::rpc::Client namespaceTransport(executor_, pair.first.handle(),
                                                   desktop::rpc::Vfs::kInterfaceId);
     desktop::rpc::Vfs::Client namespaces(namespaceTransport);

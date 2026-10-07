@@ -594,10 +594,19 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   for (unsigned i = 0; i < count; ++i) {
     environment.set(i, envp[i]);
   }
-  request.handles.standardIn = base::ChannelRef(streams.handout());
-  request.handles.standardOut = base::ChannelRef(streams.handout());
-  request.handles.standardError = base::ChannelRef(streams.handout());
-  auto launched = co_await request.send();
+  base::Channel input(streams.handout());
+  base::Channel output(streams.handout());
+  base::Channel errors(streams.handout());
+  request.handles.standardIn = input.handle();
+  request.handles.standardOut = output.handle();
+  request.handles.standardError = errors.handle();
+  auto sending = request.send();
+  if (sending.sent()) {
+    input.release();
+    output.release();
+    errors.release();
+  }
+  auto launched = co_await sending;
   transport.stop();
   if (!launched.ok()) {
     result = 1;

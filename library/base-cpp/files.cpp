@@ -1055,9 +1055,14 @@ base::Task readinessEventOfStream(base::Executor &executor, rpc::Stream::Client 
 
 base::Task claimForegroundOfStream(base::Executor &executor, rpc::Stream::Client &stream,
                                    ChannelHandle controller, int &error) {
+  base::Channel owned(controller);
   auto request = stream.claimForegroundRequest();
-  request.handles.controller = base::ChannelRef(controller);
-  auto answered = co_await request.send();
+  request.handles.controller = owned.handle();
+  auto sending = request.send();
+  if (sending.sent()) {
+    owned.release();
+  }
+  auto answered = co_await sending;
   if (!answered.ok()) {
     error = EIO;
   } else {

@@ -148,6 +148,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testEvents();
+int testRpcHandleCleanup();
 int testPoll();
 int testGraphite(bool accelerated);
 int testSharedImage();
@@ -12927,14 +12928,16 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   request.setOffset(0);
   request.handles.buffer = copy.handle();
 
-  auto answer = co_await request.send();
+  auto sending = request.send();
+  if (sending.sent()) {
+    copy.release();
+  }
+  auto answer = co_await sending;
   if (!answer.ok() || (answer.results().getTransferred() != 1)) {
     debugf("  reading the volume's first block failed with %ld.\n",
            static_cast<long>(answer.status()));
     ++failures;
   } else {
-    copy.release();
-
     uint16_t signature = static_cast<uint16_t>(mapped[510] | (mapped[511] << 8));
     uint16_t bytesPerSector = static_cast<uint16_t>(mapped[11] | (mapped[12] << 8));
     bool fat = (signature == 0xaa55) && (bytesPerSector == 512);
@@ -13801,9 +13804,12 @@ static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block,
   request.setCount(count);
   request.setOffset(0);
   request.handles.buffer = lent.handle();
-  lent.release();
+  auto sending = request.send();
+  if (sending.sent()) {
+    lent.release();
+  }
 
-  auto answer = co_await request.send();
+  auto answer = co_await sending;
   co_return answer.ok() && (answer.results().getTransferred() == count);
 }
 
@@ -20567,6 +20573,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useRpcNonsense", useRpcNonsense)) {
+    return result;
+  }
+
+  if (auto result = runTest("testRpcHandleCleanup", desktop::testRpcHandleCleanup)) {
     return result;
   }
 
