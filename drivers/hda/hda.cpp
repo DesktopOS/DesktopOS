@@ -22,11 +22,13 @@
 #include <base/rpc/server.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cstring>
 #include <ctime>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
+#include <optional>
 #include <pci/pci.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -71,7 +73,8 @@ struct Completion {
   std::coroutine_handle<> waiter;
 };
 struct BoundDevice {
-  explicit BoundDevice(base::Executor &executor) : executor(executor), controls(executor) {}
+  explicit BoundDevice(base::Executor &executor)
+      : executor(executor), controls(executor), resumed(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   std::string name;
@@ -104,6 +107,14 @@ struct BoundDevice {
   std::array<Completion, kSlots> slots;
   void *owner = nullptr;
   bool dead = false, prepared = false, running = false, accepting = false;
+
+  // Between suspend and resume: the control lock is held, a submission waits in `resumed`, and
+  // `resumeRunning` says whether playback goes on after waking.
+  bool suspended = false, resumeRunning = false;
+  std::optional<base::AsyncMutex::Guard> suspendHeld;
+  base::Waiters resumed;
+  uint64_t messageAddress = 0;
+  uint32_t messageData = 0;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
 
   template <typename T> T read(size_t offset) const {
@@ -299,6 +310,8 @@ struct BoundDevice {
     co_return true;
   }
   base::Async<bool> discover() {
+    routes.clear();
+    jackKnown = false;
     auto mask = read<uint16_t>(kState);
     bool found = false;
     for (codec = 0; codec < 15 && !found; ++codec) {
@@ -437,10 +450,87 @@ struct BoundDevice {
     write<uint8_t>(kRirbCtl, 3);
     write<uint8_t>(kCorbCtl, 2);
     co_await discover();
-    timer = base::Timer::create();
-    jackTimer = base::Timer::create();
     write<uint32_t>(kIntctl, uint32_t{1} << 31 | uint32_t{1} << streamIndex);
     co_return true;
+  }
+
+  // AMD's controller needs coherent DMA snooping for write-back cached rings and samples, and
+  // Intel's has its traffic class selected; both in configuration space past the header, which
+  // PciBus does not restore after a suspend.
+  void configureBus() {
+    auto vendor = *reinterpret_cast<volatile uint16_t *>(configuration);
+    if (vendor == 0x1022) {
+      configuration[0x42] = static_cast<uint8_t>((configuration[0x42] & ~7) | 2);
+    } else {
+      // Intel's traffic class selection is in the low three bits of TCSEL.
+      configuration[0x44] = static_cast<uint8_t>(configuration[0x44] & ~7);
+    }
+  }
+
+  // Stops playback where it is, holding every control until resume. The periods queued are
+  // dropped, a gap of at most the queue's length, and their submissions complete as played, so
+  // the producer carries on after waking rather than seeing playback fail.
+  base::Async<bool> suspend() {
+    suspendHeld.emplace(co_await controls.lock());
+    suspended = true;
+    resumeRunning = running;
+    if (dead) {
+      co_return true;
+    }
+
+    if (running) {
+      (void)progress();
+      running = false;
+      write<uint8_t>(stream, 0);
+      (void)co_await wait<uint8_t>(stream, kRun, 0);
+    }
+
+    for (auto &slot : slots) {
+      if (slot.busy && !slot.done) {
+        slot.done = true;
+        wake(slot);
+      }
+    }
+
+    write<uint32_t>(kIntctl, 0);
+    write<uint8_t>(kCorbCtl, 0);
+    write<uint8_t>(kRirbCtl, 0);
+    co_return true;
+  }
+
+  // Waking reset the controller and the codec. Both are set up as bind did, the stream as its
+  // owner configured it, and playback started again with an empty ring if it was playing.
+  base::Async<bool> resume() {
+    auto started = dead;
+    if (!dead) {
+      try {
+        configureBus();
+        const char *reason = nullptr;
+        if (!pci.programOneVector(bars, messageAddress, messageData, reason)) {
+          throw std::runtime_error(reason ? reason : "HDA MSI programming failed");
+        }
+        co_await initialize();
+        if (prepared) {
+          co_await configureStream(periodBytes / 4);
+        }
+        if (resumeRunning) {
+          observedClock = read<uint32_t>(kWallClock);
+          progressedAt = now();
+          running = true;
+          write<uint8_t>(stream, 0x1c | kRun);
+          require(co_await wait<uint8_t>(stream, kRun, kRun), "HDA stream did not start");
+        }
+        started = true;
+      } catch (const std::exception &error) {
+        base::logError("%s: did not start again after waking: %s.", name.c_str(), error.what());
+        shutdown();
+      }
+    }
+
+    suspended = false;
+    suspendHeld.reset();
+    resumed.notify();
+    co_return started;
   }
   base::Async<bool> configureStream(uint32_t frames) {
     write<uint8_t>(stream, 0);
@@ -738,6 +828,12 @@ public:
       co_return;
     }
     slot.done = slot.canceled = false;
+
+    // Queued after waking, since a period queued now would be on a ring resume lays out afresh.
+    while (device_.suspended && !device_.dead) {
+      co_await device_.resumed;
+    }
+
     if (!device_.progress()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -860,6 +956,21 @@ public:
     co_return;
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    (void)co_await device_.suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await device_.resume()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   struct Caller {
     explicit Caller(BoundDevice &device) : service(device) {}
@@ -898,14 +1009,7 @@ public:
                                  MemoryCache::kStrongUncacheable)) +
                              description.getRegisterOffset();
       bound->pci.probe(bound->configuration);
-      auto vendor = *reinterpret_cast<volatile uint16_t *>(bound->configuration);
-      if (vendor == 0x1022) {
-        // AMD HDA needs coherent DMA snooping when rings and samples are write-back cached.
-        bound->configuration[0x42] = static_cast<uint8_t>((bound->configuration[0x42] & ~7) | 2);
-      } else {
-        // Intel's traffic class selection is in the low three bits of TCSEL.
-        bound->configuration[0x44] = static_cast<uint8_t>(bound->configuration[0x44] & ~7);
-      }
+      bound->configureBus();
       base::rpc::Client transport(executor_, std::move(told), rpc::DeviceManager::kInterfaceId);
       rpc::DeviceManager::Client manager(transport);
       transport.start();
@@ -932,15 +1036,19 @@ public:
       auto response = co_await manager.messageInterruptRequest().send();
       require(response.ok(), "HDA MSI interrupt allocation failed");
       bound->interrupt = response.handles.interrupt.take();
+      bound->messageAddress = response.results().getAddress();
+      bound->messageData = response.results().getData();
       const char *reason = nullptr;
-      if (!bound->pci.programOneVector(bound->bars, response.results().getAddress(),
-                                       response.results().getData(), reason))
+      if (!bound->pci.programOneVector(bound->bars, bound->messageAddress, bound->messageData,
+                                       reason))
         throw std::runtime_error(reason ? reason : "HDA MSI programming failed");
       transport.stop();
       bound->address = description.getDmaAddress();
       bound->dmaMapping = base::Vmar::reserve(kCurrentAddressSpace, kDmaSize);
       bound->pool = reinterpret_cast<uint8_t *>(
           bound->dmaMapping.map(bound->dma, kDmaSize, MemoryPermissions::kReadWrite));
+      bound->timer = base::Timer::create();
+      bound->jackTimer = base::Timer::create();
       co_await bound->initialize();
     } catch (const std::exception &error) {
       base::logWarning("Declining %s: %s.", bound->name.c_str(), error.what());

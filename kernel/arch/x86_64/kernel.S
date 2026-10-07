@@ -198,6 +198,7 @@ start_function name; \
 define_interrupt(_ZN7desktop6kernel12dpcInterruptEv, VecDpc, _ZN7desktop6kernel3Dpc7handlerEPNS0_9TrapFrameE)
 define_interrupt(_ZN7desktop6kernel14timerInterruptEv, VecTimer, _ZN7desktop6kernel12timerHandlerEPNS0_9TrapFrameE)
 define_interrupt(_ZN7desktop6kernel12ipiInterruptEv, VecIpi, _ZN7desktop6kernel10ipiHandlerEPNS0_9TrapFrameE)
+define_interrupt(_ZN7desktop6kernel14sleepInterruptEv, VecSleep, _ZN7desktop6kernel12sleepHandlerEPNS0_9TrapFrameE)
 
 
 # One stub per interrupt line, and the table of them init.cpp fills the IDT from. They differ only

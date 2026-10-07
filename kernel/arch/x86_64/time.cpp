@@ -120,7 +120,23 @@ static void setTimer(void *context) {
 static Dpc ProcessTimersDpc(processTimers);
 static Dpc SetTimerDpc(setTimer);
 
-uint64_t getMonotonicTicks() { return __rdtsc() / TscCyclesInOneMicrosecond; }
+// Added to the counter's reading so the clock carries on from where it stopped across a suspend,
+// whose wake restarts the counter. Only changed while every other processor is stopped; see
+// resumeMonotonicClock.
+static uint64_t MonotonicOffset;
+
+uint64_t getMonotonicTicks() { return (__rdtsc() / TscCyclesInOneMicrosecond) + MonotonicOffset; }
+
+void resumeMonotonicClock(uint64_t microseconds) {
+  // Unsigned arithmetic wraps, so this is also right if the counter kept running through the sleep
+  // and now reads ahead of `microseconds`.
+  MonotonicOffset = microseconds - (__rdtsc() / TscCyclesInOneMicrosecond);
+}
+
+void rearmLocalTimer() {
+  InterruptProtection::Region protection(std::max(getIrql(), Irql::kTimer));
+  armLocalTimerAtTimerLevel();
+}
 
 uint64_t getRealtimeClock() {
   return getMonotonicTicks() + RealtimeClockOffset.load(std::memory_order_relaxed);

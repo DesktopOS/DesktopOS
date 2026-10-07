@@ -90,6 +90,15 @@ base::Task stopFrom(base::Executor &executor, rpc::Power::Client &power, const c
   executor.stop();
 }
 
+base::Task suspendFrom(base::Executor &executor, rpc::Power::Client &power, const char *reason,
+                       bool force, long &error) {
+  auto request = power.suspendRequest();
+  request.setReason(reason);
+  request.setForce(force);
+  error = static_cast<long>((co_await request.send()).status());
+  executor.stop();
+}
+
 // The channel, opened once and kept. Opened by an explicit call rather than a static constructor,
 // as in the statistics client.
 class Connection {
@@ -168,5 +177,17 @@ bool shutdown(const char *reason, long &error, bool readyToStop) {
 
 bool restart(const char *reason, long &error, bool readyToStop) {
   return stop(reason, true, readyToStop, error);
+}
+bool suspend(const char *reason, long &error, bool force) {
+  auto *power = connection().client();
+  if (!power) {
+    error = static_cast<long>(SystemCallError::kNotFound);
+    return false;
+  }
+
+  auto &executor = connection().executor();
+  executor.spawn(suspendFrom(executor, *power, reason ? reason : "", force, error));
+  executor.run();
+  return error == static_cast<long>(SystemCallError::kSuccess);
 }
 } // namespace desktop::power

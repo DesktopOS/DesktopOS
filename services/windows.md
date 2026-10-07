@@ -778,7 +778,9 @@ Closing the first ACPI lid blanks the display through the same path, even when i
 The Compositor reads its state at startup and after every firmware event, so it also handles
 starting with a closed lid and coalesced lid notifications. Input leaves the display blank while
 the lid is closed; reopening lights it and starts a fresh idle countdown. An absent or unreadable
-lid leaves the previous state alone. See [ACPI lids](acpi/acpi.md#the-lid).
+lid leaves the previous state alone. See [ACPI lids](acpi/acpi.md#the-lid). Whether closing the lid
+also suspends the machine is the Power service's decision, not the Compositor's; see
+[the lid](power.md#the-lid). The screen is blanked either way.
 
 With the lid open, any input lights an idle-blanked screen again. What arrived in the batch of
 reports that woke it is partly kept from windows, since it was aimed at a screen showing nothing:

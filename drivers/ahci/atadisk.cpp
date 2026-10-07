@@ -19,6 +19,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <cstdint>
@@ -164,6 +165,12 @@ struct BoundDevice {
   uint32_t outstanding = 0;
   base::Executor *executor = nullptr;
 
+  // Set between suspend and resume. A caller's command arriving meanwhile waits in `resumed`, and
+  // suspend waits in `idle` for the outstanding ones. Created with the executor, at bind.
+  bool suspended = false;
+  std::unique_ptr<base::Waiters> resumed;
+  std::unique_ptr<base::Waiters> idle;
+
   std::unique_ptr<base::rpc::Client> portTransport;
   std::unique_ptr<rpc::AtaPort::Client> port;
 
@@ -205,6 +212,9 @@ base::Task restandby(BoundDevice &device) {
 
 void endCommand(BoundDevice &device) {
   --device.outstanding;
+  if (!device.outstanding) {
+    device.idle->notify();
+  }
   if (device.stoppingUntil && !device.restandbying && (now() < device.stoppingUntil)) {
     device.restandbying = true;
     device.executor->spawn(restandby(device));
@@ -290,6 +300,10 @@ public:
   // only for a device that caches writes and cannot be told to flush, a guarantee nothing here can
   // provide.
   base::rpc::Handled flush(FlushContext context) override {
+    while (device_.suspended) {
+      co_await *device_.resumed;
+    }
+
     if (!device_.online) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -336,6 +350,10 @@ private:
     if (!count || !buffer.valid()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
+    }
+
+    while (device_.suspended) {
+      co_await *device_.resumed;
     }
 
     if (!device_.online) {
@@ -430,6 +448,29 @@ public:
     co_return;
   }
 
+  // Holds new commands, waits out the outstanding ones, and flushes the cache and spins the disk
+  // down, as for the machine stopping, since the power goes either way. The first command after
+  // waking is given a spun-down disk's time to answer.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    device_.suspended = true;
+    while (device_.outstanding) {
+      co_await *device_.idle;
+    }
+
+    (void)co_await prepare(device_, false);
+    context.reply();
+    co_return;
+  }
+
+  // The disk lost power with its cache flushed and needs nothing to start again: its next command
+  // spins it up. The controller was resumed before this.
+  base::rpc::Handled resume(ResumeContext context) override {
+    device_.suspended = false;
+    device_.resumed->notify();
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled detach(DetachContext context) override {
     device_.online = false;
     if (device_.portTransport) {
@@ -455,6 +496,8 @@ public:
     auto device = std::make_unique<BoundDevice>();
     device->name = description.getName().cStr();
     device->executor = &executor_;
+    device->resumed = std::make_unique<base::Waiters>(executor_);
+    device->idle = std::make_unique<base::Waiters>(executor_);
     auto portChannel = context.paramHandles.transport.take();
 
     if (!portChannel.valid()) {

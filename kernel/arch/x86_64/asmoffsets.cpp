@@ -99,6 +99,7 @@ void desktop::kernel::asmoffsets() {
   DEFINE(VecIrq0, desktop::kernel::kIrq0Vector);
   DEFINE(VecTimer, desktop::kernel::kTimerVector);
   DEFINE(VecIpi, desktop::kernel::kIpiVector);
+  DEFINE(VecSleep, desktop::kernel::kSleepVector);
 
   // Number of interrupt line stubs kernel.S generates.
   DEFINE(CountInterruptLines, desktop::kernel::kInterruptLineCount);

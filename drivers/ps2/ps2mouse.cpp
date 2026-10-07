@@ -221,6 +221,71 @@ base::Task pump(BoundDevice &device) {
     }
   }
 }
+// Releases the buttons held down, for a reader that would otherwise never hear of it: the device
+// wakes from a suspend with every button up and reports nothing until one changes.
+void releaseHeld(BoundDevice &device) {
+  struct {
+    uint8_t bit;
+    ::Button button;
+  } static constexpr kButtons[] = {
+      {kPacketLeft, ::Button::LEFT},
+      {kPacketRight, ::Button::RIGHT},
+      {kPacketMiddle, ::Button::MIDDLE},
+  };
+
+  for (const auto &entry : kButtons) {
+    if (device.buttons & entry.bit) {
+      BufferedEvent event;
+      event.button = entry.button;
+      event.action = ::ButtonAction::RELEASE;
+      push(device, event);
+    }
+  }
+
+  device.buttons = 0;
+  device.filled = 0;
+  signalEvents(device);
+}
+
+// Enables the wheel if present, and returns whether it is. A device that does not understand the
+// sequence acknowledges each rate and keeps sending three-byte packets, so failure here does not
+// stop the device from being driven.
+base::Async<bool> knock(BoundDevice &device) {
+  for (auto rate : kWheelKnock) {
+    if (!(co_await device.port.command(kSetSampleRate)) || !(co_await device.port.command(rate))) {
+      co_return false;
+    }
+  }
+
+  std::vector<uint8_t> identity;
+  if (!(co_await device.port.command(kIdentify, kIdentifyResponses, &identity))) {
+    co_return false;
+  }
+
+  co_return !identity.empty() &&
+      ((identity.front() == kWheelIdentity) || (identity.front() == kFiveButtonIdentity));
+}
+
+// Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
+// it restores defaults and would undo everything after it; reporting comes last since a reporting
+// device can interleave packets with replies to later commands.
+base::Async<bool> start(BoundDevice &device) {
+  if (!(co_await device.port.reset(kResetResponses))) {
+    co_return false;
+  }
+
+  device.wheel = co_await knock(device);
+
+  if (!(co_await device.port.command(kSetResolution)) ||
+      !(co_await device.port.command(kResolutionEightCounts)) ||
+      !(co_await device.port.command(kSetSampleRate)) ||
+      !(co_await device.port.command(kSampleRate))) {
+    co_return false;
+  }
+
+  co_return co_await device.port.command(kEnableReporting);
+}
+
 } // namespace
 
 class PointerService : public rpc::Pointer::Service {
@@ -325,6 +390,23 @@ public:
     co_return;
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    releaseHeld(device_);
+    context.reply();
+    co_return;
+  }
+
+  // The device may have lost power and its settings with it, so it is set up again as bind did.
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (device_.port.online() && !(co_await start(device_))) {
+      base::logError("%s did not start again after waking.", device_.port.name().c_str());
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   base::Executor &executor_;
   BoundDevice &device_;
@@ -384,46 +466,6 @@ private:
   static bool pointer(uint8_t identity) {
     return (identity == kStandardIdentity) || (identity == kWheelIdentity) ||
            (identity == kFiveButtonIdentity);
-  }
-
-  // Reset, then the wheel, then the other settings, then enable reporting. Reset comes first since
-  // it restores defaults and would undo everything after it; reporting comes last since a reporting
-  // device can interleave packets with replies to later commands.
-  base::Async<bool> start(BoundDevice &device) {
-    if (!(co_await device.port.reset(kResetResponses))) {
-      co_return false;
-    }
-
-    device.wheel = co_await knock(device);
-
-    if (!(co_await device.port.command(kSetResolution)) ||
-        !(co_await device.port.command(kResolutionEightCounts)) ||
-        !(co_await device.port.command(kSetSampleRate)) ||
-        !(co_await device.port.command(kSampleRate))) {
-      co_return false;
-    }
-
-    co_return co_await device.port.command(kEnableReporting);
-  }
-
-  // Enables the wheel if present, and returns whether it is. A device that does not understand the
-  // sequence acknowledges each rate and keeps sending three-byte packets, so failure here does not
-  // stop the device from being driven.
-  base::Async<bool> knock(BoundDevice &device) {
-    for (auto rate : kWheelKnock) {
-      if (!(co_await device.port.command(kSetSampleRate)) ||
-          !(co_await device.port.command(rate))) {
-        co_return false;
-      }
-    }
-
-    std::vector<uint8_t> identity;
-    if (!(co_await device.port.command(kIdentify, kIdentifyResponses, &identity))) {
-      co_return false;
-    }
-
-    co_return !identity.empty() &&
-        ((identity.front() == kWheelIdentity) || (identity.front() == kFiveButtonIdentity));
   }
 
   base::Executor &executor_;

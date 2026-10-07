@@ -573,10 +573,17 @@ AcpiOsPredefinedOverride(const ACPI_PREDEFINED_NAMES *InitVal, ACPI_STRING *NewV
   return AE_OK;
 }
 
-// The last chance to act before the PM1 control registers are written. Nothing is needed here;
-// returning AE_CTRL_TERMINATE would abort the sleep.
+// Called with the values that will enter the sleep state, before ACPICA writes them. Powering off
+// lets ACPICA write them. Suspending hands them to the kernel, which has to save every processor's
+// state first and so must make the write itself; AE_CTRL_TERMINATE then tells ACPICA it is done.
 ACPI_STATUS
-AcpiOsEnterSleep(UINT8 SleepState, UINT32 RegaValue, UINT32 RegbValue) { return AE_OK; }
+AcpiOsEnterSleep(UINT8 SleepState, UINT32 RegaValue, UINT32 RegbValue) {
+  if (SleepState != ACPI_STATE_S3) {
+    return AE_OK;
+  }
+
+  return desktop::acpi::enterSuspend(RegaValue, RegbValue);
+}
 
 // ACPICA writes a line over several calls with its own newlines, so output is buffered and logged a
 // line at a time. A fragment longer than the buffer is flushed as is.

@@ -85,6 +85,17 @@ interface Acpi {
   # started. A caller acts on the change in `presses` after each watch reply, since watch reports
   # only the latest event and a press can be replaced by another before the caller asks again.
   wirelessButton @9 () -> (present :Bool, presses :UInt64);
+
+  # Suspends the machine to RAM (S3) and replies once it has woken, or failed to sleep.
+  #
+  # Runs _PTS, arms the lid and any button devices to wake the machine, and has the kernel make the
+  # final register write, since the processors' state must be saved first; then _WAK. Watchers are
+  # told `resumed` afterwards. Devices are not prepared here: the Device Manager suspends them
+  # around this call. See services/power.md.
+  #
+  # kNoCall if the firmware does not offer S3, or the kernel has no way to enter it. Otherwise the
+  # kernel's error if the machine did not sleep.
+  suspend @10 () -> ();
 }
 
 # One device on an I2C bus, from its _CRS.
@@ -145,4 +156,9 @@ enum Event {
   # wireless button device such as HP's HPQ6001. The firmware changes nothing itself; the wireless
   # service acts on the count wirelessButton returns.
   wirelessButton @7;
+
+  # The machine woke from suspend. Anything could have changed while it slept, and the firmware
+  # sends no notification for it, so callers reread every state they follow: the lid, the
+  # batteries and the AC adapter.
+  resumed @8;
 }

@@ -307,8 +307,16 @@ Three things turn a radio off, each in a different place.
 is what its own quiesce (`iwm_activate` with `DVACT_QUIESCE`) does. It runs on a thread
 of its own rather than the layer's control thread, so a scan in progress there does not
 hold up the stop. The radio is then idle, and serves on: the wireless service joins
-again on seeing it idle, so a stop that fails leaves Wi-Fi working. iwm's resume and
-wakeup are not connected, since the system has no sleep state to resume from.
+again on seeing it idle, so a stop that fails leaves Wi-Fi working.
+
+**Suspending.** The radio answers `DeviceProvider.suspend` the same way: it leaves its
+network and stops, and the frame path's buffers go back to the Ethernet class. On resume
+iwm's driver programs its MSI-X table again (waking clears it, and PciBus restores only
+configuration space), and the radio wakes idle: the wireless service joins a known
+network again, as after losing one, and that join brings the hardware up from reset,
+firmware and all, as any interface coming up does. iwm's own `iwm_activate` resume and
+wakeup are not used. Under QEMU the simulator suspends and resumes this way in every
+test run; iwm's has not run on the laptop.
 
 ### The wireless service
 

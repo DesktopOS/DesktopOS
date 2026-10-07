@@ -272,6 +272,25 @@ SystemCall SystemCallError systemPerformanceStates(SystemHandle system, uint32_t
 // Does not end programs, flush volumes or notify anyone; this is the last step of the Power
 // service's sequence. See services/power.md.
 SystemCall SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction action);
+
+// Suspends the machine to RAM, and returns kSuccess once it has woken.
+//
+// The values are written to the firmware's PM1 control registers to enter the sleep state, its
+// sleep type and the enable bit included. They come from \_S3_ in the DSDT, which needs the AML
+// interpreter, so the Acpi service computes them and calls this from ACPICA's last step before the
+// write; the kernel stops every processor, keeps what each needs to carry on, points the firmware's
+// waking vector at itself and writes the registers. Monotonic time does not advance while asleep,
+// so no timer fires early for it; the realtime clock does, at the CMOS clock's one-second
+// resolution.
+//
+// Returns kAccess without SystemRights::kPowerOff, kNoCall on a machine without ACPI sleep
+// registers (every aarch64 board), kNotReady if a suspend is already in progress or a processor
+// would not stop, and kUnexpected if the write did not put the machine to sleep.
+//
+// Devices are not prepared here and nothing is notified; this is the middle of the Power service's
+// suspend. See services/power.md.
+SystemCall SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aControl,
+                                         uint32_t pm1bControl);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

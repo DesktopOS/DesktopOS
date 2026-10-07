@@ -97,6 +97,10 @@ private:
 class EventRing {
 public:
   bool create(DmaPool &pool);
+
+  // Empties the ring for a controller that was reset and will write it from the start again.
+  void reset();
+
   bool take(Trb &event);
 
   // Whether an event is waiting, without taking it. What tells a handler that the controller posted

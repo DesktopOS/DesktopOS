@@ -245,6 +245,25 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    desktop::base::logInfo("Suspending the machine.");
+
+    Suspend work;
+    co_await OnAcpiThread(port_, runSuspend, &work);
+    if (work.error != desktop::SystemCallError::kSuccess) {
+      desktop::base::logError("Suspending failed with %ld.", static_cast<long>(work.error));
+      context.fail(work.error);
+      co_return;
+    }
+
+    LastEvent.store(::Event::RESUMED, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
+
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled batteries(BatteriesContext context) override {
     Power work;
     co_await OnAcpiThread(port_, runBatteries, &work);
@@ -444,6 +463,10 @@ private:
     ACPI_STATUS status = AE_OK;
   };
 
+  struct Suspend {
+    desktop::SystemCallError error = desktop::SystemCallError::kUnexpected;
+  };
+
   struct Power {
     std::vector<desktop::acpi::BatteryReading> batteries;
     bool acPresent = false;
@@ -514,6 +537,10 @@ private:
     work.status = AcpiEnterSleepState(work.state);
   }
 
+  static void runSuspend(void *state) {
+    static_cast<Suspend *>(state)->error = desktop::acpi::suspend();
+  }
+
   static void runReset(void *state) {
     auto &work = *static_cast<Sleep *>(state);
     work.status = AcpiReset();
@@ -555,6 +582,18 @@ public:
     server->start();
 
     held_.push_back({std::move(firmware), std::move(server)});
+    context.reply();
+    co_return;
+  }
+
+  // The firmware is not a device that loses state: Acpi.suspend, which the manager calls between
+  // these two, is where the namespace's part of a suspend happens.
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled resume(ResumeContext context) override {
     context.reply();
     co_return;
   }

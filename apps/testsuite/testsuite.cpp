@@ -20789,6 +20789,7 @@ int useSockets();
 int useNameResolution();
 int useClock();
 int useOpenSsl();
+int useSuspend(const std::string &dataRoot);
 
 static int finishSuite();
 
@@ -21405,6 +21406,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("watchAcpiPowerButton", watchAcpiPowerButton)) {
+    return result;
+  }
+
+  // After the hot-plug and button tests, which use the harness's fixtures as they were plugged in,
+  // and before the rest, which then run on a machine that has slept.
+  if (auto result = runTest("useSuspend", [] { return useSuspend(testDataRoot); })) {
     return result;
   }
 

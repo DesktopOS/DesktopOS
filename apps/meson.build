@@ -204,6 +204,7 @@ program_sources += {
     'testsuite/wireless.cpp',
     'testsuite/names.cpp',
     'testsuite/clock.cpp',
+    'testsuite/suspend.cpp',
     'testsuite/openssl.cpp',
     'testsuite/sockets.cpp',
     'testsuite/objects.cpp',
@@ -316,6 +317,11 @@ stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'terminal', '
 program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'terminal', 'logger']}
 app_programs += ['shutdown']
+
+# Suspending to RAM, named as on the BSDs since `suspend` is a shell builtin.
+program_sources += {'zzz': files('power/zzz.cpp')}
+program_schemas += {'zzz': ['power', 'service_registry', 'terminal', 'logger']}
+app_programs += ['zzz']
 
 # Battery readings, and the average draw over a period for measuring power changes.
 program_sources += {'battery': files('power/battery.cpp')}

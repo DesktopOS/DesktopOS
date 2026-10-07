@@ -388,7 +388,9 @@ void ipiCallProcessors(uint64_t targets, IpiFunction function, void *context) {
   ipiCallOn(targets & allProcessors(), function, context);
 }
 
-void ipiHandler(TrapFrame *frame) {
+void ipiHandler(TrapFrame *frame) { serviceIpiCalls(); }
+
+void serviceIpiCalls() {
   // The requester set is taken all at once rather than rechecked each iteration: it only grows, so
   // a request arriving during the loop is in this batch or the next. Two requesters can coalesce
   // into one interrupt at the local APIC, so the outer loop only stops on an empty batch.

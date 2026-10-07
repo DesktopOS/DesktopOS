@@ -22,6 +22,7 @@
 #include <base/rpc/server.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <cstdint>
 #include <cstring>
 #include <device.capnp.h>
@@ -141,6 +142,9 @@ struct Device {
   bool hubMultiTt = false;
   unsigned hubPorts = 0;
   unsigned hubTtThink = 0;
+
+  // How long the hub's ports take to have power once asked, in microseconds, from its descriptor.
+  uint64_t hubPowerGood = 0;
   unsigned ttHubSlot = 0;
   unsigned ttPort = 0;
 
@@ -216,8 +220,15 @@ private:
   Interface &interface_;
 };
 
+// A bus has nothing to say to callers but must accept them. Suspend and resume are the
+// controller's.
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
+  explicit BusCallers(Controller &controller) : controller_(controller) {}
+
+  base::rpc::Handled suspend(SuspendContext context) override;
+  base::rpc::Handled resume(ResumeContext context) override;
+
   base::rpc::Handled connect(ConnectContext context) override {
     held_.emplace_back(context.paramHandles.client.take());
     context.reply();
@@ -231,12 +242,91 @@ public:
   }
 
 private:
+  Controller &controller_;
   std::vector<base::Channel> held_;
 };
 
 class Controller : public rpc::DriverProvider::Service {
 public:
-  explicit Controller(base::Executor &executor) : executor_(executor), commandLock_(executor) {}
+  explicit Controller(base::Executor &executor)
+      : executor_(executor), commandLock_(executor), resumed_(executor), settled_(executor),
+        busCallers_(*this) {}
+
+  // Holds new transfers and commands, waits out the ones under way, and halts the controller. An
+  // interrupt endpoint's poll stays pending, as it may for minutes on an idle device: resume queues
+  // it again, so the class driver waiting on it never sees the suspend. The class drivers were
+  // suspended first.
+  base::Async<bool> suspend() {
+    suspended_ = true;
+    while (inFlight_) {
+      co_await settled_;
+    }
+
+    write32(operational_, kOperationalCommand,
+            read32(operational_, kOperationalCommand) & ~(kCommandRun | kCommandInterruptEnable));
+    if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
+      base::logWarning("%s did not halt for the suspend.", name_.c_str());
+    }
+    co_return true;
+  }
+
+  // Waking reset the controller and every device behind it, which lost its address and
+  // configuration. The controller is started again over the same memory, and each device is
+  // addressed and configured again on a slot of its own, hubs before what is behind them, with its
+  // interfaces still published: their drivers see the same device, and resume their own class
+  // state. A device that is gone, or not the one that was there, is removed, as on unplugging,
+  // with whatever was behind it.
+  base::Async<bool> resume() {
+    const char *reason = nullptr;
+    auto restarted = restart(reason);
+    if (!restarted) {
+      base::logError("%s did not start again after waking: %s.", name_.c_str(), reason);
+    }
+
+    for (auto &row : activeTransfers_) {
+      std::fill(std::begin(row), std::end(row), nullptr);
+    }
+
+    // A hub comes before the devices behind it in the list, so each is restored after its hub.
+    std::vector<Device *> lost;
+    unsigned restored = 0;
+    for (auto &device : devices_) {
+      if (!device->connected) {
+        continue;
+      }
+
+      auto parentBack = !device->parent || (device->parent->connected && device->parent->slot);
+      if (restarted && parentBack && co_await restoreDevice(*device)) {
+        ++restored;
+        continue;
+      }
+
+      // Its slot belongs to the controller that was reset, and may now be another device's.
+      device->slot = 0;
+      lost.push_back(device.get());
+    }
+
+    suspended_ = false;
+    resumed_.notify();
+
+    // A hub's removal takes what is behind it, so those are already gone by their turn.
+    for (auto *device : lost) {
+      if (device->connected) {
+        (void)co_await removeDevice(*device);
+      }
+    }
+
+    base::logInfo("%s restored %u USB device(s) after waking%s.", name_.c_str(), restored,
+                  lost.empty() ? "" : "; the rest are found again as if plugged in");
+
+    // Whatever was plugged in while the machine slept, and what was behind a removed hub.
+    portChangePending_ = true;
+    if (initialScanComplete_ && !rootChangeRunning_) {
+      rootChangeRunning_ = true;
+      executor_.spawn(serviceRootChanges());
+    }
+    co_return restarted;
+  }
 
   base::rpc::Handled bind(BindContext context) override {
     if (controller_) {
@@ -324,8 +414,14 @@ public:
     co_return;
   }
 
+  // `restoring` is resume's own transfer, which passes the hold the rest wait at.
   base::Async<TransferResult> controlTransfer(Device &device, const SetupPacket &setup,
-                                              void *buffer) {
+                                              void *buffer, bool restoring = false) {
+    while (suspended_ && !restoring) {
+      co_await resumed_;
+    }
+    Settling settling(*this);
+
     auto held = co_await device.transferLock.lock();
     if (!device.connected || (setup.length > device.bounce.size)) {
       TransferResult result;
@@ -368,6 +464,13 @@ public:
 
   base::Async<TransferResult> endpointTransfer(Device &device, Endpoint &endpoint, void *buffer,
                                                size_t length) {
+    while (suspended_) {
+      co_await resumed_;
+    }
+
+    // An interrupt endpoint's poll is not waited for by suspend; see suspend().
+    Settling settling(*this, !endpoint.pollsIndefinitely());
+
     auto &bounce = transferBuffer(device, endpoint);
     auto held = co_await (endpoint.lock ? *endpoint.lock : device.transferLock).lock();
     if (!device.connected || (length > bounce.size)) {
@@ -516,8 +619,10 @@ private:
       co_return false;
     }
     interrupt_ = response.handles.interrupt.take();
-    if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
-                               reason)) {
+    onPci_ = true;
+    messageAddress_ = response.results().getAddress();
+    messageData_ = response.results().getData();
+    if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
     co_return true;
@@ -588,21 +693,7 @@ private:
     runtime_ = controller_ + (read32(controller_, 0x18) & ~uint32_t{0x1f});
     interrupter_ = runtime_ + 0x20;
 
-    write32(operational_, kOperationalCommand,
-            read32(operational_, kOperationalCommand) & ~kCommandRun);
-    if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
-      reason = "the controller would not halt";
-      return false;
-    }
-    write32(operational_, kOperationalCommand,
-            read32(operational_, kOperationalCommand) | kCommandReset);
-    if (!wait32(operational_, kOperationalCommand, kCommandReset, 0) ||
-        !wait32(operational_, kOperationalStatus, kStatusNotReady, 0)) {
-      reason = "the controller would not reset";
-      return false;
-    }
-    if (!(read32(operational_, kOperationalPageSize) & 1)) {
-      reason = "the controller does not support 4 KB pages";
+    if (!resetController(reason)) {
       return false;
     }
 
@@ -639,7 +730,52 @@ private:
     auto eventTable = reinterpret_cast<uint64_t *>(erst_.memory);
     eventTable[0] = eventRing_.physical();
     eventTable[1] = EventRing::count();
+    return run(reason);
+  }
 
+  // Halts and resets the controller: at bind, and on waking from suspend.
+  bool resetController(const char *&reason) {
+    write32(operational_, kOperationalCommand,
+            read32(operational_, kOperationalCommand) & ~kCommandRun);
+    if (!wait32(operational_, kOperationalStatus, kStatusHalted, kStatusHalted)) {
+      reason = "the controller would not halt";
+      return false;
+    }
+    write32(operational_, kOperationalCommand,
+            read32(operational_, kOperationalCommand) | kCommandReset);
+    if (!wait32(operational_, kOperationalCommand, kCommandReset, 0) ||
+        !wait32(operational_, kOperationalStatus, kStatusNotReady, 0)) {
+      reason = "the controller would not reset";
+      return false;
+    }
+    if (!(read32(operational_, kOperationalPageSize) & 1)) {
+      reason = "the controller does not support 4 KB pages";
+      return false;
+    }
+    return true;
+  }
+
+  // Starts again a controller waking from suspend reset, over the memory bind gave it, with its
+  // rings empty and no device slots.
+  bool restart(const char *&reason) {
+    if (!takeOwnership(reason) || !resetController(reason)) {
+      return false;
+    }
+
+    // A device reset clears the MSI-X table, so it is programmed again after.
+    if (onPci_ && !pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
+      return false;
+    }
+
+    // Entry zero is the scratchpad array, which is kept.
+    memset(dcbaa_.memory + sizeof(uint64_t), 0, dcbaa_.size - sizeof(uint64_t));
+    commandRing_.reset();
+    eventRing_.reset();
+    return run(reason);
+  }
+
+  // Points a reset controller at its structures and starts it.
+  bool run(const char *&reason) {
     write64(operational_, kOperationalDeviceContext, dcbaa_.physical);
     write64(operational_, kOperationalCommandRing, commandRing_.physical() | 1);
     write32(operational_, kOperationalConfigure, slots_);
@@ -696,7 +832,12 @@ private:
     return result;
   }
 
-  base::Async<CommandResult> command(Trb trb) {
+  base::Async<CommandResult> command(Trb trb, bool restoring = false) {
+    while (suspended_ && !restoring) {
+      co_await resumed_;
+    }
+    Settling settling(*this);
+
     auto held = co_await commandLock_.lock();
     commandCompletion_ = {};
     commandCompletion_.active = true;
@@ -861,8 +1002,12 @@ private:
       }
     }
 
-    auto disabled = co_await command({0, 0, trbType(kTrbDisableSlot) | (device.slot << 24)});
-    reinterpret_cast<uint64_t *>(dcbaa_.memory)[device.slot] = 0;
+    // Slot zero is a device lost in a suspend, whose slot the reset controller no longer has.
+    auto disabled = CommandResult{true, kCompletionSuccess, 0};
+    if (device.slot) {
+      disabled = co_await command({0, 0, trbType(kTrbDisableSlot) | (device.slot << 24)});
+      reinterpret_cast<uint64_t *>(dcbaa_.memory)[device.slot] = 0;
+    }
     device.control.ring.release(pool_);
     for (auto &endpoint : device.endpoints) {
       endpoint.ring.release(pool_);
@@ -990,17 +1135,19 @@ private:
     return nullptr;
   }
 
-  base::Async<bool> hubFeature(Device &hub, unsigned portNumber, uint16_t feature, bool set) {
+  // `restoring` throughout the hub requests is resume's, as for controlTransfer.
+  base::Async<bool> hubFeature(Device &hub, unsigned portNumber, uint16_t feature, bool set,
+                               bool restoring = false) {
     SetupPacket setup{0x23, set ? kRequestSetFeature : kRequestClearFeature, feature,
                       static_cast<uint16_t>(portNumber), 0};
-    auto result = co_await controlTransfer(hub, setup, nullptr);
+    auto result = co_await controlTransfer(hub, setup, nullptr, restoring);
     co_return result.ok;
   }
 
-  base::Async<uint32_t> hubPortStatus(Device &hub, unsigned portNumber) {
+  base::Async<uint32_t> hubPortStatus(Device &hub, unsigned portNumber, bool restoring = false) {
     uint8_t bytes[4] = {};
     SetupPacket setup{0xa3, 0, 0, static_cast<uint16_t>(portNumber), sizeof(bytes)};
-    auto result = co_await controlTransfer(hub, setup, bytes);
+    auto result = co_await controlTransfer(hub, setup, bytes, restoring);
     if (!result.ok || (result.transferred < sizeof(bytes))) {
       co_return 0xffffffffu;
     }
@@ -1008,30 +1155,32 @@ private:
         (uint32_t{bytes[3]} << 24);
   }
 
-  base::Async<bool> clearHubChanges(Device &hub, unsigned portNumber, uint32_t status) {
+  base::Async<bool> clearHubChanges(Device &hub, unsigned portNumber, uint32_t status,
+                                    bool restoring = false) {
     auto changes = status >> 16;
     for (unsigned bit = 0; bit < 8; ++bit) {
       if ((changes & (1u << bit)) &&
-          !(co_await hubFeature(
-              hub, portNumber, static_cast<uint16_t>(kFeaturePortConnectionChange + bit), false))) {
+          !(co_await hubFeature(hub, portNumber,
+                                static_cast<uint16_t>(kFeaturePortConnectionChange + bit), false,
+                                restoring))) {
         co_return false;
       }
     }
     co_return true;
   }
 
-  base::Async<unsigned> resetHubPort(Device &hub, unsigned portNumber) {
-    if (!(co_await hubFeature(hub, portNumber, kFeaturePortReset, true))) {
+  base::Async<unsigned> resetHubPort(Device &hub, unsigned portNumber, bool restoring = false) {
+    if (!(co_await hubFeature(hub, portNumber, kFeaturePortReset, true, restoring))) {
       co_return 0;
     }
     for (unsigned attempt = 0; attempt < 100; ++attempt) {
       (void)co_await delay(10000);
-      auto status = co_await hubPortStatus(hub, portNumber);
+      auto status = co_await hubPortStatus(hub, portNumber, restoring);
       if ((status == 0xffffffffu) || !(status & kHubPortConnected)) {
         co_return 0;
       }
       if ((status & kHubPortEnabled) || (status & (1u << 20))) {
-        (void)co_await clearHubChanges(hub, portNumber, status);
+        (void)co_await clearHubChanges(hub, portNumber, status, restoring);
         if (hub.hubSuperSpeed) {
           co_return 4;
         }
@@ -1155,7 +1304,8 @@ private:
         co_return false;
       }
     }
-    (void)co_await delay(std::max<uint64_t>(2000, uint64_t{descriptor[5]} * 2000));
+    hub.hubPowerGood = std::max<uint64_t>(2000, uint64_t{descriptor[5]} * 2000);
+    (void)co_await delay(hub.hubPowerGood);
     for (unsigned portNumber = 1; portNumber <= hub.hubPorts; ++portNumber) {
       (void)co_await handleHubPort(hub, portNumber);
     }
@@ -1197,6 +1347,112 @@ private:
                      raw->rootPort);
       (void)co_await removeDevice(*raw);
       co_return false;
+    }
+    co_return true;
+  }
+
+  // Addresses and configures again a device after the controller was reset, on a new slot, as
+  // enumeratePort did the first time, and queues again any interrupt poll a class driver is still
+  // waiting on. A hub has its ports powered again. False if the port is empty, or holds a
+  // different device. A device behind a hub is restored after the hub.
+  base::Async<bool> restoreDevice(Device &device) {
+    unsigned speed = 0;
+    if (device.parent) {
+      speed = co_await resetHubPort(*device.parent, device.parentPort, true);
+    } else if (resetPort(device.rootPort)) {
+      speed = (port(device.rootPort) >> 10) & 0xf;
+    }
+    if (!speed || (speed != device.speed)) {
+      co_return false;
+    }
+
+    auto enabled = co_await command({0, 0, trbType(kTrbEnableSlot)}, true);
+    if (!enabled.ok || !enabled.slot || (enabled.slot > slots_)) {
+      co_return false;
+    }
+
+    device.slot = enabled.slot;
+
+    // The transaction translator is named by its hub's slot, which changed with it.
+    if (device.parent && (device.speed <= 2)) {
+      device.ttHubSlot =
+          (device.parent->speed == 3) ? device.parent->slot : device.parent->ttHubSlot;
+    }
+    reinterpret_cast<uint64_t *>(dcbaa_.memory)[device.slot] = device.deviceContext.physical;
+    memset(device.deviceContext.memory, 0, kPageSize);
+    device.control.ring.reset();
+    for (auto &endpoint : device.endpoints) {
+      endpoint.ring.reset();
+    }
+
+    // The control endpoint's packet size is known now, so the address command carries it and no
+    // evaluate command follows.
+    memset(device.inputContext.memory, 0, kPageSize);
+    inputContext(device, 0)[1] = 3;
+    buildSlotContext(device, inputContext(device, 1), 1);
+    buildEndpointContext(device, device.control, inputContext(device, 2));
+    auto addressed = co_await command(
+        {device.inputContext.physical, 0, trbType(kTrbAddressDevice) | (device.slot << 24)}, true);
+    if (!addressed.ok) {
+      co_return false;
+    }
+    device.address = static_cast<uint8_t>(deviceContext(device, 0)[3] >> 24);
+
+    uint8_t descriptor[18] = {};
+    SetupPacket getDevice{0x80, kRequestGetDescriptor,
+                          static_cast<uint16_t>(kDescriptorDevice << 8), 0, sizeof(descriptor)};
+    auto gotDevice = co_await controlTransfer(device, getDevice, descriptor, true);
+    if (!gotDevice.ok || (gotDevice.transferred < sizeof(descriptor)) ||
+        ((descriptor[8] | (uint16_t{descriptor[9]} << 8)) != device.vendor) ||
+        ((descriptor[10] | (uint16_t{descriptor[11]} << 8)) != device.product)) {
+      co_return false;
+    }
+
+    unsigned entries = 1;
+    memset(device.inputContext.memory, 0, kPageSize);
+    inputContext(device, 0)[1] = 1;
+    for (auto &endpoint : device.endpoints) {
+      inputContext(device, 0)[1] |= 1u << endpoint.dci;
+      entries = std::max(entries, endpoint.dci);
+      buildEndpointContext(device, endpoint, inputContext(device, endpoint.dci + 1));
+    }
+    buildSlotContext(device, inputContext(device, 1), entries);
+    auto configured = co_await command(
+        {device.inputContext.physical, 0, trbType(kTrbConfigureEndpoint) | (device.slot << 24)},
+        true);
+    SetupPacket select{0x00, kRequestSetConfiguration, device.configuration, 0, 0};
+    if (!configured.ok || !(co_await controlTransfer(device, select, nullptr, true)).ok) {
+      co_return false;
+    }
+
+    // A hub's slot context already says it is one, from the configure command above. What it lost
+    // is its depth, for a SuperSpeed hub, and power on its ports, which configureHub gave them.
+    if (device.hub) {
+      if (device.hubSuperSpeed) {
+        SetupPacket setDepth{0x20, kRequestSetHubDepth, static_cast<uint16_t>(device.tier), 0, 0};
+        if (!(co_await controlTransfer(device, setDepth, nullptr, true)).ok) {
+          co_return false;
+        }
+      }
+      for (unsigned portNumber = 1; portNumber <= device.hubPorts; ++portNumber) {
+        if (!(co_await hubFeature(device, portNumber, kFeaturePortPower, true, true))) {
+          co_return false;
+        }
+      }
+      (void)co_await delay(device.hubPowerGood);
+    }
+
+    for (auto &endpoint : device.endpoints) {
+      auto &completion = endpoint.completion;
+      if (!endpoint.pollsIndefinitely() || !completion.active || completion.done) {
+        continue;
+      }
+
+      completion.expected =
+          endpoint.ring.enqueue({endpoint.bounce.physical, completion.requested,
+                                 trbType(kTrbNormal) | kInterruptOnShort | kInterruptOnCompletion});
+      activeTransfers_[device.slot][endpoint.dci] = &endpoint;
+      ringDoorbell(device.slot, endpoint.dci);
     }
     co_return true;
   }
@@ -1545,8 +1801,37 @@ private:
     co_return published;
   }
 
+  // Counts a transfer or command under way, for suspend to wait out.
+  class Settling {
+  public:
+    explicit Settling(Controller &controller, bool counted = true)
+        : controller_(counted ? &controller : nullptr) {
+      if (controller_) {
+        ++controller_->inFlight_;
+      }
+    }
+    Settling(const Settling &) = delete;
+    Settling &operator=(const Settling &) = delete;
+    ~Settling() {
+      if (controller_ && !--controller_->inFlight_) {
+        controller_->settled_.notify();
+      }
+    }
+
+  private:
+    Controller *controller_;
+  };
+
   base::Executor &executor_;
   base::AsyncMutex commandLock_;
+
+  // Set between suspend and resume. Transfers and commands arriving meanwhile wait in `resumed_`,
+  // and suspend waits in `settled_` for the `inFlight_` ones.
+  bool suspended_ = false;
+  base::Waiters resumed_;
+  base::Waiters settled_;
+  unsigned inFlight_ = 0;
+
   std::string name_;
   uint32_t node_ = 0;
 
@@ -1555,6 +1840,9 @@ private:
   base::Pageset dma_;
   base::Vmar dmaMapping_;
   base::Interrupt interrupt_;
+  bool onPci_ = false;
+  uint64_t messageAddress_ = 0;
+  uint32_t messageData_ = 0;
   pci::Function pci_;
   std::vector<base::Pageset> barPages_;
   std::vector<base::Vmar> barMappings_;
@@ -1596,6 +1884,21 @@ private:
 
   friend class UsbService;
 };
+
+base::rpc::Handled BusCallers::suspend(SuspendContext context) {
+  (void)co_await controller_.suspend();
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled BusCallers::resume(ResumeContext context) {
+  if (!co_await controller_.resume()) {
+    context.fail(SystemCallError::kUnexpected);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
 
 class BufferWindow {
 public:

@@ -360,6 +360,48 @@ base::Task pump(BoundDevice &device) {
     }
   }
 }
+// Releases every key held down, for a reader that would otherwise never hear of it: the keyboard
+// wakes from a suspend with every key up and sends no break codes for the ones it lost.
+void releaseHeld(BoundDevice &device) {
+  for (unsigned code = 0; code < kCodeCount; ++code) {
+    for (auto extended : {false, true}) {
+      auto &held = extended ? device.extendedDown[code] : device.down[code];
+      if (!held) {
+        continue;
+      }
+
+      held = false;
+      auto key = extended ? translateExtendedCode(static_cast<uint8_t>(code))
+                          : translateCode(static_cast<uint8_t>(code));
+      if (device.events.size() == kBufferedEvents) {
+        device.events.pop_front();
+      }
+      device.events.push_back({key, ::KeyAction::RELEASE});
+    }
+  }
+
+  device.skip = 0;
+  device.extended = false;
+  signalEvents(device);
+}
+
+// Reset, then the scan code set, then enable reporting. Reset comes first since it restores
+// defaults and would undo the set; reporting comes last since a reporting device can interleave
+// keys with replies to later commands.
+base::Async<bool> start(BoundDevice &device) {
+  if (!(co_await device.port.reset(kResetResponses))) {
+    co_return false;
+  }
+
+  // Set 2, which the controller translates into set 1. Requested explicitly though it is the
+  // reset default, since a keyboard in another set would send codes decoded as the wrong keys.
+  if (!(co_await device.port.command(kSetScanCodeSet)) ||
+      !(co_await device.port.command(kScanCodeSet2))) {
+    co_return false;
+  }
+
+  co_return co_await device.port.command(kEnableReporting);
+}
 } // namespace
 
 class KeyboardService : public rpc::Keyboard::Service {
@@ -448,6 +490,24 @@ public:
     co_return;
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    releaseHeld(device_);
+    context.reply();
+    co_return;
+  }
+
+  // The keyboard may have lost power and its scan code set with it, so it is set up again as bind
+  // did.
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (device_.port.online() && !(co_await start(device_))) {
+      base::logError("%s did not start again after waking.", device_.port.name().c_str());
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
   base::Executor &executor_;
   BoundDevice &device_;
@@ -504,24 +564,6 @@ public:
   }
 
 private:
-  // Reset, then the scan code set, then enable reporting. Reset comes first since it restores
-  // defaults and would undo the set; reporting comes last since a reporting device can interleave
-  // keys with replies to later commands.
-  base::Async<bool> start(BoundDevice &device) {
-    if (!(co_await device.port.reset(kResetResponses))) {
-      co_return false;
-    }
-
-    // Set 2, which the controller translates into set 1. Requested explicitly though it is the
-    // reset default, since a keyboard in another set would send codes decoded as the wrong keys.
-    if (!(co_await device.port.command(kSetScanCodeSet)) ||
-        !(co_await device.port.command(kScanCodeSet2))) {
-      co_return false;
-    }
-
-    co_return co_await device.port.command(kEnableReporting);
-  }
-
   base::Executor &executor_;
   std::vector<std::unique_ptr<BoundDevice>> devices_;
   std::vector<std::unique_ptr<KeyboardDeviceServer>> servers_;

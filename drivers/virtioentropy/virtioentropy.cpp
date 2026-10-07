@@ -21,6 +21,7 @@
 #include <base/rpc/server.h>
 #include <base/system/random.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <entropy.capnp.h>
@@ -85,6 +86,16 @@ struct BoundDevice {
   // completions to callers.
   bool busy = false;
 
+  // Where the queue's rings are, for laying them out again after a suspend reset the device.
+  uint8_t *pool = nullptr;
+  uint64_t poolAddress = 0;
+
+  // Set between suspend and resume. A read arriving meanwhile waits in `resumed`, and suspend waits
+  // in `idle` for the one the device has. Created with the executor, at start.
+  bool suspended = false;
+  std::unique_ptr<desktop::base::Waiters> resumed;
+  std::unique_ptr<desktop::base::Waiters> idle;
+
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<desktop::rpc::Entropy::Server>> callers;
 };
@@ -146,6 +157,51 @@ bool collect(BoundDevice &device, uint32_t wanted, uint32_t &filled) {
 
   filled = std::min(filled, wanted);
   device.busy = false;
+  device.idle->notify();
+  return true;
+}
+
+// Takes the device from reset to running: at bind, and again on waking from suspend, which reset
+// it. The queue is laid out afresh, which also empties it; nothing is outstanding when this runs.
+bool configure(BoundDevice &device) {
+  device.transport->begin();
+
+  // After the reset, not before. A device reset clears the MSI-X capability (the enable bit and
+  // every table entry), so a function programmed before begin() would silently fall back to
+  // asserting an unrouted pin.
+  if (device.onPci) {
+    const char *reason = nullptr;
+    if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                        reason)) {
+      desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
+                              reason);
+      return false;
+    }
+  }
+
+  // Only the version bit. An entropy device defines no features of its own, so this only confirms
+  // both sides speak virtio 1.
+  uint64_t settled = 0;
+  if (!device.transport->negotiate(0, settled)) {
+    desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
+    return false;
+  }
+
+  auto maximum = device.transport->queueSizeMax(0);
+  if (!maximum) {
+    desktop::base::logError("%s has no request queue.", device.name.c_str());
+    return false;
+  }
+
+  auto size = maximum < kQueueSize ? maximum : kQueueSize;
+  if (!device.queue.create(size, device.pool, device.poolAddress, kBufferOffset)) {
+    desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
+    return false;
+  }
+
+  device.transport->startQueue(0, size, device.queue.layout().descriptors,
+                               device.queue.layout().driverRing, device.queue.layout().deviceRing);
+  device.transport->finish();
   return true;
 }
 
@@ -206,6 +262,10 @@ public:
       wanted = static_cast<uint32_t>(device_.bufferSize);
     }
 
+    while (device_.suspended) {
+      co_await *device_.resumed;
+    }
+
     // One request at a time; a caller arriving during another is told to retry.
     if (!offer(device_, wanted)) {
       context.fail(desktop::SystemCallError::kNotReady);
@@ -250,6 +310,32 @@ public:
         executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+  // Lets the outstanding read finish, then resets the device so it uses no memory while the
+  // machine sleeps. Reads arriving meanwhile wait for resume.
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    device_.suspended = true;
+    while (device_.busy) {
+      co_await *device_.idle;
+    }
+
+    device_.transport->reset();
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled resume(ResumeContext context) override {
+    auto configured = configure(device_);
+    device_.suspended = false;
+    device_.resumed->notify();
+    if (!configured) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
 
     context.reply();
     co_return;
@@ -453,60 +539,22 @@ public:
   }
 
 private:
-  // Everything between reset and ready: feature negotiation, one queue in device-reachable memory,
-  // and the buffer the device fills.
+  // Maps the pool, which holds the queue and the buffer the device fills, then takes the device
+  // from reset to ready.
   bool start(BoundDevice &device, ::Device::Reader description) {
     auto extent = static_cast<size_t>(description.getDmaSize());
 
     device.dmaMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
-    auto base = reinterpret_cast<uint8_t *>(
+    device.pool = reinterpret_cast<uint8_t *>(
         device.dmaMapping.map(device.dma, extent, desktop::MemoryPermissions::kReadWrite,
                               desktop::MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
-
-    device.transport->begin();
-
-    // After the reset, not before. A device reset clears the MSI-X capability (the enable bit and
-    // every table entry), so a function programmed before begin() would silently fall back to
-    // asserting an unrouted pin.
-    if (device.onPci) {
-      const char *reason = nullptr;
-      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
-                                          reason)) {
-        desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
-                                reason);
-        return false;
-      }
-    }
-
-    // Only the version bit. An entropy device defines no features of its own, so this only confirms
-    // both sides speak virtio 1.
-    uint64_t settled = 0;
-    if (!device.transport->negotiate(0, settled)) {
-      desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
-      return false;
-    }
-
-    auto maximum = device.transport->queueSizeMax(0);
-    if (!maximum) {
-      desktop::base::logError("%s has no request queue.", device.name.c_str());
-      return false;
-    }
-
-    auto size = maximum < kQueueSize ? maximum : kQueueSize;
-    if (!device.queue.create(size, base, description.getDmaAddress(), kBufferOffset)) {
-      desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
-      return false;
-    }
-
-    device.buffer = base + kBufferOffset;
-    device.bufferAddress = description.getDmaAddress() + kBufferOffset;
+    device.poolAddress = description.getDmaAddress();
+    device.buffer = device.pool + kBufferOffset;
+    device.bufferAddress = device.poolAddress + kBufferOffset;
     device.bufferSize = extent - kBufferOffset;
-
-    device.transport->startQueue(0, size, device.queue.layout().descriptors,
-                                 device.queue.layout().driverRing,
-                                 device.queue.layout().deviceRing);
-    device.transport->finish();
-    return true;
+    device.resumed = std::make_unique<desktop::base::Waiters>(executor_);
+    device.idle = std::make_unique<desktop::base::Waiters>(executor_);
+    return configure(device);
   }
 
   desktop::base::Executor &executor_;

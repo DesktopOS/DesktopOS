@@ -64,6 +64,7 @@ constexpr uint8_t kOpcodeGetReport = 0x02;
 constexpr uint8_t kOpcodeSetReport = 0x03;
 constexpr uint8_t kOpcodeSetPower = 0x08;
 constexpr uint8_t kPowerOn = 0x00;
+constexpr uint8_t kPowerSleep = 0x01;
 constexpr uint8_t kReportFeature = 0x03;
 
 // Without an interrupt, how often input is polled: often while the device is reporting, so no frame
@@ -178,6 +179,42 @@ public:
     co_return true;
   }
 
+  // Puts the device to sleep, as HID over I2C defines for the host suspending (7.2.8), and stops
+  // reading it until resume. Its controller holds transfers from here, so this is the last.
+  base::Async<bool> suspend() {
+    if (suspended_) {
+      co_return true;
+    }
+    suspended_ = true;
+    auto held = co_await lock_.lock();
+    if (online_ && !(co_await command({kPowerSleep, kOpcodeSetPower}))) {
+      base::logWarning("%s did not accept sleep.", name_.c_str());
+    }
+    co_return true;
+  }
+
+  // The device may have lost power: it is powered on and reset as start() did, and its reset's
+  // empty report read, before input is read again. Its class driver then sets up what it asked for.
+  base::Async<bool> resume() {
+    if (!suspended_) {
+      co_return true;
+    }
+    auto started = !online_;
+    if (online_) {
+      auto held = co_await lock_.lock();
+      started =
+          (co_await command({kPowerOn, kOpcodeSetPower})) && (co_await command({0, kOpcodeReset}));
+      if (started) {
+        (void)co_await sleep(kResetSettle);
+        (void)co_await transfer({}, descriptor_.maximumInputLength);
+      } else {
+        base::logError("%s did not accept power-on and reset after waking.", name_.c_str());
+      }
+    }
+    suspended_ = false;
+    co_return started;
+  }
+
   // Reads input as the device asks: on its interrupt, through the GPIO controller firmware connects
   // it to, or by polling when it has none or the controller has no driver.
   base::Task follow() {
@@ -244,7 +281,11 @@ private:
   base::Async<Input> readInput() {
     std::optional<std::vector<uint8_t>> bytes;
     {
+      // Asleep, the device answers nothing, and the failures would be counted against it.
       auto held = co_await lock_.lock();
+      if (suspended_) {
+        co_return Input::kEmpty;
+      }
       bytes = co_await transfer({}, descriptor_.maximumInputLength);
     }
 
@@ -523,6 +564,7 @@ private:
   std::vector<uint8_t> reportDescriptor_;
   hid::ReportMap reports_;
   bool online_ = false;
+  bool suspended_ = false;
   unsigned failures_ = 0;
 
   Interrupt interrupt_;
@@ -630,6 +672,8 @@ private:
 // published as a child.
 class Callers : public rpc::DeviceProvider::Service {
 public:
+  explicit Callers(std::vector<std::unique_ptr<HidDevice>> &devices) : devices_(devices) {}
+
   base::rpc::Handled connect(ConnectContext context) override {
     held_.emplace_back(context.paramHandles.client.take());
     context.reply();
@@ -641,13 +685,37 @@ public:
     co_return;
   }
 
+  // Every device this driver took shares these, so the first suspend puts them all to sleep and
+  // the first resume wakes them; the rest find nothing left to do.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    for (auto &device : devices_) {
+      (void)co_await device->suspend();
+    }
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    auto started = true;
+    for (auto &device : devices_) {
+      started = (co_await device->resume()) && started;
+    }
+    if (!started) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
+  std::vector<std::unique_ptr<HidDevice>> &devices_;
   std::vector<base::Channel> held_;
 };
 
 class I2cHid : public rpc::DriverProvider::Service {
 public:
-  explicit I2cHid(base::Executor &executor) : executor_(executor) {}
+  explicit I2cHid(base::Executor &executor) : executor_(executor), callers_(devices_) {}
 
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
@@ -748,8 +816,8 @@ private:
   }
 
   base::Executor &executor_;
-  Callers callers_;
   std::vector<std::unique_ptr<HidDevice>> devices_;
+  Callers callers_;
   std::vector<std::unique_ptr<HidService>> services_;
   std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers_;
   std::vector<std::unique_ptr<base::Channel>> managers_;

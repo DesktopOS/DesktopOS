@@ -74,6 +74,7 @@ public:
                            const char *&reason);
 
   void begin() override;
+  void reset() override;
   bool negotiate(uint64_t wanted, uint64_t &settled) override;
   void finish() override;
   void fail() override;

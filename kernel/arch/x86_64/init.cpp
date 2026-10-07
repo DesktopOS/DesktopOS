@@ -28,7 +28,6 @@ extern void *StartApEnd;
 
 namespace desktop::kernel::boot {
 
-constexpr uint64_t kKernelPat = 0x0007040100070406;
 static bool BootPatInitialized;
 
 void initializeBootPat() {
@@ -67,14 +66,10 @@ static void calibrateTimer() {
   constexpr uint16_t kControlPortB = 0x61;
   writePort8(kControlPortB, (readPort8(kControlPortB) & ~2) | 1);
 
-  // Disable timer 0.
-  constexpr uint16_t kCounter0 = 0x40;
-  constexpr uint16_t kPicControl = 0x43;
-  writePort8(kPicControl, 0x30);
-  writePort8(kCounter0, 0);
-  writePort8(kCounter0, 0);
+  stopLegacyTimer();
 
   // Set PIT to use counter 2 in binary counter mode with 2x read/write, in one-shot mode.
+  constexpr uint16_t kPicControl = 0x43;
   writePort8(kPicControl, 0xb0);
 
   // 32 ms is represented by 1193181.7 Hz/(1000 ms / 32 ms) = 38182. Setting this value starts the
@@ -101,6 +96,15 @@ static void calibrateTimer() {
   writeApicRegister(ApicRegister::kInitialCount, 0);
   DbgPrintf("1 ms: %u APIC cycles (divided by 16)", ApicCyclesInOneMillisecond);
   DbgPrintf("1 us: %lu TSC cycles", TscCyclesInOneMicrosecond);
+}
+
+void stopLegacyTimer() {
+  // Counter 0 in mode 0 with a count of zero: one interrupt after 65536 ticks, then nothing.
+  constexpr uint16_t kCounter0 = 0x40;
+  constexpr uint16_t kPicControl = 0x43;
+  writePort8(kPicControl, 0x30);
+  writePort8(kCounter0, 0);
+  writePort8(kCounter0, 0);
 }
 
 static void cpuid(unsigned code, CpuidRegisters *cpuid) {
@@ -141,6 +145,28 @@ static void initializeProcessor() {
   writeMsr(kIA32GsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
   writeMsr(kIA32KernelGsBase, reinterpret_cast<uint64_t>(StartApData->pcb));
 
+  initializeSystemCallRegisters();
+  initializeLocalApic();
+
+  if (currentPcb()->number == 0) {
+    calibrateTimer();
+    initializeRealtimeClock();
+  }
+
+  // Enable interrupts.
+  asm volatile("sti");
+
+  // Create the idle thread (if this is an AP) and invoke the scheduler.
+  if (currentPcb()->number != 0) {
+    currentPcb()->idleThread =
+        Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
+
+    currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
+    invokeScheduler(-1);
+  }
+}
+
+void initializeSystemCallRegisters() {
   // Point the syscall instruction at the system call entry. The selectors are bases the processor
   // offsets from: syscall loads kernel ss from eight bytes past the kernel code descriptor, and
   // sysretq loads user ss and cs from eight and sixteen bytes past kUserCode32Selector, with RPL
@@ -155,7 +181,9 @@ static void initializeProcessor() {
            (uint64_t{kUserCode32Selector} << 48) | (uint64_t{kKernelCodeSelector} << 32));
   writeMsr(kIA32Lstar, reinterpret_cast<uint64_t>(systemCallEntry));
   writeMsr(kIA32Fmask, kSystemCallFlagMask);
+}
 
+void initializeLocalApic() {
   // Enable the APIC with an explicit spurious vector. Nothing has reset that field, so on a warm
   // start it holds whatever the firmware or previous OS set, and spurious interrupts would arrive
   // on a vector with no handler.
@@ -189,26 +217,14 @@ static void initializeProcessor() {
 
   // Set the timer divide register to divide by 16.
   writeApicRegister(ApicRegister::kDivideConfiguration, 3);
-
-  if (currentPcb()->number == 0) {
-    calibrateTimer();
-    initializeRealtimeClock();
-  }
-
-  // Enable interrupts.
-  asm volatile("sti");
-
-  // Create the idle thread (if this is an AP) and invoke the scheduler.
-  if (currentPcb()->number != 0) {
-    currentPcb()->idleThread =
-        Thread::create(idleThread, const_cast<bool *>(&StartApData->initFinished));
-
-    currentPcb()->idleThread->setPriority(Thread::Priority::kIdle);
-    invokeScheduler(-1);
-  }
 }
 
 static void initializeRealtimeClock() {
+  setRealtimeClock(readCmosClock() * 1000000);
+  DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000000);
+}
+
+uint64_t readCmosClock() {
   constexpr uint16_t kCmosControl = 0x70;
   constexpr uint16_t kCmosData = 0x71;
 
@@ -278,8 +294,7 @@ static void initializeRealtimeClock() {
   now.tm_year += 100;
   now.tm_mon -= 1;
 
-  setRealtimeClock(static_cast<uint64_t>(mktime(&now)) * 1000000);
-  DbgPrintf("Time from epoch is %lu seconds", getRealtimeClock() / 1000000);
+  return static_cast<uint64_t>(mktime(&now));
 }
 
 static void startProcessor(uint8_t apicId) {
@@ -339,6 +354,7 @@ void initializeExceptionHandling() {
 
   new (&Idt[kTimerVector]) IdtEntry(IdtEntry::Type::kInterrupt, timerInterrupt);
   new (&Idt[kIpiVector]) IdtEntry(IdtEntry::Type::kInterrupt, ipiInterrupt);
+  new (&Idt[kSleepVector]) IdtEntry(IdtEntry::Type::kInterrupt, sleepInterrupt);
   new (&Idt[kSpuriousVector]) IdtEntry(IdtEntry::Type::kInterrupt, spuriousInterrupt);
   asm volatile("lidtq %0" ::"m"(IdtRegister));
 

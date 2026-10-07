@@ -38,6 +38,7 @@ void dpcInterrupt();
 void ipiInterrupt();
 void nmiInterrupt();
 void schedulerInterrupt();
+void sleepInterrupt();
 void spuriousInterrupt();
 void systemCallEntry();
 void timerInterrupt();
@@ -46,6 +47,14 @@ void timerInterrupt();
 void capturePanicIpiState(TrapFrame *frame);
 #endif
 void systemCallHandler(TrapFrame *frame);
+
+// The interrupt that stops a processor for a suspend; see arch/x86_64/sleep.cpp.
+void sleepHandler(TrapFrame *frame);
+
+// Runs every ipiCall another processor has asked this one for. The IPI's handler, and polled by a
+// processor stopped for a suspend, which still has to answer them until every processor has
+// stopped.
+void serviceIpiCalls();
 
 // The std::terminate handler (not an entry stub): reports the uncaught exception and panics.
 void terminateHandler();

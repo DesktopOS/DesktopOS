@@ -14,7 +14,7 @@ namespace desktop::shell {
 // the brightness and volume sliders, the workspace menu with its rename dialog, and Wi-Fi.
 //
 // The views share the state they are drawn from: what the power menu offers and what the dialog
-// offers are the same two actions, the battery the bar draws is the
+// offers are the same three actions, the battery the bar draws is the
 // reading the shell last asked for, and the sliders show the values their services own.
 class Model {
 public:
@@ -24,6 +24,7 @@ public:
 
   std::function<void(std::string)> launch;
   std::function<void()> menu;
+  std::function<void()> sleep;
   std::function<void()> shutdown;
   std::function<void()> restart;
   std::function<void()> dismiss;
@@ -289,8 +290,8 @@ public:
     return ui::menu("menu", std::move(items), {lifetime.token(), dismiss});
   }
 
-  // The dialog the power button raises: the same two actions plus Cancel. The button prompts rather
-  // than acting, since it may have been pressed accidentally.
+  // The dialog the power button raises: the same three actions plus Cancel. The button prompts
+  // rather than acting, since it may have been pressed accidentally.
   ui::Element dialogView() {
     std::vector<ui::Element> children;
     for (auto &action : actions(true, kDialogWidth)) {
@@ -398,9 +399,9 @@ public:
   // apart. The dialog's title is in the caption the compositor draws around it.
   static constexpr float kPadding = 8;
   static constexpr float kMenuWidth = 160;
-  static constexpr float kMenuHeight = 2 * ui::MenuMetrics::kInset + 2 * ui::MenuMetrics::kRow;
+  static constexpr float kMenuHeight = 2 * ui::MenuMetrics::kInset + 3 * ui::MenuMetrics::kRow;
   static constexpr float kDialogWidth = 260;
-  static constexpr float kDialogHeight = 2 * kPadding + 3 * 22 + 2 * 4;
+  static constexpr float kDialogHeight = 2 * kPadding + 4 * 22 + 3 * 4;
 
   // The slider surfaces: wide enough for "100%" between the gaps either side, and a 131-unit
   // slider, whose thumb travels 120 units, below the 18-unit percentage.
@@ -423,6 +424,11 @@ private:
   // The confirmation dialog uses full-width push buttons.
   std::vector<ui::Element> actions(bool cancellable, float surface) {
     std::vector<ui::Element> children;
+    children.push_back(ui::button("sleep", "Sleep", {lifetime.token(), [this] {
+                                                       if (sleep) {
+                                                         sleep();
+                                                       }
+                                                     }}));
     children.push_back(ui::button("shutdown", "Shut Down", {lifetime.token(), [this] {
                                                               if (shutdown) {
                                                                 shutdown();

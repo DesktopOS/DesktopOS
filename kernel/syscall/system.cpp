@@ -314,4 +314,19 @@ SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction acti
   // running, which kNoCall reports.
   return SystemCallError::kNoCall;
 }
+
+SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aControl, uint32_t pm1bControl) {
+  auto &caller = *currentProcess();
+
+  SystemRights rights;
+  if (!caller.handles().lookup<System>(slotOf(system), rights)) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, SystemRights::kPowerOff)) {
+    return SystemCallError::kAccess;
+  }
+
+  return machineSuspend(pm1aControl, pm1bControl);
+}
 } // namespace desktop::kernel::syscall

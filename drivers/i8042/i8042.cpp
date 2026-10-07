@@ -22,6 +22,7 @@
 #include <device.rpc.h>
 #include <exception>
 #include <memory>
+#include <optional>
 #include <ps2.capnp.h>
 #include <ps2.rpc.h>
 #include <service_registry.capnp.h>
@@ -187,10 +188,64 @@ public:
   // Whether a byte is in the output buffer, which the pump checks after acknowledging a line.
   bool pending() const { return (status() & kStatusOutputFull) != 0; }
 
-  // Initializes the controller: both ports quiet, the controller and each port tested, then each
-  // passing port enabled with its interrupt. False if the controller did not respond, meaning the
-  // device should be declined.
+  // Initializes the controller and creates each present port's stream. False if the controller did
+  // not respond, meaning the device should be declined.
   bool start() {
+    if (!initialize()) {
+      return false;
+    }
+
+    for (auto &port : ports_) {
+      if (!port.present) {
+        continue;
+      }
+
+      auto signal = base::Channel::create();
+      port.readyRead = std::move(signal.first);
+      port.readyWrite = std::move(signal.second);
+    }
+
+    running_ = true;
+    return true;
+  }
+
+  // Holds every port command until resume, which also waits out the one under way, and quiets the
+  // controller: both ports stopped and their interrupts off. Firmware may reset it while the
+  // machine sleeps. The controller and its auxiliary port are two devices, so this is asked twice.
+  base::Async<bool> suspend() {
+    if (suspendHeld_) {
+      co_return true;
+    }
+
+    suspendHeld_.emplace(co_await commandLock_.lock());
+    writeCommand(kDisableKeyboard);
+    writeCommand(kDisableAuxiliary);
+    flush();
+    uint8_t configuration = 0;
+    if (readConfiguration(configuration)) {
+      writeConfiguration(quieted(configuration));
+    }
+    co_return true;
+  }
+
+  // Initializes the controller again as at bind, over the streams it already has; the keyboard and
+  // pointer drivers then set their devices up again.
+  base::Async<bool> resume() {
+    if (!suspendHeld_) {
+      co_return true;
+    }
+
+    auto started = initialize();
+    if (!started) {
+      base::logError("The PS/2 controller did not start again after waking.");
+    }
+    suspendHeld_.reset();
+    co_return started;
+  }
+
+  // Initializes the controller: both ports quiet, the controller and each port tested, then each
+  // passing port enabled with its interrupt. False if the controller did not respond.
+  bool initialize() {
     // Quiet first, since everything below reads replies from the data port, and a key pressed
     // meanwhile would be read as one.
     if (!writeCommand(kDisableKeyboard) || !writeCommand(kDisableAuxiliary)) {
@@ -205,12 +260,7 @@ public:
     }
     base::logDebug("PS/2 configuration is 0x%02x.", configuration);
 
-    // Both ports stopped with interrupts off, leaving every other bit as firmware set it. Building
-    // the byte from scratch would clear bit 2, which records that the machine passed its power-on
-    // test, and a controller told otherwise may reset itself.
-    auto quiet =
-        static_cast<uint8_t>((configuration | kConfigKeyboardDisabled | kConfigAuxiliaryDisabled) &
-                             ~(kConfigKeyboardInterrupt | kConfigAuxiliaryInterrupt));
+    auto quiet = quieted(configuration);
     if (!writeConfiguration(quiet)) {
       return false;
     }
@@ -270,17 +320,6 @@ public:
       return false;
     }
 
-    for (auto &port : ports_) {
-      if (!port.present) {
-        continue;
-      }
-
-      auto signal = base::Channel::create();
-      port.readyRead = std::move(signal.first);
-      port.readyWrite = std::move(signal.second);
-    }
-
-    running_ = true;
     return true;
   }
 
@@ -406,6 +445,15 @@ private:
     return false;
   }
 
+  // Both ports stopped with interrupts off, leaving every other bit as firmware set it. Building
+  // the byte from scratch would clear bit 2, which records that the machine passed its power-on
+  // test, and a controller told otherwise may reset itself.
+  static uint8_t quieted(uint8_t configuration) {
+    return static_cast<uint8_t>(
+        (configuration | kConfigKeyboardDisabled | kConfigAuxiliaryDisabled) &
+        ~(kConfigKeyboardInterrupt | kConfigAuxiliaryInterrupt));
+  }
+
   bool readConfiguration(uint8_t &configuration) {
     return commandResult(kReadConfiguration, configuration);
   }
@@ -418,6 +466,9 @@ private:
   base::AsyncMutex commandLock_;
   Port ports_[kPortCount];
   bool running_ = false;
+
+  // The command lock, held from suspend to resume.
+  std::optional<base::AsyncMutex::Guard> suspendHeld_;
   bool drainLimitReported_ = false;
 };
 
@@ -544,6 +595,21 @@ public:
   base::rpc::Handled detach(DetachContext context) override {
     controller_.stop();
     held_.clear();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled suspend(SuspendContext context) override {
+    (void)co_await controller_.suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await controller_.resume()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
     context.reply();
     co_return;
   }

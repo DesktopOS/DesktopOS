@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Power",
+  "description": "What the machine does when its lid is closed.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "lidClose": {
+      "enum": ["sleep", "blank"],
+      "title": "When the lid is closed",
+      "description": "Sleep suspends the machine to memory until the lid opens or the power button is pressed, if every device can sleep; otherwise the screen goes dark instead. Blank only turns the screen off, and leaves everything running.",
+      "default": "sleep"
+    }
+  }
+}

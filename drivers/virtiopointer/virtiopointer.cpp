@@ -156,6 +156,11 @@ struct BoundDevice {
   uint8_t *pool = nullptr;
   uint64_t poolAddress = 0;
 
+  size_t poolExtent = 0;
+
+  // Between suspend and resume, when the device is reset and its queue forgotten.
+  bool suspended = false;
+
   std::vector<EventSlot> slots;
   std::vector<size_t> descriptorSlots;
   std::deque<BufferedEvent> events;
@@ -378,6 +383,12 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
     }
     device.interrupt.acknowledge();
 
+    // A completion that arrived as the device was reset for a suspend is dropped: its buffer is
+    // offered again when resume lays the queue out afresh.
+    if (device.suspended) {
+      continue;
+    }
+
     bool added = false;
     bool replenished = false;
     uint16_t descriptor = 0;
@@ -419,6 +430,50 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
       signalEvents(device);
     }
   }
+}
+// Takes the device from reset to running, with every event buffer offered: at bind, and again on
+// waking from suspend, which reset it.
+bool configure(BoundDevice &device, size_t extent) {
+  device.transport->begin();
+  if (device.onPci) {
+    const char *reason = nullptr;
+    if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                        reason)) {
+      base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(), reason);
+      return false;
+    }
+  }
+
+  uint64_t settled = 0;
+  if (!device.transport->negotiate(0, settled) || !supportsPointer(device)) {
+    return false;
+  }
+
+  auto maximum = device.transport->queueSizeMax(0);
+  auto size = maximum < kQueueSize ? maximum : kQueueSize;
+  if (!size || (extent < kEventOffset + size * sizeof(VirtioEvent)) ||
+      !device.queue.create(size, device.pool, device.poolAddress, kEventOffset)) {
+    return false;
+  }
+
+  device.slots.resize(size);
+  device.descriptorSlots.assign(size, size);
+  for (size_t i = 0; i < size; ++i) {
+    auto offset = kEventOffset + i * sizeof(VirtioEvent);
+    device.slots[i] = {reinterpret_cast<VirtioEvent *>(device.pool + offset),
+                       device.poolAddress + offset};
+    uint16_t descriptor = 0;
+    if (!device.queue.offer(device.slots[i].address, sizeof(VirtioEvent), true, descriptor)) {
+      return false;
+    }
+    device.descriptorSlots[descriptor] = i;
+  }
+
+  device.transport->startQueue(0, size, device.queue.layout().descriptors,
+                               device.queue.layout().driverRing, device.queue.layout().deviceRing);
+  device.transport->finish();
+  device.transport->notify(0);
+  return true;
 }
 } // namespace
 
@@ -500,6 +555,27 @@ public:
         executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+  // Resets the device, which stops it writing events into memory while the machine sleeps.
+  // Readers keep waiting for events, which resume to arrive.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    device_.suspended = true;
+    device_.transport->reset();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    device_.suspended = false;
+    if (!configure(device_, device_.poolExtent)) {
+      base::logError("%s did not start again after waking.", device_.name.c_str());
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+
     context.reply();
     co_return;
   }
@@ -657,51 +733,12 @@ private:
         device.dmaMapping.map(device.dma, extent, MemoryPermissions::kReadWrite,
                               MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
     device.poolAddress = description.getDmaAddress();
-
-    device.transport->begin();
-    if (device.onPci) {
-      const char *reason = nullptr;
-      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
-                                          reason)) {
-        base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(), reason);
-        return false;
-      }
-    }
-
-    uint64_t settled = 0;
-    if (!device.transport->negotiate(0, settled) || !supportsPointer(device)) {
-      return false;
-    }
-
-    auto maximum = device.transport->queueSizeMax(0);
-    auto size = maximum < kQueueSize ? maximum : kQueueSize;
-    if (!size || (extent < kEventOffset + size * sizeof(VirtioEvent)) ||
-        !device.queue.create(size, device.pool, device.poolAddress, kEventOffset)) {
-      return false;
-    }
+    device.poolExtent = extent;
 
     auto signal = base::Channel::create();
     device.readyRead = std::move(signal.first);
     device.readyWrite = std::move(signal.second);
-    device.slots.resize(size);
-    device.descriptorSlots.resize(size, size);
-    for (size_t i = 0; i < size; ++i) {
-      auto offset = kEventOffset + i * sizeof(VirtioEvent);
-      device.slots[i] = {reinterpret_cast<VirtioEvent *>(device.pool + offset),
-                         device.poolAddress + offset};
-      uint16_t descriptor = 0;
-      if (!device.queue.offer(device.slots[i].address, sizeof(VirtioEvent), true, descriptor)) {
-        return false;
-      }
-      device.descriptorSlots[descriptor] = i;
-    }
-
-    device.transport->startQueue(0, size, device.queue.layout().descriptors,
-                                 device.queue.layout().driverRing,
-                                 device.queue.layout().deviceRing);
-    device.transport->finish();
-    device.transport->notify(0);
-    return true;
+    return configure(device, extent);
   }
 
   base::Executor &executor_;

@@ -145,7 +145,8 @@ struct SlotWaiter {
 
 // One device this driver took.
 struct BoundDevice {
-  explicit BoundDevice(desktop::base::Executor &executor) : executor(executor), display(executor) {}
+  explicit BoundDevice(desktop::base::Executor &executor)
+      : executor(executor), display(executor), resumed(executor), released(executor) {}
 
   std::string name;
   desktop::base::Executor &executor;
@@ -168,6 +169,12 @@ struct BoundDevice {
   desktop::base::Interrupt interrupt;
   desktop::base::Pageset dma;
   desktop::base::Vmar dmaMapping;
+
+  // The pool, which holds the queue's rings and the slots, and the queue's size, for laying the
+  // queue out again after a suspend reset the device.
+  uint8_t *pool = nullptr;
+  uint64_t poolAddress = 0;
+  uint16_t queueSize = 0;
 
   // Slot zero is the large one. See Slot.
   std::vector<Slot> slots;
@@ -230,6 +237,12 @@ struct BoundDevice {
   bool changed = false;
   desktop::base::Channel changeRead;
   desktop::base::Channel changeWrite;
+
+  // Set between suspend and resume. A command built meanwhile waits in `resumed` before taking a
+  // slot, and suspend waits in `released` for the ones already holding one.
+  bool suspended = false;
+  desktop::base::Waiters resumed;
+  desktop::base::Waiters released;
 
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<desktop::rpc::Display::Server>> callers;
@@ -315,6 +328,7 @@ void releaseSlot(BoundDevice &device, Slot &slot) {
     slot.fenced = false;
     --device.fencedHeld;
   }
+  device.released.notify();
 
   for (auto waiter = device.slotWaiters.begin(); waiter != device.slotWaiters.end();) {
     auto *free = freeSlot(device, (*waiter)->large, (*waiter)->fenced);
@@ -372,9 +386,11 @@ struct CompletionAwaiter {
 // released, so answer() stays valid until the next send.
 class Commands {
 public:
-  // `capacity` bounds the largest command built here.
-  explicit Commands(BoundDevice &device, size_t capacity = kSmallRequestExtent)
-      : device_(device), request_(capacity) {}
+  // `capacity` bounds the largest command built here. `restoring` lets resume send while every
+  // other command waits for it to finish.
+  explicit Commands(BoundDevice &device, size_t capacity = kSmallRequestExtent,
+                    bool restoring = false)
+      : device_(device), request_(capacity), restoring_(restoring) {}
 
   // Sends `length` bytes of the built command and waits for `expected` bytes of response. False if
   // the device refused, responded unexpectedly, or the queue rejected the chain.
@@ -392,6 +408,10 @@ public:
       desktop::base::logError("%s's command buffers are too small for the request.",
                               device_.name.c_str());
       co_return false;
+    }
+
+    while (device_.suspended && !restoring_) {
+      co_await device_.resumed;
     }
 
     auto fenced = (reinterpret_cast<const desktop::virtiogpu::Header *>(request_.data())->flags &
@@ -483,6 +503,7 @@ private:
   // The command begin() queued and end() has yet to wait for.
   Slot *slot_ = nullptr;
   size_t expected_ = 0;
+  bool restoring_ = false;
 };
 
 namespace {
@@ -781,6 +802,94 @@ desktop::base::Async<bool> reshape(Commands &commands, BoundDevice &device, uint
   device.stride = strideFor(width);
   ++device.generation;
   co_return true;
+}
+
+// The features the Venus transport needs, which only a PCI function with a host-visible aperture
+// can offer. Zero otherwise.
+uint64_t acceleratedFeatures(const BoundDevice &device) {
+  if (!device.onPci || !device.apertureSize) {
+    return 0;
+  }
+
+  return (uint64_t{1} << desktop::virtiogpu::kFeatureVirgl) |
+         (uint64_t{1} << desktop::virtiogpu::kFeatureResourceBlob) |
+         (uint64_t{1} << desktop::virtiogpu::kFeatureContextInit);
+}
+
+// Takes the device from reset to running, with its control queue empty: at bind, and again on
+// waking from suspend, which reset it. Negotiates the same features each time.
+bool configure(BoundDevice &device) {
+  device.transport->begin();
+
+  // After the reset, not before: a device reset clears the MSI-X capability, so a function
+  // programmed before begin() would silently fall back to an unrouted pin.
+  if (device.onPci) {
+    const char *reason = nullptr;
+    if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                        reason)) {
+      desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
+                              reason);
+      return false;
+    }
+  }
+
+  auto required = acceleratedFeatures(device);
+  auto wanted = required ? (required | (uint64_t{1} << kFeatureBlobAlignment)) : 0;
+  uint64_t settled = 0;
+  if (!device.transport->negotiate(wanted, settled)) {
+    desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
+    return false;
+  }
+  device.negotiatedFeatures = settled;
+
+  auto maximum = device.transport->queueSizeMax(kControlQueue);
+  if (!maximum) {
+    desktop::base::logError("%s has no control queue.", device.name.c_str());
+    return false;
+  }
+
+  auto size = maximum < kQueueSize ? maximum : kQueueSize;
+  if (!device.queue.create(size, device.pool, device.poolAddress, kRequestOffset)) {
+    desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
+    return false;
+  }
+
+  device.queueSize = size;
+  device.transport->startQueue(kControlQueue, size, device.queue.layout().descriptors,
+                               device.queue.layout().driverRing, device.queue.layout().deviceRing);
+  device.transport->finish();
+  return true;
+}
+
+// Gives a device reset by a suspend back what the screen showed: the displayed resource, backed
+// by the same framebuffer, on the scanout unless the display is blanked, and its whole contents.
+desktop::base::Async<bool> restore(BoundDevice &device) {
+  Commands commands(device, kRequestExtent, true);
+
+  auto &created =
+      commands.as<desktop::virtiogpu::ResourceCreate2d>(desktop::virtiogpu::kCmdResourceCreate2d);
+  created.resourceId = device.resourceId;
+  created.format = desktop::virtiogpu::kFormatB8G8R8X8;
+  created.width = device.width;
+  created.height = device.height;
+  if (!co_await commands.send(sizeof(created), sizeof(desktop::virtiogpu::Header)) ||
+      !co_await attachBacking(commands, device, device.resourceId)) {
+    co_return false;
+  }
+
+  if (device.blanked) {
+    co_return true;
+  }
+
+  auto &scanout = commands.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+  scanout.rect = {0, 0, device.width, device.height};
+  scanout.scanoutId = kScanoutId;
+  scanout.resourceId = device.resourceId;
+  if (!co_await commands.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header))) {
+    co_return false;
+  }
+
+  co_return co_await show(commands, device, 0, 0, device.width, device.height);
 }
 
 desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, BoundDevice &device) {
@@ -1791,6 +1900,48 @@ public:
     co_return;
   }
 
+  // Waits out the commands the device has and resets it. A device running Venus contexts refuses:
+  // their state is on the host, which the reset discards, and nothing here could recreate it.
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    if (device_.accelerated) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    device_.suspended = true;
+    auto held = [this] {
+      for (const auto &slot : device_.slots) {
+        if (slot.held) {
+          return true;
+        }
+      }
+      return false;
+    };
+    while (held()) {
+      co_await device_.released;
+    }
+
+    device_.transport->reset();
+    context.reply();
+    co_return;
+  }
+
+  // Sets the device up again and puts the picture back before letting held commands through, so
+  // the first flush after waking finds its resource.
+  desktop::base::rpc::Handled resume(ResumeContext context) override {
+    auto restored = configure(device_) && co_await restore(device_);
+    device_.suspended = false;
+    device_.resumed.notify();
+    if (!restored) {
+      desktop::base::logError("%s did not start again after waking.", device_.name.c_str());
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
   // The single service behind all of this device's callers, which the resize task notifies.
   DisplayService &display() { return service_; }
 
@@ -2044,48 +2195,15 @@ private:
     auto base = reinterpret_cast<uint8_t *>(
         device.dmaMapping.map(device.dma, extent, desktop::MemoryPermissions::kReadWrite,
                               desktop::MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
+    device.pool = base;
+    device.poolAddress = description.getDmaAddress();
 
-    device.transport->begin();
-
-    // After the reset, not before: a device reset clears the MSI-X capability, so a function
-    // programmed before begin() would silently fall back to an unrouted pin.
-    if (device.onPci) {
-      const char *reason = nullptr;
-      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
-                                          reason)) {
-        desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
-                                reason);
-        return false;
-      }
-    }
-
-    uint64_t wanted = 0;
-    uint64_t required = 0;
-    if (device.onPci && device.apertureSize) {
-      required = (uint64_t{1} << desktop::virtiogpu::kFeatureVirgl) |
-                 (uint64_t{1} << desktop::virtiogpu::kFeatureResourceBlob) |
-                 (uint64_t{1} << desktop::virtiogpu::kFeatureContextInit);
-      wanted = required | (uint64_t{1} << kFeatureBlobAlignment);
-    }
-    uint64_t settled = 0;
-    if (!device.transport->negotiate(wanted, settled)) {
-      desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
+    if (!configure(device)) {
       return false;
     }
-    device.negotiatedFeatures = settled;
-    device.accelerated = required && ((settled & required) == required);
-
-    auto maximum = device.transport->queueSizeMax(kControlQueue);
-    if (!maximum) {
-      desktop::base::logError("%s has no control queue.", device.name.c_str());
-      return false;
-    }
-
-    auto size = maximum < kQueueSize ? maximum : kQueueSize;
-    if (!device.queue.create(size, base, description.getDmaAddress(), kRequestOffset)) {
-      desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
-      return false;
-    }
+    auto required = acceleratedFeatures(device);
+    device.accelerated = required && ((device.negotiatedFeatures & required) == required);
+    auto size = device.queueSize;
 
     // Every slot's command is two descriptors, so there are never more outstanding than the queue
     // holds. The small slots fill what the pool has after the large one.
@@ -2111,11 +2229,6 @@ private:
     auto change = desktop::base::Channel::create();
     device.changeRead = std::move(change.first);
     device.changeWrite = std::move(change.second);
-
-    device.transport->startQueue(kControlQueue, size, device.queue.layout().descriptors,
-                                 device.queue.layout().driverRing,
-                                 device.queue.layout().deviceRing);
-    device.transport->finish();
     return true;
   }
 

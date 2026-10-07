@@ -24,4 +24,7 @@ SystemCallError machineProcessorNumber(uint32_t, unsigned &) { return SystemCall
 void machinePowerOff() { boot::psciCall(kPsciSystemOff, 0, 0, 0); }
 
 void machineReset() { boot::psciCall(kPsciSystemReset, 0, 0, 0); }
+
+// The virt board has no ACPI sleep registers, and QEMU's PSCI has no SYSTEM_SUSPEND.
+SystemCallError machineSuspend(uint32_t, uint32_t) { return SystemCallError::kNoCall; }
 } // namespace desktop::kernel

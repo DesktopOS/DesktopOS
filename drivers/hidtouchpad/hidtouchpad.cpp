@@ -8,6 +8,7 @@
 #include "../hid/report.h"
 #include "../hid/touchpad.h"
 
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -207,6 +208,25 @@ private:
   BoundDevice &device_;
 };
 
+// Without this a Precision Touchpad reports through its mouse collection, as relative motion. It
+// forgets with its power, so it is asked again after waking from suspend.
+base::Async<bool> selectInputMode(BoundDevice &device) {
+  auto mode = device.layout.inputModeReport();
+  if (!mode) {
+    co_return true;
+  }
+
+  auto body = device.layout.inputModeBody();
+  auto request = device.hid.setFeatureRequest();
+  request.setReportId(*mode);
+  request.setReport(capnp::Data::Reader(body.data(), body.size()));
+  auto answer = co_await request.send();
+  if (!answer.ok()) {
+    base::logError("%s did not accept the touchpad input mode.", device.name.c_str());
+  }
+  co_return answer.ok();
+}
+
 class TouchpadDeviceServer : public rpc::DeviceProvider::Service {
 public:
   TouchpadDeviceServer(base::Executor &executor, BoundDevice &device)
@@ -229,6 +249,21 @@ public:
   base::rpc::Handled detach(DetachContext context) override {
     device_.online = false;
     device_.signal();
+    context.reply();
+    co_return;
+  }
+
+  // The device holds nothing this driver needs back but its input mode; its HID transport was
+  // resumed first.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (device_.online) {
+      (void)co_await selectInputMode(device_);
+    }
     context.reply();
     co_return;
   }
@@ -280,17 +315,7 @@ public:
       }
     }
 
-    // Without this a Precision Touchpad reports through its mouse collection, as relative motion.
-    if (auto mode = device->layout.inputModeReport()) {
-      auto body = device->layout.inputModeBody();
-      auto request = device->hid.setFeatureRequest();
-      request.setReportId(*mode);
-      request.setReport(capnp::Data::Reader(body.data(), body.size()));
-      auto answer = co_await request.send();
-      if (!answer.ok()) {
-        base::logError("%s did not accept the touchpad input mode.", name.c_str());
-      }
-    }
+    (void)co_await selectInputMode(*device);
 
     device->online = true;
     executor_.spawn(pump(*device));

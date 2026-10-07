@@ -23,9 +23,11 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -100,7 +102,8 @@ struct BoundDevice {
   desktop::base::Pageset dma;
   desktop::base::Vmar dmaMapping;
 
-  explicit BoundDevice(base::Executor &executor) : executor(executor), controls(executor) {}
+  explicit BoundDevice(base::Executor &executor)
+      : executor(executor), controls(executor), resumed(executor) {}
   base::Executor &executor;
   base::AsyncMutex controls;
   base::Timer timer;
@@ -114,8 +117,15 @@ struct BoundDevice {
   std::array<Completion, kSlots> slots;
   uint32_t stream = 0, periodBytes = 0;
   uint64_t rates = 0;
+  uint8_t rate = 0;
   void *owner = nullptr;
   bool dead = false, prepared = false, running = false, accepting = false;
+
+  // Between suspend and resume: the control lock is held, a submission waits in `resumed`, and
+  // `resumeRunning` says whether playback goes on after waking.
+  bool suspended = false, resumeRunning = false;
+  std::optional<base::AsyncMutex::Guard> suspendHeld;
+  base::Waiters resumed;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
 };
 void wake(BoundDevice &device, Completion &completion) {
@@ -357,6 +367,118 @@ base::Async<SystemCallError> release(BoundDevice &device) {
   device.owner = nullptr;
   co_return device.dead ? SystemCallError::kCanceled : status;
 }
+// Takes the device from reset to running with its four queues empty and the event buffers
+// offered: at bind, and again on waking from suspend, which reset it.
+bool configure(BoundDevice &device) {
+  device.transport->begin();
+  if (device.onPci) {
+    const char *reason = nullptr;
+    if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                        reason))
+      return false;
+  }
+  uint64_t settled;
+  if (!device.transport->negotiate(0, settled))
+    return false;
+  for (unsigned index = 0; index < 4; ++index) {
+    uint16_t size = index == 2 ? 64 : 8;
+    if (device.transport->queueSizeMax(index) < size)
+      return false;
+    auto offset = index * kPageSize;
+    auto &queue = device.queues[index];
+    if (!queue.create(size, device.pool + offset, device.address + offset, kPageSize))
+      return false;
+    device.transport->startQueue(index, size, queue.layout().descriptors, queue.layout().driverRing,
+                                 queue.layout().deviceRing);
+  }
+  for (unsigned index = 0; index < 8; ++index) {
+    uint16_t head;
+    if (!device.queues[1].offer(device.address + 5 * kPageSize + index * sizeof(Event),
+                                sizeof(Event), true, head))
+      return false;
+    // Queue's initial free list numbers these buffers in order.
+    if (head != index)
+      return false;
+  }
+  device.transport->finish();
+  device.transport->notify(1);
+  return true;
+}
+
+// The stream's parameters as its owner configured them, from `rate` and `periodBytes`.
+base::Async<SystemCallError> setParameters(BoundDevice &device) {
+  Params params{kSetParams,
+                device.stream,
+                static_cast<uint32_t>(device.periodBytes * kSlots),
+                device.periodBytes,
+                0,
+                2,
+                kSigned16,
+                device.rate,
+                0};
+  co_return co_await command(device, &params, sizeof(params));
+}
+
+// Stops playback where it is, holding every control until resume, and resets the device. The
+// periods the device holds are dropped, a gap of at most the queue's length, and their
+// submissions complete as played, so the producer carries on after waking rather than seeing
+// playback fail.
+base::Async<bool> suspend(BoundDevice &device) {
+  device.suspendHeld.emplace(co_await device.controls.lock());
+  device.suspended = true;
+  device.resumeRunning = device.running;
+  if (device.dead) {
+    co_return true;
+  }
+
+  if (device.running) {
+    (void)co_await command(device, kStop);
+    device.running = false;
+  }
+  device.transport->reset();
+
+  for (auto &slot : device.slots) {
+    if (slot.busy && !slot.done) {
+      auto *status = reinterpret_cast<volatile TransferStatus *>(
+          device.pool + kPoolOffset + (&slot - device.slots.data()) * kSlotExtent + 8);
+      status->status = kOk;
+      status->latencyBytes = 0;
+      slot.length = sizeof(TransferStatus);
+      slot.done = true;
+      wake(device, slot);
+    }
+  }
+  co_return true;
+}
+
+base::Async<bool> resume(BoundDevice &device) {
+  auto started = device.dead;
+  if (!device.dead && configure(device)) {
+    auto status = SystemCallError::kSuccess;
+    if (device.prepared) {
+      status = co_await setParameters(device);
+      if (status == SystemCallError::kSuccess) {
+        status = co_await command(device, kPrepare);
+      }
+    }
+    if ((status == SystemCallError::kSuccess) && device.resumeRunning) {
+      status = co_await command(device, kStart);
+      device.running = status == SystemCallError::kSuccess;
+    }
+    started = status == SystemCallError::kSuccess;
+  }
+
+  if (!started) {
+    base::logError("%s did not start again after waking.", device.name.c_str());
+    shutdown(device);
+  }
+
+  device.suspended = false;
+  device.suspendHeld.reset();
+  device.resumed.notify();
+  co_return started;
+}
+
 uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
   auto extent =
       static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
@@ -431,16 +553,8 @@ public:
     device_.payload = std::move(payload);
     device_.payloadAddress = address;
     device_.periodBytes = frames * 4;
-    Params params{kSetParams,
-                  device_.stream,
-                  static_cast<uint32_t>(device_.periodBytes * kSlots),
-                  device_.periodBytes,
-                  0,
-                  2,
-                  kSigned16,
-                  static_cast<uint8_t>(rate),
-                  0};
-    auto status = co_await command(device_, &params, sizeof(params));
+    device_.rate = static_cast<uint8_t>(rate);
+    auto status = co_await setParameters(device_);
     if (status == SystemCallError::kSuccess)
       status = co_await command(device_, kPrepare);
     if (status != SystemCallError::kSuccess) {
@@ -536,6 +650,11 @@ public:
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
+    // Queued after waking, since a buffer given to the device now would be lost with its reset.
+    while (device_.suspended && !device_.dead) {
+      co_await device_.resumed;
+    }
+
     slot.done = slot.canceled = false;
     slot.length = 0;
     auto offset = kPoolOffset + index * kSlotExtent;
@@ -647,6 +766,21 @@ public:
     context.reply();
     co_return;
   }
+  base::rpc::Handled suspend(SuspendContext context) override {
+    (void)co_await virtio_sound::suspend(device_);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await virtio_sound::resume(device_)) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled detach(DetachContext context) override {
     shutdown(device_);
     context.reply();
@@ -872,40 +1006,8 @@ private:
         device.dmaMapping.map(device.dma, extent, MemoryPermissions::kReadWrite,
                               MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
     device.address = description.getDmaAddress();
-    device.transport->begin();
-    if (device.onPci) {
-      const char *reason = nullptr;
-      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
-                                          reason))
-        return false;
-    }
-    uint64_t settled;
-    if (!device.transport->negotiate(0, settled))
-      return false;
-    for (unsigned index = 0; index < 4; ++index) {
-      uint16_t size = index == 2 ? 64 : 8;
-      if (device.transport->queueSizeMax(index) < size)
-        return false;
-      auto offset = index * kPageSize;
-      auto &queue = device.queues[index];
-      if (!queue.create(size, device.pool + offset, device.address + offset, kPageSize))
-        return false;
-      device.transport->startQueue(index, size, queue.layout().descriptors,
-                                   queue.layout().driverRing, queue.layout().deviceRing);
-    }
-    for (unsigned index = 0; index < 8; ++index) {
-      uint16_t head;
-      if (!device.queues[1].offer(device.address + 5 * kPageSize + index * sizeof(Event),
-                                  sizeof(Event), true, head))
-        return false;
-      // Queue's initial free list numbers these buffers in order.
-      if (head != index)
-        return false;
-    }
     device.timer = base::Timer::create();
-    device.transport->finish();
-    device.transport->notify(1);
-    return true;
+    return configure(device);
   }
   base::Executor &executor_;
   std::vector<std::unique_ptr<BoundDevice>> devices_;

@@ -184,9 +184,14 @@ private:
 };
 
 // A bus has nothing to say to callers but must accept them, since every bound device is reachable
-// by its manager-assigned name.
+// by its manager-assigned name. Suspend and resume are the controller's.
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
+  explicit BusCallers(Controller &controller) : controller_(controller) {}
+
+  base::rpc::Handled suspend(SuspendContext context) override;
+  base::rpc::Handled resume(ResumeContext context) override;
+
   base::rpc::Handled connect(ConnectContext context) override {
     held_.emplace_back(context.paramHandles.client.take());
     context.reply();
@@ -200,12 +205,53 @@ public:
   }
 
 private:
+  Controller &controller_;
   std::vector<base::Channel> held_;
 };
 
 class Controller : public rpc::DriverProvider::Service {
 public:
-  explicit Controller(base::Executor &executor) : executor_(executor) {}
+  explicit Controller(base::Executor &executor) : executor_(executor), busCallers_(*this) {}
+
+  // Takes every port's lock, which holds new commands until resume and waits out the one each port
+  // has, then stops the ports and the controller's interrupts. The disks behind it were suspended
+  // first, so normally nothing is waiting.
+  base::Async<bool> suspend() {
+    for (auto &port : ports_) {
+      suspendHeld_.push_back(co_await port->lock.lock());
+    }
+
+    write32(registers_, kHostControl, read32(registers_, kHostControl) & ~kControlInterruptEnable);
+    for (auto &port : ports_) {
+      write32(port->registers, kPortInterruptEnable, 0);
+      if (port->online && !idlePort(*port)) {
+        base::logWarning("%s port %u did not stop for the suspend.", name_.c_str(), port->index);
+      }
+    }
+    co_return true;
+  }
+
+  // Waking reset the controller: it is started as bind started it, over the same memory and
+  // ports, and the held commands go through. A port whose device did not come back reports
+  // itself offline, and its disk's commands fail.
+  base::Async<bool> resume() {
+    const char *reason = nullptr;
+    auto started = initialize(reason);
+    if (started) {
+      started = pci_.programOneVector(bars_, messageAddress_, messageData_, reason);
+    }
+    if (started) {
+      startPorts();
+    } else {
+      base::logError("%s did not start again after waking: %s.", name_.c_str(), reason);
+      for (auto &port : ports_) {
+        port->online = false;
+      }
+    }
+
+    suspendHeld_.clear();
+    co_return started;
+  }
 
   base::rpc::Handled bind(BindContext context) override {
     if (registers_) {
@@ -440,8 +486,9 @@ private:
     }
 
     interrupt_ = response.handles.interrupt.take();
-    if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
-                               reason)) {
+    messageAddress_ = response.results().getAddress();
+    messageData_ = response.results().getData();
+    if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
 
@@ -477,7 +524,9 @@ private:
     return true;
   }
 
-  bool start(const char *&reason) {
+  // Takes the controller from firmware's hands to reset and in AHCI mode: at bind, and again on
+  // waking from suspend.
+  bool initialize(const char *&reason) {
     // AHCI mode first: in legacy mode the controller presents different registers, and the
     // capability and version registers below are only meaningful once this is set.
     write32(registers_, kHostControl, read32(registers_, kHostControl) | kControlAhciEnable);
@@ -492,13 +541,32 @@ private:
     }
 
     write32(registers_, kHostControl, read32(registers_, kHostControl) | kControlAhciEnable);
+    return true;
+  }
+
+  // Starts every port at its engine memory, then lets the controller interrupt.
+  void startPorts() {
+    auto staggered = (read32(registers_, kHostCapabilities) & kCapabilityStaggeredSpinUp) != 0;
+    for (auto &port : ports_) {
+      memset(port->engine, 0, kPageSize);
+      port->online = false;
+      startPort(*port, staggered);
+    }
+
+    write32(registers_, kHostInterruptStatus, read32(registers_, kHostInterruptStatus));
+    write32(registers_, kHostControl, read32(registers_, kHostControl) | kControlInterruptEnable);
+  }
+
+  bool start(const char *&reason) {
+    if (!initialize(reason)) {
+      return false;
+    }
 
     version_ = read32(registers_, kHostVersion);
     auto capabilities = read32(registers_, kHostCapabilities);
     wide_ = (capabilities & kCapability64Bit) != 0;
     capabilitySpeed_ = (capabilities >> kCapabilitySpeedShift) & kCapabilitySpeedMask;
     auto slots = ((capabilities >> kCapabilitySlotsShift) & kCapabilitySlotsMask) + 1;
-    auto staggered = (capabilities & kCapabilityStaggeredSpinUp) != 0;
     auto implemented = read32(registers_, kHostPortsImplemented);
 
     if (!slots) {
@@ -548,14 +616,10 @@ private:
       port->transferAddress = poolAddress_ + engineExtent + slot * transferExtent;
       port->transferSize = transferExtent;
       ++slot;
-
-      memset(port->engine, 0, kPageSize);
-      startPort(*port, staggered);
       ports_.push_back(std::move(port));
     }
 
-    write32(registers_, kHostInterruptStatus, read32(registers_, kHostInterruptStatus));
-    write32(registers_, kHostControl, read32(registers_, kHostControl) | kControlInterruptEnable);
+    startPorts();
     return true;
   }
 
@@ -867,6 +931,11 @@ private:
   volatile uint8_t *bars_[6] = {};
   volatile uint8_t *registers_ = nullptr;
   base::Interrupt interrupt_;
+  uint64_t messageAddress_ = 0;
+  uint32_t messageData_ = 0;
+
+  // Every port's lock, held from suspend to resume.
+  std::vector<base::AsyncMutex::Guard> suspendHeld_;
 
   base::Pageset dma_;
   base::Vmar dmaMapping_;
@@ -893,6 +962,21 @@ private:
 
   friend class PortService;
 };
+
+base::rpc::Handled BusCallers::suspend(SuspendContext context) {
+  (void)co_await controller_.suspend();
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled BusCallers::resume(ResumeContext context) {
+  if (!co_await controller_.resume()) {
+    context.fail(SystemCallError::kUnexpected);
+    co_return;
+  }
+  context.reply();
+  co_return;
+}
 
 base::rpc::Handled PortService::info(InfoContext context) {
   if (!port_.online) {

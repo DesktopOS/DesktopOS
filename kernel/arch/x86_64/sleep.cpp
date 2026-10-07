@@ -1,0 +1,463 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Suspending to RAM
+ *   Desktop Kernel Core Component
+ **********************************************************/
+#include <algorithm>
+#include <arch/apic.h>
+#include <arch/boot.h>
+#include <arch/descriptor.h>
+#include <arch/exception.h>
+#include <arch/msr.h>
+#include <arch/time.h>
+#include <atomic>
+#include <cstddef>
+#include <emmintrin.h>
+#include <kernel/debug.h>
+#include <kernel/kernel.h>
+#include <kernel/power.h>
+#include <kernel/processor.h>
+#include <kernel/runtime.h>
+#include <kernel/semaphore.h>
+
+// Suspending stops every processor where it is and keeps memory powered; waking starts them all
+// again from the reset state. See kernel/suspend.md.
+namespace desktop::kernel {
+
+// The registers compiled code needs to carry on after a processor loses power, in the order sleep.S
+// stores them.
+struct SleepContext {
+  uint64_t rbx;
+  uint64_t rbp;
+  uint64_t r12;
+  uint64_t r13;
+  uint64_t r14;
+  uint64_t r15;
+  uint64_t rsp;
+  uint64_t rip;
+  uint64_t rflags;
+};
+
+static_assert(offsetof(SleepContext, rsp) == 48);
+static_assert(offsetof(SleepContext, rip) == 56);
+static_assert(offsetof(SleepContext, rflags) == 64);
+
+// Returns false when saving and true when restoreSleepContext later continues from it, like setjmp.
+[[gnu::returns_twice]] bool saveSleepContext(SleepContext *context);
+[[noreturn]] void restoreSleepContext(const SleepContext *context);
+
+namespace {
+constexpr uint32_t kIA32FsBase = 0xc0000100;
+constexpr uint32_t kIA32GsBase = 0xc0000101;
+constexpr uint32_t kIA32KernelGsBase = 0xc0000102;
+
+// Memory type range registers: the capability register's variable range count and fixed range
+// flag, the default type register, and the eleven fixed range registers.
+constexpr uint32_t kMtrrCapability = 0xfe;
+constexpr uint32_t kMtrrDefaultType = 0x2ff;
+constexpr uint32_t kMtrrVariableBase = 0x200;
+constexpr uint32_t kMtrrFixed[] = {0x250, 0x258, 0x259, 0x268, 0x269, 0x26a,
+                                   0x26b, 0x26c, 0x26d, 0x26e, 0x26f};
+constexpr unsigned kMaxVariableMtrrs = 32;
+
+// The TSS descriptor's busy bit, in the descriptor's second word: ltr sets it, and refuses a
+// descriptor that already has it.
+constexpr unsigned kTssDescriptorHigh = (kTssSelector / 4) + 1;
+constexpr uint32_t kTssBusy = 0x200;
+
+// Masks are 64 bits wide, as ipiCall's are.
+constexpr unsigned kMaxProcessors = 64;
+
+// How long to wait for every processor to stop, and for one to start again, in microseconds. A
+// processor that never takes the sleep interrupt has interrupts off for longer than any kernel path
+// keeps them off, so the suspend is abandoned.
+constexpr uint64_t kGatherMicroseconds = 2000000;
+constexpr uint64_t kStartMicroseconds = 1000000;
+
+struct [[gnu::packed]] DescriptorRegister {
+  uint16_t limit;
+  uint64_t base;
+};
+
+// What one processor needs back to carry on. The trampoline sets the rest (long mode, the kernel's
+// page tables, xsave, and default floating point control) as it does at boot.
+struct SavedProcessor {
+  SleepContext context;
+  uint64_t cr0;
+  uint64_t cr3;
+  uint64_t cr4;
+  Irql irql;
+  DescriptorRegister gdtr;
+  DescriptorRegister idtr;
+
+  // Whatever user space and the interrupted entry left: fs is the running thread's, and which of
+  // the two gs bases is the kernel's depends on whether the processor stopped before or after an
+  // entry stub's swapgs.
+  uint64_t fsBase;
+  uint64_t gsBase;
+  uint64_t kernelGsBase;
+};
+
+struct MemoryTypes {
+  bool present;
+  bool fixed;
+  unsigned variableCount;
+  uint64_t defaultType;
+  uint64_t fixedRanges[sizeof(kMtrrFixed) / sizeof(kMtrrFixed[0])];
+  uint64_t variableRanges[2 * kMaxVariableMtrrs];
+};
+
+enum class Phase : int {
+  // No suspend in progress, or the last one has finished or been abandoned.
+  kIdle,
+
+  // The other processors are being asked to stop. Each that has counts itself in Gathered and
+  // keeps answering ipiCalls, since another processor not yet stopped may be waiting on one.
+  kGathering,
+
+  // Every processor has stopped. Each saves its state, writes back its caches and spins until
+  // the machine sleeps, or until the phase changes if it did not.
+  kFreezing,
+};
+
+SavedProcessor Saved[kMaxProcessors];
+MemoryTypes SavedMemoryTypes;
+std::atomic<Phase> SleepPhase{Phase::kIdle};
+std::atomic<unsigned> Gathered;
+std::atomic<unsigned> Frozen;
+
+// Set by the boot processor once every processor is running again, which releases them all.
+std::atomic<bool> Thawed;
+
+// What the syscall thread hands to the boot processor's DPC.
+struct SleepRequest {
+  void (*enter)(void *);
+  void *context;
+  SemaphoreRef done;
+  SystemCallError status;
+};
+
+SleepRequest *Request;
+std::atomic<bool> Suspending;
+
+void readControlRegisters(SavedProcessor &saved) {
+  asm volatile("mov %%cr0, %0" : "=r"(saved.cr0));
+  asm volatile("mov %%cr3, %0" : "=r"(saved.cr3));
+  asm volatile("mov %%cr4, %0" : "=r"(saved.cr4));
+  asm volatile("sgdt %0" : "=m"(saved.gdtr));
+  asm volatile("sidt %0" : "=m"(saved.idtr));
+  saved.irql = getIrql();
+  saved.fsBase = readMsr(kIA32FsBase);
+  saved.gsBase = readMsr(kIA32GsBase);
+  saved.kernelGsBase = readMsr(kIA32KernelGsBase);
+}
+
+void saveMemoryTypes(MemoryTypes &types) {
+  uint32_t eax, ebx, ecx, edx;
+  asm volatile("cpuid" : "=a"(eax), "=b"(ebx), "=c"(ecx), "=d"(edx) : "a"(1), "c"(0));
+  types.present = (edx & (1u << 12)) != 0;
+  if (!types.present) {
+    return;
+  }
+
+  auto capability = readMsr(kMtrrCapability);
+  types.fixed = (capability & (1u << 8)) != 0;
+  types.variableCount = std::min(static_cast<unsigned>(capability & 0xff), kMaxVariableMtrrs);
+  types.defaultType = readMsr(kMtrrDefaultType);
+  if (types.fixed) {
+    for (unsigned i = 0; i < countof(kMtrrFixed); ++i) {
+      types.fixedRanges[i] = readMsr(kMtrrFixed[i]);
+    }
+  }
+  for (unsigned i = 0; i < 2 * types.variableCount; ++i) {
+    types.variableRanges[i] = readMsr(kMtrrVariableBase + i);
+  }
+}
+
+bool sameMemoryTypes(const MemoryTypes &left, const MemoryTypes &right) {
+  if ((left.defaultType != right.defaultType) || (left.fixed != right.fixed) ||
+      (left.variableCount != right.variableCount)) {
+    return false;
+  }
+  if (left.fixed &&
+      !std::equal(std::begin(left.fixedRanges), std::end(left.fixedRanges), right.fixedRanges)) {
+    return false;
+  }
+  return std::equal(left.variableRanges, left.variableRanges + 2 * left.variableCount,
+                    right.variableRanges);
+}
+
+// Firmware programs the memory types again on waking, at least on the boot processor; a processor
+// it left different from what the boot processor had before the suspend gets that copy, through
+// the sequence the architecture requires: caching off and written back, the registers disabled
+// while they change, then the TLB flushed. Returns whether anything was written.
+bool restoreMemoryTypes() {
+  const auto &saved = SavedMemoryTypes;
+  if (!saved.present) {
+    return false;
+  }
+
+  MemoryTypes now = {};
+  saveMemoryTypes(now);
+  if (sameMemoryTypes(now, saved)) {
+    return false;
+  }
+
+  constexpr uint64_t kCacheDisable = 1u << 30;
+  constexpr uint64_t kNotWriteThrough = 1u << 29;
+  constexpr uint64_t kGlobalPages = 1u << 7;
+  constexpr uint64_t kMtrrEnable = 1u << 11;
+
+  uint64_t cr0, cr4;
+  asm volatile("mov %%cr0, %0" : "=r"(cr0));
+  asm volatile("mov %%cr4, %0" : "=r"(cr4));
+  asm volatile("mov %0, %%cr0" ::"r"((cr0 | kCacheDisable) & ~kNotWriteThrough) : "memory");
+  asm volatile("wbinvd" ::: "memory");
+  asm volatile("mov %0, %%cr4" ::"r"(cr4 & ~kGlobalPages) : "memory");
+
+  writeMsr(kMtrrDefaultType, saved.defaultType & ~kMtrrEnable);
+  if (saved.fixed) {
+    for (unsigned i = 0; i < countof(kMtrrFixed); ++i) {
+      writeMsr(kMtrrFixed[i], saved.fixedRanges[i]);
+    }
+  }
+  for (unsigned i = 0; i < 2 * saved.variableCount; ++i) {
+    writeMsr(kMtrrVariableBase + i, saved.variableRanges[i]);
+  }
+  writeMsr(kMtrrDefaultType, saved.defaultType);
+
+  asm volatile("wbinvd" ::: "memory");
+  asm volatile("mov %0, %%cr4" ::"r"(cr4) : "memory");
+  asm volatile("mov %0, %%cr0" ::"r"(cr0) : "memory");
+  return true;
+}
+
+// The trampoline's data through the direct map. Its own address is identity-mapped only in the
+// kernel's address space, and a suspend runs in whichever process the boot processor interrupted
+// and resumes in whichever each processor stopped in.
+boot::ApStartupData &startupData() {
+  return *static_cast<boot::ApStartupData *>(
+      physicalAddressToVirtual(reinterpret_cast<physaddr_t>(boot::StartApData)));
+}
+
+// Waits with a deadline. False if it passed first.
+template <typename Done> bool waitFor(Done done, uint64_t microseconds) {
+  auto start = getMonotonicTicks();
+  while (!done()) {
+    if (getMonotonicTicks() - start > microseconds) {
+      return false;
+    }
+    _mm_pause();
+  }
+  return true;
+}
+
+// Entered by the trampoline on every processor that wakes, the boot processor from the firmware's
+// waking vector and the others from the boot processor's INIT-SIPI. It is on the trampoline's
+// stack, in the kernel's address space, with the descriptor tables of StartApData loaded; it puts
+// back the rest and continues from the processor's saved context.
+void resumeProcessor() {
+  auto *pcb = startupData().pcb;
+  auto &saved = Saved[pcb->number];
+
+  // Everything that reads the processor control block goes through gs, including the debug output.
+  writeMsr(kIA32GsBase, saved.gsBase);
+  writeMsr(kIA32KernelGsBase, saved.kernelGsBase);
+  writeMsr(kIA32FsBase, saved.fsBase);
+  asm volatile("lidtq %0" ::"m"(saved.idtr));
+
+  writeMsr(kIA32Pat, boot::kKernelPat);
+  auto retyped = restoreMemoryTypes();
+
+  // The address space the processor stopped in, then the features it had on. cr3 first: setting a
+  // cr4 bit can depend on what cr3 holds, and this is the order boot set them in.
+  asm volatile("mov %0, %%cr3" ::"r"(saved.cr3) : "memory");
+  asm volatile("mov %0, %%cr4" ::"r"(saved.cr4) : "memory");
+  asm volatile("mov %0, %%cr0" ::"r"(saved.cr0) : "memory");
+
+  boot::initializeSystemCallRegisters();
+  boot::initializeLocalApic();
+  resumePerformanceState();
+  setIrql(saved.irql);
+
+  DbgPrintf("Processor %u resumed%s", pcb->number, retyped ? "; memory types restored" : "");
+  startupData().initFinished = true;
+  restoreSleepContext(&saved.context);
+}
+
+// Points the trampoline at a processor's own descriptor tables and the resume path. Its GDT still
+// marks its TSS busy from the ltr it ran at boot, and the trampoline's ltr would refuse that.
+void prepareTrampoline(unsigned number) {
+  auto &startup = startupData();
+  auto *gdt = reinterpret_cast<uint32_t *>(Saved[number].gdtr.base);
+  gdt[kTssDescriptorHigh] &= ~kTssBusy;
+
+  startup.pcb = pcb(static_cast<int>(number));
+  startup.gdt = gdt;
+  startup.gdtr.base =
+      reinterpret_cast<uintptr_t>(boot::StartApData) + offsetof(boot::ApStartupData, tempGdt);
+  startup.initializeProcessor = resumeProcessor;
+  startup.initFinished = false;
+}
+
+// Starts a processor that lost power at the resume path, as initializeProcessors starts it at boot.
+bool startProcessor(unsigned number) {
+  prepareTrampoline(number);
+
+  auto apicId = static_cast<uint8_t>(pcb(static_cast<int>(number))->apicId);
+  sendIpi(0, apicId, ApicDeliveryMode::kInit);
+  sendIpi(static_cast<uint8_t>(reinterpret_cast<uintptr_t>(boot::StartApCode) / kPageSize), apicId,
+          ApicDeliveryMode::kStartUp);
+
+  return waitFor([] { return startupData().initFinished; }, kStartMicroseconds);
+}
+
+// After waking, on the boot processor, back in the context it saved: puts back what is shared by
+// every processor, then starts the others one at a time, since they share the trampoline's stack.
+void resumeMachine(uint64_t ticks, uint64_t realtime, uint64_t cmos) {
+  resumeMonotonicClock(ticks);
+
+  // The CMOS clock kept running, at one-second resolution. Adding what it measured keeps any
+  // correction made since boot, which reading it afresh would lose.
+  auto now = boot::readCmosClock();
+  auto slept = (now > cmos) ? (now - cmos) : 0;
+  setRealtimeClock(realtime + slept * 1000000);
+
+  // Firmware starts the PIT again on waking, as at boot.
+  boot::stopLegacyTimer();
+  restoreIoApics();
+
+  for (unsigned number = 1; number < NumProcessors; ++number) {
+    if (!startProcessor(number)) {
+      panic("A processor did not start after waking from suspend");
+    }
+  }
+
+  startupData().initializeProcessor = nullptr;
+  DbgPrintf("Woke after %llu s", static_cast<unsigned long long>(slept));
+}
+
+// Runs on the boot processor as a DPC, so the stopped processors' contexts and the firmware's
+// waking processor agree on which saved context is the boot processor's.
+void sleepOnBootProcessor(void *) {
+  auto &request = *Request;
+  auto others = NumProcessors - 1;
+
+  Gathered = 0;
+  Frozen = 0;
+  Thawed = false;
+  SleepPhase = Phase::kGathering;
+  for (unsigned number = 1; number < NumProcessors; ++number) {
+    sendIpi(kSleepVector, static_cast<uint8_t>(pcb(static_cast<int>(number))->apicId));
+  }
+
+  // At dispatch level with interrupts on, so this processor keeps answering ipiCalls from the ones
+  // not yet stopped.
+  if (!waitFor([others] { return Gathered.load() == others; }, kGatherMicroseconds)) {
+    SleepPhase = Phase::kIdle;
+    Thawed = true;
+    DbgPrintf("Suspend abandoned: %u of %u processors stopped", Gathered.load(), others);
+    request.status = SystemCallError::kNotReady;
+    request.done->release();
+    return;
+  }
+
+  // Every other processor is now spinning with nothing left to ask of this one.
+  asm volatile("cli");
+  SleepPhase = Phase::kFreezing;
+  while (Frozen.load() != others) {
+    _mm_pause();
+  }
+
+  saveIoApics();
+  saveMemoryTypes(SavedMemoryTypes);
+  auto cmos = boot::readCmosClock();
+  auto realtime = getRealtimeClock();
+  auto ticks = getMonotonicTicks();
+
+  auto &saved = Saved[0];
+  readControlRegisters(saved);
+  prepareTrampoline(0);
+  if (!saveSleepContext(&saved.context)) {
+    asm volatile("wbinvd" ::: "memory");
+    request.enter(request.context);
+
+    // Still running, so the machine did not sleep. The others never lost their state.
+    startupData().initializeProcessor = nullptr;
+    request.status = SystemCallError::kUnexpected;
+  } else {
+    resumeMachine(ticks, realtime, cmos);
+    request.status = SystemCallError::kSuccess;
+  }
+
+  SleepPhase = Phase::kIdle;
+  Thawed = true;
+  rearmLocalTimer();
+  asm volatile("sti");
+  request.done->release();
+}
+
+Dpc SleepDpc(sleepOnBootProcessor);
+} // namespace
+
+// The sleep interrupt, on every processor but the boot one. The handler runs at the vector's level,
+// which holds back the IPI vector, so ipiCalls are answered by polling until every processor has
+// stopped.
+void sleepHandler(TrapFrame *) {
+  if (SleepPhase.load() != Phase::kGathering) {
+    return;
+  }
+
+  ++Gathered;
+  while (SleepPhase.load() == Phase::kGathering) {
+    serviceIpiCalls();
+    _mm_pause();
+  }
+
+  if (SleepPhase.load() == Phase::kFreezing) {
+    asm volatile("cli");
+    auto &saved = Saved[currentPcb()->number];
+    readControlRegisters(saved);
+    if (!saveSleepContext(&saved.context)) {
+      asm volatile("wbinvd" ::: "memory");
+      ++Frozen;
+
+      // Waking resets this processor, which leaves the loop by starting at the trampoline. If the
+      // machine did not sleep the phase changes instead.
+      while (SleepPhase.load() == Phase::kFreezing) {
+        _mm_pause();
+      }
+    }
+  }
+
+  while (!Thawed.load()) {
+    _mm_pause();
+  }
+
+  rearmLocalTimer();
+}
+
+SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
+  if (NumProcessors > kMaxProcessors) {
+    return SystemCallError::kNoCall;
+  }
+
+  if (Suspending.exchange(true)) {
+    return SystemCallError::kNotReady;
+  }
+
+  SleepRequest request = {.enter = enter,
+                          .context = context,
+                          .done = Semaphore::create(0, 1),
+                          .status = SystemCallError::kUnexpected};
+  Request = &request;
+  SleepDpc.queue(0);
+  request.done->wait();
+  Request = nullptr;
+
+  Suspending = false;
+  return request.status;
+}
+} // namespace desktop::kernel

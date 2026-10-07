@@ -126,6 +126,15 @@ public:
     co_return;
   }
 
+  // Refused. Waking from suspend leaves the display engine as power-on left it, and firmware does
+  // not run its graphics driver again on that path: QEMU's VGA, for one, comes back in text mode.
+  // This driver only knows the framebuffer's memory, not how to program the device behind it, so
+  // it could not bring the picture back, and a machine that woke to a dark screen would look dead.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
   void start(base::Channel provider) {
     server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(provider), *this);
     server_->start();

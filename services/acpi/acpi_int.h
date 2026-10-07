@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <base/interrupt.h>
+#include <base/system/systemcall.h>
 #include <cstddef>
 #include <cstdint>
 #include <string>
@@ -218,4 +219,12 @@ void submitCall(PortHandle port, uintptr_t key, void (*run)(void *), void *state
 // Starts the command thread, the worker threads and, if ACPICA requested an interrupt, the thread
 // that waits on it. Called once the service is idle, ending single-threaded bring-up.
 void startEventDelivery(base::Interrupt &line);
+
+// Suspends the machine to RAM (S3) and returns once it is awake again, with what the kernel
+// answered: kSuccess, or why it did not sleep. kNoCall if the firmware has no \_S3_. Runs on the
+// command thread, which holds the interpreter. See sleep.cpp.
+SystemCallError suspend();
+
+// AcpiOsEnterSleep's half for S3: gives the kernel the PM1 control values.
+uint32_t enterSuspend(uint32_t pm1aControl, uint32_t pm1bControl);
 } // namespace desktop::acpi

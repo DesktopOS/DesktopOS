@@ -54,4 +54,9 @@ Export bool readStatus(Status &into);
 // it without the app grace wait while other apps are closing.
 Export bool shutdown(const char *reason, long &error, bool readyToStop = false);
 Export bool restart(const char *reason, long &error, bool readyToStop = false);
+
+// Suspends the machine to RAM and returns once it has woken: true then, or false with `error` the
+// SystemCallError that kept it awake (kNoCall if this machine cannot suspend). `force` suspends
+// even if a device's driver cannot bring it back; see Power.suspend.
+Export bool suspend(const char *reason, long &error, bool force = false);
 } // namespace desktop::power

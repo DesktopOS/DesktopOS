@@ -41,7 +41,9 @@ working directories are currently library state initialized from the environment
 The [Power service](../../services/power.md) does the work; the shell only
 requests and displays, and makes no shutdown decisions itself.
 
-The power icon opens a menu offering Shut Down and Restart. The menu is an
+The power icon opens a menu offering Sleep, Shut Down and Restart. Sleep suspends the machine
+and returns once it wakes; a machine that cannot suspend leaves "This machine cannot sleep" in
+the status line, and the log says which device kept it awake. The menu is an
 [anchored popup](../../services/windows.md#anchored-popups) anchored under the icon, and it
 closes when it loses focus, which pressing anywhere else causes. Both menus use the
 [shared menu controls](../../library/ui/README.md#layout-and-interaction): hover selects a row;
@@ -49,7 +51,7 @@ Up/Down wrap through enabled rows, Home/End select the ends, Enter/Space activat
 or Tab dismiss. The selected workspace has a radio mark in the gutter. Menus scroll if the
 output constrains their height.
 
-The machine's power button shows the same two choices with a Cancel button, in a
+The machine's power button shows the same three choices with a Cancel button, in a
 [dialog](../../services/windows.md#dialogs) of the panel, which the compositor centers
 over the screen. Its close button is Cancel too, and it stays open until one is
 pressed: another window taking focus does not dismiss it. The button prompts rather

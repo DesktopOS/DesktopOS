@@ -155,7 +155,7 @@ program_schemas += {
     'vfs',
     'filesystem',
   ],
-  'DeviceManager': ['device', 'filesystem', 'vfs', 'service_registry', 'logger'],
+  'DeviceManager': ['device', 'acpi', 'gpio', 'power', 'filesystem', 'vfs', 'service_registry', 'logger'],
   'Volumes': ['volume', 'block', 'device', 'service_registry', 'logger'],
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
@@ -247,6 +247,7 @@ program_schemas += {
     'logger',
   ],
 }
+program_libraries += {'Power': ['settings']}
 service_programs += ['Power']
 
 # Both schemas are compiled on every architecture even though the service below is not. Interfaces
@@ -275,6 +276,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/worker.cpp',
       'acpi/ec.cpp',
       'acpi/processor.cpp',
+      'acpi/sleep.cpp',
       'acpi/wirelessbutton.cpp',
     ),
   }

@@ -106,9 +106,21 @@ constexpr uint16_t kIntiActiveLow = 3;
 constexpr uint16_t kIntiTriggerMask = 0xc;
 constexpr uint16_t kIntiLevel = 0xc;
 
-// The one FADT field the kernel reads, by offset: the structure has grown several times and short
-// tables end partway through, so a table not reaching past a field's end does not have it.
+// The FADT fields the kernel reads, by offset: the structure has grown several times and short
+// tables end partway through, so a table not reaching past a field's end does not have it. The X_
+// fields are ACPI 2.0's 64-bit versions, a generic address structure for the registers, and are
+// used in place of the older fields when nonzero.
+constexpr uint32_t kFadtFirmwareControl = 36;
 constexpr uint32_t kFadtSciInterrupt = 46;
+constexpr uint32_t kFadtPm1aControl = 64;
+constexpr uint32_t kFadtPm1bControl = 68;
+constexpr uint32_t kFadtExtendedFirmwareControl = 132;
+constexpr uint32_t kFadtExtendedPm1aControl = 172;
+constexpr uint32_t kFadtExtendedPm1bControl = 184;
+
+// A generic address structure's address space byte for I/O ports, and the offset of its address.
+constexpr uint8_t kAddressSpaceSystemIo = 1;
+constexpr uint32_t kGenericAddressAddress = 4;
 
 bool checksums(const void *table, size_t length) {
   auto bytes = static_cast<const uint8_t *>(table);
@@ -163,11 +175,59 @@ template <typename T> bool readFadtField(const TableHeader *fadt, uint32_t offse
   return true;
 }
 
+// A PM1 control register: the X_ generic address if present, otherwise the 32-bit port field.
+// False for a register in a space other than I/O, which a suspend does not write. Zero with true
+// means absent.
+bool readControlPort(const TableHeader *fadt, uint32_t legacy, uint32_t extended, uint16_t &port) {
+  port = 0;
+
+  uint8_t space = 0;
+  uint64_t address = 0;
+  if (readFadtField(fadt, extended, space) &&
+      readFadtField(fadt, extended + kGenericAddressAddress, address) && address) {
+    if ((space != kAddressSpaceSystemIo) || (address > 0xffff)) {
+      return false;
+    }
+
+    port = static_cast<uint16_t>(address);
+    return true;
+  }
+
+  uint32_t block = 0;
+  if (readFadtField(fadt, legacy, block)) {
+    if (block > 0xffff) {
+      return false;
+    }
+
+    port = static_cast<uint16_t>(block);
+  }
+
+  return true;
+}
+
 void readFadt(const TableHeader *fadt, Tables &tables) {
   uint16_t sci = 0;
   if (readFadtField(fadt, kFadtSciInterrupt, sci)) {
     tables.hasSciInterrupt = true;
     tables.sciInterrupt = sci;
+  }
+
+  uint64_t facs = 0;
+  if (!readFadtField(fadt, kFadtExtendedFirmwareControl, facs) || !facs) {
+    uint32_t legacy = 0;
+    if (readFadtField(fadt, kFadtFirmwareControl, legacy)) {
+      facs = legacy;
+    }
+  }
+
+  uint16_t pm1a = 0;
+  uint16_t pm1b = 0;
+  if (facs && readControlPort(fadt, kFadtPm1aControl, kFadtExtendedPm1aControl, pm1a) && pm1a &&
+      readControlPort(fadt, kFadtPm1bControl, kFadtExtendedPm1bControl, pm1b)) {
+    tables.hasSleepControl = true;
+    tables.pm1aControlPort = pm1a;
+    tables.pm1bControlPort = pm1b;
+    tables.facs = facs;
   }
 }
 

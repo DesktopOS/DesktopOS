@@ -148,6 +148,59 @@ network device has one. The suite never runs the wake path, since no driver is
 installed after the rescan. It was exercised once by idling, waking and idling the
 x86-64 function in one temporary build (2026-10-01).
 
+## Suspend and resume
+
+Suspending to RAM removes power from every device; [services/power.md](../services/power.md#suspending)
+has the sequence. The Device Manager sends `DeviceProvider.suspend` to every bound
+device, children before their buses, and `DeviceProvider.resume` after waking, buses
+before their children. The contract is in
+[device.capnp](../services/devicemanager/device.capnp): suspend finishes or holds the
+work in progress, stops the device's DMA and interrupts and keeps what resume needs;
+until resume, requests are held, not failed; resume brings the device back to how
+suspend left it and lets the held work through. The default answer, `kNotFound`, says
+the driver cannot bring its device back, and refuses the suspend for the whole
+machine.
+
+PciBus keeps every bridge's and published function's 64-byte header and the control
+registers of its PCI Express capability, after the drivers behind it have suspended,
+and on resume writes back whatever differs, bridges first and each command register
+last, then puts the functions it had powered down for having no driver back in D3hot.
+Nothing beyond the header is restored, so a driver programs again what it wrote there
+itself: every PCI driver here programs its message interrupt again with the address and
+data it was given, since the MSI-X table is in a register window and a reset clears
+the MSI capability; HDA writes its snooping or traffic class byte again.
+
+| Driver | Suspend | Resume |
+|---|---|---|
+| Virtio block, entropy, GPU, sound, network | Holds new requests, waits for the device's, resets it | Runs bind's setup again over the same memory. The GPU creates its scanout resource and sends the whole frame; sound sets the stream's parameters and starts it again if it was playing |
+| Virtio keyboard and pointer | Resets the device | Runs bind's setup again with every event buffer offered |
+| NVMe | Holds new commands, sends the shutdown notification | Enables the controller and creates its queues, as after any shutdown, then autonomous power states |
+| AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
+| ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
+| RAM disk | Nothing | Nothing |
+| xHCI | Holds transfers and commands, waits out those under way, halts | Resets the controller over the same memory; addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
+| USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
+| USB keyboard and pointer | Releases what is held | Sets report protocol and the idle rate again |
+| i8042 | Takes the command lock, stops both ports | Initializes the controller again |
+| PS/2 keyboard and mouse | Releases what is held | Resets and configures the device again |
+| Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
+| RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
+| Wi-Fi radio | Leaves the network, stopping the radio | The wireless service joins again, as after losing a network |
+| HDA | Takes the control lock, stops the stream; queued periods are dropped as played | Resets the controller and codec, configures the stream and starts it if it was playing |
+| AMD GPIO | Keeps every pin's register | Writes them back |
+| AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
+| HID over I2C | Puts the device to sleep | Powers it on and resets it |
+| HID touchpad | Nothing | Selects the touchpad input mode again |
+| Firmware framebuffer, AmdGpu | Refuse | |
+
+The firmware framebuffer and AmdGpu refuse because waking leaves the display engine
+unprogrammed and neither can program it: FirmwareFb knows only the framebuffer's
+memory, and AmdGpu keeps the mode firmware set rather than setting one; see
+[amdgpu/README.md](amdgpu/README.md#limitations). Under QEMU every resume runs, since
+QEMU resets every device on waking; on the hardware device set the suite forces the
+suspend past the framebuffer. The NVMe, RTL8168, Wi-Fi, HDA, MP2, GPIO and HID over I2C
+resumes have not run on the laptop, which cannot suspend while AmdGpu refuses.
+
 ## Authority and binding
 
 The kernel gives the Loader a System handle with all rights. The Loader grants

@@ -144,6 +144,65 @@ void maskIoApicIrq(int irq, bool masked) {
   throw InvalidOperationException();
 }
 
+// Every wired line's redirection entry, for restoring after a suspend: power removal resets the
+// I/O APICs to every line masked, and the entries are the only record of which lines user space
+// has unmasked and how each was configured. Indexed by line, so no allocation is needed while the
+// other processors are stopped.
+static uint64_t SavedRedirections[kWiredLineCount];
+static bool SavedRedirectionValid[kWiredLineCount];
+
+// The number of redirection entries an I/O APIC has, from its version register's maximum entry
+// field (the count minus one).
+static unsigned redirectionCount(const IoApic &ioApic) {
+  *(ioApic.address) = 1;
+  return ((*(ioApic.address + 4) >> 16) & 0xff) + 1;
+}
+
+void saveIoApics() {
+  Spinlock::Region lock(IoApicLock);
+
+  for (unsigned line = 0; line < kWiredLineCount; ++line) {
+    SavedRedirectionValid[line] = false;
+  }
+
+  for (const auto &ioApic : IoApics) {
+    auto count = redirectionCount(ioApic);
+    for (unsigned entry = 0; entry < count; ++entry) {
+      auto line = ioApic.irqBase + entry;
+      if (line >= kWiredLineCount) {
+        break;
+      }
+
+      *(ioApic.address) = 0x10 + entry * 2;
+      uint64_t low = *(ioApic.address + 4);
+      *(ioApic.address) = 0x11 + entry * 2;
+      uint64_t high = *(ioApic.address + 4);
+      SavedRedirections[line] = (high << 32) | low;
+      SavedRedirectionValid[line] = true;
+    }
+  }
+}
+
+void restoreIoApics() {
+  Spinlock::Region lock(IoApicLock);
+
+  for (const auto &ioApic : IoApics) {
+    auto count = redirectionCount(ioApic);
+    for (unsigned entry = 0; entry < count; ++entry) {
+      auto line = ioApic.irqBase + entry;
+      if ((line >= kWiredLineCount) || !SavedRedirectionValid[line]) {
+        continue;
+      }
+
+      // The destination first, then the low half, whose mask bit may enable the line.
+      *(ioApic.address) = 0x11 + entry * 2;
+      *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line] >> 32);
+      *(ioApic.address) = 0x10 + entry * 2;
+      *(ioApic.address + 4) = static_cast<uint32_t>(SavedRedirections[line]);
+    }
+  }
+}
+
 // The current redirection entry, for the self test, which has no other way to check the mask.
 uint32_t readIoApicIrq(int irq) {
   Spinlock::Region lock(IoApicLock);

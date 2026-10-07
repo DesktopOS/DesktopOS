@@ -681,7 +681,13 @@ None of this has run on the laptop yet. The brightness keys are the compositor's
   DCC, and splitting the screen across two pipes as amdgpu does all wait for a
   display driver proper, which would compute deadlines with amdgpu's display mode
   library.
-- **Logs from hardware.** The laptop has no serial port or network driver, and a hung
-  GPU can take the screen with it. The [kept log](../../services/output.md#kept-logs)
+- **No suspend.** The driver refuses `DeviceProvider.suspend`, so a machine it drives
+  cannot suspend to RAM. Waking leaves the GPU as power-on does: everything bind does
+  would have to run again (the PSP and its firmware, the rings, the memory hubs), and the
+  display engine would have to be programmed from nothing, which needs modesetting:
+  firmware does not run its graphics driver again on the way back from S3. See
+  [Suspend and resume](../README.md#suspend-and-resume).
+- **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the
+  screen with it. The [kept log](../../services/output.md#kept-logs)
   survives on a boot with `keeplog=<path>`. Each step that can hang calls `logSync`
   first, so the lines saying what it was about to do are stored.

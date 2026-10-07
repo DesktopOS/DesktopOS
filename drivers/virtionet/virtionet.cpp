@@ -156,6 +156,22 @@ protected:
   // A reset is the only way to take back buffers a virtio network device holds.
   bool reclaim() override { return configure(); }
 
+  base::Async<bool> suspendDevice() override {
+    transport->reset();
+    co_return true;
+  }
+
+  // The link may have changed while the machine slept, and the device sends no interrupt for how
+  // it found it on waking.
+  base::Async<bool> resumeDevice() override {
+    if (!configure()) {
+      co_return false;
+    }
+
+    setLink(readLink(), 0);
+    co_return true;
+  }
+
   void halt() override {
     transport->begin();
     transport->fail();

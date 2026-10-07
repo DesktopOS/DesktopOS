@@ -301,6 +301,21 @@ void accept(BoundDevice &device, const uint8_t *bytes, size_t length) {
   flush(device, report);
 }
 
+// Releases every button held down, for a reader that will hear nothing more about them: a reader
+// that saw a press must see its release, or the button stays down indefinitely.
+void releaseHeld(BoundDevice &device) {
+  Report report;
+  for (size_t i = 0; i < kMaximumButtons; ++i) {
+    if (device.down[i]) {
+      device.down[i] = false;
+      report.button[report.buttons] = buttonOf(i);
+      report.action[report.buttons] = ::ButtonAction::RELEASE;
+      ++report.buttons;
+    }
+  }
+  flush(device, report);
+}
+
 base::Task pump(BoundDevice &device) {
   while (device.interface.online()) {
     auto length = co_await device.interface.read();
@@ -312,18 +327,7 @@ base::Task pump(BoundDevice &device) {
     }
   }
 
-  // Nothing more will arrive, so held buttons are released: a reader that saw a press must see its
-  // release, or the button stays down indefinitely.
-  Report report;
-  for (size_t i = 0; i < kMaximumButtons; ++i) {
-    if (device.down[i]) {
-      device.down[i] = false;
-      report.button[report.buttons] = buttonOf(i);
-      report.action[report.buttons] = ::ButtonAction::RELEASE;
-      ++report.buttons;
-    }
-  }
-  flush(device, report);
+  releaseHeld(device);
 }
 } // namespace
 
@@ -409,6 +413,20 @@ public:
         executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+  // A button held as the machine sleeps is released, since the device's power-on state after
+  // waking is every button up, and it reports nothing until one changes.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    releaseHeld(device_);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    (void)co_await device_.interface.resume();
     context.reply();
     co_return;
   }

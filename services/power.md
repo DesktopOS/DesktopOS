@@ -1,10 +1,11 @@
 # Power
 
-The `Power` service shuts down and restarts the machine. Callers ask it for a
-stop instead of coordinating one themselves, because the steps span several
-components, some of which exist on only one architecture: the compositor owns
-the windows, the Loader holds the process handles, the namespace holds the mount
-table, the firmware provides `\_S5_`, and the kernel provides PSCI.
+The `Power` service shuts down, restarts and suspends the machine, and decides
+what closing the lid does. Callers ask it for a stop instead of coordinating one
+themselves, because the steps span several components, some of which exist on
+only one architecture: the compositor owns the windows, the Loader holds the
+process handles, the namespace holds the mount table, the firmware provides
+`\_S5_`, and the kernel provides PSCI.
 
 ## The sequence
 
@@ -84,6 +85,96 @@ x86-64 machine we boot, so the kernel path is never reached. It was written from
 the register documentation, like the Embedded Controller support in
 [acpi/acpi.md](acpi/acpi.md). The aarch64 path runs on every headless test run.
 
+## Suspending
+
+`suspend` suspends the machine to RAM (ACPI S3) and replies once it has woken.
+Nothing is ended: programs keep running up to the sleep and carry on after it.
+
+1. Power logs the reason, enters the `suspending` stage, and has the Vfs flush
+   every volume, so a battery that runs out while the machine sleeps loses
+   nothing written.
+2. `DeviceRegistry.suspend` in [device.capnp](devicemanager/device.capnp) does
+   the rest: the Device Manager sends `DeviceProvider.suspend` to every bound
+   device, most recently bound first so a bus's children go before it; then
+   `Acpi.suspend` through `firmware/0`; then `DeviceProvider.resume` to each
+   device it suspended, in bind order, so a bus restores what its children need
+   (PciBus their configuration, xHCI their addresses) before their drivers are
+   asked.
+3. `Acpi.suspend` runs `_PTS`, arms the lid and any button devices to wake the
+   machine through their `_PRW` events, and has ACPICA enter S3, which hands the
+   final register write to the kernel. See [acpi/acpi.md](acpi/acpi.md#suspending)
+   and [kernel/suspend.md](../kernel/suspend.md).
+4. On waking the stage returns to `idle`, watchers are told `resumed`, and Power
+   logs how long the machine slept.
+
+**The device half runs in the Device Manager, not here, because the manager is
+in the boot archive.** While the disks are suspended, any program that pages code
+in from a volume waits for them, and Power is on the system volume: code it had
+not yet run on the way back would be paged from a suspended disk by the very
+process that has to wake it. Every program on the path from the devices
+suspending to the devices resuming (the manager, the Acpi service, PciBus and the
+disk drivers) is in the archive, and buses are bound before the drivers behind
+them, so a driver loaded from a volume is suspended before its disk and resumed
+after it.
+
+**A driver holds requests while suspended rather than failing them.** A request
+that arrives between suspend and resume waits and is answered after waking, as
+the contract in [device.capnp](devicemanager/device.capnp) requires: a failed
+request would surface in a program as an error that has nothing to do with it,
+and a disk's requests include demand paging. Drivers hold work their own way: a
+gate in front of the device (virtio, NVMe, ATA, the Ethernet class), the lock
+every command already takes (AHCI's ports, the i8042, MP2's I2C transfers, USB
+storage), or by leaving a pending transfer for resume to queue again (xHCI's
+interrupt polls). [drivers/README.md](../drivers/README.md#suspend-and-resume) has
+what each driver does.
+
+**A driver that cannot bring its device back refuses, and nothing sleeps.** The
+default answer to `DeviceProvider.suspend` is `kNotFound`, which means exactly
+that; the manager resumes the devices already suspended, logs which driver
+refused, and the call fails with `kNoCall`. The firmware framebuffer refuses,
+since waking leaves the display engine unprogrammed and FirmwareFb knows only the
+framebuffer's memory; AmdGpu refuses, since it has no modesetting to program its
+display again after the GPU loses power. So the HP EliteBook 745 G6, whose
+display AmdGpu drives, cannot suspend yet. `force` suspends anyway, leaving a
+refusing device as it is, to test the rest on such a machine; the device may not
+work afterwards.
+
+A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
+`kNoCall` without suspending anything.
+
+### Waking
+
+The lid and the power button wake the machine. A lid is armed through its `_PRW`
+general purpose event, and a power button the FADT declares a fixed event wakes it
+through its enable bit, which stays set through the sleep; see
+[acpi/acpi.md](acpi/acpi.md#suspending). QEMU wakes a guest through QMP's
+`system_wakeup`.
+
+### The lid
+
+Power follows the firmware's lid, as the compositor does for blanking
+([windows.md](windows.md#display-blanking)). On a transition to closed, if the
+`system.power` setting `lidClose` ([power/settings.json](power/settings.json)) is
+`sleep`, the default, it suspends with the reason "the lid was closed". `blank`
+leaves the machine running with the screen off, which the compositor does in
+either case. A machine that cannot suspend logs that the screen is off instead.
+
+Only a transition suspends: the first reading, and the first after waking, only
+record the state, so a machine started or woken with its lid shut stays up. The
+setting is read when the lid first closes and followed after that.
+
+The sleep button suspends too, with the reason "the sleep button was pressed".
+The power button only reports; the shell asks what to do.
+
+### Requesting a suspend
+
+The shell's power menu and the power button's dialog offer Sleep
+([apps/shell/README.md](../apps/shell/README.md#power)). The command is `zzz
+[-f|--force] [reason...]`, named as on the BSDs since `suspend` is a shell builtin
+in zsh and bash; it returns once the machine is awake.
+`desktop::power::suspend` in [base/power.h](../user-include/base/power.h) is the
+synchronous client.
+
 ## Batteries and the AC adapter
 
 `status` returns what the `Acpi` service decoded, and `watch` forwards its
@@ -137,23 +228,27 @@ The tool's own wakeups, one every `--every` seconds, are part of what it
 measures. For comparing idle draw, let the machine settle, keep the screen and
 brightness the same between runs, and sample for thirty minutes or more.
 
-The firmware is only watched while something is waiting in `watch`, and watching
-starts on the first such call rather than at startup. Contacting other services
-before this one has accepted its first connection deadlocks with the Loader,
-which is waiting in `connect` for this service.
+The firmware's events are followed from the service's first connection, which is
+the Loader's at boot: the manifest's `"start": "boot"` starts the service then, so
+the lid is acted on whether or not anything has opened it. Not before that
+connection is accepted: contacting other services before then deadlocks with the
+Loader, which is waiting in `connect` for this service. The batteries are polled
+for watchers from the first `watch`.
 
 ## Authority
 
 Two separate grants are involved, and neither can be claimed by the caller.
 
-- `systemPower` needs `SystemRights::kPowerOff`, spelled `power` in a manifest.
-  Only [power/power.json](power/power.json) requests it.
+- `systemPower` and `systemSuspend` need `SystemRights::kPowerOff`, spelled
+  `power` in a manifest. [power/power.json](power/power.json) requests it, and
+  [acpi/acpi.json](acpi/acpi.json) for `systemSuspend`, which it calls from
+  ACPICA's last step before the sleep.
 - `Loader.endPrograms` is refused unless the calling session provides a service
   and is the program named in the `power` service's declaration. The Loader
   created that session with the process, so nothing in the message can forge it,
   and a program launched under the name `Power` is refused.
 
-**Any program can open `power` and shut the machine down.**
+**Any program can open `power` and shut the machine down or suspend it.**
 `ServiceRegistry.open` has no access policy. The session check above protects
 the Loader's method, not this service. Fixing this needs a `requires` key in
 manifests listing the services a program may open, checked in the Loader's
@@ -189,6 +284,17 @@ The stop cannot be an ordinary test case, since the process making the assertion
 would no longer exist, so it is checked from outside the machine. `--power none`
 has the suite start a shell instead, for when you want to use the machine
 afterwards.
+
+The suite's `useSuspend` ([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp))
+suspends once on x86-64 under the harness, which it knows by the `USBTEST`
+fixture. It prints `SUSPEND requested`; the harness waits for QEMU's `SUSPEND`
+event, waits a second and sends `system_wakeup`. QEMU resets every device on
+waking, so every driver's resume runs. After waking the test checks that the
+monotonic clock did not count the sleep and the realtime clock did, and writes,
+syncs and reads back a file on the data volume, and every test after it runs on
+the woken machine. On the hardware device set the display is the firmware
+framebuffer, which refuses, so the test forces the suspend there and only there.
+On aarch64 it checks that the call answers `kNoCall`.
 
 Changes here must pass on both architectures, both device sets, and both
 `--power off` and `--power restart`.

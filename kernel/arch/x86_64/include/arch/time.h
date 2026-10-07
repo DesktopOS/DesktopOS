@@ -25,6 +25,19 @@ uint64_t nextLocalDeadline();
 // so the processor can sleep past it. A later or earlier deadline someone else asked for stays.
 void withdrawPreemption(uint64_t microseconds);
 
+// Makes the monotonic clock read `microseconds` now and advance from there. Waking from suspend
+// restarts the timestamp counter, and the clock carries on from the reading taken before it
+// stopped, so time asleep is not counted and no timer fires early for it. Only called while every
+// other processor is stopped.
+void resumeMonotonicClock(uint64_t microseconds);
+
+// Programs this processor's comparator again for its deadlines, after waking from suspend reset it.
+void rearmLocalTimer();
+
+// Writes this processor's chosen performance state to the hardware again, after waking from suspend
+// returned it to firmware's choice. Nothing on a processor without states.
+void resumePerformanceState();
+
 // The frequency governor's part of the timer interrupt: judges the window if its look is due, and
 // returns when it next wants to look, or kNoDeadline. See arch/x86_64/performance.cpp.
 uint64_t performanceTimer(uint64_t now);

@@ -6,6 +6,8 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/systemcall.h>
+#include <cstdint>
 
 namespace desktop::kernel {
 
@@ -18,4 +20,21 @@ namespace desktop::kernel {
 // Nothing here ends programs or flushes volumes; that sequence is described in services/power.md.
 void machinePowerOff();
 void machineReset();
+
+// Suspends the machine to RAM and returns once it has woken, with kSuccess. The values are what the
+// PM1 control registers are written with to enter the state, sleep type and enable bit included;
+// the Acpi service computes them from \_S3_, which needs the interpreter. Returns kNoCall on a
+// machine with no such registers, kNotReady if a suspend is already in progress or a processor
+// would not stop, and kUnexpected if the register write did not stop the machine.
+//
+// Nothing here prepares devices or runs the firmware's _PTS and _WAK; that sequence is described in
+// services/power.md.
+SystemCallError machineSuspend(uint32_t pm1aControl, uint32_t pm1bControl);
+
+// Stops every processor, saves what each needs to carry on, and calls `enter` on the boot processor
+// with interrupts off and caches written back. `enter` returns only if the machine did not sleep;
+// then the other processors carry on from where they stopped and this returns kUnexpected. On
+// waking the firmware jumps to the trampoline at `boot::StartApCode` on the boot processor, which
+// restores itself and starts the rest. Architecture-specific; see arch/x86_64/sleep.cpp.
+SystemCallError suspendProcessors(void (*enter)(void *context), void *context);
 } // namespace desktop::kernel

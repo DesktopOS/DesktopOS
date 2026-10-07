@@ -90,6 +90,17 @@ public:
     co_return;
   }
 
+  // Memory keeps its contents through a suspend, and there is no device to stop or start again.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    context.reply();
+    co_return;
+  }
+
   const std::string &name() const { return name_; }
   uint64_t blocks() const { return blocks_; }
 

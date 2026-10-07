@@ -97,6 +97,12 @@ MARKERS = (
 # x86-64 only), so it is matched separately.
 STOP_MARKER = "POWER-STOP requested"
 
+# The line saying the guest is about to suspend itself to RAM. Matched separately for the same reason as the stop
+# marker: the suspend is only tested on x86-64. Once QEMU reports the guest asleep, the harness waits
+# SUSPEND_WAKE_SECONDS and wakes it, as a power button or the lid would.
+SUSPEND_MARKER = "SUSPEND requested"
+SUSPEND_WAKE_SECONDS = 1.0
+
 # The `reason` QEMU reports when the guest stops, per --power.
 #
 # QEMU runs with -no-reboot -no-shutdown, so a stopping guest does not end QEMU: it raises an event and the VM pauses.
@@ -183,15 +189,11 @@ class Qmp:
                 self.events.append(response)
 
 
-def guest_stopped(qmp: Qmp, reason: str) -> bool:
-    """Whether the guest has reported stopping itself, without waiting.
-
-    `data.guest` distinguishes a guest reaching \\_S5 or PSCI SYSTEM_OFF from a stop requested by anything else, and
-    `data.reason` says which it did. Already-collected events are searched too, since QMP events can arrive while any
-    command waits for its reply.
+def collect_events(qmp: Qmp) -> None:
+    """Reads every QMP event already sent, without waiting.
 
     Does not block, since the caller is also reading the guest's console, and blocking would lose the lines explaining
-    why a stop did not happen.
+    why a stop or a wake did not happen.
     """
     qmp.socket.settimeout(0.0)
     try:
@@ -205,12 +207,28 @@ def guest_stopped(qmp: Qmp, reason: str) -> bool:
     finally:
         qmp.socket.settimeout(None)
 
+
+def guest_stopped(qmp: Qmp, reason: str) -> bool:
+    """Whether the guest has reported stopping itself, without waiting.
+
+    `data.guest` distinguishes a guest reaching \\_S5 or PSCI SYSTEM_OFF from a stop requested by anything else, and
+    `data.reason` says which it did. Already-collected events are searched too, since QMP events can arrive while any
+    command waits for its reply.
+    """
+    collect_events(qmp)
     return any(
         held.get("event") in ("SHUTDOWN", "RESET")
         and held.get("data", {}).get("guest")
         and held.get("data", {}).get("reason") == reason
         for held in qmp.events
     )
+
+
+def guest_suspended(qmp: Qmp) -> bool:
+    """Whether QEMU has reported the guest asleep, without waiting. QEMU raises SUSPEND when the guest's write to its
+    PM1 control register enters S3, and the guest's processors stop until system_wakeup."""
+    collect_events(qmp)
+    return any(held.get("event") == "SUSPEND" for held in qmp.events)
 
 
 def provoke(qmp: Qmp, marker: str) -> None:
@@ -921,6 +939,11 @@ def watch(
     expect_stop = False
     stopping_at = None
 
+    # The suspend test: requested, when QEMU reported the guest asleep, and whether it has been woken.
+    suspend_requested = False
+    suspended_at = None
+    woken = False
+
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
 
@@ -958,7 +981,15 @@ def watch(
                 print("\nNothing said the system came up within " + str(int(timeout)) + " seconds.", file=sys.stderr)
                 break
 
-            if not selector.select(min(remaining, 1.0)):
+            # An asleep guest prints nothing, so this is checked whether or not the console has more.
+            if suspend_requested and not woken:
+                if suspended_at is None and guest_suspended(qmp):
+                    suspended_at = time.monotonic()
+                if suspended_at is not None and time.monotonic() >= suspended_at + SUSPEND_WAKE_SECONDS:
+                    qmp.execute("system_wakeup")
+                    woken = True
+
+            if not selector.select(min(remaining, 0.25 if suspend_requested and not woken else 1.0)):
                 if process.poll() is not None:
                     if failed_at is None and stopping_at is None:
                         print("\nQEMU exited before the system came up.", file=sys.stderr)
@@ -1002,6 +1033,11 @@ def watch(
                 next_marker += 1
 
             expect_stop = expect_stop or (STOP_MARKER in transcript)
+
+            if qmp_path and not suspend_requested and SUSPEND_MARKER in transcript:
+                if qmp is None:
+                    qmp = Qmp(qmp_path, deadline)
+                suspend_requested = True
 
             if failed_at is not None:
                 continue

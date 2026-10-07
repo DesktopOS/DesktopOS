@@ -175,6 +175,13 @@ void install(void *context) {
 }
 } // namespace
 
+void resumePerformanceState() {
+  auto &performance = currentPcb()->performance;
+  if (performance.count) {
+    writeMsr(performance.controlRegister, performance.states[performance.applied].control);
+  }
+}
+
 SystemCallError setPerformanceStates(unsigned number, uint32_t controlRegister,
                                      const PerformanceState *states, size_t count, uint32_t limit) {
   if ((count > kMaxPerformanceStates) || (count && (limit >= count))) {

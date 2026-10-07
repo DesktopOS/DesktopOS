@@ -78,6 +78,15 @@ constexpr size_t kHeaderSize = 0x40;
 // so it is written as zero.
 constexpr uint16_t kStatusCapabilities = 1 << 4;
 constexpr uint8_t kCapabilityPowerManagement = 0x01;
+
+// The PCI Express capability, and its control registers a suspend keeps: device control (payload
+// sizes, error reporting), link control (ASPM, clock power management), and the second versions of
+// both, which only a version 2 capability has. Their status registers are not kept; firmware and
+// the link set those.
+constexpr uint8_t kCapabilityExpress = 0x10;
+constexpr size_t kExpressControls[] = {0x08, 0x10, 0x28, 0x30};
+constexpr size_t kExpressFlags = 0x02;
+constexpr uint16_t kExpressVersion = 0xf;
 constexpr size_t kPowerControl = 4;
 constexpr uint16_t kPowerStateMask = 3;
 constexpr uint16_t kPowerStateD0 = 0;
@@ -233,6 +242,8 @@ public:
 
   desktop::base::rpc::Handled idleChild(IdleChildContext context) override;
   desktop::base::rpc::Handled wakeChild(WakeChildContext context) override;
+  desktop::base::rpc::Handled suspend(SuspendContext context) override;
+  desktop::base::rpc::Handled resume(ResumeContext context) override;
 
 private:
   PciBus &bus_;
@@ -325,6 +336,45 @@ public:
 
     desktop::base::logDebug("%s is back in D0.", child.name.c_str());
     co_return desktop::SystemCallError::kSuccess;
+  }
+
+  // Records every bridge's and function's configuration before a suspend. The manager suspends a
+  // bus after every device it published, so what is kept includes what their drivers enabled.
+  void suspend() {
+    bridgeStates_.resize(bridges_.size());
+    for (size_t index = 0; index < bridges_.size(); ++index) {
+      save(bridges_[index], bridgeStates_[index]);
+    }
+
+    for (auto &[id, child] : children_) {
+      save(child.located.space, child.saved);
+    }
+  }
+
+  // Writes back what suspend recorded, for firmware that did not: bridges first, outermost first,
+  // so each function's configuration space is reachable and its windows forward, then the
+  // functions. A function powered down for having no driver goes back to D3hot, which waking left
+  // it out of. The drivers then bring their own devices back.
+  desktop::base::Async<bool> resume() {
+    size_t restored = 0;
+    for (size_t index = 0; index < bridges_.size(); ++index) {
+      restored += restore(bridges_[index], bridgeStates_[index]);
+    }
+
+    for (auto &[id, child] : children_) {
+      restored += restore(child.located.space, child.saved);
+    }
+
+    for (auto &[id, child] : children_) {
+      if (child.idle) {
+        child.idle = false;
+        (void)co_await idle(id);
+      }
+    }
+
+    desktop::base::logInfo("Restored the configuration of %zu PCI function(s) after waking.",
+                           restored);
+    co_return true;
   }
 
   desktop::base::rpc::Handled bind(BindContext context) override {
@@ -1008,13 +1058,76 @@ private:
     return name;
   }
 
+  // What a function's configuration needs to be after waking: its header, and the control
+  // registers of its PCI Express capability, where it has one (zero otherwise), which hold its link
+  // power management and payload sizes.
+  struct SavedState {
+    uint32_t header[kHeaderSize / 4] = {};
+    size_t express = 0;
+    size_t controlCount = 0;
+    uint16_t controls[std::size(kExpressControls)] = {};
+  };
+
   // A published function, by the manager's ID for it.
   struct Child {
     Located located;
     std::string name;
     bool idle = false;
     uint32_t header[kHeaderSize / 4] = {};
+    SavedState saved;
   };
+
+  static void save(volatile uint8_t *space, SavedState &state) {
+    for (size_t offset = 0; offset < kHeaderSize; offset += 4) {
+      state.header[offset / 4] = Configuration::read32(space, offset);
+    }
+
+    // A version 1 capability ends before the second pair, and what follows it may be another
+    // capability.
+    state.express = capability(space, kCapabilityExpress);
+    state.controlCount = 0;
+    if (state.express) {
+      auto version = Configuration::read16(space, state.express + kExpressFlags) & kExpressVersion;
+      state.controlCount = (version >= 2) ? std::size(kExpressControls) : 2;
+      for (size_t index = 0; index < state.controlCount; ++index) {
+        state.controls[index] =
+            Configuration::read16(space, state.express + kExpressControls[index]);
+      }
+    }
+  }
+
+  // Writes back whatever differs, command register last so the function decodes nothing until its
+  // base addresses are back, as wake does. Returns whether anything did differ.
+  static bool restore(volatile uint8_t *space, const SavedState &state) {
+    if (Configuration::read16(space, kVendorId) == kNoVendor) {
+      return false;
+    }
+
+    auto changed = false;
+    for (size_t index = kHeaderSize / 4; index-- > 2;) {
+      if (Configuration::read32(space, index * 4) != state.header[index]) {
+        Configuration::write32(space, index * 4, state.header[index]);
+        changed = true;
+      }
+    }
+
+    if (state.express) {
+      for (size_t index = 0; index < state.controlCount; ++index) {
+        auto offset = state.express + kExpressControls[index];
+        if (Configuration::read16(space, offset) != state.controls[index]) {
+          Configuration::write16(space, offset, state.controls[index]);
+          changed = true;
+        }
+      }
+    }
+
+    auto command = static_cast<uint16_t>(state.header[1]);
+    if (Configuration::read16(space, kCommand) != command) {
+      Configuration::write16(space, kCommand, command);
+      changed = true;
+    }
+    return changed;
+  }
 
   // Network, multimedia, communication, wireless, and USB and IPMI controllers: the classes whose
   // functions only a driver of their own uses. On the HP EliteBook 745 G6 these are the Realtek
@@ -1034,8 +1147,8 @@ private:
     }
   }
 
-  // The offset of a function's power management capability, or zero.
-  static size_t powerCapability(volatile uint8_t *space) {
+  // The offset of a function's capability with this identifier, or zero.
+  static size_t capability(volatile uint8_t *space, uint8_t identifier) {
     if (!(Configuration::read16(space, kStatus) & kStatusCapabilities)) {
       return 0;
     }
@@ -1043,12 +1156,16 @@ private:
     // Bounded, since a malformed list could loop: 48 is the most that fit after the header.
     auto at = Configuration::read8(space, kCapabilities) & ~3u;
     for (unsigned steps = 0; at && (steps < 48); ++steps) {
-      if (Configuration::read8(space, at) == kCapabilityPowerManagement) {
+      if (Configuration::read8(space, at) == identifier) {
         return at;
       }
       at = Configuration::read8(space, at + 1) & ~3u;
     }
     return 0;
+  }
+
+  static size_t powerCapability(volatile uint8_t *space) {
+    return capability(space, kCapabilityPowerManagement);
   }
 
   desktop::base::Async<bool> pause(uint64_t microseconds) {
@@ -1076,7 +1193,22 @@ private:
   uint32_t node_ = 0;
   size_t published_ = 0;
   std::map<uint64_t, Child> children_;
+
+  // Each of bridges_, as suspend found it.
+  std::vector<SavedState> bridgeStates_;
 };
+
+desktop::base::rpc::Handled Callers::suspend(SuspendContext context) {
+  bus_.suspend();
+  context.reply();
+  co_return;
+}
+
+desktop::base::rpc::Handled Callers::resume(ResumeContext context) {
+  (void)co_await bus_.resume();
+  context.reply();
+  co_return;
+}
 
 desktop::base::rpc::Handled Callers::idleChild(IdleChildContext context) {
   auto result = co_await bus_.idle(context.params().getDeviceId());

@@ -20,6 +20,7 @@ kernel_cpp_sources += files(
   'performance.cpp',
   'processor.cpp',
   'pte.cpp',
+  'sleep.cpp',
   'syscall.cpp',
   'time.cpp',
 )
@@ -31,6 +32,7 @@ kernel_asm_sources += files(
   'boot.S',
   'debug.S',
   'port.S',
+  'sleep.S',
 )
 
 # Generate structure offsets from compiled asmoffsets.cpp markers. The depfile

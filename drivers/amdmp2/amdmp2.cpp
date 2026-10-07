@@ -32,6 +32,7 @@
 #include <i2c.capnp.h>
 #include <i2c.rpc.h>
 #include <memory>
+#include <optional>
 #include <pci/pci.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
@@ -242,8 +243,9 @@ public:
     }
 
     interrupt_ = response.handles.interrupt.take();
-    if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
-                               reason)) {
+    messageAddress_ = response.results().getAddress();
+    messageData_ = response.results().getData();
+    if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
 
@@ -276,14 +278,44 @@ public:
   // Asks the MP2 to bring up a bus at a speed.
   base::Async<bool> enable(unsigned bus, uint32_t speed) {
     auto held = co_await lock_.lock();
-    auto command = kCommandEnable | (bus << kCommandBusShift) | (speed << kCommandSpeedShift);
-    auto event = co_await issue(bus, command);
-    if (!succeeded(event, kStatusEnableComplete)) {
-      base::logError("The MP2 did not enable I2C bus %u: %s.", bus, describe(event).c_str());
-      co_return false;
+    if (std::find(enabled_.begin(), enabled_.end(), std::pair{bus, speed}) == enabled_.end()) {
+      enabled_.emplace_back(bus, speed);
+    }
+    co_return co_await enableHeld(bus, speed);
+  }
+
+  // Holds every transfer until resume, which also waits out the one under way. The function and
+  // its buses are several devices, so this is asked once for each.
+  base::Async<bool> suspend() {
+    if (suspendHeld_) {
+      co_return true;
+    }
+    suspendHeld_.emplace(co_await lock_.lock());
+    co_return true;
+  }
+
+  // Waking cleared the MSI-X table, in a register window PciBus does not restore, and the buses
+  // the MP2 had up. Both are set up again as bind did before the held transfers go through.
+  base::Async<bool> resume() {
+    if (!suspendHeld_) {
+      co_return true;
     }
 
-    co_return true;
+    const char *reason = nullptr;
+    auto started = pci_.programOneVector(bars_, messageAddress_, messageData_, reason);
+    if (started) {
+      write(kInterruptEnable, 0);
+      write(kEventBus0, 0);
+      write(kEventBus1, 0);
+      for (auto [bus, speed] : enabled_) {
+        (void)co_await enableHeld(bus, speed);
+      }
+    } else {
+      base::logError("The MP2's interrupt could not be programmed after waking: %s.", reason);
+    }
+
+    suspendHeld_.reset();
+    co_return started;
   }
 
   // One write or one read to a device. `data` is what to write, or receives what was read.
@@ -497,6 +529,25 @@ private:
   base::Executor &executor_;
   base::AsyncMutex lock_;
   bool ready_ = false;
+  uint64_t messageAddress_ = 0;
+  uint32_t messageData_ = 0;
+
+  // Each bus enabled and its speed, to enable again after a suspend, and the transfer lock held
+  // from suspend to resume.
+  std::vector<std::pair<unsigned, uint32_t>> enabled_;
+  std::optional<base::AsyncMutex::Guard> suspendHeld_;
+
+  // enable() with the transfer lock already held.
+  base::Async<bool> enableHeld(unsigned bus, uint32_t speed) {
+    auto command = kCommandEnable | (bus << kCommandBusShift) | (speed << kCommandSpeedShift);
+    auto event = co_await issue(bus, command);
+    if (!succeeded(event, kStatusEnableComplete)) {
+      base::logError("The MP2 did not enable I2C bus %u: %s.", bus, describe(event).c_str());
+      co_return false;
+    }
+
+    co_return true;
+  }
 
   pci::Function pci_;
   base::Pageset configurationPages_;
@@ -590,6 +641,8 @@ private:
 // A bus or the mailbox has nothing to open, as with every bus.
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
+  explicit BusCallers(Mp2 &mp2) : mp2_(mp2) {}
+
   base::rpc::Handled connect(ConnectContext context) override {
     held_.emplace_back(context.paramHandles.client.take());
     context.reply();
@@ -601,14 +654,30 @@ public:
     co_return;
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    (void)co_await mp2_.suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await mp2_.resume()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
 private:
+  Mp2 &mp2_;
   std::vector<base::Channel> held_;
 };
 
 class AmdMp2 : public rpc::DriverProvider::Service {
 public:
   explicit AmdMp2(base::Executor &executor)
-      : executor_(executor), mp2_(executor), firmwareLock_(executor) {}
+      : executor_(executor), mp2_(executor), callers_(mp2_), firmwareLock_(executor) {}
 
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();

@@ -55,6 +55,10 @@ public:
   // The device is gone, or this driver is being detached. Ends a pending read.
   void detach();
 
+  // Sets the protocol and idle rate again, after waking from suspend left the device as it is at
+  // power-on. The controller addressed and configured it again, and kept the pending read.
+  base::Async<bool> resume();
+
 private:
   struct Io {
     SystemCallError status = SystemCallError::kUnexpected;
@@ -71,6 +75,9 @@ private:
   // the interface has no HID descriptor naming one.
   base::Async<size_t> reportDescriptorLength();
   base::Async<bool> readReportDescriptor(size_t length);
+
+  // Report protocol and report-on-change, which open asks for and a device forgets with its power.
+  base::Async<bool> configure();
 
   base::Executor &executor_;
   std::string name_;

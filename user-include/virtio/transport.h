@@ -51,6 +51,10 @@ public:
   // and finish().
   virtual void begin() = 0;
 
+  // Resets the device and leaves it reset: it forgets its queues and features and stops using
+  // memory. How a driver stops a device before a suspend; begin() starts it again.
+  virtual void reset() = 0;
+
   // Negotiates features with the device.
   //
   // `wanted` is the features the driver understands besides the version bit, as a mask of the low
@@ -104,6 +108,7 @@ public:
   bool attach(volatile void *registers, const char *&reason);
 
   void begin() override;
+  void reset() override;
   bool negotiate(uint64_t wanted, uint64_t &settled) override;
   void finish() override;
   void fail() override;

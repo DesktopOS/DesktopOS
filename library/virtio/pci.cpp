@@ -223,12 +223,16 @@ void PciTransport::writeStatus(uint32_t bits) {
 
 void PciTransport::selectQueue(uint16_t queue) { write16(common_, kQueueSelect, queue); }
 
-void PciTransport::begin() {
+void PciTransport::reset() {
   write8(common_, kDeviceStatus, 0);
   while (read8(common_, kDeviceStatus)) {
   }
 
   status_ = 0;
+}
+
+void PciTransport::begin() {
+  reset();
   writeStatus(kStatusAcknowledge);
   writeStatus(kStatusDriver);
 }

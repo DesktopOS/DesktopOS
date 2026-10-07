@@ -221,6 +221,27 @@ interface DeviceProvider {
   # For a bus: bring a child idleChild powered down back to how it was, before the manager offers
   # it to a driver that was installed later.
   wakeChild @4 (deviceId :UInt64) -> ();
+
+  # The machine is about to suspend to RAM, which removes the device's power and loses its state.
+  # Finish or hold the work in progress, stop the device's DMA and interrupts, keep what resume will
+  # need, and reply once the device will not touch memory again.
+  #
+  # Until resume, hold new requests rather than touching the device or failing them. Programs keep
+  # running through a suspend, and a request that failed would surface as an error that has nothing
+  # to do with the program; one that waits finishes after waking. A disk's held reads include
+  # demand paging, so a driver must not need its own disk to answer this or resume.
+  #
+  # The default, kNotFound, says the driver cannot bring its device back, and the manager refuses
+  # the suspend. A driver whose device needs nothing still answers. See services/power.md.
+  suspend @5 () -> ();
+
+  # The machine woke from suspend. Firmware may have reset the device or left it unpowered: bring
+  # it back to how suspend left it, from the state it kept, and carry on with what it held. A bus
+  # restores what its children need from it first, such as their PCI configuration, since the
+  # manager asks a bus before the devices it published. Only sent after a successful suspend.
+  #
+  # A failure is logged and the device left as it is; the other devices are still resumed.
+  resume @6 () -> ();
 }
 
 # The device directory, which the rest of the system uses.
@@ -263,4 +284,21 @@ interface DeviceRegistry {
   # Anyone can call it, as anyone can ask Power to stop the machine; a device prepared by mistake
   # is brought back by its next request.
   prepareToStop @5 () -> (prepared :UInt32);
+
+  # Suspends the machine to RAM, and replies once it has woken.
+  #
+  # Sends DeviceProvider.suspend to every bound device, most recently bound first, as prepareToStop
+  # does; then Acpi.suspend through firmware/0; then DeviceProvider.resume to each device it
+  # suspended, in the opposite order. The whole of it is here, rather than the Power service
+  # calling the firmware itself, because this service is in the boot archive: while the disks are
+  # suspended, any program paging code in from a volume waits for them, and the program waking
+  # them must not be one of those.
+  #
+  # A device that refuses (kNotFound) stops the suspend: the devices already suspended are resumed
+  # and the call fails with kNoCall, after logging which device refused. With `force`, a device
+  # that refuses is left as it is and the machine suspends anyway, for testing the rest on machines
+  # with a driver that cannot yet resume; that device may not work afterwards. kNoCall also if
+  # there is no firmware device, or it cannot suspend this machine. The Power service calls this
+  # after flushing the volumes.
+  suspend @6 (force :Bool) -> (suspended :UInt32);
 }

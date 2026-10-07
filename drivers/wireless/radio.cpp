@@ -484,6 +484,20 @@ base::Async<bool> Radio::prepareToStop() {
   co_return true;
 }
 
+// Leaves the network and stops the radio, as for the machine stopping; the driver's stop ends its
+// DMA. The frame path's buffers are the class's again, so none is kept here. The radio wakes idle,
+// and the wireless service, seeing it so, joins a known network again, as after losing one.
+base::Async<bool> Radio::suspendDevice() {
+  co_await LayerCall(executor_, [this] { bsd_wlan_leave(interface_); }, LayerCall::kOwnThread);
+  receiveFree_.clear();
+  outgoing_.clear();
+  co_return true;
+}
+
+// Bringing the radio up again is the next join's, which starts the hardware from reset as any
+// ifconfig up does, loading its firmware again.
+base::Async<bool> Radio::resumeDevice() { co_return !restoreBus || restoreBus(); }
+
 base::Channel Radio::openWireless() {
   // Controls whose callers have gone. Joining, leaving, scanning and status calls wait with their
   // Control, so one goes only once its server is idle too.

@@ -123,6 +123,11 @@ public:
   uint64_t statusGeneration() const { return statusGeneration_; }
   base::Waiters &statusChanged() { return statusChanged_; }
 
+  // Called on resume, before the radio is used again, to restore what removing power took from the
+  // bus side of the driver's device, such as its message interrupt. Unset when there is nothing,
+  // as for the simulator. False fails the resume.
+  std::function<bool()> restoreBus;
+
   // One scan at a time: a caller arriving while one runs waits for it, and shares its result when
   // it probes for the same name. `scanError` is the last scan's OpenBSD errno value.
   bool scanning = false;
@@ -140,6 +145,8 @@ protected:
   void halt() override;
   base::Channel openWireless() override;
   base::Async<bool> prepareToStop() override;
+  base::Async<bool> suspendDevice() override;
+  base::Async<bool> resumeDevice() override;
 
 private:
   class Control;

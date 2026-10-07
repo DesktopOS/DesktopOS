@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <base/error.h>
 #include <base/handle.h>
+#include <base/log.h>
 #include <base/process.h>
 #include <base/rpc/server.h>
 #include <cstring>
@@ -214,6 +215,10 @@ public:
   }
 
   base::rpc::Handled transmit(TransmitContext context) override {
+    while (device_.suspended_ && !ended && !device_.dead_) {
+      co_await device_.resumed_;
+    }
+
     auto status = owned();
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -396,6 +401,22 @@ public:
     context.reply();
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    if (!co_await device_.suspend()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await device_.resume()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+  }
+
 private:
   struct Caller {
     explicit Caller(Device &device) : service(device) {}
@@ -409,7 +430,61 @@ private:
 
 Device::Device(base::Executor &executor, std::string name, Layout layout)
     : executor_(executor), name_(std::move(name)), layout_(layout), linkChanged_(executor),
-      physical_(buffers()), holders_(buffers()), received_(executor), freed_(executor) {}
+      physical_(buffers()), holders_(buffers()), received_(executor), freed_(executor),
+      resumed_(executor) {}
+
+// A dead device has nothing to keep, and wakes as dead as it slept.
+base::Async<bool> Device::suspend() {
+  if (dead_) {
+    co_return true;
+  }
+
+  if (!co_await suspendDevice()) {
+    co_return false;
+  }
+
+  suspended_ = true;
+  auto freed = false;
+  for (auto buffer = layout_.receiveBuffers; buffer < buffers(); ++buffer) {
+    if (holders_[buffer] == Holder::kDevice) {
+      holders_[buffer] = Holder::kDriver;
+      free_.push_back(buffer);
+      freed = true;
+    }
+  }
+
+  if (freed) {
+    freed_.notify();
+  }
+  co_return true;
+}
+
+base::Async<bool> Device::resume() {
+  suspended_ = false;
+  if (dead_) {
+    resumed_.notify();
+    co_return true;
+  }
+
+  auto started = co_await resumeDevice();
+  if (started && owner_) {
+    for (uint32_t buffer = 0; buffer < layout_.receiveBuffers; ++buffer) {
+      if (holders_[buffer] == Holder::kDevice) {
+        post(buffer, physical_[buffer] + layout_.receiveOffset);
+      }
+    }
+    posted();
+    started = opened();
+  }
+
+  if (!started) {
+    base::logError("%s did not start again after waking.", name_.c_str());
+    shutdown();
+  }
+
+  resumed_.notify();
+  co_return started;
+}
 
 Device::~Device() = default;
 

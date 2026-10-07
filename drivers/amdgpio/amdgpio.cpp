@@ -5,6 +5,7 @@
  *   AMD GPIO controller driver
  *   Desktop Drivers
  **********************************************************/
+#include <array>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/handle.h>
@@ -99,9 +100,10 @@ public:
                                   MemoryCache::kStrongUncacheable, 0, mapping_.start())) +
                  offset;
 
-    // As Linux does at startup: no pin wakes the machine from sleep, which this system does not
-    // enter. Pins firmware enabled as interrupts are left enabled, and the first that fires with
-    // nobody to tell is turned off (see service).
+    // As Linux does at startup: no pin wakes the machine from sleep. A suspend is woken through
+    // ACPI's events instead (see services/acpi/acpi.md#suspending). Pins firmware enabled as
+    // interrupts are left enabled, and the first that fires with nobody to tell is turned off
+    // (see service).
     for (uint16_t pin = 0; pin < kPins; ++pin) {
       if (pin == kMasterPin) {
         continue;
@@ -148,6 +150,24 @@ public:
     claimed_.emplace(pin, std::move(events));
     write(pin, value | kInterruptEnable | kInterruptUnmasked);
     return true;
+  }
+
+  // Keeps every pin's register, the trigger, enable and debounce settings claims and firmware
+  // made, which the controller loses with its power. Linux's amd_gpio_suspend keeps the same.
+  void suspend() {
+    for (uint16_t pin = 0; pin < kPins; ++pin) {
+      saved_[pin] = read(pin);
+    }
+  }
+
+  // Writes them back, without the status bits, which would clear an interrupt raised meanwhile
+  // rather than report it.
+  void resume() {
+    for (uint16_t pin = 0; pin < kPins; ++pin) {
+      if (pin != kMasterPin) {
+        write(pin, saved_[pin] & ~kPending);
+      }
+    }
   }
 
   // Delivers a claimed pin's interrupt again, its device having been serviced.
@@ -250,6 +270,7 @@ private:
   volatile uint8_t *registers_ = nullptr;
   base::Interrupt interrupt_;
   std::map<uint16_t, base::Channel> claimed_;
+  std::array<uint32_t, kPins> saved_ = {};
 };
 
 class GpioService : public rpc::Gpio::Service {
@@ -293,8 +314,20 @@ private:
 
 class Callers : public rpc::DeviceProvider::Service {
 public:
-  Callers(base::Executor &executor, GpioService &service)
-      : executor_(executor), service_(service) {}
+  Callers(base::Executor &executor, GpioService &service, Controller &controller)
+      : executor_(executor), service_(service), controller_(controller) {}
+
+  base::rpc::Handled suspend(SuspendContext context) override {
+    controller_.suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    controller_.resume();
+    context.reply();
+    co_return;
+  }
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::Gpio::Server>(executor_, context.paramHandles.client.take(),
@@ -308,6 +341,7 @@ public:
 private:
   base::Executor &executor_;
   GpioService &service_;
+  Controller &controller_;
   std::vector<std::unique_ptr<rpc::Gpio::Server>> servers_;
 };
 
@@ -352,7 +386,8 @@ public:
 private:
   struct Held {
     Held(base::Executor &executor, std::unique_ptr<Controller> taken)
-        : controller(std::move(taken)), service(*controller), callers(executor, service) {}
+        : controller(std::move(taken)), service(*controller),
+          callers(executor, service, *controller) {}
 
     std::unique_ptr<Controller> controller;
     GpioService service;

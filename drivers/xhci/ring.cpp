@@ -143,6 +143,12 @@ bool EventRing::create(DmaPool &pool) {
   return allocation_.memory != nullptr;
 }
 
+void EventRing::reset() {
+  memset(allocation_.memory, 0, allocation_.size);
+  index_ = 0;
+  cycle_ = true;
+}
+
 bool EventRing::take(Trb &event) {
   auto &source = trbs_[index_];
   if (((source.control & kCycle) != 0) != cycle_) {

@@ -7,6 +7,8 @@
  **********************************************************/
 #include "../loader/manifest.h"
 
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -1138,6 +1140,101 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    auto force = context.params().getForce();
+    if (suspending_) {
+      context.fail(desktop::SystemCallError::kNotReady);
+      co_return;
+    }
+
+    // No device is bound while devices are suspended: a driver binding now would find its device
+    // about to lose power, and the suspended ones could not answer it.
+    suspending_ = true;
+    auto held = co_await bindingLock_.lock();
+
+    auto *firmware = co_await reachFirmware();
+    if (!firmware) {
+      suspending_ = false;
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+
+    std::vector<Bound *> devices;
+    for (auto &device : bound_) {
+      if (device->active && device->connect) {
+        devices.push_back(device.get());
+      }
+    }
+
+    // Children before the buses they are on, as prepareToStop.
+    std::vector<Bound *> suspended;
+    auto refused = false;
+    for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
+      auto &device = **at;
+      if (!device.active || !device.connect) {
+        continue;
+      }
+
+      auto response = co_await device.connect->suspendRequest().send();
+      if (response.ok()) {
+        suspended.push_back(&device);
+        continue;
+      }
+
+      if (response.status() == desktop::SystemCallError::kNotFound) {
+        if (force) {
+          desktop::base::logWarning("%s cannot suspend (%s cannot resume it); suspending anyway.",
+                                    device.name.c_str(), device.driver.c_str());
+          continue;
+        }
+
+        desktop::base::logInfo("Not suspending: %s cannot resume %s.", device.driver.c_str(),
+                               device.name.c_str());
+      } else {
+        desktop::base::logError("Suspending %s failed with %ld; not suspending.",
+                                device.name.c_str(), static_cast<long>(response.status()));
+      }
+
+      refused = true;
+      break;
+    }
+
+    auto error = desktop::SystemCallError::kNoCall;
+    if (!refused) {
+      desktop::base::logInfo("Suspended %llu device(s).",
+                             static_cast<unsigned long long>(suspended.size()));
+      auto slept = co_await firmware->suspendRequest().send();
+      error = slept.status();
+    }
+
+    // Buses before the children they published, so a child's bus state is back before its driver
+    // is asked.
+    for (auto at = suspended.rbegin(); at != suspended.rend(); ++at) {
+      // A bus resumed before it may have removed it, as a USB controller does with a device that
+      // did not come back.
+      auto &device = **at;
+      if (!device.active || !device.connect) {
+        continue;
+      }
+
+      auto response = co_await device.connect->resumeRequest().send();
+      if (!response.ok()) {
+        desktop::base::logError("Resuming %s failed with %ld.", device.name.c_str(),
+                                static_cast<long>(response.status()));
+      }
+    }
+
+    suspending_ = false;
+    if (error != desktop::SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    context.results().setSuspended(static_cast<uint32_t>(suspended.size()));
+    context.reply();
+    co_return;
+  }
+
 private:
   desktop::base::Task bindPublished() {
     (void)co_await bindPass(false);
@@ -1146,6 +1243,35 @@ private:
       (void)co_await idleUnbound();
     }
     co_return;
+  }
+
+  // The firmware device's Acpi interface, connected on first use and kept. Null on a machine with
+  // no firmware device, such as every aarch64 board.
+  desktop::base::Async<desktop::rpc::Acpi::Client *> reachFirmware() {
+    if (firmware_) {
+      co_return firmware_.get();
+    }
+
+    auto device = std::find_if(bound_.begin(), bound_.end(), [](const auto &candidate) {
+      return candidate->active && candidate->connect && (candidate->name == "firmware/0");
+    });
+    if (device == bound_.end()) {
+      co_return nullptr;
+    }
+
+    auto pair = desktop::base::Channel::create();
+    auto request = (*device)->connect->connectRequest();
+    request.handles.client = std::move(pair.second);
+    auto response = co_await request.send();
+    if (!response.ok() || firmware_) {
+      co_return firmware_.get();
+    }
+
+    firmwareTransport_ = std::make_unique<desktop::base::rpc::Client>(
+        executor_, std::move(pair.first), desktop::rpc::Acpi::kInterfaceId);
+    firmware_ = std::make_unique<desktop::rpc::Acpi::Client>(*firmwareTransport_);
+    firmwareTransport_->start();
+    co_return firmware_.get();
   }
 
   // Asks a published device's bus to power it down (`idle`) or back up. Returns whether the bus
@@ -1283,6 +1409,11 @@ private:
   // closing wakes a pass waiting for the last of them.
   size_t enumerating_ = 0;
   std::vector<desktop::base::Channel> enumerationWaiters_;
+
+  // A suspend in progress, and the firmware device it goes through.
+  bool suspending_ = false;
+  std::unique_ptr<desktop::base::rpc::Client> firmwareTransport_;
+  std::unique_ptr<desktop::rpc::Acpi::Client> firmware_;
 };
 
 desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {

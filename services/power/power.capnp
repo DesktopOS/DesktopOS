@@ -2,7 +2,7 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
-# Shutdown, restart, and battery and AC adapter status. See services/power.md.
+# Shutdown, restart, suspend, and battery and AC adapter status. See services/power.md.
 interface Power {
   # Ends every app, flushes every volume, and powers off.
   #
@@ -29,6 +29,21 @@ interface Power {
   # whether it is plugged in, which is different from `acOnline` being false.
   status @3 () -> (batteries :List(Battery), acPresent :Bool, acOnline :Bool, stage :Stage);
 
+  # Suspends the machine to RAM, and replies once it has woken.
+  #
+  # Flushes every volume, then has the Device Manager suspend every device, the firmware put the
+  # machine to sleep, and every device resume. Programs keep running up to the sleep and carry on
+  # after it; nothing is ended. Watchers are told `resumed`. See services/power.md.
+  #
+  # kNotReady while a stop or another suspend is in progress. kNoCall if this machine cannot suspend:
+  # it has no ACPI S3, as no aarch64 board does, or a device's driver cannot bring it back. `force`
+  # suspends anyway in the second case, leaving that device as it is; it is for testing the rest on
+  # a machine whose drivers are not all ready, and the device may not work after waking. Otherwise
+  # the error from the step that failed, with the machine still running.
+  #
+  # `reason` is logged before anything is done.
+  suspend @4 (reason :Text, force :Bool) -> ();
+
   enum Event {
     none @0;
 
@@ -39,8 +54,12 @@ interface Power {
     # A battery or the AC adapter changed. Callers re-read `status` to find out which.
     batteryChanged @3;
 
-    # The stop sequence advanced, or failed. See `stage`.
+    # The stop sequence advanced, or failed, or a suspend started or failed. See `stage`.
     stageChanged @4;
+
+    # The machine woke from a suspend. Batteries and the AC adapter may have changed while it slept,
+    # so callers re-read `status`.
+    resumed @5;
   }
 
   # Stop sequence stages, in order. After `refused`, the stage returns to `idle` once the caller has
@@ -55,6 +74,10 @@ interface Power {
 
     # The machine did not stop.
     refused @6;
+
+    # A suspend is under way, from the request until the machine has woken or failed to sleep;
+    # then the stage is `idle` again. Not part of the stop sequence.
+    suspending @7;
   }
 }
 

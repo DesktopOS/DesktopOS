@@ -344,6 +344,20 @@ void accept(base::Executor &executor, BoundDevice &device, const uint8_t *report
   }
 }
 
+// Releases every key held down and stops repeating, for a reader that will hear nothing more about
+// them: a reader that saw a press must see its release, or the key stays down indefinitely.
+void releaseHeld(BoundDevice &device) {
+  device.repeating = 0;
+  ++device.generation;
+  for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
+    if (device.down[usage]) {
+      push(device, translateUsage(usage), ::KeyAction::RELEASE);
+    }
+  }
+  device.down = {};
+  signalEvents(device);
+}
+
 base::Task pump(base::Executor &executor, BoundDevice &device) {
   while (device.interface.online()) {
     auto length = co_await device.interface.read();
@@ -356,17 +370,7 @@ base::Task pump(base::Executor &executor, BoundDevice &device) {
     accept(executor, device, device.interface.report(), length);
   }
 
-  // Nothing more will arrive, so held keys are released: a reader that saw a press must see its
-  // release, or the key stays down indefinitely.
-  device.repeating = 0;
-  ++device.generation;
-  for (uint32_t usage = 0; usage < kUsageCount; ++usage) {
-    if (device.down[usage]) {
-      push(device, translateUsage(usage), ::KeyAction::RELEASE);
-    }
-  }
-  device.down = {};
-  signalEvents(device);
+  releaseHeld(device);
 }
 } // namespace
 
@@ -438,6 +442,20 @@ public:
         executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+  // A key held as the machine sleeps is released, since the keyboard's power-on state after
+  // waking is every key up, and it reports nothing until one changes.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    releaseHeld(device_);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    (void)co_await device_.interface.resume();
     context.reply();
     co_return;
   }

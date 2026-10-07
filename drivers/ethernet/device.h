@@ -132,6 +132,17 @@ protected:
   // Manager hears as kNotFound.
   virtual base::Async<bool> prepareToStop() { co_return false; }
 
+  // DeviceProvider.suspend: the device is about to lose power. Stop it using memory and keep what
+  // resumeDevice needs. Every buffer it held is taken back afterwards: receive buffers are offered
+  // again on resume, and frames being sent are dropped, as a network may drop any frame. False,
+  // the default, means the driver cannot bring the device back, which refuses the suspend.
+  virtual base::Async<bool> suspendDevice() { co_return false; }
+
+  // DeviceProvider.resume: start the device again as bind left it, running with no buffers, and
+  // report its link. The receive buffers and `opened` follow if the frame path is open. False
+  // means it could not, and the device is then shut down.
+  virtual base::Async<bool> resumeDevice() { co_return false; }
+
   base::Executor &executor_;
 
 private:
@@ -178,6 +189,14 @@ private:
 
   // Set once the device is gone or failed; everything after fails with kCanceled.
   bool dead_ = false;
+
+  // Set between suspend and resume. A transmit arriving meanwhile waits in `resumed_`, since
+  // sending reaches the device.
+  bool suspended_ = false;
+  base::Waiters resumed_;
+
+  base::Async<bool> suspend();
+  base::Async<bool> resume();
 
   std::unique_ptr<Provider> server_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;

@@ -209,9 +209,13 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
     co_return false;
   }
 
-  // Report protocol, since the report descriptor just read describes it. A boot-capable interface
-  // may have been left in boot protocol by earlier software, and a device in the wrong protocol
-  // sends an unexpected layout.
+  co_return co_await configure();
+}
+
+base::Async<bool> Interface::configure() {
+  // Report protocol, since the report descriptor read at open describes it. A boot-capable
+  // interface may have been left in boot protocol by earlier software, and a device in the wrong
+  // protocol sends an unexpected layout.
   if (subclass_ == kSubclassBoot) {
     (void)co_await control(0x21, kRequestSetProtocol, kProtocolReport, number_, 0, 0);
   }
@@ -221,6 +225,15 @@ base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   // by default.
   (void)co_await control(0x21, kRequestSetIdle, 0, number_, 0, 0);
   co_return true;
+}
+
+base::Async<bool> Interface::resume() {
+  if (!online_) {
+    co_return true;
+  }
+
+  (void)co_await configure();
+  co_return online_;
 }
 
 base::Async<size_t> Interface::read() {

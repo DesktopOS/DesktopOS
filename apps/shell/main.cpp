@@ -66,6 +66,7 @@ public:
     model_.volumeMenu = [this] { executor_.spawn(openSurface(Surface::Volume)); };
     model_.volumeChanged = [this] { volumeChanged(); };
     model_.dismiss = [this] { closeSurface(); };
+    model_.sleep = [this] { executor_.spawn(suspendMachine()); };
     model_.shutdown = [this] { executor_.spawn(stopMachine(false)); };
     model_.restart = [this] { executor_.spawn(stopMachine(true)); };
     model_.workspaceMenu = [this] { executor_.spawn(openSurface(Surface::Workspaces)); };
@@ -377,8 +378,7 @@ private:
     }
   }
   // The power service, opened once and kept. Absent on a machine without one, meaning no battery
-  // reading or power button; the menu still works, since it only requests a shutdown, which is what
-  // the service provides.
+  // reading or power button, and nothing the menu asks for can be done.
   base::Async<rpc::Power::Client *> reachPower() {
     if (powerReached_) {
       co_return powerClient_.get();
@@ -1057,6 +1057,30 @@ private:
     }
     base::logError("%s failed (%ld).", restarting ? "Restart" : "Shutdown", error);
     status_ = restarting ? "Could not restart" : "Could not shut down";
+    invalidate();
+  }
+
+  // Returns once the machine has woken, or with why it did not sleep. See services/power.md.
+  base::Task suspendMachine() {
+    Work held(*this);
+    closeSurface();
+
+    auto *power = co_await reachPower();
+    if (!power) {
+      status_ = "No power service";
+      invalidate();
+      co_return;
+    }
+
+    auto request = power->suspendRequest();
+    request.setReason("requested from the desktop");
+    auto error = (co_await request.send()).status();
+    if (!running_ || (error == SystemCallError::kSuccess)) {
+      co_return;
+    }
+
+    base::logError("Sleeping failed (%ld).", static_cast<long>(error));
+    status_ = (error == SystemCallError::kNoCall) ? "This machine cannot sleep" : "Could not sleep";
     invalidate();
   }
 

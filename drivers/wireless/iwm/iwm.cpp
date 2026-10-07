@@ -255,9 +255,10 @@ public:
       co_return;
     }
     base::Interrupt interrupt = response.handles.interrupt.take();
+    auto messageAddress = response.results().getAddress();
+    auto messageData = response.results().getData();
     const char *reason = nullptr;
-    if (!function->pci.programOneVector(function->bars, response.results().getAddress(),
-                                        response.results().getData(), reason)) {
+    if (!function->pci.programOneVector(function->bars, messageAddress, messageData, reason)) {
       base::logWarning("Declining %s: %s.", name.c_str(), reason ? reason : "no message interrupt");
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -291,6 +292,13 @@ public:
     }
 
     kept->radio = std::make_unique<wireless::Radio>(executor_, name, interface);
+
+    // Waking from suspend clears the MSI-X table, which is in a register window; PciBus restores
+    // only configuration space.
+    kept->radio->restoreBus = [kept, messageAddress, messageData] {
+      const char *reason = nullptr;
+      return kept->pci.programOneVector(kept->bars, messageAddress, messageData, reason);
+    };
     if (!kept->radio->attach()) {
       context.fail(SystemCallError::kNotFound);
       co_return;

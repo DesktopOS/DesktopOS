@@ -4,6 +4,6 @@
   "devices": ["firmware:acpi"],
   "class": "firmware",
   "bus": true,
-  "system": ["physical-memory", "io-ports", "processor-power"],
+  "system": ["physical-memory", "io-ports", "processor-power", "power"],
   "dma": 0
 }

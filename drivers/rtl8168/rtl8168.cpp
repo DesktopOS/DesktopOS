@@ -219,6 +219,8 @@ public:
   volatile uint8_t *registers = nullptr;
 
   base::Interrupt interrupt;
+  uint64_t messageAddress = 0;
+  uint32_t messageData = 0;
 
   base::Pageset dma;
   base::Vmar dmaMapping;
@@ -290,8 +292,16 @@ protected:
 
   bool reclaim() override;
   void halt() override;
+  base::Async<bool> suspendDevice() override;
+  base::Async<bool> resumeDevice() override;
 
 private:
+  // The rings empty and their positions back at the start, for a chip that was reset.
+  void clearRings() {
+    memset(rings, 0, kDmaSize);
+    receivePosted = receiveTaken = transmitQueued = transmitTaken = 0;
+  }
+
   volatile uint32_t *descriptor(size_t ring, uint32_t slot) {
     return reinterpret_cast<volatile uint32_t *>(rings + ring + slot * kDescriptorSize);
   }
@@ -710,12 +720,39 @@ bool Controller::reclaim() {
   pause(std::chrono::milliseconds(2));
   auto done = reset();
 
-  memset(rings, 0, kDmaSize);
-  receivePosted = receiveTaken = transmitQueued = transmitTaken = 0;
+  clearRings();
 
   write<uint16_t>(kInterruptStatus, 0xffff);
   enableInterrupts();
   return done;
+}
+
+// Stopped as halt() stops it, which also tells the management firmware the driver has gone, as
+// Linux does on suspending. The chip loses power and its rings with it.
+base::Async<bool> Controller::suspendDevice() {
+  halt();
+  clearRings();
+  co_return true;
+}
+
+// Waking reset the chip and cleared its MSI-X table, which is in a register window PciBus does not
+// restore. It is brought up as bind did, and opened() starts its rings again once the class has
+// posted the receive buffers.
+base::Async<bool> Controller::resumeDevice() {
+  const char *reason = nullptr;
+  if (!pci.programOneVector(bars, messageAddress, messageData, reason)) {
+    base::logError("%s: could not program its interrupt after waking: %s.", name().c_str(),
+                   reason ? reason : "no message interrupt");
+    co_return false;
+  }
+
+  if (!initialize()) {
+    co_return false;
+  }
+
+  clearRings();
+  readLink();
+  co_return true;
 }
 
 void Controller::halt() {
@@ -970,9 +1007,11 @@ public:
     }
 
     device->interrupt = response.handles.interrupt.take();
+    device->messageAddress = response.results().getAddress();
+    device->messageData = response.results().getData();
     const char *reason = nullptr;
-    if (!device->pci.programOneVector(device->bars, response.results().getAddress(),
-                                      response.results().getData(), reason)) {
+    if (!device->pci.programOneVector(device->bars, device->messageAddress, device->messageData,
+                                      reason)) {
       base::logWarning("Declining %s: %s.", name.c_str(), reason ? reason : "no message interrupt");
       context.fail(SystemCallError::kNotFound);
       co_return;

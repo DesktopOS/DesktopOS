@@ -39,8 +39,8 @@ creates both and passes them through `bind`, as for any device, so the service
 declares no `interrupts` right: its line arrives with the binding.
 
 The service declares `physical-memory`, for the tables and the SystemMemory
-regions AML names, `io-ports`, and `processor-power`, for giving the kernel each
-processor's idle states.
+regions AML names, `io-ports`, `processor-power`, for giving the kernel each
+processor's idle states, and `power`, for suspending.
 
 ## Enumeration
 
@@ -168,6 +168,8 @@ interpreter, and the caller resumes on the executor when it finishes: the
 coroutine handle is the key of a `portSend` to the executor's own port, and the
 `stray` handler converts it back. Control methods may sleep or wait on an
 Embedded Controller, which an RPC loop must not do.
+
+`suspend` replies once the machine has woken; see [Suspending](#suspending).
 
 `powerOff` and `reset` are called only by the Power service, which decides the
 shutdown order. Both are tested: a headless test run ends by stopping the
@@ -328,8 +330,9 @@ installs a device-notify handler. Notification `0x80` reports `lidChanged` throu
 no lid or a failed evaluation, `present` is false and the caller retains its
 previous state. Multiple lids and display-specific lid routing are not supported.
 
-The Compositor consumes the state for [display blanking](../windows.md#display-blanking).
-Neither QEMU machine has a lid; physical close/open delivery requires laptop validation.
+The Compositor consumes the state for [display blanking](../windows.md#display-blanking),
+and the Power service for [suspending on lid close](../power.md#the-lid). Neither QEMU
+machine has a lid; physical close/open delivery requires laptop validation.
 
 ## The wireless button
 
@@ -355,12 +358,49 @@ while Wi-Fi was off and 0 while it was on changed nothing on the laptop (2026-10
 and the light stays lit throughout, so it is not called. `_STA` also marks every radio
 on in `\WDDA`, the radio table HP's WMI reports, which may be what the light follows.
 
+## Suspending
+
+[sleep.cpp](sleep.cpp) implements `suspend`, on the command thread, which holds the
+interpreter. The Device Manager calls it once every device is suspended; the order
+around it is in [services/power.md](../power.md#suspending).
+
+1. `AcpiGetSleepTypeData` reads `\_S3_`. Firmware without it does not offer the
+   state, and the call fails with `kNoCall`.
+2. The wake devices are armed: every lid (`PNP0C0D`) and power and sleep button
+   device (`PNP0C0C`, `PNP0C0E`) whose `_PRW` names an event that can wake from S3.
+   Each event is set up with `AcpiSetupGpeForWake` and given its wake mask, and the
+   device is told with `_DSW(1, 3, 3)`, or `_PSW(1)` where there is no `_DSW`, as
+   Linux does. The event's runtime enable, which `AcpiUpdateAllGpes` gave it at
+   startup, is kept, so the lid's notifications still arrive while awake.
+3. `AcpiEnterSleepStatePrep` runs `_PTS`.
+4. `AcpiEnterSleepState` disables every event but the wake ones, writes the sleep
+   type to PM1 control without the enable bit, and calls `AcpiOsEnterSleep` with
+   the values that would enter the state. For S3 that calls the kernel's
+   `systemSuspend` with them, since the kernel has to save every processor's state
+   before the write and so must make it itself; `AE_CTRL_TERMINATE` then tells
+   ACPICA the write is done. See [kernel/suspend.md](../../kernel/suspend.md). For
+   S5, ACPICA writes the registers itself.
+5. Whether or not the machine slept, `AcpiLeaveSleepStatePrep` and
+   `AcpiLeaveSleepState` run `_WAK` and bring the runtime events back. `SCI_EN` is
+   set in between, for firmware that wakes with ACPI mode off and would otherwise
+   deliver no event again.
+6. The wake devices are disarmed, and watchers are told `resumed`.
+
+A button the FADT declares a fixed event needs no arming: its enable bit stays set
+through the sleep, and the press that wakes the machine is cleared by
+`AcpiLeaveSleepState` rather than reported.
+
+The QEMU q35 machine has `\_S3_` and a fixed power button, and no lid. On the HP
+EliteBook 745 G6 the DSDT has `\_S3_`, and Linux reported S0, S3, S4 and S5
+supported; whether its lid's `_PRW` wakes it has not been tried.
+
 ## Not implemented
 
 - Thermal zones. Neither QEMU machine has one. Some firmware expects the operating system to
   evaluate `_TMP` when a zone is notified: on the HP EliteBook 745 G6, the
   `CPUZ` and `BATZ` zones' `_TMP` reprograms the Embedded Controller's trip
   window, so until something evaluates it the window stays where `_REG` left it.
-- Sleep states other than S5, which need a device quiesce and restore protocol.
+- Sleep states other than S3 and S5: S1 and S2, which no machine here needs, and S4,
+  which needs the kernel to write memory to disk.
 - `_PRT`. PciBus uses message-signaled interrupts, and a routed line often could
   not be represented anyway.

@@ -26,6 +26,7 @@
 #include <device.rpc.h>
 #include <limits>
 #include <memory>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <string>
@@ -348,6 +349,24 @@ base::Async<Sense> requestSense(StorageTransport &transport, BoundDevice &device
   co_return sense;
 }
 
+// Waits for the medium to report ready, as a device just powered or reset reports a unit attention
+// first. False if it never did, or the device went away.
+base::Async<bool> waitUntilReady(StorageTransport &transport, BoundDevice &device) {
+  uint8_t ready[6] = {kScsiTestUnitReady, 0, 0, 0, 0, 0};
+  for (unsigned attempt = 0; attempt < 20; ++attempt) {
+    auto tested = co_await transport.command(ready, sizeof(ready), 0, false);
+    if (tested.outcome == CommandOutcome::good) {
+      co_return true;
+    }
+    if (tested.outcome == CommandOutcome::canceled) {
+      co_return false;
+    }
+    (void)co_await requestSense(transport, device);
+    (void)co_await transport.delay(100000);
+  }
+  co_return false;
+}
+
 base::Async<bool> start(StorageTransport &transport, BoundDevice &device) {
   auto maximumLun = co_await transport.control(0xa1, 0xfe, 0, device.interfaceNumber, 0, 1);
   if (maximumLun.ok()) {
@@ -366,21 +385,7 @@ base::Async<bool> start(StorageTransport &transport, BoundDevice &device) {
     co_return false;
   }
 
-  uint8_t ready[6] = {kScsiTestUnitReady, 0, 0, 0, 0, 0};
-  bool isReady = false;
-  for (unsigned attempt = 0; attempt < 20; ++attempt) {
-    auto tested = co_await transport.command(ready, sizeof(ready), 0, false);
-    if (tested.outcome == CommandOutcome::good) {
-      isReady = true;
-      break;
-    }
-    if (tested.outcome == CommandOutcome::canceled) {
-      co_return false;
-    }
-    (void)co_await requestSense(transport, device);
-    (void)co_await transport.delay(100000);
-  }
-  if (!isReady) {
+  if (!co_await waitUntilReady(transport, device)) {
     co_return false;
   }
 
@@ -485,6 +490,32 @@ public:
     co_return;
   }
 
+  // Holds every command from now until resume, by taking the lock each one takes, which also waits
+  // out the one under way; then writes the device's cache to the medium, since the power goes.
+  base::Async<bool> suspend() {
+    suspendHeld_.emplace(co_await device_.commandLock.lock());
+    if (device_.online) {
+      uint8_t command[10] = {kScsiSynchronizeCache10};
+      auto result = co_await transport_.command(command, sizeof(command), 0, false);
+      if (result.outcome == CommandOutcome::checkCondition) {
+        (void)co_await requestSense(transport_, device_);
+      }
+    }
+    co_return true;
+  }
+
+  // The controller addressed and configured the device again before this. A device that lost power
+  // reports a unit attention before anything else, so it is asked until ready, then the held
+  // commands go through.
+  base::Async<bool> resume() {
+    auto ready = !device_.online || co_await waitUntilReady(transport_, device_);
+    if (!ready) {
+      base::logError("%s was not ready after waking.", device_.name.c_str());
+    }
+    suspendHeld_.reset();
+    co_return ready;
+  }
+
 private:
   template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
     auto block = context.params().getBlock();
@@ -569,6 +600,7 @@ private:
 
   BoundDevice &device_;
   StorageTransport transport_;
+  std::optional<base::AsyncMutex::Guard> suspendHeld_;
 };
 
 class DeviceServer : public rpc::DeviceProvider::Service {
@@ -585,6 +617,21 @@ public:
         executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled suspend(SuspendContext context) override {
+    (void)co_await service_.suspend();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await service_.resume()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
     context.reply();
     co_return;
   }

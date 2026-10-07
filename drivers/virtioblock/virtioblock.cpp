@@ -19,6 +19,7 @@
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <coroutine>
@@ -175,6 +176,13 @@ struct BoundDevice {
   // completion that will not come.
   bool stopped = false;
 
+  // Set between suspend and resume. A transfer arriving meanwhile waits in `resumed` before taking
+  // a slot, and suspend waits in `released` for the ones already holding a slot to finish. Created
+  // with the executor, at start.
+  bool suspended = false;
+  std::unique_ptr<desktop::base::Waiters> resumed;
+  std::unique_ptr<desktop::base::Waiters> released;
+
   uint64_t capacity = 0;
   bool readOnly = false;
   bool flushes = false;
@@ -290,6 +298,7 @@ void releaseSlot(BoundDevice &device, size_t index) {
 
   if (device.waiting.empty()) {
     slot.busy = false;
+    device.released->notify();
     return;
   }
 
@@ -385,6 +394,63 @@ desktop::base::Task pump(desktop::base::Executor &executor, BoundDevice &device)
     }
   }
 }
+// Takes the device from reset to running: at bind, and again on waking from suspend, which reset
+// it. Everything it sets is the device's; the slots and the pool stay as start() laid them out.
+bool configure(BoundDevice &device) {
+  device.transport->begin();
+
+  // After the reset, not before. A device reset clears the MSI-X capability (the enable bit and
+  // every table entry), so a function programmed before begin() would silently fall back to
+  // asserting an unrouted pin.
+  if (device.onPci) {
+    const char *reason = nullptr;
+    if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
+                                        reason)) {
+      desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
+                              reason);
+      return false;
+    }
+  }
+
+  uint64_t settled = 0;
+  if (!device.transport->negotiate(kFeatureReadOnly | kFeatureFlush, settled)) {
+    desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
+    return false;
+  }
+
+  device.readOnly = (settled & kFeatureReadOnly) != 0;
+  device.flushes = (settled & kFeatureFlush) != 0;
+
+  // The capacity is in the device's configuration space rather than a transport register, in
+  // 512-byte sectors regardless of the device's block size.
+  uint64_t capacity = device.transport->readConfiguration(kConfigurationCapacity);
+  capacity |= uint64_t{device.transport->readConfiguration(kConfigurationCapacity + 4)} << 32;
+  device.capacity = capacity;
+
+  if (!capacity) {
+    desktop::base::logError("%s has no capacity.", device.name.c_str());
+    return false;
+  }
+
+  auto maximum = device.transport->queueSizeMax(0);
+  if (!maximum) {
+    desktop::base::logError("%s has no request queue.", device.name.c_str());
+    return false;
+  }
+
+  // Laid out afresh each time, which also empties it: after a reset the device has forgotten
+  // every chain, and nothing is outstanding when this runs.
+  auto size = maximum < kQueueSize ? maximum : kQueueSize;
+  if (!device.queue.create(size, device.pool, device.poolAddress, kRequestOffset)) {
+    desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
+    return false;
+  }
+
+  device.transport->startQueue(0, size, device.queue.layout().descriptors,
+                               device.queue.layout().driverRing, device.queue.layout().deviceRing);
+  device.transport->finish();
+  return true;
+}
 } // namespace
 
 // The service a caller gets when it opens a block device.
@@ -421,6 +487,10 @@ public:
     if (!device_.flushes) {
       context.fail(desktop::SystemCallError::kNoCall);
       co_return;
+    }
+
+    while (device_.suspended) {
+      co_await *device_.resumed;
     }
 
     auto index = co_await SlotAwaiter(device_);
@@ -504,8 +574,12 @@ private:
       count = most;
     }
 
-    // Waits rather than refusing. kNotReady only helps a caller that can choose when to retry, and
-    // the callers here are page faults.
+    // Waits rather than refusing, through a suspend as for a slot. kNotReady only helps a caller
+    // that can choose when to retry, and the callers here are page faults.
+    while (device_.suspended) {
+      co_await *device_.resumed;
+    }
+
     auto index = co_await SlotAwaiter(device_);
     if (index == kNoSlot) {
       context.fail(desktop::SystemCallError::kNotReady);
@@ -598,6 +672,41 @@ public:
         executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
+
+    context.reply();
+    co_return;
+  }
+
+  // Holds new transfers, waits out the ones the device has, and resets it so it uses no memory
+  // while the machine sleeps.
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    device_.suspended = true;
+    auto busy = [this] {
+      for (const auto &slot : device_.slots) {
+        if (slot.busy) {
+          return true;
+        }
+      }
+      return false;
+    };
+    while (busy()) {
+      co_await *device_.released;
+    }
+
+    device_.transport->reset();
+    context.reply();
+    co_return;
+  }
+
+  // Sets the device up again as bind did, and lets the held transfers through.
+  desktop::base::rpc::Handled resume(ResumeContext context) override {
+    auto configured = configure(device_);
+    device_.suspended = false;
+    device_.resumed->notify();
+    if (!configured) {
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
 
     context.reply();
     co_return;
@@ -810,59 +919,14 @@ private:
     }
 
     device.executor = &executor_;
+    device.resumed = std::make_unique<desktop::base::Waiters>(executor_);
+    device.released = std::make_unique<desktop::base::Waiters>(executor_);
 
     device.dmaMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
     device.pool = reinterpret_cast<uint8_t *>(
         device.dmaMapping.map(device.dma, extent, desktop::MemoryPermissions::kReadWrite,
                               desktop::MemoryCache::kWriteBack, 0, device.dmaMapping.start()));
     device.poolAddress = description.getDmaAddress();
-
-    device.transport->begin();
-
-    // After the reset, not before. A device reset clears the MSI-X capability (the enable bit and
-    // every table entry), so a function programmed before begin() would silently fall back to
-    // asserting an unrouted pin.
-    if (device.onPci) {
-      const char *reason = nullptr;
-      if (!device.pci.useMessageInterrupt(device.bars, device.messageAddress, device.messageData,
-                                          reason)) {
-        desktop::base::logError("Could not allocate an interrupt for %s: %s.", device.name.c_str(),
-                                reason);
-        return false;
-      }
-    }
-
-    uint64_t settled = 0;
-    if (!device.transport->negotiate(kFeatureReadOnly | kFeatureFlush, settled)) {
-      desktop::base::logError("Feature negotiation with %s failed.", device.name.c_str());
-      return false;
-    }
-
-    device.readOnly = (settled & kFeatureReadOnly) != 0;
-    device.flushes = (settled & kFeatureFlush) != 0;
-
-    // The capacity is in the device's configuration space rather than a transport register, in
-    // 512-byte sectors regardless of the device's block size.
-    uint64_t capacity = device.transport->readConfiguration(kConfigurationCapacity);
-    capacity |= uint64_t{device.transport->readConfiguration(kConfigurationCapacity + 4)} << 32;
-    device.capacity = capacity;
-
-    if (!capacity) {
-      desktop::base::logError("%s has no capacity.", device.name.c_str());
-      return false;
-    }
-
-    auto maximum = device.transport->queueSizeMax(0);
-    if (!maximum) {
-      desktop::base::logError("%s has no request queue.", device.name.c_str());
-      return false;
-    }
-
-    auto size = maximum < kQueueSize ? maximum : kQueueSize;
-    if (!device.queue.create(size, device.pool, device.poolAddress, kRequestOffset)) {
-      desktop::base::logError("%s's queue does not fit in its memory.", device.name.c_str());
-      return false;
-    }
 
     // One slot per outstanding transfer, as many as fit in the pool. The first page holds the rings
     // and the per-slot headers and status bytes; everything after is payload.
@@ -891,11 +955,7 @@ private:
       slot.payloadAddress = device.poolAddress + payload;
     }
 
-    device.transport->startQueue(0, size, device.queue.layout().descriptors,
-                                 device.queue.layout().driverRing,
-                                 device.queue.layout().deviceRing);
-    device.transport->finish();
-    return true;
+    return configure(device);
   }
 
   desktop::base::Executor &executor_;

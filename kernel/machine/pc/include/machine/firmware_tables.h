@@ -12,9 +12,9 @@
 
 // What the kernel needs from ACPI before user space exists, read by walking fixed-format tables
 // with no namespace or AML interpreter: the MADT lists processors and interrupt controllers, and
-// the FADT gives the line the firmware raises its events on. Everything else ACPI describes,
-// including power-off and restart (which need the interpreter), belongs to the Acpi service, which
-// runs ACPICA in user space.
+// the FADT gives the line the firmware raises its events on and the registers a suspend writes.
+// Everything else ACPI describes, including power-off and restart (which need the interpreter),
+// belongs to the Acpi service, which runs ACPICA in user space.
 //
 // Nothing here allocates or takes a lock, and a table with a bad checksum is treated as absent.
 // Only usable once the memory manager can map I/O space.
@@ -111,6 +111,15 @@ struct Tables {
   // the Device Manager grants it like any device's interrupt.
   bool hasSciInterrupt = false;
   uint32_t sciInterrupt = 0;
+
+  // What suspending to RAM needs: the PM1 control ports the sleep type is written to, and the
+  // FACS, whose waking vector the firmware jumps to on waking. Only I/O port control registers are
+  // read; a register in memory space leaves hasSleepControl false. A zero b port means there is no
+  // second register.
+  bool hasSleepControl = false;
+  uint16_t pm1aControlPort = 0;
+  uint16_t pm1bControlPort = 0;
+  physaddr_t facs = 0;
 };
 
 // Reads the tables once. Later calls return the first result without touching firmware memory, so

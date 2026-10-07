@@ -15,6 +15,7 @@
 #include <base/registry.h>
 #include <base/system.h>
 #include <base/system/system.h>
+#include <base/system/time.h>
 #include <base/timer.h>
 #include <base/trace.h>
 #include <device.capnp.h>
@@ -28,6 +29,8 @@
 #include <power.rpc.h>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
+#include <settings/watcher.h>
 #include <utility>
 #include <vector>
 #include <vfs.capnp.h>
@@ -36,7 +39,8 @@
 #include <window.rpc.h>
 
 // Shuts down or restarts the machine: closes windows, ends apps, flushes volumes, then asks the
-// firmware or kernel to power off. See services/power.md.
+// firmware or kernel to power off. Suspends it too, and decides what closing the lid does. See
+// services/power.md.
 namespace desktop::power {
 namespace {
 
@@ -128,8 +132,20 @@ public:
                  context.params().getReadyToStop() ? initiator : 0);
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    auto error =
+        co_await suspendMachine(context.params().getReason().cStr(), context.params().getForce());
+    if (error != SystemCallError::kSuccess) {
+      context.fail(error);
+      co_return;
+    }
+
+    context.reply();
+    co_return;
+  }
+
   base::rpc::Handled watch(WatchContext context) override {
-    // Started on the first watch rather than in main: nothing needs battery events until someone
+    // Started on the first watch rather than in main: nothing needs battery polls until someone
     // watches, and contacting other services before this one has accepted its first connection
     // deadlocks with the Loader, which is waiting in connect() for this service.
     watching();
@@ -173,15 +189,78 @@ public:
     co_return;
   }
 
-  // Starts watching the firmware on first use.
+  // Follows the firmware's buttons, lid and batteries from the first connection, which is the
+  // Loader's at boot: the manifest starts this service then, so the lid is acted on whether or not
+  // anything has opened it. Not before the first connection; see watch().
+  void following() {
+    if (following_) {
+      return;
+    }
+
+    following_ = true;
+    executor_.spawn(follow());
+  }
+
+  // Polls the batteries for watchers on the first watch.
   void watching() {
+    following();
     if (watching_) {
       return;
     }
 
     watching_ = true;
-    executor_.spawn(follow());
     executor_.spawn(poll());
+  }
+
+  // Suspends the machine and returns once it is awake, or why it did not sleep. The volumes are
+  // flushed first, so a battery that runs out while it sleeps loses nothing written. The rest is
+  // the Device Manager's, which is in the boot archive and so never waits on a disk it suspended;
+  // see DeviceRegistry.suspend.
+  base::Async<SystemCallError> suspendMachine(std::string reason, bool force) {
+    if (StageNow != ::Power::Stage::IDLE) {
+      co_return SystemCallError::kNotReady;
+    }
+
+    DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.suspend");
+    enterStage(::Power::Stage::SUSPENDING);
+    base::logInfo("Suspending: %s", reason.empty() ? "no reason given" : reason.c_str());
+
+    auto flushed = co_await flushVolumes(false);
+    if (flushed) {
+      base::logInfo("Flushed %u volume(s); %u failed.", flushed->count, flushed->failed);
+    }
+
+    auto error = SystemCallError::kUnexpected;
+    if (devicesClient_ || co_await open("devices", rpc::DeviceRegistry::kInterfaceId,
+                                        devicesTransport_, devicesClient_)) {
+      // Realtime, which the kernel advances by what the machine's clock counted asleep; the
+      // monotonic clock does not count it.
+      uint64_t asleep = 0;
+      uint64_t nanoseconds = 0;
+      (void)base::clockGet(kSystemCallClockRealtime, &asleep, &nanoseconds);
+      auto request = devicesClient_->suspendRequest();
+      request.setForce(force);
+      auto answered = co_await request.send();
+      error = answered.status();
+
+      if (answered.ok()) {
+        uint64_t awake = 0;
+        (void)base::clockGet(kSystemCallClockRealtime, &awake, &nanoseconds);
+        base::logInfo("Woke after %llu s; %u device(s) slept.",
+                      static_cast<unsigned long long>(awake - asleep),
+                      answered.results().getSuspended());
+      } else if (error == SystemCallError::kNoCall) {
+        base::logInfo("This machine cannot suspend.");
+      } else {
+        base::logError("Suspending failed with %ld.", static_cast<long>(error));
+      }
+    }
+
+    StageNow = ::Power::Stage::IDLE;
+    lidOpen_.reset();
+    report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
+                                              : ::Power::Event::STAGE_CHANGED);
+    co_return error;
   }
 
 private:
@@ -213,20 +292,82 @@ private:
         break;
       case ::Event::SLEEP_BUTTON:
         report(::Power::Event::SLEEP_BUTTON);
+        executor_.spawn(sleepButton());
         break;
       case ::Event::BATTERY_CHANGED:
         report(::Power::Event::BATTERY_CHANGED);
         break;
       case ::Event::BRIGHTNESS_UP:
       case ::Event::BRIGHTNESS_DOWN:
-      case ::Event::LID_CHANGED:
         // The compositor watches the firmware for these itself.
       case ::Event::WIRELESS_BUTTON:
         // The wireless service watches the firmware for this itself.
+      case ::Event::LID_CHANGED:
+        // Read below.
+      case ::Event::RESUMED:
+        // This service asked for the suspend, reports its end itself, and rereads the lid below.
       case ::Event::NONE:
         break;
       }
+
+      // Read after every event, since watch keeps only the latest and a lid change can be
+      // replaced by another before this asks again. The compositor reads it too, for blanking.
+      co_await followLid(*firmware);
     }
+  }
+
+  // Suspends on a transition to closed, if `system.power.lidClose` says to. Only a transition:
+  // the first reading, and the first after waking, only record the state, so a machine started or
+  // woken with its lid shut stays up.
+  base::Async<bool> followLid(rpc::Acpi::Client &firmware) {
+    auto read = co_await firmware.lidRequest().send();
+    if (!read.ok() || !read.results().getPresent()) {
+      co_return false;
+    }
+
+    auto open = read.results().getOpen();
+    auto closed = lidOpen_ && *lidOpen_ && !open;
+    lidOpen_ = open;
+    if (!closed || (lidClose() != "sleep")) {
+      co_return true;
+    }
+
+    // In its own task, so this one goes on to hear the firmware's events while the machine
+    // suspends; the lid opening is one of them.
+    executor_.spawn(suspendForLid());
+    co_return true;
+  }
+
+  base::Task suspendForLid() {
+    auto error = co_await suspendMachine("the lid was closed", false);
+    if (error == SystemCallError::kNoCall) {
+      base::logInfo("The lid was closed, and the screen is off instead.");
+    }
+  }
+
+  // A sleep button suspends, as its name says.
+  base::Task sleepButton() { (void)co_await suspendMachine("the sleep button was pressed", false); }
+
+  // `system.power.lidClose`, read when the lid first closes and followed after that. "sleep" if
+  // the settings cannot be read, which is the schema's default.
+  std::string lidClose() {
+    if (!settings_) {
+      settings::Diagnostic error;
+      settings_ = settings::domain::open({}, "system.power", error);
+      if (!settings_ || !error.message.empty()) {
+        base::logWarning("The power settings could not be read: %s.", error.format().c_str());
+      }
+      if (settings_) {
+        settingsWatcher_ = std::make_unique<settings::Watcher>(
+            executor_, *settings_, settings::Roots{}, "system.power",
+            [](const settings::Diagnostic &error) {
+              base::logWarning("The power settings were not applied: %s.", error.format().c_str());
+            });
+      }
+    }
+
+    auto *value = settings_ ? settings_->get("lidClose") : nullptr;
+    return (value && value->isString()) ? std::string(value->asString()) : "sleep";
   }
 
   // Periodically reports a battery change so watchers re-read firmware that never notifies.
@@ -254,7 +395,7 @@ private:
     if (StageNow == ::Power::Stage::IDLE) {
       action_ = action;
       executor_.spawn(sequence(action, std::move(reason), initiator));
-    } else if (action != action_) {
+    } else if ((StageNow == ::Power::Stage::SUSPENDING) || (action != action_)) {
       // A repeat of the running request waits with the first; a conflicting one is refused.
       context.fail(SystemCallError::kNotReady);
       co_return false;
@@ -274,7 +415,7 @@ private:
 
     co_await closeWindows();
     co_await endPrograms(kProgramGraceMilliseconds, initiator);
-    auto flushed = co_await flushVolumes();
+    auto flushed = co_await flushVolumes(true);
 
     if (flushed) {
       base::logInfo("Flushed %u volume(s); %u failed.", flushed->count, flushed->failed);
@@ -357,9 +498,12 @@ private:
     uint32_t failed;
   };
 
-  base::Async<std::optional<FlushCounts>> flushVolumes() {
+  // `stage` is false for a suspend, which reports its own.
+  base::Async<std::optional<FlushCounts>> flushVolumes(bool stage) {
     DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.flushVolumes");
-    enterStage(::Power::Stage::FLUSHING);
+    if (stage) {
+      enterStage(::Power::Stage::FLUSHING);
+    }
 
     // The kept log's last chance: nothing the Logger copies after the flush reaches the volume.
     base::logSync();
@@ -528,8 +672,14 @@ private:
   base::Executor &executor_;
   base::rpc::Client registryTransport_;
   rpc::ServiceRegistry::Client registry_;
+  bool following_ = false;
   bool watching_ = false;
   desktop::SystemPowerAction action_ = desktop::SystemPowerAction::kOff;
+
+  // The lid as last read, or nothing before the first reading and after waking.
+  std::optional<bool> lidOpen_;
+  std::unique_ptr<settings::Store> settings_;
+  std::unique_ptr<settings::Watcher> settingsWatcher_;
   SystemCallError failure_ = SystemCallError::kUnexpected;
 
   bool compositorReached_ = false;
@@ -576,6 +726,10 @@ public:
     return service_.status(std::move(context));
   }
 
+  base::rpc::Handled suspend(SuspendContext context) override {
+    return service_.suspend(std::move(context));
+  }
+
 private:
   PowerImplementation &service_;
   uint64_t session_;
@@ -591,6 +745,9 @@ public:
                                                 service_, context.params().getSession()));
 
     context.reply();
+
+    // After the reply, as watch() explains; the task it starts runs once this returns.
+    service_.following();
     co_return;
   }
 

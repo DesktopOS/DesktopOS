@@ -23,6 +23,7 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
+#include <base/waiters.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <coroutine>
@@ -400,6 +401,8 @@ public:
       : executor_(executor), controller_(controller), service_(controller) {}
 
   base::rpc::Handled prepareToStop(PrepareToStopContext context) override;
+  base::rpc::Handled suspend(SuspendContext context) override;
+  base::rpc::Handled resume(ResumeContext context) override;
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::Block::Server>(
@@ -422,7 +425,7 @@ private:
 class Controller {
 public:
   explicit Controller(base::Executor &executor)
-      : executor_(executor), stateLock_(executor), devices_(executor, *this) {}
+      : executor_(executor), stateLock_(executor), resumed_(executor), devices_(executor, *this) {}
 
   base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
@@ -596,8 +599,9 @@ private:
     }
 
     interrupt_ = response.handles.interrupt.take();
-    if (!pci_.programOneVector(bars_, response.results().getAddress(), response.results().getData(),
-                               reason)) {
+    messageAddress_ = response.results().getAddress();
+    messageData_ = response.results().getData();
+    if (!pci_.programOneVector(bars_, messageAddress_, messageData_, reason)) {
       co_return false;
     }
 
@@ -837,6 +841,36 @@ public:
     co_return co_await shutdown(!announced_);
   }
 
+  // Holds new commands, then sends the shutdown notification once the issued ones have finished,
+  // as for the machine stopping: the drive flushes its cache and records a clean power loss.
+  base::Async<bool> suspend() {
+    suspended_ = true;
+    (void)co_await shutdown(false);
+    co_return true;
+  }
+
+  // Waking took the controller's power. It is enabled and given its queues again, as after any
+  // shutdown, with its message interrupt and autonomous power states, which a reset clears, and the
+  // held commands go through.
+  base::Async<bool> resume() {
+    const char *reason = nullptr;
+    shutDown_ = true;
+    auto started = pci_.programOneVector(bars_, messageAddress_, messageData_, reason);
+    if (started) {
+      started = co_await ready();
+    } else {
+      base::logError("Could not program %s's interrupt after waking: %s.", name_.c_str(), reason);
+    }
+
+    if (started && autonomousPowerStates_) {
+      autonomousPowerStates_ = co_await enableAutonomousPowerStates();
+    }
+
+    suspended_ = false;
+    resumed_.notify();
+    co_return started;
+  }
+
 private:
   bool outstanding() const {
     for (const auto &slot : slots_) {
@@ -1020,6 +1054,10 @@ private:
   // Issues a slot's command and waits for it. On success the caller still holds the slot; on any
   // failure the slot has been released, or kept back while the controller still owns it.
   base::Async<SystemCallError> issueTransfer(size_t index, Command command) {
+    while (suspended_) {
+      co_await resumed_;
+    }
+
     if (!co_await ready()) {
       releaseSlot(index);
       co_return SystemCallError::kCanceled;
@@ -1365,6 +1403,13 @@ private:
   bool quiescing_ = false;
   bool shutDown_ = false;
 
+  // Set between suspend and resume. A command issued meanwhile waits in `resumed_` rather than
+  // bringing the controller back, as one does after a stop's shutdown.
+  bool suspended_ = false;
+  base::Waiters resumed_;
+  uint64_t messageAddress_ = 0;
+  uint32_t messageData_ = 0;
+
   // When the stopping window ends, zero until the machine starts stopping; and whether a renotify
   // task is waiting for the controller to go idle, which counts commands to know.
   uint64_t stoppingUntil_ = 0;
@@ -1404,6 +1449,21 @@ private:
 
 base::rpc::Handled DeviceServer::prepareToStop(PrepareToStopContext context) {
   (void)co_await controller_.prepareToStop();
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled DeviceServer::suspend(SuspendContext context) {
+  (void)co_await controller_.suspend();
+  context.reply();
+  co_return;
+}
+
+base::rpc::Handled DeviceServer::resume(ResumeContext context) {
+  if (!co_await controller_.resume()) {
+    context.fail(SystemCallError::kUnexpected);
+    co_return;
+  }
   context.reply();
   co_return;
 }

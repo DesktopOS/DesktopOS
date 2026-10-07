@@ -89,7 +89,7 @@ void MmioTransport::writeStatus(uint32_t bits) {
   write(kStatus, status_);
 }
 
-void MmioTransport::begin() {
+void MmioTransport::reset() {
   // Writing zero resets the device, and the specification requires waiting until the status reads
   // back as zero before its registers are meaningful.
   write(kStatus, 0);
@@ -97,6 +97,10 @@ void MmioTransport::begin() {
   }
 
   status_ = 0;
+}
+
+void MmioTransport::begin() {
+  reset();
   writeStatus(kStatusAcknowledge);
   writeStatus(kStatusDriver);
 }

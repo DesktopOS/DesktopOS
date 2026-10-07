@@ -75,6 +75,10 @@ constexpr uint8_t kIrq0Vector = 0x30;
 constexpr uint8_t kTimerVector = 0xd0;
 constexpr uint8_t kIpiVector = 0xe0;
 
+// Asks a processor to stop where it is for a suspend; see arch/x86_64/sleep.cpp. Serviced at the
+// same level as kIpiVector, which the stopped processor keeps answering by polling.
+constexpr uint8_t kSleepVector = 0xe1;
+
 // Number of interrupt lines on this port, which is also how many stubs kernel.S has and how many
 // gates init.cpp installs: vectors 0x30 through 0x7f. The first kWiredLineCount are I/O APIC
 // redirection entries, numbered by global system interrupt (GSI 20 is line 20). The rest are MSI
@@ -120,6 +124,11 @@ void writeIoApicIrq(int irq, bool activeHigh = true, IrqTriggerMode mode = IrqTr
 // current entry.
 void maskIoApicIrq(int irq, bool masked);
 uint32_t readIoApicIrq(int irq);
+
+// Records every I/O APIC redirection entry, and writes them back after waking from suspend reset
+// the controllers. See arch/x86_64/sleep.cpp.
+void saveIoApics();
+void restoreIoApics();
 
 extern volatile uint32_t *ApicBase;
 extern uint32_t ApicCyclesInOneMillisecond;
