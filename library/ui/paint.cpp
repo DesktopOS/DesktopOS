@@ -480,7 +480,7 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule
     // at rest that raises while the pointer is on the slider or holds it. With no ticks on either
     // side, the thumb is square-ended, as Windows draws such a trackbar. Focus is a dotted
-    // rectangle around the thumb's column.
+    // rectangle around the thumb's row or column.
     auto bar = Trackbar::of(node);
     box(canvas, bar.channel, colors.latched);
     sink(canvas, bar.channel, colors);
@@ -493,7 +493,10 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
       ring(canvas, bar.thumb, colors.shadow, colors.shadow);
     }
     if (focused) {
-      dotted(canvas, {bar.thumb.x - 2, b.y, bar.thumb.width + 4, b.height}, colors.text);
+      auto focus = e.orientation == Orientation::Horizontal
+                       ? Rect{b.x, bar.thumb.y - 2, b.width, bar.thumb.height + 4}
+                       : Rect{bar.thumb.x - 2, b.y, bar.thumb.width + 4, b.height};
+      dotted(canvas, focus, colors.text);
     }
     break;
   }

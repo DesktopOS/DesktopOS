@@ -14,6 +14,7 @@ another shows its settings instead. The schema chooses each control:
 | `"type": "boolean"` | checkbox |
 | a property with `enum` | a column of radio buttons bound to the selected value |
 | `"type": "string", "format": "color"` | a color picker with a swatch and hex field |
+| a bounded number or integer with `"x-ui-control": "slider"` | a horizontal slider with a value readout |
 | `"type": "object"` | a heading, and the properties below it |
 | a fixed-length array | a bounded scroll of one control per element |
 | anything else | a text field |
@@ -30,6 +31,22 @@ control column with its title after it. A label is the schema's `title` followed
 any `minimum`, `maximum` and `x-ui-unit` it declares, so the range is visible before
 it is enforced. Adding
 a property to a schema adds a setting to this window; `form.h` names none.
+
+Slider annotations require numeric `minimum` and `maximum` with a nonempty range
+the toolkit's float binding can represent. `x-ui-step` supplies a positive step,
+one by default; Page Up/Down moves ten steps, capped at the range. Integer sliders
+require integer bounds and steps, with bounds within ±16777216. Incomplete or
+unsupported annotations use a text field. Enum and read-only declarations take
+precedence. These annotations select the UI; they do not constrain values written
+through the settings registry.
+
+Mouse and touchpad pointer speeds use steps of 0.05; display brightness uses steps
+of one percent. Dragging, arrow keys and the wheel update the preview and readout;
+Apply saves it. Values loaded between steps retain their exact stored spelling
+until the slider is moved. Number gestures write seven significant decimal digits,
+with exact schema bounds at the endpoints. Defaults, domain switching and changes
+made elsewhere follow the same rules as the other controls. See the toolkit's
+[slider interaction](../../library/ui/README.md#sliders).
 
 The window can change the `system.display`, `system.mouse` and `system.touchpad`
 settings and the `system.appearance` colors and fonts; the `system.boot` and

@@ -1,6 +1,7 @@
 #pragma once
 #include "text.h"
 #include <algorithm>
+#include <cmath>
 #include <memory>
 #include <settings/registry.h>
 #include <string>
@@ -16,18 +17,18 @@ namespace desktop::settings {
 //
 // One control per leaf key, chosen by the schema: a boolean is a checkbox, a property with an
 // `enum` is a column of radio buttons, a string with `format: "color"` is a color picker,
+// bounded numbers annotated with `x-ui-control: "slider"` are horizontal sliders with a readout,
 // and anything else is a text field. Each setting has its label -- the title, range and unit the
 // schema declares -- in a column the form's labels share,
 // and its control beside it. Objects become headed groups, and arrays of booleans become groups of
 // checkboxes. Adding a schema property is enough to add a setting here; this file names none.
 //
-// The only presentation annotation read is `x-ui-unit`, shown in the label. Everything else the
-// control choice needs is standard JSON Schema; a key under `"readOnly": true` is shown as its
-// label and its value rather than a control.
+// Slider steps come from `x-ui-step` (one by default); `x-ui-unit` is shown in the label. A key
+// under `"readOnly": true` is shown as its label and value rather than a control.
 class Form {
 public:
-  // What one control edits. The value is held as text or a flag, since that is what controls bind
-  // to; `type` converts it back to a Value of the right kind on apply.
+  // What one control edits. Text or a flag holds the preview; sliders mirror the numeric text.
+  // `type` converts it back to a Value of the right kind on apply.
   struct Field {
     std::string key;   // fully qualified, and the control's identity
     std::string title; // the caption, with range and unit already in it
@@ -40,6 +41,9 @@ public:
 
     ui::State<std::string> content{std::string()};
     ui::State<bool> flag{false};
+    // A slider's float binding mirrors content on declaration; gestures write back to content.
+    // Keeping the stored spelling preserves values between steps until the user moves the slider.
+    ui::State<float> number{0};
 
     // The store's value when this control last loaded from it, in the control's format. A control
     // that differs from it has been edited, and only edited controls are written back.
@@ -514,6 +518,62 @@ private:
     return false;
   }
 
+  struct SliderRange {
+    double minimum, maximum, step;
+  };
+
+  // Unsupported or incomplete slider annotations leave the ordinary numeric text field.
+  static std::optional<SliderRange> sliderRange(const Field &field, const Value *schema) {
+    if (!schema || (field.type != "number" && field.type != "integer")) {
+      return {};
+    }
+    const auto *control = schema->find("x-ui-control");
+    const auto *minimum = schema->find("minimum");
+    const auto *maximum = schema->find("maximum");
+    const auto *step = schema->find("x-ui-step");
+    if (!control || !control->isString() || control->asString() != "slider" || !minimum ||
+        !minimum->isNumber() || !maximum || !maximum->isNumber() || (step && !step->isNumber())) {
+      return {};
+    }
+    SliderRange range{minimum->asNumber(), maximum->asNumber(), step ? step->asNumber() : 1};
+    float low = range.minimum, high = range.maximum, increment = range.step;
+    if (!std::isfinite(low) || !std::isfinite(high) || !std::isfinite(high - low) ||
+        !std::isfinite(increment) || low >= high || increment <= 0 || low + increment == low ||
+        high - increment == high) {
+      return {};
+    }
+    // Every integer in this range is representable by the toolkit's float binding.
+    if (field.type == "integer" &&
+        (std::abs(range.minimum) > 16777216 || std::abs(range.maximum) > 16777216 ||
+         std::floor(range.minimum) != range.minimum || std::floor(range.maximum) != range.maximum ||
+         std::floor(range.step) != range.step)) {
+      return {};
+    }
+    return range;
+  }
+
+  static void slide(Field &field, SliderRange range) {
+    auto current = field.number.get();
+    double number;
+    if (current <= static_cast<float>(range.minimum)) {
+      number = range.minimum;
+    } else if (current >= static_cast<float>(range.maximum)) {
+      number = range.maximum;
+    } else {
+      // Float controls have seven significant decimal digits. Round the stepped value to that
+      // precision so fractional steps do not expose binary float noise in the readout or file.
+      number = range.minimum + std::round((current - range.minimum) / range.step) * range.step;
+      if (field.type == "number") {
+        char buffer[32];
+        std::snprintf(buffer, sizeof(buffer), "%.7g", number);
+        number = std::strtod(buffer, nullptr);
+      }
+      number = std::clamp(number, range.minimum, range.maximum);
+    }
+    field.content.set(text::format(field.type == "integer" ? Value(static_cast<int64_t>(number))
+                                                           : Value(number)));
+  }
+
   void control(size_t index, std::vector<ui::Element> &into) {
     using namespace ui;
     auto &field = *fields_[index];
@@ -557,6 +617,23 @@ private:
       return;
     }
     const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
+    if (auto range = sliderRange(field, schema)) {
+      Value number;
+      if (text::parse(field.content.get(), field.type, number) && number.isNumber()) {
+        field.number.set(static_cast<float>(number.asNumber()));
+      }
+      auto track = slider(id, title(field), field.number.bind(), range->minimum, range->maximum,
+                          range->step, std::min(range->maximum - range->minimum, 10 * range->step),
+                          {lifetime.token(), [this, &field, range = *range] {
+                             slide(field, range);
+                             status = "Preview updated; not yet applied.";
+                           }});
+      auto readout = label(id + "-value", field.content.get());
+      readout.width = 64;
+      into.push_back(labelled(id + "-row", label(id + "-label", title(field)),
+                              {std::move(track), std::move(readout)}));
+      return;
+    }
     const auto *format = schema ? schema->find("format") : nullptr;
     if (field.type == "string" && format && format->isString() && format->asString() == "color") {
       into.push_back(labelled(id + "-row", label(id + "-label", title(field)),

@@ -102,6 +102,7 @@ struct MenuMetrics {
   static constexpr float kGutter = 22;
 };
 enum class LabelStyle { Normal, Heading, Secondary };
+enum class Orientation { Horizontal, Vertical };
 
 // The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
 // share the behavior (a fixed hit-tested square that hovers and activates like a button), which is
@@ -189,6 +190,7 @@ struct Element {
   // A slider's value, its range, and how far an arrow key and Page Up or Down move it. The value is
   // kept to whole steps from the minimum.
   Binding<float> number;
+  Orientation orientation = Orientation::Horizontal;
   float minimum = 0;
   float maximum = 1;
   float step = 1;
@@ -251,10 +253,11 @@ struct Export ColorHSV {
 Export std::optional<uint32_t> parseColor(std::string_view hex);
 Export std::string formatColor(uint32_t rgb);
 
-// A vertical trackbar: a thumb on a channel, `maximum` at the top and `minimum` at the bottom, in
-// whole steps of `step`. `changed` runs after the value changes, from any of the ways Tree lets it
-// be moved. `name` describes it but is not drawn. As tall as `Element::height`, 100 by default; the
-// thumb is centred across whatever width it is given.
+// A trackbar in whole steps of `step`: horizontal by default, minimum at the left and maximum
+// at the right. Set Element::orientation to Vertical for maximum at the top. Horizontal sliders
+// are 22 units tall and fill the available width; vertical ones are 100 tall by default.
+// Element::height overrides either height. `name` describes it but is not drawn. `changed` runs
+// after each value change, whether by pointer, keyboard or wheel.
 Export Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
                       float step, float page, Action changed = {});
 
@@ -339,21 +342,22 @@ struct Export ScrollBar {
   static ScrollBar in(Rect area, float content, float offset);
 };
 
-// A slider's parts, in the same coordinates as its bounds: a 4-unit channel down its middle, 5
-// short of each end, and a 17 x 11 thumb whose centre travels between the channel's ends. The
-// thumb's top is at `top` at the maximum and `travel` units lower at the minimum.
+// A slider's parts in its bounds' coordinates. The thumb is 11 along its travel and 17 across it;
+// the channel is 4 across, inset 5 at each end. `start` is the thumb's leftmost or topmost
+// position, and `travel` the distance it can move. Maximum is rightward horizontally and upward
+// vertically.
 struct Export Trackbar {
   static constexpr float kThumbWidth = 17;
   static constexpr float kThumbHeight = 11;
   static constexpr float kChannelWidth = 4;
 
   Rect channel, thumb;
-  float top = 0, travel = 0;
+  float start = 0, travel = 0;
 
   static Trackbar of(const Node &slider);
 
-  // The value a thumb whose top is at `top` stands for, kept to the slider's range and steps.
-  static float valueAt(const Element &slider, const Trackbar &bar, float top);
+  // The value at the thumb's left or top position, kept to the slider's range and steps.
+  static float valueAt(const Element &slider, const Trackbar &bar, float position);
 };
 
 // What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
@@ -475,7 +479,7 @@ public:
   // off it. While a combo box's list is open, only that box can be hovered, so nothing the list
   // covers or the next press would only close it over lights up or sets the cursor; hover returns
   // with the pointer's next move after the list closes. Leaving cancels ordinary control presses;
-  // text selection continues through the compositor's pointer grab.
+  // text selection and slider drags continue through the compositor's pointer grab.
   bool hover(float x, float y);
   bool unhover();
   const Id &hovered() const { return hovered_; }
@@ -596,7 +600,7 @@ private:
   Id scrollPointed_;
   Id scrollHeld_;
   ScrollPart scrollPart_ = ScrollPart::None;
-  float grab_ = 0;                    // how far down the thumb the drag took hold
+  float grab_ = 0;                    // how far along the thumb the drag took hold
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
   float width_ = 0, height_ = 0, padding_ = 8;

@@ -12,7 +12,9 @@
       "minimum": 0.25,
       "maximum": 4.0,
       "default": 1.0,
-      "x-ui-unit": "x"
+      "x-ui-unit": "x",
+      "x-ui-control": "slider",
+      "x-ui-step": 0.05
     },
     "tapToClick": {
       "type": "boolean",

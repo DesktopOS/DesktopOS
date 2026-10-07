@@ -318,6 +318,7 @@ public:
     auto slider =
         ui::slider("level", name, value.bind(), 0, 100, 1, 10, {lifetime.token(), changed});
     slider.height = kSliderHeight;
+    slider.orientation = ui::Orientation::Vertical;
     // Spacers either side centre the percentage once it has a width.
     return ui::column(
         id, {ui::row("reading", {ui::spacer("before"), std::move(shown), ui::spacer("after")}),

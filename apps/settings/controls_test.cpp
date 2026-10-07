@@ -425,7 +425,8 @@ std::string scratchRoot() {
 void removeTree(const std::string &root) {
   for (const char *leaf :
        {"/System/System/Display.json", "/System/System/Boot.json", "/System/Apps/Example.json",
-        "/User/System/Display.toml", "/User/Apps/Example.toml"}) {
+        "/System/Apps/Sliders.json", "/User/Apps/Sliders.toml", "/User/System/Display.toml",
+        "/User/Apps/Example.toml"}) {
     ::unlink((root + leaf).c_str());
   }
   for (const char *leaf :
@@ -445,6 +446,156 @@ std::unique_ptr<Registry> scratchRegistry(const std::string &root) {
   std::vector<Diagnostic> diagnostics;
   check(registry->load(diagnostics) && diagnostics.empty(), "the form test schema tree loaded");
   return registry;
+}
+
+void horizontalSliders() {
+  ui::Lifetime owner;
+  ui::State<float> value(0);
+  ui::Tree tree;
+  int changes = 0;
+  std::function<ui::Element()> view = [&] {
+    return ui::column("root", {ui::slider("level", "Level", value.bind(), -1, 1, 0.25f, 0.5f,
+                                          {owner.token(), [&] {
+                                             ++changes;
+                                             tree.update(view());
+                                           }})});
+  };
+  tree.update(view());
+  tree.layout(127, 60);
+  auto bounds = tree.find("level")->bounds;
+  auto bar = ui::Trackbar::of(*tree.find("level"));
+  check(bounds.height == 22 && bar.travel == 100 && bar.thumb.x == bounds.x + 50 &&
+            bar.thumb.width == 11 && bar.thumb.height == 17 && bar.channel.height == 4,
+        "horizontal sliders have a compact row and a thumb halfway across at half their range");
+  tree.key(ui::Key::Tab);
+  check(tree.focus() == "level" && tree.key(ui::Key::Right) && value.get() == 0.25f && changes == 1,
+        "horizontal arrows update the binding before a callback rebuilds the tree");
+  check(tree.key(ui::Key::Left) && value.get() == 0 && tree.key(ui::Key::PageUp) &&
+            value.get() == 0.5f && tree.key(ui::Key::PageDown) && value.get() == 0,
+        "horizontal sliders share step and page keyboard adjustment");
+  tree.key(ui::Key::Home);
+  check(value.get() == -1 && ui::Trackbar::of(*tree.find("level")).thumb.x == bounds.x,
+        "Home places the minimum at the left");
+  tree.key(ui::Key::End);
+  check(value.get() == 1 && ui::Trackbar::of(*tree.find("level")).thumb.x == bounds.x + 100,
+        "End places the maximum at the right");
+  check(tree.press(bounds.x + 5.5f, bounds.y + 10) && value.get() == -1,
+        "pressing the horizontal track jumps to the pointer and holds the thumb");
+  tree.hover(bounds.x + 55.5f, bounds.y + 10);
+  check(value.get() == 0 && tree.pressed() == "level",
+        "a horizontal drag survives a callback rebuilding the declarations");
+  tree.unhover();
+  tree.hover(1000, -1000);
+  check(value.get() == 1 && tree.pressed() == "level",
+        "a slider drag survives leaving the window and clamps beyond the right end");
+  tree.hover(-1000, 1000);
+  check(value.get() == -1, "a horizontal drag clamps beyond the left end");
+  tree.release(-1000, 1000);
+  bar = ui::Trackbar::of(*tree.find("level"));
+  tree.press(bar.thumb.x + 1, bar.thumb.y + 1);
+  tree.hover(bar.thumb.x + 26, bar.thumb.y + 1);
+  check(value.get() == -0.5f, "grabbing a horizontal thumb preserves the grabbed offset");
+  tree.release(bar.thumb.x + 26, bar.thumb.y + 1);
+  check(tree.wheel(bounds.x + 20, bounds.y + 10, -40) && value.get() == -0.25f,
+        "wheel input increases a horizontal slider by its fractional step");
+  auto disabled = view();
+  disabled.children.front().enabled = false;
+  tree.update(std::move(disabled));
+  check(tree.focus().empty() && !tree.press(bounds.x + 20, bounds.y + 10),
+        "disabled horizontal sliders drop focus and reject pointer edits");
+  tree.update(view());
+  bar = ui::Trackbar::of(*tree.find("level"));
+  tree.press(bar.thumb.x + 1, bar.thumb.y + 1);
+  auto vertical = view();
+  vertical.children.front().orientation = ui::Orientation::Vertical;
+  tree.update(std::move(vertical));
+  check(tree.pressed().empty(), "changing orientation discards a grab from the other axis");
+  tree.update(view());
+  tree.layout(24, 60);
+  bar = ui::Trackbar::of(*tree.find("level"));
+  check(bar.travel == 0 &&
+            std::isfinite(ui::Trackbar::valueAt(tree.find("level")->element, bar, 0)),
+        "a slider with no thumb travel has a finite value");
+  tree.update(ui::slider("level", "Level", value.bind(), 0, 1, 0.3f, 0.6f));
+  tree.key(ui::Key::Home);
+  check(tree.key(ui::Key::End) && value.get() == 1,
+        "End reaches the maximum even when it is between whole steps");
+}
+
+void sliderForm() {
+  const auto root = scratchRoot();
+  auto registry = scratchRegistry(root);
+  check(writeTree(root + "/System/Apps/Sliders.json", R"json({
+    "type": "object", "properties": {
+      "speed": {"type": "number", "minimum": 0.25, "maximum": 4, "default": 1.037,
+                "x-ui-control": "slider", "x-ui-step": 0.05},
+      "count": {"type": "integer", "minimum": 0, "maximum": 10, "default": 3,
+                "x-ui-control": "slider"},
+      "incomplete": {"type": "number", "minimum": 0, "default": 1,
+                     "x-ui-control": "slider"},
+      "readonly": {"type": "number", "minimum": 0, "maximum": 10, "default": 3,
+                   "readOnly": true, "x-ui-control": "slider"}
+    }
+  })json"),
+        "slider form fixture written");
+  std::vector<Diagnostic> diagnostics;
+  check(registry->load(diagnostics), "slider form fixture loaded");
+  Form form;
+  form.build(*registry);
+  form.select("apps.sliders");
+  ui::Tree tree;
+  tree.update(form.view());
+  tree.layout(640, 480);
+  auto speed = tree.find("apps.sliders.speed");
+  check(speed && speed->element.role == ui::Role::Slider && speed->bounds.height == 22 &&
+            tree.find("apps.sliders.speed-value")->element.label == "1.037",
+        "a bounded annotated number produces a horizontal slider and exact stored readout");
+  check(tree.find("apps.sliders.incomplete")->element.role == ui::Role::TextField &&
+            tree.find("apps.sliders.readonly-value")->element.role == ui::Role::Label,
+        "incomplete slider annotations fall back to fields and read-only settings stay labels");
+  Diagnostic error;
+  check(form.apply(*registry, error) && registry->get("apps.sliders.speed")->asNumber() == 1.037,
+        "an unedited value between slider steps is preserved by Apply");
+  auto bounds = speed->bounds;
+  auto bar = ui::Trackbar::of(*speed);
+  click(tree, bar.thumb.x + 1, bar.thumb.y + 1);
+  check(tree.key(ui::Key::Right) && form.field("apps.sliders.speed")->content.get() == "1.1" &&
+            registry->get("apps.sliders.speed")->asNumber() == 1.037,
+        "a fractional slider gesture updates the preview with a clean decimal spelling");
+  tree.update(form.view());
+  check(tree.find("apps.sliders.speed-value")->element.label == "1.1" &&
+            form.apply(*registry, error),
+        "Apply saves the slider preview");
+  check(registry->get("apps.sliders.speed")->asNumber() == 1.1,
+        "the persisted number has no float binding noise");
+  auto count = tree.find("apps.sliders.count")->bounds;
+  click(tree, count.x + 5.5f, count.y + 10);
+  tree.key(ui::Key::Right);
+  check(form.apply(*registry, error) && registry->get("apps.sliders.count")->asInteger() == 1,
+        "integer sliders retain their schema type when applied");
+  check(registry->set("apps.sliders.speed", Value(2.037), error) &&
+            form.refresh(*registry, "apps.sliders"),
+        "an external slider value refreshes the form");
+  tree.update(form.view());
+  check(tree.find("apps.sliders.speed")->element.number.get() == 2.037f &&
+            tree.find("apps.sliders.speed-value")->element.label == "2.037",
+        "refresh updates both the thumb and exact readout without quantizing the stored value");
+  click(tree, bounds.x + 5.5f, bounds.y + 10);
+  check(registry->set("apps.sliders.speed", Value(3.0), error) &&
+            form.refresh(*registry, "apps.sliders") &&
+            form.field("apps.sliders.speed")->content.get() == "0.25",
+        "an external update preserves an edited slider preview");
+  form.select("system.display");
+  form.select("apps.sliders");
+  tree.update(form.view());
+  check(tree.find("apps.sliders.speed-value")->element.label == "0.25",
+        "slider previews survive switching domains");
+  form.restoreDefaults();
+  tree.update(form.view());
+  check(tree.find("apps.sliders.speed-value")->element.label == "1.037" &&
+            tree.find("apps.sliders.speed")->element.number.get() == 1.037f,
+        "Restore defaults restores the slider thumb and readout");
+  removeTree(root);
 }
 void colorPicker() {
   for (uint32_t rgb :
@@ -2023,6 +2174,7 @@ int tests(const char *output) {
       auto slider = ui::slider("level", "Level", value.bind(), 0, 100, 1, 10,
                                {owner.token(), [&] { ++changes; }});
       slider.height = 111;
+      slider.orientation = ui::Orientation::Vertical;
       return ui::column("root", {std::move(slider)});
     };
     tree.update(view());
@@ -2090,6 +2242,8 @@ int tests(const char *output) {
           "a thumb at the maximum is at the top");
   }
   editing();
+  horizontalSliders();
+  sliderForm();
   choices();
   menus();
   popupLists();

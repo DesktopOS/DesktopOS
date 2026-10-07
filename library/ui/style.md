@@ -171,8 +171,9 @@ describes the pipeline.
 - **The panel.** It has no tray: the clock and battery sit on the bar without a sunken well.
 - **Missing controls.** See the [implemented controls](README.md). Spin boxes, group boxes,
   menu bars, submenus, toolbars, list views and status bars remain future work.
-- **Trackbar.** Only vertical, and without ticks, so its thumb is square-ended rather than pointed,
-  as Windows draws a trackbar with ticks on neither side. The thumb raises while the pointer is
+- **Trackbar ticks.** Horizontal and vertical trackbars have no ticks, so their thumbs are
+  square-ended rather than pointed, as Windows draws a trackbar with ticks on neither side.
+  The thumb raises while the pointer is
   anywhere on the trackbar, not only on the thumb.
 - **Popup interaction.** Settings combo lists extend beyond their owner through anchored popups.
   Pressing the same trigger dismisses the popup through

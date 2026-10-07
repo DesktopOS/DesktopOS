@@ -317,7 +317,9 @@ float heightOf(const Node &node) {
   case Role::Scroll:
     return node.element.height > 0 ? node.element.height : 240;
   case Role::Slider:
-    return node.element.height > 0 ? node.element.height : 100;
+    return node.element.height > 0                               ? node.element.height
+           : node.element.orientation == Orientation::Horizontal ? 22
+                                                                 : 100;
   case Role::Row: {
     float height = 0;
     for (const auto &child : node.children) {
@@ -512,6 +514,9 @@ float kept(const Element &slider, float value) {
   if (!std::isfinite(value)) {
     value = slider.minimum;
   }
+  if (value <= slider.minimum || value >= slider.maximum) {
+    return std::clamp(value, slider.minimum, slider.maximum);
+  }
   auto steps = std::round((value - slider.minimum) / slider.step);
   return std::clamp(slider.minimum + steps * slider.step, slider.minimum, slider.maximum);
 }
@@ -623,6 +628,11 @@ bool Tree::update(Element root) {
   };
   auto previous = kept.find(focus_);
   auto previousRole = previous == kept.end() ? Role::Label : previous->second->element.role;
+  auto pressed = kept.find(pressed_);
+  auto pressedRole = pressed == kept.end() ? Role::Label : pressed->second->element.role;
+  auto pressedOrientation =
+      pressed == kept.end() ? Orientation::Horizontal : pressed->second->element.orientation;
+  auto pressedBinding = pressed == kept.end() ? Binding<float>{} : pressed->second->element.number;
   root_ = build(build, std::move(root));
   auto focused = findMutable(focus_);
   if (!focused || !enabled(focused->element) || previous == kept.end() ||
@@ -633,10 +643,13 @@ bool Tree::update(Element root) {
   if (!pointed || !enabled(pointed->element)) {
     hovered_.clear();
   }
-  // A held control that went away, or can no longer be pressed, drops only its own press: a list
-  // or a scroll drag belongs to other controls and outlives an update that keeps them.
+  // A press requires the same enabled role; slider grabs also require the same binding and axis.
+  // A list or scroll drag belongs to other controls and outlives an update that keeps them.
   if (!pressed_.empty()) {
-    if (auto held = findMutable(pressed_); !held || !enabled(held->element)) {
+    if (auto held = findMutable(pressed_);
+        !held || !enabled(held->element) || held->element.role != pressedRole ||
+        (pressedRole == Role::Slider && (held->element.orientation != pressedOrientation ||
+                                         !held->element.number.same(pressedBinding)))) {
       pressed_.clear();
       pressedByKey_ = false;
     }
@@ -1280,19 +1293,32 @@ Trackbar Trackbar::of(const Node &slider) {
   const auto b = slider.bounds;
   float range = e.maximum - e.minimum;
   float fraction = range > 0 ? (kept(e, e.number.get()) - e.minimum) / range : 0;
-  result.top = b.y;
-  result.travel = std::max(0.0f, b.height - kThumbHeight);
-  result.thumb = {b.x + std::floor((b.width - kThumbWidth) / 2),
-                  b.y + std::round((1 - fraction) * result.travel), kThumbWidth, kThumbHeight};
-  result.channel = {result.thumb.x + std::floor((kThumbWidth - kChannelWidth) / 2), b.y + 5,
-                    kChannelWidth, std::max(0.0f, b.height - 10)};
+  bool horizontal = e.orientation == Orientation::Horizontal;
+  result.start = horizontal ? b.x : b.y;
+  result.travel = std::max(0.0f, (horizontal ? b.width : b.height) - kThumbHeight);
+  float position =
+      result.start + std::round((horizontal ? fraction : 1 - fraction) * result.travel);
+  if (horizontal) {
+    result.thumb = {position, b.y + std::floor((b.height - kThumbWidth) / 2), kThumbHeight,
+                    kThumbWidth};
+    result.channel = {b.x + 5, result.thumb.y + std::floor((kThumbWidth - kChannelWidth) / 2),
+                      std::max(0.0f, b.width - 10), kChannelWidth};
+  } else {
+    result.thumb = {b.x + std::floor((b.width - kThumbWidth) / 2), position, kThumbWidth,
+                    kThumbHeight};
+    result.channel = {result.thumb.x + std::floor((kThumbWidth - kChannelWidth) / 2), b.y + 5,
+                      kChannelWidth, std::max(0.0f, b.height - 10)};
+  }
   return result;
 }
-float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float top) {
+float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float position) {
   if (bar.travel <= 0) {
     return slider.minimum;
   }
-  float fraction = std::clamp(1 - (top - bar.top) / bar.travel, 0.0f, 1.0f);
+  float fraction = std::clamp((position - bar.start) / bar.travel, 0.0f, 1.0f);
+  if (slider.orientation == Orientation::Vertical) {
+    fraction = 1 - fraction;
+  }
   return kept(slider, slider.minimum + fraction * (slider.maximum - slider.minimum));
 }
 // Moves a slider to `value`, kept to its range and steps, and runs its action if that changed it.
@@ -1723,11 +1749,13 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
     pressedByKey_ = false;
     hovered_ = pressed_;
     auto bar = Trackbar::of(*node);
+    bool horizontal = node->element.orientation == Orientation::Horizontal;
+    float position = horizontal ? x : y;
     if (bar.thumb.contains(x, y)) {
-      grab_ = y - bar.thumb.y;
+      grab_ = position - (horizontal ? bar.thumb.x : bar.thumb.y);
     } else {
       grab_ = Trackbar::kThumbHeight / 2;
-      slide(*node, Trackbar::valueAt(node->element, bar, y - grab_));
+      slide(*node, Trackbar::valueAt(node->element, bar, position - grab_));
     }
     return true;
   }
@@ -1847,7 +1875,8 @@ bool Tree::hover(float x, float y) {
   bool slid = false;
   if (!pressed_.empty() && !pressedByKey_) {
     if (auto node = findMutable(pressed_); node && node->element.role == Role::Slider) {
-      slid = slide(*node, Trackbar::valueAt(node->element, Trackbar::of(*node), y - grab_));
+      float position = node->element.orientation == Orientation::Horizontal ? x : y;
+      slid = slide(*node, Trackbar::valueAt(node->element, Trackbar::of(*node), position - grab_));
     }
   }
   // A dragged thumb follows the pointer, keeping the point it was taken by under it. An open list's
@@ -1922,8 +1951,10 @@ bool Tree::unhover() {
   if (menuChanged) {
     focus_.clear();
   }
+  auto held = find(pressed_);
+  bool sliderDrag = held && held->element.role == Role::Slider;
   bool dropped = root_.element.role != Role::Menu && !listInPopup() && !pressedByKey_ &&
-                 textDrag_.empty() && colorDrag_ == ColorDrag::None && cancel();
+                 !sliderDrag && textDrag_.empty() && colorDrag_ == ColorDrag::None && cancel();
   bool barChanged = !scrollPointed_.empty();
   scrollPointed_.clear();
   return exchangeHover({}) || menuChanged || dropped || barChanged;

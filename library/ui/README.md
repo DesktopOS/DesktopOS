@@ -177,8 +177,8 @@ is still over it, so a press dragged off a button and released elsewhere does no
 and dragging back before releasing still counts. The compositor sends a window the
 motion and release that follow a press in it even outside its bounds (see
 [grabs](../../services/windows.md#layout-and-decorations)), so the release is not lost by leaving
-mid-press. Leaving cancels ordinary control presses; text-selection drags continue through the
-compositor grab. Window focus loss, lost input and the held control being removed
+mid-press. Leaving cancels ordinary control presses; text-selection and slider drags
+continue through the compositor grab. Window focus loss, lost input and the held control being removed
 or disabled drop the press without activating it,
 so a press cannot stay stuck.
 
@@ -197,16 +197,26 @@ since their fill is the highlight color and a bevel's light half would be invisi
 against it, and a held checkbox fills with the face color. [The visual style](style.md)
 describes the look these controls are moving to.
 
-A slider (`ui::slider`) binds a float to a range in whole steps, maximum at the top: it
-is vertical, the one orientation so far. `Trackbar::of` gives its parts: a 4-unit
-channel down its middle and a 17 x 11 thumb centred across its width. A press on the
+### Sliders
+
+A slider (`ui::slider`) binds a float to a range in whole steps from the minimum.
+It is horizontal by default, with minimum at the left and maximum at the right,
+22 units tall and filling its available width. Set `Element::orientation` to
+`Orientation::Vertical` for maximum at the top and minimum at the bottom, 100 units
+tall by default. `Element::height` overrides either height. Its label is descriptive
+and is not drawn; applications supply captions and value readouts separately.
+
+`Trackbar::of` gives a 4-unit channel down its middle and a thumb 11 units along its
+travel and 17 across, centred across the control. A press on the
 thumb takes hold of it, and a press beside it moves the thumb there and takes hold of
 its middle; either way the thumb follows the pointer until the release, wherever the
 pointer goes, which the compositor's grab keeps sending. Up and Right move a step,
 Down and Left a step back, Page Up and Page Down a page, and Home and End go to the
 minimum and maximum; Space does nothing. The wheel over it moves a step a detent. Its action
-runs after each change, however it was made. It is as tall as it declares, 100 units
-by default.
+runs after writing each changed value, however it was made, and may rebuild the
+tree. Endpoints remain reachable when the range is not an exact multiple of the
+step. Matching declaration updates retain a drag; changing its binding or
+orientation, removing or disabling it, or canceling input drops it.
 
 ### Color picking
 
