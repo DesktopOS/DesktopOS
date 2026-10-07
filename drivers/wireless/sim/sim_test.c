@@ -2,12 +2,21 @@
  * The simulated medium on the build machine: a station and an access point, net80211 at both
  * ends, through scanning, a wrong key, joining, frames both ways, a group rekey and the access
  * point going away; then probing for a hidden open network and joining it, and roaming between two
- * access points of one network as their signals cross. The suite's useWireless and
+ * access points of one network as their signals cross; the radio kill switch; and leaving, which
+ * deauthenticates. The suite's useWireless and
  * useWirelessService run the same sequences in the system. See drivers/wireless.md.
  */
 #include <sys/param.h>
 #include <sys/systm.h>
 #include <sys/mbuf.h>
+#include <sys/socket.h>
+
+#include <net/if.h>
+#include <net/if_media.h>
+#include <netinet/in.h>
+#include <netinet/if_ether.h>
+
+#include <net80211/ieee80211_var.h>
 
 #include "bsd.h"
 #include "host.h"
@@ -172,6 +181,8 @@ int sim_test(void) {
     }
   }
   CHECK(heard);
+  /* Brought up only to scan, the radio is down again. */
+  CHECK(!(station->if_flags & IFF_UP));
 
   CHECK(bsd_wlan_join(station, ssid, sizeof(ssid) - 1, NULL, BSD_WLAN_WPA2_PERSONAL, wrong) == 0);
   CHECK(wait_for(station, BSD_WLAN_IDLE, BSD_WLAN_FAILURE_WRONG_KEY, 10));
@@ -186,6 +197,21 @@ int sim_test(void) {
   sim_rekey(access_point);
   tsleep_nsec(&failures, PWAIT, "test", MSEC_TO_NSEC(500));
   CHECK(exchange(access_point, broadcast, station_heard, &station_heard_length, 3));
+
+  /*
+   * The kill switch stops the radio without counting the network lost, refuses scans, and lets it
+   * rejoin once released.
+   */
+  sim_set_killed(station, 1);
+  struct bsd_wlan_status killed;
+  bsd_wlan_read_status(station, &killed);
+  CHECK(killed.radio_off && !killed.link_up && killed.state == BSD_WLAN_JOINING &&
+        killed.failure == BSD_WLAN_FAILURE_NONE);
+  CHECK(bsd_wlan_scan(station, NULL, 0, networks, nitems(networks), &count) == EPERM);
+  sim_set_killed(station, 0);
+  CHECK(wait_for(station, BSD_WLAN_JOINED, BSD_WLAN_FAILURE_NONE, 10));
+  bsd_wlan_read_status(station, &killed);
+  CHECK(!killed.radio_off);
 
   sim_access_point_stop(access_point);
   CHECK(wait_for(station, BSD_WLAN_JOINING, BSD_WLAN_FAILURE_LOST, 20));
@@ -247,7 +273,13 @@ int sim_test(void) {
     CHECK(status.failure == BSD_WLAN_FAILURE_NONE && status.channel.number == 40);
     CHECK(exchange(station, broadcast, access_point_heard, &access_point_heard_length, 4));
     CHECK(exchange(second, station_address, station_heard, &station_heard_length, 5));
+
+    /* Leaving tells the access point, which ends the association rather than waiting it out. */
     CHECK(bsd_wlan_leave(station) == 0);
+    tsleep_nsec(&failures, PWAIT, "test", MSEC_TO_NSEC(200));
+    struct ieee80211_node *left =
+        ieee80211_find_node((struct ieee80211com *)second, station_address);
+    CHECK(left == NULL || left->ni_associd == 0);
   }
   if (first != NULL) {
     sim_access_point_stop(first);

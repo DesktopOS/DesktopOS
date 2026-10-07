@@ -44,6 +44,9 @@
 #define WLAN_BGSCAN_LIMIT_SEC 10
 #define WLAN_BGSCAN_ENDED_LIMIT_SEC 1
 
+/* How long a radio leaving a network gives its deauthentication to reach the air. */
+#define WLAN_LEAVE_MSEC 20
+
 /* Not in net80211's headers; releases what a pending switch of access points holds. */
 void ieee80211_node_free_unref_cb(struct ieee80211_node *);
 
@@ -54,6 +57,9 @@ struct wlan {
 
   /* A join was asked for and has not been given up. */
   int wanted;
+
+  /* The driver's hardware switch holds the radio off; see bsd_wlan_set_killed. */
+  int killed;
   uint8_t failure;
   uint16_t reason;
 
@@ -111,7 +117,9 @@ static int wlan_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, i
   struct wlan *w = wlan_of(&ic->ic_if);
   enum ieee80211_state ostate = ic->ic_state;
 
-  if (w->wanted && ic->ic_opmode == IEEE80211_M_STA && w->failure == BSD_WLAN_FAILURE_NONE) {
+  /* A radio its switch turned off has not lost its network, only stopped looking for it. */
+  if (w->wanted && !w->killed && ic->ic_opmode == IEEE80211_M_STA &&
+      w->failure == BSD_WLAN_FAILURE_NONE) {
     /*
      * Leaving RUN for AUTH with no frame to explain it is a roam: a background scan chose another
      * access point of the same network.
@@ -149,6 +157,25 @@ static int wlan_set_up(struct ifnet *ifp, int up) {
   }
   ifr.ifr_flags = ifp->if_flags;
   return wlan_ioctl(ifp, SIOCSIFFLAGS, &ifr);
+}
+
+/*
+ * Takes the radio down, first telling the access point it is joined to that it is leaving: iwm and
+ * the simulator leave RUN without a frame when they stop, which leaves the access point holding the
+ * association until its own timer ends it. The driver transmits from if_start, so the frame is with
+ * the hardware once it is sent; the wait gives the hardware time to put it on the air before it
+ * stops.
+ */
+static int wlan_set_down(struct ifnet *ifp) {
+  struct ieee80211com *ic = (struct ieee80211com *)ifp;
+  if (!(ifp->if_flags & IFF_UP)) {
+    return 0;
+  }
+  if (ic->ic_opmode == IEEE80211_M_STA && ic->ic_state == IEEE80211_S_RUN && ic->ic_bss != NULL) {
+    IEEE80211_SEND_MGMT(ic, ic->ic_bss, IEEE80211_FC0_SUBTYPE_DEAUTH, IEEE80211_REASON_AUTH_LEAVE);
+    tsleep_nsec(&ic->ic_bss, PWAIT, "wlanleave", MSEC_TO_NSEC(WLAN_LEAVE_MSEC));
+  }
+  return wlan_set_up(ifp, 0);
 }
 
 static int wlan_set_nwid(struct ifnet *ifp, const uint8_t *ssid, size_t length) {
@@ -250,6 +277,14 @@ static int16_t wlan_signal(const struct wlan *w, const struct ieee80211com *ic,
     return (int8_t)ni->ni_rssi;
   }
   return w != NULL && w->has_signal_floor ? (int16_t)(w->signal_floor + ni->ni_rssi) : 0;
+}
+
+void bsd_wlan_set_killed(struct ifnet *ifp, int killed) {
+  struct wlan *w = wlan_of(ifp);
+  if (w != NULL && w->killed != (killed != 0)) {
+    w->killed = killed != 0;
+    wlan_changed(w);
+  }
 }
 
 void bsd_wlan_set_signal_floor(struct ifnet *ifp, int16_t floor) {
@@ -417,6 +452,9 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
   if (ssid_length > IEEE80211_NWID_LEN) {
     return EINVAL;
   }
+  if (w->killed) {
+    return EPERM;
+  }
   if (ssid_length != 0 && w->wanted) {
     return EBUSY;
   }
@@ -426,8 +464,10 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
    * brought up for this only scans. Probing for a name sets it, so the scan's probe requests carry
    * it, and sets the radio's own address as the only access point it may join, which none has.
    * Joined, report what the radio has heard; a background scan, where the driver has one, keeps
-   * that current.
+   * that current. A radio brought up only to scan goes down again afterwards, so it is off while no
+   * network is wanted.
    */
+  int brought_up = 0;
   if (ic->ic_state != IEEE80211_S_RUN) {
     if (ssid_length != 0) {
       if ((error = wlan_set_bssid(ifp, ic->ic_myaddr)) != 0 ||
@@ -440,8 +480,12 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
         return error;
       }
     }
-    if (!(ifp->if_flags & IFF_UP) && (error = wlan_set_up(ifp, 1)) != 0) {
-      return error;
+    if (!(ifp->if_flags & IFF_UP)) {
+      brought_up = 1;
+      if ((error = wlan_set_up(ifp, 1)) != 0) {
+        wlan_set_up(ifp, 0);
+        return error;
+      }
     }
     /* Changing the name restarted the scan, which counts from zero. */
     uint8_t before = ssid_length != 0 ? 0 : ic->ic_scan_count;
@@ -474,7 +518,13 @@ int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
   }
   *count = written;
 
-  /* A join asked for while this slept replaced the name; otherwise put it back. */
+  /*
+   * A join asked for while this slept replaced the name and keeps the radio up; otherwise take it
+   * down, before putting the name back, which would restart a radio still up.
+   */
+  if (brought_up && !w->wanted && (ifp->if_flags & IFF_UP)) {
+    wlan_set_up(ifp, 0);
+  }
   if (ssid_length != 0 && !w->wanted) {
     wlan_set_nwid(ifp, NULL, 0);
     wlan_set_bssid(ifp, NULL);
@@ -497,9 +547,7 @@ int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, co
 
   w->wanted = 0;
   w->giving_up = 0;
-  if (ifp->if_flags & IFF_UP) {
-    wlan_set_up(ifp, 0);
-  }
+  wlan_set_down(ifp);
   if ((error = wlan_set_nwid(ifp, ssid, ssid_length)) != 0 ||
       (error = wlan_set_wpa(ifp, security == BSD_WLAN_WPA2_PERSONAL ? pmk : NULL)) != 0 ||
       (error = wlan_set_bssid(ifp, bssid)) != 0) {
@@ -511,8 +559,14 @@ int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, co
   w->join_scans = 0;
   w->handshake_timeouts = 0;
   error = wlan_set_up(ifp, 1);
-  /* Bringing the radio up starts a scan, which counts from zero. */
+  /*
+   * Bringing the radio up starts a scan, which counts from zero. A radio its switch holds off fails
+   * to come up but stays marked up, and the driver brings it up once the switch is released.
+   */
   w->join_scans = ic->ic_scan_count;
+  if (w->killed) {
+    error = 0;
+  }
   wlan_changed(w);
   return error;
 }
@@ -530,7 +584,7 @@ int bsd_wlan_leave(struct ifnet *ifp) {
   struct wlan *w = wlan_of(ifp);
   w->wanted = 0;
   w->giving_up = 0;
-  int error = wlan_set_up(ifp, 0);
+  int error = wlan_set_down(ifp);
   wlan_set_wpa(ifp, NULL);
   wlan_set_nwid(ifp, NULL, 0);
   wlan_changed(w);
@@ -569,6 +623,7 @@ void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status) {
 
   status->failure = w->failure;
   status->reason = w->reason;
+  status->radio_off = (uint8_t)w->killed;
   if (w->wanted && w->failure == BSD_WLAN_FAILURE_NONE && ic->ic_state == IEEE80211_S_SCAN &&
       (uint8_t)(ic->ic_scan_count - w->join_scans) >= WLAN_NOT_FOUND_SCANS) {
     status->failure = BSD_WLAN_FAILURE_NOT_FOUND;

@@ -38,6 +38,11 @@ A wireless driver also answers `wireless` with a channel to its radio's control 
 the [`Wireless` interface](wireless.md#the-wireless-class). Neither wired driver
 implements it, so it answers `kNotFound`.
 
+The Device Manager's `prepareToStop` reaches a driver through `ethernet::Device`'s
+hook of the same name. Neither wired driver has anything to do, so it answers
+`kNotFound`; a radio leaves its network and stops (see
+[Turning the radio off](wireless.md#turning-the-radio-off)).
+
 ## The frame path
 
 `open` claims the frame path for its connection and returns a pageset with

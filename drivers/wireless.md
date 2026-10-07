@@ -12,8 +12,11 @@ and the [radio half](#a-radio-on-both-classes) every driver on the layer shares,
 [simulated radio](#testing-under-qemu) the suite joins networks with, and the
 [wireless service](#the-wireless-service) that remembers networks and joins them.
 Phase 4 has begun: [the iwm driver](#the-iwm-driver) and the layer's bus pieces under it
-are built, and the first five [laptop steps](#4-iwm-on-the-laptop) have passed. Everything
-after them is proposed.
+are built, the first five [laptop steps](#4-iwm-on-the-laptop) have passed, and the
+sixth's rates and throughput are measured. The seventh,
+the [kill switch, the wireless key and turning Wi-Fi off](#turning-the-radio-off), is
+implemented and checked under QEMU; its laptop run is pending. Everything after it is
+proposed.
 
 ## The hardware
 
@@ -257,8 +260,16 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
 - **Joining** sets the network name, WPA2-PSK with the PMK or no security, and the
   BSSID if one was given, and brings the radio up; net80211 scans, authenticates,
   associates and runs the handshake. Only `open` and `wpa2Personal` can be joined.
+- **Leaving**, and joining another network in place of one, deauthenticates from the
+  access point before taking the radio down, and gives the frame 20 ms to reach the
+  air. iwm and the simulator stop without sending one, which would leave the access
+  point holding the association until its own timer ended it.
 - **Status** is joined once the link is up, which for WPA2 is after the handshake;
   joining while a join is wanted and the link is not up; idle otherwise.
+- **Off unless wanted.** A radio is down, its firmware stopped, unless a join is
+  wanted: one brought up only to scan goes down again once the scan is read. See
+  [Turning the radio off](#turning-the-radio-off) for the kill switch and the
+  Power service.
 - **Failures** net80211 does not record are recovered from the frames the driver
   passes through `bsd_wlan_observe` before `ieee80211_input`, and from state changes:
   a deauthentication or disassociation's reason; a refused authentication or
@@ -269,6 +280,41 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
   installed, are `wrongKey`: the radio stops trying, since it would only fail the
   same way. One is not enough, since an access point's handshake timer can outlive
   an earlier attempt and deauthenticate the next.
+
+### Turning the radio off
+
+Three things turn a radio off, each in a different place.
+
+- **A hardware kill switch** is the driver's: iwm reads the platform's switch in its
+  interrupt handler and from its hardware start and stop, stops a running radio when
+  the switch turns it off, and starts it again when the switch is released if it was
+  up. The driver reports the switch with `bsd_wlan_set_killed` (iwm after each
+  interrupt, through [iwm/killswitch.c](wireless/iwm/killswitch.c), which reads iwm's
+  softc). While the switch holds the radio off, `Wireless.status` sets `radioOff`,
+  scans answer `kNotReady`, and a join is held, as joining, until the switch is
+  released; the network a joined radio was on is not reported lost. The HP EliteBook
+  745 G6 has no hardware switch, so this is checked only against the simulator, whose
+  `WirelessSim.setKillSwitch` stands in for one.
+- **Turning Wi-Fi off** is the [wireless service's](#the-wireless-service): `off` in
+  `system.wireless`, which `WirelessNetworks.setOff` and `net wifi off` and `on`
+  change. Every radio the service manages leaves its network, which takes it down,
+  and joins and scans nothing until Wi-Fi is turned back on. It is a setting, so it
+  lasts across restarts.
+- **The wireless key** toggles that setting. On the EliteBook, the key raises general
+  purpose event 2, whose `_E02` notifies `\_SB.WLBU`, an `HPQ6001` device present when
+  `_OSI` answers Windows 8 or later; the [ACPI service](../services/acpi/acpi.md#the-wireless-button)
+  reports the notification as `wirelessButton`, and the wireless service, watching
+  `Acpi.watch`, turns Wi-Fi off or on. The firmware turns nothing off itself. `WLBU`
+  also has a `WLED` method for the key's light, whose argument is undocumented; it is
+  not called.
+
+**Stopping the machine.** The radio answers the [Power service's](../services/power.md)
+`prepareToStop` by leaving its network, deauthenticating, and stopping, which for iwm
+is what its own quiesce (`iwm_activate` with `DVACT_QUIESCE`) does. It runs on a thread
+of its own rather than the layer's control thread, so a scan in progress there does not
+hold up the stop. The radio is then idle, and serves on: the wireless service joins
+again on seeing it idle, so a stop that fails leaves Wi-Fi working. iwm's resume and
+wakeup are not connected, since the system has no sleep state to resume from.
 
 ### The wireless service
 
@@ -285,11 +331,12 @@ ethernet device's name, or an empty name for the first radio the service manages
   `wpa2Personal` security, the PMK as 64 hexadecimal digits, whether it is
   `hidden`, and whether to `autoJoin` it; and `radios`, keyed by hardware address,
   where `enabled = false` leaves a radio to other programs, as a disabled network
-  interface is. The service writes the networks it joins and forgets to the user
+  interface is; and `off`, which turns Wi-Fi off (see
+  [Turning the radio off](#turning-the-radio-off)). The service writes the networks it joins and forgets to the user
   file and follows the file for anyone else's changes. Names are UTF-8 text, so a
   network whose name is not cannot be stored.
-- **Joining on its own.** Whenever the radio is not joined, and nothing has paused
-  it, the service scans, probes by name for the known hidden networks the scan did
+- **Joining on its own.** Whenever the radio is not joined, and neither a caller, Wi-Fi
+  being off, nor the radio's kill switch has stopped it, the service scans, probes by name for the known hidden networks the scan did
   not hear (only an idle radio can), and joins the known network heard strongest,
   the earlier in the list on a tie, by [policy.cpp](../services/wireless/policy.cpp).
   A network heard with other security than it is known by is never chosen, so an
@@ -314,8 +361,9 @@ ethernet device's name, or an empty name for the first radio the service manages
   any radio joined to it.
 
 `net wifi` ([apps/network/net.cpp](../apps/network/net.cpp)) shows the radios, with the
-rate and aggregation of a joined one, and the known networks, and runs `scan [NAME]`, `join NAME [PASSPHRASE] [--hidden]`, `leave`
-and `forget NAME` on the first radio. A passphrase given on the command line stays in
+rate and aggregation of a joined one, and the known networks, runs `scan [NAME]`,
+`join NAME [PASSPHRASE] [--hidden]`, `leave` and `forget NAME` on the first radio, and
+`on` and `off` for every radio. A passphrase given on the command line stays in
 the shell's history.
 
 **Testing.** The native `wireless network choice` Meson test
@@ -323,7 +371,8 @@ the shell's history.
 key's text form. The suite's `useWirelessService`
 ([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp)) checks it in the
 system: a network written to the settings while its access point is up, joined with
-a lease from the uplink; a roam to a second access point of that network on another
+a lease from the uplink; Wi-Fi turned off, leaving the network and refusing a join,
+and on, rejoining it; a roam to a second access point of that network on another
 band as the signals cross, with an echo after it; a rejoin to the first when the
 second goes; an open network and a hidden one joined by request and remembered as
 such; a hidden network heard without its name and found by it; a wrong passphrase
@@ -374,8 +423,8 @@ address could not be read is declined.
   `bsd_wlan_inputm`, which passes each frame through `bsd_wlan_observe` before net80211,
   as the simulator does by hand.
 
-Power states (`iwm_activate`) are not connected to the [Power service](../services/power.md)
-yet; that is step 7.
+The platform's kill switch and stopping the machine are described in
+[Turning the radio off](#turning-the-radio-off).
 
 ## Testing under QEMU
 
@@ -435,18 +484,21 @@ access point (net80211, host AP mode)  ── bridge ──>  second virtio-net 
 **Testing.** The native `simulated wireless medium` Meson test
 ([sim/sim_test.c](wireless/sim/sim_test.c)) runs a station and access points
 through the medium on the build machine: a scan hearing the access point with its
-channel, signal and security; a wrong key reported as one and given up; joining;
-frames both ways; a group rekey and broadcast after it; the access point
-stopping, reported as `lost`; a hidden open network heard without its name, then
+channel, signal and security, after which the radio is down again; a wrong key
+reported as one and given up; joining; frames both ways; a group rekey and broadcast
+after it; the kill switch turning the radio off without the network counting as lost,
+refusing a scan, and rejoining once released; the access point stopping, reported as
+`lost`; a hidden open network heard without its name, then
 with it once probed for, without being joined, and joined; and two access points
 of one network whose signals cross, the station moving to the second on its own and
-passing frames through it. It takes about sixteen seconds on the development Mac
-(`meson test "simulated wireless medium"` in `build-aarch64`, 2026-10-06), most of
+passing frames through it, and leaving it, which ends the access point's association. It
+takes about seventeen seconds on the development Mac
+(`build-aarch64/drivers/wireless/wireless-sim-test`, 2026-10-06), most of
 it waiting for the station to notice the access point has gone. The suite's `useWireless`
 ([apps/testsuite/wireless.cpp](../apps/testsuite/wireless.cpp)) runs the same
 sequence in the system through WirelessSim, `Ethernet.wireless` and the network
 service, with DHCP over the air from the uplink's QEMU network and an echo to its
-gateway, 10.0.3.2. It checks the PMK derivation against IEEE 802.11's PBKDF2 vector
+gateway, 10.0.3.2, and the kill switch through `WirelessSim.setKillSwitch`. It checks the PMK derivation against IEEE 802.11's PBKDF2 vector
 first, since the PMK is what `join` takes.
 
 It then checks wired and wireless together: off-link traffic of both families stays
@@ -559,7 +611,10 @@ build measured 103–134 Mb/s down and no change up.
 6. 802.11n and 802.11ac rates with aggregation, compared against Linux's
    `station dump` from the same spot.
 7. The radio kill switch, the HP wireless key, and leaving the radio off when no
-   network is wanted, alongside the [Power service](../services/power.md).
+   network is wanted, alongside the [Power service](../services/power.md). Implemented
+   (see [Turning the radio off](#turning-the-radio-off)); the laptop run is to check
+   that the key reaches `\_SB.WLBU` and toggles Wi-Fi, that the setting survives a
+   restart, and that a shutdown deauthenticates.
 
 ### 5. The shell
 

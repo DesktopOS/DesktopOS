@@ -85,11 +85,14 @@ private:
 };
 
 // Runs `work` on the layer's control thread, holding the kernel lock, where it may sleep, and
-// resumes the awaiting coroutine on the executor afterwards.
+// resumes the awaiting coroutine on the executor afterwards. With kOwnThread it runs on a thread of
+// its own instead, so it does not wait behind a scan or join the control thread is in.
 class LayerCall {
 public:
-  LayerCall(base::Executor &executor, std::function<void()> work)
-      : port_(executor.port()), work_(std::move(work)) {}
+  enum Where { kControlThread, kOwnThread };
+
+  LayerCall(base::Executor &executor, std::function<void()> work, Where where = kControlThread)
+      : port_(executor.port()), work_(std::move(work)), where_(where) {}
   bool await_ready() const noexcept { return false; }
   void await_suspend(std::coroutine_handle<> waiter);
   void await_resume() const noexcept {}
@@ -99,6 +102,7 @@ private:
 
   PortHandle port_;
   std::function<void()> work_;
+  Where where_;
   std::coroutine_handle<> waiter_;
 };
 
@@ -135,6 +139,7 @@ protected:
   bool reclaim() override;
   void halt() override;
   base::Channel openWireless() override;
+  base::Async<bool> prepareToStop() override;
 
 private:
   class Control;

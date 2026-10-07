@@ -221,6 +221,8 @@ private:
       case ::Event::BRIGHTNESS_DOWN:
       case ::Event::LID_CHANGED:
         // The compositor watches the firmware for these itself.
+      case ::Event::WIRELESS_BUTTON:
+        // The wireless service watches the firmware for this itself.
       case ::Event::NONE:
         break;
       }

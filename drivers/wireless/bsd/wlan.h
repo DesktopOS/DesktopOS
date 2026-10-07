@@ -125,16 +125,19 @@ void bsd_wlan_address(struct ifnet *ifp, uint8_t address[6]);
 size_t bsd_wlan_channels(struct ifnet *ifp, struct bsd_wlan_channel *channels, size_t capacity);
 
 // Lists what the radio has heard. When it is not joined to anything this first runs one full scan,
-// bringing the radio up if it was down, so it can sleep for as long as a scan takes. With a name,
-// that scan probes for it, which finds an access point that leaves its name out of its beacons,
-// without joining what answers; a radio asked to join a network cannot probe, and answers EBUSY.
-// Returns an OpenBSD errno value; `count` is how many networks were written.
+// bringing the radio up if it was down and down again afterwards unless a join was asked for
+// meanwhile, so it can sleep for as long as a scan takes. With a name, that scan probes for it,
+// which finds an access point that leaves its name out of its beacons, without joining what
+// answers; a radio asked to join a network cannot probe, and answers EBUSY. A radio its switch
+// holds off answers EPERM. Returns an OpenBSD errno value; `count` is how many networks were
+// written.
 int bsd_wlan_scan(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
                   struct bsd_wlan_network *networks, size_t capacity, size_t *count);
 
 // Joins a network, replacing any earlier request: `bssid` may be null, and `pmk` is 32 bytes for
 // BSD_WLAN_WPA2_PERSONAL and ignored for BSD_WLAN_OPEN. Returns once joining has begun, or an
-// OpenBSD errno value; EOPNOTSUPP for security this layer cannot join. Can sleep.
+// OpenBSD errno value; EOPNOTSUPP for security this layer cannot join. A radio its switch holds off
+// begins once the switch is released. Can sleep.
 int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, const uint8_t *bssid,
                   int security, const uint8_t *pmk);
 
@@ -144,7 +147,8 @@ int bsd_wlan_join(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length, co
 int bsd_wlan_configure(struct ifnet *ifp, const uint8_t *ssid, size_t ssid_length,
                        const uint8_t *pmk);
 
-// Leaves whatever the radio is joined to, and takes it down. Can sleep.
+// Leaves whatever the radio is joined to, deauthenticating from its access point, and takes it
+// down. Can sleep.
 int bsd_wlan_leave(struct ifnet *ifp);
 
 void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status);
@@ -153,6 +157,12 @@ void bsd_wlan_read_status(struct ifnet *ifp, struct bsd_wlan_status *status);
 // which change all the time without anything happening to the association.
 int bsd_wlan_status_changed(const struct bsd_wlan_status *before,
                             const struct bsd_wlan_status *after);
+
+// For a driver whose radio a hardware switch can turn off: whether the switch holds it off now.
+// Call whenever the switch may have changed, such as after each interrupt; a change is reported as
+// a status change. While it holds the radio off, the status's `radio_off` is set and scans answer
+// EPERM. A driver's own handling turns the radio off, and back on if it was up, as iwm's does.
+void bsd_wlan_set_killed(struct ifnet *ifp, int killed);
 
 // For a driver whose signal levels count up from a floor rather than being dBm, as iwm's do when
 // it sets ic_max_rssi: the level in dBm its zero stands for. Signals are reported as zero until a

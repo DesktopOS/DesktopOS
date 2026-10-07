@@ -6,6 +6,7 @@
  *   Desktop Drivers
  **********************************************************/
 #pragma once
+#include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/pageset.h>
@@ -125,6 +126,11 @@ protected:
   // A channel serving Wireless for Ethernet.wireless, or an invalid one, which answers kNotFound:
   // what a wired device has.
   virtual base::Channel openWireless() { return {}; }
+
+  // DeviceProvider.prepareToStop: puts the device in the state it should be in when the power goes,
+  // and leaves it able to serve afterwards. False when there is nothing to do, which the Device
+  // Manager hears as kNotFound.
+  virtual base::Async<bool> prepareToStop() { co_return false; }
 
   base::Executor &executor_;
 

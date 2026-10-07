@@ -16,6 +16,7 @@
 #include <base/rpc/server.h>
 #include <cerrno>
 #include <cstring>
+#include <thread>
 #include <wireless.capnp.h>
 #include <wireless.rpc.h>
 
@@ -62,6 +63,8 @@ SystemCallError errorOf(int bsdError) {
   case EOPNOTSUPP:
     return SystemCallError::kNoCall;
   case EBUSY:
+  // A radio its kill switch holds off.
+  case EPERM:
     return SystemCallError::kNotReady;
   default:
     return SystemCallError::kUnexpected;
@@ -348,6 +351,15 @@ std::vector<std::vector<uint8_t>> FrameInbox::take() {
 
 void LayerCall::await_suspend(std::coroutine_handle<> waiter) {
   waiter_ = waiter;
+  if (where_ == kOwnThread) {
+    std::thread([this] {
+      bsd_host_lock();
+      work_();
+      bsd_host_unlock();
+      sendPacket(port_, reinterpret_cast<uintptr_t>(waiter_.address()));
+    }).detach();
+    return;
+  }
   bsd_host_lock();
   auto error = bsd_wlan_defer(run, this);
   bsd_host_unlock();
@@ -462,6 +474,16 @@ bool Radio::reclaim() {
 }
 
 void Radio::halt() { reclaim(); }
+
+// Leaves the network, deauthenticating from its access point, and stops the radio, as iwm's own
+// quiesce does. On its own thread, since a scan on the control thread would hold up the stop for
+// as long as it takes. The radio then serves as an idle one does: a network is joined again by
+// asking, as the wireless service does on seeing the radio idle, so a stop that fails leaves it
+// usable.
+base::Async<bool> Radio::prepareToStop() {
+  co_await LayerCall(executor_, [this] { bsd_wlan_leave(interface_); }, LayerCall::kOwnThread);
+  co_return true;
+}
 
 base::Channel Radio::openWireless() {
   std::erase_if(controls_,

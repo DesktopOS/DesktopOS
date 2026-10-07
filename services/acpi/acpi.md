@@ -331,6 +331,20 @@ previous state. Multiple lids and display-specific lid routing are not supported
 The Compositor consumes the state for [display blanking](../windows.md#display-blanking).
 Neither QEMU machine has a lid; physical close/open delivery requires laptop validation.
 
+## The wireless button
+
+[wirelessbutton.cpp](wirelessbutton.cpp) finds, before event delivery starts, every
+device Linux's `wireless-hotkey` driver binds (`HPQ6001`, `WSTADEF` and `AMDI0051`)
+and installs a device-notify handler on each. Notification `0x80`, the key that turns
+the radios off and on, is logged at info and reported through `watch` as
+`wirelessButton`. The firmware changes nothing itself; the
+[wireless service](../../drivers/wireless.md#turning-the-radio-off) turns Wi-Fi off or on.
+
+On the HP EliteBook 745 G6 the device is `\_SB.WLBU`. Its `_STA` reports it present
+only when `_OSI` answers Windows 8 or later, which ACPICA's does; otherwise the
+firmware's `_E02` sends the key to HP's WMI device instead, which nothing here reads.
+Neither QEMU machine has such a device, and delivery on the laptop is not yet checked.
+
 ## Not implemented
 
 - Thermal zones. Neither QEMU machine has one. Some firmware expects the operating system to

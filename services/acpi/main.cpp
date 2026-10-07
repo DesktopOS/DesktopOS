@@ -723,6 +723,7 @@ private:
     // Before the threads start, since telling the firmware who sets the brightness runs AML.
     desktop::acpi::watchBrightnessKeys(reportBrightnessKey);
     desktop::acpi::watchLid(reportLidChange);
+    desktop::acpi::watchWirelessButton(reportWirelessButton);
     desktop::acpi::setProcessorIdleStates();
     desktop::acpi::setProcessorPerformanceStates();
 
@@ -811,6 +812,14 @@ private:
   // Runs on a worker thread, like reportPowerChange. Callers reread the lid with Acpi.lid.
   static void reportLidChange() {
     LastEvent.store(::Event::LID_CHANGED, std::memory_order_release);
+    EventCount.fetch_add(1, std::memory_order_acq_rel);
+    reportEventToWatchers();
+  }
+
+  // Runs on a worker thread, like reportPowerChange.
+  static void reportWirelessButton() {
+    desktop::base::logInfo("ACPI event: the wireless button was pressed.");
+    LastEvent.store(::Event::WIRELESS_BUTTON, std::memory_order_release);
     EventCount.fetch_add(1, std::memory_order_acq_rel);
     reportEventToWatchers();
   }

@@ -34,6 +34,7 @@ interface WirelessNetworks {
     bitsPerSecond @9 :UInt64;
     failure @10 :Wireless.Failure;
     reason @11 :UInt16;
+    # Set while the radio's hardware kill switch holds it off, apart from `off`.
     radioOff @12 :Bool;
     rate @13 :Wireless.Rate;
   }
@@ -52,12 +53,13 @@ interface WirelessNetworks {
 
   # Generations start at 1; 0 reads now, and measures each radio's signal and rate afresh. A
   # matching generation waits for a change, which changes in signal and rate are not. One
-  # outstanding wait per connection.
-  status @0 (since :UInt64) -> (generation :UInt64, radios :List(Radio), known :List(Known));
+  # outstanding wait per connection. `off` is set while Wi-Fi is turned off (setOff).
+  status @0 (since :UInt64) -> (generation :UInt64, radios :List(Radio), known :List(Known),
+                                off :Bool);
 
   # Scans with the radio, probing for `ssid` too when it is not empty, and lists the networks heard,
   # strongest first. kNotFound when there is no such radio; kNotReady when probing needs a radio that
-  # is not joining or joined.
+  # is not joining or joined, while Wi-Fi is off, and while the radio's kill switch holds it off.
   scan @1 (radio :Text, ssid :Data) -> (networks :List(Network));
 
   # Joins a network now, in place of whatever the radio is joined to, and remembers it once joined.
@@ -65,7 +67,7 @@ interface WirelessNetworks {
   # wpa2Personal, and empty for open. `hidden` joins by probing for the name. Replies once the radio
   # is joined, with `failure` none, or once it gives up, with the failure, when the network is not
   # remembered. kInvalid for a name or passphrase that cannot be one, or security that cannot be
-  # joined; kNotFound when there is no such radio.
+  # joined; kNotFound when there is no such radio; kNotReady while Wi-Fi is off.
   join @2 (radio :Text, ssid :Data, security :Wireless.Security, passphrase :Text, hidden :Bool)
       -> (failure :Wireless.Failure, reason :UInt16);
 
@@ -75,4 +77,9 @@ interface WirelessNetworks {
   # Forgets a known network, and leaves it on every radio joined to it. kNotFound when it is not
   # known.
   forget @4 (ssid :Data) -> ();
+
+  # Turns Wi-Fi off, leaving every network and keeping every radio the service manages off, or back
+  # on, when each radio joins as it would at startup. Kept in the system.wireless settings, so it
+  # lasts across restarts; a laptop's wireless key toggles it.
+  setOff @5 (off :Bool) -> ();
 }

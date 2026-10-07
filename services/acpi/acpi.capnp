@@ -135,4 +135,9 @@ enum Event {
 
   # A lid received notification 0x80. Its current state is returned by lid.
   lidChanged @6;
+
+  # The key that turns the radios off and on, reported by firmware as notification 0x80 on a
+  # wireless button device such as HP's HPQ6001. The firmware changes nothing itself; the wireless
+  # service acts on these.
+  wirelessButton @7;
 }

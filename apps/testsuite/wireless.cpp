@@ -32,13 +32,13 @@
 // Wi-Fi against the simulated radio: the station scans, fails to join with the wrong passphrase,
 // joins with the right one, gets a lease from QEMU through the simulated access point's uplink,
 // reaches the uplink's gateway, leaves off-link traffic on the wired interface until that goes,
-// survives a group rekey, and notices the access point going away. Runs where tools/run.py named
-// the uplink with wirelesstest=. See drivers/wireless.md.
+// survives a group rekey and its kill switch, and notices the access point going away. Runs where
+// tools/run.py named the uplink with wirelesstest=. See drivers/wireless.md.
 //
 // useWireless drives the radio's Wireless interface directly, so the wireless service is told to
 // leave the radio alone for the length of it. useWirelessService then checks the service: joining a
-// stored network when it appears, roaming, rejoining, an open network, a hidden one and a wrong
-// passphrase.
+// stored network when it appears, turning Wi-Fi off and on, roaming, rejoining, an open network, a
+// hidden one and a wrong passphrase.
 
 namespace desktop::wireless_test {
 namespace {
@@ -557,6 +557,35 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
     test.check((co_await rekey.send()).ok(), "the access point could not change its group key");
     test.check((co_await echo()).ok(), "echo after a group rekey was not answered");
 
+    // The kill switch stops the radio without counting the network lost, refuses scans, and lets
+    // it rejoin once released.
+    auto kill = [&](bool on) {
+      auto request = simulator.setKillSwitchRequest();
+      request.setOn(on);
+      return request.send();
+    };
+    test.check((co_await kill(true)).ok(), "the kill switch could not be set");
+    test.check(co_await waitForStatus(radio,
+                                      [](auto status) {
+                                        return status.getRadioOff() &&
+                                               status.getState() == ::Wireless::State::JOINING &&
+                                               status.getFailure() == ::Wireless::Failure::NONE;
+                                      }),
+               "the kill switch did not turn the radio off");
+    auto killedScan = co_await radio.scanRequest().send();
+    test.check(!killedScan.ok() && killedScan.status() == SystemCallError::kNotReady,
+               "a radio its kill switch holds off scanned");
+    test.check((co_await kill(false)).ok(), "the kill switch could not be released");
+    test.check(co_await waitForStatus(radio,
+                                      [](auto status) {
+                                        return !status.getRadioOff() &&
+                                               status.getState() == ::Wireless::State::JOINED;
+                                      }),
+               "the radio did not rejoin once its kill switch was released");
+    if (test.expired) {
+      break;
+    }
+
     // The access point switched off: the station notices and goes back to looking for it.
     auto remove = simulator.removeAccessPointRequest();
     remove.setBssid(capnp::Data::Reader(bssid, sizeof(bssid)));
@@ -692,6 +721,11 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
     }
     return std::nullopt;
   };
+  auto setOff = [&](bool off) {
+    auto request = service.setOffRequest();
+    request.setOff(off);
+    return request.send();
+  };
   auto join = [&](const char *ssid, const char *passphrase, bool hidden) {
     auto request = service.joinRequest();
     request.setSsid(ssidOf(ssid));
@@ -761,6 +795,25 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
       return false;
     });
     test.check(leased, "the stored network gave no lease");
+
+    // Wi-Fi turned off leaves the network and refuses joins; turned on, the radio rejoins.
+    test.check((co_await setOff(true)).ok(), "Wi-Fi could not be turned off");
+    test.check(co_await waitForWireless(service,
+                                        [&](auto status) {
+                                          auto radio = radioOf(status, stationAddress);
+                                          return status.getOff() && radio &&
+                                                 radio->getState() == ::Wireless::State::IDLE;
+                                        }),
+               "turning Wi-Fi off did not leave the network");
+    auto offJoin = co_await join(kHomeSsid, kPassphrase, false);
+    test.check(!offJoin.ok() && offJoin.status() == SystemCallError::kNotReady,
+               "a join was accepted with Wi-Fi off");
+    test.check((co_await setOff(false)).ok(), "Wi-Fi could not be turned on");
+    test.check(co_await joinedThrough(kHomeSsid, first),
+               "turning Wi-Fi on did not rejoin the stored network");
+    if (test.expired) {
+      break;
+    }
 
     // A second access point of the network, heard weakly until the signals cross.
     test.check(co_await addAccessPoint(kHomeSsid, 40, pmk, true, -85, false, second),
@@ -875,7 +928,8 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
     test.check(paused.ok() && radio && radio->getPaused(), "leaving did not pause the radio");
   } while (false);
 
-  // Nothing remembered outlives the check.
+  // Nothing remembered outlives the check, and Wi-Fi is left on.
+  (void)co_await setOff(false);
   auto remaining = co_await service.statusRequest().send();
   if (remaining.ok()) {
     for (auto known : remaining.results().getKnown()) {

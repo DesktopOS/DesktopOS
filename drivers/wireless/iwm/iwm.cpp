@@ -9,6 +9,7 @@
 #include "../bsd/host.h"
 #include "../dma.h"
 #include "../radio.h"
+#include "killswitch.h"
 
 #include <algorithm>
 #include <array>
@@ -101,6 +102,8 @@ int readFirmware(const char *name, void **data, size_t *size) {
 // The interrupt is acknowledged before the handler runs. iwm masks the function's interrupts as it
 // starts and unmasks them as it finishes, so a message sent after that must count as a new one; an
 // acknowledgment after the handler could consume it, and nothing would ever unmask again.
+//
+// After each, the radio's kill switch is passed to the layer, since iwm reads it in its handler.
 class Interrupts {
 public:
   Interrupts(base::Interrupt interrupt, bsd_pci &pci)
@@ -109,6 +112,13 @@ public:
   void start(const std::string &name) {
     interrupt_.waitAsync(port_.handle(), kInterruptKey);
     std::thread([this, name] { run(name); }).detach();
+  }
+
+  // Once iwm has attached its interface. Holding the kernel lock.
+  void attached(::device *softc, ifnet *interface) {
+    softc_ = softc;
+    interface_ = interface;
+    bsd_wlan_set_killed(interface_, iwm_radio_killed(softc_));
   }
 
 private:
@@ -124,6 +134,9 @@ private:
       interrupt_.acknowledge();
       bsd_host_lock();
       bsd_pci_interrupt(&pci_);
+      if (interface_ != nullptr) {
+        bsd_wlan_set_killed(interface_, iwm_radio_killed(softc_));
+      }
       bsd_host_unlock();
     }
   }
@@ -131,6 +144,10 @@ private:
   base::Interrupt interrupt_;
   bsd_pci &pci_;
   base::Port port_;
+
+  // Set under the kernel lock, and read under it.
+  ::device *softc_ = nullptr;
+  ifnet *interface_ = nullptr;
 };
 
 // One function and what the layer and Radio hold of it. Never destroyed once its interrupt thread
@@ -280,6 +297,7 @@ public:
     }
     bsd_host_lock();
     bsd_wlan_set_signal_floor(interface, kSignalFloor);
+    kept->interrupts->attached(kept->softc, interface);
     bsd_host_unlock();
     auto &mac = kept->radio->address;
     if (std::all_of(std::begin(mac), std::end(mac), [](uint8_t byte) { return byte == 0; })) {

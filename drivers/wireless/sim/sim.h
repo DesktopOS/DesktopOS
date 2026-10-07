@@ -48,6 +48,10 @@ void sim_access_point_stop(struct ifnet *ifp);
 // Radios start at -50.
 void sim_set_signal(struct ifnet *one, struct ifnet *other, int16_t signal);
 
+// Sets the station's radio kill switch, as a laptop's hardware switch does, and reports it to the
+// layer: on stops the radio and keeps it from starting, and off starts it again if it was up.
+void sim_set_killed(struct ifnet *ifp, int killed);
+
 // Gives every station of an access point a new group key.
 void sim_rekey(struct ifnet *ifp);
 

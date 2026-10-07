@@ -49,7 +49,7 @@ int usage(int status) {
   fprintf(out, "       net time [sync]\n");
   fprintf(out, "       net connect HOST PORT\n");
   fprintf(out, "       net wifi [scan [NAME] | join NAME [PASSPHRASE] [--hidden] | leave |\n");
-  fprintf(out, "                 forget NAME]\n");
+  fprintf(out, "                 forget NAME | on | off]\n");
   fprintf(out, "  Without arguments, shows interfaces, addresses, routes and DNS servers.\n");
   fprintf(out, "  ping sends COUNT (default 4) echo requests to a host name or an IPv4 or IPv6\n");
   fprintf(out, "  address, one a second, and reports each reply's round trip.\n");
@@ -65,7 +65,8 @@ int usage(int status) {
   fprintf(out, "  network, open without a passphrase, and remembers it once joined; --hidden\n");
   fprintf(out,
           "  finds one that hides its name. leave leaves and joins nothing on its own until\n");
-  fprintf(out, "  the next join. forget forgets a known network.\n");
+  fprintf(out, "  the next join. forget forgets a known network. off turns Wi-Fi off until on,\n");
+  fprintf(out, "  across restarts, as a laptop's wireless key does.\n");
   return status;
 }
 
@@ -315,6 +316,9 @@ std::string channelText(::Wireless::Channel::Reader channel) {
 }
 
 void showWireless(::WirelessNetworks::StatusResults::Reader status) {
+  if (status.getOff()) {
+    printf("Wi-Fi is off.\n");
+  }
   if (status.getRadios().size() == 0) {
     printf("No radios.\n");
   }
@@ -330,7 +334,7 @@ void showWireless(::WirelessNetworks::StatusResults::Reader status) {
       continue;
     }
     if (radio.getRadioOff()) {
-      printf("  radio off\n");
+      printf("  off by its kill switch\n");
       continue;
     }
     switch (radio.getState()) {
@@ -387,10 +391,11 @@ base::Async<int> wifi(base::Executor &executor, std::vector<std::string> argumen
   transport.start();
 
   auto fail = [&](const char *what, SystemCallError status) {
-    auto reason = status == SystemCallError::kNotFound   ? "no radio"
-                  : status == SystemCallError::kNotReady ? "the radio is busy or left to others"
-                  : status == SystemCallError::kInvalid  ? "not a valid name or passphrase"
-                                                         : nullptr;
+    auto reason = status == SystemCallError::kNotFound ? "no radio"
+                  : status == SystemCallError::kNotReady
+                      ? "Wi-Fi is off, or the radio is off, busy or left to others"
+                  : status == SystemCallError::kInvalid ? "not a valid name or passphrase"
+                                                        : nullptr;
     if (reason) {
       fprintf(stderr, "net: %s: %s.\n", what, reason);
     } else {
@@ -459,6 +464,13 @@ base::Async<int> wifi(base::Executor &executor, std::vector<std::string> argumen
     auto answered = co_await wireless.leaveRequest().send();
     if (!answered.ok()) {
       status = fail("leave", answered.status());
+    }
+  } else if ((command == "on" || command == "off") && arguments.size() == 1) {
+    auto request = wireless.setOffRequest();
+    request.setOff(command == "off");
+    auto answered = co_await request.send();
+    if (!answered.ok()) {
+      status = fail(command.c_str(), answered.status());
     }
   } else if (command == "forget" && arguments.size() == 2) {
     auto request = wireless.forgetRequest();

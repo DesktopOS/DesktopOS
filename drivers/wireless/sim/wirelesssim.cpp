@@ -240,6 +240,7 @@ public:
   base::rpc::Handled removeAccessPoint(RemoveAccessPointContext context) override;
   base::rpc::Handled setSignal(SetSignalContext context) override;
   base::rpc::Handled rekey(RekeyContext context) override;
+  base::rpc::Handled setKillSwitch(SetKillSwitchContext context) override;
 
 private:
   Simulator &simulator_;
@@ -393,6 +394,16 @@ public:
     return SystemCallError::kSuccess;
   }
 
+  // Stopping and starting the station can sleep, so it runs on the layer's control thread.
+  base::Async<SystemCallError> setKillSwitch(bool on) {
+    if (!station_) {
+      co_return SystemCallError::kNotReady;
+    }
+    auto *interface = station_->interface();
+    co_await wireless::LayerCall(executor_, [interface, on] { sim_set_killed(interface, on); });
+    co_return SystemCallError::kSuccess;
+  }
+
   base::Executor &executor() { return executor_; }
 
 private:
@@ -500,6 +511,15 @@ base::rpc::Handled Control::setSignal(SetSignalContext context) {
 
 base::rpc::Handled Control::rekey(RekeyContext context) {
   auto status = simulator_.rekey(context.params().getBssid());
+  if (status != SystemCallError::kSuccess) {
+    context.fail(status);
+    co_return;
+  }
+  context.reply();
+}
+
+base::rpc::Handled Control::setKillSwitch(SetKillSwitchContext context) {
+  auto status = co_await simulator_.setKillSwitch(context.params().getOn());
   if (status != SystemCallError::kSuccess) {
     context.fail(status);
     co_return;

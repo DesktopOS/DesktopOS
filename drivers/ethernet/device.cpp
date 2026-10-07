@@ -400,6 +400,14 @@ public:
     co_return;
   }
 
+  base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
+    if (device_.dead_ || !co_await device_.prepareToStop()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+  }
+
 private:
   struct Caller {
     explicit Caller(Device &device) : service(device) {}

@@ -1,7 +1,8 @@
 @0xca743d114fdd8043;
 
 # The simulated radio's own controls, which a test uses to arrange the air around the station:
-# access points to add and remove, how strongly each is heard, and when to change group keys. Served
+# access points to add and remove, how strongly each is heard, when to change group keys, and the
+# station's kill switch. Served
 # on the name wirelesssim by the WirelessSim driver, which exists only in test builds. See
 # drivers/wireless.md, Testing under QEMU.
 
@@ -25,4 +26,8 @@ interface WirelessSim {
 
   # Gives the access point's stations a new group key.
   rekey @3 (bssid :Data) -> ();
+
+  # Sets the station's radio kill switch, as a laptop's hardware switch: on stops the radio and
+  # keeps it from starting, and off lets it start again, rejoining what it was asked to join.
+  setKillSwitch @4 (on :Bool) -> ();
 }

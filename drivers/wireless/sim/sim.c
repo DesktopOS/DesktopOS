@@ -62,6 +62,9 @@ struct sim_radio {
 
   /* A station's last beacon from its access point, in uptime nanoseconds. */
   uint64_t last_beacon;
+
+  /* The kill switch holds the radio off: it does not start, as iwm's does not. */
+  int killed;
 };
 
 struct sim_frame {
@@ -354,7 +357,9 @@ static int sim_ioctl(struct ifnet *ifp, u_long command, caddr_t data) {
     /* FALLTHROUGH */
   case SIOCSIFFLAGS:
     if (ifp->if_flags & IFF_UP) {
-      if (!(ifp->if_flags & IFF_RUNNING)) {
+      if (((struct sim_radio *)ifp->if_softc)->killed) {
+        error = EPERM;
+      } else if (!(ifp->if_flags & IFF_RUNNING)) {
         sim_init(ifp);
       }
     } else if (ifp->if_flags & IFF_RUNNING) {
@@ -517,6 +522,17 @@ void sim_set_signal(struct ifnet *one, struct ifnet *other, int16_t signal) {
   struct sim_radio *b = other->if_softc;
   sim_signals[a->index][b->index] = signal;
   sim_signals[b->index][a->index] = signal;
+}
+
+void sim_set_killed(struct ifnet *ifp, int killed) {
+  struct sim_radio *r = ifp->if_softc;
+  r->killed = killed != 0;
+  bsd_wlan_set_killed(ifp, r->killed);
+  if (r->killed && (ifp->if_flags & IFF_RUNNING)) {
+    sim_stop(ifp);
+  } else if (!r->killed && (ifp->if_flags & (IFF_UP | IFF_RUNNING)) == IFF_UP) {
+    sim_init(ifp);
+  }
 }
 
 void sim_rekey(struct ifnet *ifp) {

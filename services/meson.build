@@ -275,6 +275,7 @@ if host_machine.cpu_family() == 'x86_64'
       'acpi/worker.cpp',
       'acpi/ec.cpp',
       'acpi/processor.cpp',
+      'acpi/wirelessbutton.cpp',
     ),
   }
   program_upstream_sources += {'Acpi': acpica_sources}
@@ -590,12 +591,17 @@ program_sources += {'Wireless': files('wireless/wireless.cpp', 'wireless/policy.
 # libcrypto for PBKDF2, which turns a passphrase into the key a radio joins with.
 program_libraries += {'Wireless': ['settings', 'libcrypto']}
 program_extra_flags += {'Wireless': openssl_include}
+# acpi, with the power and gpio schemas it imports, for firmware/0, which reports some laptops'
+# wireless key.
 program_schemas += {
   'Wireless': [
     'wirelessnetworks',
     'wireless',
     'ethernet',
     'device',
+    'acpi',
+    'gpio',
+    'power',
     'service_registry',
     'logger',
   ],

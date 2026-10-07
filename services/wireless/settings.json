@@ -5,6 +5,12 @@
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "off": {
+      "type": "boolean",
+      "title": "Wi-Fi off",
+      "description": "Whether every radio the wireless service manages is off: it joins nothing, and scans nothing, until this is turned back. A laptop's wireless key changes it.",
+      "default": false
+    },
     "networks": {
       "type": "array",
       "title": "Known networks",

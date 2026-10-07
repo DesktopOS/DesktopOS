@@ -7,6 +7,8 @@
  **********************************************************/
 #include "policy.h"
 
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
 #include <algorithm>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -40,8 +42,8 @@
 
 // Which network each radio joins, and keeping it joined: the policy over the radios' Wireless
 // interfaces. Radios are found by following the ethernet class for devices whose medium is
-// wireless; known networks are the system.wireless settings. See drivers/wireless.md, The wireless
-// service.
+// wireless; known networks, and whether Wi-Fi is off, are the system.wireless settings. See
+// drivers/wireless.md, The wireless service.
 namespace desktop::wireless_service {
 namespace {
 constexpr uint64_t kSecond = 1'000'000;
@@ -218,6 +220,24 @@ public:
     return known;
   }
 
+  // Whether Wi-Fi is turned off.
+  bool off() const {
+    const auto *off = store_ ? store_->get("off") : nullptr;
+    return off && off->isBoolean() && off->asBoolean();
+  }
+
+  bool setOff(bool off) {
+    if (!store_) {
+      return false;
+    }
+    settings::Diagnostic error;
+    if (!store_->set("off", settings::Value(off), error) || !store_->save(error)) {
+      base::logWarning("Whether Wi-Fi is off could not be saved: %s.", error.format().c_str());
+      return false;
+    }
+    return true;
+  }
+
   bool managed(const uint8_t *address) const {
     const auto *enabled =
         store_ ? store_->get("radios." + addressText(address) + ".enabled") : nullptr;
@@ -310,10 +330,12 @@ public:
   bool paused() const { return paused_; }
   const RadioStatus &status() const { return status_; }
 
-  // The settings changed: whether the radio is managed, and the networks it may join.
+  // The settings changed: whether the radio is managed, the networks it may join, and whether
+  // Wi-Fi is off, which leaves any network.
   void settingsChanged();
 
-  // Callers' commands. Each fails with kNotReady while the settings leave the radio to others.
+  // Callers' commands. Each fails with kNotReady while the settings leave the radio to others, and
+  // joining also while Wi-Fi is off or the radio's kill switch holds it off.
   struct Joined {
     SystemCallError status = SystemCallError::kSuccess;
     ::Wireless::Failure failure = ::Wireless::Failure::NONE;
@@ -346,10 +368,12 @@ public:
 private:
   base::Task follow();
   base::Task policy();
+  base::Task turnOff();
+  void keepOff();
   base::Async<uint64_t> decide(uint64_t &retry);
   base::Async<bool> join(const KnownNetwork &network);
   void wake();
-  bool acting() const { return ready_ && managed_ && !paused_ && !commanding_ && !ended_; }
+  bool acting() const;
 
   Manager &manager_;
   std::string name_;
@@ -366,6 +390,7 @@ private:
   bool managed_ = true;
   bool paused_ = false;
   bool commanding_ = false;
+  bool leaving_ = false;
   unsigned running_ = 0;
 
   RadioStatus status_;
@@ -387,10 +412,39 @@ class Manager {
 public:
   explicit Manager(base::Executor &executor)
       : executor_(executor), settings_(executor, [this] { settingsChanged(); }),
-        changes_(executor) {}
+        changes_(executor) {
+    off_ = settings_.off();
+    if (off_) {
+      base::logInfo("Wi-Fi is off.");
+    }
+  }
 
   base::Executor &executor() { return executor_; }
   Settings &settings() { return settings_; }
+
+  // Whether Wi-Fi is off, as the settings last said.
+  bool off() const { return off_; }
+
+  // Turns Wi-Fi off or on, through the settings.
+  bool setOff(bool off) {
+    if (!settings_.setOff(off)) {
+      return false;
+    }
+    settingsChanged();
+    return true;
+  }
+
+  void settingsChanged() {
+    auto off = settings_.off();
+    if (off != off_) {
+      off_ = off;
+      base::logInfo("Wi-Fi is %s.", off ? "off" : "on");
+    }
+    for (auto &station : stations_) {
+      station->settingsChanged();
+    }
+    changed();
+  }
 
   uint64_t generation() const { return generation_; }
   base::Waiters &changes() { return changes_; }
@@ -484,16 +538,54 @@ public:
     }
   }
 
-private:
-  void settingsChanged() {
-    for (auto &station : stations_) {
-      station->settingsChanged();
+  // Follows the firmware for a laptop's wireless key, which turns Wi-Fi off and on. A machine
+  // without a firmware device, such as the aarch64 virt board, has no key, and this stops quietly.
+  base::Task followFirmware() {
+    auto opened = co_await base::openService(executor_, "devices");
+    if (!opened.ok()) {
+      co_return;
     }
-    changed();
+    base::Channel registryChannel{base::ChannelRef(opened.handles.service)};
+    base::rpc::Client registryTransport(executor_, registryChannel.handle(),
+                                        rpc::DeviceRegistry::kInterfaceId);
+    rpc::DeviceRegistry::Client registry(registryTransport);
+    registryTransport.start();
+    auto open = registry.openRequest();
+    open.setName("firmware/0");
+    auto device = co_await open.send();
+    registryTransport.stop();
+    if (!device.ok()) {
+      co_return;
+    }
+
+    base::Channel channel{base::ChannelRef(device.handles.device)};
+    base::rpc::Client transport(executor_, channel.handle(), rpc::Acpi::kInterfaceId);
+    rpc::Acpi::Client firmware(transport);
+    transport.start();
+    uint64_t seen = 0;
+    for (auto first = true;; first = false) {
+      auto request = firmware.watchRequest();
+      request.setSeen(seen);
+      auto answered = co_await request.send();
+      if (!answered.ok()) {
+        base::logWarning("Watching the firmware stopped with %ld.",
+                         static_cast<long>(answered.status()));
+        co_return;
+      }
+      seen = answered.results().getCount();
+      // The first answer comes at once with the last event before this started, which is not a
+      // press to act on now.
+      if (!first && answered.results().getEvent() == ::Event::WIRELESS_BUTTON) {
+        base::logInfo("The wireless key turns Wi-Fi %s.", off_ ? "on" : "off");
+        (void)setOff(!off_);
+      }
+    }
   }
 
+private:
   base::Executor &executor_;
   Settings settings_;
+  bool off_ = false;
   uint64_t generation_ = 1;
   base::Waiters changes_;
   std::vector<std::unique_ptr<Station>> stations_;
@@ -564,6 +656,34 @@ base::Task Station::run() {
 
   manager_.executor().spawn(follow());
   manager_.executor().spawn(policy());
+  keepOff();
+}
+
+bool Station::acting() const {
+  return ready_ && managed_ && !paused_ && !commanding_ && !ended_ && !manager_.off() &&
+         !status_.radioOff;
+}
+
+// While Wi-Fi is off, a radio the service manages joins nothing: one that is joined or joining
+// leaves, which also takes it down.
+void Station::keepOff() {
+  if (manager_.off() && ready_ && managed_ && !ended_ && !leaving_ && !commanding_ &&
+      status_.state != ::Wireless::State::IDLE) {
+    manager_.executor().spawn(turnOff());
+  }
+}
+
+base::Task Station::turnOff() {
+  Running running(running_);
+  leaving_ = true;
+  target_.clear();
+  auto left = co_await wireless_->leaveRequest().send();
+  if (!left.ok() && !ended_) {
+    base::logWarning("%s could not leave its network (%ld).", name_.c_str(),
+                     static_cast<long>(left.status()));
+  }
+  leaving_ = false;
+  wake();
 }
 
 base::Async<bool> Station::measure() {
@@ -597,6 +717,7 @@ base::Task Station::follow() {
     status_ = RadioStatus::of(response.results());
     statusChanged_.notify();
     manager_.changed();
+    keepOff();
     wake();
   }
 }
@@ -612,6 +733,7 @@ void Station::settingsChanged() {
                   managed ? "managed again" : "left to other programs by the wireless settings");
   }
   avoided_.clear();
+  keepOff();
   wake();
 }
 
@@ -769,7 +891,7 @@ base::Async<Station::Scanned> Station::listen(const Ssid &probe) {
 base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
   Running running(running_);
   Joined joined;
-  if (!managed_) {
+  if (!managed_ || manager_.off() || status_.radioOff) {
     joined.status = SystemCallError::kNotReady;
     co_return joined;
   }
@@ -914,6 +1036,7 @@ public:
 
     auto results = context.results();
     results.setGeneration(manager_.generation());
+    results.setOff(manager_.off());
     auto radios = manager_.radios();
     auto list = results.initRadios(static_cast<unsigned>(radios.size()));
     for (unsigned index = 0; index < list.size(); ++index) {
@@ -975,7 +1098,7 @@ public:
       co_return;
     }
 
-    if (!station->managed()) {
+    if (!station->managed() || manager_.off()) {
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
@@ -1103,6 +1226,15 @@ public:
     context.reply();
   }
 
+  base::rpc::Handled setOff(SetOffContext context) override {
+    Active call(*this);
+    if (!manager_.setOff(context.params().getOff())) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+  }
+
   static void disconnected(void *state) {
     auto &service = *static_cast<NetworksService *>(state);
     service.ended = true;
@@ -1194,6 +1326,7 @@ int main(int, char *[], char *[]) {
     rpc::Provider::Server server(executor, provider, provided);
     server.start();
     executor.spawn(manager.follow());
+    executor.spawn(manager.followFirmware());
     executor.run();
   } catch (const std::exception &thrown) {
     base::logError("The wireless service stopped: %s.", thrown.what());

@@ -123,6 +123,11 @@ void watchBrightnessKeys(void (*pressed)(bool up));
 // search, so call before startEventDelivery. The callback runs on a worker thread.
 void watchLid(void (*changed)());
 
+// Watches every wireless button: a device, such as HP's HPQ6001, that notifies 0x80 when the key
+// that turns the radios off and on is pressed. `pressed` runs on a worker thread. Finding them runs
+// AML, so call before startEventDelivery.
+void watchWirelessButton(void (*pressed)());
+
 // Reads _LID on the command thread. False with no lid or an unreadable state; open then means
 // nothing, and callers retain their previous state.
 bool readLid(bool &open);
