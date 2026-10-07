@@ -430,6 +430,12 @@ test(
 )
 
 test(
+  'install publishing',
+  libc_python,
+  args: files('tools/publish_test.py'),
+)
+
+test(
   'volume image writer',
   libc_python,
   args: files('tools/mkfatimage_test.py'),
@@ -1583,6 +1589,7 @@ settings_schemas = {
   'system.appearance': files('library/ui/appearance.json')[0],
   'system.audio': files('services/audio/volume.json')[0],
   'system.display': files('services/compositor/display.json')[0],
+  'system.install': files('apps/install/settings.json')[0],
   'system.mouse': files('services/compositor/mouse.json')[0],
   'system.network': files('services/network/settings.json')[0],
   'system.touchpad': files('services/compositor/touchpad.json')[0],
@@ -2155,15 +2162,16 @@ if machine == 'pc'
   alias_target('ramdisk', ram_disk_boot_disk)
 
   # What a network boot serves: the loader, and everything it reads, by the leaf names it asks a TFTP
-  # server for. tools/netboot.py serves the directory to a physical PC, and tools/run.py --network
-  # to QEMU's own TFTP server. Not built by default; `ninja netboot` refreshes it. The stamp stands
+  # server for, and Install.txt, the manifest sysinstall --from reads. tools/netboot.py serves the
+  # directory to a physical PC, tools/run.py --network to QEMU's own TFTP server, and
+  # tools/publish.py over HTTP. Not built by default; `ninja netboot` refreshes it. The stamp stands
   # for the directory, which a target cannot name as its output.
   netboot_tool = find_program(meson.project_source_root() / 'tools' / 'netboot.py')
   netboot_directory = meson.current_build_dir() / 'Netboot'
   netboot_stamp = custom_target(
     'Netboot.stamp',
     output: 'Netboot.stamp',
-    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files + [boot_partition_ram_disk],
+    input: [efi_loader, kernel_image, boot_archive] + ram_disk_files + [boot_partition_ram_disk, desktop_seal],
     command: [
       netboot_tool,
       'stage',
@@ -2171,6 +2179,8 @@ if machine == 'pc'
       netboot_directory,
       '--stamp',
       '@OUTPUT@',
+      '--seal',
+      '@INPUT6@',
       'BOOTX64.EFI=@INPUT0@',
       'Kernel=@INPUT1@',
       'Boot.img=@INPUT2@',

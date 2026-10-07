@@ -611,11 +611,15 @@ def start_ntp_server(refuse: bool = False) -> int:
 # The SSH fixture's keys, by name, which FixtureHandler serves under /ssh/. Set by start_ssh_server.
 ssh_fixture_keys: dict[str, bytes] = {}
 
+# The build's Netboot directory, which FixtureHandler serves under /install/ for --install's sysinstall --from checks.
+install_fixture: str | None = None
+
 
 class FixtureHandler(http.server.BaseHTTPRequestHandler):
     """The pages the suite's HTTP and HTTPS fixtures serve: /hello, /bytes/N (N bytes of a repeating pattern),
-    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), POST /echo, and /ssh/client and
-    /ssh/host.pub, the SSH fixture's keys."""
+    /redirect (to /hello), /gzip (/hello compressed, with Content-Encoding), POST /echo, /ssh/client and
+    /ssh/host.pub, the SSH fixture's keys, and for --install, /install/, the build as tools/publish.py serves it, and
+    /install/broken/, the same with a manifest naming a kernel that is not the one served."""
 
     protocol_version = "HTTP/1.1"
 
@@ -641,10 +645,24 @@ class FixtureHandler(http.server.BaseHTTPRequestHandler):
             self.reply(200, gzip.compress(hello, mtime=0), {"Content-Encoding": "gzip"})
         elif self.path.startswith("/ssh/") and self.path[5:] in ssh_fixture_keys:
             self.reply(200, ssh_fixture_keys[self.path[5:]])
+        elif install_fixture and self.path.startswith("/install/"):
+            self.install(self.path[len("/install/") :])
         else:
             self.reply(404, b"not found\n")
 
     do_HEAD = do_GET
+
+    def install(self, path: str) -> None:
+        broken, _, name = path.rpartition("/")
+        served = {netboot.MANIFEST} | {file for _, file in netboot.INSTALL_FILES}
+        if broken not in ("", "broken") or name not in served:
+            self.reply(404, b"not found\n")
+            return
+        with open(os.path.join(install_fixture, name), "rb") as reading:
+            contents = reading.read()
+        if broken and name == netboot.MANIFEST:
+            contents = re.sub(rb"^(kernel \d+ )\w+", rb"\g<1>" + b"0" * 64, contents, flags=re.MULTILINE)
+        self.reply(200, contents)
 
     def do_POST(self) -> None:
         body = self.rfile.read(int(self.headers.get("Content-Length", "0")))
@@ -1250,6 +1268,8 @@ def main() -> int:
                 if replacement:
                     command[index] = replacement + separator + properties
     if arguments.install:
+        global install_fixture
+        install_fixture = os.path.join(directory, "Netboot")
         install_disk = make_install_disk(directory)
         command = command[: command.index("-m")] + install_drive(install_disk, False) + command[command.index("-m") :]
 

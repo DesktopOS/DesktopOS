@@ -19817,6 +19817,54 @@ static desktop::base::Task installedCaller(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// The end of the second boot of tools/run.py --install installs the same build again, fetched from
+// tools/run.py's HTTP fixture as tools/publish.py serves it. A manifest naming a file that is not
+// the one served is refused before anything is written, the build the disk already boots is
+// recognized, and --reinstall writes it into the other slot, whose seal the file system verifies
+// before the EFI system partition changes.
+static int installFetchedSystem() {
+  int failures = 0;
+  long code = 0;
+  constexpr const char *kProgram = "/Desktop/Apps/sysinstall";
+  auto port = desktop::base::commandLineOption("nethttp");
+  if (!port) {
+    desktop::base::logError(
+        "installtest=boot needs the HTTP fixture tools/run.py names as nethttp.");
+    return 1;
+  }
+  auto source = "http://10.0.2.2:" + *port + "/install/";
+
+  auto expect = [&](const char *name, const std::string &output, bool succeeds,
+                    const char *saying) {
+    logOutput(name, output);
+    if (((code == 0) != succeeds) || (output.find(saying) == std::string::npos)) {
+      desktop::base::logError("%s exited with %ld, and was expected to say \"%s\".", name, code,
+                              saying);
+      ++failures;
+    }
+  };
+
+  expect("sysinstall --from broken",
+         runToybox({kProgram, "--from", source + "broken/", "--dry-run"}, code, failures), false,
+         "is not the file the manifest names");
+  expect("sysinstall --from", runToybox({kProgram, "--from", source}, code, failures), true,
+         "is already installed");
+  expect("sysinstall --update --reinstall",
+         runToybox({kProgram, "--update", "--reinstall"}, code, failures), true,
+         "matches its seal");
+  expect("sysinstall --update", runToybox({kProgram, "--update"}, code, failures), true,
+         "is already installed");
+
+  // The data volume persists between runs, and so would the source.
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::open({}, "system.install", error);
+  if (!store || !store->reset("source", error) || !store->save(error)) {
+    desktop::base::logError("system.install.source could not be reset: %s", error.format().c_str());
+    ++failures;
+  }
+  return failures;
+}
+
 static int useInstalledSystem() {
   desktop::base::Channel volumesChannel;
   desktop::base::Channel vfsChannel;
@@ -21157,6 +21205,13 @@ int main(int argc, char *argv[], char *[]) {
 
   if (auto result = runTest("offersVolatileMemory", offersVolatileMemory)) {
     return result;
+  }
+
+  // Late, since it leaves a second copy of the system volume mounted.
+  if (bootOption("installtest", "") == "boot") {
+    if (auto result = runTest("installFetchedSystem", installFetchedSystem)) {
+      return result;
+    }
   }
 
   // Last, since these drop the file cache and end a process, and nothing after them should have to

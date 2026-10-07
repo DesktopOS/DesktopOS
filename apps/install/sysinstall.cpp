@@ -21,15 +21,20 @@
 #include <cerrno>
 #include <cstdio>
 #include <cstring>
+#include <ctime>
+#include <curl/curl.h>
 #include <desktop/boot_archive.h>
+#include <dirent.h>
 #include <fcntl.h>
 #include <filesystem>
 #include <fstream>
 #include <iterator>
 #include <memory>
+#include <openssl/evp.h>
 #include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <settings/registry.h>
 #include <string>
 #include <string_view>
 #include <unistd.h>
@@ -39,14 +44,16 @@
 #include <volume.capnp.h>
 #include <volume.rpc.h>
 
-// Copies the running build onto a disk it can boot from: the system volume into a system slot, and
-// the loader, kernel, boot archive and command line into \EFI\DesktopOS\ on the same disk's EFI
-// system partition. Meant to be run from a network boot, whose boot partition is a RAM disk, so the
-// files the machine booted from can be copied; see kernel/disk-boot-proposal.md.
+// Copies a build onto a disk it can boot from: the system volume into a system slot, and the
+// loader, kernel, boot archive and command line into \EFI\DesktopOS\ on the same disk's EFI system
+// partition. The build is the running one, whose boot files a network boot's boot partition holds,
+// or one fetched from the manifest --from names, which tools/publish.py serves; see
+// kernel/boot.md#installing-to-a-disk.
 //
 // A system slot is a GPT partition named "Desktop System". With two, the slot written is the one
-// the installed boot archive does not name, and the EFI system partition is changed last, so a
-// failed install leaves the installed build bootable.
+// the installed boot archive does not name, and the EFI system partition is changed last, once the
+// file system has verified the written slot's seal, so a failed install leaves the installed build
+// bootable.
 namespace {
 
 namespace fs = std::filesystem;
@@ -61,19 +68,51 @@ constexpr const char *kSealPath = "/Desktop/System/System.seal";
 constexpr const char *kRemovableDirectory = "EFI/BOOT";
 constexpr const char *kInstallDirectory = "EFI/DesktopOS";
 
-// The files copied from the boot partition. The command line is written, not copied.
+// The files copied from the boot partition, and the role a manifest names each by. The command line
+// is written, not copied.
 constexpr const char *kBootFiles[] = {"BOOTX64.EFI", "Kernel", "Boot.img"};
+constexpr const char *kBootRoles[] = {"loader", "kernel", "archive"};
+constexpr size_t kArchive = 2;
 constexpr const char *kCommandLineFile = "CommandLine.txt";
+
+// A fetched build: the manifest at the source, and the role of the system volume's RAM disk file in
+// it. tools/netboot.py writes the manifest; kernel/boot.md#installing-over-the-network describes
+// it.
+constexpr const char *kManifest = "Install.txt";
+constexpr const char *kSystemRole = "system";
+
+// The RAM disk file's trailer, as tools/mkramdisk.py writes it: this, then the image's full size.
+constexpr char kRamDiskMagic[8] = {'D', 'T', 'O', 'P', 'R', 'A', 'M', 'D'};
+constexpr size_t kRamDiskTrailer = 16;
+
+// The superblock fields an install reads, at their offsets in block 0 of a desktopfs volume. See
+// services/desktopfs/desktopfs.h and SUPERBLOCK in tools/desktopfs.py.
+constexpr char kDesktopFsMagic[8] = {'D', 'T', 'O', 'P', 'F', 'S', '\0', '\0'};
+constexpr size_t kSuperBlockSize = 12;
+constexpr size_t kSuperBlockCount = 16;
+constexpr size_t kSuperDigest = 120;
+constexpr size_t kDigestSize = 32;
+
+// Where an install remembers its source, for --update.
+constexpr const char *kSettingsDomain = "system.install";
+constexpr const char *kSourceKey = "source";
 
 // How much of the system volume is moved at once. A multiple of every block size a disk reports.
 constexpr size_t kChunk = 1024 * 1024;
+
+// How long to wait for the VFS to mount the slot just written, once the claim on it is closed.
+constexpr unsigned kMountAttempts = 300;
+constexpr long kMountPause = 100 * 1000 * 1000;
 
 struct Options {
   bool list = false;
   bool dryRun = false;
   bool removable = false;
   bool force = false;
+  bool update = false;
+  bool reinstall = false;
   std::string slot;
+  std::string from;
   std::optional<std::string> commandLine;
 };
 
@@ -110,7 +149,12 @@ struct Plan {
   std::string runningSeal;
   const Mount *system = nullptr;
   const Mount *user = nullptr;
+
+  // The seal and size of the system volume being installed: the running one's, or the fetched
+  // one's.
+  std::string seal;
   uint64_t systemBytes = 0;
+  bool fetched = false;
 
   // The directory holding this build's boot files, such as /Volumes/BOOT/EFI/BOOT.
   std::string bootFiles;
@@ -118,6 +162,9 @@ struct Plan {
   const Partition *slot = nullptr;
   const Partition *esp = nullptr;
   std::string installedSeal;
+
+  // Whether the slot chosen holds the only copy of the installed build's system volume.
+  bool lastCopy = false;
 };
 
 std::string lower(std::string text) {
@@ -140,13 +187,8 @@ bool readWhole(const std::string &path, std::vector<uint8_t> &into) {
   return !file.bad();
 }
 
-// The seal a boot archive file names for its system volume, or empty if it is not one.
-std::string archiveSeal(const std::string &path) {
-  std::vector<uint8_t> contents;
-  if (!readWhole(path, contents)) {
-    return {};
-  }
-
+// The seal a boot archive names for its system volume, or empty if it is not one.
+std::string archiveSeal(const std::vector<uint8_t> &contents) {
   desktop::BootArchive archive(contents.data(), contents.size());
   desktop::BootArchive::File seal;
   if (!archive || !archive.find(kSealPath, seal)) {
@@ -158,6 +200,38 @@ std::string archiveSeal(const std::string &path) {
     text.pop_back();
   }
   return lower(text);
+}
+
+std::string archiveSeal(const std::string &path) {
+  std::vector<uint8_t> contents;
+  return readWhole(path, contents) ? archiveSeal(contents) : std::string();
+}
+
+std::string hex(const uint8_t *bytes, size_t size) {
+  static constexpr char kDigits[] = "0123456789abcdef";
+  std::string text;
+  for (size_t index = 0; index < size; ++index) {
+    text += kDigits[bytes[index] >> 4];
+    text += kDigits[bytes[index] & 0xf];
+  }
+  return text;
+}
+
+std::string sha256(const std::vector<uint8_t> &contents) {
+  uint8_t digest[EVP_MAX_MD_SIZE];
+  unsigned size = 0;
+  if (!EVP_Digest(contents.data(), contents.size(), digest, &size, EVP_sha256(), nullptr)) {
+    return {};
+  }
+  return hex(digest, size);
+}
+
+template <typename Integer> Integer readLittle(const std::vector<uint8_t> &bytes, size_t at) {
+  Integer value = 0;
+  for (size_t index = 0; index < sizeof(Integer); ++index) {
+    value |= static_cast<Integer>(bytes[at + index]) << (8 * index);
+  }
+  return value;
 }
 
 const char *mediumName(::Medium medium) {
@@ -191,6 +265,275 @@ std::string shortSeal(const std::string &seal) { return seal.substr(0, 12); }
 
 // The FAT service names its format by width, as FAT32 is.
 bool isFat(const Mount &mount) { return lower(mount.format).starts_with("fat"); }
+
+// One file a manifest names.
+struct Listed {
+  uint64_t size = 0;
+  std::string digest;
+  std::string path;
+};
+
+// A build fetched from a source: what its manifest says, and what was fetched.
+struct Fetched {
+  std::string seal;
+  Listed boot[std::size(kBootFiles)];
+  Listed system;
+
+  std::vector<std::vector<uint8_t>> files{std::size(kBootFiles)};
+
+  // The system volume's RAM disk file without its trailer, which is a disk image with its trailing
+  // zeros removed, and where in that image the system volume is.
+  std::vector<uint8_t> image;
+  uint64_t volumeOffset = 0;
+  uint64_t volumeBytes = 0;
+
+  // What the image holds at a byte offset, the removed zeros included.
+  uint8_t at(uint64_t offset) const { return offset < image.size() ? image[offset] : 0; }
+};
+
+bool isUrl(const std::string &source) { return source.find("://") != std::string::npos; }
+
+// A file a manifest names, relative to the directory the manifest is in.
+std::string locate(const std::string &source, const std::string &path) {
+  return source + (source.ends_with("/") ? "" : "/") + path;
+}
+
+struct Progress {
+  const char *name;
+  unsigned reported = 0;
+};
+
+int reportProgress(void *context, curl_off_t total, curl_off_t now, curl_off_t, curl_off_t) {
+  auto &progress = *static_cast<Progress *>(context);
+  if (total > 0) {
+    auto percent = static_cast<unsigned>(now * 100 / total);
+    if (percent >= progress.reported + 10) {
+      progress.reported = percent - percent % 10;
+      printf("  %s: fetched %u%%\n", progress.name, progress.reported);
+      fflush(stdout);
+    }
+  }
+  return 0;
+}
+
+size_t collect(char *data, size_t size, size_t count, void *context) {
+  auto &into = *static_cast<std::vector<uint8_t> *>(context);
+  into.insert(into.end(), data, data + size * count);
+  return size * count;
+}
+
+// Reads a whole file from a URL or a path. `expected`, when not zero, is the size the manifest
+// gives, which only reserves room: what was fetched is checked against the manifest afterwards.
+// Progress is reported for files large enough to take a while.
+bool fetch(const std::string &location, uint64_t expected, std::vector<uint8_t> &into) {
+  into.clear();
+  if (!isUrl(location)) {
+    if (!readWhole(location, into)) {
+      fprintf(stderr, "sysinstall: reading %s failed: %s.\n", location.c_str(), strerror(errno));
+      return false;
+    }
+    return true;
+  }
+
+  auto *curl = curl_easy_init();
+  if (!curl) {
+    fprintf(stderr, "sysinstall: could not start libcurl.\n");
+    return false;
+  }
+  into.reserve(expected);
+
+  auto leaf = location.substr(location.find_last_of('/') + 1);
+  Progress progress{leaf.c_str()};
+  char problem[CURL_ERROR_SIZE] = {};
+  curl_easy_setopt(curl, CURLOPT_URL, location.c_str());
+  curl_easy_setopt(curl, CURLOPT_ERRORBUFFER, problem);
+  curl_easy_setopt(curl, CURLOPT_FAILONERROR, 1L);
+  curl_easy_setopt(curl, CURLOPT_FOLLOWLOCATION, 1L);
+  curl_easy_setopt(curl, CURLOPT_CONNECTTIMEOUT, 15L);
+  // Gives up on a transfer that stalls, rather than on one that is merely long.
+  curl_easy_setopt(curl, CURLOPT_LOW_SPEED_LIMIT, 1024L);
+  curl_easy_setopt(curl, CURLOPT_LOW_SPEED_TIME, 30L);
+  curl_easy_setopt(curl, CURLOPT_WRITEFUNCTION, collect);
+  curl_easy_setopt(curl, CURLOPT_WRITEDATA, &into);
+  if (expected >= kChunk * 4) {
+    curl_easy_setopt(curl, CURLOPT_XFERINFOFUNCTION, reportProgress);
+    curl_easy_setopt(curl, CURLOPT_XFERINFODATA, &progress);
+    curl_easy_setopt(curl, CURLOPT_NOPROGRESS, 0L);
+  }
+
+  auto result = curl_easy_perform(curl);
+  curl_easy_cleanup(curl);
+  if (result != CURLE_OK) {
+    fprintf(stderr, "sysinstall: fetching %s failed: %s.\n", location.c_str(),
+            problem[0] ? problem : curl_easy_strerror(result));
+    return false;
+  }
+  return true;
+}
+
+// Reads the manifest at a source: the seal, and every file by role.
+bool readManifest(const std::string &source, Fetched &build) {
+  std::vector<uint8_t> contents;
+  auto location = locate(source, kManifest);
+  if (!fetch(location, 0, contents)) {
+    return false;
+  }
+
+  bool found[std::size(kBootFiles)] = {};
+  bool foundSystem = false;
+  std::string text(contents.begin(), contents.end());
+  size_t at = 0;
+  while (at < text.size()) {
+    auto end = text.find('\n', at);
+    if (end == std::string::npos) {
+      end = text.size();
+    }
+    std::string line = text.substr(at, end - at);
+    at = end + 1;
+
+    char role[16];
+    char digest[65];
+    char path[256];
+    unsigned long long size = 0;
+    if (line.empty() || line.starts_with("#")) {
+      continue;
+    }
+    if (sscanf(line.c_str(), "seal %64s", digest) == 1) {
+      build.seal = lower(digest);
+      continue;
+    }
+
+    // Paths are relative to the manifest, so a manifest cannot reach outside its source.
+    if ((sscanf(line.c_str(), "%15s %llu %64s %255s", role, &size, digest, path) != 4) ||
+        (path[0] == '/') || strstr(path, "..") || strstr(path, "://")) {
+      fprintf(stderr, "sysinstall: %s has a line it does not understand: \"%s\"\n",
+              location.c_str(), line.c_str());
+      return false;
+    }
+
+    Listed listed{size, lower(digest), path};
+    if (!strcmp(role, kSystemRole)) {
+      build.system = listed;
+      foundSystem = true;
+    }
+    for (size_t index = 0; index < std::size(kBootFiles); ++index) {
+      if (!strcmp(role, kBootRoles[index])) {
+        build.boot[index] = listed;
+        found[index] = true;
+      }
+    }
+  }
+
+  auto complete = foundSystem && (build.seal.size() == kDigestSize * 2);
+  for (auto has : found) {
+    complete = complete && has;
+  }
+  if (!complete) {
+    fprintf(stderr,
+            "sysinstall: %s does not name a seal, a system volume and the three boot files.\n",
+            location.c_str());
+  }
+  return complete;
+}
+
+// Fetches one file a manifest names, and checks it is what the manifest says.
+bool fetchListed(const std::string &source, const Listed &listed, std::vector<uint8_t> &into) {
+  auto location = locate(source, listed.path);
+  if (!fetch(location, listed.size, into)) {
+    return false;
+  }
+  if (into.size() != listed.size) {
+    fprintf(
+        stderr,
+        "sysinstall: %s is %zu bytes, and the manifest says %llu. If the build changed while it "
+        "was being fetched, try again.\n",
+        location.c_str(), into.size(), static_cast<unsigned long long>(listed.size));
+    return false;
+  }
+  if (sha256(into) != listed.digest) {
+    fprintf(stderr,
+            "sysinstall: %s is not the file the manifest names: its SHA-256 differs. If the build "
+            "changed while it was being fetched, try again.\n",
+            location.c_str());
+    return false;
+  }
+  return true;
+}
+
+// Finds the system volume in the fetched RAM disk file: a disk image whose first MBR partition is a
+// desktopfs volume claiming the manifest's seal. The claim is checked here, and the file system
+// verifies it against the volume's contents once the volume is written; see verifySlot.
+bool readImage(Fetched &build) {
+  auto &image = build.image;
+  if ((image.size() < kRamDiskTrailer) ||
+      memcmp(image.data() + image.size() - kRamDiskTrailer, kRamDiskMagic, sizeof(kRamDiskMagic))) {
+    fprintf(stderr, "sysinstall: the system volume's file is not a RAM disk file.\n");
+    return false;
+  }
+  auto imageBytes = readLittle<uint64_t>(image, image.size() - 8);
+  image.resize(image.size() - kRamDiskTrailer);
+
+  if ((image.size() < 512) || (image.size() > imageBytes) || (image[510] != 0x55) ||
+      (image[511] != 0xaa) || !image[446 + 4]) {
+    fprintf(stderr, "sysinstall: the system volume's image has no master boot record.\n");
+    return false;
+  }
+  build.volumeOffset = uint64_t{readLittle<uint32_t>(image, 446 + 8)} * 512;
+  auto partitionBytes = uint64_t{readLittle<uint32_t>(image, 446 + 12)} * 512;
+
+  std::vector<uint8_t> superblock(kSuperDigest + kDigestSize);
+  for (size_t index = 0; index < superblock.size(); ++index) {
+    superblock[index] = build.at(build.volumeOffset + index);
+  }
+  auto blockSize = readLittle<uint32_t>(superblock, kSuperBlockSize);
+  build.volumeBytes = readLittle<uint64_t>(superblock, kSuperBlockCount) * blockSize;
+  if (memcmp(superblock.data(), kDesktopFsMagic, sizeof(kDesktopFsMagic)) || !blockSize ||
+      (blockSize % 512) || (build.volumeOffset + partitionBytes > imageBytes) ||
+      !build.volumeBytes || (build.volumeBytes > partitionBytes)) {
+    fprintf(stderr, "sysinstall: the system volume's image does not hold a desktopfs volume.\n");
+    return false;
+  }
+
+  auto claimed = hex(superblock.data() + kSuperDigest, kDigestSize);
+  if (claimed != build.seal) {
+    fprintf(stderr, "sysinstall: the system volume is sealed %s, and the manifest says %s.\n",
+            claimed.c_str(), build.seal.c_str());
+    return false;
+  }
+  return true;
+}
+
+// Fetches and checks everything an install writes.
+bool fetchBuild(const std::string &source, Fetched &build) {
+  for (size_t index = 0; index < std::size(kBootFiles); ++index) {
+    if (!fetchListed(source, build.boot[index], build.files[index])) {
+      return false;
+    }
+  }
+  if (archiveSeal(build.files[kArchive]) != build.seal) {
+    fprintf(stderr, "sysinstall: the boot archive does not name the manifest's seal.\n");
+    return false;
+  }
+  return fetchListed(source, build.system, build.image) && readImage(build);
+}
+
+// The source --update fetches from, which the last install from --from recorded.
+std::string rememberedSource() {
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::open({}, kSettingsDomain, error);
+  const auto *value = store ? store->get(kSourceKey) : nullptr;
+  return (value && value->isString()) ? value->asString() : std::string();
+}
+
+void rememberSource(const std::string &source) {
+  desktop::settings::Diagnostic error;
+  auto store = desktop::settings::domain::open({}, kSettingsDomain, error);
+  if (!store || !store->set(kSourceKey, desktop::settings::Value(source), error) ||
+      !store->save(error)) {
+    fprintf(stderr, "sysinstall: the install finished, but %s.%s could not be saved: %s\n",
+            kSettingsDomain, kSourceKey, error.format().c_str());
+  }
+}
 
 // A connection to the services an install needs, each on its own channel, all on one executor.
 class Services {
@@ -356,6 +699,7 @@ desktop::base::Async<bool> survey(Services &services, Plan &plan) {
     co_return false;
   }
   plan.runningSeal = plan.system->seal;
+  plan.seal = plan.runningSeal;
 
   // /User is a link to the user volume's mount point.
   char link[512];
@@ -503,13 +847,17 @@ bool choose(Plan &plan, const Options &options) {
     return !left->mount && right->mount;
   });
 
-  if (!free.empty()) {
-    plan.slot = free.front();
-  } else {
-    plan.slot = slots.front();
-    printf("Only one slot, which holds the installed build: the disk cannot boot until this "
-           "install finishes.\n");
+  // Every slot holds the installed build. With two copies, the one not running is written, and the
+  // other still boots; with one, the disk boots nothing until the install finishes.
+  if (free.empty()) {
+    for (const auto *slot : slots) {
+      if (!plan.system || (slot->name != plan.system->source)) {
+        free.push_back(slot);
+      }
+    }
+    plan.lastCopy = slots.size() == 1;
   }
+  plan.slot = free.empty() ? slots.front() : free.front();
   return true;
 }
 
@@ -543,6 +891,25 @@ bool refuse(const Plan &plan, const Options &options) {
     return true;
   }
   return false;
+}
+
+// Whether the disk already boots the fetched build: the EFI system partition holds its three boot
+// files, and a slot holds the system volume their archive names.
+bool upToDate(const Plan &plan, const Fetched &build) {
+  if (plan.installedSeal != build.seal) {
+    return false;
+  }
+  for (size_t index = 0; index < std::size(kBootFiles); ++index) {
+    std::vector<uint8_t> contents;
+    auto path = plan.esp->mount->target + "/" + kInstallDirectory + "/" + kBootFiles[index];
+    if (!readWhole(path, contents) || (sha256(contents) != build.boot[index].digest)) {
+      return false;
+    }
+  }
+  return std::any_of(plan.partitions.begin(), plan.partitions.end(), [&](const auto &partition) {
+    return (partition.disk == plan.slot->disk) && partition.gpt && (partition.label == kSlotName) &&
+           partition.mount && (partition.mount->seal == build.seal);
+  });
 }
 
 void printList(const Plan &plan) {
@@ -617,30 +984,51 @@ bool writeFile(const std::string &path, const std::vector<uint8_t> &contents) {
   return true;
 }
 
-// Copies the running system volume into the slot, then reads both back and compares them.
-desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services &services,
-                                     const Plan &plan) {
-  const Partition *source = nullptr;
-  for (const auto &partition : plan.partitions) {
-    if (partition.name == plan.system->source) {
-      source = &partition;
-    }
+// Reads `size` bytes at `offset` of the system volume being installed: the running one through its
+// partition, or the fetched one from memory.
+desktop::base::Async<bool> readSource(Disk *running, const Fetched *build, uint64_t offset,
+                                      uint64_t size, Buffer &into) {
+  if (!build) {
+    co_return co_await transfer(*running, false, offset, size, into);
   }
-  if (!source) {
-    fprintf(stderr, "sysinstall: the partition layer does not list %s.\n",
-            plan.system->source.c_str());
-    co_return false;
+  // What the file holds, then the zeros it left out.
+  auto from = build->volumeOffset + offset;
+  auto held = from < build->image.size() ? std::min<uint64_t>(size, build->image.size() - from) : 0;
+  if (held) {
+    memcpy(into.bytes, build->image.data() + from, held);
   }
+  memset(into.bytes + held, 0, size - held);
+  co_return true;
+}
 
-  auto openRequest = services.volumes().openRequest();
-  openRequest.setName(source->name.c_str());
-  auto opened = co_await openRequest.send();
-  if (!opened.ok()) {
-    fprintf(stderr, "sysinstall: opening %s failed (%ld).\n", source->name.c_str(),
-            static_cast<long>(opened.status()));
-    co_return false;
+// Copies the system volume into the slot, then reads both back and compares them. The volume is the
+// running one, or the fetched one when `build` is given.
+desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services &services,
+                                     const Plan &plan, const Fetched *build) {
+  std::unique_ptr<Disk> running;
+  if (!build) {
+    const Partition *source = nullptr;
+    for (const auto &partition : plan.partitions) {
+      if (partition.name == plan.system->source) {
+        source = &partition;
+      }
+    }
+    if (!source) {
+      fprintf(stderr, "sysinstall: the partition layer does not list %s.\n",
+              plan.system->source.c_str());
+      co_return false;
+    }
+
+    auto openRequest = services.volumes().openRequest();
+    openRequest.setName(source->name.c_str());
+    auto opened = co_await openRequest.send();
+    if (!opened.ok()) {
+      fprintf(stderr, "sysinstall: opening %s failed (%ld).\n", source->name.c_str(),
+              static_cast<long>(opened.status()));
+      co_return false;
+    }
+    running = std::make_unique<Disk>(executor, opened.handles.volume.take(), source->blockSize);
   }
-  Disk from(executor, opened.handles.volume.take(), source->blockSize);
 
   auto claimRequest = services.volumes().claimRequest();
   claimRequest.setName(plan.slot->name.c_str());
@@ -658,7 +1046,7 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
   unsigned reported = 0;
   for (uint64_t at = 0; at < total; at += kChunk) {
     auto size = std::min<uint64_t>(kChunk, total - at);
-    if (!co_await transfer(from, false, at, size, reading) ||
+    if (!co_await readSource(running.get(), build, at, size, reading) ||
         !co_await transfer(to, true, at, size, reading)) {
       co_return false;
     }
@@ -680,7 +1068,7 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
 
   for (uint64_t at = 0; at < total; at += kChunk) {
     auto size = std::min<uint64_t>(kChunk, total - at);
-    if (!co_await transfer(from, false, at, size, reading) ||
+    if (!co_await readSource(running.get(), build, at, size, reading) ||
         !co_await transfer(to, false, at, size, checking)) {
       co_return false;
     }
@@ -694,13 +1082,72 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
 
   // Closing the claim returns the partition, and the VFS mounts what was written.
   to.transport->stop();
-  from.transport->stop();
+  if (running) {
+    running->transport->stop();
+  }
   co_return true;
 }
 
+// Waits for the VFS to mount the slot just written, which it does once the claim is closed, and
+// opens it. Opening a sealed volume makes its file system verify the seal against the contents, as
+// the next boot will, so a slot that would not boot is found before the EFI system partition names
+// it.
+desktop::base::Async<bool> verifySlot(Services &services, const Plan &plan) {
+  timespec pause{0, kMountPause};
+  for (unsigned attempt = 0; attempt < kMountAttempts; ++attempt, nanosleep(&pause, nullptr)) {
+    // The partition returns under a new name, so it is found by its unique GUID.
+    auto listed = co_await services.volumes().listRequest().send();
+    if (!listed.ok()) {
+      continue;
+    }
+    std::string name;
+    for (auto volume : listed.results().getVolumes()) {
+      auto request = services.volumes().describeRequest();
+      request.setName(volume);
+      auto described = co_await request.send();
+      if (described.ok() && sameText(described.results().getDescription().getUniqueGuid().cStr(),
+                                     plan.slot->uniqueGuid)) {
+        name = volume.cStr();
+      }
+    }
+    if (name.empty()) {
+      continue;
+    }
+
+    auto mounted = co_await services.vfs().mountsRequest().send();
+    if (!mounted.ok()) {
+      continue;
+    }
+    for (auto mount : mounted.results().getMounts()) {
+      if (mount.getSource() != name.c_str()) {
+        continue;
+      }
+      std::string target = mount.getTarget().cStr();
+      if (lower(mount.getSeal().cStr()) != plan.seal) {
+        fprintf(stderr, "sysinstall: %s is sealed %s after writing, not %s.\n", name.c_str(),
+                mount.getSeal().cStr(), plan.seal.c_str());
+        co_return false;
+      }
+      auto *directory = opendir(target.c_str());
+      if (!directory) {
+        fprintf(stderr, "sysinstall: %s, the slot written, does not match its seal: %s.\n",
+                target.c_str(), strerror(errno));
+        co_return false;
+      }
+      closedir(directory);
+      printf("  %s matches its seal.\n", target.c_str());
+      co_return true;
+    }
+  }
+
+  fprintf(stderr, "sysinstall: the slot written was not mounted, so its seal is unverified.\n");
+  co_return false;
+}
+
 // Writes the boot files into a new directory, then swaps it in for the installed one.
-bool writeEsp(const Plan &plan, const Options &options, const std::string &commandLine) {
-  std::vector<std::vector<uint8_t>> contents(std::size(kBootFiles));
+// Reads the running build's boot files from the FAT volume survey found them on.
+bool readBootFiles(const Plan &plan, std::vector<std::vector<uint8_t>> &contents) {
+  contents.resize(std::size(kBootFiles));
   for (size_t index = 0; index < std::size(kBootFiles); ++index) {
     auto path = plan.bootFiles + "/" + kBootFiles[index];
     if (!readWhole(path, contents[index]) || contents[index].empty()) {
@@ -708,6 +1155,27 @@ bool writeEsp(const Plan &plan, const Options &options, const std::string &comma
       return false;
     }
   }
+  return true;
+}
+
+// The command line an install writes when --command-line gives none. A fetched build is an update,
+// so it keeps the installed one; the running build carries the running one, so a network boot
+// naming a persistent user volume installs a system using the same one.
+std::string defaultCommandLine(const Plan &plan) {
+  std::vector<uint8_t> installed;
+  auto path = plan.esp->mount->target + "/" + kInstallDirectory + "/" + kCommandLineFile;
+  if (!plan.fetched || !readWhole(path, installed)) {
+    return desktop::base::commandLine();
+  }
+  std::string line(installed.begin(), installed.end());
+  while (!line.empty() && isspace(static_cast<unsigned char>(line.back()))) {
+    line.pop_back();
+  }
+  return line;
+}
+
+bool writeEsp(const Plan &plan, const Options &options,
+              const std::vector<std::vector<uint8_t>> &contents, const std::string &commandLine) {
   std::vector<uint8_t> line(commandLine.begin(), commandLine.end());
   line.push_back('\n');
 
@@ -758,7 +1226,7 @@ bool writeEsp(const Plan &plan, const Options &options, const std::string &comma
 
   if (options.removable) {
     auto removable = root + "/" + kRemovableDirectory;
-    if (removable == plan.bootFiles) {
+    if (!plan.fetched && (removable == plan.bootFiles)) {
       printf("  %s already holds this build.\n", removable.c_str());
     } else {
       fs::create_directories(removable, error);
@@ -791,25 +1259,82 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     co_return;
   }
 
-  if (plan.bootFiles.empty()) {
+  auto source = options.from;
+  if (options.update) {
+    source = rememberedSource();
+    if (source.empty()) {
+      fprintf(stderr,
+              "sysinstall: %s.%s is not set, so there is nothing to update from. Install once "
+              "with --from SOURCE, which sets it.\n",
+              kSettingsDomain, kSourceKey);
+      executor.stop();
+      co_return;
+    }
+  }
+
+  // A fetched build is named by its manifest first; the rest is fetched once an install is needed.
+  std::unique_ptr<Fetched> build;
+  if (!source.empty()) {
+    build = std::make_unique<Fetched>();
+    if (!readManifest(source, *build)) {
+      executor.stop();
+      co_return;
+    }
+    plan.seal = build->seal;
+    plan.fetched = true;
+  } else if (plan.bootFiles.empty()) {
     fprintf(stderr,
             "sysinstall: no FAT volume holds %s/Boot.img naming the running system "
             "volume, so there are no boot files to install. A network boot of this build "
-            "provides them at /Volumes/BOOT.\n",
+            "provides them at /Volumes/BOOT, and --from installs a build from elsewhere.\n",
             kRemovableDirectory);
     executor.stop();
     co_return;
   }
 
-  if (!choose(plan, options) || refuse(plan, options)) {
+  if (!choose(plan, options)) {
     executor.stop();
     co_return;
   }
 
-  auto commandLine = options.commandLine ? *options.commandLine : desktop::base::commandLine();
+  std::vector<std::vector<uint8_t>> bootFiles;
+  if (build) {
+    if (!options.reinstall && upToDate(plan, *build)) {
+      printf("The build at %s, sealed %s, is already installed; --reinstall installs it again.\n",
+             source.c_str(), shortSeal(build->seal).c_str());
+      if (!options.dryRun && !options.update) {
+        rememberSource(source);
+      }
+      result = 0;
+      executor.stop();
+      co_return;
+    }
 
-  printf("Installing the build sealed %s from %s:\n", shortSeal(plan.runningSeal).c_str(),
-         plan.bootFiles.c_str());
+    printf("Fetching the build sealed %s from %s:\n", shortSeal(build->seal).c_str(),
+           source.c_str());
+    fflush(stdout);
+    if (!fetchBuild(source, *build)) {
+      fprintf(stderr, "sysinstall: nothing was written.\n");
+      executor.stop();
+      co_return;
+    }
+    printf("  fetched, and every file matches the manifest.\n");
+    plan.systemBytes = build->volumeBytes;
+    bootFiles = build->files;
+  } else if (!readBootFiles(plan, bootFiles)) {
+    executor.stop();
+    co_return;
+  }
+
+  if (refuse(plan, options)) {
+    executor.stop();
+    co_return;
+  }
+
+  auto commandLine = options.commandLine ? *options.commandLine : defaultCommandLine(plan);
+
+  printf("Installing the build sealed %s from %s:\n", shortSeal(plan.seal).c_str(),
+         build ? source.c_str() : plan.bootFiles.c_str());
   printf("  system volume (%s) into %s, %s on %s, GUID %s%s\n", sizeText(plan.systemBytes).c_str(),
          plan.slot->name.c_str(), sizeText(plan.slot->bytes()).c_str(), plan.slot->disk.c_str(),
          plan.slot->uniqueGuid.c_str(),
@@ -821,6 +1346,10 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
   if (!plan.installedSeal.empty()) {
     printf("  replacing the installed build sealed %s\n", shortSeal(plan.installedSeal).c_str());
   }
+  if (plan.lastCopy) {
+    printf("  only one slot, which holds the installed build: the disk cannot boot until this "
+           "install finishes\n");
+  }
   fflush(stdout);
 
   if (options.dryRun) {
@@ -830,7 +1359,8 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     co_return;
   }
 
-  if (!co_await writeSlot(executor, services, plan) || !writeEsp(plan, options, commandLine)) {
+  if (!co_await writeSlot(executor, services, plan, build.get()) ||
+      !co_await verifySlot(services, plan) || !writeEsp(plan, options, bootFiles, commandLine)) {
     fprintf(stderr, "sysinstall: the install did not finish.\n");
     executor.stop();
     co_return;
@@ -843,6 +1373,10 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
     co_return;
   }
 
+  if (build && !options.update) {
+    rememberSource(source);
+  }
+
   printf("Installed. If the firmware has no boot entry for \\EFI\\DesktopOS\\BOOTX64.EFI yet, "
          "make one from Linux:\n"
          "  sudo efibootmgr --create --disk /dev/<disk> --part <EFI partition number> "
@@ -853,20 +1387,27 @@ desktop::base::Task run(desktop::base::Executor &executor, const Options &option
 
 int usage(int status) {
   auto *out = status ? stderr : stdout;
-  fprintf(out,
-          "usage: sysinstall --list\n"
-          "       sysinstall [--slot PARTUUID] [--command-line TEXT] [--removable] [--force]\n"
-          "                  [--dry-run]\n"
-          "Copies the running build onto a disk it can boot from: the system volume into a GPT\n"
-          "partition named \"%s\", and the boot files into \\EFI\\DesktopOS\\ on that disk's\n"
-          "EFI system partition.\n"
-          "  --list          show every partition and what it holds, and write nothing\n"
-          "  --slot GUID     write this partition, by its unique GUID, instead of a named slot\n"
-          "  --command-line  the installed kernel command line; the running one by default\n"
-          "  --removable     also write \\EFI\\BOOT\\, for a disk nothing else boots from\n"
-          "  --force         overwrite a slot holding a volume that is not a system volume\n"
-          "  --dry-run       say what would be written, and write nothing\n",
-          kSlotName);
+  fprintf(
+      out,
+      "usage: sysinstall --list\n"
+      "       sysinstall [--from SOURCE | --update] [--slot PARTUUID] [--command-line TEXT]\n"
+      "                  [--removable] [--force] [--reinstall] [--dry-run]\n"
+      "Copies a build onto a disk it can boot from: the system volume into a GPT partition\n"
+      "named \"%s\", and the boot files into \\EFI\\DesktopOS\\ on that disk's EFI\n"
+      "system partition. The build is the running one unless --from or --update names another.\n"
+      "  --list          show every partition and what it holds, and write nothing\n"
+      "  --from SOURCE   fetch the build from an http or https URL, or a directory, holding\n"
+      "                  %s, as tools/publish.py serves it, and remember SOURCE for --update\n"
+      "  --update        fetch the build from the source the last --from install remembered\n"
+      "  --slot GUID     write this partition, by its unique GUID, instead of a named slot\n"
+      "  --command-line  the installed kernel command line; by default the running one, or\n"
+      "                  with --from or --update the installed one\n"
+      "  --removable     also write \\EFI\\BOOT\\, for a disk nothing else boots from\n"
+      "  --force         overwrite a slot holding a volume that is not a system volume\n"
+      "  --reinstall     install a fetched build even if the disk already boots it\n"
+      "  --dry-run       say what would be written, and write nothing; a fetched build is\n"
+      "                  still fetched and checked\n",
+      kSlotName, kManifest);
   return status;
 }
 } // namespace
@@ -883,6 +1424,12 @@ int main(int argc, char *argv[], char *[]) {
       options.removable = true;
     } else if (argument == "--force") {
       options.force = true;
+    } else if (argument == "--update") {
+      options.update = true;
+    } else if (argument == "--reinstall") {
+      options.reinstall = true;
+    } else if ((argument == "--from") && (index + 1 < argc)) {
+      options.from = argv[++index];
     } else if ((argument == "--slot") && (index + 1 < argc)) {
       options.slot = argv[++index];
     } else if ((argument == "--command-line") && (index + 1 < argc)) {
@@ -893,6 +1440,15 @@ int main(int argc, char *argv[], char *[]) {
       fprintf(stderr, "sysinstall: %s is not an option.\n", argv[index]);
       return usage(1);
     }
+  }
+
+  if (options.update && !options.from.empty()) {
+    fprintf(stderr, "sysinstall: --update fetches from the remembered source; --from names one.\n");
+    return usage(1);
+  }
+  if (curl_global_init(CURL_GLOBAL_DEFAULT) != CURLE_OK) {
+    fprintf(stderr, "sysinstall: could not start libcurl.\n");
+    return 1;
   }
 
   desktop::base::Executor executor;

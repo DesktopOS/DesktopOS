@@ -329,12 +329,16 @@ program_schemas += {
 }
 app_programs += ['net']
 
-# Copies the running build onto a disk it can boot from. Named sysinstall because toybox provides
-# install. It reads the seal from a boot archive, hence the archive reader.
+# Copies the running build, or one it fetches, onto a disk it can boot from. Named sysinstall because
+# toybox provides install. It reads the seal from a boot archive, hence the archive reader; fetches
+# with libcurl and checks what it fetched with libcrypto's SHA-256; and remembers where it fetched
+# from in the system.install settings.
 program_sources += {'sysinstall': files('install/sysinstall.cpp') + boot_archive_source}
 program_schemas += {
   'sysinstall': ['volume', 'block', 'vfs', 'filesystem', 'service_registry', 'terminal', 'logger'],
 }
+program_libraries += {'sysinstall': ['libcurl', 'libcrypto', 'settings']}
+program_extra_flags += {'sysinstall': curl_include + openssl_include}
 app_programs += ['sysinstall']
 
 # Reads the live kernel log ring through Logger, which holds the read-log right.

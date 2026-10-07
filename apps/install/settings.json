@@ -1,0 +1,15 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Install",
+  "description": "Where sysinstall finds new builds.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "source": {
+      "type": "string",
+      "title": "Source",
+      "description": "Where sysinstall --update fetches a build from: an http or https URL, or a directory, holding an Install.txt manifest. Each install from sysinstall --from that finishes records its source here.",
+      "default": ""
+    }
+  }
+}

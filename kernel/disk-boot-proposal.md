@@ -40,6 +40,10 @@ the RAM disk already wins.
   when a file system refuses to write a page back, the program that wrote it takes
   a page fault rather than an error from `write` or `fsync`. `sysinstall` met this
   when an NVMe read timed out under it.
-- **Tests.** The two-boot test installs once. A third boot, installing again,
-  would check that the other slot is chosen and that the first build still boots
-  when the ESP is left unchanged.
+- **Tests.** The two-boot test installs twice, the second time into the other
+  slot from the second boot, but never boots what the second install wrote. A
+  third boot would check that, and that the first build still boots when the ESP
+  is left unchanged.
+- **Updating only what changed.** A fetched build whose seal is already in a slot
+  but whose kernel differs is installed whole, into the other slot. Writing only
+  the EFI system partition would do, since that slot already holds its volume.

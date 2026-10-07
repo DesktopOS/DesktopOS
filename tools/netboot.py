@@ -9,13 +9,15 @@ needs; it builds and serves as the user who ran sudo. It keeps serving across
 rebuilds: run `build test` or `build production` and restart the PC. Both commands
 wait for any other build in the directory; see tools/buildlock.py.
 Ctrl-C stops dnsmasq.
-stage is what the build runs to fill <build directory>/Netboot.
+stage is what the build runs to fill <build directory>/Netboot, including Install.txt, the manifest
+sysinstall --from reads; tools/publish.py serves the same directory over HTTP.
 See kernel/boot.md."""
 
 from __future__ import annotations
 
 import argparse
 import grp
+import hashlib
 import ipaddress
 import os
 import pwd
@@ -36,6 +38,13 @@ ROOT = os.path.dirname(os.path.dirname(os.path.abspath(__file__)))
 # an EFI system partition otherwise. See kernel/machine/pc/efi/loader.cpp.
 LOADER = "BOOTX64.EFI"
 COMMAND_LINE = "CommandLine.txt"
+
+# The manifest of what sysinstall --from installs, and the files it names by role: the loader, kernel
+# and boot archive it copies onto the EFI system partition, and the system volume's RAM disk file. The
+# format is described in kernel/boot.md#installing-over-the-network, and apps/install/sysinstall.cpp
+# reads it.
+MANIFEST = "Install.txt"
+INSTALL_FILES = (("loader", LOADER), ("kernel", "Kernel"), ("archive", "Boot.img"), ("system", "RamDisk0.img"))
 
 
 # Where the loader sends its log after a network boot, having no EFI system partition to write it to.
@@ -66,10 +75,38 @@ def listen_for_loader(address: str, prefix: str = "") -> None:
     threading.Thread(target=run, daemon=True).start()
 
 
+def file_digest(path: str) -> str:
+    digest = hashlib.sha256()
+    with open(path, "rb") as reading:
+        while chunk := reading.read(1 << 20):
+            digest.update(chunk)
+    return digest.hexdigest()
+
+
+def manifest(directory: str, seal: str, prefix: str = "") -> str:
+    """The manifest of the build staged in `directory`, whose system volume is sealed as `seal`. Each file's path is
+    its name after `prefix`, relative to wherever the manifest is served from."""
+    lines = ["# What sysinstall --from installs; see kernel/boot.md#installing-over-the-network.", f"seal {seal}"]
+    for role, name in INSTALL_FILES:
+        path = os.path.join(directory, name)
+        lines.append(f"{role} {os.path.getsize(path)} {file_digest(path)} {prefix}{name}")
+    return "\n".join(lines) + "\n"
+
+
+def replace_file(path: str, contents: bytes) -> None:
+    """Replaces the file rather than rewriting it, so a transfer already reading the old one finishes with it."""
+    with tempfile.NamedTemporaryFile(dir=os.path.dirname(path), delete=False) as writing:
+        writing.write(contents)
+    # Readable by everyone, so the file can be served whichever user the server runs as.
+    os.chmod(writing.name, 0o644)
+    os.replace(writing.name, path)
+
+
 def stage(arguments) -> int:
-    """Copies each NAME=FILE into the directory, leaving an unchanged file alone, and removes what is not named."""
+    """Copies each NAME=FILE into the directory, leaving an unchanged file alone, removes what is not named, and then
+    writes the manifest, last, so a reader never finds a manifest naming files not yet staged."""
     os.makedirs(arguments.directory, exist_ok=True)
-    named = {COMMAND_LINE}
+    named = {COMMAND_LINE, MANIFEST}
     for entry in arguments.entries:
         name, _, source = entry.partition("=")
         if not name or not source or "/" in name:
@@ -84,17 +121,22 @@ def stage(arguments) -> int:
             with open(target, "rb") as existing:
                 if existing.read() == contents:
                     continue
-
-        # Replaced rather than rewritten, so a transfer already reading the old file finishes with it.
-        with tempfile.NamedTemporaryFile(dir=arguments.directory, delete=False) as writing:
-            writing.write(contents)
-        # Readable by everyone, so the file can be served whichever user the TFTP server runs as.
-        os.chmod(writing.name, 0o644)
-        os.replace(writing.name, target)
+        replace_file(target, contents)
 
     for name in os.listdir(arguments.directory):
         if name not in named:
             os.remove(os.path.join(arguments.directory, name))
+
+    with open(arguments.seal, encoding="ascii") as reading:
+        seal = reading.read().strip().lower()
+    listed = manifest(arguments.directory, seal).encode("ascii")
+    target = os.path.join(arguments.directory, MANIFEST)
+    if os.path.exists(target):
+        with open(target, "rb") as existing:
+            if existing.read() == listed:
+                listed = None
+    if listed is not None:
+        replace_file(target, listed)
 
     with open(arguments.stamp, "w", encoding="utf-8"):
         pass
@@ -280,6 +322,7 @@ def main() -> int:
     staging = commands.add_parser("stage", help="fill a network boot directory; run by the build")
     staging.add_argument("--directory", required=True)
     staging.add_argument("--stamp", required=True)
+    staging.add_argument("--seal", required=True, help="the system volume's seal, for the manifest")
     staging.add_argument("entries", nargs="+", metavar="NAME=FILE")
     staging.set_defaults(run=stage)
 

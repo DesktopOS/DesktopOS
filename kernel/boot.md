@@ -10,8 +10,9 @@ requires rather than what is convenient under emulation.
 | QEMU `virt` | QEMU's Linux loader | the same |
 
 The PC requires UEFI, so there is no BIOS path and no Multiboot2 header. A PC
-can [install](#installing-to-a-disk) the build it is running onto an internal
-disk and boot from it; what remains of that work is a
+can [install](#installing-to-a-disk) the build it is running, or one it
+[fetches](#installing-over-the-network), onto an internal disk and boot from it;
+what remains of that work is a
 [proposal](disk-boot-proposal.md). Both ARM
 machines speak the arm64 Linux boot protocol, which is what the Pi's firmware
 produces from `config.txt`, so the path QEMU `virt` exercises every day is the
@@ -223,13 +224,15 @@ the RAM disk and lists the other under `/Volumes`.
 
 ### Installing to a disk
 
-`sysinstall` copies the running build onto a disk the PC can then boot from with
-no network: the system volume into a *system slot*, and the loader, kernel, boot
+`sysinstall` copies a build onto a disk the PC can then boot from with no
+network: the system volume into a *system slot*, and the loader, kernel, boot
 archive and a command line into `\EFI\DesktopOS\` on the EFI system partition of
-the slot's disk. It is meant to be run from a network boot, whose boot partition
-supplies the files; an update is the same command, run from a network boot of the
-newer build. [`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is
-the program, and `sysinstall --help` lists its options.
+the slot's disk. The build is the running one, which a network boot's boot
+partition supplies the files for, or one `--from` fetches, which is how a system
+already booting from the disk updates itself; see
+[Installing over the network](#installing-over-the-network).
+[`apps/install/sysinstall.cpp`](../apps/install/sysinstall.cpp) is the program,
+and `sysinstall --help` lists its options.
 
 The disk is prepared once, from Linux when it is shared with Linux as the
 laptop's SSD is. A system slot is a GPT partition named `Desktop System`, at
@@ -258,9 +261,12 @@ An install:
 
 1. Takes the system volume from the mount at `/Desktop`, and the boot files from
    the FAT volume whose `\EFI\BOOT\Boot.img` names that volume's seal: the boot
-   partition of a network boot, or a stick's.
+   partition of a network boot, or a stick's. With `--from`, it fetches and checks
+   them instead, as below.
 2. Chooses the slot the installed `\EFI\DesktopOS\Boot.img` does not name,
    preferring an empty one, or the partition `--slot` names by its unique GUID.
+   When every slot holds the installed build, as after reinstalling it, either copy
+   boots, and it chooses one that is not running.
    The seal is what makes this safe: the installed archive names the volume in
    the other slot, so the installed build keeps booting until the last step.
 3. Refuses a slot on a RAM disk, one holding the running system volume or the
@@ -269,9 +275,15 @@ An install:
 4. Claims the slot (see [VolumeRegistry.claim](../services/storage.md#block-cache-and-removable-media)),
    copies the system volume's own length into it, flushes, reads it back and
    compares.
-5. Writes `\EFI\DesktopOS.new\` with the three files and `CommandLine.txt`,
-   holding `--command-line` or else the running command line, so a network boot
-   naming a persistent user volume with `user=` installs a system using the same one.
+5. Closes the claim, waits for the VFS to mount the slot under `/Volumes`, and
+   opens it, which makes desktopfs verify the volume against its seal as the next
+   boot would (see [sealing](../services/storage.md#compression-and-sealing)).
+   A slot that would not boot stops the install here, before the EFI system
+   partition names it.
+6. Writes `\EFI\DesktopOS.new\` with the three files and `CommandLine.txt`,
+   holding `--command-line`, or else the running command line, so a network boot
+   naming a persistent user volume with `user=` installs a system using the same
+   one; with `--from`, the installed command line instead, if there is one.
    Each file is flushed and read back. Then it moves `\EFI\DesktopOS\` aside and
    renames the new directory into place. FAT's rename does not replace, so a stop
    between the two renames leaves no `\EFI\DesktopOS\`; the firmware then moves
@@ -286,7 +298,69 @@ runs `sysinstall --list`, `--dry-run`, a refusal and an install with
 `--removable`, since edk2's fresh variable store names no boot entry. The second
 boots that disk alone with the build's data volume, checks that `/Desktop` is the
 slot and that the other system's file is still there, and runs the whole suite.
-The first boot's console is kept as `install.log` in the build directory.
+Near its end, it installs the same build again with `--from`, from run.py's HTTP
+fixture serving the build's `Netboot/`: a manifest naming the wrong kernel is
+refused, the build is found already installed, and `--update --reinstall` writes
+the other slot. The first boot's console is kept as `install.log` in the build
+directory.
+
+### Installing over the network
+
+`sysinstall --from SOURCE` installs a build it fetches, so a PC already running
+DesktopOS from its disk installs a newer one without a network boot. `SOURCE` is
+an `http` or `https` URL, read with libcurl, or a directory, holding
+`Install.txt`; `sysinstall --update` uses the source the last `--from` install
+that finished recorded in the `system.install.source` setting. Then restart.
+
+`Install.txt` is a manifest, which `tools/netboot.py stage` writes into
+`Netboot/` after the files it names, so a reader that finds it finds the files:
+
+```
+seal 83763db84c3088cd6c033c4b6e803f60dec257f66f841a543dedb7770a333142
+loader 32768 839cda41…ecc59 BOOTX64.EFI
+kernel 1214040 2141bf3a…18aa9 Kernel
+archive 8654848 89bb2b1a…b87 Boot.img
+system 55087216 37a04897…76b54 RamDisk0.img
+```
+
+`seal` is the system volume's. Each other line is a role, a size, a SHA-256 and a
+path relative to the manifest. The system volume is the RAM disk file a network
+boot reads: `Desktop.img`, whose first MBR partition is the volume, with its
+trailing zeros removed (see [RAM disks](#ram-disks)). Lines starting with
+`#` are comments.
+
+`sysinstall` reads the manifest, chooses the slot as above, and stops there if the
+EFI system partition already holds those three files and a slot holds that seal,
+unless `--reinstall` is given. A build that changes only the kernel keeps its
+seal, which is why the files are compared too. Otherwise it fetches everything
+into memory, about 65 MB, and before writing anything checks each file's size and
+digest, that the boot archive names the manifest's seal, and that the volume's
+superblock claims it. The install then proceeds from step 3, and step 5 checks the
+claim against the volume's contents. A rebuild while a source is being served
+replaces the manifest last, so an install that read the old one finds files that
+do not match it and writes nothing. The digests detect a transfer that went
+wrong, not a server that lies: like the seal, nothing here is signed.
+
+[`tools/publish.py`](../tools/publish.py) makes a build available, after building
+`ninja netboot`:
+
+- `tools/publish.py serve test` serves that build's `Netboot/` over HTTP from the
+  build machine, on port 8080 unless `--port` says otherwise, and prints the
+  `sysinstall --from` command that reaches it. It needs no `sudo`, and keeps
+  serving across rebuilds (`tools/netboot.py build test`).
+- `tools/publish.py push test DESTINATION` copies the build to a directory, here
+  or `[user@]host:path` over ssh and rsync, for a web server to serve, such as a
+  NAS. Each build goes in `builds/<id>/` with its own manifest, then the
+  top-level `Install.txt` is replaced to name it, so a reader during a push gets
+  one build or the other. The newest five (`--keep`) are kept, and
+  `tools/publish.py list DESTINATION` names them; any installs with
+  `sysinstall --from <url>/builds/<id>/`. The id is the start of the manifest's
+  SHA-256, since two builds can share a seal.
+
+On a Synology NAS, Web Station serves a shared folder over HTTP, and pushing to it
+needs SSH and the rsync service enabled in its control panel. The PC needs an
+address the network service can reach, by IP or by a name the network's DNS
+resolves, since there is no mDNS.
 
 ## The ARM boards
 
