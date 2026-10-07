@@ -45,6 +45,10 @@ public:
     size_ = size;
   }
 
+  // Frees the pages in a page-aligned range of an anonymous pageset; they read as zeroes next time.
+  // The range stays allocated.
+  void discard(size_t offset, size_t size) const { check(pagesetDiscard(handle_, offset, size)); }
+
   // An empty pageset of `size` bytes, with every right.
   static Pageset create(size_t size);
 

@@ -258,6 +258,72 @@ void compressSelfTest() {
     panic("Destroying a compressed pageset lost pages");
   }
 
+  // Discarding, which an in-memory file shrinking does: a present page and a compressed one both
+  // give their memory back while the pageset lives, and both read as zeroes afterwards.
+  {
+    constexpr size_t kPagesetPages = 4;
+    constexpr size_t kExtent = kPagesetPages * kPageSize;
+
+    auto pageset = Pageset::createAnonymous(kExtent);
+    pageset->allocate(0, kExtent);
+
+    for (size_t at = 0; at < kExtent; at += kPageSize) {
+      auto page = pageset->fault(at, true, false);
+      if (page.kind != PagesetFault::Kind::kReady) {
+        panic("A pageset would not produce a page for the discard test");
+      }
+
+      fill(static_cast<uint8_t *>(physicalAddressToVirtual(page.physical)), 0, at / kPageSize);
+    }
+
+    if (pageset->compressSome(kPagesetPages) != kPagesetPages) {
+      panic("A pageset would not compress every page for the discard test");
+    }
+
+    // The first page present again and the second still compressed, so one discard covers both.
+    if (pageset->fault(0, false, false).kind != PagesetFault::Kind::kReady) {
+      panic("A compressed page would not expand for the discard test");
+    }
+
+    // A present page that was emptied but not freed fails the count after the pageset is gone, and
+    // one that was not emptied fails the zero check below.
+    pageset->discard(0, 2 * kPageSize);
+
+    if (compressedPageCount() != kPagesetPages - 2) {
+      panic("Discarding a compressed page did not give its block back");
+    }
+
+    for (size_t at = 0; at < 2 * kPageSize; at += kPageSize) {
+      auto page = pageset->fault(at, false, false);
+      if (page.kind != PagesetFault::Kind::kReady) {
+        panic("A discarded page was not produced again");
+      }
+
+      const auto *bytes = static_cast<const uint8_t *>(physicalAddressToVirtual(page.physical));
+      for (size_t index = 0; index < kPageSize; ++index) {
+        if (bytes[index]) {
+          panic("A discarded page kept its contents");
+        }
+      }
+    }
+
+    // Untouched by the discard, and still what was stored.
+    auto kept = pageset->fault(3 * kPageSize, false, false);
+    fill(source.bytes(), 0, 3);
+    if ((kept.kind != PagesetFault::Kind::kReady) ||
+        !same(source.bytes(), static_cast<uint8_t *>(physicalAddressToVirtual(kept.physical)))) {
+      panic("Discarding part of a pageset disturbed a page outside it");
+    }
+  }
+
+  if (compressedPageCount() || compressedStorePages()) {
+    panic("A discarded pageset left blocks behind");
+  }
+
+  if (freePageCount() != freeBefore) {
+    panic("A discarded pageset lost pages");
+  }
+
   DbgPrintf("Compressed page store self test passed; held %llu page(s) in %llu",
             static_cast<unsigned long long>(held), static_cast<unsigned long long>(spent));
 }

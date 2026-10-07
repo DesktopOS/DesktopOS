@@ -603,6 +603,75 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
   return desktop::SystemCallError::kSuccess;
 }
 
+// Discarding part of an anonymous pageset, as an in-memory file that shrank does: the discarded
+// pages read as zeroes and can be written again through the same mapping, the rest keep what was
+// written, and a handle without kWrite is refused.
+static int discardsPagesetPages() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 4;
+  constexpr char kPattern = 0x3c;
+
+  debugf("Discarding pageset pages:\n");
+  int failures = 0;
+
+  desktop::PagesetHandle pages;
+  desktop::VmarHandle vmar;
+  uintptr_t at = 0;
+  auto built = makeFilledPageset(kPages, kPattern, &pages, &vmar, &at);
+  if (built != desktop::SystemCallError::kSuccess) {
+    debugf("  building the pageset failed with %ld.\n", static_cast<long>(built));
+    return 1;
+  }
+
+  // The middle two pages.
+  auto discarded = desktop::base::pagesetDiscard(pages, kPageSize, 2 * kPageSize);
+  if (discarded != desktop::SystemCallError::kSuccess) {
+    debugf("  pagesetDiscard failed with %ld.\n", static_cast<long>(discarded));
+    ++failures;
+  }
+
+  auto bytes = reinterpret_cast<volatile char *>(at);
+  for (size_t page = 0; page < kPages; ++page) {
+    auto wanted = ((page == 1) || (page == 2)) ? char{0} : kPattern;
+    if (bytes[page * kPageSize] != wanted) {
+      debugf("  page %zu read %d after the discard, not %d.\n", page, bytes[page * kPageSize],
+             wanted);
+      ++failures;
+    }
+  }
+
+  // The mapping survives: a store produces a fresh page where the discarded one was.
+  bytes[kPageSize] = kPattern;
+  failures += bytes[kPageSize] != kPattern;
+
+  // Not page-aligned, and past the end.
+  failures +=
+      desktop::base::pagesetDiscard(pages, 1, kPageSize) == desktop::SystemCallError::kSuccess;
+  failures += desktop::base::pagesetDiscard(pages, kPages * kPageSize, kPageSize) ==
+              desktop::SystemCallError::kSuccess;
+
+  // A reader may not change what the pages hold.
+  desktop::PagesetHandle reader;
+  failures += desktop::base::handleDuplicate(pages, desktop::PagesetRights::kRead, &reader) !=
+              desktop::SystemCallError::kSuccess;
+  if (desktop::base::pagesetDiscard(reader, 0, kPageSize) != desktop::SystemCallError::kAccess) {
+    debugf("  a handle without kWrite discarded pages.\n");
+    ++failures;
+  }
+
+  failures += bytes[0] != kPattern;
+  failures += desktop::base::handleClose(reader) != desktop::SystemCallError::kSuccess;
+  failures +=
+      desktop::base::vmarFree(vmar, at, kPages * kPageSize) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+  failures += desktop::base::handleClose(pages) != desktop::SystemCallError::kSuccess;
+
+  if (failures) {
+    debugf("  %d failure(s).\n", failures);
+  }
+  return failures;
+}
+
 // Offering volatile memory while the system does not need it.
 //
 // Volatile memory is memory a program keeps only because keeping it is cheaper than rebuilding it.
@@ -21416,6 +21485,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("offersVolatileMemory", offersVolatileMemory)) {
+    return result;
+  }
+
+  if (auto result = runTest("discardsPagesetPages", discardsPagesetPages)) {
     return result;
   }
 

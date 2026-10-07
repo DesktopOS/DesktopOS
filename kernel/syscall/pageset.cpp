@@ -287,6 +287,40 @@ SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile, long 
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size) {
+  auto slot = slotOf(pageset);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!size) {
+    return SystemCallError::kInvalid;
+  }
+
+  PagesetRights rights;
+  auto target = currentProcess()->handles().lookup<Pageset>(slot, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // kWrite rather than kAlloc: the pages stay allocated, and what changes is their contents, which
+  // become zeroes as if written.
+  if (!hasRights(rights, PagesetRights::kWrite)) {
+    return SystemCallError::kAccess;
+  }
+
+  // A pager's pages are its to discard, through pagerDiscardPages: a holder of a file's pageset may
+  // write to it, but dropping its cached pages behind the file system's back is another matter.
+  if (target->pager()) {
+    return SystemCallError::kInvalid;
+  }
+
+  // An unaligned or out-of-range span, or a fixed pageset, throws, and reaches user mode as an
+  // errno through the dispatcher.
+  target->discard(offset, size);
+  return SystemCallError::kSuccess;
+}
+
 SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {
   auto slot = slotOf(pageset);
   if (!slot) {

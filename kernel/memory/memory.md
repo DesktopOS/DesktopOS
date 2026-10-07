@@ -131,6 +131,12 @@ separately by the allocator statistics interface.
 reclamation, touching a dropped page produces zeroes. When making the pageset
 nonvolatile, check `retained` before reusing its contents.
 
+`pagesetDiscard` is the owner's version for contents it no longer wants at all: it
+frees a range's pages at once, compressed ones included, and the range reads as
+zeroes, for an in-memory file that shrinks. Pages of a pageset are not charged to
+any process, so the out-of-memory killer cannot recover them; their owner has to
+give them back.
+
 Pressure uses `free + cached` pages relative to total memory. It therefore also
 includes dirty cache pages that are not immediately reclaimable. Warning and
 critical levels have separate entry and exit thresholds to avoid rapid toggling.

@@ -1219,20 +1219,34 @@ uint64_t Pageset::collect(size_t offset, Pageset &into, size_t intoOffset, size_
 }
 
 void Pageset::discard(size_t offset, size_t size) {
-  if (!pager_) {
+  if (source_ == Source::kFixed) {
     throw InvalidOperationException();
   }
 
   auto [first, count] = pageRange(offset, size);
 
   // One page at a time, in the same order as reclaim: empty the slot before unmapping, so a fault
-  // in between gets a new page from the pager, which the revoke will not match.
+  // in between gets a new page (from the pager, or zeroed), which the revoke will not match.
   for (size_t i = 0; i < count; ++i) {
     physaddr_t frame = 0;
 
     {
       Spinlock::Region lock(pagesLock_);
       auto slot = slots_[first + i];
+
+      // A page being compressed still holds its frame. Writing the frame back cancels the
+      // compression, as restore() does, and the page is then discarded like any other.
+      if (tagOf(slot) == kCompressing) {
+        slot = frameOf(slot);
+        writeSlot(first + i, slot);
+      }
+
+      // A compressed page has no frame to unmap, only its block to give back.
+      if (tagOf(slot) == kCompressed) {
+        writeSlot(first + i, kAllocated);
+        releaseCompressedPage(slot >> kHandleShift);
+        continue;
+      }
 
       // Leave pages with an outstanding write alone. The writer is about to be granted permission,
       // and removing the page would answer for a page that no longer exists.

@@ -39,6 +39,16 @@ SystemCall SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, si
 // and empty. Existing mappings retain their bounds and must be remapped to reach growth.
 SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
 
+// Frees an anonymous pageset's pages in a page-aligned range, which read as zeroes on their next
+// access; the range stays allocated. Compressed pages are freed too. Mappings of the range are
+// removed, so a store racing the call can be lost.
+//
+// For an in-memory file that shrank, whose pages past the new end must neither keep their memory
+// nor read back their old contents when it grows again. Requires kWrite, since it changes what the
+// pages hold. Pager-backed pagesets return kInvalid: their pager discards with pagerDiscardPages.
+// Fixed pagesets return kInvalid too.
+SystemCall SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size);
+
 // Marks anonymous pages volatile, allowing the kernel to reclaim reconstructible contents.
 // Dropped pages read as zeroes on subsequent access. When restoring nonvolatile state,
 // retained is nonzero only if no pages were dropped; otherwise rebuild the cached contents.

@@ -345,13 +345,15 @@ public:
   // and would start faulting on pages that no longer exist.
   void resize(size_t size);
 
-  // Discards a range's contents so the pager is asked for them again.
+  // Discards a range's contents, freeing its pages. The range stays claimed, so the next access
+  // asks the pager again, or produces a zero page in a pageset the kernel fills.
   //
-  // Used when a file is truncated. The pager tracks the length but the kernel holds the pages, so a
-  // file truncated and grown again would otherwise read back its old contents.
+  // Used when a file is truncated. The kernel holds the pages and the file's owner tracks its
+  // length, so a file truncated and grown again would otherwise read back its old contents.
   //
   // Dirty pages are discarded too: they hold data the file no longer has, and writing them back
-  // would write to blocks the file no longer owns.
+  // would write to blocks the file no longer owns. So are compressed pages. Throws for a fixed
+  // pageset, whose pages are not the kernel's to free.
   void discard(size_t offset, size_t size);
 
   // Stops requests. Supplied pages stay readable, unanswered ones fail, blocked faulters wake, and
