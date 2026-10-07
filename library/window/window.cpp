@@ -45,8 +45,8 @@ struct Frame::Storage {
 };
 
 Frame::Frame() = default;
-Frame::Frame(std::shared_ptr<Storage> storage, Configuration configuration)
-    : storage_(std::move(storage)), configuration_(configuration) {}
+Frame::Frame(std::shared_ptr<Storage> storage, Configuration configuration, uint32_t age)
+    : storage_(std::move(storage)), configuration_(configuration), age_(age) {}
 Frame::~Frame() { discard(); }
 Frame::Frame(Frame &&) noexcept = default;
 Frame &Frame::operator=(Frame &&other) noexcept {
@@ -54,6 +54,7 @@ Frame &Frame::operator=(Frame &&other) noexcept {
     discard();
     storage_ = std::move(other.storage_);
     configuration_ = other.configuration_;
+    age_ = other.age_;
   }
   return *this;
 }
@@ -80,6 +81,7 @@ void Window::stop() {
 void Window::close() {
   state_.reset();
   buffers_.clear();
+  commits_ = 0;
   configuration_ = {};
 }
 
@@ -212,7 +214,8 @@ base::Async<Frame> Window::acquire() {
     for (auto &buffer : buffers_) {
       if (buffer->surface.width == configuration.pixelWidth() &&
           buffer->surface.height == configuration.pixelHeight() && buffer->ownership.acquire()) {
-        co_return Frame(buffer, configuration);
+        co_return Frame(buffer, configuration,
+                        buffer->ownership.age(commits_, configuration.generation));
       }
     }
 
@@ -258,7 +261,7 @@ base::Async<Frame> Window::acquire() {
       continue;
     }
     (void)buffer->ownership.acquire();
-    co_return Frame(buffer, configuration);
+    co_return Frame(buffer, configuration, 0);
   }
 }
 
@@ -559,7 +562,7 @@ base::Async<CommitResult> Window::commit(Frame frame, const Rectangle *damage, s
     stop();
     co_return CommitResult::kFailed;
   }
-  buffer->ownership.present();
+  buffer->ownership.present(++commits_, configuration.generation);
   for (auto identifier : shown.results().getReleased()) {
     for (auto &candidate : buffers_) {
       if (candidate->identifier == identifier) {

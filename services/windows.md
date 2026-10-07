@@ -312,12 +312,32 @@ only after the compositor reports its release. A configuration watch changes
 metadata without unmapping held frames. Acquisition retires available allocations
 of obsolete sizes, keeping displayed memory until it is replaced.
 
-Every acquired frame must be fully initialized. Its previous contents are
-unspecified. Damage describes differences from the last accepted image, not from
-whatever an acquired buffer used to contain. The Terminal maintains a private
-image, copies it completely into each acquired frame, and submits its dirty rows.
-It captures pixels and damage without suspending; edits made during presentation
-remain pending for the next frame.
+A frame reports its buffer's age: how many of this window's commits ago its contents
+were presented, 1 for the latest and 2 for the one before. With two alternating buffers
+a reused buffer's age is 2. A frame of age n holds the image of n commits ago, so redrawing
+what the n - 1 commits since then damaged, along with this frame's own changes, completes
+it. An age of 0 means the contents are unspecified, and the whole frame must be drawn:
+a newly allocated buffer, one whose last lease was dropped without committing, one the
+compositor rejected, or one last presented for another configuration generation, even
+at the same pixel size. The library tracks ages itself from the commits it numbers; the
+protocol carries none. Damage describes differences from the last accepted image, not
+from whatever an acquired buffer used to contain.
+
+Ages are sound because the compositor only reads a buffer's pages and never replaces
+them while the allocation lives. On the CPU path the Scene borrows the pages as a raster
+image. On the GPU path a buffer is a linear shared image created for sampling and
+copying, never as a render target, and moving the Screen between backends shows the
+same pages with another image. The GPU path relies on RADV keeping a linear image's
+memory unchanged across layout transitions, which
+[the shared image check](../library/drawing/README.md#shared-images) tests. Window
+pagesets are not volatile, so the kernel's compression preserves them. Anything that
+writes a client buffer from the compositor side would have to report that buffer's
+contents as unknown.
+
+The Terminal maintains a private image, copies into each acquired frame what its age
+says it lacks, and submits its dirty rows; see
+[terminal.md](terminal.md#resizing-and-presentation). It captures pixels and damage
+without suspending; edits made during presentation remain pending for the next frame.
 
 Commit returns `kPresented`, `kReconfigured`, or `kFailed`. A stale lease returns
 `kReconfigured`; a server rejection refreshes configuration to detect a change the

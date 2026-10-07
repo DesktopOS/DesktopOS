@@ -72,8 +72,8 @@ public:
   void setTitle(std::string_view title) override;
 
   // Sends pending titles and paints changed rows and the scrollbar into the private image,
-  // copies it into an acquired frame and commits the damage. Changes made during the round trip
-  // remain pending for the next pass. A title alone needs no content frame.
+  // copies what an acquired frame lacks into it and commits the damage. Changes made during the
+  // round trip remain pending for the next pass. A title alone needs no content frame.
   desktop::base::Async<bool> flush();
 
   // Sends a pending title and presents changed cells. `cursor` shows the cursor where writing left
@@ -146,6 +146,10 @@ private:
   // Brings the image up to date with the cells: moves the pixels of rows scrolled since the last
   // paint, then paints every stale row and the scrollbar when its state changed.
   void render();
+
+  // Copies into `into` the pixels it lacks: `damage`, and what the commits between the image its
+  // buffer last showed and now damaged. The whole image without an age or enough history.
+  void copy(const window::Frame &into, const std::vector<window::Rectangle> &damage);
 
   // Blanks cells [from, to) of one row; every erase is built from this.
   void blank(uint32_t row, uint32_t from, uint32_t to);
@@ -240,6 +244,18 @@ private:
 
   // What each viewport cell's pixels show, in reading order. Moves with the pixels.
   std::vector<Painted> painted_;
+
+  // The damage of recent commits, oldest first. A frame of age n lacks what the last n - 1
+  // damaged; see window::Frame::age. Cleared when the image is laid out again, which repaints
+  // all of it, so the first commit afterward damages everything. kDamageHistory reaches the oldest
+  // buffer of the compositor's four. Ages count the window's commits and this only the Screen's
+  // own, so a Screen must be the only thing committing to its window.
+  static constexpr size_t kDamageHistory = 3;
+  std::deque<std::vector<window::Rectangle>> committed_;
+
+  // Counts layouts of the image, so a commit made before one is not recorded after it, even by a
+  // restyle that leaves the configuration generation unchanged.
+  uint64_t layouts_ = 0;
 
   // Live-view lines scrolled since the image was last painted, at most rows_. The pixels move once
   // per frame however many lines went by; navigating the view paints over them instead.

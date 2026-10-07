@@ -536,9 +536,11 @@ desktop::base::Async<bool> Screen::flush() {
     if (!everything) {
       break;
     }
+    // Painted before leasing a frame, so cells rewritten with what they already showed are found
+    // to change nothing without taking a buffer and dropping it, which costs the buffer its age.
+    render();
     auto marked = [](bool flag) { return flag; };
-    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, marked) &&
-        std::ranges::none_of(staleRows_, marked)) {
+    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, marked)) {
       break;
     }
 
@@ -559,6 +561,7 @@ desktop::base::Async<bool> Screen::flush() {
     // Acquisition can suspend. Paint, then capture pixels and dirty rows together afterwards.
     render();
     const auto generation = imageGeneration_;
+    const auto layout = layouts_;
 
     // One rectangle per run of changed rows, in one commit. Rows far apart become separate
     // rectangles rather than one spanning everything between, since a screen editor redraws the
@@ -604,12 +607,7 @@ desktop::base::Async<bool> Screen::flush() {
       continue;
     }
 
-    // Reused buffer contents are unspecified, so the frame takes the whole image.
-    const auto surface = frame.surface();
-    for (uint32_t y = 0; y < height_; ++y) {
-      std::memcpy(surface.rowAt(y), rowAt(y), static_cast<size_t>(width_) * 4);
-    }
-
+    copy(frame, damage);
     auto result = co_await window_->commit(std::move(frame), damage.data(), damage.size());
     if (result != desktop::window::CommitResult::kPresented) {
       // The image may have resized during presentation; old damage cannot describe it.
@@ -633,12 +631,53 @@ desktop::base::Async<bool> Screen::flush() {
       dirtyRows_.assign(rows_, true);
       damageBar();
     }
+    if (layout == layouts_) {
+      committed_.push_back(std::move(damage));
+      if (committed_.size() > kDamageHistory) {
+        committed_.pop_front();
+      }
+    }
 
     pushed = true;
   }
 
   flushing_ = false;
   co_return everything;
+}
+
+void Screen::copy(const window::Frame &into, const std::vector<window::Rectangle> &damage) {
+  const auto surface = into.surface();
+  const auto age = into.age();
+  if (age == 0 || age - 1 > committed_.size()) {
+    for (uint32_t y = 0; y < height_; ++y) {
+      std::memcpy(surface.rowAt(y), rowAt(y), static_cast<size_t>(width_) * 4);
+    }
+    return;
+  }
+
+  // Each pixel row once, from the leftmost to the rightmost changed pixel in it, since the same
+  // rows are often damaged by consecutive commits and the row and scrollbar areas meet.
+  std::vector<std::pair<uint32_t, uint32_t>> spans(height_, {width_, 0});
+  auto cover = [&](const std::vector<window::Rectangle> &areas) {
+    for (const auto &area : areas) {
+      auto right = std::min(area.x + area.width, width_);
+      auto bottom = std::min(area.y + area.height, height_);
+      for (auto y = area.y; y < bottom; ++y) {
+        spans[y].first = std::min(spans[y].first, area.x);
+        spans[y].second = std::max(spans[y].second, right);
+      }
+    }
+  };
+  cover(damage);
+  for (auto missed = committed_.end() - (age - 1); missed != committed_.end(); ++missed) {
+    cover(*missed);
+  }
+  for (uint32_t y = 0; y < height_; ++y) {
+    auto [left, right] = spans[y];
+    if (left < right) {
+      std::memcpy(surface.rowAt(y) + left, rowAt(y) + left, static_cast<size_t>(right - left) * 4);
+    }
+  }
 }
 
 desktop::base::Async<bool> Screen::show(bool cursor) {
@@ -760,6 +799,8 @@ bool Screen::resize() {
   cells_ = std::move(kept);
   painted_.assign(static_cast<size_t>(columns_) * rows_, Painted{});
   dirtyRows_.assign(rows_, false);
+  committed_.clear();
+  ++layouts_;
 
   y_ -= first;
   x_ = (x_ >= columns_) ? columns_ - 1 : x_;

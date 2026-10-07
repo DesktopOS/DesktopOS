@@ -185,6 +185,81 @@ void paint(window::Frame &frame, uint32_t color) {
   }
 }
 
+bool painted(const window::Frame &frame, uint32_t color) {
+  auto surface = frame.surface();
+  for (uint32_t y = 0; y < surface.height; ++y) {
+    for (uint32_t x = 0; x < surface.width; ++x) {
+      if (surface.rowAt(y)[x] != color) {
+        return false;
+      }
+    }
+  }
+  return surface.valid();
+}
+
+// Acquires a frame, fills it with `color` and presents it, returning its age.
+base::Async<uint32_t> presentColor(Harness &test, uint32_t color) {
+  auto frame = co_await test.window.acquire();
+  test.check(frame.valid(), "acquire a frame to present");
+  auto age = frame.age();
+  paint(frame, color);
+  auto surface = frame.surface();
+  window::Rectangle full{0, 0, surface.width, surface.height};
+  test.check(co_await test.window.commit(std::move(frame), &full, 1) ==
+                 window::CommitResult::kPresented,
+             "present a filled frame");
+  co_return age;
+}
+
+base::Task ageTests(Harness &test) {
+  test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
+             "attach window for buffer ages");
+  if (!test.window.valid()) {
+    test.executor.stop();
+    co_return;
+  }
+  test.check(co_await presentColor(test, 0x101010) == 0 &&
+                 co_await presentColor(test, 0x202020) == 0,
+             "new buffers have no age");
+
+  // Two buffers alternate, so each one acquired holds the image of two commits ago.
+  auto frame = co_await test.window.acquire();
+  test.check(frame.age() == 2 && painted(frame, 0x101010),
+             "a reused buffer holds the image of its age");
+  auto pixels = frame.surface().pixels;
+  paint(frame, 0x303030);
+  frame = {};
+  test.check(frame.age() == 0, "an invalid frame has no age");
+  frame = co_await test.window.acquire();
+  test.check(frame.surface().pixels == pixels && frame.age() == 0,
+             "a dropped lease leaves its buffer with no age");
+  paint(frame, 0x303030);
+  test.check(co_await test.window.commit(std::move(frame), nullptr, 0) ==
+                 window::CommitResult::kPresented,
+             "present over a dropped lease");
+  frame = co_await test.window.acquire();
+  test.check(frame.age() == 2 && painted(frame, 0x202020),
+             "the other buffer keeps its age across a dropped lease");
+  test.check(co_await test.window.commit(std::move(frame), nullptr, 0) ==
+                 window::CommitResult::kPresented,
+             "present a frame unchanged");
+  test.check(co_await presentColor(test, 0x404040) == 2, "the redrawn buffer has an age again");
+
+  // The same pixel size in a new configuration keeps both buffers, with contents drawn for the old.
+  test.service.reconfigure(20, 15, 240);
+  test.check(co_await test.window.reconfigured(), "watch a same-size configuration change");
+  frame = co_await test.window.acquire();
+  test.check(frame.valid() && frame.surface().width == 40 && painted(frame, 0x202020) &&
+                 frame.age() == 0,
+             "a buffer presented for another configuration has no age");
+  frame = {};
+  test.check(co_await presentColor(test, 0x505050) == 0 &&
+                 co_await presentColor(test, 0x606060) == 0 &&
+                 co_await presentColor(test, 0x707070) == 2,
+             "buffers presented in the new configuration age again");
+  test.executor.stop();
+}
+
 base::Task titleTests(Harness &test) {
   test.check(!co_await test.window.setTitle("closed"), "closed window refuses title changes");
   test.check(co_await test.window.attach(std::move(test.libraryPair.second)),
@@ -586,6 +661,19 @@ base::Task terminalTests(Harness &test) {
   write("\33[H\33[2J\33[1mHHH\33[0m");
   test.check(co_await screen.show(true) && test.commits == commits && test.pixels == bold,
              "redrawing cells with what they already show sends no frame");
+  // Each frame copies only what its buffer lacks, which differs between the two buffers when
+  // consecutive frames change different rows. The last buffer must still hold the whole image.
+  for (uint32_t row = 0; row < std::min(screen.rows(), 4u); ++row) {
+    screen.moveTo(row, row);
+    write(row % 2 ? "\33[1mrow\33[0m" : "row");
+    test.check(co_await screen.show(true), "present a change to one row");
+  }
+  test.scene.damageWindow(1, {0, 0, screen.width(), screen.height()});
+  test.present();
+  auto incremental = test.pixels;
+  test.check(screen.resize() && co_await screen.show(true) && test.pixels == incremental,
+             "frames copied by buffer age hold the complete Terminal image");
+
   auto boldFont = ui::Appearance{}.monospace;
   boldFont.bold = true;
   terminal::Screen boldReference;
@@ -1136,6 +1224,15 @@ int testWindowPresentation() {
   for (bool hosted : {false, true}) {
     Harness test(hosted);
     test.executor.spawn(clipboardTests(test, hosted));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(ageTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

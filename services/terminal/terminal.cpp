@@ -723,8 +723,8 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
 
-  // Kept for the program's lifetime: the terminal copies its private image into frames acquired
-  // through this window, then commits the changed rows.
+  // Kept for the program's lifetime: the terminal copies what changed in its private image into
+  // frames acquired through this window, then commits the changed rows.
   desktop::window::Window window(executor);
   auto opened = false;
   executor.spawn(openWindow(executor, window, opened));

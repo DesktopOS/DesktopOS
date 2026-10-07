@@ -182,9 +182,13 @@ that differ from the rows previously shown.
 
 Rows with painted cells become damage rectangles in one window commit, with scrollbar
 damage tracked independently so output updates its position even when the viewed text
-stays anchored. A presentation that painted nothing sends no frame. Each frame copies
-the whole image, since the contents of a reused window buffer are unspecified. Drawing
-during an outstanding commit marks rows for another pass. Rows are cleared from the
+stays anchored. A presentation that painted nothing sends no frame, and finds that out
+before acquiring one. A frame takes from the image only what its buffer lacks: this
+frame's damage and that of the commits since the buffer was last presented, by the
+buffer's [age](windows.md#client-frames). The Terminal keeps the damage of its last three
+commits; a buffer with no age, or older than that, takes the whole image, as does the first
+frame after the image is laid out again. Drawing during an outstanding commit marks rows
+for another pass. Rows are cleared from the
 dirty set before sending, so later updates are not lost when the reply arrives. Failed
 commits restore dirty state for retry.
 

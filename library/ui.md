@@ -70,8 +70,8 @@ contracts rather than adding a separate display path for each toolkit.
 Some existing limits affect the first native framework:
 
 - [Window](../user-include/window/window.h) now provides acquired frame leases and
-  paced multi-buffer commits. The Terminal copies its private image into each frame
-  so partial damage does not depend on reused-buffer contents. See the
+  paced multi-buffer commits, and reports each frame's buffer age. The Terminal copies
+  only what a frame's buffer lacks from its private image. See the
   [presentation contract](../services/windows.md#client-frames). Device flush
   completion supplies no physical vblank guarantee. The
   [firmware framebuffer driver](../drivers/firmwarefb/README.md) supplies the same

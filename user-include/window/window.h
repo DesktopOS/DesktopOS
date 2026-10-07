@@ -113,8 +113,8 @@ struct Surface {
   }
 };
 
-// A writable lease. Initialize the entire surface before committing; reused contents are
-// unspecified. Surface pointers are usable only while this frame owns the lease.
+// A writable lease. Before committing, initialize every pixel age() does not vouch for: all of them
+// when it is 0. Surface pointers are usable only while this frame owns the lease.
 class Export Frame {
 public:
   Frame();
@@ -128,13 +128,21 @@ public:
   Surface surface() const;
   const Configuration &configuration() const { return configuration_; }
 
+  // How many of this window's commits ago the surface's contents were presented: 1 for the latest
+  // commit, 2 for the one before, and so on. Redrawing what the commits since then damaged brings
+  // it up to the latest image. 0 means the contents are unspecified: a new buffer, one whose last
+  // lease was dropped or rejected, or one last presented for another configuration generation.
+  // See services/windows.md, Client frames.
+  uint32_t age() const { return valid() ? age_ : 0; }
+
 private:
   struct Storage;
-  Frame(std::shared_ptr<Storage> storage, Configuration configuration);
+  Frame(std::shared_ptr<Storage> storage, Configuration configuration, uint32_t age);
   void discard();
 
   std::shared_ptr<Storage> storage_;
   Configuration configuration_;
+  uint32_t age_ = 0;
   friend class Window;
 };
 
@@ -243,6 +251,8 @@ private:
   std::unique_ptr<State> state_;
   Configuration configuration_;
   std::vector<std::shared_ptr<Frame::Storage>> buffers_;
+  // Commits presented on this connection, numbering them for Frame::age.
+  uint64_t commits_ = 0;
   bool acquiring_ = false;
   bool stopped_ = false;
 };
