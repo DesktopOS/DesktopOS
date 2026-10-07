@@ -116,7 +116,6 @@ struct BoundDevice {
   uint64_t rates = 0;
   void *owner = nullptr;
   bool dead = false, prepared = false, running = false, accepting = false;
-  base::Channel provider;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
 };
 void wake(BoundDevice &device, Completion &completion) {
@@ -648,9 +647,8 @@ public:
       return caller->server->finished() && caller->service.cleaned && !caller->service.active;
     });
     auto caller = std::make_unique<Caller>(device_);
-    caller->channel = std::move(client);
-    caller->server = std::make_unique<rpc::AudioOutput::Server>(executor_, caller->channel.handle(),
-                                                                caller->service);
+    caller->server =
+        std::make_unique<rpc::AudioOutput::Server>(executor_, std::move(client), caller->service);
     caller->server->onEnded(AudioService::disconnected, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
@@ -667,7 +665,6 @@ private:
   struct Caller {
     explicit Caller(BoundDevice &device) : service(device) {}
     AudioService service;
-    base::Channel channel;
     std::unique_ptr<rpc::AudioOutput::Server> server;
   };
   base::Executor &executor_;
@@ -857,11 +854,10 @@ public:
     }
     auto devicePointer = bound;
     auto pair = desktop::base::Channel::create();
-    devicePointer->provider = std::move(pair.first);
 
     servers_.push_back(std::make_unique<DeviceServer>(executor_, *devicePointer));
     devicePointer->providerServer = std::make_unique<desktop::rpc::DeviceProvider::Server>(
-        executor_, devicePointer->provider.handle(), *servers_.back());
+        executor_, std::move(pair.first), *servers_.back());
     devicePointer->providerServer->start();
 
     desktop::base::logInfo("Took %s: virtio device %u from vendor %x, interrupt %u.", name.c_str(),
@@ -930,7 +926,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -961,7 +957,7 @@ int main(int, char *argv[], char *[]) {
 
   desktop::virtio_sound::VirtioSound driver(executor);
   desktop::virtio_sound::ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

@@ -605,10 +605,9 @@ public:
 
     auto pair = base::Channel::create();
     auto provider =
-        std::make_unique<rpc::DeviceProvider::Server>(executor_, pair.first.handle(), callers_);
+        std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), callers_);
     provider->start();
     providers_.push_back(std::move(provider));
-    channels_.push_back(std::move(pair.first));
 
     base::logInfo("Took %s: the PS/2 %s, interrupt %u.", name.c_str(),
                   controller ? "controller" : "auxiliary port", description.getInterruptNumber());
@@ -691,7 +690,7 @@ private:
 
         auto pair = base::Channel::create();
         services_[index] = std::make_unique<PortService>(controller_, index);
-        port.server = std::make_unique<rpc::Ps2Port::Server>(executor_, pair.first.handle(),
+        port.server = std::make_unique<rpc::Ps2Port::Server>(executor_, std::move(pair.first),
                                                              *services_[index]);
         port.server->start();
 
@@ -718,7 +717,6 @@ private:
         }
 
         port.publication = response.results().getDeviceId();
-        channels_.push_back(std::move(pair.first));
       }
     }
 
@@ -735,7 +733,6 @@ private:
   uint32_t node_ = 0;
   std::deque<base::Interrupt> lines_;
   size_t pumped_ = 0;
-  std::vector<base::Channel> channels_;
   std::vector<std::unique_ptr<base::Channel>> managerChannels_;
   std::vector<std::unique_ptr<rpc::DeviceProvider::Server>> providers_;
   std::unique_ptr<PortService> services_[kPortCount];
@@ -748,7 +745,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -777,7 +774,7 @@ int main(int, char *[], char *[]) {
 
   desktop::i8042::I8042 driver(executor);
   desktop::i8042::ControllerProvider answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();
   desktop::base::logError("Executor returned unexpectedly.");

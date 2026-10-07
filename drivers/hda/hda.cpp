@@ -104,7 +104,6 @@ struct BoundDevice {
   std::array<Completion, kSlots> slots;
   void *owner = nullptr;
   bool dead = false, prepared = false, running = false, accepting = false;
-  base::Channel provider;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
 
   template <typename T> T read(size_t offset) const {
@@ -855,9 +854,8 @@ public:
       return caller->server->finished() && caller->service.cleaned && !caller->service.active;
     });
     auto caller = std::make_unique<Caller>(device_);
-    caller->channel = std::move(client);
-    caller->server = std::make_unique<rpc::AudioOutput::Server>(executor_, caller->channel.handle(),
-                                                                caller->service);
+    caller->server =
+        std::make_unique<rpc::AudioOutput::Server>(executor_, std::move(client), caller->service);
     caller->server->onEnded(AudioService::disconnected, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
@@ -874,7 +872,6 @@ private:
   struct Caller {
     explicit Caller(BoundDevice &device) : service(device) {}
     AudioService service;
-    base::Channel channel;
     std::unique_ptr<rpc::AudioOutput::Server> server;
   };
   base::Executor &executor_;
@@ -960,10 +957,9 @@ public:
       co_return;
     }
     auto pair = base::Channel::create();
-    bound->provider = std::move(pair.first);
     servers_.push_back(std::make_unique<DeviceServer>(executor_, *bound));
     bound->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
-        executor_, bound->provider.handle(), *servers_.back());
+        executor_, std::move(pair.first), *servers_.back());
     bound->providerServer->start();
     executor_.spawn(pump(*bound));
     executor_.spawn(watchdog(*bound));
@@ -986,7 +982,7 @@ public:
       : executor_(executor), driver_(driver) {}
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -1010,7 +1006,7 @@ int main(int, char *[], char *[]) {
     return 1;
   desktop::hda::Hda driver(executor);
   desktop::hda::ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();
   desktop::base::logError("Executor returned unexpectedly.");

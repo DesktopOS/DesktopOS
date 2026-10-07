@@ -217,11 +217,10 @@ private:
 // virtio driver is offered all of them), so cleaning up unwanted connections matters. See
 // Manager::collect.
 //
-// Members are destroyed in reverse declaration order: the server reads the channel and calls the
-// object, so it must be destroyed before either.
+// Members are destroyed in reverse declaration order: the server, which owns the channel, calls the
+// object, so it must be destroyed first.
 struct Conversation {
   std::unique_ptr<DeviceChannel> device;
-  desktop::base::Channel channel;
   std::unique_ptr<desktop::rpc::DeviceManager::Server> server;
 };
 
@@ -1377,12 +1376,8 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
   }
   conversation->device = std::make_unique<DeviceChannel>(*this, device, bus, publisher);
   conversation->server = std::make_unique<desktop::rpc::DeviceManager::Server>(
-      executor_, pair.first.handle(), *conversation->device);
+      executor_, std::move(pair.first), *conversation->device);
   conversation->server->start();
-
-  // Kept, since the server reads the channel from a coroutine that outlives the bind that created
-  // it; letting the caller's local close it would close this end before the driver said anything.
-  conversation->channel = std::move(pair.first);
 
   conversations_.push_back(std::move(conversation));
   return std::move(pair.second);
@@ -1395,9 +1390,8 @@ public:
       : executor_(executor), manager_(manager) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto channel = context.paramHandles.client.release();
-    auto server =
-        std::make_unique<desktop::rpc::DeviceRegistry::Server>(executor_, channel, manager_);
+    auto server = std::make_unique<desktop::rpc::DeviceRegistry::Server>(
+        executor_, context.paramHandles.client.take(), manager_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -1467,7 +1461,7 @@ int main(int, char *argv[], char *[]) {
     // this manager exists to help mount is not mounted yet, so every other driver is a program the
     // Loader has nowhere to read. The Loader calls rescan() for the rest once it has one.
     ProviderImplementation answering(executor, manager);
-    desktop::rpc::Provider::Server server(executor, provider, answering);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
 
     manager.enqueue(devices);
     if (auto software = desktop::base::commandLineOption("software")) {

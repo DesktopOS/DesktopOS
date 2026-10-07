@@ -581,7 +581,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::Stats::Server>(
-        executor_, context.paramHandles.client.release(), service_);
+        executor_, context.paramHandles.client.take(), service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -617,7 +617,7 @@ int main(int, char *argv[], char *[]) {
   try {
     desktop::stats::StatsImplementation service(executor, registryChannel.handle());
     desktop::stats::ProviderImplementation provided(executor, service);
-    desktop::rpc::Provider::Server server(executor, provider, provided);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
 
     executor.run();

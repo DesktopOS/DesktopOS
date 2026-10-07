@@ -551,7 +551,7 @@ public:
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto firmware = std::make_unique<Firmware>(executor_.port());
     auto server = std::make_unique<desktop::rpc::Acpi::Server>(
-        executor_, context.paramHandles.client.release(), *firmware);
+        executor_, context.paramHandles.client.take(), *firmware);
     server->start();
 
     held_.push_back({std::move(firmware), std::move(server)});
@@ -612,9 +612,8 @@ public:
     // A bus has nothing to open but must still accept callers, since every bound device is
     // reachable by its manager-assigned name.
     auto pair = desktop::base::Channel::create();
-    provider_ = std::move(pair.first);
     providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
-        executor_, provider_.handle(), callers_);
+        executor_, std::move(pair.first), callers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
 
@@ -865,7 +864,6 @@ private:
   desktop::base::Channel told_;
   std::unique_ptr<desktop::base::rpc::Client> manager_;
   std::unique_ptr<desktop::rpc::DeviceManager::Client> devices_;
-  desktop::base::Channel provider_;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
   Callers callers_;
   uint32_t node_ = 0;
@@ -879,7 +877,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), service_);
+        executor_, context.paramHandles.client.take(), service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -913,7 +911,7 @@ int main(int, char *[], char *[]) {
   ExecutorPort = executor.port();
   AcpiBus service(executor);
   ProviderImplementation answering(executor, service);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run(resumeCaller);
 

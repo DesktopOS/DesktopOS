@@ -587,7 +587,7 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client.release(),
+    callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client.take(),
                                                 service_, context.params().getSession()));
 
     context.reply();
@@ -596,9 +596,9 @@ public:
 
 private:
   struct Caller {
-    Caller(base::Executor &executor, ChannelHandle channel, PowerImplementation &power,
+    Caller(base::Executor &executor, base::Channel channel, PowerImplementation &power,
            uint64_t session)
-        : service(power, session), server(executor, channel, service) {
+        : service(power, session), server(executor, std::move(channel), service) {
       server.start();
     }
 
@@ -633,7 +633,7 @@ int main(int, char *[], char *[]) {
   try {
     desktop::power::PowerImplementation service(executor, registryChannel.handle());
     desktop::power::ProviderImplementation provided(executor, service);
-    desktop::rpc::Provider::Server server(executor, provider, provided);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
 
     executor.run();

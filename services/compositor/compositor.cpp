@@ -1166,17 +1166,13 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_,
       [this] { redecorate(); });
   auto server =
-      std::make_unique<desktop::rpc::Window::Server>(executor_, pair.first.handle(), *service);
+      std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
 
   // An exited client draws no frames and moves no pointer, so nothing else would trigger a pass.
   // Reaping happens in the pass that wake() starts, not in this callback, because the server is
   // still running when it calls back.
   server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
   server->start();
-
-  // The server owns the compositor's end from here and closes it when destroyed, which reap() does
-  // once the client's end has closed.
-  (void)pair.first.release();
 
   windows_.push_back(Entry{std::move(service), std::move(server)});
   windows_.back().tooltip = tooltip;
@@ -3305,7 +3301,7 @@ public:
     caller.service = std::make_unique<CompositorService>(screen_, settings_,
                                                          context.params().getApplication().cStr());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
-        executor_, context.paramHandles.client.release(), *caller.service);
+        executor_, context.paramHandles.client.take(), *caller.service);
     caller.server->start();
     callers_.push_back(std::move(caller));
 
@@ -3834,7 +3830,7 @@ int main(int, char *argv[], char *[]) {
                          screen.layout().width(), screen.layout().height(), screen.scale());
 
   ProviderImplementation answering(executor, screen, displaySettings);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   screen.keepWorkspaces();
 

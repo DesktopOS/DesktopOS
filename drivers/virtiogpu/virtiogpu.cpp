@@ -231,7 +231,6 @@ struct BoundDevice {
   desktop::base::Channel changeRead;
   desktop::base::Channel changeWrite;
 
-  desktop::base::Channel provider;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<desktop::rpc::Display::Server>> callers;
 };
@@ -1284,12 +1283,11 @@ public:
     auto resource = std::make_unique<GpuResourceService>(executor_, device_, state_, id, flags,
                                                          context.params().getBlobId(), size);
     auto server = std::make_unique<desktop::rpc::GpuResource::Server>(
-        executor_, pair.first.handle(), *resource);
+        executor_, std::move(pair.first), *resource);
     server->onEnded(
         [](void *opaque) { static_cast<GpuResourceService *>(opaque)->scheduleClose(); },
         resource.get());
     server->start();
-    (void)pair.first.release();
     resources_.push_back({std::move(resource), std::move(server)});
 
     context.handles.resource = std::move(pair.second);
@@ -1507,12 +1505,11 @@ public:
 
     auto service = std::make_unique<GpuContextService>(executor_, device_, id, timelines,
                                                        std::move(progress), std::move(mapping));
-    auto server = std::make_unique<desktop::rpc::GpuContext::Server>(executor_, pair.first.handle(),
-                                                                     *service);
+    auto server = std::make_unique<desktop::rpc::GpuContext::Server>(
+        executor_, std::move(pair.first), *service);
     server->onEnded([](void *opaque) { static_cast<GpuContextService *>(opaque)->scheduleClose(); },
                     service.get());
     server->start();
-    (void)pair.first.release();
     contexts_.push_back({std::move(service), std::move(server)});
 
     context.handles.context = std::move(pair.second);
@@ -1689,11 +1686,10 @@ public:
     auto pair = desktop::base::Channel::create();
     auto service = std::make_unique<GpuService>(executor_, device_);
     auto server =
-        std::make_unique<desktop::rpc::Gpu::Server>(executor_, pair.first.handle(), *service);
+        std::make_unique<desktop::rpc::Gpu::Server>(executor_, std::move(pair.first), *service);
     server->onEnded([](void *opaque) { static_cast<GpuService *>(opaque)->scheduleClose(); },
                     service.get());
     server->start();
-    (void)pair.first.release();
     gpuCallers_.push_back({std::move(service), std::move(server)});
 
     context.handles.gpu = std::move(pair.second);
@@ -1787,7 +1783,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::Display::Server>(
-        executor_, context.paramHandles.client.release(), service_);
+        executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
 
@@ -2007,11 +2003,10 @@ public:
     }
 
     auto pair = desktop::base::Channel::create();
-    running.provider = std::move(pair.first);
 
     servers_.push_back(std::make_unique<DeviceServer>(executor_, running));
     running.providerServer = std::make_unique<desktop::rpc::DeviceProvider::Server>(
-        executor_, running.provider.handle(), *servers_.back());
+        executor_, std::move(pair.first), *servers_.back());
     running.providerServer->start();
 
     // After the service exists, since a resize must be reported to it.
@@ -2205,7 +2200,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -2234,7 +2229,7 @@ int main(int, char *argv[], char *[]) {
 
   VirtioGpu driver(executor);
   ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

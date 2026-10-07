@@ -297,8 +297,8 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::Gpio::Server>(
-        executor_, context.paramHandles.client.release(), service_);
+    auto server = std::make_unique<rpc::Gpio::Server>(executor_, context.paramHandles.client.take(),
+                                                      service_);
     server->start();
     servers_.push_back(std::move(server));
     context.reply();
@@ -337,9 +337,8 @@ public:
 
     auto held = std::make_unique<Held>(executor_, std::move(controller));
     auto pair = base::Channel::create();
-    held->channel = std::move(pair.first);
-    held->provider = std::make_unique<rpc::DeviceProvider::Server>(
-        executor_, held->channel.handle(), held->callers);
+    held->provider = std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first),
+                                                                   held->callers);
     held->provider->start();
 
     base::logInfo("Took %s: AMD GPIO controller, interrupt %u.", name.c_str(),
@@ -358,7 +357,6 @@ private:
     std::unique_ptr<Controller> controller;
     GpioService service;
     Callers callers;
-    base::Channel channel;
     std::unique_ptr<rpc::DeviceProvider::Server> provider;
   };
 
@@ -372,7 +370,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -401,7 +399,7 @@ int main(int, char *[], char *[]) {
 
   desktop::amd_gpio::AmdGpio driver(executor);
   desktop::amd_gpio::Provider answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();
   desktop::base::logError("Executor returned unexpectedly.");

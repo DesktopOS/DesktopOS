@@ -395,7 +395,7 @@ public:
     }
     std::erase_if(servers_, [](const auto &server) { return server->finished(); });
     auto server = std::make_unique<rpc::Display::Server>(
-        executor_, context.paramHandles.client.release(), *display_);
+        executor_, context.paramHandles.client.take(), *display_);
     server->start();
     servers_.push_back(std::move(server));
     context.reply();
@@ -472,9 +472,8 @@ public:
     }
 
     auto pair = base::Channel::create();
-    provider_ = std::move(pair.first);
     providerServer_ =
-        std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), callers_);
+        std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), callers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
     context.reply();
@@ -2223,7 +2222,6 @@ private:
   uint16_t device_ = 0;
   uint8_t pciRevision_ = 0;
   base::Channel told_;
-  base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
   Callers callers_{executor_};
   std::unique_ptr<Presenter> presenter_;
@@ -2239,7 +2237,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -2269,7 +2267,7 @@ int main(int, char *[], char *[]) {
 
   desktop::amdgpu::Driver driver(executor);
   desktop::amdgpu::ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

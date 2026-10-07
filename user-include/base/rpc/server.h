@@ -6,12 +6,14 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/channel.h>
 #include <base/executor.h>
 #include <base/rpc/message.h>
 #include <concepts>
 #include <coroutine>
 #include <desktop/export.h>
 #include <memory>
+#include <utility>
 
 namespace desktop::base::rpc {
 
@@ -76,6 +78,10 @@ struct Export Handled {
 // sharing a service object and its single-threaded executor. New connections arrive through
 // Provider::connect; the channel identifies the connection without peer credentials.
 //
+// The server owns its channel and closes it when destroyed, which tells the far end the
+// connection is over. A service reaping finished servers therefore releases each connection's
+// handle with its server.
+//
 // The detached receive loop can outlive stop(). Keep the server and its dependencies alive
 // until the loop finishes or its executor is torn down; finished() reports loop completion.
 class Export Server {
@@ -87,10 +93,10 @@ public:
   // is a plain function with nowhere else to find its service.
   using Handler = Handled (*)(Server &server, Message message, void *state);
 
-  Server(Executor &executor, ChannelHandle channel, uint64_t interfaceId, Handler handler,
+  Server(Executor &executor, Channel channel, uint64_t interfaceId, Handler handler,
          void *state = nullptr)
-      : executor_(executor), channel_(channel), interfaceId_(interfaceId), handler_(handler),
-        state_(state) {}
+      : executor_(executor), channel_(std::move(channel)), interfaceId_(interfaceId),
+        handler_(handler), state_(state) {}
 
   ~Server();
 
@@ -99,6 +105,15 @@ public:
 
   void start();
   void stop() { running_ = false; }
+
+  // Stops and closes the channel now rather than when this is destroyed, for an owner that wants
+  // the far end to see the connection end while it waits for finished(). Closing wakes a loop
+  // waiting on the channel, so unlike stop() alone this needs nothing to arrive. Replies sent
+  // afterwards fail.
+  void close() {
+    running_ = false;
+    channel_.reset();
+  }
 
   // Called once, on the executor's thread, when the loop ends: the far end closed, or stop() was
   // noticed. Without it a service holding many servers would have to poll, and one driven entirely
@@ -124,7 +139,8 @@ public:
   // learns a session is over.
   bool finished() const { return finished_; }
 
-  ChannelHandle channel() const { return channel_; }
+  // The channel, still owned here.
+  ChannelHandle channel() const { return channel_.handle(); }
   uint64_t interfaceId() const { return interfaceId_; }
 
   // Replies to a call with results.
@@ -140,7 +156,7 @@ private:
   Task serve(std::shared_ptr<bool> alive);
 
   Executor &executor_;
-  ChannelHandle channel_;
+  Channel channel_;
   uint64_t interfaceId_;
   Handler handler_;
   void *state_;

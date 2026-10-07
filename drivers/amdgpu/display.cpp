@@ -469,9 +469,8 @@ base::rpc::Handled DisplayService::watch(WatchContext context) {
 base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
   std::erase_if(accelerators_, [](const auto &server) { return server->finished(); });
   auto pair = base::Channel::create();
-  auto server = std::make_unique<rpc::Gpu::Server>(executor_, pair.first.handle(), gpu_);
+  auto server = std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), gpu_);
   server->start();
-  (void)pair.first.release();
   accelerators_.push_back(std::move(server));
   context.handles.gpu = std::move(pair.second);
   context.reply();

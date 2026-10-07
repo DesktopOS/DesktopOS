@@ -67,8 +67,8 @@ struct Harness {
                                     [this] { ++redecorations; }};
   base::ChannelPair rawPair = base::Channel::create();
   base::ChannelPair libraryPair = base::Channel::create();
-  rpc::Window::Server rawServer{executor, rawPair.first.release(), service};
-  rpc::Window::Server libraryServer{executor, libraryPair.first.release(), service};
+  rpc::Window::Server rawServer{executor, std::move(rawPair.first), service};
+  rpc::Window::Server libraryServer{executor, std::move(libraryPair.first), service};
   base::rpc::Client transport{executor, rawPair.second.handle(), rpc::Window::kInterfaceId};
   rpc::Window::Client raw{transport};
   window::Window window{executor};

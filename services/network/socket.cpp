@@ -128,10 +128,10 @@ void Socket::start(tcp_pcb *accepted) {
   handed_.event = std::move(events.second);
 
   auto channels = base::Channel::create();
-  channel_ = std::move(channels.first);
   handed_.channel = std::move(channels.second);
 
-  server_ = std::make_unique<rpc::Socket::Server>(stack_.executor(), channel_.handle(), *this);
+  server_ =
+      std::make_unique<rpc::Socket::Server>(stack_.executor(), std::move(channels.first), *this);
 
   // The pcb last, so a failure above leaves an accepted one to the caller, which aborts it.
   auto type = ipv6_ ? IPADDR_TYPE_V6 : IPADDR_TYPE_V4;

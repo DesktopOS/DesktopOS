@@ -109,7 +109,7 @@ public:
   // Serves the resource on another channel.
   void serve(base::Channel channel) {
     auto server =
-        std::make_unique<rpc::GpuResource::Server>(owner_.executor(), channel.handle(), *this);
+        std::make_unique<rpc::GpuResource::Server>(owner_.executor(), std::move(channel), *this);
     server->onEnded(
         [](void *opaque) {
           auto &service = *static_cast<ResourceService *>(opaque);
@@ -119,7 +119,6 @@ public:
         },
         this);
     server->start();
-    (void)channel.release();
     ++channels_;
     servers_.push_back(std::move(server));
   }
@@ -470,11 +469,10 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
   auto service = std::make_unique<ContextService>(
       *this, nextId_++, std::min<uint32_t>(timelines, kTimelines), std::move(native));
   auto server =
-      std::make_unique<rpc::GpuContext::Server>(device_.executor, pair.first.handle(), *service);
+      std::make_unique<rpc::GpuContext::Server>(device_.executor, std::move(pair.first), *service);
   server->onEnded([](void *opaque) { static_cast<ContextService *>(opaque)->scheduleClose(); },
                   service.get());
   server->start();
-  (void)pair.first.release();
   contexts_.push_back({std::move(service), std::move(server)});
   context.handles.context = std::move(pair.second);
   context.handles.progress = base::Pageset(progress);

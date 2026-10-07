@@ -4556,7 +4556,7 @@ static int useRpc() {
 
   int failures = 0;
   TestServiceImplementation service;
-  desktop::rpc::TestService::Server server(executor, serverEnd, service);
+  desktop::rpc::TestService::Server server(executor, desktop::base::Channel(serverEnd), service);
 
   desktop::base::rpc::Client transport(executor, clientEnd,
                                        desktop::rpc::TestService::kInterfaceId);
@@ -4568,9 +4568,8 @@ static int useRpc() {
 
   executor.run();
 
-  debugf("  closing both ends: %ld, %ld.\n",
-         static_cast<long>(desktop::base::handleClose(clientEnd)),
-         static_cast<long>(desktop::base::handleClose(serverEnd)));
+  debugf("  closing the client's end: %ld.\n",
+         static_cast<long>(desktop::base::handleClose(clientEnd)));
 
   return failures;
 }
@@ -4597,7 +4596,7 @@ static int useRpcNonsense() {
 
   int failures = 0;
   TestServiceImplementation service;
-  desktop::rpc::TestService::Server server(executor, serverEnd, service);
+  desktop::rpc::TestService::Server server(executor, desktop::base::Channel(serverEnd), service);
 
   server.start();
   executor.spawn(rpcNonsense(executor, clientEnd, failures));
@@ -4605,7 +4604,6 @@ static int useRpcNonsense() {
   executor.run();
 
   desktop::base::handleClose(clientEnd);
-  desktop::base::handleClose(serverEnd);
 
   return failures;
 }
@@ -4972,7 +4970,7 @@ static int useRedirection() {
   auto pair = desktop::base::Channel::create();
 
   CapturedStream captured;
-  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
+  desktop::rpc::Stream::Server server(executor, std::move(pair.first), captured);
   server.start();
 
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
@@ -5040,7 +5038,7 @@ static int useLogview() {
 
   auto pair = desktop::base::Channel::create();
   CapturedStream captured;
-  desktop::rpc::Stream::Server server(executor, pair.first.handle(), captured);
+  desktop::rpc::Stream::Server server(executor, std::move(pair.first), captured);
   server.start();
 
   desktop::base::rpc::Client transport(executor, channel, desktop::rpc::Loader::kInterfaceId);
@@ -5159,8 +5157,8 @@ static int useVulkan() {
   auto errors = desktop::base::Channel::create();
 
   CapturedStream captured;
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
-  desktop::rpc::Stream::Server errorServer(executor, errors.first.handle(), captured);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), captured);
+  desktop::rpc::Stream::Server errorServer(executor, std::move(errors.first), captured);
   outputServer.start();
   errorServer.start();
 
@@ -5220,8 +5218,8 @@ static int runProgram(const char *program, long expected) {
   auto output = desktop::base::Channel::create();
   auto errors = desktop::base::Channel::create();
   CapturedStream captured;
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
-  desktop::rpc::Stream::Server errorServer(executor, errors.first.handle(), captured);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), captured);
+  desktop::rpc::Stream::Server errorServer(executor, std::move(errors.first), captured);
   outputServer.start();
   errorServer.start();
 
@@ -5284,15 +5282,11 @@ static int useGraphitePresentation() { return runPresenter("graphitepresent"); }
 struct StreamHangup {
   desktop::rpc::Stream::Server *input = nullptr;
   desktop::rpc::Stream::Server *output = nullptr;
-  desktop::base::Channel *inputChannel = nullptr;
-  desktop::base::Channel *outputChannel = nullptr;
 };
 
 static desktop::base::Task hangUpStreams(StreamHangup &ends) {
-  ends.input->stop();
-  ends.output->stop();
-  ends.inputChannel->close();
-  ends.outputChannel->close();
+  ends.input->close();
+  ends.output->close();
   co_return;
 }
 
@@ -5444,12 +5438,10 @@ static int useStreamHangup() {
 
   StreamHangup ends;
   HangingStream serving(executor, ends);
-  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), serving);
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), serving);
+  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), serving);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), serving);
   ends.input = &inputServer;
   ends.output = &outputServer;
-  ends.inputChannel = &input.first;
-  ends.outputChannel = &output.first;
   inputServer.start();
   outputServer.start();
 
@@ -5644,8 +5636,8 @@ static int useHeldStreamRead() {
   auto output = desktop::base::Channel::create();
 
   HeldReadStream serving;
-  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), serving);
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), serving);
+  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), serving);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), serving);
   inputServer.start();
   outputServer.start();
 
@@ -5889,8 +5881,8 @@ static int useZsh() {
   auto output = desktop::base::Channel::create();
   CannedStream canned("inherited\n");
   CapturedStream captured;
-  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), canned);
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
+  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), canned);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), captured);
   inputServer.start();
   outputServer.start();
 
@@ -6269,8 +6261,8 @@ static int useZle() {
   // this is one screen and one keyboard, as the terminal is.
   auto in = desktop::base::Channel::create();
   auto out = desktop::base::Channel::create();
-  desktop::rpc::Stream::Server reading(executor, in.first.handle(), terminal);
-  desktop::rpc::Stream::Server writing(executor, out.first.handle(), terminal);
+  desktop::rpc::Stream::Server reading(executor, std::move(in.first), terminal);
+  desktop::rpc::Stream::Server writing(executor, std::move(out.first), terminal);
   reading.start();
   writing.start();
 
@@ -6458,8 +6450,8 @@ static std::string runToybox(const std::vector<std::string> &command, long &code
   auto error = desktop::base::Channel::create();
 
   CapturedStream captured;
-  desktop::rpc::Stream::Server outServer(executor, out.first.handle(), captured);
-  desktop::rpc::Stream::Server errorServer(executor, error.first.handle(), captured);
+  desktop::rpc::Stream::Server outServer(executor, std::move(out.first), captured);
+  desktop::rpc::Stream::Server errorServer(executor, std::move(error.first), captured);
   outServer.start();
   errorServer.start();
 
@@ -7933,8 +7925,8 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
   TerminalStream terminal(executor, std::move(typed));
   auto input = desktop::base::Channel::create();
   auto output = desktop::base::Channel::create();
-  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), terminal);
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), terminal);
+  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), terminal);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), terminal);
   inputServer.start();
   outputServer.start();
 
@@ -7972,8 +7964,8 @@ static std::string runToyboxPiped(const std::vector<std::string> &command, std::
   TerminalStream terminal(executor, std::move(typed));
   auto input = desktop::base::Channel::create();
   auto output = desktop::base::Channel::create();
-  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), piping);
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), terminal);
+  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), piping);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), terminal);
   inputServer.start();
   outputServer.start();
 
@@ -8360,8 +8352,8 @@ static int useInputRedirection() {
   auto output = desktop::base::Channel::create();
   CannedStream canned(kLine);
   CapturedStream captured;
-  desktop::rpc::Stream::Server inputServer(executor, input.first.handle(), canned);
-  desktop::rpc::Stream::Server outputServer(executor, output.first.handle(), captured);
+  desktop::rpc::Stream::Server inputServer(executor, std::move(input.first), canned);
+  desktop::rpc::Stream::Server outputServer(executor, std::move(output.first), captured);
   inputServer.start();
   outputServer.start();
 

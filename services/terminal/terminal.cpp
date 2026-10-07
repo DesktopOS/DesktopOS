@@ -439,7 +439,7 @@ public:
     reap();
 
     auto server = std::make_unique<desktop::rpc::Stream::Server>(
-        executor_, context.paramHandles.client.release(), service_);
+        executor_, context.paramHandles.client.take(), service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -450,7 +450,7 @@ public:
   desktop::base::Channel handout() {
     auto pair = desktop::base::Channel::create();
     auto server =
-        std::make_unique<desktop::rpc::Stream::Server>(executor_, pair.first.release(), service_);
+        std::make_unique<desktop::rpc::Stream::Server>(executor_, std::move(pair.first), service_);
     server->start();
     callers_.push_back(std::move(server));
     return std::move(pair.second);
@@ -666,7 +666,8 @@ int main(int argc, char *argv[], char *envp[]) {
   int result = 0;
   bool stopping = false;
   if (provider.isValid()) {
-    server = std::make_unique<desktop::rpc::Provider::Server>(executor, provider, answering);
+    server = std::make_unique<desktop::rpc::Provider::Server>(
+        executor, desktop::base::Channel(provider), answering);
     server->start();
   } else {
     executor.spawn(runChild(executor, answering, argc, argv, envp, child, result, stopping));

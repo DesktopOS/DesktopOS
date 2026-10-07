@@ -58,8 +58,8 @@ public:
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.release(), *this);
+    auto caller =
+        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client.take(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -147,7 +147,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto caller = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), *this);
+        executor_, context.paramHandles.client.take(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -183,11 +183,10 @@ public:
       auto disk = std::make_unique<Disk>(executor_, name, std::move(pages), size);
       auto pair = base::Channel::create();
       auto provider =
-          std::make_unique<rpc::DeviceProvider::Server>(executor_, pair.first.handle(), *disk);
+          std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), *disk);
       provider->start();
       base::logInfo("Took %s: %llu blocks of %u bytes in memory.", name.c_str(),
                     static_cast<unsigned long long>(disk->blocks()), kBlockSize);
-      ends_.push_back(std::move(pair.first));
       providers_.push_back(std::move(provider));
       disks_.push_back(std::move(disk));
       context.handles.provider = std::move(pair.second);
@@ -202,7 +201,6 @@ public:
 private:
   base::Executor &executor_;
   std::vector<std::unique_ptr<Disk>> disks_;
-  std::vector<base::Channel> ends_;
   std::vector<std::unique_ptr<rpc::DeviceProvider::Server>> providers_;
   std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
 };
@@ -223,7 +221,7 @@ int main(int, char *[], char *[]) {
   }
 
   desktop::ramdisk::Driver driver(executor);
-  desktop::rpc::Provider::Server server(executor, provider, driver);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), driver);
   server.start();
   executor.run();
 

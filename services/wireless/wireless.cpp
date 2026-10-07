@@ -1312,9 +1312,8 @@ public:
     });
 
     auto caller = std::make_unique<Caller>(manager_);
-    caller->channel = context.paramHandles.client.take();
     caller->server = std::make_unique<rpc::WirelessNetworks::Server>(
-        manager_.executor(), caller->channel.handle(), caller->service);
+        manager_.executor(), context.paramHandles.client.take(), caller->service);
     caller->server->onEnded(NetworksService::disconnected, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
@@ -1327,7 +1326,6 @@ private:
   struct Caller {
     explicit Caller(Manager &manager) : service(manager) {}
     NetworksService service;
-    base::Channel channel;
     std::unique_ptr<rpc::WirelessNetworks::Server> server;
   };
 
@@ -1355,7 +1353,7 @@ int main(int, char *[], char *[]) {
   try {
     wireless_service::Manager manager(executor);
     wireless_service::ProviderImplementation provided(manager);
-    rpc::Provider::Server server(executor, provider, provided);
+    rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(manager.follow());
     executor.spawn(manager.followFirmware());

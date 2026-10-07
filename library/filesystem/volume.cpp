@@ -161,7 +161,6 @@ struct Volume::State {
   std::vector<std::unique_ptr<FileService>> fileServices;
   std::vector<std::unique_ptr<rpc::Directory::Server>> directoryServers;
   std::vector<std::unique_ptr<rpc::File::Server>> fileServers;
-  std::vector<base::Channel> held;
 
   // Both defined at the end of this file, where the services are complete types; the constructor
   // must be able to unwind, which destroys those vectors.
@@ -977,14 +976,14 @@ ChannelHandle Volume::State::serveDirectory(Directory &directory) {
   auto service = std::make_unique<DirectoryService>(*this, directory);
   auto pair = base::Channel::create();
 
-  auto server = std::make_unique<rpc::Directory::Server>(executor, pair.second.handle(), *service);
+  auto server =
+      std::make_unique<rpc::Directory::Server>(executor, std::move(pair.second), *service);
   server->onEnded([](void *state) { static_cast<DirectoryService *>(state)->end(); },
                   service.get());
   server->start();
 
   directoryServices.push_back(std::move(service));
   directoryServers.push_back(std::move(server));
-  held.push_back(std::move(pair.second));
   return pair.first.release();
 }
 
@@ -992,12 +991,11 @@ ChannelHandle Volume::State::serveFile(size_t index) {
   auto service = std::make_unique<FileService>(*this, index);
   auto pair = base::Channel::create();
 
-  auto server = std::make_unique<rpc::File::Server>(executor, pair.second.handle(), *service);
+  auto server = std::make_unique<rpc::File::Server>(executor, std::move(pair.second), *service);
   server->start();
 
   fileServices.push_back(std::move(service));
   fileServers.push_back(std::move(server));
-  held.push_back(std::move(pair.second));
   return pair.first.release();
 }
 

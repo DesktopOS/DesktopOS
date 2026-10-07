@@ -541,7 +541,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -574,7 +574,7 @@ int main(int, char *[], char *[]) {
 
   virtio_net::VirtioNet driver(executor);
   virtio_net::ProviderImplementation answering(executor, driver);
-  rpc::Provider::Server server(executor, provider, answering);
+  rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

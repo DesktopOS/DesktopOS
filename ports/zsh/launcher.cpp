@@ -84,8 +84,7 @@ public:
 
   void shutdown() {
     for (auto &endpoint : endpoints_) {
-      endpoint->server->stop();
-      endpoint->channel.close();
+      endpoint->server->close();
     }
   }
 
@@ -98,9 +97,8 @@ protected:
   base::Channel endpoint() {
     auto pair = base::Channel::create();
     auto endpoint = std::make_unique<Endpoint>();
-    endpoint->channel = std::move(pair.first);
     endpoint->server =
-        std::make_unique<rpc::Stream::Server>(executor_, endpoint->channel.handle(), *this);
+        std::make_unique<rpc::Stream::Server>(executor_, std::move(pair.first), *this);
     endpoint->server->start();
     endpoints_.push_back(std::move(endpoint));
     return std::move(pair.second);
@@ -110,7 +108,6 @@ protected:
 
 private:
   struct Endpoint {
-    base::Channel channel;
     std::unique_ptr<rpc::Stream::Server> server;
   };
 
@@ -492,14 +489,12 @@ private:
     }
 
     auto pair = base::Channel::create();
-    controllerChannel_ = std::move(pair.first);
-    controllerServer_ = std::make_unique<rpc::TerminalForeground::Server>(
-        executor_, controllerChannel_.handle(), *this);
+    controllerServer_ =
+        std::make_unique<rpc::TerminalForeground::Server>(executor_, std::move(pair.first), *this);
     controllerServer_->start();
 
     if (files->claimTerminalForeground(terminal_, pair.second.release())) {
-      controllerServer_->stop();
-      controllerChannel_.close();
+      controllerServer_->close();
       return;
     }
     foreground_ = true;
@@ -514,9 +509,8 @@ private:
       foreground_ = false;
     }
     if (controllerServer_) {
-      controllerServer_->stop();
+      controllerServer_->close();
     }
-    controllerChannel_.close();
   }
 
   // Serves a descriptor this shell holds on a stage's behalf to the child that requested it.
@@ -643,7 +637,6 @@ private:
   int *statuses_;
   int terminal_;
   std::vector<std::unique_ptr<PipeStream>> pipes_;
-  base::Channel controllerChannel_;
   std::unique_ptr<rpc::TerminalForeground::Server> controllerServer_;
 
   // One per redirected descriptor given to a child, kept until every child has ended: the child

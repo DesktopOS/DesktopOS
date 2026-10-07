@@ -268,7 +268,6 @@ public:
   }
 
   bool ended = false;
-  base::Channel channel;
   std::unique_ptr<rpc::Wireless::Server> server;
 
 private:
@@ -491,9 +490,8 @@ base::Channel Radio::openWireless() {
 
   auto pair = base::Channel::create();
   auto control = std::make_unique<Control>(*this);
-  control->channel = std::move(pair.first);
   control->server =
-      std::make_unique<rpc::Wireless::Server>(executor_, control->channel.handle(), *control);
+      std::make_unique<rpc::Wireless::Server>(executor_, std::move(pair.first), *control);
   control->server->onEnded(Control::disconnected, control.get());
   control->server->start();
   controls_.push_back(std::move(control));

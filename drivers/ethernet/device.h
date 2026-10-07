@@ -179,7 +179,6 @@ private:
   // Set once the device is gone or failed; everything after fails with kCanceled.
   bool dead_ = false;
 
-  base::Channel provider_;
   std::unique_ptr<Provider> server_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
 };

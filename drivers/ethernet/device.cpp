@@ -382,9 +382,8 @@ public:
     });
 
     auto caller = std::make_unique<Caller>(device_);
-    caller->channel = std::move(client);
-    caller->server = std::make_unique<rpc::Ethernet::Server>(
-        device_.executor_, caller->channel.handle(), caller->service);
+    caller->server = std::make_unique<rpc::Ethernet::Server>(device_.executor_, std::move(client),
+                                                             caller->service);
     caller->server->onEnded(ethernet::Service::disconnected, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
@@ -410,7 +409,6 @@ private:
   struct Caller {
     explicit Caller(Device &device) : service(device) {}
     ethernet::Service service;
-    base::Channel channel;
     std::unique_ptr<rpc::Ethernet::Server> server;
   };
 
@@ -426,10 +424,9 @@ Device::~Device() = default;
 
 base::Channel Device::serve() {
   auto pair = base::Channel::create();
-  provider_ = std::move(pair.first);
   server_ = std::make_unique<Provider>(*this);
   providerServer_ =
-      std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), *server_);
+      std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), *server_);
   providerServer_->start();
   return std::move(pair.second);
 }

@@ -124,7 +124,6 @@ private:
   uint8_t *receive_ = nullptr;
   uint8_t *transmit_ = nullptr;
   base::Event event_;
-  base::Channel channel_;
   std::unique_ptr<rpc::Socket::Server> server_;
   Handed handed_;
 

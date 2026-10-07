@@ -535,13 +535,15 @@ public:
       : executor_(executor), simulator_(simulator), control_(simulator) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto client = context.paramHandles.client.release();
+    auto client = context.paramHandles.client.take();
     if (std::string_view(context.params().getService().cStr()) == kControlService) {
-      auto server = std::make_unique<rpc::WirelessSim::Server>(executor_, client, control_);
+      auto server =
+          std::make_unique<rpc::WirelessSim::Server>(executor_, std::move(client), control_);
       server->start();
       controls_.push_back(std::move(server));
     } else {
-      auto server = std::make_unique<rpc::DriverProvider::Server>(executor_, client, simulator_);
+      auto server =
+          std::make_unique<rpc::DriverProvider::Server>(executor_, std::move(client), simulator_);
       server->start();
       drivers_.push_back(std::move(server));
     }
@@ -582,7 +584,7 @@ int main(int, char *[], char *[]) {
 
   wireless_sim::Simulator simulator(executor);
   wireless_sim::ProviderImplementation answering(executor, simulator);
-  rpc::Provider::Server server(executor, provider, answering);
+  rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run(wireless::dispatch);

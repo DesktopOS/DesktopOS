@@ -157,7 +157,6 @@ struct Port {
   Completion completion;
 
   uint64_t publication = 0;
-  base::Channel transport;
 };
 
 // One command's data, as the caller's mapped memory rather than the port's buffer. Empty for a
@@ -259,9 +258,8 @@ public:
     managerTransport_->start();
 
     auto pair = base::Channel::create();
-    provider_ = std::move(pair.first);
-    providerServer_ =
-        std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), busCallers_);
+    providerServer_ = std::make_unique<rpc::DeviceProvider::Server>(
+        executor_, std::move(pair.first), busCallers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
 
@@ -817,7 +815,7 @@ private:
       auto pair = base::Channel::create();
       auto service = std::make_unique<PortService>(*this, *port);
       auto server =
-          std::make_unique<rpc::AtaPort::Server>(executor_, pair.first.handle(), *service);
+          std::make_unique<rpc::AtaPort::Server>(executor_, std::move(pair.first), *service);
       server->start();
 
       auto request = manager_->publishRequest();
@@ -846,7 +844,6 @@ private:
       }
 
       port->publication = response.results().getDeviceId();
-      port->transport = std::move(pair.first);
       services_.push_back(std::move(service));
       servers_.push_back(std::move(server));
       ++published;
@@ -897,7 +894,6 @@ private:
   std::unique_ptr<base::rpc::Client> managerTransport_;
   std::unique_ptr<rpc::DeviceManager::Client> manager_;
 
-  base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
   BusCallers busCallers_;
 
@@ -1007,7 +1003,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -1036,7 +1032,7 @@ int main(int, char *[], char *[]) {
 
   desktop::ahci::Controller driver(executor);
   desktop::ahci::ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

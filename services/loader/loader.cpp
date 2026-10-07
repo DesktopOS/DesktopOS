@@ -544,15 +544,10 @@ struct Session {
 
   Launched launched;
 
-  // The loader's end of the service registry channel, and the server reading it: requests from the
-  // process to the loader.
-  //
-  // Declared before the server and client below, since members are destroyed in reverse order and a
-  // Server does not own the channel it reads, so the channel must outlive it.
-  desktop::base::Channel channel;
-
-  // The server's target: the loader's implementation bound to this session, so calls arriving here
-  // are known to come from this process.
+  // The server reading the loader's end of the service registry channel, which it owns: requests
+  // from the process to the loader. Its target is the loader's implementation bound to this
+  // session, so calls arriving here are known to come from this process; declared first, since
+  // members are destroyed in reverse order and the server refers to it.
   std::unique_ptr<desktop::rpc::ServiceRegistry::Service> registry;
   std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
 
@@ -1040,14 +1035,13 @@ public:
 
       // Only now: until the process is built, the session may be dropped, and a channel already
       // moved into it would never be closed.
-      session->channel = std::move(registry.first);
       session->provider = std::move(provided.first);
 
       // The program can now make registry requests. Starting the server after the process is fine,
       // since the channel queues whatever arrives before it is read.
       session->registry = std::make_unique<SessionRegistry>(*this, session->id, true);
       session->server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
-          executor_, session->channel.handle(), *session->registry);
+          executor_, std::move(registry.first), *session->registry);
       session->server->start();
 
       // The loader can now send connection requests, which may be queued before the program reads
@@ -1079,10 +1073,9 @@ public:
     sweep();
 
     Registry registry;
-    registry.channel = std::move(channel);
     registry.service = std::make_unique<SessionRegistry>(*this, session, false);
     registry.server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
-        executor_, registry.channel.handle(), *registry.service);
+        executor_, std::move(channel), *registry.service);
     registry.server->start();
     registries_.push_back(std::move(registry));
   }
@@ -1096,10 +1089,9 @@ public:
       auto pair = desktop::base::Channel::create();
 
       Connection connection;
-      connection.channel = std::move(pair.first);
       connection.service = std::make_unique<ConnectionLoader>(*this, session);
       connection.server = std::make_unique<desktop::rpc::Loader::Server>(
-          executor_, connection.channel.handle(), *connection.service);
+          executor_, std::move(pair.first), *connection.service);
       connection.server->start();
       local_.push_back(std::move(connection));
 
@@ -2179,18 +2171,15 @@ private:
     });
   }
 
-  // One connection to the loader's own Loader interface. The channel is stored beside the server
-  // because a Server does not own the channel it reads, and is declared first so it is destroyed
-  // last. The service the server routes to sits between them for the same reason.
+  // One connection to the loader's own Loader interface. The server owns the channel; the service
+  // it routes to is declared first so it is destroyed last.
   struct Connection {
-    desktop::base::Channel channel;
     std::unique_ptr<ConnectionLoader> service;
     std::unique_ptr<desktop::rpc::Loader::Server> server;
   };
 
   // One registry connection from connect, laid out like Connection for the same reasons.
   struct Registry {
-    desktop::base::Channel channel;
     std::unique_ptr<SessionRegistry> service;
     std::unique_ptr<desktop::rpc::ServiceRegistry::Server> server;
   };

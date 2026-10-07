@@ -753,9 +753,8 @@ public:
     });
 
     auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_);
-    caller->channel = context.paramHandles.client.take();
     caller->server = std::make_unique<rpc::Network::Server>(
-        stack_.executor(), caller->channel.handle(), caller->service);
+        stack_.executor(), context.paramHandles.client.take(), caller->service);
     caller->server->onEnded(NetworkService::disconnected, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
@@ -769,7 +768,6 @@ private:
     Caller(Stack &stack, Interfaces &interfaces, Sockets &sockets, Resolver &resolver, Clock &clock)
         : service(stack, interfaces, sockets, resolver, clock) {}
     NetworkService service;
-    base::Channel channel;
     std::unique_ptr<rpc::Network::Server> server;
   };
 
@@ -806,7 +804,7 @@ int main(int, char *[], char *[]) {
     network::Clock clock(stack, resolver);
     network::followTimeSettings(interfaces, clock);
     network::ProviderImplementation provided(stack, interfaces, sockets, resolver, clock);
-    rpc::Provider::Server server(executor, provider, provided);
+    rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
     server.start();
     executor.spawn(interfaces.follow());
     executor.spawn(clock.run());

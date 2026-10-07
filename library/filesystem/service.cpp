@@ -329,7 +329,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::FileSystem::Server>(
-        executor_, context.paramHandles.client.release(), mounter_);
+        executor_, context.paramHandles.client.take(), mounter_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -367,7 +367,7 @@ int serve(const char *what, const std::function<std::unique_ptr<Format>()> &make
     // this process and is waiting for the connect below, so nothing can ask for a mount until this
     // has somewhere to mount from.
     ProviderImplementation answering(executor, mounter);
-    desktop::rpc::Provider::Server server(executor, provider, answering);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
 
     executor.spawn(mounter.reach());
     executor.run();

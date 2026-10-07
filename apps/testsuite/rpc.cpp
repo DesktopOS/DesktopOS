@@ -11,6 +11,7 @@
 #include <base/pageset.h>
 #include <base/rpc/client.h>
 #include <base/rpc/message.h>
+#include <base/rpc/server.h>
 #include <block.capnp.h>
 #include <block.rpc.h>
 #include <capnp/message.h>
@@ -239,7 +240,7 @@ void failedReply(Checks &checks) {
   base::Executor executor;
   auto pair = base::Channel::create();
   Attacher service;
-  rpc::TestService::Server server(executor, pair.second.handle(), service);
+  rpc::TestService::Server server(executor, std::move(pair.second), service);
 
   // Written, then the caller's end closed before the service reads the call, so the reply has
   // nowhere to go.
@@ -261,6 +262,48 @@ void failedReply(Checks &checks) {
   checks.check(base::handleClose(service.offered) == SystemCallError::kBadFile,
                "a reply that was not written leaked its result handle");
 }
+
+// Ends the run once `channel` reports, which it does at once when its far end has closed.
+base::Task stopWhenReady(base::Executor &executor, ChannelHandle channel) {
+  co_await base::Awaitable(executor, channel);
+  executor.stop();
+}
+
+// A server owns its channel: destroying it, or closing it first, tells the caller the connection is
+// over. Closing also wakes a loop waiting on the channel, so it ends with nothing arriving.
+void ownedChannel(Checks &checks) {
+  base::Executor executor;
+  Attacher service;
+
+  {
+    auto pair = base::Channel::create();
+    {
+      rpc::TestService::Server server(executor, std::move(pair.second), service);
+    }
+
+    base::rpc::Message message;
+    checks.check(message.receive(pair.first.handle()) == SystemCallError::kNotFound,
+                 "a destroyed server left its channel open");
+  }
+
+  auto pair = base::Channel::create();
+  rpc::TestService::Server server(executor, std::move(pair.second), service);
+  server.start();
+  executor.drain();
+  checks.check(!server.finished(), "a server finished with its caller still connected");
+
+  // The close queued the loop's wake before this task makes its binding, and a port delivers in
+  // order, so the loop has run by the time the task stops the executor. The task waits on the
+  // signal the close sent the caller's end, which a read before it would consume.
+  server.close();
+  executor.spawn(stopWhenReady(executor, pair.first.handle()));
+  executor.run();
+  checks.check(server.finished(), "closing a server did not end its loop");
+
+  base::rpc::Message message;
+  checks.check(message.receive(pair.first.handle()) == SystemCallError::kNotFound,
+               "closing a server left its channel open");
+}
 } // namespace
 
 int testRpcHandleCleanup() {
@@ -273,6 +316,7 @@ int testRpcHandleCleanup() {
   writtenCall(checks, true);
   unclaimedResult(checks);
   failedReply(checks);
+  ownedChannel(checks);
   return checks.failures;
 }
 } // namespace desktop

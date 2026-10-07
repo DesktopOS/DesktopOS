@@ -43,8 +43,8 @@ public:
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller = std::make_unique<rpc::Display::Server>(
-        executor_, context.paramHandles.client.release(), *this);
+    auto caller = std::make_unique<rpc::Display::Server>(executor_,
+                                                         context.paramHandles.client.take(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -127,8 +127,7 @@ public:
   }
 
   void start(base::Channel provider) {
-    provider_ = std::move(provider);
-    server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), *this);
+    server_ = std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(provider), *this);
     server_->start();
   }
 
@@ -151,7 +150,6 @@ private:
   uint32_t *pixels_ = nullptr;
   size_t frameSize_ = 0;
   bool blanked_ = false;
-  base::Channel provider_;
   std::unique_ptr<rpc::DeviceProvider::Server> server_;
   std::vector<std::unique_ptr<rpc::Display::Server>> callers_;
   std::vector<WatchContext> watchers_;
@@ -164,7 +162,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto caller = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), *this);
+        executor_, context.paramHandles.client.take(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -227,7 +225,7 @@ int main(int, char *[], char *[]) {
   if (!provider.isValid() || !executor.valid())
     return 1;
   desktop::firmwarefb::Driver driver(executor);
-  desktop::rpc::Provider::Server server(executor, provider, driver);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), driver);
   server.start();
   executor.run();
   return 1;

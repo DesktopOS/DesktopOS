@@ -49,8 +49,13 @@ void Handled::promise_type::unhandled_exception() noexcept {
 }
 
 Server::~Server() {
-  // The loop reads this when it next wakes. The channel is not owned by this object, and a call
-  // still being answered owns its own message, so there is nothing else to do here.
+  // The loop reads this when it next wakes. A call still being answered owns its own message, so
+  // nothing else here concerns it.
+  //
+  // Set before the channel closes as a member afterwards. A loop suspended on the channel is woken
+  // by that close, since closing a handle cancels its bindings with kCanceled, and finds this false
+  // before touching anything. That wake is also what lets a loop on a server destroyed before its
+  // far end closed finish rather than wait forever.
   *alive_ = false;
 }
 
@@ -75,7 +80,7 @@ SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &re
   header.kind = MessageKind::kReply;
   header.flags = MessageFlags::kNone;
 
-  return send(channel_, header, results, handles, handleCount);
+  return send(channel_.handle(), header, results, handles, handleCount);
 }
 
 SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
@@ -94,7 +99,7 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
   header.flags = MessageFlags::kError;
   header.status = static_cast<int32_t>(status);
 
-  return send(channel_, header);
+  return send(channel_.handle(), header);
 }
 
 // `alive` is a parameter rather than read from the server here, since parameters are copied
@@ -107,14 +112,15 @@ Task Server::serve(std::shared_ptr<bool> alive) {
 
   while (running_) {
     Message message;
-    auto status = message.receive(channel_);
+    auto status = message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
       // A channel is a counting source, so this binding repeats and the wait can be made again.
-      co_await Awaitable(executor_, channel_);
+      co_await Awaitable(executor_, channel_.handle());
 
       // Everything below touches the server, and this is the only point where it can have been
-      // destroyed while this frame was suspended.
+      // destroyed while this frame was suspended. Destroying it closes the channel, which cancels
+      // this wait, so a destroyed server's loop reaches this check once its executor next runs.
       if (!*alive) {
         co_return;
       }

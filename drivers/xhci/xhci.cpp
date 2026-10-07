@@ -111,7 +111,10 @@ struct Interface {
   uint8_t protocol = 0;
   std::vector<uint8_t> endpoints;
   uint64_t publication = 0;
-  size_t transport = std::numeric_limits<size_t>::max();
+
+  // The interface's server in usbServers_, closed when the device is removed so that the driver
+  // bound to the interface sees it go.
+  size_t server = std::numeric_limits<size_t>::max();
 };
 
 struct Device {
@@ -307,9 +310,8 @@ public:
     managerTransport_->start();
 
     auto pair = base::Channel::create();
-    provider_ = std::move(pair.first);
-    providerServer_ =
-        std::make_unique<rpc::DeviceProvider::Server>(executor_, provider_.handle(), busCallers_);
+    providerServer_ = std::make_unique<rpc::DeviceProvider::Server>(
+        executor_, std::move(pair.first), busCallers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
 
@@ -862,8 +864,8 @@ private:
         (void)co_await request.send();
         interface.publication = 0;
       }
-      if (interface.transport < interfaceChannels_.size()) {
-        interfaceChannels_[interface.transport] = {};
+      if (interface.server < usbServers_.size()) {
+        usbServers_[interface.server]->close();
       }
     }
 
@@ -1514,7 +1516,7 @@ private:
       auto pair = base::Channel::create();
       auto service = std::make_unique<UsbService>(*this, device, interface);
       auto server =
-          std::make_unique<rpc::UsbDevice::Server>(executor_, pair.first.handle(), *service);
+          std::make_unique<rpc::UsbDevice::Server>(executor_, std::move(pair.first), *service);
       server->start();
 
       auto request = manager_->publishRequest();
@@ -1543,8 +1545,7 @@ private:
         continue;
       }
       interface.publication = response.results().getDeviceId();
-      interface.transport = interfaceChannels_.size();
-      interfaceChannels_.push_back(std::move(pair.first));
+      interface.server = usbServers_.size();
       usbServices_.push_back(std::move(service));
       usbServers_.push_back(std::move(server));
       ++published;
@@ -1594,13 +1595,11 @@ private:
   bool rootChangeRunning_ = false;
   uint64_t completionSerial_ = 0;
 
-  base::Channel provider_;
   BusCallers busCallers_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
   std::unique_ptr<base::rpc::Client> managerTransport_;
   std::unique_ptr<rpc::DeviceManager::Client> manager_;
   std::vector<std::unique_ptr<Device>> devices_;
-  std::vector<base::Channel> interfaceChannels_;
   std::vector<std::unique_ptr<UsbService>> usbServices_;
   std::vector<std::unique_ptr<rpc::UsbDevice::Server>> usbServers_;
 
@@ -1771,7 +1770,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), controller_);
+        executor_, context.paramHandles.client.take(), controller_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -1796,7 +1795,7 @@ int main(int, char *[], char *[]) {
   }
   desktop::xhci::Controller controller(executor);
   desktop::xhci::ProviderImplementation answering(executor, controller);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();
   return 1;

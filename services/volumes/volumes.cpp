@@ -531,8 +531,7 @@ private:
     channel->volume = std::make_unique<Volume>(*named.disk, named.place.first, named.place.count,
                                                std::move(access));
     channel->server =
-        std::make_unique<rpc::Block::Server>(executor_, pair.second.handle(), *channel->volume);
-    channel->end = std::move(pair.second);
+        std::make_unique<rpc::Block::Server>(executor_, std::move(pair.second), *channel->volume);
     if (claimed) {
       channel->claimed = claimed->claimed;
       channel->server->onEnded(&Registry::claimEnded, channel.get());
@@ -542,13 +541,13 @@ private:
     return pair.first.release();
   }
 
-  // One served channel. Kept for the life of the process, as the servers always were: a Block
-  // server's loop can outlive its channel, and nothing is gained by collecting them.
+  // One served channel, owned by its server. Kept for the life of the process, channel included: a
+  // call forwarded to the disk can still be using the volume after the server's loop has ended, and
+  // nothing records when the last one finishes.
   struct Served {
     Registry *registry = nullptr;
     std::unique_ptr<Volume> volume;
     std::unique_ptr<rpc::Block::Server> server;
-    base::Channel end;
     std::shared_ptr<Access> claimed;
   };
 
@@ -874,7 +873,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::VolumeRegistry::Server>(
-        executor_, context.paramHandles.client.release(), registry_);
+        executor_, context.paramHandles.client.take(), registry_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -913,7 +912,7 @@ int main(int, char *argv[], char *[]) {
     // before serving. The Loader is inside the open() that started this process, waiting for the
     // connect below, so the first list() sees every volume.
     desktop::volumes::ProviderImplementation answering(executor, registry);
-    desktop::rpc::Provider::Server server(executor, provider, answering);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
 
     executor.spawn(registry.discover());
     executor.run();

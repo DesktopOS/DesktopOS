@@ -395,9 +395,8 @@ public:
     // A bus has nothing to open but must accept callers, since every bound device is reachable by
     // its manager-assigned name.
     auto pair = desktop::base::Channel::create();
-    provider_ = std::move(pair.first);
     providerServer_ = std::make_unique<desktop::rpc::DeviceProvider::Server>(
-        executor_, provider_.handle(), callers_);
+        executor_, std::move(pair.first), callers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
 
@@ -1068,7 +1067,6 @@ private:
   std::unique_ptr<desktop::base::rpc::Client> transport_;
   std::unique_ptr<desktop::rpc::DeviceManager::Client> manager_;
   Configuration configuration_;
-  desktop::base::Channel provider_;
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer_;
   Callers callers_;
   uint64_t base_ = 0;
@@ -1110,7 +1108,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -1139,7 +1137,7 @@ int main(int, char *argv[], char *[]) {
 
   PciBus driver(executor);
   ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

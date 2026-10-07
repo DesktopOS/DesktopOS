@@ -168,7 +168,6 @@ struct BoundDevice {
   std::unique_ptr<base::rpc::Client> portTransport;
   std::unique_ptr<rpc::AtaPort::Client> port;
 
-  base::Channel provider;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
   std::vector<std::unique_ptr<rpc::Block::Server>> callers;
 };
@@ -416,7 +415,7 @@ public:
     }
 
     auto server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.release(), service_);
+        executor_, context.paramHandles.client.take(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
     context.reply();
@@ -495,10 +494,9 @@ public:
     }
 
     auto pair = base::Channel::create();
-    device->provider = std::move(pair.first);
     servers_.push_back(std::make_unique<DeviceServer>(executor_, *device));
     device->providerServer = std::make_unique<rpc::DeviceProvider::Server>(
-        executor_, device->provider.handle(), *servers_.back());
+        executor_, std::move(pair.first), *servers_.back());
     device->providerServer->start();
 
     base::logInfo("Took %s: \"%s\", %llu blocks of %u bytes, %s addressing%s.",
@@ -646,7 +644,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -675,7 +673,7 @@ int main(int, char *[], char *[]) {
 
   desktop::ata_disk::AtaDisk driver(executor);
   desktop::ata_disk::ProviderImplementation answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
 
   executor.run();

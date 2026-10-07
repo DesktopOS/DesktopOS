@@ -209,13 +209,15 @@ public:
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto channel = context.paramHandles.client.release();
-    desktop::base::logDebug("New caller on channel %llu.",
-                            static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
+    auto channel = context.paramHandles.client.take();
+    desktop::base::logDebug(
+        "New caller on channel %llu.",
+        static_cast<unsigned long long>(static_cast<uint64_t>(channel.handle())));
 
     // Kept, since the server reads the channel from a coroutine that outlives this call. Never
     // collected; this process runs until shutdown.
-    auto server = std::make_unique<desktop::rpc::TestService::Server>(executor_, channel, service_);
+    auto server = std::make_unique<desktop::rpc::TestService::Server>(executor_, std::move(channel),
+                                                                      service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -268,7 +270,7 @@ int main(int, char *argv[], char *[]) {
 
   TestServiceImplementation service(authority.handle);
   ProviderImplementation provided(executor, service);
-  desktop::rpc::Provider::Server server(executor, provider, provided);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
   server.start();
 
   // Never returns. A service has no point at which its last caller has called; the Loader

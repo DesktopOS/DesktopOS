@@ -174,11 +174,10 @@ public:
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto channel = context.paramHandles.client.release();
-
     // Kept, since the server reads the channel from a coroutine that outlives this call. Never
     // collected; this process runs until shutdown.
-    auto server = std::make_unique<desktop::rpc::Logger::Server>(executor_, channel, service_);
+    auto server = std::make_unique<desktop::rpc::Logger::Server>(
+        executor_, context.paramHandles.client.take(), service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -279,7 +278,7 @@ int main(int, char *argv[], char *[]) {
                      desktop::base::logLevelName(service.filter().defaultLevel()));
 
   ProviderImplementation provided(executor, service);
-  desktop::rpc::Provider::Server server(executor, provider, provided);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), provided);
   server.start();
 
   // The only packets not belonging to a binding are the keeper's answers.

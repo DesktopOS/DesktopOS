@@ -665,10 +665,9 @@ public:
 
     auto pair = base::Channel::create();
     auto provider =
-        std::make_unique<rpc::DeviceProvider::Server>(executor_, pair.first.handle(), callers_);
+        std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), callers_);
     provider->start();
     providers_.push_back(std::move(provider));
-    channels_.push_back(std::move(pair.first));
     context.handles.provider = std::move(pair.second);
     context.reply();
 
@@ -720,11 +719,10 @@ private:
 
     auto pair = base::Channel::create();
     services_.push_back(std::make_unique<HidService>(executor_, device));
-    auto server =
-        std::make_unique<rpc::HidDevice::Server>(executor_, pair.first.handle(), *services_.back());
+    auto server = std::make_unique<rpc::HidDevice::Server>(executor_, std::move(pair.first),
+                                                           *services_.back());
     server->start();
     servers_.push_back(std::move(server));
-    channels_.push_back(std::move(pair.first));
 
     auto request = manager.publishRequest();
     request.setParent(node);
@@ -756,7 +754,6 @@ private:
   std::vector<std::unique_ptr<HidDevice>> devices_;
   std::vector<std::unique_ptr<HidService>> services_;
   std::vector<std::unique_ptr<rpc::HidDevice::Server>> servers_;
-  std::vector<base::Channel> channels_;
   std::vector<std::unique_ptr<base::Channel>> managers_;
   std::vector<std::unique_ptr<rpc::DeviceProvider::Server>> providers_;
 };
@@ -767,7 +764,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.release(), driver_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -796,7 +793,7 @@ int main(int, char *[], char *[]) {
 
   desktop::i2c_hid::I2cHid driver(executor);
   desktop::i2c_hid::Provider answering(executor, driver);
-  desktop::rpc::Provider::Server server(executor, provider, answering);
+  desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();
   desktop::base::logError("Executor returned unexpectedly.");

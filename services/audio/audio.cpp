@@ -89,7 +89,6 @@ public:
 private:
   struct Caller {
     std::unique_ptr<Stream> stream;
-    base::Channel channel;
     std::unique_ptr<rpc::Audio::Server> server;
   };
   std::vector<std::unique_ptr<Caller>> callers_;
@@ -489,9 +488,8 @@ base::rpc::Handled Audio::connect(ConnectContext context) {
   }
   auto caller = std::make_unique<Caller>();
   caller->stream = std::make_unique<Stream>(*this);
-  caller->channel = std::move(client);
   caller->server =
-      std::make_unique<rpc::Audio::Server>(executor, caller->channel.handle(), *caller->stream);
+      std::make_unique<rpc::Audio::Server>(executor, std::move(client), *caller->stream);
   caller->server->onEnded(Stream::disconnected, caller->stream.get());
   caller->server->start();
   callers_.push_back(std::move(caller));
@@ -719,7 +717,7 @@ int main(int, char *[], char *[]) {
     return 1;
   }
   audio::Audio service(executor, registry.handle());
-  rpc::Provider::Server server(executor, provider, service);
+  rpc::Provider::Server server(executor, desktop::base::Channel(provider), service);
   server.start();
   executor.run();
   return 1;

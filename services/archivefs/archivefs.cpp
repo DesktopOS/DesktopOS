@@ -153,12 +153,11 @@ public:
     auto pair = base::Channel::create();
 
     auto server =
-        std::make_unique<rpc::Directory::Server>(executor_, pair.second.handle(), *directory);
+        std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), *directory);
     server->start();
 
     directories_.push_back(std::move(directory));
     directoryServers_.push_back(std::move(server));
-    held_.push_back(std::move(pair.second));
 
     return pair.first.release();
   }
@@ -167,12 +166,11 @@ public:
     auto served = std::make_unique<ArchiveFile>(*this, file);
     auto pair = base::Channel::create();
 
-    auto server = std::make_unique<rpc::File::Server>(executor_, pair.second.handle(), *served);
+    auto server = std::make_unique<rpc::File::Server>(executor_, std::move(pair.second), *served);
     server->start();
 
     files_.push_back(std::move(served));
     fileServers_.push_back(std::move(server));
-    held_.push_back(std::move(pair.second));
 
     return pair.first.release();
   }
@@ -187,7 +185,6 @@ private:
   std::vector<std::unique_ptr<ArchiveFile>> files_;
   std::vector<std::unique_ptr<rpc::Directory::Server>> directoryServers_;
   std::vector<std::unique_ptr<rpc::File::Server>> fileServers_;
-  std::vector<base::Channel> held_;
 };
 
 base::rpc::Handled ArchiveFile::map(MapContext context) {
@@ -358,7 +355,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::FileSystem::Server>(
-        executor_, context.paramHandles.client.release(), mounter_);
+        executor_, context.paramHandles.client.take(), mounter_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -391,7 +388,7 @@ int main(int, char *argv[], char *[]) {
 
   try {
     desktop::filesystem::ProviderImplementation answering(executor, mounter);
-    desktop::rpc::Provider::Server server(executor, provider, answering);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
     server.start();
     executor.run();
   } catch (const std::exception &thrown) {

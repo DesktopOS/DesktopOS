@@ -139,17 +139,16 @@ base::Task endWhenChildDoes(base::Executor &executor, ProcessHandle process) {
 // A child whose standard input is an unwritten pipe leaves this blocked in ::read. If the same
 // thread served the child's standard output, that output would go unserviced meanwhile, and a child
 // that writes before reading would deadlock with it.
-void serve(ChannelHandle channel, int descriptor, ProcessHandle process) {
+void serve(base::Channel channel, int descriptor, ProcessHandle process) {
   base::Executor executor;
   if (!executor.valid()) {
-    base::handleClose(channel);
     base::handleClose(process);
     (void)::close(descriptor);
     return;
   }
 
   DescriptorStream service(descriptor);
-  ::desktop::rpc::Stream::Server server(executor, channel, service);
+  ::desktop::rpc::Stream::Server server(executor, std::move(channel), service);
   server.start();
   executor.spawn(endWhenChildDoes(executor, process));
   executor.run();
@@ -318,7 +317,7 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     // Detached rather than joined. A serving thread ends with its child (which is what the
     // duplicate above is for), except when blocked reading a pipe this process has neither written
     // nor closed, which never completes. Joining would turn that into a hang here.
-    std::thread(serve, served[index].release(), held, watched).detach();
+    std::thread(serve, std::move(served[index]), held, watched).detach();
   }
 
   {

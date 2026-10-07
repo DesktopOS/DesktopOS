@@ -483,7 +483,7 @@ public:
     auto caller = std::make_unique<Caller>();
     caller->directory = &directory;
     caller->server =
-        std::make_unique<rpc::Directory::Server>(executor_, pair.second.handle(), directory);
+        std::make_unique<rpc::Directory::Server>(executor_, std::move(pair.second), directory);
     caller->server->onEnded(
         [](void *state) {
           auto *ended = static_cast<Caller *>(state);
@@ -493,7 +493,6 @@ public:
     caller->server->start();
 
     servers_.push_back(std::move(caller));
-    held_.push_back(std::move(pair.second));
 
     return pair.first.release();
   }
@@ -1124,7 +1123,6 @@ private:
   };
 
   std::vector<std::unique_ptr<Caller>> servers_;
-  std::vector<base::Channel> held_;
   std::vector<std::string> currentVolumes_;
   std::string systemSource_;
   std::string userSource_;
@@ -1200,7 +1198,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server =
-        std::make_unique<rpc::Vfs::Server>(executor_, context.paramHandles.client.release(), tree_);
+        std::make_unique<rpc::Vfs::Server>(executor_, context.paramHandles.client.take(), tree_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -1239,7 +1237,7 @@ int main(int, char *argv[], char *[]) {
     // Loader is inside the open() that started this process, waiting for the connect below, so no
     // root can be requested until the tree exists.
     desktop::vfs::ProviderImplementation answering(executor, tree);
-    desktop::rpc::Provider::Server server(executor, provider, answering);
+    desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
 
     executor.spawn(tree.assemble());
     executor.run();
