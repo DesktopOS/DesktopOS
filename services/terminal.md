@@ -112,8 +112,9 @@ only this subset. `COLORTERM=truecolor` advertises RGB support. zsh's local term
 table must stay consistent with the parser.
 
 A glyph in the final column defers wrapping until the next glyph. This lets programs
-fill the bottom row without immediately scrolling. The cursor is an inverted cell;
-moves can be deferred until drawing or a blocking read requires it to be visible.
+fill the bottom row without immediately scrolling. The cursor is an inverted cell,
+shown only when output is presented after a pause; see
+[Resizing and presentation](#resizing-and-presentation).
 
 ## Scrollback and view navigation
 
@@ -162,7 +163,15 @@ extend their background into leftover pixel strips.
 Writing changes only the cells. A write is answered once its bytes are parsed, not when
 they reach the display: the compositor answers a commit when its frame is on screen, so
 a program printing line by line would otherwise print one line per display refresh.
-Each write queues one presentation, shared by any writes that arrive before it runs.
+
+Output is presented once it pauses (`kOutputQuiet` in [terminal.cpp](terminal/terminal.cpp)),
+or as soon as a read finds no input waiting, since a program waiting for input has finished
+drawing. Programs draw a screen in several writes: toybox vi clears the screen in a write
+of its own before redrawing it, so presenting each write would show a blank screen and then
+a redrawn one. Output that keeps arriving is presented at intervals (`kOutputHeld`) with
+the cursor hidden. The cursor is shown where output left it once output pauses or a read
+waits. Echoed keys, scrollbar movement and appearance changes are presented at once, with
+the cursor hidden if output is still being held.
 
 Presenting paints the rows whose cells changed. In the live view, rows that scrolled
 keep their pixels, moved once per frame however many lines went by. Navigating the

@@ -66,10 +66,7 @@ ui::ScrollBar Screen::scrollBar() const {
                            height + row * scrollbackRows(), row * (scrollbackRows() - viewOffset_));
 }
 
-void Screen::damageBar() {
-  dirtyBar_ = true;
-  drawn_ = true;
-}
+void Screen::damageBar() { dirtyBar_ = true; }
 
 void Screen::setColors(const ui::Colors &colors) {
   if (colors_ != colors) {
@@ -287,7 +284,6 @@ void Screen::dirty(uint32_t row) {
   auto visible = row + viewOffset_;
   if (visible < rows_) {
     mark(visible);
-    drawn_ = true;
   }
 }
 
@@ -532,7 +528,9 @@ desktop::base::Async<bool> Screen::flush() {
         everything = false;
         break;
       }
-      place();
+      if (cursorWanted_) {
+        place();
+      }
     }
     // Acquisition can suspend. Paint, then capture pixels and dirty rows together afterwards.
     render();
@@ -595,7 +593,9 @@ desktop::base::Async<bool> Screen::flush() {
           everything = false;
           break;
         }
-        place();
+        if (cursorWanted_) {
+          place();
+        }
         pushed = true;
         continue;
       }
@@ -614,22 +614,16 @@ desktop::base::Async<bool> Screen::flush() {
   co_return everything;
 }
 
-desktop::base::Async<bool> Screen::show() {
-  if (!drawn_ && !title_) {
-    co_return true;
-  }
-
-  if (drawn_) {
-    drawn_ = false;
+desktop::base::Async<bool> Screen::show(bool cursor) {
+  cursorWanted_ = cursor;
+  if (cursor) {
     place();
+  } else {
+    lift();
   }
   co_return co_await flush();
 }
 
-desktop::base::Async<bool> Screen::showCursor() {
-  place();
-  co_return co_await flush();
-}
 bool Screen::resize() {
   const auto configuration = window_->configuration();
   if (!window_->valid() || !configuration.pixelWidth() || !configuration.pixelHeight()) {

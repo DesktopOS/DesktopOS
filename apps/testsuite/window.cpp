@@ -504,14 +504,14 @@ base::Task terminalTests(Harness &test) {
   }
   test.hold = true;
   screen.put('A');
-  auto showing = screen.show();
+  auto showing = screen.show(true);
   co_await test.submitted;
   terminal::Escape escape(screen);
   auto write = [&](std::string_view text) { escape.write(text.data(), text.size()); };
   write("\33]2;during presentation\7");
   screen.put('B');
   screen.moveTo(0, 0);
-  test.check(co_await screen.showCursor(), "cursor edit during presentation");
+  test.check(co_await screen.show(true), "cursor edit during presentation");
   test.present();
   auto first = test.pixels;
   co_await test.submitted;
@@ -523,26 +523,26 @@ base::Task terminalTests(Harness &test) {
   auto delayed = test.pixels;
   test.check(first != delayed, "pending text and cursor edits reach a later frame");
   test.check(screen.resize(), "rebuild Terminal reference from retained cells");
-  test.check(co_await screen.show(), "present complete Terminal reference");
+  test.check(co_await screen.show(true), "present complete Terminal reference");
   test.check(test.pixels == delayed, "incremental Terminal output matches complete redraw");
 
   auto redecorations = test.redecorations;
   test.hold = true;
   write("\33]0;first\7\33]2;latest\33\\");
-  test.check(co_await screen.show() && test.service.title() == "latest" &&
+  test.check(co_await screen.show(true) && test.service.title() == "latest" &&
                  test.redecorations == redecorations + 1 && test.pixels == delayed,
              "title-only output coalesces updates and preserves Terminal content");
   write("\33]2;\7");
-  test.check(co_await screen.show() && test.service.title().empty(),
+  test.check(co_await screen.show(true) && test.service.title().empty(),
              "title-only empty OSC clears the Terminal caption");
   test.hold = false;
 
   screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("\33[38;5;226m┌─┐\33[0m\n→44°F");
-  test.check(co_await screen.show(), "present UTF-8 Terminal cells");
+  test.check(co_await screen.show(true), "present UTF-8 Terminal cells");
   auto unicode = test.pixels;
-  test.check(screen.resize() && co_await screen.showCursor(),
+  test.check(screen.resize() && co_await screen.show(true),
              "rebuild Terminal image from retained Unicode cells");
   test.check(test.pixels == unicode, "Unicode cells survive Terminal image reallocation");
   screen.eraseDisplay(terminal::Erase::kAll);
@@ -556,28 +556,28 @@ base::Task terminalTests(Harness &test) {
   for (char32_t character : std::u32string_view(U"→44°F")) {
     screen.put(character);
   }
-  test.check(co_await screen.show() && test.pixels == unicode,
+  test.check(co_await screen.show(true) && test.pixels == unicode,
              "UTF-8 Terminal output matches Unicode glyph drawing and cell positions");
 
   screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("HHH");
-  test.check(co_await screen.show(), "present regular Terminal reference");
+  test.check(co_await screen.show(true), "present regular Terminal reference");
   auto regular = test.pixels;
   auto weightColumns = screen.columns();
   auto weightRows = screen.rows();
   write("\r\33[1mHHH\33[22m");
-  test.check(co_await screen.show() && test.pixels != regular &&
+  test.check(co_await screen.show(true) && test.pixels != regular &&
                  screen.columns() == weightColumns && screen.rows() == weightRows,
              "SGR bold changes glyph coverage without changing the grid");
   auto bold = test.pixels;
-  test.check(screen.resize() && co_await screen.showCursor() && test.pixels == bold,
+  test.check(screen.resize() && co_await screen.show(true) && test.pixels == bold,
              "retained bold cells survive Terminal image reallocation");
   write("\rHHH");
-  test.check(co_await screen.show() && test.pixels == regular,
+  test.check(co_await screen.show(true) && test.pixels == regular,
              "SGR normal intensity restores regular glyph coverage");
   write("\r\33[1mHHH\33[0m");
-  test.check(co_await screen.show() && test.pixels == bold,
+  test.check(co_await screen.show(true) && test.pixels == bold,
              "SGR reset preserves the weight of cells already written");
   auto boldFont = ui::Appearance{}.monospace;
   boldFont.bold = true;
@@ -586,18 +586,18 @@ base::Task terminalTests(Harness &test) {
   for (char32_t character : std::u32string_view(U"HHH")) {
     boldReference.put(character);
   }
-  test.check(co_await boldReference.show() && test.pixels == bold,
+  test.check(co_await boldReference.show(true) && test.pixels == bold,
              "SGR bold uses the installed bold font's glyphs");
   // The proportional reference family has wider maximum advances, so changing to it narrows the
   // grid. Keep the text and cursor inside the dimensions of both fonts.
   screen.eraseDisplay(terminal::Erase::kAll);
   screen.moveTo(0, 0);
   write("\33[1mH\33[0m");
-  test.check(co_await screen.show(), "present a bold cell before changing font family");
+  test.check(co_await screen.show(true), "present a bold cell before changing font family");
   auto retainedBold = test.pixels;
-  test.check(screen.restyle(ui::Font{"Noto Sans", 12, false}) && co_await screen.showCursor(),
+  test.check(screen.restyle(ui::Font{"Noto Sans", 12, false}) && co_await screen.show(true),
              "restyle both Terminal weights to another installed family");
-  test.check(screen.restyle(ui::Appearance{}.monospace) && co_await screen.showCursor() &&
+  test.check(screen.restyle(ui::Appearance{}.monospace) && co_await screen.show(true) &&
                  test.pixels == retainedBold,
              "restyling restores retained cells and their bold weight");
 
@@ -620,15 +620,19 @@ base::Task terminalTests(Harness &test) {
       screen.put('\n');
     }
     screen.put('Z');
-    test.check(co_await screen.show(), "present scrolled Terminal");
+    test.check(co_await screen.show(true), "present scrolled Terminal");
     auto scrolled = test.pixels;
     screen.moveTo(0, 0);
-    test.check(co_await screen.showCursor(), "move inverted Terminal cursor");
+    test.check(co_await screen.show(true), "move inverted Terminal cursor");
     screen.moveTo(screen.rows() - 1, 1);
-    test.check(co_await screen.showCursor(), "restore inverted Terminal cursor");
+    test.check(co_await screen.show(true), "restore inverted Terminal cursor");
     test.check(test.pixels == scrolled, "cursor inversion is reversible");
+    test.check(co_await screen.show(false) && test.pixels != scrolled,
+               "presenting without the cursor lifts it");
+    test.check(co_await screen.show(true) && test.pixels == scrolled,
+               "presenting with the cursor restores it");
     test.check(screen.resize(), "rebuild scrolled Terminal from cells");
-    test.check(co_await screen.show(), "present rebuilt Terminal");
+    test.check(co_await screen.show(true), "present rebuilt Terminal");
     test.check(test.pixels == scrolled, "Skia scrolling matches complete cell redraw");
 
     // Scrolling moves the pixels of rows painted in an earlier frame rather than painting them
@@ -640,10 +644,9 @@ base::Task terminalTests(Harness &test) {
       screen.put(line);
       screen.resetBackground();
     }
-    test.check(co_await screen.showCursor(), "present lines scrolled over painted ones");
+    test.check(co_await screen.show(true), "present lines scrolled over painted ones");
     auto moved = test.pixels;
-    test.check(screen.resize() && co_await screen.showCursor(),
-               "rebuild moved Terminal from cells");
+    test.check(screen.resize() && co_await screen.show(true), "rebuild moved Terminal from cells");
     test.check(test.pixels == moved, "moved rows match complete cell redraw");
   }
   test.executor.stop();
@@ -715,35 +718,36 @@ base::Task terminalScrollbackTests(Harness &test) {
   test.check(screen.scrollbackRows() == 5, "rows leaving the live grid enter history");
   test.check(screen.columns() == columns && screen.scrollBar().shown,
              "history shows the scrollbar without changing the grid width");
-  test.check(co_await screen.show(), "present live output before browsing history");
+  test.check(co_await screen.show(true), "present live output before browsing history");
   auto live = test.pixels;
 
   expected(3);
   test.check(co_await reference.flush(), "paint history reference without a cursor");
   auto history = test.pixels;
   screen.scrollView(2);
-  test.check(co_await screen.show() && sameText(test.pixels, history),
+  test.check(co_await screen.show(true) && sameText(test.pixels, history),
              "scrollback retains text and colors and hides the cursor");
   for (uint32_t count = 0; count < 2; ++count, ++next) {
     row(screen, next);
     screen.put('\n');
   }
   auto anchored = test.pixels;
-  test.check(screen.viewOffset() == 4 && co_await screen.show() && sameText(test.pixels, history),
+  test.check(screen.viewOffset() == 4 && co_await screen.show(true) &&
+                 sameText(test.pixels, history),
              "output anchors a view spanning history and live rows");
   test.check(test.pixels != anchored,
              "anchored output updates the scrollbar while the text stays fixed");
-  test.check(screen.resize() && co_await screen.show() && sameText(test.pixels, history),
+  test.check(screen.resize() && co_await screen.show(true) && sameText(test.pixels, history),
              "reallocating the image preserves the historical view");
 
   screen.scrollView(-static_cast<int64_t>(terminal::Screen::kMaximumScrollback));
-  test.check(screen.viewOffset() == 0 && co_await screen.show() && test.pixels != live,
+  test.check(screen.viewOffset() == 0 && co_await screen.show(true) && test.pixels != live,
              "returning to the live grid shows output received while browsing");
   live = test.pixels;
   screen.scrollView(1);
-  test.check(co_await screen.show(), "show history before returning to live");
+  test.check(co_await screen.show(true), "show history before returning to live");
   screen.scrollView(-1);
-  test.check(co_await screen.show() && test.pixels == live,
+  test.check(co_await screen.show(true) && test.pixels == live,
              "view navigation restores the live cursor and pixels");
 
   screen.wheel(20);
@@ -808,7 +812,7 @@ base::Task terminalScrollbackTests(Harness &test) {
   expected(beforeResize - 2);
   test.check(co_await reference.flush(), "paint resized history reference");
   history = test.pixels;
-  test.check(co_await screen.show() && sameText(test.pixels, history),
+  test.check(co_await screen.show(true) && sameText(test.pixels, history),
              "resized history paints the retained cells");
 
   // Exceed the bound while browsing, then compare the oldest retained rows with a fresh drawing.
@@ -822,31 +826,31 @@ base::Task terminalScrollbackTests(Harness &test) {
   expected(next - (screen.rows() - 1) - terminal::Screen::kMaximumScrollback);
   test.check(co_await reference.flush(), "paint bounded history reference");
   history = test.pixels;
-  test.check(co_await screen.show() && sameText(test.pixels, history),
+  test.check(co_await screen.show(true) && sameText(test.pixels, history),
              "the oldest view contains the oldest retained rows");
   row(screen, next++);
   screen.put('\n');
   expected(next - (screen.rows() - 1) - terminal::Screen::kMaximumScrollback);
   test.check(co_await reference.flush(), "paint expired history reference");
   history = test.pixels;
-  test.check(co_await screen.show() && sameText(test.pixels, history),
+  test.check(co_await screen.show(true) && sameText(test.pixels, history),
              "the view advances when its oldest row expires");
   screen.scrollView(INT64_MIN);
   test.check(screen.viewOffset() == 0, "large negative scrolling clamps to live");
 
   test.hold = true;
   screen.scrollView(1);
-  auto showing = screen.show();
+  auto showing = screen.show(true);
   co_await test.submitted;
   screen.scrollView(2);
-  test.check(co_await screen.show(), "navigate history during presentation");
+  test.check(co_await screen.show(true), "navigate history during presentation");
   test.present();
   co_await test.submitted;
   test.hold = false;
   test.present();
   test.check(co_await showing, "drain view changes made during presentation");
   history = test.pixels;
-  test.check(screen.resize() && co_await screen.show() && test.pixels == history,
+  test.check(screen.resize() && co_await screen.show(true) && test.pixels == history,
              "history navigation during presentation matches a complete redraw");
   test.executor.stop();
 }

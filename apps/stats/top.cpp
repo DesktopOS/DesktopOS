@@ -244,6 +244,13 @@ int main(int argc, char *argv[], char *[]) {
     limit = 1;
   }
 
+  // A screen in one write rather than a line per write, so the terminal never has a half-drawn one
+  // to present. Larger than any screen's worth of rows; the flush after each screen sends it.
+  static char screen[32768];
+  if (interactive) {
+    setvbuf(stdout, screen, _IOFBF, sizeof(screen));
+  }
+
   // Whether end of input is meaningful, which it is only for a terminal.
   auto terminalInput = isatty(STDIN_FILENO);
 

@@ -9,6 +9,7 @@
 #include "input.h"
 #include "screen.h"
 
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -20,6 +21,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/system/time.h>
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <cstring>
@@ -50,6 +52,22 @@ namespace {
 
 using desktop::terminal::Screen;
 
+// How long output must pause before it is presented, and the longest it is held while output
+// continues, in microseconds. Programs draw a screen in several writes, and one presented between
+// them shows a half-drawn screen. See services/terminal.md.
+constexpr uint64_t kOutputQuiet = 5000;
+constexpr uint64_t kOutputHeld = 25000;
+
+uint64_t monotonicMicroseconds() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+      desktop::SystemCallError::kSuccess) {
+    return 0;
+  }
+  return seconds * 1000000 + nanoseconds / 1000;
+}
+
 // One caller's stream. All callers write to the same screen; each has its own channel, which is
 // what makes redirection possible when a process is given a different one.
 class StreamService : public desktop::rpc::Stream::Service {
@@ -74,7 +92,7 @@ public:
     // display refresh, and a program printing line by line would print a line per refresh.
     context.results().setWritten(data.size());
     context.reply();
-    present();
+    pace();
     co_return;
   }
 
@@ -211,7 +229,7 @@ public:
       replyEvent(context, ::ReadEvent::WINDOW_CHANGED);
     }
 
-    co_return co_await screen_.show();
+    co_return co_await screen_.show(!pacing_);
   }
 
   // The compositor routes keys to the focused window and wheel events to the hovered window.
@@ -270,26 +288,27 @@ public:
       }
     }
 
-    auto shown = co_await screen_.show();
+    auto shown = co_await screen_.show(!pacing_);
     answerReaders();
     (void)co_await settle();
     co_return shown;
   }
 
-  // Keep the timer coroutine alive through Executor::drain: a timer completion may already have
-  // queued its continuation. Its remaining wait is canceled when this service is destroyed.
+  // Keep the timer coroutines alive through Executor::drain: a timer completion may already have
+  // queued a continuation. Their remaining waits are canceled when this service is destroyed.
   void stop() {
-    repeatStopped_ = true;
+    stopped_ = true;
+    pacing_ = false;
     screen_.cancelPointer();
   }
   void appearanceChanged() { present(); }
 
 private:
   desktop::base::Async<bool> repeatBar() {
-    while (!repeatStopped_ && screen_.repeating()) {
+    while (!stopped_ && screen_.repeating()) {
       auto generation = repeatGeneration_;
       auto status = co_await desktop::base::Awaitable(executor_, repeatTimer_.handle());
-      if (repeatStopped_ || status != desktop::SystemCallError::kSuccess || !screen_.repeating()) {
+      if (stopped_ || status != desktop::SystemCallError::kSuccess || !screen_.repeating()) {
         break;
       }
       // A new press rearms the delay even if the previous press's completion was already queued.
@@ -304,9 +323,8 @@ private:
     co_return true;
   }
 
-  // Queues one presentation for whatever writes leave on the screen. Writes arriving before it runs
-  // share it, and those arriving while its frame is in flight are carried by the next frame of the
-  // same flush; see Screen::flush. show() also places the cursor after any drawing.
+  // Queues one presentation of changes the terminal made itself, such as the scrollbar's. Output is
+  // presented by pace() instead.
   void present() {
     if (presentQueued_) {
       return;
@@ -317,19 +335,77 @@ private:
 
   desktop::base::Task presentation() {
     presentQueued_ = false;
-    (void)co_await screen_.show();
+    (void)co_await screen_.show(!pacing_);
   }
 
-  // The cursor is shown where input is expected, which is when a read is waiting unanswered.
-  // Showing it at every flush would leave it wherever a write stopped: programs draw a frame in
-  // several writes (vi sends the home sequence in its own write), and the cursor would sit at each
-  // of those positions until the next write.
+  // Holds output until it pauses, so a screen a program draws in several writes is presented once,
+  // complete. vi clears the screen in a write of its own before redrawing it, and top prints a line
+  // per write; presenting each write showed a blank or half-drawn screen with the cursor wherever
+  // that write ended. Output that keeps arriving is presented every kOutputHeld without the cursor.
+  //
+  // Writes only note the time. The pacer compares against it when its deadline passes, so a burst
+  // of writes costs one timer setting rather than one each.
+  void pace() {
+    lastOutput_ = monotonicMicroseconds();
+    if (pacing_) {
+      return;
+    }
+    pacing_ = true;
+    firstOutput_ = lastOutput_;
+    paceTimer_.set(desktop::kSystemCallTimerAbsolute, lastOutput_ + kOutputQuiet, kPaceSlack);
+    if (!pacer_ || pacer_->await_ready()) {
+      pacer_.reset(new desktop::base::Async<bool>(paced()));
+    }
+  }
+
+  // Runs while output is held. A deadline settle() canceled before it passed leaves this waiting;
+  // pace() arms the timer again, which wakes it.
+  desktop::base::Async<bool> paced() {
+    while (!stopped_) {
+      auto status = co_await desktop::base::Awaitable(executor_, paceTimer_.handle());
+      if (stopped_ || status != desktop::SystemCallError::kSuccess) {
+        break;
+      }
+      // Nothing is held: the quiet presentation was made, or settle() presented after the deadline
+      // had passed. The timer stays signaled, so waiting on it again would return at once.
+      if (!pacing_) {
+        break;
+      }
+
+      auto now = monotonicMicroseconds();
+      auto quiet = lastOutput_ + kOutputQuiet;
+      auto held = firstOutput_ + kOutputHeld;
+      if (now >= quiet) {
+        pacing_ = false;
+        (void)co_await screen_.show(true);
+        continue;
+      }
+      if (now < held) {
+        paceTimer_.set(desktop::kSystemCallTimerAbsolute, std::min(quiet, held), kPaceSlack);
+        continue;
+      }
+
+      // Still arriving: show what there is, and wait for the pause that shows the cursor.
+      firstOutput_ = now;
+      paceTimer_.set(desktop::kSystemCallTimerAbsolute, std::min(quiet, now + kOutputHeld),
+                     kPaceSlack);
+      (void)co_await screen_.show(false);
+    }
+    co_return true;
+  }
+
+  // A program waiting for input has finished drawing, so its output is presented at once with the
+  // cursor where it left it, without waiting for the pause.
   desktop::base::Async<bool> settle() {
     if (readers_.empty()) {
       co_return true;
     }
 
-    co_return co_await screen_.showCursor();
+    if (pacing_) {
+      pacing_ = false;
+      (void)paceTimer_.cancel();
+    }
+    co_return co_await screen_.show(true);
   }
 
   static void describe(::TerminalMode::Builder into, const desktop::terminal::Mode &mode) {
@@ -424,8 +500,16 @@ private:
   bool interruptPending_ = false;
   desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessWritable};
   bool presentQueued_ = false;
+
+  // Output pacing; see pace(). Times are monotonic microseconds.
+  static constexpr uint64_t kPaceSlack = 1000;
+  bool pacing_ = false;
+  uint64_t firstOutput_ = 0;
+  uint64_t lastOutput_ = 0;
+  desktop::base::Timer paceTimer_ = desktop::base::Timer::create();
+  std::unique_ptr<desktop::base::Async<bool>> pacer_;
   uint64_t repeatGeneration_ = 0;
-  bool repeatStopped_ = false;
+  bool stopped_ = false;
   desktop::base::Timer repeatTimer_ = desktop::base::Timer::create();
   std::unique_ptr<desktop::base::Async<bool>> repeat_;
   std::unique_ptr<ForegroundConnection> foreground_;

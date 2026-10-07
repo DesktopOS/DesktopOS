@@ -63,15 +63,10 @@ public:
   // remain pending for the next pass. A title alone needs no content frame.
   desktop::base::Async<bool> flush();
 
-  // Sends a pending title and presents changed cells with the cursor where writing left it.
-  // Moving the cursor is not drawing: programs move it on the way to drawing, and a redraw
-  // starting with a move (vi sends the home sequence in its own write) would otherwise reach the
-  // display twice.
-  desktop::base::Async<bool> show();
-
-  // Presents the cursor where writes left it, for a caller that moved it and then waited for input,
-  // the one case where a move is all there is to show.
-  desktop::base::Async<bool> showCursor();
+  // Sends a pending title and presents changed cells. `cursor` shows the cursor where writing left
+  // it; otherwise it is hidden. The terminal shows it only once output pauses, since a program
+  // draws a screen in several writes and the cursor would mark wherever each one happened to end.
+  desktop::base::Async<bool> show(bool cursor);
 
   bool valid() const {
     return surface_ && text_ && text_->valid() && (!boldText_ || boldText_->valid());
@@ -149,8 +144,8 @@ private:
   void mark(uint32_t row);
   void dirty(uint32_t row);
 
-  // The cursor is an inverted cell, painted with its row. It is shown while input is awaited and
-  // lifted before anything else changes, so it is never visible while the screen changes.
+  // The cursor is an inverted cell, painted with its row. It is shown once output pauses and lifted
+  // before anything else changes, so it is never visible while the screen changes.
   void lift();
   void place();
 
@@ -234,9 +229,9 @@ private:
   // Whether a frame is in flight to the device. See flush().
   bool flushing_ = false;
 
-  // Whether anything other than the cursor has changed since the last presentation.
-  bool drawn_ = false;
-
+  // Whether the last show() asked for the cursor, so a frame redrawn for a new configuration keeps
+  // it shown or hidden.
+  bool cursorWanted_ = false;
   bool cursorShown_ = false;
   uint32_t cursorX_ = 0;
   uint32_t cursorY_ = 0;
