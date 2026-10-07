@@ -737,6 +737,11 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
     request.setHidden(hidden);
     return request.send();
   };
+  auto joinKnown = [&](const char *ssid) {
+    auto request = service.joinKnownRequest();
+    request.setSsid(ssidOf(ssid));
+    return request.send();
+  };
 
   do {
     // The service manages the radio, and remembers nothing a failed run may have left.
@@ -808,6 +813,9 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
     auto offJoin = co_await join(kHomeSsid, kPassphrase, false);
     test.check(!offJoin.ok() && offJoin.status() == SystemCallError::kNotReady,
                "a join was accepted with Wi-Fi off");
+    auto offKnown = co_await joinKnown(kHomeSsid);
+    test.check(!offKnown.ok() && offKnown.status() == SystemCallError::kNotReady,
+               "a stored network join was accepted with Wi-Fi off");
     test.check((co_await setOff(false)).ok(), "Wi-Fi could not be turned on");
     test.check(co_await joinedThrough(kHomeSsid, first),
                "turning Wi-Fi on did not rejoin the stored network");
@@ -907,8 +915,14 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
                    knows(afterRight.results(), kHiddenSsid)->getHidden(),
                "the hidden network was not remembered as hidden");
 
-    // Leaving pauses the radio; forgetting leaves the network a radio is joined to.
-    test.check((co_await join(kHiddenSsid, kPassphrase, true)).ok(), "rejoining failed");
+    // A picker can rejoin a saved hidden network without reading its key or asking for it again.
+    test.check((co_await service.leaveRequest().send()).ok(), "leaving the hidden network failed");
+    auto rejoined = co_await joinKnown(kHiddenSsid);
+    test.check(rejoined.ok() && rejoined.results().getFailure() == ::Wireless::Failure::NONE,
+               "rejoining a saved hidden network without its passphrase failed");
+    test.check(co_await joinedThrough(kHiddenSsid, hidden),
+               "the saved hidden network did not rejoin through its access point");
+    // Forgetting leaves the network a radio is joined to.
     auto forget = service.forgetRequest();
     forget.setSsid(ssidOf(kHiddenSsid));
     test.check((co_await forget.send()).ok(), "the hidden network could not be forgotten");
@@ -920,6 +934,9 @@ base::Task exerciseService(Test &test, const std::string &uplinkText) {
                                                  !knows(status, kHiddenSsid);
                                         }),
                "forgetting the joined network did not leave it");
+    auto unknown = co_await joinKnown(kHiddenSsid);
+    test.check(!unknown.ok() && unknown.status() == SystemCallError::kNotFound,
+               "a forgotten network could still be joined with its saved key");
     (void)co_await removeAccessPoint(hidden);
 
     auto paused = co_await service.leaveRequest().send();

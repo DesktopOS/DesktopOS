@@ -58,8 +58,8 @@ interface WirelessNetworks {
                                 off :Bool);
 
   # Scans with the radio, probing for `ssid` too when it is not empty, and lists the networks heard,
-  # strongest first. kNotFound when there is no such radio; kNotReady when probing needs a radio that
-  # is not joining or joined, while Wi-Fi is off, and while the radio's kill switch holds it off.
+  # strongest first. kNotFound when there is no such radio; kNotReady for a named probe while joining
+  # or joined, while Wi-Fi or the radio's kill switch is off, or when the radio is not managed.
   scan @1 (radio :Text, ssid :Data) -> (networks :List(Network));
 
   # Joins a network now, in place of whatever the radio is joined to, and remembers it once joined.
@@ -82,4 +82,9 @@ interface WirelessNetworks {
   # on, when each radio joins as it would at startup. Kept in the system.wireless settings, so it
   # lasts across restarts; a laptop's wireless key toggles it.
   setOff @5 (off :Bool) -> ();
+
+  # Joins a remembered network with its stored security, key and hidden flag, including one whose
+  # autoJoin is false. Replies as join does. kNotFound for an unknown network or radio; kNotReady
+  # while Wi-Fi or the radio's kill switch is off, or the radio is not managed.
+  joinKnown @6 (radio :Text, ssid :Data) -> (failure :Wireless.Failure, reason :UInt16);
 }

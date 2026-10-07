@@ -1207,6 +1207,27 @@ public:
     context.reply();
   }
 
+  base::rpc::Handled joinKnown(JoinKnownContext context) override {
+    Active call(*this);
+    auto *station = manager_.find(context.params().getRadio());
+    auto ssid = ssidOf(context.params().getSsid());
+    auto known = manager_.settings().networks();
+    auto found = std::find_if(known.begin(), known.end(),
+                              [&](const auto &network) { return network.ssid == ssid; });
+    if (!station || found == known.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    auto joined = co_await station->joinNow(*found);
+    if (joined.status != SystemCallError::kSuccess) {
+      context.fail(joined.status);
+      co_return;
+    }
+    context.results().setFailure(joined.failure);
+    context.results().setReason(joined.reason);
+    context.reply();
+  }
+
   base::rpc::Handled leave(LeaveContext context) override {
     Active call(*this);
     auto *station = manager_.find(context.params().getRadio());
