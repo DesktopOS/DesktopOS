@@ -466,8 +466,17 @@ base::rpc::Handled DisplayService::watch(WatchContext context) {
   co_return;
 }
 
+void DisplayService::forget(const base::rpc::Server &caller) {
+  std::erase_if(watchers_, [&caller](const WatchContext &context) {
+    return context.replyTarget().server == &caller;
+  });
+  showing_.forget(&caller);
+}
+
 base::rpc::Handled DisplayService::accelerator(AcceleratorContext context) {
-  std::erase_if(accelerators_, [](const auto &server) { return server->finished(); });
+  // The gate's calls wait for bring-up to decide, so a finished server can still have one.
+  std::erase_if(accelerators_,
+                [](const auto &server) { return server->finished() && server->idle(); });
   auto pair = base::Channel::create();
   auto server = std::make_unique<rpc::Gpu::Server>(executor_, std::move(pair.first), gpu_);
   server->start();

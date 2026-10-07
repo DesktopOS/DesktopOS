@@ -1005,7 +1005,6 @@ public:
   explicit NetworksService(Manager &manager) : manager_(manager) {}
 
   base::rpc::Handled status(StatusContext context) override {
-    Active call(*this);
     auto since = context.params().getSince();
     if (since == manager_.generation() && !ended) {
       if (waiting_) {
@@ -1094,7 +1093,6 @@ public:
   }
 
   base::rpc::Handled scan(ScanContext context) override {
-    Active call(*this);
     auto *station = manager_.find(context.params().getRadio());
     auto probe = ssidOf(context.params().getSsid());
     if (!station) {
@@ -1165,7 +1163,6 @@ public:
   }
 
   base::rpc::Handled join(JoinContext context) override {
-    Active call(*this);
     auto parameters = context.params();
     auto *station = manager_.find(parameters.getRadio());
     if (!station) {
@@ -1204,7 +1201,6 @@ public:
   }
 
   base::rpc::Handled joinKnown(JoinKnownContext context) override {
-    Active call(*this);
     auto *station = manager_.find(context.params().getRadio());
     auto ssid = ssidOf(context.params().getSsid());
     auto known = manager_.settings().networks();
@@ -1225,7 +1221,6 @@ public:
   }
 
   base::rpc::Handled leave(LeaveContext context) override {
-    Active call(*this);
     auto *station = manager_.find(context.params().getRadio());
     if (!station) {
       context.fail(SystemCallError::kNotFound);
@@ -1240,7 +1235,6 @@ public:
   }
 
   base::rpc::Handled forget(ForgetContext context) override {
-    Active call(*this);
     auto ssid = ssidOf(context.params().getSsid());
     if (!manager_.settings().forget(ssid)) {
       context.fail(SystemCallError::kNotFound);
@@ -1256,7 +1250,6 @@ public:
   }
 
   base::rpc::Handled setOff(SetOffContext context) override {
-    Active call(*this);
     if (!manager_.setOff(context.params().getOff())) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
@@ -1271,15 +1264,8 @@ public:
   }
 
   bool ended = false;
-  unsigned active = 0;
 
 private:
-  struct Active {
-    explicit Active(NetworksService &service) : service(service) { ++service.active; }
-    ~Active() { --service.active; }
-    NetworksService &service;
-  };
-
   // The pairwise master key for a WPA2 passphrase: PBKDF2-SHA1 of it with the network name, 4096
   // rounds, or the key itself given as 64 hexadecimal digits.
   static bool keyOf(const std::string &passphrase, const Ssid &ssid, std::array<uint8_t, 32> &pmk) {
@@ -1304,8 +1290,9 @@ public:
   explicit ProviderImplementation(Manager &manager) : manager_(manager) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
-      return caller->server->finished() && !caller->service.active;
+      return caller->server->finished() && caller->server->idle();
     });
 
     auto caller = std::make_unique<Caller>(manager_);

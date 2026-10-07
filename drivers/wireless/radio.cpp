@@ -485,8 +485,11 @@ base::Async<bool> Radio::prepareToStop() {
 }
 
 base::Channel Radio::openWireless() {
-  std::erase_if(controls_,
-                [](const auto &control) { return control->ended && control->server->finished(); });
+  // Controls whose callers have gone. Joining, leaving, scanning and status calls wait with their
+  // Control, so one goes only once its server is idle too.
+  std::erase_if(controls_, [](const auto &control) {
+    return control->ended && control->server->finished() && control->server->idle();
+  });
 
   auto pair = base::Channel::create();
   auto control = std::make_unique<Control>(*this);

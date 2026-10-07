@@ -314,8 +314,9 @@ connection sooner, and `Client::take()` hands the channel back for a client made
 one call. A call can outlive the server's receive loop, in a handler suspended on other
 work or a context kept to answer later, so a service drops a server only once
 `finished()` and `idle()` both hold. `idle()` counts generated call contexts and their
-handler frames, not one-way calls; a context whose server was destroyed anyway fails to
-reply rather than reaching it.
+handler frames, not one-way calls, so a service drops the contexts a gone caller left
+waiting before it waits for `idle()`; a context whose server was destroyed anyway fails
+to reply rather than reaching it.
 
 ## Device removal and USB
 

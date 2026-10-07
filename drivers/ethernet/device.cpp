@@ -43,7 +43,6 @@ public:
   }
 
   base::rpc::Handled linkState(LinkStateContext context) override {
-    Active call(*this);
     auto since = context.params().getSince();
     if (since == device_.linkGeneration_ && !ended && !device_.dead_) {
       if (linkWaiting_) {
@@ -140,7 +139,6 @@ public:
   }
 
   base::rpc::Handled receive(ReceiveContext context) override {
-    Active call(*this);
     auto status = owned();
     if (status == SystemCallError::kSuccess && receiving_) {
       status = SystemCallError::kNotReady;
@@ -182,7 +180,6 @@ public:
   }
 
   base::rpc::Handled acquire(AcquireContext context) override {
-    Active call(*this);
     auto status = owned();
     auto wanted = context.params().getCount();
     if (status == SystemCallError::kSuccess && !wanted) {
@@ -307,15 +304,8 @@ public:
   }
 
   bool ended = false;
-  unsigned active = 0;
 
 private:
-  struct Active {
-    explicit Active(Service &service) : service(service) { ++service.active; }
-    ~Active() { --service.active; }
-    Service &service;
-  };
-
   SystemCallError owned() const {
     if (ended || device_.dead_) {
       return SystemCallError::kCanceled;
@@ -377,8 +367,9 @@ public:
       co_return;
     }
 
+    // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
-      return caller->server->finished() && !caller->service.active;
+      return caller->server->finished() && caller->server->idle();
     });
 
     auto caller = std::make_unique<Caller>(device_);

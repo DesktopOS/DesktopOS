@@ -580,6 +580,10 @@ public:
   // Drops windows whose channels have closed. Swept rather than notified, like the terminal's
   // callers; a window's server reports when its loop ends, since a departed client commits no more
   // frames that would otherwise trigger a pass.
+  //
+  // A finished window's server is destroyed without waiting for it to idle: no Window handler
+  // suspends, and the calls a window keeps waiting are its service's own members, destroyed with
+  // it.
   void reap();
 
   // Asks a window to close, as its frame's close button does. The window goes away when the client
@@ -3301,15 +3305,16 @@ public:
     co_return;
   }
 
+  // Drops callers that have gone. The calls each left waiting on the screen are dropped first,
+  // after which nothing should keep its server from idling; a server goes once it has.
   void reap() {
-    for (auto caller = callers_.begin(); caller != callers_.end();) {
-      if (caller->server->finished()) {
-        caller->service->forget(*caller->server);
-        caller = callers_.erase(caller);
-      } else {
-        ++caller;
+    std::erase_if(callers_, [](const Caller &caller) {
+      if (!caller.server->finished()) {
+        return false;
       }
-    }
+      caller.service->forget(*caller.server);
+      return caller.server->idle();
+    });
   }
 
 private:

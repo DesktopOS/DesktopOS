@@ -344,7 +344,6 @@ public:
         clock_(clock) {}
 
   base::rpc::Handled configuration(ConfigurationContext context) override {
-    Active call(*this);
     auto since = context.params().getSince();
     if (since == stack_.generation() && !ended) {
       if (waiting_) {
@@ -369,7 +368,6 @@ public:
   }
 
   base::rpc::Handled echo(EchoContext context) override {
-    Active call(*this);
     auto destination = context.params().getDestination();
     auto milliseconds = context.params().getTimeoutMilliseconds();
     ip_addr_t address{};
@@ -439,7 +437,6 @@ public:
   }
 
   base::rpc::Handled resolve(ResolveContext context) override {
-    Active call(*this);
     std::string name = context.params().getName();
     Resolver::Found found;
     auto status = co_await resolver_.resolve(std::move(name), context.params().getIpv4(),
@@ -458,7 +455,6 @@ public:
   }
 
   base::rpc::Handled resolveAddress(ResolveAddressContext context) override {
-    Active call(*this);
     ip_addr_t address;
     if (!getAddress(context.params().getAddress(), address)) {
       context.fail(SystemCallError::kInvalid);
@@ -491,7 +487,6 @@ public:
   }
 
   base::rpc::Handled synchronize(SynchronizeContext context) override {
-    Active call(*this);
     auto status = co_await clock_.synchronize();
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -528,15 +523,8 @@ public:
   }
 
   bool ended = false;
-  unsigned active = 0;
 
 private:
-  struct Active {
-    explicit Active(NetworkService &service) : service(service) { ++service.active; }
-    ~Active() { --service.active; }
-    NetworkService &service;
-  };
-
   static void setSample(::Network::TimeSample::Builder builder, const Clock::Sample &sample) {
     builder.setServer(sample.server.text);
     setAddress(builder.initAddress(), sample.address);
@@ -747,8 +735,9 @@ public:
         clock_(clock) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
+    // Callers that have gone, with no call still being answered.
     std::erase_if(callers_, [](const auto &caller) {
-      return caller->server->finished() && !caller->service.active;
+      return caller->server->finished() && caller->server->idle();
     });
 
     auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_);

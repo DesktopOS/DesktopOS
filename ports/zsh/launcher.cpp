@@ -88,6 +88,9 @@ public:
     }
   }
 
+  // Whether every endpoint's loop has ended. Their servers need not be idle as well: no handler
+  // here suspends, and the calls a pipe keeps waiting are its own members, destroyed with it
+  // before its servers.
   bool finished() const {
     return std::all_of(endpoints_.begin(), endpoints_.end(),
                        [](const auto &endpoint) { return endpoint->server->finished(); });

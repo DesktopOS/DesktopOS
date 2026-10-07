@@ -130,9 +130,11 @@ public:
     }
   }
 
+  // Whether every channel has ended and no call on one is still being answered: present waits for
+  // the display, using this service, after its caller may have gone.
   bool finished() const {
     return std::all_of(servers_.begin(), servers_.end(),
-                       [](const auto &server) { return server->finished(); });
+                       [](const auto &server) { return server->finished() && server->idle(); });
   }
 
   base::rpc::Handled share(ShareContext context) override {
@@ -440,8 +442,10 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
     co_return;
   }
 
+  // Contexts whose callers have gone. Submissions and blob creation wait on the GPU using their
+  // service, so a server goes once idle too.
   std::erase_if(contexts_, [](const Entry &entry) {
-    return entry.server->finished() && entry.service->reclaimable();
+    return entry.server->finished() && entry.server->idle() && entry.service->reclaimable();
   });
 
   const char *reason = nullptr;

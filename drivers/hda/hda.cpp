@@ -599,11 +599,6 @@ base::Task watchJack(BoundDevice &device) {
 class AudioService : public rpc::AudioOutput::Service {
 public:
   explicit AudioService(BoundDevice &device) : device_(device) {}
-  struct Active {
-    explicit Active(AudioService &service) : service(service) { ++service.active; }
-    ~Active() { --service.active; }
-    AudioService &service;
-  };
   base::rpc::Handled info(InfoContext context) override {
     if (device_.dead) {
       context.fail(SystemCallError::kCanceled);
@@ -618,7 +613,6 @@ public:
     co_return;
   }
   base::rpc::Handled configure(ConfigureContext context) override {
-    Active activeCall(*this);
     auto held = co_await device_.controls.lock();
     if (ended || device_.dead) {
       context.fail(SystemCallError::kCanceled);
@@ -717,7 +711,6 @@ public:
     co_return;
   }
   base::rpc::Handled submit(SubmitContext context) override {
-    Active activeCall(*this);
     if (ended || device_.dead) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -774,7 +767,6 @@ public:
     co_return;
   }
   base::rpc::Handled start(StartContext context) override {
-    Active activeCall(*this);
     auto held = co_await device_.controls.lock();
     if (ended || device_.dead) {
       context.fail(SystemCallError::kCanceled);
@@ -797,7 +789,6 @@ public:
     co_return;
   }
   base::rpc::Handled stop(StopContext context) override {
-    Active activeCall(*this);
     auto held = co_await device_.controls.lock();
     if (ended || device_.dead) {
       context.fail(SystemCallError::kCanceled);
@@ -820,7 +811,6 @@ public:
     service.device_.executor.spawn(service.cleanup());
   }
   bool ended = false, cleaned = false;
-  unsigned active = 0;
 
 private:
   base::Async<SystemCallError> stopDevice() {
@@ -850,8 +840,10 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
+    // Callers that have gone, with no call still being answered, and whose stop of the device has
+    // run.
     std::erase_if(callers_, [](const auto &caller) {
-      return caller->server->finished() && caller->service.cleaned && !caller->service.active;
+      return caller->server->finished() && caller->server->idle() && caller->service.cleaned;
     });
     auto caller = std::make_unique<Caller>(device_);
     caller->server =

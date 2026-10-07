@@ -1243,10 +1243,10 @@ private:
 
   // Collect connections whose receive loops finished, including declined binds and exited drivers.
   // Do not destroy a server merely because stop() was requested: its detached loop may still be
-  // queued. Device-channel handlers complete without suspending.
+  // queued. Nor while a call is still being answered: remove waits for the bound driver to detach.
   void collect() {
     std::erase_if(conversations_, [](const std::unique_ptr<Conversation> &conversation) {
-      return conversation->server->finished();
+      return conversation->server->finished() && conversation->server->idle();
     });
   }
 

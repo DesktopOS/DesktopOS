@@ -111,11 +111,6 @@ class Stream : public rpc::Audio::Service {
 public:
   explicit Stream(Audio &audio)
       : audio(audio), changed(audio.executor), volumeChanged(audio.executor) {}
-  struct Active {
-    explicit Active(Stream &stream) : stream(stream) { ++stream.active; }
-    ~Active() { --stream.active; }
-    Stream &stream;
-  };
   struct Slot {
     uint64_t lease = 0;
     bool held = false, submitted = false, mixed = false;
@@ -147,7 +142,6 @@ public:
     stream.volumeChanged.notify();
   }
   base::rpc::Handled configure(ConfigureContext context) override {
-    Active call(*this);
     auto held = co_await audio.controls.lock();
     if (ended) {
       context.fail(SystemCallError::kCanceled);
@@ -238,7 +232,6 @@ public:
     return buffer < kBuffers && slots[buffer].held && slots[buffer].lease == lease;
   }
   base::rpc::Handled submit(SubmitContext context) override {
-    Active call(*this);
     auto status = ready();
     if (status != SystemCallError::kSuccess) {
       context.fail(status);
@@ -304,7 +297,6 @@ public:
     co_return;
   }
   base::rpc::Handled masterVolume(MasterVolumeContext context) override {
-    Active call(*this);
     if (context.params().getSince() == audio.volumeGeneration) {
       if (volumeWaiting) {
         context.fail(SystemCallError::kNotReady);
@@ -353,7 +345,6 @@ public:
     co_return;
   }
   base::rpc::Handled drain(DrainContext context) override {
-    Active call(*this);
     auto status = ready();
     if (status != SystemCallError::kSuccess || draining) {
       context.fail(status == SystemCallError::kSuccess ? SystemCallError::kNotReady : status);
@@ -392,7 +383,7 @@ public:
   std::unique_ptr<Source> source;
   std::array<Slot, kBuffers> slots{};
   uint64_t nextLease = 0, lastMixed = 0;
-  unsigned active = 0, submitting = 0;
+  unsigned submitting = 0;
   bool configured = false, ended = false, canceled = false, draining = false;
 };
 
@@ -477,8 +468,9 @@ size_t Audio::streamCount() const {
 }
 base::rpc::Handled Audio::connect(ConnectContext context) {
   base::Channel client = context.paramHandles.client.take();
+  // Callers that have gone, with no call still being answered.
   std::erase_if(callers_, [](const auto &caller) {
-    return caller->server->finished() && !caller->stream->active;
+    return caller->server->finished() && caller->server->idle();
   });
   // Bound idle connections as well as configured streams.
   if (callers_.size() >= kStreams) {

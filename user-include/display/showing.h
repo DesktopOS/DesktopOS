@@ -54,6 +54,18 @@ public:
     }
   }
 
+  // `connection` has ended: its waiting calls are dropped, so a driver can reap its server once
+  // idle, and a later connection is never taken for it. Call on each sweep until the server is
+  // reaped, since a flush already under way can still name it.
+  void forget(const base::rpc::Server *connection) {
+    std::erase_if(waiting_, [connection](const Context &context) {
+      return context.replyTarget().server == connection;
+    });
+    if (flusher_ == connection) {
+      flusher_ = nullptr;
+    }
+  }
+
   void watch(Context context) {
     if (context.params().getSince() != generation_) {
       answer(context);

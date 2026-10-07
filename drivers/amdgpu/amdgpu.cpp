@@ -393,7 +393,16 @@ public:
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
-    std::erase_if(servers_, [](const auto &server) { return server->finished(); });
+    // Callers that have gone, swept here since a connection is the next thing to happen. A flush
+    // can still be waiting for the screen, so a server goes once idle too; the calls a caller left
+    // waiting on the display are dropped first, or it never would be.
+    std::erase_if(servers_, [this](const auto &server) {
+      if (!server->finished()) {
+        return false;
+      }
+      display_->forget(server->transport());
+      return server->idle();
+    });
     auto server = std::make_unique<rpc::Display::Server>(
         executor_, context.paramHandles.client.take(), *display_);
     server->start();

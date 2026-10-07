@@ -2120,17 +2120,23 @@ private:
     session->ended = true;
   }
 
-  // Collects finished sessions. A session needs both conditions, since the process ending and its
-  // loops noticing happen at different times, and only the latter makes them safe to destroy.
+  // Collects finished sessions and connections. A session needs both conditions, since the process
+  // ending and its loops noticing happen at different times, and only the latter makes them safe
+  // to destroy.
+  //
+  // A server also waits for its calls: a launch or an open can still be waiting on another program
+  // after its caller has gone, in a handler of the per-caller front destroyed with the server.
   void sweep() {
+    auto over = [](const auto &server) { return server.finished() && server.idle(); };
+
     std::erase_if(local_,
-                  [](const Connection &connection) { return connection.server->finished(); });
+                  [&over](const Connection &connection) { return over(*connection.server); });
 
     std::erase_if(registries_,
-                  [](const Registry &registry) { return registry.server->finished(); });
+                  [&over](const Registry &registry) { return over(*registry.server); });
 
-    std::erase_if(sessions_, [](const std::unique_ptr<Session> &session) {
-      if (!session->ended || !session->server->finished()) {
+    std::erase_if(sessions_, [&over](const std::unique_ptr<Session> &session) {
+      if (!session->ended || !over(*session->server)) {
         return false;
       }
 

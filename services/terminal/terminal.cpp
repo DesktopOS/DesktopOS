@@ -180,6 +180,12 @@ public:
   // Called when a caller's channel closes. The mode belongs to the terminal, but does not outlive
   // the caller that set it.
   void forget(const desktop::base::rpc::Server *server) {
+    // Its waiting reads too, which would otherwise take the next line in place of a caller still
+    // here, and keep its server from going idle until they did.
+    std::erase_if(readers_, [server](const ReadContext &context) {
+      return context.replyTarget().server == server;
+    });
+
     if (server == foregroundOwner_) {
       clearForeground();
     }
@@ -456,15 +462,17 @@ public:
   // Drops callers whose channels have closed, as happens when a process exits. There are no
   // subscriptions, so this sweeps rather than being notified: when a caller connects, and before
   // the next key is handled, where a mode left behind would otherwise still apply.
+  //
+  // What a caller left is forgotten at once, but its server goes only once idle, since a read can
+  // still be waiting for the cursor to be shown. Forgetting again on a later sweep changes nothing.
   void reap() {
-    for (auto caller = callers_.begin(); caller != callers_.end();) {
-      if ((*caller)->finished()) {
-        service_.forget(&(*caller)->transport());
-        caller = callers_.erase(caller);
-      } else {
-        ++caller;
+    std::erase_if(callers_, [this](const auto &caller) {
+      if (!caller->finished()) {
+        return false;
       }
-    }
+      service_.forget(&caller->transport());
+      return caller->idle();
+    });
   }
 
 private:

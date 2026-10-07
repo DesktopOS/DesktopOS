@@ -113,6 +113,11 @@ public:
   //
   // One-way calls do not count, since they have nothing to answer and hold no reference. A service
   // whose one-way handlers suspend using per-caller state tracks those itself.
+  //
+  // A context a service keeps to answer later counts for as long as it is kept, so an owner drops
+  // the ones a finished caller left before waiting for this, or it never holds. A server whose
+  // handlers never suspend, and whose kept contexts belong to an object destroyed with it, can be
+  // destroyed once finished() alone holds.
   bool idle() const { return shared_->calls == 0; }
 
   // The channel, still owned here.

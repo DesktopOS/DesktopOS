@@ -184,6 +184,10 @@ public:
   base::rpc::Handled brightness(BrightnessContext context) override;
   base::rpc::Handled setBrightness(SetBrightnessContext context) override;
 
+  // `caller`'s connection has ended: drops the calls it left waiting here, so its server can go
+  // idle and be reaped.
+  void forget(const base::rpc::Server &caller);
+
 private:
   template <typename Context> void answer(Context &context) const;
   void copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height);
