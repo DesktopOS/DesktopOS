@@ -244,6 +244,16 @@ net80211's ioctls by [bsd/kern/wlan.c](wireless/bsd/kern/wlan.c):
   authentication with no frame to explain it is not reported as `lost`. `Radio`
   renews the ethernet link's identity when the access point changes while the link
   stays up, so the network service confirms its lease.
+- **A background scan that never finishes** is ended by the layer. net80211 ignores
+  an access point's deauthentication or disassociation during one, and once it has
+  chosen another access point it sends only management frames until the driver has
+  flushed the old one's queues. A scan or move stuck there leaves the radio joined in
+  name and passing nothing, as the laptop once was on a weak 2.4 GHz access point that
+  had dropped it (reason 7). [wlan.c](wireless/bsd/kern/wlan.c) gives each background
+  scan 10 seconds, or 1 once the access point has ended the association, then drops
+  the pending move and scans again, reporting the access point's reason or `lost`,
+  and rejoins. Why that scan stalled was not found; the case has not recurred under
+  logging.
 - **Joining** sets the network name, WPA2-PSK with the PMK or no security, and the
   BSSID if one was given, and brings the radio up; net80211 scans, authenticates,
   associates and runs the handshake. Only `open` and `wpa2Personal` can be joined.
@@ -547,7 +557,6 @@ service, with the look the rest of the shell has.
   SAE authentication frames over the `wireless` class; OpenSSL is already ported for
   its cryptography.
 - A secret store for network keys.
-- Power saving tuned beyond the firmware's defaults, and background scanning for
-  roaming while joined.
+- Power saving tuned beyond the firmware's defaults.
 - Other cards: iwm covers Intel's 7000, 8000 and 9000 series; OpenBSD's `iwx` covers
   the AX200 and later over the same layer.

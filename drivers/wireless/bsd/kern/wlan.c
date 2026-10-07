@@ -10,6 +10,7 @@
 #include <sys/socket.h>
 #include <sys/sockio.h>
 #include <sys/task.h>
+#include <sys/timeout.h>
 
 #include <net/if.h>
 #include <net/if_media.h>
@@ -35,6 +36,16 @@
 
 /* How long a scan may take before what was heard so far is reported. */
 #define WLAN_SCAN_LIMIT SEC_TO_NSEC(10)
+
+/*
+ * How long a background scan, and the move to another access point it may end in, may take before
+ * it counts as stuck; and how long once the access point has ended the association meanwhile.
+ */
+#define WLAN_BGSCAN_LIMIT_SEC 10
+#define WLAN_BGSCAN_ENDED_LIMIT_SEC 1
+
+/* Not in net80211's headers; releases what a pending switch of access points holds. */
+void ieee80211_node_free_unref_cb(struct ieee80211_node *);
 
 struct wlan {
   struct ifnet *ifp;
@@ -63,6 +74,11 @@ struct wlan {
   /* For a driver that normalizes signal levels: what its zero is in dBm. */
   int has_signal_floor;
   int16_t signal_floor;
+
+  /* The driver's background scan, wrapped to watch for one that never ends; see wlan_bgscan_stuck.
+   */
+  int (*bgscan_start)(struct ieee80211com *);
+  struct timeout bgscan_watch;
 };
 
 static struct wlan wlans[4];
@@ -316,6 +332,37 @@ int bsd_wlan_status_changed(const struct bsd_wlan_status *before,
   return memcmp(&a, &b, sizeof(a)) != 0;
 }
 
+/*
+ * While net80211 runs a background scan it ignores an access point ending the association, and once
+ * the scan has chosen another access point it sends only management frames until the driver has
+ * flushed what it queued for the old one. A scan or a switch that never finishes leaves the station
+ * joined in name, sending nothing, deaf to the access point telling it so. Scan again instead.
+ */
+static void wlan_bgscan_stuck(void *argument) {
+  struct wlan *w = argument;
+  struct ieee80211com *ic = (struct ieee80211com *)w->ifp;
+  int s = splnet();
+  if ((ic->ic_flags & IEEE80211_F_BGSCAN) && ic->ic_state == IEEE80211_S_RUN) {
+    printf("%s: background scan did not finish; scanning again\n", w->ifp->if_xname);
+    ic->ic_xflags &= ~IEEE80211_F_TX_MGMT_ONLY;
+    if (ic->ic_bss != NULL) {
+      ieee80211_node_free_unref_cb(ic->ic_bss);
+    }
+    ic->ic_flags &= ~IEEE80211_F_BGSCAN;
+    ieee80211_new_state(ic, IEEE80211_S_SCAN, -1);
+  }
+  splx(s);
+}
+
+static int wlan_bgscan_start(struct ieee80211com *ic) {
+  struct wlan *w = wlan_of(&ic->ic_if);
+  int error = w->bgscan_start(ic);
+  if (error == 0) {
+    timeout_add_sec(&w->bgscan_watch, WLAN_BGSCAN_LIMIT_SEC);
+  }
+  return error;
+}
+
 int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
   struct ieee80211com *ic = (struct ieee80211com *)ifp;
   struct wlan *w = wlan_of(NULL);
@@ -338,6 +385,11 @@ int bsd_wlan_attach(struct ifnet *ifp, const struct bsd_wlan_hooks *hooks) {
   ifp->if_deliver_arg = hooks->argument;
   ifp->if_link_hook = wlan_changed;
   ifp->if_link_hook_arg = w;
+  timeout_set(&w->bgscan_watch, wlan_bgscan_stuck, w);
+  if (ic->ic_bgscan_start != NULL) {
+    w->bgscan_start = ic->ic_bgscan_start;
+    ic->ic_bgscan_start = wlan_bgscan_start;
+  }
   return 0;
 }
 
@@ -572,6 +624,10 @@ void bsd_wlan_observe(struct ifnet *ifp, struct mbuf *m) {
   case IEEE80211_FC0_SUBTYPE_DEAUTH:
   case IEEE80211_FC0_SUBTYPE_DISASSOC: {
     uint16_t reason = (uint16_t)(body[0] | (body[1] << 8));
+    /* net80211 ignores this during a background scan; see wlan_bgscan_stuck. */
+    if ((ic->ic_flags & IEEE80211_F_BGSCAN) && ic->ic_state == IEEE80211_S_RUN) {
+      timeout_add_sec(&w->bgscan_watch, WLAN_BGSCAN_ENDED_LIMIT_SEC);
+    }
     int handshaking = (ic->ic_flags & IEEE80211_F_RSNON) && !ic->ic_bss->ni_port_valid;
     if (handshaking &&
         (reason == IEEE80211_REASON_4WAY_TIMEOUT || reason == IEEE80211_REASON_GROUP_TIMEOUT) &&
