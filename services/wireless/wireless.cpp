@@ -28,6 +28,7 @@
 #include <ethernet.rpc.h>
 #include <memory>
 #include <openssl/evp.h>
+#include <optional>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
 #include <set>
@@ -411,8 +412,8 @@ private:
 class Manager {
 public:
   explicit Manager(base::Executor &executor)
-      : executor_(executor), settings_(executor, [this] { settingsChanged(); }),
-        changes_(executor) {
+      : executor_(executor), settings_(executor, [this] { settingsChanged(); }), changes_(executor),
+        lightChanged_(executor) {
     off_ = settings_.off();
     if (off_) {
       base::logInfo("Wi-Fi is off.");
@@ -439,6 +440,7 @@ public:
     if (off != off_) {
       off_ = off;
       base::logInfo("Wi-Fi is %s.", off ? "off" : "on");
+      lightChanged_.notify();
     }
     for (auto &station : stations_) {
       station->settingsChanged();
@@ -538,8 +540,9 @@ public:
     }
   }
 
-  // Follows the firmware for a laptop's wireless key, which turns Wi-Fi off and on. A machine
-  // without a firmware device, such as the aarch64 virt board, has no key, and this stops quietly.
+  // Follows the firmware for a laptop's wireless key, which turns Wi-Fi off and on, and keeps the
+  // key's light lit while Wi-Fi is off. A machine without a firmware device, such as the aarch64
+  // virt board, or without a wireless button, has neither, and this stops quietly.
   base::Task followFirmware() {
     auto opened = co_await base::openService(executor_, "devices");
     if (!opened.ok()) {
@@ -558,12 +561,25 @@ public:
       co_return;
     }
 
-    base::Channel channel{base::ChannelRef(device.handles.device)};
-    base::rpc::Client transport(executor_, channel.handle(), rpc::Acpi::kInterfaceId);
-    rpc::Acpi::Client firmware(transport);
-    transport.start();
+    // Kept for as long as the service runs, since the light follows it too.
+    firmwareChannel_ = base::Channel{base::ChannelRef(device.handles.device)};
+    firmwareTransport_ = std::make_unique<base::rpc::Client>(executor_, firmwareChannel_.handle(),
+                                                             rpc::Acpi::kInterfaceId);
+    firmware_ = std::make_unique<rpc::Acpi::Client>(*firmwareTransport_);
+    firmwareTransport_->start();
+    auto &firmware = *firmware_;
+
+    // Presses are counted by the firmware service, so each is acted on once whatever else watch
+    // reports around it, and those before this started are not acted on at all.
+    auto button = co_await firmware.wirelessButtonRequest().send();
+    if (!button.ok() || !button.results().getPresent()) {
+      co_return;
+    }
+    auto presses = button.results().getPresses();
+    executor_.spawn(followLight());
+
     uint64_t seen = 0;
-    for (auto first = true;; first = false) {
+    for (;;) {
       auto request = firmware.watchRequest();
       request.setSeen(seen);
       auto answered = co_await request.send();
@@ -573,9 +589,11 @@ public:
         co_return;
       }
       seen = answered.results().getCount();
-      // The first answer comes at once with the last event before this started, which is not a
-      // press to act on now.
-      if (!first && answered.results().getEvent() == ::Event::WIRELESS_BUTTON) {
+      auto read = co_await firmware.wirelessButtonRequest().send();
+      if (!read.ok()) {
+        continue;
+      }
+      for (; presses < read.results().getPresses(); ++presses) {
         base::logInfo("The wireless key turns Wi-Fi %s.", off_ ? "on" : "off");
         (void)setOff(!off_);
       }
@@ -583,11 +601,34 @@ public:
   }
 
 private:
+  // Lights the wireless key while Wi-Fi is off, as the key's light shows on HP's laptops.
+  base::Task followLight() {
+    std::optional<bool> shown;
+    for (;;) {
+      if (shown != off_) {
+        auto request = firmware_->setWirelessLightRequest();
+        request.setOn(off_);
+        auto lit = co_await request.send();
+        if (!lit.ok()) {
+          // kNotFound: a button without a light.
+          co_return;
+        }
+        shown = off_;
+        continue;
+      }
+      co_await lightChanged_;
+    }
+  }
+
   base::Executor &executor_;
   Settings settings_;
   bool off_ = false;
   uint64_t generation_ = 1;
   base::Waiters changes_;
+  base::Waiters lightChanged_;
+  base::Channel firmwareChannel_;
+  std::unique_ptr<base::rpc::Client> firmwareTransport_;
+  std::unique_ptr<rpc::Acpi::Client> firmware_;
   std::vector<std::unique_ptr<Station>> stations_;
 };
 

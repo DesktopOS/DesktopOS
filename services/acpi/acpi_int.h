@@ -128,6 +128,13 @@ void watchLid(void (*changed)());
 // AML, so call before startEventDelivery.
 void watchWirelessButton(void (*pressed)());
 
+// On the command thread: whether there is a wireless button, and how many presses it has reported.
+bool readWirelessButton(uint64_t &presses);
+
+// On the command thread: lights or darkens each wireless button's light through its WLED method,
+// HP's. False when no button has one.
+bool setWirelessLight(bool on);
+
 // Reads _LID on the command thread. False with no lid or an unreadable state; open then means
 // nothing, and callers retain their previous state.
 bool readLid(bool &open);

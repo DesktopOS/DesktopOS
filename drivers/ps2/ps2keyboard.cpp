@@ -60,6 +60,11 @@ constexpr unsigned kPauseBytes = 5;
 constexpr uint8_t kFakeLeftShift = 0x2a;
 constexpr uint8_t kFakeRightShift = 0x36;
 
+// The HP EliteBook 745 G6's wireless key sends this extended code as well as raising the firmware's
+// wireless button, which the wireless service acts on (services/acpi/acpi.md), so it is dropped
+// without the log line an unknown code gets.
+constexpr uint8_t kWirelessKey = 0x78;
+
 constexpr size_t kCodeCount = 0x80;
 
 // The set 1 codes, which stay inside the driver; callers see the transport-independent Key enum
@@ -306,6 +311,9 @@ void accept(BoundDevice &device, uint8_t byte) {
 
   // Print Screen's wrapper codes: an extended shift on either side of the real code.
   if (extended && ((code == kFakeLeftShift) || (code == kFakeRightShift))) {
+    return;
+  }
+  if (extended && (code == kWirelessKey)) {
     return;
   }
 

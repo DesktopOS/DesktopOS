@@ -80,6 +80,15 @@ interface Acpi {
   # Read at startup and after every watch reply, since events coalesce and a lidChanged can be
   # replaced by a different event before the caller asks again.
   lid @8 () -> (present :Bool, open :Bool);
+
+  # Whether there is a wireless button, and how many presses it has reported since the service
+  # started. A caller acts on the change in `presses` after each watch reply, since watch reports
+  # only the latest event and a press can be replaced by another before the caller asks again.
+  wirelessButton @9 () -> (present :Bool, presses :UInt64);
+
+  # Lights or darkens the wireless button's light through the device's WLED method, which HP's
+  # firmware provides. kNotFound when no wireless button has one.
+  setWirelessLight @10 (on :Bool) -> ();
 }
 
 # One device on an I2C bus, from its _CRS.
@@ -138,6 +147,6 @@ enum Event {
 
   # The key that turns the radios off and on, reported by firmware as notification 0x80 on a
   # wireless button device such as HP's HPQ6001. The firmware changes nothing itself; the wireless
-  # service acts on these.
+  # service acts on the count wirelessButton returns.
   wirelessButton @7;
 }
