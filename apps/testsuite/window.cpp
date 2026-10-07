@@ -46,10 +46,12 @@ struct Harness {
   bool clipboardHosted = true;
   bool hold = false;
   unsigned redecorations = 0;
+  unsigned commits = 0;
   Signal submitted{executor, false, {}};
   compositor::WindowService service{scene,
                                     buffers,
                                     [this] {
+                                      ++commits;
                                       submitted.set();
                                       if (!hold) {
                                         present();
@@ -579,6 +581,11 @@ base::Task terminalTests(Harness &test) {
   write("\r\33[1mHHH\33[0m");
   test.check(co_await screen.show(true) && test.pixels == bold,
              "SGR reset preserves the weight of cells already written");
+  // vi clears the screen and redraws all of it for most edits.
+  auto commits = test.commits;
+  write("\33[H\33[2J\33[1mHHH\33[0m");
+  test.check(co_await screen.show(true) && test.commits == commits && test.pixels == bold,
+             "redrawing cells with what they already show sends no frame");
   auto boldFont = ui::Appearance{}.monospace;
   boldFont.bold = true;
   terminal::Screen boldReference;

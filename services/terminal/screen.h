@@ -12,7 +12,7 @@
 namespace desktop::terminal {
 // Keeps the terminal grid as cells and paints them into a private image using the configured font
 // and scale. Glyph output only changes cells; the image catches up once per frame, in flush(), so
-// output arriving faster than the display refreshes costs one paint of the rows it changed rather
+// output arriving faster than the display refreshes costs one paint of the cells it changed rather
 // than one per character or scrolled line. The final row and column also paint and damage the
 // unused strips beyond the grid up to the reserved scrollbar gutter.
 class Screen : public desktop::terminal::Surface {
@@ -30,6 +30,19 @@ class Screen : public desktop::terminal::Surface {
     uint32_t foreground = kDefaultForeground;
     uint32_t background = kDefaultBackground;
     bool bold = false;
+
+    bool operator==(const Cell &) const = default;
+  };
+
+  // What the image shows in one viewport cell. A glyph is clipped to its cell, so a cell's pixels
+  // depend only on it and whether the cursor inverts it; a cell showing what it should is left
+  // alone. Invalid entries describe pixels that show no cell, as in a new image.
+  struct Painted {
+    Cell cell;
+    bool cursor = false;
+    bool valid = false;
+
+    bool operator==(const Painted &) const = default;
   };
 
 public:
@@ -121,9 +134,14 @@ private:
   bool stepBar();
   bool arrowSunk() const;
 
-  // Paints one row of cells, and the cursor if it is on that row. Every glyph goes through here,
-  // so a repaint after a resize uses the same code as the original drawing.
+  // Paints the cells of one row that differ from what the image shows, and marks the row dirty if
+  // any did. A program redrawing a screen rewrites cells with what they already held, which then
+  // costs a comparison rather than glyph drawing and damage.
   void paint(uint32_t row);
+
+  // Paints cells [first, last) of one row, and the cursor if it is among them. Every glyph goes
+  // through here, so a repaint after a resize uses the same code as the original drawing.
+  void paintCells(uint32_t row, uint32_t first, uint32_t last);
 
   // Brings the image up to date with the cells: moves the pixels of rows scrolled since the last
   // paint, then paints every stale row and the scrollbar when its state changed.
@@ -139,8 +157,8 @@ private:
   void newline();
   void scroll();
 
-  // mark() takes a viewport row; dirty() maps a live-grid row into the viewport and also notes that
-  // drawing, not just a cursor move, changed it. Live rows below a historical view need no paint.
+  // mark() takes a viewport row; dirty() maps a live-grid row into the viewport. Live rows below a
+  // historical view need no paint.
   void mark(uint32_t row);
   void dirty(uint32_t row);
 
@@ -210,17 +228,21 @@ private:
   uint32_t background_ = kDefaultBackground;
   bool bold_ = false;
 
-  // Rows changed since the last flush, one flag each. A single span from first to last would cover
-  // most of the screen whenever a full-screen editor moves its cursor, since it redraws the cursor
-  // line and the status line at the bottom.
+  // Rows whose pixels changed since the last commit, one flag each: painted, or moved by scrolling.
+  // A single span from first to last would cover most of the screen whenever a full-screen editor
+  // moves its cursor, since it redraws the cursor line and the status line at the bottom.
   std::vector<bool> dirtyRows_;
 
-  // Viewport rows whose pixels do not match their cells, one flag each. In the live view they move
-  // with the cells when output scrolls, since retained row pixels move rather than being repainted.
+  // Viewport rows whose cells or cursor changed since they were painted, one flag each; paint()
+  // compares them with painted_. In the live view they move with the cells when output scrolls,
+  // since retained row pixels move rather than being repainted.
   std::vector<bool> staleRows_;
 
+  // What each viewport cell's pixels show, in reading order. Moves with the pixels.
+  std::vector<Painted> painted_;
+
   // Live-view lines scrolled since the image was last painted, at most rows_. The pixels move once
-  // per frame however many lines went by; navigating the view repaints instead.
+  // per frame however many lines went by; navigating the view paints over them instead.
   uint32_t scrolled_ = 0;
 
   // A glyph in the last column defers its line break until the next glyph arrives. See put().

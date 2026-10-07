@@ -30,7 +30,6 @@ void Screen::remember(uint32_t row) {
 
 void Screen::repaint() {
   staleRows_.assign(rows_, true);
-  dirtyRows_.assign(rows_, true);
   scrolled_ = 0;
   damageBar();
 }
@@ -201,6 +200,27 @@ void Screen::blankRows(uint32_t row, uint32_t count) {
 }
 
 void Screen::paint(uint32_t row) {
+  auto *painted = &painted_[static_cast<size_t>(row) * columns_];
+  auto wanted = [&](uint32_t column) {
+    return Painted{viewCellAt(column, row),
+                   cursorShown_ && (cursorY_ == row) && (cursorX_ == column), true};
+  };
+
+  for (uint32_t column = 0; column < columns_;) {
+    if (painted[column] == wanted(column)) {
+      ++column;
+      continue;
+    }
+    auto first = column;
+    for (; (column < columns_) && (painted[column] != wanted(column)); ++column) {
+      painted[column] = wanted(column);
+    }
+    paintCells(row, first, column);
+    dirtyRows_[row] = true;
+  }
+}
+
+void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
   auto &canvas = *surface_->getCanvas();
   auto top = static_cast<float>(row * cellHeight());
 
@@ -210,18 +230,18 @@ void Screen::paint(uint32_t row) {
 
   // Backgrounds first, a rectangle per run of one color, since most of a row is one color.
   SkPaint paint;
-  for (uint32_t column = 0; column < columns_;) {
+  for (uint32_t column = first; column < last;) {
     auto color = viewCellAt(column, row).background;
-    auto first = column;
-    while ((column < columns_) && (viewCellAt(column, row).background == color)) {
+    auto start = column;
+    while ((column < last) && (viewCellAt(column, row).background == color)) {
       ++column;
     }
     auto right = (column == columns_) ? textWidth_ : column * cellWidth();
     paint.setColor(drawing::opaque(color));
-    canvas.drawRect(SkRect::MakeLTRB(first * cellWidth(), top, right, bottom), paint);
+    canvas.drawRect(SkRect::MakeLTRB(start * cellWidth(), top, right, bottom), paint);
   }
 
-  for (uint32_t column = 0; column < columns_; ++column) {
+  for (uint32_t column = first; column < last; ++column) {
     const auto &cell = viewCellAt(column, row);
     if (cell.character == ' ') {
       continue;
@@ -235,7 +255,7 @@ void Screen::paint(uint32_t row) {
     text.draw(canvas, cell.character, left, top + cell_.baseline, drawing::opaque(cell.foreground));
   }
 
-  if (cursorShown_ && (cursorY_ == row)) {
+  if (cursorShown_ && (cursorY_ == row) && (cursorX_ >= first) && (cursorX_ < last)) {
     SkPaint inverse;
     inverse.setColor(SK_ColorWHITE);
     inverse.setBlendMode(SkBlendMode::kDifference);
@@ -254,6 +274,11 @@ void Screen::render() {
       auto shift = static_cast<size_t>(scrolled_) * cellHeight() * stride_;
       auto kept = static_cast<size_t>(rows_ - scrolled_) * cellHeight() * stride_;
       std::memmove(pixels_, pixels_ + shift, kept);
+
+      // The rows left at the bottom still hold what they did, which no longer has a cell.
+      auto moved = painted_.begin() + static_cast<ptrdiff_t>(scrolled_) * columns_;
+      auto left = std::move(moved, painted_.end(), painted_.begin());
+      std::fill(left, painted_.end(), Painted{});
     }
     scrolled_ = 0;
   }
@@ -275,10 +300,7 @@ void Screen::render() {
   }
 }
 
-void Screen::mark(uint32_t row) {
-  staleRows_[row] = true;
-  dirtyRows_[row] = true;
-}
+void Screen::mark(uint32_t row) { staleRows_[row] = true; }
 
 void Screen::dirty(uint32_t row) {
   auto visible = row + viewOffset_;
@@ -514,7 +536,9 @@ desktop::base::Async<bool> Screen::flush() {
     if (!everything) {
       break;
     }
-    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, [](bool dirty) { return dirty; })) {
+    auto marked = [](bool flag) { return flag; };
+    if (!dirtyBar_ && std::ranges::none_of(dirtyRows_, marked) &&
+        std::ranges::none_of(staleRows_, marked)) {
       break;
     }
 
@@ -534,10 +558,6 @@ desktop::base::Async<bool> Screen::flush() {
     }
     // Acquisition can suspend. Paint, then capture pixels and dirty rows together afterwards.
     render();
-    const auto surface = frame.surface();
-    for (uint32_t y = 0; y < height_; ++y) {
-      std::memcpy(surface.rowAt(y), rowAt(y), static_cast<size_t>(width_) * 4);
-    }
     const auto generation = imageGeneration_;
 
     // One rectangle per run of changed rows, in one commit. Rows far apart become separate
@@ -578,9 +598,16 @@ desktop::base::Async<bool> Screen::flush() {
       dirtyBar_ = false;
       damage.push_back({textWidth_, 0, width_ - textWidth_, height_});
     }
+    // Cells rewritten with what they already showed change no pixels, and need no frame.
     if (damage.empty()) {
       pushed = title_.has_value();
       continue;
+    }
+
+    // Reused buffer contents are unspecified, so the frame takes the whole image.
+    const auto surface = frame.surface();
+    for (uint32_t y = 0; y < height_; ++y) {
+      std::memcpy(surface.rowAt(y), rowAt(y), static_cast<size_t>(width_) * 4);
     }
 
     auto result = co_await window_->commit(std::move(frame), damage.data(), damage.size());
@@ -731,6 +758,8 @@ bool Screen::resize() {
   columns_ = columns;
   rows_ = rows;
   cells_ = std::move(kept);
+  painted_.assign(static_cast<size_t>(columns_) * rows_, Painted{});
+  dirtyRows_.assign(rows_, false);
 
   y_ -= first;
   x_ = (x_ >= columns_) ? columns_ - 1 : x_;

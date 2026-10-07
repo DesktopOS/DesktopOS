@@ -173,13 +173,20 @@ the cursor hidden. The cursor is shown where output left it once output pauses o
 waits. Echoed keys, scrollbar movement and appearance changes are presented at once, with
 the cursor hidden if output is still being held.
 
-Presenting paints the rows whose cells changed. In the live view, rows that scrolled
-keep their pixels, moved once per frame however many lines went by. Navigating the
-view repaints it from retained cells. Changed row runs then become damage
-rectangles in a window commit, with scrollbar damage tracked independently so
-output updates its position even when the viewed text stays anchored. Drawing during
-an outstanding commit marks rows for another pass. Rows are cleared from the dirty
-set before sending, so later updates are not lost when the reply arrives. Failed commits restore dirty state for retry.
+Presenting paints the cells that differ from what the image shows. Each glyph is
+clipped to its cell, so a cell rewritten with what it already showed costs a comparison
+and no drawing; a program that clears and redraws its whole screen to change one line
+paints and damages that line. In the live view, rows that scrolled keep their pixels,
+moved once per frame however many lines went by. Navigating the view paints the cells
+that differ from the rows previously shown.
+
+Rows with painted cells become damage rectangles in one window commit, with scrollbar
+damage tracked independently so output updates its position even when the viewed text
+stays anchored. A presentation that painted nothing sends no frame. Each frame copies
+the whole image, since the contents of a reused window buffer are unspecified. Drawing
+during an outstanding commit marks rows for another pass. Rows are cleared from the
+dirty set before sending, so later updates are not lost when the reply arrives. Failed
+commits restore dirty state for retry.
 
 There is no pty layer, alternate screen, mouse reporting or wrapped-line reflow.
 Terminal instances have independent screens, scrollback and input modes; see
