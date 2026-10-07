@@ -87,6 +87,42 @@ int main() {
   tagged.set("VirtioBlock", LogLevel::kFatal);
   check(tagged.levelFor("VirtioBlock") == LogLevel::kFatal, "An override was not replaced.");
 
+  // Clearing an override hands the tag back to the default, and clearing one that is not there
+  // says so.
+  check(tagged.clear("VirtioBlock") && (tagged.levelFor("VirtioBlock") == LogLevel::kWarning),
+        "A cleared override still applied.");
+  check(!tagged.clear("VirtioBlock"), "Clearing a tag with no override reported one.");
+  check(tagged.overrides().empty(), "A cleared override was still listed.");
+
+  // Published levels: each tag gets one slot, filled from the filter when assigned and rewritten
+  // when it changes. Slot 0 keeps everything, for a tag asking once the slots are gone.
+  uint8_t slots[4] = {0xff, 0xff, 0xff, 0xff};
+  using desktop::logger::Published;
+  Published published(slots, sizeof(slots));
+  Filter live;
+  live.setDefault(LogLevel::kWarning);
+  live.set("Vfs", LogLevel::kDebug);
+  check(slots[0] == static_cast<uint8_t>(LogLevel::kTrace), "Slot 0 does not keep everything.");
+  auto vfs = published.slotFor("Vfs", live);
+  auto loader = published.slotFor("Loader", live);
+  check((vfs == 1) && (loader == 2), "Slots were not assigned in order from 1.");
+  check(published.slotFor("Vfs", live) == vfs, "A tag asking again got a second slot.");
+  check((slots[vfs] == static_cast<uint8_t>(LogLevel::kDebug)) &&
+            (slots[loader] == static_cast<uint8_t>(LogLevel::kWarning)),
+        "An assigned slot was not filled from the filter.");
+
+  live.setDefault(LogLevel::kError);
+  live.clear("Vfs");
+  live.set("Loader", LogLevel::kTrace);
+  published.update(live);
+  check((slots[vfs] == static_cast<uint8_t>(LogLevel::kError)) &&
+            (slots[loader] == static_cast<uint8_t>(LogLevel::kTrace)),
+        "A changed filter was not published.");
+
+  check(published.slotFor("Acpi", live) == 3, "The last slot was not assigned.");
+  check(published.slotFor("Power", live) == 0, "A tag past the last slot was not given slot 0.");
+  check(slots[0] == static_cast<uint8_t>(LogLevel::kTrace), "Slot 0 was overwritten.");
+
   // Every level round-trips through the name it is written as.
   for (auto level : {LogLevel::kTrace, LogLevel::kDebug, LogLevel::kInfo, LogLevel::kWarning,
                      LogLevel::kError, LogLevel::kFatal}) {

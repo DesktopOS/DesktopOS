@@ -44,6 +44,9 @@ namespace {
 constexpr std::string_view kConfiguration = desktop::settings::archived::kLogDomain;
 constexpr size_t kReadChunk = 16 * 1024;
 
+// One page of published levels: a slot per tag, far more tags than a system has.
+constexpr size_t kPublishedSize = 4096;
+
 // Logger output target: the kernel debug port. The kernel keeps a copy of what reaches it, which
 // the Keeper stores on a boot that asks; see services/output.md.
 void writeToPort(desktop::base::LogLevel level, std::string_view tag, std::string_view message) {
@@ -66,9 +69,47 @@ desktop::base::LogLevel toLogLevel(::Level level) {
   return static_cast<::Level>(static_cast<uint32_t>(level));
 }
 
+// The page levelOf hands out, mapped writable here. See Published in filter.h.
+class PublishedPage {
+public:
+  PublishedPage() {
+    try {
+      // Allocated here, since clients may not allocate pages and the slots must exist before a
+      // client reads them.
+      pages_ = desktop::base::Pageset::create(kPublishedSize);
+      pages_.alloc(0, kPublishedSize);
+      vmar_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPublishedSize);
+      slots_ = reinterpret_cast<uint8_t *>(
+          vmar_.map(pages_, kPublishedSize, desktop::MemoryPermissions::kReadWrite,
+                    desktop::MemoryCache::kWriteBack, 0, vmar_.start()));
+    } catch (const std::exception &thrown) {
+      // Programs then keep the level they were first told, as levelOf's answer still says it.
+      desktop::base::log(desktop::base::LogLevel::kWarning,
+                         "Levels cannot be published, so changes reach only this program: %s.",
+                         thrown.what());
+      slots_ = nullptr;
+    }
+  }
+
+  uint8_t *slots() const { return slots_; }
+  size_t size() const { return slots_ ? kPublishedSize : 0; }
+
+  // A handle a client can map and read but not change.
+  desktop::base::Pageset share() const {
+    return pages_.duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
+                            desktop::PagesetRights::kObserve);
+  }
+
+private:
+  desktop::base::Pageset pages_;
+  desktop::base::Vmar vmar_;
+  uint8_t *slots_ = nullptr;
+};
+
 class LoggerImplementation : public desktop::rpc::Logger::Service {
 public:
-  explicit LoggerImplementation(desktop::logger::Keeper &keeper) : keeper_(keeper) {}
+  explicit LoggerImplementation(desktop::logger::Keeper &keeper)
+      : keeper_(keeper), published_(page_.slots(), page_.size()) {}
 
   desktop::base::rpc::Handled write(WriteContext context) override {
     auto parameters = context.params();
@@ -97,14 +138,56 @@ public:
       filter_.set(std::string_view(tag.cStr(), tag.size()), level);
     }
 
+    published_.update(filter_);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled clearLevel(ClearLevelContext context) override {
+    auto tag = context.params().getTag();
+    if (!filter_.clear(std::string_view(tag.cStr(), tag.size()))) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    published_.update(filter_);
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled levels(LevelsContext context) override {
+    auto results = context.results();
+    results.setDefaultLevel(toSchemaLevel(filter_.defaultLevel()));
+
+    const auto &overrides = filter_.overrides();
+    auto rules = results.initRules(static_cast<unsigned>(overrides.size()));
+    for (size_t at = 0; at < overrides.size(); ++at) {
+      rules[static_cast<unsigned>(at)].setTag(overrides[at].tag);
+      rules[static_cast<unsigned>(at)].setLevel(toSchemaLevel(overrides[at].level));
+    }
+
     context.reply();
     co_return;
   }
 
   desktop::base::rpc::Handled levelOf(LevelOfContext context) override {
     auto tag = context.params().getTag();
-    context.results().setLevel(
-        toSchemaLevel(filter_.levelFor(std::string_view(tag.cStr(), tag.size()))));
+    std::string_view name(tag.cStr(), tag.size());
+    auto results = context.results();
+    results.setLevel(toSchemaLevel(filter_.levelFor(name)));
+
+    if (page_.slots()) {
+      try {
+        context.handles.pages = page_.share();
+        results.setSlot(published_.slotFor(name, filter_));
+        results.setSize(page_.size());
+      } catch (const std::exception &thrown) {
+        desktop::base::log(desktop::base::LogLevel::kWarning,
+                           "Levels cannot be shared with %s: %s.", std::string(name).c_str(),
+                           thrown.what());
+      }
+    }
+
     context.reply();
     co_return;
   }
@@ -149,6 +232,10 @@ public:
 private:
   desktop::logger::Filter filter_;
   desktop::logger::Keeper &keeper_;
+
+  // Declared in this order so the page exists before the slots in it are described.
+  PublishedPage page_;
+  desktop::logger::Published published_;
 };
 
 // This program's own lines, filtered and written like everything else it receives rather than

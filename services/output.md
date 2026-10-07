@@ -21,8 +21,7 @@ a full logging channel drops the record instead of waiting for space.
 `libbase` declares the logging operations table, and `libbase-cpp` installs the RPC
 client. If the client is unavailable, logging writes directly to `debugWrite`.
 The Loader uses this fallback during bootstrap. The Logger explicitly selects it
-to avoid logging to itself. Boot-storage services also select direct output at a
-debug or trace boot threshold; see [storage diagnostics](storage.md#compression-and-sealing).
+to avoid logging to itself.
 
 The Logger reads the `system.log` settings; the fallback does not. Both apply
 `DESKTOP_LOG` overrides. The default threshold is info in a test build and
@@ -49,6 +48,36 @@ requesting that other CPUs stop. Concurrent or recursive panics halt without
 clearing it again. Debug builds then dump the trap frame and attempt a stack trace
 of at most 16 frames; production builds skip unwinding. A blocked CPU-stop request
 or unwinder can prevent these later diagnostics from completing.
+
+### Changing levels while running
+
+`Logger.setLevel` and `Logger.clearLevel` change the filter while the system runs,
+and `Logger.levels` lists it. A change reaches every program at once, without a
+message to each: the Logger publishes the level for each tag in one read-only page
+that every program maps. A program asks `Logger.levelOf` for its own tag the first
+time it checks a level, and then reads its slot in that page before each line
+(`Published` in [filter.h](logger/filter.h); the client is
+[log.cpp](../library/base-cpp/log.cpp)). Lines under another tag, from
+`logTagged`, are sent and filtered by the Logger, so its current filter applies to
+them too.
+
+Changes last until the next boot; `log=` and `system.log` remain what a boot
+starts with. Two kinds of program do not follow them: the Loader, which logs to
+the debug port with the threshold its environment gave it, and a program the
+Logger could not give the page to, which keeps the level it was first told.
+
+### The cost of a dropped line
+
+A dropped line is not formatted or sent. Checking a line under the program's own tag
+takes a call into `libbase`, an indirect call to the client, and a load from the
+published page, with no lock or message. The format arguments are still evaluated
+at the call site, so a line whose arguments are expensive to compute should be
+guarded with `logEnabled`.
+
+Debug and trace lines stay in production builds so that a level can be lowered on
+a running production system. They are few, and on paths that run once per device
+or on failure: as of 2026-10-07, 113 call sites holding about 4 KB of format
+strings across the whole system.
 
 ## Kept logs
 

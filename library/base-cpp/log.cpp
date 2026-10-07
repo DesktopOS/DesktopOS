@@ -5,11 +5,14 @@
  *   Logging over a channel
  *   Desktop C++ Base Library
  **********************************************************/
+#include <atomic>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/pageset.h>
 #include <base/process.h>
 #include <base/registry.h>
 #include <base/rpc/client.h>
+#include <base/vmar.h>
 #include <logger.capnp.h>
 #include <logger.rpc.h>
 #include <memory>
@@ -107,33 +110,21 @@ public:
   }
 
   bool enabled(base::LogLevel level, const char *tag) {
-    std::lock_guard lock(mutex_);
     // Only this program's own tag is answered locally. Lines under another tag are sent and
-    // filtered at the Logger, since the level for a tag this program does not own cannot be cached
+    // filtered at the Logger, since the level for a tag this program does not own is not looked up
     // here. That costs a message for a line that may be dropped, which is rare.
     const auto *own = base::logTag();
-    if (!tag || !own || strcmp(tag, own)) {
+    if (!tag || !own || ((tag != own) && strcmp(tag, own))) {
       return true;
     }
 
-    // Asked once and cached, since this is on every line's path and a round trip per line would
-    // cost more than sending it.
-    //
-    // The cost is that setLevel does not reach a program that already asked. Raising a driver's
-    // level at run time would need the Logger to push changes rather than be asked; that event does
-    // not exist yet.
-    if (!known_) {
-      if (!reach()) {
-        return true;
-      }
-
-      known_ = true;
-      threshold_ = base::LogLevel::kTrace;
-      executor_.spawn(levelOf(executor_, *client_, own, threshold_));
-      executor_.run();
+    // Read on every line, so without the lock: the slot is found once and never moves.
+    const auto *slot = slot_.load(std::memory_order_acquire);
+    if (!slot) {
+      slot = find(own);
     }
 
-    return level >= threshold_;
+    return level >= static_cast<base::LogLevel>(__atomic_load_n(slot, __ATOMIC_RELAXED));
   }
 
 private:
@@ -151,18 +142,68 @@ private:
     executor.stop();
   }
 
+  // Where this program's level is kept, asked of the Logger once.
+  //
+  // Normally a byte in the page the Logger publishes levels in, which it rewrites when the level
+  // changes; see levelOf in logger.capnp. Without that page, a copy of the level as first answered,
+  // which a later change does not reach. Without a Logger, a level keeping everything, since
+  // write() then drops lines itself.
+  const uint8_t *find(const char *own) {
+    std::lock_guard lock(mutex_);
+    if (const auto *found = slot_.load(std::memory_order_relaxed)) {
+      return found;
+    }
+
+    // Asking sends a message, and the RPC stack sending it, or this library's own sending, may log.
+    // Such a line is kept, rather than asking again from inside a question.
+    if (sending_ || finding_ || !reach()) {
+      return &kEverything;
+    }
+
+    finding_ = true;
+    executor_.spawn(levelOf(executor_, *client_, own, *this));
+    executor_.run();
+    finding_ = false;
+
+    if (!published_) {
+      published_ = &copied_;
+    }
+
+    slot_.store(published_, std::memory_order_release);
+    return published_;
+  }
+
   static base::Task levelOf(base::Executor &executor, rpc::Logger::Client &logger, std::string tag,
-                            base::LogLevel &found) {
+                            Logging &self) {
     auto request = logger.levelOfRequest();
     request.setTag(tag);
 
     auto answered = co_await request.send();
     if (answered.ok()) {
-      found = static_cast<base::LogLevel>(static_cast<uint32_t>(answered.results().getLevel()));
+      auto results = answered.results();
+      self.copied_ = static_cast<uint8_t>(results.getLevel());
+
+      auto size = static_cast<size_t>(results.getSize());
+      if (answered.handles.pages.valid() && (results.getSlot() < size)) {
+        try {
+          self.pages_ = base::Pageset(base::PagesetRef(answered.handles.pages.release(), size));
+          self.vmar_ = base::Vmar::reserve(kCurrentAddressSpace, size);
+          auto *mapped = reinterpret_cast<const uint8_t *>(
+              self.vmar_.map(self.pages_, size, MemoryPermissions::kRead, MemoryCache::kWriteBack,
+                             0, self.vmar_.start()));
+          self.published_ = mapped + results.getSlot();
+        } catch (const std::exception &) {
+          // The copy then serves, and changes to the level do not reach this program.
+        }
+      }
     }
 
     executor.stop();
   }
+
+  // Kept for a program with no Logger, or while asking where its level is: trace, so nothing is
+  // dropped here.
+  static constexpr uint8_t kEverything = static_cast<uint8_t>(base::LogLevel::kTrace);
 
   // Serialize callers from separate threads, including initialization and sync round trips.
   // Recursive calls from logging's own machinery still reach the sending_ guard.
@@ -172,8 +213,18 @@ private:
   std::unique_ptr<rpc::Logger::Client> client_;
   bool reached_ = false;
   bool sending_ = false;
-  bool known_ = false;
-  base::LogLevel threshold_ = base::LogLevel::kTrace;
+  bool finding_ = false;
+
+  // This program's level: null until asked, then where to read it. Only ever set once.
+  std::atomic<const uint8_t *> slot_ = nullptr;
+
+  // What find() points slot_ at: the published byte, or the copy of the first answer.
+  const uint8_t *published_ = nullptr;
+  uint8_t copied_ = kEverything;
+
+  // The published page's handle and mapping, held for as long as the program runs.
+  base::Pageset pages_;
+  base::Vmar vmar_;
 };
 
 Logging &logging() {

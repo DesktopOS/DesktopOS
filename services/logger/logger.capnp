@@ -27,14 +27,31 @@ interface Logger {
   # drops this rather than blocking. The result says only whether the message was written.
   write @0 (level :Level, tag :Text, message :Text) -> () $Rpc.oneWay;
 
-  # Sets the level kept for a tag, or with an empty tag, for everything without its own rule. The
-  # same setting as the configuration file, adjustable at run time so turning up a misbehaving
-  # driver's logging needs no reboot.
+  # Sets the level kept for a tag, or with an empty tag, for everything without its own rule. Takes
+  # effect at once in every program: see levelOf.
   setLevel @1 (tag :Text, level :Level) -> ();
 
-  # The level in force for a tag: its own rule or the default. Queried rather than assumed so
-  # callers can skip formatting lines that will be dropped.
-  levelOf @2 (tag :Text) -> (level :Level);
+  # Removes a tag's own rule, so the default applies to it again. An empty tag, or one with no rule,
+  # fails with kNotFound.
+  clearLevel @6 (tag :Text) -> ();
+
+  # The default and every tag's own rule, as configured at boot and changed since.
+  levels @7 () -> (defaultLevel :Level, rules :List(Rule));
+
+  struct Rule {
+    tag @0 :Text;
+    level @1 :Level;
+  }
+
+  # The level in force for a tag, so callers can skip formatting lines that will be dropped.
+  #
+  # Also where to keep reading it: `pages` is a read-only page set of `size` bytes, the same one for
+  # every caller, whose byte at `slot` holds the tag's level as a Level value and changes when the
+  # level does. Programs read their own tag's slot before every line, so a change reaches them
+  # without a message. Slot 0 always holds trace; a tag given it, because the slots ran out, has every
+  # line sent and filtered here. See services/output.md.
+  levelOf @2 (tag :Text)
+      -> (level :Level, slot :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
 
   # Starts keeping the kernel's copy of the debug port at an absolute path, moving an existing file
   # to path + ".previous". The Loader calls this once the system volume is mounted, when keeplog=

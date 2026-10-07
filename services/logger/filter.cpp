@@ -37,6 +37,17 @@ void Filter::set(std::string_view tag, LogLevel level) {
   overrides_.push_back({std::string(tag), level});
 }
 
+bool Filter::clear(std::string_view tag) {
+  for (auto entry = overrides_.begin(); entry != overrides_.end(); ++entry) {
+    if (entry->tag == tag) {
+      overrides_.erase(entry);
+      return true;
+    }
+  }
+
+  return false;
+}
+
 LogLevel Filter::levelFor(std::string_view tag) const {
   for (const auto &entry : overrides_) {
     if (entry.tag == tag) {
@@ -45,6 +56,39 @@ LogLevel Filter::levelFor(std::string_view tag) const {
   }
 
   return default_;
+}
+
+Published::Published(uint8_t *slots, size_t count) : slots_(slots), count_(count) {
+  if (count_) {
+    store(0, LogLevel::kTrace);
+  }
+}
+
+uint32_t Published::slotFor(std::string_view tag, const Filter &filter) {
+  for (size_t at = 0; at < tags_.size(); ++at) {
+    if (tags_[at] == tag) {
+      return static_cast<uint32_t>(at + 1);
+    }
+  }
+
+  if (tags_.size() + 1 >= count_) {
+    return 0;
+  }
+
+  tags_.emplace_back(tag);
+  auto slot = tags_.size();
+  store(slot, filter.levelFor(tag));
+  return static_cast<uint32_t>(slot);
+}
+
+void Published::update(const Filter &filter) {
+  for (size_t at = 0; at < tags_.size(); ++at) {
+    store(at + 1, filter.levelFor(tags_[at]));
+  }
+}
+
+void Published::store(size_t slot, LogLevel level) {
+  __atomic_store_n(&slots_[slot], static_cast<uint8_t>(level), __ATOMIC_RELAXED);
 }
 
 bool readSettings(const boost::json::object &settings, Filter &filter, std::string &error) {

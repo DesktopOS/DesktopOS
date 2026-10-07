@@ -94,6 +94,8 @@
 #include <keyboard.rpc.h>
 #include <loader.capnp.h>
 #include <loader.rpc.h>
+#include <logger.capnp.h>
+#include <logger.rpc.h>
 #include <malloc.h>
 #include <mutex>
 #include <pointer.capnp.h>
@@ -9251,6 +9253,147 @@ static int useLogging() {
     }
   }
 
+  return failures;
+}
+
+// The Logger's rule for this program's tag, if it has one.
+static desktop::base::Task levelRule(desktop::base::Executor &executor,
+                                     desktop::rpc::Logger::Client &logger, const char *tag,
+                                     bool &found, ::Level &level, ::Level &fallback,
+                                     int &failures) {
+  auto answered = co_await logger.levelsRequest().send();
+  if (!answered.ok()) {
+    debugf("  Asking the Logger for its levels failed with %ld.\n",
+           static_cast<long>(answered.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  found = false;
+  fallback = answered.results().getDefaultLevel();
+  for (auto rule : answered.results().getRules()) {
+    if (rule.getTag() == tag) {
+      found = true;
+      level = rule.getLevel();
+    }
+  }
+
+  executor.stop();
+}
+
+static desktop::base::Task setLevelRule(desktop::base::Executor &executor,
+                                        desktop::rpc::Logger::Client &logger, const char *tag,
+                                        ::Level level, int &failures) {
+  auto request = logger.setLevelRequest();
+  request.setTag(tag);
+  request.setLevel(level);
+  auto answered = co_await request.send();
+  if (!answered.ok()) {
+    debugf("  Setting %s's level failed with %ld.\n", tag, static_cast<long>(answered.status()));
+    ++failures;
+  }
+
+  executor.stop();
+}
+
+static desktop::base::Task clearLevelRule(desktop::base::Executor &executor,
+                                          desktop::rpc::Logger::Client &logger, const char *tag,
+                                          desktop::SystemCallError &status) {
+  auto request = logger.clearLevelRequest();
+  request.setTag(tag);
+  auto answered = co_await request.send();
+  status = answered.status();
+  executor.stop();
+}
+
+// Changing a level while programs run. This program checks its own level before every line, so a
+// change the Logger makes must reach that check without a restart; see services/output.md.
+static int changeLogLevels() {
+  const auto *tag = desktop::base::logTag();
+  if (!tag) {
+    debugf("  This program has no log tag.\n");
+    return 1;
+  }
+
+  desktop::base::Channel channel;
+  if (auto status = openService("logger", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("  Opening the Logger failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Logger::kInterfaceId);
+  desktop::rpc::Logger::Client logger(transport);
+  transport.start();
+
+  int failures = 0;
+  auto run = [&](desktop::base::Task task) {
+    executor.spawn(std::move(task));
+    executor.run();
+  };
+
+  // What this run configured, so it can be put back.
+  bool configured = false;
+  auto original = ::Level::INFO;
+  auto fallback = ::Level::INFO;
+  run(levelRule(executor, logger, tag, configured, original, fallback, failures));
+
+  run(setLevelRule(executor, logger, tag, ::Level::TRACE, failures));
+  if (!desktop::base::logEnabled(desktop::base::LogLevel::kTrace)) {
+    debugf("  Trace was still dropped after this program's level was lowered to it.\n");
+    ++failures;
+  }
+
+  run(setLevelRule(executor, logger, tag, ::Level::ERROR, failures));
+  if (desktop::base::logEnabled(desktop::base::LogLevel::kWarning)) {
+    debugf("  Warnings were still kept after this program's level was raised to error.\n");
+    ++failures;
+  }
+
+  bool listed = false;
+  auto level = ::Level::INFO;
+  run(levelRule(executor, logger, tag, listed, level, fallback, failures));
+  if (!listed || (level != ::Level::ERROR)) {
+    debugf("  The Logger did not list the level just set.\n");
+    ++failures;
+  }
+
+  // Put back, whichever way this run had it.
+  auto cleared = desktop::SystemCallError::kSuccess;
+  if (configured) {
+    run(setLevelRule(executor, logger, tag, original, failures));
+  } else {
+    run(clearLevelRule(executor, logger, tag, cleared));
+    if (cleared != desktop::SystemCallError::kSuccess) {
+      debugf("  Clearing this program's level failed with %ld.\n", static_cast<long>(cleared));
+      ++failures;
+    }
+
+    run(clearLevelRule(executor, logger, tag, cleared));
+    if (cleared != desktop::SystemCallError::kNotFound) {
+      debugf("  Clearing a level that was not set answered %ld.\n", static_cast<long>(cleared));
+      ++failures;
+    }
+  }
+
+  auto restored = static_cast<desktop::base::LogLevel>(configured ? original : fallback);
+  for (auto check : {desktop::base::LogLevel::kTrace, desktop::base::LogLevel::kInfo,
+                     desktop::base::LogLevel::kError}) {
+    if (desktop::base::logEnabled(check) != (check >= restored)) {
+      debugf("  After restoring this program's level, %s was %s.\n",
+             desktop::base::logLevelName(check),
+             desktop::base::logEnabled(check) ? "kept" : "dropped");
+      ++failures;
+    }
+  }
+
+  transport.close();
   return failures;
 }
 
@@ -20679,6 +20822,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useLogging", useLogging)) {
+    return result;
+  }
+
+  if (auto result = runTest("changeLogLevels", changeLogLevels)) {
     return result;
   }
 
