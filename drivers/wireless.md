@@ -535,6 +535,21 @@ scan` heard the home network, and `net wifi join` joined it, taking a DHCP lease
 IPv6 address from the router's advertisements; with the cable unplugged, `net lookup`,
 `curl` and `ssh` worked over it.
 
+Throughput for step 6, measured 2026-10-06 from the laptop's usual spot against
+[tools/throughput.py](../tools/throughput.py) on a wired Mac, with the `curl` commands
+it documents (500 MB down, 200 MB up), at 30eb45a4. Our runs used the production netboot build,
+joined at 802.11ac MCS 6, two streams, 80 MHz, 585 Mb/s. Linux uses 160 MHz on this
+network, which iwm cannot.
+
+| | Download | Upload |
+|---|---|---|
+| DesktopOS, Wi-Fi | 200–256 Mb/s (3 runs) | 114–141 Mb/s (4 runs) |
+| Linux, Wi-Fi | 662–666 Mb/s (2 runs) | 218–228 Mb/s (2 runs) |
+| DesktopOS, RTL8168 wired | 365 Mb/s (1 run, at 16d4f8dc) | not measured |
+
+Download depends on lwIP sending selective acknowledgements: without them, the same
+build measured 103–134 Mb/s down and no change up.
+
 1. Bind, reset and read the NVM: the logged address is `8c:8d:28:xx:xx:xx`.
 2. Load the firmware and receive its alive notification.
 3. Scan: the networks match Linux's scan of the same place.
