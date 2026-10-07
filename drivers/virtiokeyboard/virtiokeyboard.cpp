@@ -436,8 +436,8 @@ public:
       : executor_(executor), device_(device), service_(executor, device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::Keyboard::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Keyboard::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
     context.reply();
@@ -457,16 +457,16 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
+    base::Channel transport = context.paramHandles.transport.take();
     auto device = std::make_unique<BoundDevice>();
     device->name = name;
     device->registers = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    device->interrupt = base::Interrupt{base::InterruptRef(context.paramHandles.interrupt)};
-    device->dma = base::Pageset(
-        base::PagesetRef(context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
-    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
+    device->interrupt = context.paramHandles.interrupt.take();
+    device->dma = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
+                                                 static_cast<size_t>(description.getDmaSize())));
+    base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid()) {
       context.fail(SystemCallError::kNotFound);
@@ -656,7 +656,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

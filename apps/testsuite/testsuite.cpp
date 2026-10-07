@@ -4848,9 +4848,9 @@ static desktop::base::Task redirectedLauncher(desktop::base::Executor &executor,
 
   // Moved, not shared: the far end goes into the child's table as the process is created, and this
   // end is served above.
-  request.handles.standardOut = desktop::base::ChannelRef(stream);
+  request.handles.standardOut = desktop::base::Channel(stream);
   if (errors.isValid()) {
-    request.handles.standardError = desktop::base::ChannelRef(errors);
+    request.handles.standardError = desktop::base::Channel(errors);
   }
 
   auto launched = co_await request.send();
@@ -5385,8 +5385,8 @@ static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &execut
   auto arguments = request.initArguments(2);
   arguments.set(0, "TestSuite");
   arguments.set(1, "--hung-up-streams");
-  request.handles.standardIn = desktop::base::ChannelRef(input);
-  request.handles.standardOut = desktop::base::ChannelRef(output);
+  request.handles.standardIn = desktop::base::Channel(input);
+  request.handles.standardOut = desktop::base::Channel(output);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -5586,8 +5586,8 @@ static desktop::base::Task heldStreamReadLauncher(desktop::base::Executor &execu
   auto arguments = request.initArguments(2);
   arguments.set(0, "TestSuite");
   arguments.set(1, "--held-stream-read");
-  request.handles.standardIn = desktop::base::ChannelRef(input);
-  request.handles.standardOut = desktop::base::ChannelRef(output);
+  request.handles.standardIn = desktop::base::Channel(input);
+  request.handles.standardOut = desktop::base::Channel(output);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -5821,8 +5821,8 @@ static desktop::base::Task zshLauncher(desktop::base::Executor &executor,
   environment.set(4, "PWD=/Desktop");
   const std::string dataRootVariable = "DESKTOP_TEST_DATA_ROOT=" + testDataRoot;
   environment.set(5, dataRootVariable.c_str());
-  request.handles.standardIn = desktop::base::ChannelRef(input);
-  request.handles.standardOut = desktop::base::ChannelRef(output);
+  request.handles.standardIn = desktop::base::Channel(input);
+  request.handles.standardOut = desktop::base::Channel(output);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -6081,7 +6081,7 @@ public:
 
   desktop::base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
     clearForeground();
-    desktop::base::Channel channel{desktop::base::ChannelRef(context.paramHandles.controller)};
+    desktop::base::Channel channel = context.paramHandles.controller.take();
     if (!channel.valid()) {
       context.results().setAccepted(false);
       context.reply();
@@ -6188,8 +6188,8 @@ static desktop::base::Task zleLauncher(desktop::base::Executor &executor,
   environment.set(3, "PWD=/Desktop");
   environment.set(4, "COLORTERM=truecolor");
 
-  request.handles.standardIn = desktop::base::ChannelRef(input);
-  request.handles.standardOut = desktop::base::ChannelRef(output);
+  request.handles.standardIn = desktop::base::Channel(input);
+  request.handles.standardOut = desktop::base::Channel(output);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -6403,8 +6403,8 @@ toyboxLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Client &
   environment.set(1, "TERM=dumb");
   const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
   environment.set(2, temporaryDirectory.c_str());
-  request.handles.standardOut = desktop::base::ChannelRef(output);
-  request.handles.standardError = desktop::base::ChannelRef(errors);
+  request.handles.standardOut = desktop::base::Channel(output);
+  request.handles.standardError = desktop::base::Channel(errors);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -7877,13 +7877,13 @@ toyboxTerminalLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::
   environment.set(1, "TERM=xterm-256color");
   const std::string temporaryDirectory = "TMPDIR=" + onTestData("/toys");
   environment.set(2, temporaryDirectory.c_str());
-  request.handles.standardIn = desktop::base::ChannelRef(input);
-  request.handles.standardOut = desktop::base::ChannelRef(output);
+  request.handles.standardIn = desktop::base::Channel(input);
+  request.handles.standardOut = desktop::base::Channel(output);
 
   desktop::ChannelHandle errors;
   if (desktop::base::handleDuplicate(output, desktop::ChannelRights::kAll, &errors) ==
       desktop::SystemCallError::kSuccess) {
-    request.handles.standardError = desktop::base::ChannelRef(errors);
+    request.handles.standardError = desktop::base::Channel(errors);
   }
 
   auto launched = co_await request.send();
@@ -8308,8 +8308,8 @@ static desktop::base::Task stdinLauncher(desktop::base::Executor &executor,
                                          desktop::ChannelHandle output, int &failures) {
   auto request = loader.launchRequest();
   request.setName("cat");
-  request.handles.standardIn = desktop::base::ChannelRef(input);
-  request.handles.standardOut = desktop::base::ChannelRef(output);
+  request.handles.standardIn = desktop::base::Channel(input);
+  request.handles.standardOut = desktop::base::Channel(output);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -12920,19 +12920,13 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   // transports report devices in, which differs between machines (fileSystemCaller finds the system
   // volume by identity for the same reason). The master boot record that would be there instead has
   // neither a plausible sector size nor the desktopfs magic.
-  auto copy = buffer.duplicate(desktop::PagesetRights::kAll);
-
   auto request = volume.readRequest();
   request.setBlock(0);
   request.setCount(1);
   request.setOffset(0);
-  request.handles.buffer = copy.handle();
+  request.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
 
-  auto sending = request.send();
-  if (sending.sent()) {
-    copy.release();
-  }
-  auto answer = co_await sending;
+  auto answer = co_await request.send();
   if (!answer.ok() || (answer.results().getTransferred() != 1)) {
     debugf("  reading the volume's first block failed with %ld.\n",
            static_cast<long>(answer.status()));
@@ -12954,14 +12948,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
 
   // The bound. A volume holder reaches the disk through it, so a block past the end of the
   // partition must be refused here rather than passed to a disk that would read it.
-  auto beyond = buffer.duplicate(desktop::PagesetRights::kAll);
-
   auto refused = volume.readRequest();
   refused.setBlock(blocks);
   refused.setCount(1);
   refused.setOffset(0);
-  refused.handles.buffer = beyond.handle();
-  beyond.release();
+  refused.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
 
   auto declined = co_await refused.send();
   debugf("  reading one block past the end of %s said %ld.\n", names[0].cStr(),
@@ -12992,14 +12983,11 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   sent.reserve(kAtOnce);
 
   for (uint32_t index = 0; index < kAtOnce; ++index) {
-    auto share = overlapping.duplicate(desktop::PagesetRights::kAll);
-
     auto concurrent = volume.readRequest();
     concurrent.setBlock(0);
     concurrent.setCount(1);
     concurrent.setOffset(uint64_t{index} * kOverlapPage);
-    concurrent.handles.buffer = share.handle();
-    share.release();
+    concurrent.handles.buffer = overlapping.duplicate(desktop::PagesetRights::kAll);
 
     // Sent here and awaited below, so every read is outstanding by the end of this loop.
     sent.push_back(concurrent.send());
@@ -13798,18 +13786,12 @@ struct VolumeHead {
 static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block, uint64_t at,
                                              uint32_t count,
                                              const desktop::base::PagesetRef &into) {
-  auto lent = into.duplicate(desktop::PagesetRights::kAll);
   auto request = block.readRequest();
   request.setBlock(at);
   request.setCount(count);
   request.setOffset(0);
-  request.handles.buffer = lent.handle();
-  auto sending = request.send();
-  if (sending.sent()) {
-    lent.release();
-  }
-
-  auto answer = co_await sending;
+  request.handles.buffer = into.duplicate(desktop::PagesetRights::kAll);
+  auto answer = co_await request.send();
   co_return answer.ok() && (answer.results().getTransferred() == count);
 }
 
@@ -19421,22 +19403,18 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
     constexpr size_t kSize = 0x1000;
     auto buffer = desktop::base::PagesetRef::create(kSize);
     buffer.alloc(0, kSize);
-    auto readCopy = buffer.duplicate(desktop::PagesetRights::kAll);
     auto read = block.readRequest();
     read.setBlock(0);
     read.setCount(1);
     read.setOffset(0);
-    read.handles.buffer = readCopy.handle();
-    readCopy.release();
+    read.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
     auto readAnswer = co_await read.send();
 
-    auto writeCopy = buffer.duplicate(desktop::PagesetRights::kAll);
     auto write = block.writeRequest();
     write.setBlock(0);
     write.setCount(1);
     write.setOffset(0);
-    write.handles.buffer = writeCopy.handle();
-    writeCopy.release();
+    write.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
     auto writeAnswer = co_await write.send();
     auto flushAnswer = co_await block.flushRequest().send();
     if (!readAnswer.ok() || !writeAnswer.ok() || !flushAnswer.ok()) {

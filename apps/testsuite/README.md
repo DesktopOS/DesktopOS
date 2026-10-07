@@ -23,10 +23,12 @@ through the server, checking the returned error and transaction identity.
 `useRpcEnvelope` separately exercises envelope and handle validation cases that a
 well-formed generated call does not produce.
 
-[RPC send ownership tests](rpc.cpp) check cleanup after closed-peer, full-queue,
-missing-transfer-right and encoding failures, and ownership after a successful
-write followed by a service error or cancellation. The write outcome is exposed
-through [Client::Awaiter::sent](../../user-include/base/rpc/client.h).
+[RPC send ownership tests](rpc.cpp) check that a request keeps its handle after
+closed-peer, full-queue and missing-transfer-right failures and closes it with
+itself, that a direct `Client::call` leaves the caller's handle alone after an
+encoding failure, and that a successful write gives the handle up whether the
+service then fails or the call is canceled. The ownership rules are in
+[carried.h](../../user-include/base/rpc/carried.h).
 
 The [test service](../../services/testservice/testservice.cpp) exercises service
 activation, subsequent connections, and manifest-granted System authority. Both

@@ -1313,7 +1313,7 @@ public:
     });
 
     auto caller = std::make_unique<Caller>(manager_);
-    caller->channel = base::Channel{base::ChannelRef(context.paramHandles.client)};
+    caller->channel = context.paramHandles.client.take();
     caller->server = std::make_unique<rpc::WirelessNetworks::Server>(
         manager_.executor(), caller->channel.handle(), caller->service);
     caller->server->onEnded(NetworksService::disconnected, &caller->service);

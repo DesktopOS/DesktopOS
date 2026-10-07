@@ -297,7 +297,6 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
   while (done < size) {
     auto first = (offset + done) / disk.blockSize;
     auto count = static_cast<uint32_t>((size - done) / disk.blockSize);
-    auto share = buffer.pages.duplicate(desktop::PagesetRights::kAll);
 
     uint32_t transferred = 0;
     if (writing) {
@@ -305,12 +304,8 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
       request.setBlock(first);
       request.setCount(count);
       request.setOffset(done);
-      request.handles.buffer = share.handle();
-      auto sending = request.send();
-      if (sending.sent()) {
-        share.release();
-      }
-      auto answer = co_await sending;
+      request.handles.buffer = buffer.pages.duplicate(desktop::PagesetRights::kAll);
+      auto answer = co_await request.send();
       if (!answer.ok()) {
         fprintf(stderr, "sysinstall: writing at byte %llu failed (%ld).\n",
                 static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));
@@ -322,12 +317,8 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
       request.setBlock(first);
       request.setCount(count);
       request.setOffset(done);
-      request.handles.buffer = share.handle();
-      auto sending = request.send();
-      if (sending.sent()) {
-        share.release();
-      }
-      auto answer = co_await sending;
+      request.handles.buffer = buffer.pages.duplicate(desktop::PagesetRights::kAll);
+      auto answer = co_await request.send();
       if (!answer.ok()) {
         fprintf(stderr, "sysinstall: reading at byte %llu failed (%ld).\n",
                 static_cast<unsigned long long>(offset + done), static_cast<long>(answer.status()));

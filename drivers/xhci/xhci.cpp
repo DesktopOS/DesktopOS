@@ -216,7 +216,7 @@ private:
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
   base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(base::ChannelRef(context.paramHandles.client));
+    held_.emplace_back(context.paramHandles.client.take());
     context.reply();
     co_return;
   }
@@ -245,12 +245,12 @@ public:
     name_ = description.getName().cStr();
     node_ = description.getNode();
     registers_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    interrupt_ = base::Interrupt(base::InterruptRef(context.paramHandles.interrupt));
-    dma_ = base::Pageset(
-        base::PagesetRef(context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
-    told_ = base::Channel(base::ChannelRef(context.paramHandles.manager));
+    interrupt_ = context.paramHandles.interrupt.take();
+    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
+                                          static_cast<size_t>(description.getDmaSize())));
+    told_ = context.paramHandles.manager.take();
 
     if (!registers_.valid() || !dma_.valid() || !told_.valid() ||
         (description.getDmaSize() != kDmaPoolSize)) {
@@ -1537,12 +1537,8 @@ private:
       request.setInterruptNumber(0);
       request.setInterruptFlags(0);
       request.setMessageRequester(0xffffffffu);
-      request.handles.transport = pair.second.handle();
-      auto sending = request.send();
-      if (sending.sent()) {
-        pair.second.release();
-      }
-      auto response = co_await sending;
+      request.handles.transport = std::move(pair.second);
+      auto response = co_await request.send();
       if (!response.ok()) {
         continue;
       }
@@ -1693,7 +1689,8 @@ base::rpc::Handled UsbService::control(ControlContext context) {
   try {
     std::unique_ptr<BufferWindow> window;
     if (length) {
-      window = std::make_unique<BufferWindow>(context.paramHandles.buffer, offset + length, input);
+      window = std::make_unique<BufferWindow>(context.paramHandles.buffer.release(),
+                                              offset + length, input);
     }
     SetupPacket setup{params.getRequestType(), params.getRequest(), params.getValue(),
                       params.getIndex(), static_cast<uint16_t>(length)};
@@ -1733,7 +1730,7 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
     co_return;
   }
   try {
-    BufferWindow window(context.paramHandles.buffer, offset + length,
+    BufferWindow window(context.paramHandles.buffer.release(), offset + length,
                         (endpoint->address & 0x80) != 0);
     auto result =
         co_await controller_.endpointTransfer(device_, *endpoint, window.memory() + offset, length);
@@ -1774,7 +1771,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, controller_);
+        executor_, context.paramHandles.client.release(), controller_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

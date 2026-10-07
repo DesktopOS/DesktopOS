@@ -209,7 +209,7 @@ public:
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto channel = context.paramHandles.client;
+    auto channel = context.paramHandles.client.release();
     desktop::base::logDebug("New caller on channel %llu.",
                             static_cast<unsigned long long>(static_cast<uint64_t>(channel)));
 

@@ -248,7 +248,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::Entropy::Server>(
-        executor_, context.paramHandles.client, service_);
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
 
@@ -269,7 +269,7 @@ public:
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
+    desktop::base::Channel transport = context.paramHandles.transport.take();
 
     // Claimed first, so every exit path closes them; a decline leaves nothing behind. The handles
     // arrived in this process's table with the message, and the interrupt line stays held until
@@ -277,13 +277,12 @@ public:
     auto device = std::make_unique<BoundDevice>();
     device->name = name;
     device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    device->interrupt =
-        desktop::base::Interrupt{desktop::base::InterruptRef(context.paramHandles.interrupt)};
+    device->interrupt = context.paramHandles.interrupt.take();
     device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
-    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+        context.paramHandles.dma.release(), static_cast<size_t>(description.getDmaSize())));
+    desktop::base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid()) {
       context.fail(desktop::SystemCallError::kNotFound);
@@ -525,7 +524,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 

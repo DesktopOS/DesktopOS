@@ -134,8 +134,8 @@ class HidService;
 // One device, from its I2C transport.
 class HidDevice {
 public:
-  HidDevice(base::Executor &executor, std::string name, ChannelHandle transport)
-      : executor_(executor), name_(std::move(name)), channel_(base::ChannelRef(transport)),
+  HidDevice(base::Executor &executor, std::string name, base::Channel transport)
+      : executor_(executor), name_(std::move(name)), channel_(std::move(transport)),
         transport_(executor, channel_.handle(), rpc::I2cDevice::kInterfaceId), i2c_(transport_),
         lock_(executor) {
     transport_.start();
@@ -633,7 +633,7 @@ private:
 class Callers : public rpc::DeviceProvider::Service {
 public:
   base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(base::ChannelRef(context.paramHandles.client));
+    held_.emplace_back(context.paramHandles.client.take());
     context.reply();
     co_return;
   }
@@ -654,11 +654,11 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    auto told = std::make_unique<base::Channel>(base::ChannelRef(context.paramHandles.manager));
+    auto told = std::make_unique<base::Channel>(context.paramHandles.manager.take());
 
     // A device reached through registers rather than an I2C controller's transport is not one this
     // can drive.
-    if (!context.paramHandles.transport.isValid() || !told->valid()) {
+    if (!context.paramHandles.transport.valid() || !told->valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
@@ -673,7 +673,7 @@ public:
     context.reply();
 
     devices_.push_back(
-        std::make_unique<HidDevice>(executor_, name, context.paramHandles.transport));
+        std::make_unique<HidDevice>(executor_, name, context.paramHandles.transport.take()));
     executor_.spawn(run(*devices_.back(), description.getNode(), std::move(told)));
     co_return;
   }
@@ -738,13 +738,9 @@ private:
     request.setInterruptNumber(0);
     request.setInterruptFlags(0);
     request.setMessageRequester(0xffffffffu);
-    request.handles.transport = pair.second.handle();
+    request.handles.transport = std::move(pair.second);
 
-    auto sending = request.send();
-    if (sending.sent()) {
-      pair.second.release();
-    }
-    auto response = co_await sending;
+    auto response = co_await request.send();
     if (!response.ok()) {
       base::logError("Publishing %s failed with %ld.", childName.c_str(),
                      static_cast<long>(response.status()));
@@ -771,7 +767,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

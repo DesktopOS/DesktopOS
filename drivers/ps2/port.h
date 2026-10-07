@@ -46,7 +46,7 @@ public:
   //
   // False if the device did not reply, which is a decline rather than a failure: the other driver
   // is offered the same port and asks its own question.
-  base::Async<bool> open(std::string name, ChannelHandle transport, uint32_t expected,
+  base::Async<bool> open(std::string name, base::Channel transport, uint32_t expected,
                          std::vector<uint8_t> &identity);
 
   // Resets the device and waits for its self test. `responses` is how many bytes follow the

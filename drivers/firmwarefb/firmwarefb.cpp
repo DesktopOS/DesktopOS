@@ -43,8 +43,8 @@ public:
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller =
-        std::make_unique<rpc::Display::Server>(executor_, context.paramHandles.client, *this);
+    auto caller = std::make_unique<rpc::Display::Server>(
+        executor_, context.paramHandles.client.release(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -163,8 +163,8 @@ public:
   explicit Driver(base::Executor &executor) : executor_(executor) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller = std::make_unique<rpc::DriverProvider::Server>(executor_,
-                                                                context.paramHandles.client, *this);
+    auto caller = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client.release(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -173,11 +173,11 @@ public:
 
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
-    base::Pageset aperture{base::PagesetRef(context.paramHandles.registers)};
-    base::Pageset dma{base::PagesetRef(context.paramHandles.dma)};
-    base::Interrupt interrupt{base::InterruptRef(context.paramHandles.interrupt)};
-    base::Channel manager{base::ChannelRef(context.paramHandles.manager)};
-    base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
+    base::Pageset aperture = context.paramHandles.registers.take();
+    base::Pageset dma = context.paramHandles.dma.take();
+    base::Interrupt interrupt = context.paramHandles.interrupt.take();
+    base::Channel manager = context.paramHandles.manager.take();
+    base::Channel transport = context.paramHandles.transport.take();
     auto wire = description.getFramebuffer();
     FramebufferLayout layout{wire.getWidth(),         wire.getHeight(),      wire.getStride(),
                              wire.getBytesPerPixel(), wire.getRedMask(),     wire.getGreenMask(),

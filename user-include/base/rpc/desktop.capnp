@@ -9,22 +9,20 @@
 # The value is an enumerant rather than text, so a handle type nobody defined is a schema error out
 # of capnp compile rather than something the generator discovers.
 
+# Each kind is one the receiver checks an arriving handle against, and one with an owning wrapper in
+# user-include/base for the generated field to hold it in.
 enum HandleType {
-  # Any kind, for a field that passes through whatever it was given; the receiver has no expected
-  # kind to check against.
-  any @0;
-
-  addressSpace @1;
-  channel @2;
-  pageset @3;
-  port @4;
-  process @5;
-  thread @6;
-  timer @7;
-  vmar @8;
-  system @9;
-  interrupt @10;
-  event @11;
+  addressSpace @0;
+  channel @1;
+  pageset @2;
+  port @3;
+  process @4;
+  thread @5;
+  timer @6;
+  vmar @7;
+  system @8;
+  interrupt @9;
+  event @10;
 }
 
 annotation handle @0xa90665240d42bad6 (field, param) :HandleType;

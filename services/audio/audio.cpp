@@ -480,7 +480,7 @@ size_t Audio::streamCount() const {
   return count;
 }
 base::rpc::Handled Audio::connect(ConnectContext context) {
-  base::Channel client{base::ChannelRef(context.paramHandles.client)};
+  base::Channel client = context.paramHandles.client.take();
   std::erase_if(callers_, [](const auto &caller) {
     return caller->server->finished() && !caller->stream->active;
   });

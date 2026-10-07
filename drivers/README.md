@@ -302,7 +302,9 @@ native Venus contexts, blob resources, fenced submission and direct blob scanout
 2D CPU path until the Vulkan drawing backend is connected.
 
 RPC handles are fixed named fields, transferred separately from payload bytes.
-The schema field indicates presence; generated code verifies the transferred kind.
+The schema field indicates presence; generated code verifies the transferred kind,
+and generated fields own their handles (see
+[carried.h](../user-include/base/rpc/carried.h)).
 Lists of handles are not supported, so variable resource collections use repeated
 requests. A per-caller channel identifies a connection; it does not expose peer
 credentials.

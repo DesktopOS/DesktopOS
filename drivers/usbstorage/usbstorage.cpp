@@ -166,13 +166,8 @@ public:
     request.setEndpoint(endpoint);
     request.setOffset(offset);
     request.setLength(static_cast<uint32_t>(length));
-    auto copy = device_.buffer.duplicate(PagesetRights::kAll);
-    request.handles.buffer = copy.handle();
-    auto sending = request.send();
-    if (sending.sent()) {
-      copy.release();
-    }
-    auto response = co_await sending;
+    request.handles.buffer = device_.buffer.duplicate(PagesetRights::kAll);
+    auto response = co_await request.send();
     if (!response.ok()) {
       auto status = response.status();
       if (!device_.online || (status == SystemCallError::kNotFound)) {
@@ -195,16 +190,10 @@ public:
     request.setIndex(index);
     request.setOffset(offset);
     request.setLength(static_cast<uint32_t>(length));
-    base::Pageset copy;
     if (length) {
-      copy = device_.buffer.duplicate(PagesetRights::kAll);
-      request.handles.buffer = copy.handle();
+      request.handles.buffer = device_.buffer.duplicate(PagesetRights::kAll);
     }
-    auto sending = request.send();
-    if (sending.sent()) {
-      copy.release();
-    }
-    auto response = co_await sending;
+    auto response = co_await request.send();
     if (!response.ok()) {
       auto status = response.status();
       if (!device_.online || (status == SystemCallError::kNotFound)) {
@@ -503,10 +492,9 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    auto supplied = context.paramHandles.buffer;
-    base::Pageset owned(base::PagesetRef(supplied, 0));
+    base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    if (!count || !owned.valid()) {
+    if (!count || !buffer.valid()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -537,7 +525,7 @@ private:
     }
 
     try {
-      Window window(owned, static_cast<size_t>(offset) + length, !writing);
+      Window window(buffer, static_cast<size_t>(offset) + length, !writing);
       if (writing) {
         memcpy(device_.memory + kPayloadOffset, window.memory() + offset, length);
       }
@@ -595,8 +583,8 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
-    auto server =
-        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
     context.reply();
@@ -626,7 +614,7 @@ public:
     auto description = context.params().getDevice();
     auto device = std::make_unique<BoundDevice>(executor_);
     device->name = description.getName().cStr();
-    device->usbChannel = base::Channel(base::ChannelRef(context.paramHandles.transport));
+    device->usbChannel = context.paramHandles.transport.take();
     if (!device->usbChannel.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -720,7 +708,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

@@ -586,8 +586,8 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client, service_,
-                                                context.params().getSession()));
+    callers_.push_back(std::make_unique<Caller>(executor_, context.paramHandles.client.release(),
+                                                service_, context.params().getSession()));
 
     context.reply();
     co_return;

@@ -173,10 +173,10 @@ public:
                            const base::Channel &told, const char *&reason) {
     auto description = context.params().getDevice();
     configurationPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    dma_ = base::Pageset(
-        base::PagesetRef(context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
+                                          static_cast<size_t>(description.getDmaSize())));
 
     if (!configurationPages_.valid() || !told.valid() || !dma_.valid() ||
         (description.getDmaSize() < kMaximumLength + 1)) {
@@ -596,7 +596,7 @@ private:
 class BusCallers : public rpc::DeviceProvider::Service {
 public:
   base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(base::ChannelRef(context.paramHandles.client));
+    held_.emplace_back(context.paramHandles.client.take());
     context.reply();
     co_return;
   }
@@ -632,7 +632,7 @@ public:
         co_return;
       }
 
-      auto told = std::make_unique<base::Channel>(base::ChannelRef(context.paramHandles.manager));
+      auto told = std::make_unique<base::Channel>(context.paramHandles.manager.take());
       const char *reason = nullptr;
       auto attached = false;
       try {
@@ -665,7 +665,7 @@ public:
     auto bus = std::make_unique<Bus>();
     bus->node = description.getNode();
     bus->name = name;
-    bus->manager = base::Channel(base::ChannelRef(context.paramHandles.manager));
+    bus->manager = context.paramHandles.manager.take();
     if (!bus->manager.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -845,13 +845,9 @@ private:
       request.setInterruptNumber(0);
       request.setInterruptFlags(0);
       request.setMessageRequester(0xffffffffu);
-      request.handles.transport = pair.second.handle();
+      request.handles.transport = std::move(pair.second);
 
-      auto sending = request.send();
-      if (sending.sent()) {
-        pair.second.release();
-      }
-      auto response = co_await sending;
+      auto response = co_await request.send();
       if (!response.ok()) {
         base::logError("Publishing %s failed with %ld.", child.name.c_str(),
                        static_cast<long>(response.status()));
@@ -884,7 +880,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

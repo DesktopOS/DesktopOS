@@ -254,8 +254,8 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     // Taken first, so every exit closes them; a software device brings no registers, interrupt
     // or pool.
-    base::Channel manager{base::ChannelRef(context.paramHandles.manager)};
-    base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
+    base::Channel manager = context.paramHandles.manager.take();
+    base::Channel transport = context.paramHandles.transport.take();
 
     auto claimed = false;
     for (auto identifier : context.params().getDevice().getIdentifiers()) {
@@ -535,7 +535,7 @@ public:
       : executor_(executor), simulator_(simulator), control_(simulator) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto client = context.paramHandles.client;
+    auto client = context.paramHandles.client.release();
     if (std::string_view(context.params().getService().cStr()) == kControlService) {
       auto server = std::make_unique<rpc::WirelessSim::Server>(executor_, client, control_);
       server->start();

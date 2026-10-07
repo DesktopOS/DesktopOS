@@ -60,17 +60,14 @@ void failedWrite(Checks &checks, FailedWrite failure) {
     if (failure == FailedWrite::kNoTransfer) {
       rights = rights & ~PagesetRights::kTransfer;
     }
-    auto copy = original.duplicate(rights);
-    supplied = copy.handle();
     auto request = block.readRequest();
     request.setCount(1);
-    request.handles.buffer = supplied;
+    request.handles.buffer = original.duplicate(rights);
+    supplied = request.handles.buffer.handle();
     auto sending = request.send();
-    if (sending.sent()) {
-      copy.release();
-    }
     checks.check(!sending.sent(), "a failed write reported handles consumed");
-    checks.check(copy.valid(), "a failed write released the source owner");
+    checks.check(request.handles.buffer.handle() == supplied,
+                 "a failed write released the request's handle");
     checks.check(sending.await_ready(), "a failed write waited for a reply");
     auto response = sending.await_resume();
     checks.check(response.status() == expected, "a failed write returned the wrong status");
@@ -78,7 +75,7 @@ void failedWrite(Checks &checks, FailedWrite failure) {
                  "a failed write lost the supplied handle");
   }
   checks.check(base::handleClose(supplied) == SystemCallError::kBadFile,
-               "the failed write's duplicate leaked after its owner was destroyed");
+               "the failed write's duplicate leaked after its request was destroyed");
   checks.check(base::pagesetAlloc(original.handle(), 0, 0x1000) == SystemCallError::kSuccess,
                "cleanup closed the original buffer");
 
@@ -126,16 +123,13 @@ void writtenCall(Checks &checks, bool canceled) {
   rpc::Block::Client block(transport);
   transport.start();
 
-  auto copy = original.duplicate(PagesetRights::kAll);
-  auto supplied = copy.handle();
   auto request = block.readRequest();
   request.setCount(1);
-  request.handles.buffer = supplied;
+  request.handles.buffer = original.duplicate(PagesetRights::kAll);
+  auto supplied = request.handles.buffer.handle();
   auto sending = request.send();
-  if (sending.sent()) {
-    copy.release();
-  }
-  checks.check(sending.sent() && !copy.valid(), "a successful write retained the source owner");
+  checks.check(sending.sent() && !request.handles.buffer.valid(),
+               "a successful write left the handle owned by the request");
   checks.check(base::handleClose(supplied) == SystemCallError::kBadFile,
                "a successful write left the source handle installed");
 
@@ -168,7 +162,8 @@ void writtenCall(Checks &checks, bool canceled) {
   auto response = sending.await_resume();
   auto expected = canceled ? SystemCallError::kCanceled : SystemCallError::kOutOfBounds;
   checks.check(response.status() == expected, "the written call returned the wrong failure");
-  checks.check(sending.sent() && !copy.valid(), "a reply failure changed handle ownership");
+  checks.check(sending.sent() && !request.handles.buffer.valid(),
+               "a reply failure changed handle ownership");
   checks.check(base::pagesetAlloc(original.handle(), 0, 0x1000) == SystemCallError::kSuccess,
                "reply failure invalidated the original buffer");
 }

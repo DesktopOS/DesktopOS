@@ -333,7 +333,7 @@ private:
 
     // Owned however this ends, since the handle arrived with the message. Released below only when
     // passed to the controller.
-    base::Pageset buffer(base::PagesetRef(context.paramHandles.buffer, 0));
+    base::Pageset buffer = context.paramHandles.buffer.take();
 
     if (!count || !buffer.valid()) {
       context.fail(SystemCallError::kInvalid);
@@ -381,13 +381,9 @@ private:
     request.setOffset(offset);
     request.setWriting(writing);
     request.setTimeoutMilliseconds(beginCommand(device_));
-    request.handles.buffer = buffer.handle();
+    request.handles.buffer = std::move(buffer);
 
-    auto sending = request.send();
-    if (sending.sent()) {
-      buffer.release();
-    }
-    auto response = co_await sending;
+    auto response = co_await request.send();
     endCommand(device_);
 
     // No separate diagnostic for a device error: the controller already logged the task file
@@ -419,8 +415,8 @@ public:
       co_return;
     }
 
-    auto server =
-        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
     context.reply();
@@ -461,7 +457,7 @@ public:
     auto device = std::make_unique<BoundDevice>();
     device->name = description.getName().cStr();
     device->executor = &executor_;
-    device->portChannel = base::Channel(base::ChannelRef(context.paramHandles.transport));
+    device->portChannel = context.paramHandles.transport.take();
 
     if (!device->portChannel.valid()) {
       context.fail(SystemCallError::kNotFound);
@@ -545,14 +541,9 @@ private:
     request.setCommand(kCommandIdentify);
     request.setLength(kIdentifyLength);
 
-    auto copy = pages.duplicate(PagesetRights::kAll);
-    request.handles.buffer = copy.handle();
+    request.handles.buffer = pages.duplicate(PagesetRights::kAll);
 
-    auto sending = request.send();
-    if (sending.sent()) {
-      copy.release();
-    }
-    auto response = co_await sending;
+    auto response = co_await request.send();
 
     if (!response.ok() || (response.results().getTransferred() < kIdentifyLength)) {
       base::logWarning("Declining %s: IDENTIFY failed (%ld).", device.name.c_str(),
@@ -655,7 +646,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

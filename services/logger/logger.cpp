@@ -174,7 +174,7 @@ public:
       : executor_(executor), service_(service) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto channel = context.paramHandles.client;
+    auto channel = context.paramHandles.client.release();
 
     // Kept, since the server reads the channel from a coroutine that outlives this call. Never
     // collected; this process runs until shutdown.

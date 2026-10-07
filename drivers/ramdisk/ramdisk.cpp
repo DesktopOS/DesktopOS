@@ -58,8 +58,8 @@ public:
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller =
-        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client, *this);
+    auto caller = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.release(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -99,12 +99,9 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    auto buffer = context.paramHandles.buffer;
+    base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    // Closed however this ends; the handle arrived with the message and nothing else will close it.
-    base::Pageset owned(base::PagesetRef(buffer, 0));
-
-    if (!count || !buffer.isValid()) {
+    if (!count || !buffer.valid()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -149,8 +146,8 @@ public:
   explicit Driver(base::Executor &executor) : executor_(executor) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto caller = std::make_unique<rpc::DriverProvider::Server>(executor_,
-                                                                context.paramHandles.client, *this);
+    auto caller = std::make_unique<rpc::DriverProvider::Server>(
+        executor_, context.paramHandles.client.release(), *this);
     caller->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -162,12 +159,12 @@ public:
     std::string name = description.getName().cStr();
     auto offset = description.getRegisterOffset();
     auto size = description.getRegisterSize();
-    base::Pageset pages{
-        base::PagesetRef(context.paramHandles.registers, static_cast<size_t>(offset + size))};
+    base::Pageset pages{base::PagesetRef(context.paramHandles.registers.release(),
+                                         static_cast<size_t>(offset + size))};
     // Unused, but transferred, so closed here.
-    base::Pageset dma{base::PagesetRef(context.paramHandles.dma)};
-    base::Channel manager{base::ChannelRef(context.paramHandles.manager)};
-    base::Channel transport{base::ChannelRef(context.paramHandles.transport)};
+    base::Pageset dma = context.paramHandles.dma.take();
+    base::Channel manager = context.paramHandles.manager.take();
+    base::Channel transport = context.paramHandles.transport.take();
 
     bool identified = false;
     for (auto id : description.getIdentifiers()) {

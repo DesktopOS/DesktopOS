@@ -848,7 +848,7 @@ public:
   DeviceServer(base::Executor &executor, BoundDevice &device)
       : executor_(executor), device_(device) {}
   base::rpc::Handled connect(ConnectContext context) override {
-    base::Channel client{base::ChannelRef(context.paramHandles.client)};
+    base::Channel client = context.paramHandles.client.take();
     if (device_.dead) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -890,11 +890,11 @@ public:
     auto description = context.params().getDevice();
     auto device = std::make_unique<BoundDevice>(executor_);
     device->name = description.getName().cStr();
-    device->registers = base::Pageset(base::PagesetRef(context.paramHandles.registers));
-    device->dma = base::Pageset(base::PagesetRef(context.paramHandles.dma));
-    device->interrupt = base::Interrupt(base::InterruptRef(context.paramHandles.interrupt));
-    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
-    base::Channel unused{base::ChannelRef(context.paramHandles.transport)};
+    device->registers = context.paramHandles.registers.take();
+    device->dma = context.paramHandles.dma.take();
+    device->interrupt = context.paramHandles.interrupt.take();
+    base::Channel told = context.paramHandles.manager.take();
+    base::Channel unused = context.paramHandles.transport.take();
     // Retain private memory even if initialization fails after enabling controller DMA.
     auto *bound = device.get();
     devices_.push_back(std::move(device));
@@ -988,7 +988,7 @@ public:
       : executor_(executor), driver_(driver) {}
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

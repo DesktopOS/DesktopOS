@@ -870,18 +870,18 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel unused{base::ChannelRef(context.paramHandles.transport)};
-    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
-    base::Interrupt wired{base::InterruptRef(context.paramHandles.interrupt)};
+    base::Channel unused = context.paramHandles.transport.take();
+    base::Channel told = context.paramHandles.manager.take();
+    base::Interrupt wired = context.paramHandles.interrupt.take();
 
     // Claimed first, so every exit path closes them; a decline leaves nothing behind.
     auto device = std::make_unique<Controller>(executor_, name);
     device->configurationSize = static_cast<size_t>(description.getRegisterSize());
     device->configurationPages = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    device->dma = base::Pageset(
-        base::PagesetRef(context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+    device->dma = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
+                                                 static_cast<size_t>(description.getDmaSize())));
 
     if (!device->configurationPages.valid() || !device->dma.valid() ||
         description.getDmaSize() < kDmaSize) {
@@ -1016,7 +1016,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 

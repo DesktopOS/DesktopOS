@@ -51,17 +51,11 @@ base::Async<Interface::Io> Interface::control(uint8_t requestType, uint8_t reque
   message.setOffset(offset);
   message.setLength(static_cast<uint32_t>(length));
 
-  base::Pageset copy;
   if (length) {
-    copy = buffer_.duplicate(PagesetRights::kAll);
-    message.handles.buffer = copy.handle();
+    message.handles.buffer = buffer_.duplicate(PagesetRights::kAll);
   }
 
-  auto sending = message.send();
-  if (sending.sent()) {
-    copy.release();
-  }
-  auto response = co_await sending;
+  auto response = co_await message.send();
   if (!response.ok()) {
     co_return Io{response.status(), 0};
   }
@@ -77,14 +71,9 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
   message.setEndpoint(endpoint);
   message.setOffset(offset);
   message.setLength(static_cast<uint32_t>(length));
-  auto copy = buffer_.duplicate(PagesetRights::kAll);
-  message.handles.buffer = copy.handle();
+  message.handles.buffer = buffer_.duplicate(PagesetRights::kAll);
 
-  auto sending = message.send();
-  if (sending.sent()) {
-    copy.release();
-  }
-  auto response = co_await sending;
+  auto response = co_await message.send();
   if (!response.ok()) {
     // A canceled transfer means the device is gone: the controller ends pending transfers for a
     // detached device.
@@ -162,9 +151,9 @@ base::Async<bool> Interface::readReportDescriptor(size_t length) {
   co_return reports_.parse(memory_ + kControlOffset, got.transferred);
 }
 
-base::Async<bool> Interface::open(std::string name, ChannelHandle transport) {
+base::Async<bool> Interface::open(std::string name, base::Channel transport) {
   name_ = std::move(name);
-  channel_ = base::Channel(base::ChannelRef(transport));
+  channel_ = std::move(transport);
   if (!channel_.valid()) {
     co_return false;
   }

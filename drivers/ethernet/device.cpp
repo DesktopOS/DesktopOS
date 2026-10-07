@@ -373,7 +373,7 @@ public:
   explicit Provider(Device &device) : device_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    base::Channel client{base::ChannelRef(context.paramHandles.client)};
+    base::Channel client = context.paramHandles.client.take();
     if (device_.dead_) {
       context.fail(SystemCallError::kCanceled);
       co_return;

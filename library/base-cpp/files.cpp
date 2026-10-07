@@ -1054,15 +1054,10 @@ base::Task readinessEventOfStream(base::Executor &executor, rpc::Stream::Client 
 }
 
 base::Task claimForegroundOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                                   ChannelHandle controller, int &error) {
-  base::Channel owned(controller);
+                                   base::Channel controller, int &error) {
   auto request = stream.claimForegroundRequest();
-  request.handles.controller = owned.handle();
-  auto sending = request.send();
-  if (sending.sent()) {
-    owned.release();
-  }
-  auto answered = co_await sending;
+  request.handles.controller = std::move(controller);
+  auto answered = co_await request.send();
   if (!answered.ok()) {
     error = EIO;
   } else {
@@ -3105,7 +3100,7 @@ int Files::claimTerminalForeground(int descriptor, ChannelHandle controller) {
   }
 
   int error = EIO;
-  executor_.spawn(claimForegroundOfStream(executor_, *client, controller, error));
+  executor_.spawn(claimForegroundOfStream(executor_, *client, base::Channel(controller), error));
   executor_.run();
   return error;
 }

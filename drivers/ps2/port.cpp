@@ -11,10 +11,10 @@
 #include <utility>
 
 namespace desktop::ps2 {
-base::Async<bool> Port::open(std::string name, ChannelHandle transport, uint32_t expected,
+base::Async<bool> Port::open(std::string name, base::Channel transport, uint32_t expected,
                              std::vector<uint8_t> &identity) {
   name_ = std::move(name);
-  channel_ = base::Channel(base::ChannelRef(transport));
+  channel_ = std::move(transport);
   if (!channel_.valid()) {
     co_return false;
   }

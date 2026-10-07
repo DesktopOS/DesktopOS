@@ -1075,11 +1075,11 @@ public:
   // Serves the registry for `session` on a channel the program passed to connect. Kept apart from
   // the session, since the program closes it as soon as its open is answered, and it ends with the
   // process in no particular order relative to the session.
-  void connectRegistry(uint64_t session, desktop::ChannelHandle channel) {
+  void connectRegistry(uint64_t session, desktop::base::Channel channel) {
     sweep();
 
     Registry registry;
-    registry.channel = desktop::base::Channel{desktop::base::ChannelRef(channel)};
+    registry.channel = std::move(channel);
     registry.service = std::make_unique<SessionRegistry>(*this, session, false);
     registry.server = std::make_unique<desktop::rpc::ServiceRegistry::Server>(
         executor_, registry.channel.handle(), *registry.service);
@@ -1185,18 +1185,14 @@ public:
     // The wait is safe even if the process has not started yet, since the channel queues messages,
     // and a process that dies without answering closes its end, which fails this call.
     auto request = instance->provided->connectRequest();
-    request.handles.client = pair.second.handle();
+    request.handles.client = std::move(pair.second);
     request.setSession(requester);
     request.setService(name);
     if (const auto *asking = sessionById(requester)) {
       request.setApplication(asking->application);
     }
 
-    auto sending = request.send();
-    if (sending.sent()) {
-      pair.second.release();
-    }
-    auto response = co_await sending;
+    auto response = co_await request.send();
     if (!response.ok()) {
       desktop::base::logWarning("%s refused a connection: %ld.", program.c_str(),
                                 static_cast<long>(response.status()));
@@ -1367,12 +1363,9 @@ public:
     // itself. Claimed here so every exit path closes them, since they are already in this process's
     // table and a failed launch must not leak them.
     Streams streams;
-    streams.standardIn =
-        desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardIn));
-    streams.standardOut =
-        desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardOut));
-    streams.standardError =
-        desktop::base::Channel(desktop::base::ChannelRef(context.paramHandles.standardError));
+    streams.standardIn = context.paramHandles.standardIn.take();
+    streams.standardOut = context.paramHandles.standardOut.take();
+    streams.standardError = context.paramHandles.standardError.take();
 
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path
     // can still launch an image outside the catalog's Apps directory.
@@ -1991,14 +1984,10 @@ private:
   desktop::base::Async<bool> activateSystem(Session &instance) {
     auto pair = desktop::base::Channel::create();
     auto request = instance.provided->connectRequest();
-    request.handles.client = pair.second.handle();
+    request.handles.client = std::move(pair.second);
     request.setSession(0);
 
-    auto sending = request.send();
-    if (sending.sent()) {
-      pair.second.release();
-    }
-    auto connected = co_await sending;
+    auto connected = co_await request.send();
     if (!connected.ok()) {
       desktop::base::logError("Vfs refused the Loader's catalog connection: %ld.",
                               static_cast<long>(connected.status()));
@@ -2247,7 +2236,7 @@ desktop::base::rpc::Handled SessionRegistry::open(OpenContext context) {
 }
 
 desktop::base::rpc::Handled SessionRegistry::connect(ConnectContext context) {
-  loader_.connectRegistry(session_, context.paramHandles.registry);
+  loader_.connectRegistry(session_, context.paramHandles.registry.take());
   co_return;
 }
 

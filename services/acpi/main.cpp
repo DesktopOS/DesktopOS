@@ -551,7 +551,7 @@ public:
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto firmware = std::make_unique<Firmware>(executor_.port());
     auto server = std::make_unique<desktop::rpc::Acpi::Server>(
-        executor_, context.paramHandles.client, *firmware);
+        executor_, context.paramHandles.client.release(), *firmware);
     server->start();
 
     held_.push_back({std::move(firmware), std::move(server)});
@@ -576,15 +576,16 @@ public:
 
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
-    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+    desktop::base::Channel told = context.paramHandles.manager.take();
 
     // The mapping the manager created over the root pointer's page is closed unused. ACPICA maps
     // physical addresses through AcpiOsMapMemory and will map this page along with every other, so
     // only the register's address is needed. The handle is adopted so declining closes it.
-    desktop::base::Pageset rootPointerPage{desktop::base::PagesetRef(
-        context.paramHandles.registers, static_cast<size_t>(description.getRegisterSize()))};
-    desktop::base::Pageset dma{desktop::base::PagesetRef(context.paramHandles.dma, 0)};
-    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
+    desktop::base::Pageset rootPointerPage{
+        desktop::base::PagesetRef(context.paramHandles.registers.release(),
+                                  static_cast<size_t>(description.getRegisterSize()))};
+    desktop::base::Pageset dma = context.paramHandles.dma.take();
+    desktop::base::Channel transport = context.paramHandles.transport.take();
 
     auto rootPointer = description.getRegisterAddress();
     if (!rootPointer || !told.valid()) {
@@ -593,7 +594,7 @@ public:
       co_return;
     }
 
-    sci_ = desktop::base::Interrupt(desktop::base::InterruptRef(context.paramHandles.interrupt));
+    sci_ = context.paramHandles.interrupt.take();
     desktop::acpi::setRootPointer(rootPointer);
 
     if (!start()) {
@@ -878,7 +879,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, service_);
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     callers_.push_back(std::move(server));
 

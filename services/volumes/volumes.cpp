@@ -218,8 +218,6 @@ public:
   }
 
   base::rpc::Handled read(ReadContext context) override {
-    // Own the received handle until the downstream channel write consumes it.
-    base::Pageset buffer(base::PagesetRef(context.paramHandles.buffer, 0));
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
@@ -237,13 +235,8 @@ public:
     request.setBlock(first_ + block);
     request.setCount(count);
     request.setOffset(context.params().getOffset());
-    request.handles.buffer = buffer.handle();
-    auto sending = request.send();
-    if (sending.sent()) {
-      buffer.release();
-    }
-
-    auto answer = co_await sending;
+    request.handles.buffer = std::move(context.paramHandles.buffer);
+    auto answer = co_await request.send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -259,7 +252,6 @@ public:
   }
 
   base::rpc::Handled write(WriteContext context) override {
-    base::Pageset buffer(base::PagesetRef(context.paramHandles.buffer, 0));
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
 
@@ -277,13 +269,8 @@ public:
     request.setBlock(first_ + block);
     request.setCount(count);
     request.setOffset(context.params().getOffset());
-    request.handles.buffer = buffer.handle();
-    auto sending = request.send();
-    if (sending.sent()) {
-      buffer.release();
-    }
-
-    auto answer = co_await sending;
+    request.handles.buffer = std::move(context.paramHandles.buffer);
+    auto answer = co_await request.send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -629,18 +616,13 @@ private:
       // goes.
       auto wanted = (frontBytes(blockSize) + blockSize - 1) / blockSize;
       auto blocks = static_cast<uint32_t>(std::min<uint64_t>(wanted, disk->blockCount));
-      auto copy = buffer.duplicate(PagesetRights::kAll);
       auto readRequest = disk->block->readRequest();
       readRequest.setBlock(0);
       readRequest.setCount(blocks);
       readRequest.setOffset(0);
-      readRequest.handles.buffer = copy.handle();
+      readRequest.handles.buffer = buffer.duplicate(PagesetRights::kAll);
 
-      auto sending = readRequest.send();
-      if (sending.sent()) {
-        copy.release();
-      }
-      auto answer = co_await sending;
+      auto answer = co_await readRequest.send();
       if (!answer.ok() || (answer.results().getTransferred() != blocks)) {
         desktop::base::logError("Reading the front of %s failed with %ld.", name.c_str(),
                                 static_cast<long>(answer.status()));
@@ -892,7 +874,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::VolumeRegistry::Server>(
-        executor_, context.paramHandles.client, registry_);
+        executor_, context.paramHandles.client.release(), registry_);
     server->start();
     callers_.push_back(std::move(server));
 

@@ -93,9 +93,10 @@ public:
     Awaiter(Client &client, Pending *pending, bool sent)
         : client_(client), pending_(pending), sent_(sent) {}
 
-    // Whether the channel write succeeded and consumed the parameter handles. Release their
-    // owners before awaiting the reply when true; retain them for cleanup when false. A later
-    // service error, cancellation or malformed reply does not change who owns those handles.
+    // Whether the channel write succeeded, which moved the call's handles out of this process. A
+    // generated request releases its handle fields when this is true and keeps them when it is
+    // false; a direct caller of call() does the same with its own owners. A later service error,
+    // cancellation or malformed reply does not change who owns those handles.
     bool sent() const noexcept { return sent_; }
 
     bool await_ready() const noexcept { return pending_->done; }

@@ -60,12 +60,16 @@ std::vector<std::string> childEnvironment(char *const environment[], const std::
   return values;
 }
 
-bool passStream(ChannelHandle source, ChannelHandle &destination) {
+bool passStream(ChannelHandle source, base::Channel &destination) {
   if (!source.isValid()) {
     return true;
   }
-  return base::handleDuplicate(source, ChannelRights::kAll, &destination) ==
-         SystemCallError::kSuccess;
+  ChannelHandle duplicate;
+  if (base::handleDuplicate(source, ChannelRights::kAll, &duplicate) != SystemCallError::kSuccess) {
+    return false;
+  }
+  destination = base::Channel(duplicate);
+  return true;
 }
 
 // A Stream this process serves, and the channels handed out for it.
@@ -91,7 +95,7 @@ public:
   }
 
 protected:
-  ChannelHandle endpoint() {
+  base::Channel endpoint() {
     auto pair = base::Channel::create();
     auto endpoint = std::make_unique<Endpoint>();
     endpoint->channel = std::move(pair.first);
@@ -99,7 +103,7 @@ protected:
         std::make_unique<rpc::Stream::Server>(executor_, endpoint->channel.handle(), *this);
     endpoint->server->start();
     endpoints_.push_back(std::move(endpoint));
-    return pair.second.release();
+    return std::move(pair.second);
   }
 
   base::Executor &executor_;
@@ -176,8 +180,8 @@ public:
     co_return;
   }
 
-  ChannelHandle writer() { return endpoint(); }
-  ChannelHandle reader() { return endpoint(); }
+  base::Channel writer() { return endpoint(); }
+  base::Channel reader() { return endpoint(); }
 
   void closeWriter() {
     writerOpen_ = false;
@@ -274,7 +278,7 @@ public:
   FileStream(base::Executor &executor, int descriptor)
       : ServedStream(executor), descriptor_(descriptor) {}
 
-  ChannelHandle handout() { return endpoint(); }
+  base::Channel handout() { return endpoint(); }
 
   base::rpc::Handled write(WriteContext context) override {
     auto data = context.params().getData();
@@ -406,7 +410,7 @@ public:
 
       // Each of the three comes from the stage's redirection, else the pipe if the stage is
       // connected on that side, else the shell's own descriptor.
-      auto output = [&](ChannelHandle &into) {
+      auto outputOf = [&](base::Channel &into) {
         if (stages_[index].output >= 0) {
           into = fileStream(stages_[index].output);
           return true;
@@ -418,27 +422,34 @@ public:
         return shellStream(1, into);
       };
 
+      base::Channel input;
+      base::Channel output;
+      base::Channel error;
       auto streamsReady = true;
       if (stages_[index].input >= 0) {
-        request.handles.standardIn = fileStream(stages_[index].input);
+        input = fileStream(stages_[index].input);
       } else if (index) {
-        request.handles.standardIn = pipes_[index - 1]->reader();
+        input = pipes_[index - 1]->reader();
       } else {
-        streamsReady = shellStream(0, request.handles.standardIn);
+        streamsReady = shellStream(0, input);
       }
 
-      streamsReady = streamsReady && output(request.handles.standardOut);
+      streamsReady = streamsReady && outputOf(output);
 
       if (stages_[index].error >= 0) {
-        request.handles.standardError = fileStream(stages_[index].error);
+        error = fileStream(stages_[index].error);
       } else if (stages_[index].pipe_error) {
         // The output source is requested again rather than reused: each of the three sources hands
         // out a channel per caller, so a second request gives a second reader or writer of the same
         // stream.
-        streamsReady = streamsReady && output(request.handles.standardError);
+        streamsReady = streamsReady && outputOf(error);
       } else {
-        streamsReady = streamsReady && shellStream(2, request.handles.standardError);
+        streamsReady = streamsReady && shellStream(2, error);
       }
+
+      request.handles.standardIn = std::move(input);
+      request.handles.standardOut = std::move(output);
+      request.handles.standardError = std::move(error);
 
       if (!streamsReady) {
         statuses_[index] = 127;
@@ -509,7 +520,7 @@ private:
   }
 
   // Serves a descriptor this shell holds on a stage's behalf to the child that requested it.
-  ChannelHandle fileStream(int descriptor) {
+  base::Channel fileStream(int descriptor) {
     files_.push_back(std::make_unique<FileStream>(executor_, descriptor));
     return files_.back()->handout();
   }
@@ -520,7 +531,7 @@ private:
   // descriptor that is still a stream this process was given is passed as a duplicate of that
   // channel, the common case, where an invalid handle means the child opens the terminal itself. A
   // file is served from here. A closed descriptor is served as a stream that discards writes.
-  bool shellStream(int descriptor, ChannelHandle &into) {
+  bool shellStream(int descriptor, base::Channel &into) {
     int stream = -1;
     const auto *files = base::fileOperations();
     auto closed = !files || !files->streamIndex || files->streamIndex(descriptor, &stream);

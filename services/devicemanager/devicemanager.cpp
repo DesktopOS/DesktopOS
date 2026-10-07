@@ -674,11 +674,11 @@ public:
             description.setPciSegment(device.pciSegment);
             description.setPciStartBus(device.pciStartBus);
 
-            request.handles.registers = registers.handle();
-            request.handles.interrupt = line.handle();
-            request.handles.dma = dma.handle();
-            request.handles.manager = manager.handle();
-            request.handles.transport = childTransport.handle();
+            request.handles.registers = std::move(registers);
+            request.handles.interrupt = std::move(line);
+            request.handles.dma = std::move(dma);
+            request.handles.manager = std::move(manager);
+            request.handles.transport = std::move(childTransport);
 
             // Count before the request: a driver may report enumeration complete before this
             // coroutine resumes from its successful bind response.
@@ -696,15 +696,7 @@ public:
 
             desktop::base::logDebug("Binding %s to %s.", driver.service.c_str(),
                                     device.name.c_str());
-            auto sending = request.send();
-            if (sending.sent()) {
-              registers.release();
-              line.release();
-              dma.release();
-              manager.release();
-              childTransport.release();
-            }
-            auto response = co_await sending;
+            auto response = co_await request.send();
             if (!response.ok()) {
               if (driver.bus) {
                 busFinished();
@@ -1049,13 +1041,9 @@ public:
     // The driver is handed the caller's end, as a service is. Awaiting the reply means success
     // indicates the driver accepted the caller, not just that a message was written.
     auto request = device->connect->connectRequest();
-    request.handles.client = pair.second.handle();
+    request.handles.client = std::move(pair.second);
 
-    auto sending = request.send();
-    if (sending.sent()) {
-      pair.second.release();
-    }
-    auto response = co_await sending;
+    auto response = co_await request.send();
     if (!response.ok()) {
       desktop::base::logWarning("%s refused a connection: %ld.", device->name.c_str(),
                                 static_cast<long>(response.status()));
@@ -1336,9 +1324,9 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
   published.messageRequester = context.params().getMessageRequester();
   published.pciSegment = context.params().getPciSegment();
   published.pciStartBus = context.params().getPciStartBus();
-  if (context.paramHandles.transport.isValid()) {
-    published.childTransport = std::make_shared<desktop::base::Channel>(
-        desktop::base::ChannelRef(context.paramHandles.transport));
+  if (context.paramHandles.transport.valid()) {
+    published.childTransport =
+        std::make_shared<desktop::base::Channel>(context.paramHandles.transport.take());
   }
 
   auto id = manager_.add(std::move(published), publisher_);
@@ -1409,7 +1397,7 @@ public:
       : executor_(executor), manager_(manager) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto channel = context.paramHandles.client;
+    auto channel = context.paramHandles.client.release();
     auto server =
         std::make_unique<desktop::rpc::DeviceRegistry::Server>(executor_, channel, manager_);
     server->start();

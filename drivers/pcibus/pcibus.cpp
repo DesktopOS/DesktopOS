@@ -226,7 +226,7 @@ public:
   explicit Callers(PciBus &bus) : bus_(bus) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(desktop::base::ChannelRef(context.paramHandles.client));
+    held_.emplace_back(context.paramHandles.client.take());
     context.reply();
     co_return;
   }
@@ -330,15 +330,15 @@ public:
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
+    desktop::base::Channel transport = context.paramHandles.transport.take();
 
     registers_ = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
     dma_ = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
-    desktop::base::Interrupt line{desktop::base::InterruptRef(context.paramHandles.interrupt)};
-    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+        context.paramHandles.dma.release(), static_cast<size_t>(description.getDmaSize())));
+    desktop::base::Interrupt line = context.paramHandles.interrupt.take();
+    desktop::base::Channel told = context.paramHandles.manager.take();
 
     if (!registers_.valid() || !told.valid()) {
       desktop::base::logDebug(
@@ -1110,7 +1110,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 

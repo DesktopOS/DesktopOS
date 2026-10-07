@@ -580,8 +580,8 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::Stats::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Stats::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     callers_.push_back(std::move(server));
 

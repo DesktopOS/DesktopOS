@@ -757,7 +757,7 @@ public:
     });
 
     auto caller = std::make_unique<Caller>(stack_, interfaces_, sockets_, resolver_, clock_);
-    caller->channel = base::Channel{base::ChannelRef(context.paramHandles.client)};
+    caller->channel = context.paramHandles.client.take();
     caller->server = std::make_unique<rpc::Network::Server>(
         stack_.executor(), caller->channel.handle(), caller->service);
     caller->server->onEnded(NetworkService::disconnected, &caller->service);

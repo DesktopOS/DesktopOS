@@ -402,8 +402,8 @@ public:
   base::rpc::Handled prepareToStop(PrepareToStopContext context) override;
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -428,11 +428,11 @@ public:
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     configurationPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    dma_ = base::Pageset(
-        base::PagesetRef(context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
-    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
+    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
+                                          static_cast<size_t>(description.getDmaSize())));
+    base::Channel told = context.paramHandles.manager.take();
 
     if (!configurationPages_.valid() || !dma_.valid() || !told.valid() ||
         (description.getDmaSize() != kDmaPoolSize)) {
@@ -1069,10 +1069,9 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    auto buffer = context.paramHandles.buffer;
-    base::Pageset owned(base::PagesetRef(buffer, 0));
+    base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    if (!count || !buffer.isValid()) {
+    if (!count || !buffer.valid()) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -1470,7 +1469,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

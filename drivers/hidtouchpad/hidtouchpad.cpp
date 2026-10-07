@@ -46,8 +46,8 @@ uint64_t now() {
 } // namespace
 
 struct BoundDevice {
-  BoundDevice(base::Executor &executor, std::string name, ChannelHandle transport)
-      : name(std::move(name)), channel(base::ChannelRef(transport)),
+  BoundDevice(base::Executor &executor, std::string name, base::Channel transport)
+      : name(std::move(name)), channel(std::move(transport)),
         transport(executor, channel.handle(), rpc::HidDevice::kInterfaceId), hid(this->transport) {
     this->transport.start();
     auto signal = base::Channel::create();
@@ -219,8 +219,8 @@ public:
       co_return;
     }
 
-    auto server =
-        std::make_unique<rpc::Touchpad::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Touchpad::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
     context.reply();
@@ -247,14 +247,15 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel manager{base::ChannelRef(context.paramHandles.manager)};
+    base::Channel manager = context.paramHandles.manager.take();
 
-    if (!context.paramHandles.transport.isValid()) {
+    if (!context.paramHandles.transport.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
-    auto device = std::make_unique<BoundDevice>(executor_, name, context.paramHandles.transport);
+    auto device =
+        std::make_unique<BoundDevice>(executor_, name, context.paramHandles.transport.take());
 
     auto described = co_await device->hid.describeRequest().send();
     if (!described.ok()) {
@@ -327,7 +328,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

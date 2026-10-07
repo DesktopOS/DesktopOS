@@ -35,7 +35,7 @@ public:
   // interrupt IN endpoint, reads and parses its report descriptor, and asks the device to report
   // only on change. False for a device this driver cannot drive, which is a decline rather than a
   // failure.
-  base::Async<bool> open(std::string name, ChannelHandle transport);
+  base::Async<bool> open(std::string name, base::Channel transport);
 
   // One report, however many bytes arrived; zero once the device is gone. Pending while the device
   // has nothing to report.

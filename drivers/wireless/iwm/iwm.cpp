@@ -175,16 +175,16 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel unused{base::ChannelRef(context.paramHandles.transport)};
-    base::Channel told{base::ChannelRef(context.paramHandles.manager)};
-    base::Interrupt wired{base::InterruptRef(context.paramHandles.interrupt)};
+    base::Channel unused = context.paramHandles.transport.take();
+    base::Channel told = context.paramHandles.manager.take();
+    base::Interrupt wired = context.paramHandles.interrupt.take();
 
     // Claimed first, so every exit before attaching closes them.
     auto function = std::make_unique<Function>();
     auto extent =
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
     function->configurationPages =
-        base::Pageset(base::PagesetRef(context.paramHandles.registers, extent));
+        base::Pageset(base::PagesetRef(context.paramHandles.registers.release(), extent));
     if (!function->configurationPages.valid() || description.getRegisterSize() < 0x1000) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -327,7 +327,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 

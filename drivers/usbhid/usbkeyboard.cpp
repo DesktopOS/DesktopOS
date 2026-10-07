@@ -435,8 +435,8 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
-    auto server =
-        std::make_unique<rpc::Keyboard::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Keyboard::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
     context.reply();
@@ -462,7 +462,7 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto device = std::make_unique<BoundDevice>(executor_);
     std::string name = context.params().getDevice().getName().cStr();
-    if (!(co_await device->interface.open(name, context.paramHandles.transport))) {
+    if (!(co_await device->interface.open(name, context.paramHandles.transport.take()))) {
       device->interface.detach();
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -515,7 +515,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

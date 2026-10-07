@@ -1199,7 +1199,8 @@ public:
       : executor_(executor), tree_(tree) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::Vfs::Server>(executor_, context.paramHandles.client, tree_);
+    auto server =
+        std::make_unique<rpc::Vfs::Server>(executor_, context.paramHandles.client.release(), tree_);
     server->start();
     callers_.push_back(std::move(server));
 

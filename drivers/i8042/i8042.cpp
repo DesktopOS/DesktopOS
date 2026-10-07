@@ -536,7 +536,7 @@ public:
   explicit BusCallers(Controller &controller) : controller_(controller) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    held_.emplace_back(base::ChannelRef(context.paramHandles.client));
+    held_.emplace_back(context.paramHandles.client.take());
     context.reply();
     co_return;
   }
@@ -568,8 +568,8 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Interrupt line{base::InterruptRef(context.paramHandles.interrupt)};
-    auto told = std::make_unique<base::Channel>(base::ChannelRef(context.paramHandles.manager));
+    base::Interrupt line = context.paramHandles.interrupt.take();
+    auto told = std::make_unique<base::Channel>(context.paramHandles.manager.take());
 
     auto controller = false;
     for (auto identifier : description.getIdentifiers()) {
@@ -708,13 +708,9 @@ private:
         request.setInterruptNumber(0);
         request.setInterruptFlags(0);
         request.setMessageRequester(0xffffffffu);
-        request.handles.transport = pair.second.handle();
+        request.handles.transport = std::move(pair.second);
 
-        auto sending = request.send();
-        if (sending.sent()) {
-          pair.second.release();
-        }
-        auto response = co_await sending;
+        auto response = co_await request.send();
         if (!response.ok()) {
           base::logError("Publishing %s failed with %ld.", childName.c_str(),
                          static_cast<long>(response.status()));
@@ -752,7 +748,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

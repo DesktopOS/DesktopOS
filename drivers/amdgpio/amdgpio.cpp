@@ -297,8 +297,8 @@ public:
       : executor_(executor), service_(service) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::Gpio::Server>(executor_, context.paramHandles.client, service_);
+    auto server = std::make_unique<rpc::Gpio::Server>(
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     servers_.push_back(std::move(server));
     context.reply();
@@ -318,12 +318,12 @@ public:
   base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    base::Channel manager{base::ChannelRef(context.paramHandles.manager)};
+    base::Channel manager = context.paramHandles.manager.take();
 
     auto controller = std::make_unique<Controller>(executor_);
     try {
-      if (!controller->attach(description, context.paramHandles.registers,
-                              context.paramHandles.interrupt)) {
+      if (!controller->attach(description, context.paramHandles.registers.release(),
+                              context.paramHandles.interrupt.release())) {
         base::logError("Declining %s: it arrived without its registers or interrupt.",
                        name.c_str());
         context.fail(SystemCallError::kNotFound);
@@ -372,7 +372,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

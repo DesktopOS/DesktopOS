@@ -146,7 +146,7 @@ public:
   }
 
   desktop::base::rpc::Handled claimForeground(ClaimForegroundContext context) override {
-    desktop::base::Channel channel{desktop::base::ChannelRef(context.paramHandles.controller)};
+    desktop::base::Channel channel = context.paramHandles.controller.take();
     clearForeground();
 
     if (!channel.valid()) {
@@ -439,7 +439,7 @@ public:
     reap();
 
     auto server = std::make_unique<desktop::rpc::Stream::Server>(
-        executor_, context.paramHandles.client, service_);
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     callers_.push_back(std::move(server));
 
@@ -447,13 +447,13 @@ public:
     co_return;
   }
 
-  desktop::ChannelHandle handout() {
+  desktop::base::Channel handout() {
     auto pair = desktop::base::Channel::create();
     auto server =
         std::make_unique<desktop::rpc::Stream::Server>(executor_, pair.first.release(), service_);
     server->start();
     callers_.push_back(std::move(server));
-    return pair.second.release();
+    return std::move(pair.second);
   }
 
   // Drops callers whose channels have closed, as happens when a process exits. There are no
@@ -594,19 +594,10 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   for (unsigned i = 0; i < count; ++i) {
     environment.set(i, envp[i]);
   }
-  base::Channel input(streams.handout());
-  base::Channel output(streams.handout());
-  base::Channel errors(streams.handout());
-  request.handles.standardIn = input.handle();
-  request.handles.standardOut = output.handle();
-  request.handles.standardError = errors.handle();
-  auto sending = request.send();
-  if (sending.sent()) {
-    input.release();
-    output.release();
-    errors.release();
-  }
-  auto launched = co_await sending;
+  request.handles.standardIn = streams.handout();
+  request.handles.standardOut = streams.handout();
+  request.handles.standardError = streams.handout();
+  auto launched = co_await request.send();
   transport.stop();
   if (!launched.ok()) {
     result = 1;

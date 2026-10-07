@@ -394,8 +394,8 @@ public:
       co_return;
     }
     std::erase_if(servers_, [](const auto &server) { return server->finished(); });
-    auto server =
-        std::make_unique<rpc::Display::Server>(executor_, context.paramHandles.client, *display_);
+    auto server = std::make_unique<rpc::Display::Server>(
+        executor_, context.paramHandles.client.release(), *display_);
     server->start();
     servers_.push_back(std::move(server));
     context.reply();
@@ -438,9 +438,9 @@ public:
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     configurationPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    told_ = base::Channel(base::ChannelRef(context.paramHandles.manager));
+    told_ = context.paramHandles.manager.take();
     if (!configurationPages_.valid() || !told_.valid()) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -2239,7 +2239,7 @@ public:
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();

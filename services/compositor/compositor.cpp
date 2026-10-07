@@ -3305,7 +3305,7 @@ public:
     caller.service = std::make_unique<CompositorService>(screen_, settings_,
                                                          context.params().getApplication().cStr());
     caller.server = std::make_unique<desktop::rpc::Compositor::Server>(
-        executor_, context.paramHandles.client, *caller.service);
+        executor_, context.paramHandles.client.release(), *caller.service);
     caller.server->start();
     callers_.push_back(std::move(caller));
 

@@ -481,12 +481,9 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    auto buffer = context.paramHandles.buffer;
+    desktop::base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    // Closed however this ends; the handle arrived with the message and nothing else will close it.
-    desktop::base::Pageset owned(desktop::base::PagesetRef(buffer, 0));
-
-    if (!count || !buffer.isValid()) {
+    if (!count || !buffer.valid()) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -599,7 +596,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::Block::Server>(
-        executor_, context.paramHandles.client, service_);
+        executor_, context.paramHandles.client.release(), service_);
     server->start();
     device_.callers.push_back(std::move(server));
 
@@ -620,19 +617,18 @@ public:
   desktop::base::rpc::Handled bind(BindContext context) override {
     auto description = context.params().getDevice();
     std::string name = description.getName().cStr();
-    desktop::base::Channel transport{desktop::base::ChannelRef(context.paramHandles.transport)};
+    desktop::base::Channel transport = context.paramHandles.transport.take();
 
     auto device = std::make_unique<BoundDevice>();
     device->name = name;
     device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.registers,
+        context.paramHandles.registers.release(),
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    device->interrupt =
-        desktop::base::Interrupt{desktop::base::InterruptRef(context.paramHandles.interrupt)};
+    device->interrupt = context.paramHandles.interrupt.take();
     device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.dma, static_cast<size_t>(description.getDmaSize())));
+        context.paramHandles.dma.release(), static_cast<size_t>(description.getDmaSize())));
 
-    desktop::base::Channel told{desktop::base::ChannelRef(context.paramHandles.manager)};
+    desktop::base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid()) {
       context.fail(desktop::SystemCallError::kNotFound);
@@ -917,7 +913,7 @@ public:
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<desktop::rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client, driver_);
+        executor_, context.paramHandles.client.release(), driver_);
     server->start();
     callers_.push_back(std::move(server));
 

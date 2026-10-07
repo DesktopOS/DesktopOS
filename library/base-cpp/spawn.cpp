@@ -205,24 +205,13 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     environment.set(index, request.environment[index]);
   }
 
-  // Absent means the child opens the terminal itself, which is what -1 requested.
-  if (streams[0].valid()) {
-    message.handles.standardIn = streams[0].handle();
-  }
-  if (streams[1].valid()) {
-    message.handles.standardOut = streams[1].handle();
-  }
-  if (streams[2].valid()) {
-    message.handles.standardError = streams[2].handle();
-  }
+  // An invalid stream is sent absent, which means the child opens the terminal itself, as -1
+  // requested.
+  message.handles.standardIn = std::move(streams[0]);
+  message.handles.standardOut = std::move(streams[1]);
+  message.handles.standardError = std::move(streams[2]);
 
-  auto sending = message.send();
-  if (sending.sent()) {
-    for (int index = 0; index < 3; ++index) {
-      streams[index].release();
-    }
-  }
-  auto launched = co_await sending;
+  auto launched = co_await message.send();
   loaderTransport.stop();
   if (!launched.ok()) {
     error = ENOENT;

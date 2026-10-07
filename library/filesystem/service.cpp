@@ -328,8 +328,8 @@ public:
       : executor_(executor), mounter_(mounter) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server =
-        std::make_unique<rpc::FileSystem::Server>(executor_, context.paramHandles.client, mounter_);
+    auto server = std::make_unique<rpc::FileSystem::Server>(
+        executor_, context.paramHandles.client.release(), mounter_);
     server->start();
     callers_.push_back(std::move(server));
 

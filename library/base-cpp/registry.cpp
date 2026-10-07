@@ -30,7 +30,7 @@ Channel connectRegistry() {
 
   capnp::MallocMessageBuilder builder;
   ::desktop::rpc::ServiceRegistry::ConnectParamsHandles carried;
-  carried.registry = pair.second.handle();
+  carried.registry = std::move(pair.second);
 
   Handle handles[::desktop::rpc::ServiceRegistry::ConnectParamsHandles::kCount];
   size_t count = 0;
@@ -43,12 +43,12 @@ Channel connectRegistry() {
   header.kind = rpc::MessageKind::kOneWay;
   header.flags = rpc::MessageFlags::kNone;
 
-  // The far end moves only if the write succeeds; otherwise it is still this process's to close.
+  // The far end moves only if the write succeeds; otherwise `carried` still owns it and closes it.
   if (rpc::send(bootstrap, header, builder, handles, count) != SystemCallError::kSuccess) {
     return {};
   }
 
-  pair.second.release();
+  carried.release();
   return std::move(pair.first);
 }
 
