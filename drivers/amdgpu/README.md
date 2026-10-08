@@ -498,9 +498,10 @@ VMID on the GFXHUB with its own tables, which survive in memory; the compute que
 as at bind, the graphics ring's doorbell, clock gating and GFXOFF. GFXOFF needs
 `RLC_PG_CNTL`'s `GFX_POWER_GATING_ENABLE`, which the SMU sets on `SetGfxCGPG`; at bind
 firmware has left the RLC running when that message goes, but after a suspend to RAM it
-goes while the RLC is stopped, and the bit stayed clear. So before GFXOFF is allowed again
-the message is sent again with the RLC running, and if the bit still does not come it is
-set in RLC safe mode as `gfx_v9_0_enable_gfx_cg_power_gating` sets it. Each ring starts empty,
+goes while the RLC is stopped, and the bit stays clear, even when the message is sent again
+once the RLC runs. So before GFXOFF is allowed again the bit is set in RLC safe mode as
+`gfx_v9_0_enable_gfx_cg_power_gating` sets it; on the laptop the engine then powered off
+200 ms after waking. Each ring starts empty,
 with its fence at the last value it handed out: fence numbers carry on, and a client's
 first submission waits for the previous fence before flushing its VMID. A submission
 still pending, which only a ring that did not drain leaves, never completes, and its
@@ -910,10 +911,8 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
 - **Suspend for one panel.** Waking lights only a built-in eDP panel on the first pipe, in
   the mode firmware set, at the link firmware trained, with no fallback to a slower link; a
   machine without one refuses to suspend. On the laptop a suspend to RAM (production build,
-  2026-10-08) woke with the desktop shown and working, in 197 ms of the driver's resume.
-  After waking GFXOFF was not seen to switch the engine off within 10 s, as it does within
-  3 s of bind, with graphics power gating left off; whether restoring it (see Waking the
-  engines) lets GFXOFF work again has not yet been checked on the laptop. `amdgpucycle=1` does not predict a
+  2026-10-08) woke with the desktop shown and working, in about 200 ms of the driver's
+  resume, with GFXOFF switching the engine off again. `amdgpucycle=1` does not predict a
   suspend (see [Checking without sleeping](#checking-without-sleeping)). See
   [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the

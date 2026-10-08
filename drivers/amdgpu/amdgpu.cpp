@@ -229,8 +229,6 @@ constexpr const char *kFaultCheckOption = "amdgpufault";
 constexpr const char *kGfxOffOption = "gfxoff";
 // gfxcg=0 leaves graphics clock gating off while still letting the engine power off.
 constexpr const char *kGfxCgOption = "gfxcg";
-// How long after SetGfxCGPG the SMU is given to turn graphics power gating on.
-constexpr auto kGfxPowerGatingWait = std::chrono::milliseconds(20);
 
 // The boot option that has the driver, once bring-up has settled, suspend the device and resume it
 // as if the machine had slept, without the power going: amdgpucycle=1. The panel goes dark and
@@ -2340,39 +2338,21 @@ private:
     return true;
   }
 
-  // RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which the SMU sets on SetGfxCGPG. At bind firmware has
-  // left the RLC running when the message goes, and the bit is set by the time the RLC has
-  // restarted. After a suspend to RAM on the laptop the message went while the RLC was stopped,
-  // the bit stayed clear, and GFXOFF was not seen to switch the engine off. With the RLC running
-  // again, the message is sent again; if the bit still does not come, it is set as
-  // gfx_v9_0_enable_gfx_cg_power_gating sets it.
+  // RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which GFXOFF needs and the SMU sets on SetGfxCGPG. At
+  // bind firmware has left the RLC running when the message goes, and the bit is set by the time
+  // the RLC has restarted. After a suspend to RAM the message goes while the RLC is stopped, and
+  // the bit stays clear, as it did when the message was sent again with the RLC running; GFXOFF
+  // then never switched the engine off. So it is set as gfx_v9_0_enable_gfx_cg_power_gating sets
+  // it.
   void restoreGfxPowerGating() {
     if (read(kGcRlcPgCntl) & kRlcPgGfxPowerGatingEnable) {
       return;
     }
-    Smu smu(mmio_);
-    auto answer = smu.send(smu10::kSetGfxCgpg, 1);
-    auto deadline = std::chrono::steady_clock::now() + kGfxPowerGatingWait;
-    while (!(read(kGcRlcPgCntl) & kRlcPgGfxPowerGatingEnable) &&
-           (std::chrono::steady_clock::now() < deadline)) {
-      usleep(1000);
-    }
-    if (read(kGcRlcPgCntl) & kRlcPgGfxPowerGatingEnable) {
-      base::logInfo("Graphics power gating was off after waking; SetGfxCGPG with the RLC running "
-                    "turned it on (RLC_PG_CNTL %08x).",
-                    read(kGcRlcPgCntl));
-      return;
-    }
     if (!gfx_->enablePowerGating()) {
       base::logWarning("Graphics power gating is off after waking, and the RLC did not take it "
-                       "(SetGfxCGPG answered %s, RLC_PG_CNTL %08x); GFXOFF will not switch the "
-                       "engine off.",
-                       Smu::describe(answer.response), read(kGcRlcPgCntl));
-      return;
+                       "(RLC_PG_CNTL %08x); GFXOFF will not switch the engine off.",
+                       read(kGcRlcPgCntl));
     }
-    base::logInfo("Graphics power gating was off after waking and SetGfxCGPG left it off (%s); "
-                  "set it in RLC safe mode (RLC_PG_CNTL %08x).",
-                  Smu::describe(answer.response), read(kGcRlcPgCntl));
   }
 
   // The ring's pointers and the CP's, RLC's and GRBM's state, sampled twice 10 ms apart so a slow
