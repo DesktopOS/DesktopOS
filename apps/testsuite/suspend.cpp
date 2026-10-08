@@ -9,12 +9,17 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/system/systemcall.h>
+#include <base/timer.h>
 #include <cerrno>
 #include <cstdint>
 #include <ctime>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <fcntl.h>
+#include <functional>
+#include <power.capnp.h>
+#include <power.rpc.h>
+#include <settings/registry.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -68,6 +73,47 @@ bool firmwareDisplay() {
   }(executor, found));
   executor.run();
   return found;
+}
+
+// Follows the Power service until a suspend that starts after this sends its first watch has
+// finished: the stage back at idle after this has seen it suspending, with `resumed` once the
+// machine has slept and woken, or without if it could not sleep, which `refuses` says to expect.
+// The first answer can be about an earlier suspend, which `resumed` alone would not tell apart;
+// the stage cannot be missed, since it lasts at least the flush. `what` names the suspend in the
+// log. Sets `settled` and calls `finish` at the end.
+base::Task followSuspend(rpc::Power::Client &power, bool refuses, const char *what, bool &settled,
+                         int &failures, std::function<void()> finish) {
+  uint64_t seen = 0;
+  auto suspending = false;
+  for (;;) {
+    auto request = power.watchRequest();
+    request.setSeen(seen);
+    auto told = co_await request.send();
+    if (!told.ok()) {
+      base::logError("Power: watching for %s failed with %ld.", what,
+                     static_cast<long>(told.status()));
+      ++failures;
+      break;
+    }
+
+    seen = told.results().getCount();
+    auto stage = told.results().getStage();
+    suspending = suspending || (stage == ::Power::Stage::SUSPENDING);
+    if (suspending && (stage == ::Power::Stage::IDLE)) {
+      if (told.results().getEvent() == ::Power::Event::RESUMED) {
+        base::logInfo("Power: %s slept, and the machine woke.", what);
+      } else if (refuses) {
+        base::logInfo("Power: %s was refused, as the firmware's display does.", what);
+      } else {
+        base::logError("Power: %s did not sleep.", what);
+        ++failures;
+      }
+      break;
+    }
+  }
+
+  settled = true;
+  finish();
 }
 
 namespace {
@@ -183,6 +229,89 @@ int useSuspend(const std::string &dataRoot) {
   base::logInfo("Suspend: woke with %llu ms awake and %llu ms passed.",
                 static_cast<unsigned long long>(awake / 1000),
                 static_cast<unsigned long long>(passed / 1000));
+  return failures;
+#endif
+}
+
+// Has the Power service suspend the machine for having had no input: sets system.power.sleepOnAC to
+// fifteen seconds, which a machine without an AC adapter, as QEMU's are, uses, and waits for the
+// suspend. Nothing in the suite types or points, so the compositor has been idle long enough
+// already, and the suspend starts as soon as Power follows the setting. The setting is put back
+// as soon as the machine wakes, before its next fifteen seconds run out.
+//
+// Only on x86-64 under the harness, for the same reasons as useSuspend.
+int useIdleSleep() {
+#ifndef __x86_64__
+  return 0;
+#else
+  using namespace desktop;
+  using namespace desktop::suspend_test;
+
+  struct stat harness = {};
+  if (stat("/Volumes/USBTEST/UsbFixture.txt", &harness)) {
+    return 0;
+  }
+
+  auto refuses = firmwareDisplay();
+
+  settings::Diagnostic error;
+  auto store = settings::domain::open({}, "system.power", error);
+  if (!store) {
+    base::logError("Idle sleep: the power settings did not open: %s.", error.format().c_str());
+    return 1;
+  }
+
+  base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  auto failures = 0;
+  auto settled = false;
+  auto timer = base::Timer::create();
+  executor.spawn([](base::Executor &executor, settings::Store &store, bool refuses,
+                    base::Timer &timer, bool &settled, int &failures) -> base::Task {
+    auto opened = co_await base::openService(executor, "power");
+    if (!opened.ok()) {
+      base::logError("Idle sleep: opening \"power\" failed with %ld.",
+                     static_cast<long>(opened.status()));
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    base::rpc::Client transport(executor, opened.handles.service.take(), rpc::Power::kInterfaceId);
+    rpc::Power::Client power(transport);
+    transport.start();
+
+    // Watching before the setting changes, so the suspend it causes is the one followed.
+    executor.spawn(followSuspend(power, refuses, "the idle suspend", settled, failures,
+                                 [&executor] { executor.stop(); }));
+
+    settings::Diagnostic error;
+    if (!store.set("sleepOnAC", settings::Value(0.25), error) || !store.save(error)) {
+      base::logError("Idle sleep: setting sleepOnAC failed: %s.", error.format().c_str());
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    // Power follows the setting within a moment and the suspend takes seconds; a minute means
+    // something is stuck.
+    timer.set(kSystemCallTimerRelative, 60'000'000);
+    co_await base::Awaitable(executor, timer.handle());
+    if (!settled) {
+      base::logError("Idle sleep: no suspend finished within a minute of the setting changing.");
+      ++failures;
+      executor.stop();
+    }
+  }(executor, *store, refuses, timer, settled, failures));
+  executor.run();
+
+  if (!store->reset("sleepOnAC", error) || !store->save(error)) {
+    base::logError("Idle sleep: putting sleepOnAC back failed: %s.", error.format().c_str());
+    ++failures;
+  }
   return failures;
 #endif
 }

@@ -91,9 +91,10 @@ namespace {
 // unit, also the schema default; this constant is only a fallback for a broken install.
 constexpr uint32_t kFallbackScale = 240;
 
-// How long input may stop before the screen blanks, used when settings are unavailable. Matches the
-// schema default of ten minutes.
-constexpr uint64_t kFallbackBlankAfter = 10 * 60'000'000ull;
+// How long input may stop before the screen blanks, on battery and plugged in, used when the
+// settings are unavailable. They match the schema's defaults.
+constexpr uint64_t kFallbackBlankOnBattery = 5 * 60'000'000ull;
+constexpr uint64_t kFallbackBlankOnAC = 10 * 60'000'000ull;
 
 // Microseconds on the monotonic clock, the unit timers and the Idle policy count in.
 uint64_t monotonicNow() {
@@ -135,11 +136,6 @@ public:
   // The screen density in 120ths.
   uint32_t scale() const { return store_ ? scaleOf(store_->get("scale")) : kFallbackScale; }
 
-  // How long input may stop before the screen blanks, in microseconds. Zero never blanks.
-  uint64_t blankAfter() const {
-    return store_ ? blankAfterOf(store_->get("blankAfter")) : kFallbackBlankAfter;
-  }
-
   // The brightness as a percentage, or none when the settings could not be read, which leaves the
   // level firmware set.
   std::optional<double> brightness() const {
@@ -149,11 +145,10 @@ public:
     return brightnessOf(store_->get("brightness"));
   }
 
-  // Calls `rescaled` with the new density whenever the saved scale changes, `retimed` with the new
-  // timeout whenever the saved blanking delay does, and `brightened` with the new percentage
-  // whenever the saved brightness does, until this is destroyed.
+  // Calls `rescaled` with the new density whenever the saved scale changes, and `brightened` with
+  // the new percentage whenever the saved brightness does, until this is destroyed.
   void follow(desktop::base::Executor &executor, std::function<void(uint32_t)> rescaled,
-              std::function<void(uint64_t)> retimed, std::function<void(double)> brightened) {
+              std::function<void(double)> brightened) {
     if (!store_) {
       return;
     }
@@ -162,10 +157,6 @@ public:
                       [rescaled = std::move(rescaled)](
                           std::string_view, const desktop::settings::Value *,
                           const desktop::settings::Value *after) { rescaled(scaleOf(after)); });
-    store_->subscribe("blankAfter",
-                      [retimed = std::move(retimed)](
-                          std::string_view, const desktop::settings::Value *,
-                          const desktop::settings::Value *after) { retimed(blankAfterOf(after)); });
     store_->subscribe("brightness", [brightened = std::move(brightened)](
                                         std::string_view, const desktop::settings::Value *,
                                         const desktop::settings::Value *after) {
@@ -235,14 +226,6 @@ private:
     return static_cast<uint32_t>(std::lround(scale->asNumber() * 120.0));
   }
 
-  // The schema counts in minutes and bounds them, so the product cannot overflow.
-  static uint64_t blankAfterOf(const desktop::settings::Value *minutes) {
-    if (minutes == nullptr || !minutes->isNumber()) {
-      return kFallbackBlankAfter;
-    }
-    return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
-  }
-
   // The schema's percentage. A value that is not a number is the schema's default, the brightest.
   static double brightnessOf(const desktop::settings::Value *percent) {
     return (percent && percent->isNumber() && std::isfinite(percent->asNumber()))
@@ -254,6 +237,68 @@ private:
   desktop::base::Executor *executor_ = nullptr;
   desktop::base::Timer saveTimer_;
   bool saving_ = false;
+
+  // Declared after the store so it is destroyed first.
+  std::unique_ptr<desktop::settings::Watcher> watcher_;
+};
+
+// The screen's idle timeouts, system.power's displayOffOnBattery and displayOffOnAC, read at
+// startup and followed while the compositor runs. The Power service reads the same domain for when
+// to sleep and what the lid does. Missing settings files are not a failure: the schema defaults
+// apply.
+class IdleSettings {
+public:
+  IdleSettings() {
+    desktop::settings::Diagnostic error;
+    store_ = desktop::settings::domain::open({}, "system.power", error);
+    if (!store_) {
+      desktop::base::logError("Could not read the power settings (%s); the screen turns off after "
+                              "the default times.",
+                              error.format().c_str());
+      return;
+    }
+    if (!error.message.empty()) {
+      desktop::base::logError("The power settings were not usable (%s); using their defaults.",
+                              error.format().c_str());
+    }
+  }
+
+  // How long input may stop before the screen blanks, in microseconds, on battery or plugged in.
+  // Zero never blanks.
+  uint64_t blankAfter(bool onBattery) const {
+    auto fallback = onBattery ? kFallbackBlankOnBattery : kFallbackBlankOnAC;
+    if (!store_) {
+      return fallback;
+    }
+    auto *minutes = store_->get(onBattery ? "displayOffOnBattery" : "displayOffOnAC");
+    if (minutes == nullptr || !minutes->isNumber()) {
+      return fallback;
+    }
+    // The schema bounds the minutes, so the product cannot overflow.
+    return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
+  }
+
+  // Calls `changed` whenever either saved timeout does, until this is destroyed.
+  void follow(desktop::base::Executor &executor, std::function<void()> changed) {
+    if (!store_) {
+      return;
+    }
+
+    for (const auto *key : {"displayOffOnBattery", "displayOffOnAC"}) {
+      store_->subscribe(key, [changed](std::string_view, const desktop::settings::Value *,
+                                       const desktop::settings::Value *) { changed(); });
+    }
+
+    watcher_ = std::make_unique<desktop::settings::Watcher>(
+        executor, *store_, desktop::settings::Roots{}, "system.power",
+        [](const desktop::settings::Diagnostic &error) {
+          desktop::base::logError("The power settings were not applied: %s.",
+                                  error.format().c_str());
+        });
+  }
+
+private:
+  std::unique_ptr<desktop::settings::Store> store_;
 
   // Declared after the store so it is destroyed first.
   std::unique_ptr<desktop::settings::Watcher> watcher_;
@@ -718,6 +763,12 @@ public:
 
   // A new idle timeout in microseconds, counted from the last input. Zero never blanks.
   void blankAfter(uint64_t timeout);
+
+  // How long since the last input, in microseconds. See Compositor.idle.
+  uint64_t idleFor() const {
+    auto now = monotonicNow();
+    return now > idle_.last() ? now - idle_.last() : 0;
+  }
 
   // Asks the display what brightness it has, which says whether it has a backlight. Until it
   // answers, Compositor.brightness waits. Called once, after serve().
@@ -3268,6 +3319,12 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled idle(IdleContext context) override {
+    context.results().setMicroseconds(screen_.idleFor());
+    context.reply();
+    co_return;
+  }
+
   // Before a caller's server is destroyed. See Screen::forget.
   void forget(const desktop::rpc::Compositor::Server &caller) {
     screen_.forget(caller.transport());
@@ -3676,17 +3733,29 @@ private:
   std::vector<std::unique_ptr<Attached>> attached_;
 };
 
-// Follows firmware brightness keys and the lid. Read the lid initially and after every event,
-// since watch coalesces notifications and a lid change can be replaced by another event. A change
-// during the read is picked up by the next watch. A machine without ACPI never starts this.
+// Follows firmware brightness keys, the lid, the AC adapter and waking. The lid is read initially
+// and after every event, since watch coalesces notifications and a lid change can be replaced by
+// another event; the AC adapter initially, after a battery change or waking, and after any answer
+// that skipped events. A change during a read is picked up by the next watch. `powered` is told
+// whether the machine runs on its battery: only with an adapter that reports itself offline, so a
+// machine that cannot tell counts as plugged in. A machine without ACPI never starts this.
 desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &screen,
-                                  std::function<void(bool up)> pressed) {
+                                  std::function<void(bool up)> pressed,
+                                  std::function<void(bool onBattery)> powered) {
   uint64_t seen = 0;
+  auto adapterChanged = true;
   for (;;) {
     auto lid = co_await firmware.lidRequest().send();
     if (lid.ok() && lid.results().getPresent()) {
       screen.lid(lid.results().getOpen());
     }
+    if (adapterChanged) {
+      auto adapter = co_await firmware.acAdapterRequest().send();
+      if (adapter.ok()) {
+        powered(adapter.results().getPresent() && !adapter.results().getOnline());
+      }
+    }
+
     auto request = firmware.watchRequest();
     request.setSeen(seen);
     auto answered = co_await request.send();
@@ -3695,11 +3764,17 @@ desktop::base::Task watchFirmware(desktop::rpc::Acpi::Client &firmware, Screen &
                                 static_cast<long>(answered.status()));
       co_return;
     }
+    auto skipped = answered.results().getCount() > seen + 1;
     seen = answered.results().getCount();
     auto event = answered.results().getEvent();
+    adapterChanged = skipped || (event == ::Event::BATTERY_CHANGED) || (event == ::Event::RESUMED);
     if ((event == ::Event::BRIGHTNESS_UP) || (event == ::Event::BRIGHTNESS_DOWN)) {
       screen.touched();
       pressed(event == ::Event::BRIGHTNESS_UP);
+    } else if (event == ::Event::RESUMED) {
+      // Waking counts as input, so the power button that woke the machine lights the screen, and
+      // the screen's countdown starts again.
+      screen.touched();
     }
   }
 }
@@ -3836,14 +3911,21 @@ int main(int, char *argv[], char *[]) {
   executor.spawn(watchDisplay(display, screen, screen.generation()));
   executor.spawn(watchShowing(display, screen));
 
-  // Counted from startup, as if the boot were input.
-  screen.blankAfter(displaySettings.blankAfter());
+  // Counted from startup, as if the boot were input. Plugged in until the firmware says otherwise,
+  // which a machine without ACPI never does.
+  IdleSettings idleSettings;
+  auto onBattery = false;
+  auto retime = [&screen, &idleSettings, &onBattery] {
+    screen.blankAfter(idleSettings.blankAfter(onBattery));
+  };
+  retime();
+  idleSettings.follow(executor, retime);
   if (auto brightness = displaySettings.brightness()) {
     screen.brighten(*brightness);
   }
   screen.probeBacklight();
 
-  // A scale, blanking delay or brightness saved while this runs is applied immediately.
+  // A scale or brightness saved while this runs is applied immediately.
   displaySettings.follow(
       executor,
       [&screen](uint32_t scale) {
@@ -3852,7 +3934,6 @@ int main(int, char *argv[], char *[]) {
           screen.wake();
         }
       },
-      [&screen](uint64_t timeout) { screen.blankAfter(timeout); },
       [&screen](double percent) { screen.brighten(percent); });
 
   // Likewise an appearance saved while this runs.
@@ -3892,7 +3973,14 @@ int main(int, char *argv[], char *[]) {
         executor, std::move(firmwareDevice), desktop::rpc::Acpi::kInterfaceId);
     firmwareClient = std::make_unique<desktop::rpc::Acpi::Client>(*firmwareTransport);
     firmwareTransport->start();
-    executor.spawn(watchFirmware(*firmwareClient, screen, stepBrightness));
+    executor.spawn(
+        watchFirmware(*firmwareClient, screen, stepBrightness, [&onBattery, &retime](bool battery) {
+          if (battery != onBattery) {
+            onBattery = battery;
+            desktop::base::logInfo("Running on %s.", battery ? "battery" : "mains power");
+            retime();
+          }
+        }));
   }
 
   // Every non-binding packet is the GPU backend resuming the coroutine awaiting its presents, keyed

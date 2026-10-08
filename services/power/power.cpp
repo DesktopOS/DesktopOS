@@ -7,6 +7,7 @@
  **********************************************************/
 #include <acpi.capnp.h>
 #include <acpi.rpc.h>
+#include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
 #include <base/executor.h>
@@ -18,6 +19,8 @@
 #include <base/system/time.h>
 #include <base/timer.h>
 #include <base/trace.h>
+#include <cmath>
+#include <cstdio>
 #include <device.capnp.h>
 #include <device.rpc.h>
 #include <exception>
@@ -39,8 +42,8 @@
 #include <window.rpc.h>
 
 // Shuts down or restarts the machine: closes windows, ends apps, flushes volumes, then asks the
-// firmware or kernel to power off. Suspends it too, and decides what closing the lid does. See
-// services/power.md.
+// firmware or kernel to power off. Suspends it too, and decides what closing the lid, the buttons
+// and a long enough time without input do. See services/power.md.
 namespace desktop::power {
 namespace {
 
@@ -53,6 +56,25 @@ constexpr uint64_t kStopMilliseconds = 3000;
 // How often watchers are told to re-read the batteries, for firmware that never sends battery
 // notifications. Only fires while something is waiting in `watch`.
 constexpr uint64_t kPollMilliseconds = 30000;
+
+// How late the idle check may run, which lets it share an interrupt with other timers.
+constexpr uint64_t kIdleSlack = 1'000'000;
+
+// How long input may stop before the machine sleeps, on battery and plugged in, used when the
+// settings are unavailable. They match the schema's defaults.
+constexpr uint64_t kFallbackSleepOnBattery = 15 * 60'000'000ull;
+constexpr uint64_t kFallbackSleepOnAC = 30 * 60'000'000ull;
+
+// Microseconds on the monotonic clock, which the compositor's idle time is also measured on.
+uint64_t monotonicNow() {
+  uint64_t seconds = 0;
+  uint64_t nanoseconds = 0;
+  if (base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+      SystemCallError::kSuccess) {
+    return 0;
+  }
+  return seconds * 1'000'000 + nanoseconds / 1000;
+}
 
 ::Power::Stage StageNow = ::Power::Stage::IDLE;
 
@@ -258,6 +280,13 @@ public:
 
     StageNow = ::Power::Stage::IDLE;
     lidOpen_.reset();
+
+    // The idle countdown starts again from here whether or not the machine slept: the monotonic
+    // clock did not count the sleep, so the compositor's idle time still includes everything before
+    // it, and a machine that could not sleep should not try again at once.
+    quietSince_ = monotonicNow();
+    rethinkIdle();
+
     report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
                                               : ::Power::Event::STAGE_CHANGED);
     co_return error;
@@ -268,10 +297,12 @@ private:
   base::Task follow() {
     auto *firmware = co_await reachFirmware();
     if (!firmware) {
-      // No ACPI, as on every aarch64 board.
+      // No ACPI, as on every aarch64 board, so nothing to suspend with either.
       base::logInfo("No firmware device; power button and battery events are unavailable.");
       co_return;
     }
+
+    executor_.spawn(sleepWhenIdle(*firmware));
 
     uint64_t seen = 0;
     while (true) {
@@ -297,6 +328,8 @@ private:
         break;
       case ::Event::BATTERY_CHANGED:
         report(::Power::Event::BATTERY_CHANGED);
+        // The AC adapter may be what changed, which chooses the idle timeout.
+        rethinkIdle();
         break;
       case ::Event::BRIGHTNESS_UP:
       case ::Event::BRIGHTNESS_DOWN:
@@ -356,26 +389,149 @@ private:
     }
   }
 
-  // `system.power.lidClose`, read when the lid first closes and followed after that. "sleep" if
-  // the settings cannot be read, which is the schema's default.
-  std::string lidClose() {
-    if (!settings_) {
-      settings::Diagnostic error;
-      settings_ = settings::domain::open({}, "system.power", error);
-      if (!settings_ || !error.message.empty()) {
-        base::logWarning("The power settings could not be read: %s.", error.format().c_str());
-      }
-      if (settings_) {
-        settingsWatcher_ = std::make_unique<settings::Watcher>(
-            executor_, *settings_, settings::Roots{}, "system.power",
-            [](const settings::Diagnostic &error) {
-              base::logWarning("The power settings were not applied: %s.", error.format().c_str());
-            });
-      }
+  // The `system.power` settings, opened on first use and followed after that. Null if they cannot
+  // be read, and then the schema's defaults apply.
+  settings::Store *powerSettings() {
+    if (settingsOpened_) {
+      return settings_.get();
     }
 
-    auto *value = settings_ ? settings_->get("lidClose") : nullptr;
+    settingsOpened_ = true;
+    settings::Diagnostic error;
+    settings_ = settings::domain::open({}, "system.power", error);
+    if (!settings_ || !error.message.empty()) {
+      base::logWarning("The power settings could not be read: %s.", error.format().c_str());
+    }
+    if (!settings_) {
+      return nullptr;
+    }
+
+    for (const auto *key : {"sleepOnBattery", "sleepOnAC"}) {
+      settings_->subscribe(key, [this](std::string_view, const settings::Value *,
+                                       const settings::Value *) { rethinkIdle(); });
+    }
+    settingsWatcher_ = std::make_unique<settings::Watcher>(
+        executor_, *settings_, settings::Roots{}, "system.power",
+        [](const settings::Diagnostic &error) {
+          base::logWarning("The power settings were not applied: %s.", error.format().c_str());
+        });
+    return settings_.get();
+  }
+
+  // `system.power.lidClose`. "sleep" if the settings cannot be read, which is the schema's default.
+  std::string lidClose() {
+    auto *store = powerSettings();
+    auto *value = store ? store->get("lidClose") : nullptr;
     return (value && value->isString()) ? std::string(value->asString()) : "sleep";
+  }
+
+  // How long input may stop before the machine sleeps, in microseconds, on battery or plugged in.
+  // Zero never sleeps.
+  uint64_t sleepAfter(bool onBattery) {
+    auto *store = powerSettings();
+    auto *minutes = store ? store->get(onBattery ? "sleepOnBattery" : "sleepOnAC") : nullptr;
+    if (minutes == nullptr || !minutes->isNumber()) {
+      return onBattery ? kFallbackSleepOnBattery : kFallbackSleepOnAC;
+    }
+    // The schema bounds the minutes, so the product cannot overflow.
+    return static_cast<uint64_t>(std::llround(std::max(minutes->asNumber(), 0.0) * 60'000'000.0));
+  }
+
+  // Suspends the machine once neither the compositor nor a suspend has seen input for
+  // system.power's sleepOnBattery or sleepOnAC minutes. Runs one check at a time, each at the
+  // earliest moment the machine could be due, and a setting or the AC adapter changing brings the
+  // next forward: see rethinkIdle. Started once the firmware is reached, since a machine without
+  // it cannot suspend.
+  base::Task sleepWhenIdle(rpc::Acpi::Client &firmware) {
+    try {
+      idleTimer_ = base::Timer::create();
+    } catch (const std::exception &thrown) {
+      base::logWarning("Could not make the idle timer (%s); the machine will not sleep when idle.",
+                       thrown.what());
+      co_return;
+    }
+
+    quietSince_ = monotonicNow();
+    idleTimer_.set(kSystemCallTimerRelative, 0);
+    for (;;) {
+      auto status = co_await base::Awaitable(executor_, idleTimer_.handle());
+      if (status != SystemCallError::kSuccess) {
+        base::logError("Waiting for the machine to go idle failed with %ld.",
+                       static_cast<long>(status));
+        co_return;
+      }
+
+      idleRethought_ = false;
+      auto wait = co_await untilIdleSleep(firmware);
+      if (idleRethought_) {
+        // Something changed while that ran; it decides again with the new state.
+        idleTimer_.set(kSystemCallTimerRelative, 0);
+      } else if (wait) {
+        idleTimer_.set(kSystemCallTimerRelative, *wait, kIdleSlack);
+      } else {
+        // Arming unsignals the timer and cancelling leaves it unarmed, so the wait lasts until
+        // rethinkIdle.
+        idleTimer_.set(kSystemCallTimerRelative, kIdleSlack);
+        idleTimer_.cancel();
+      }
+    }
+  }
+
+  // Has sleepWhenIdle decide again at once, because the timeout or what it is counted from may
+  // have changed.
+  void rethinkIdle() {
+    if (!idleTimer_.valid()) {
+      return;
+    }
+    idleRethought_ = true;
+    idleTimer_.set(kSystemCallTimerRelative, 0);
+  }
+
+  // Suspends the machine if it has been idle long enough. Returns how long until it could next be,
+  // or nothing if it never will until rethinkIdle: no timeout, or no compositor to ask.
+  base::Async<std::optional<uint64_t>> untilIdleSleep(rpc::Acpi::Client &firmware) {
+    // As the compositor decides which screen timeout applies: on battery only when an adapter says
+    // it is offline, so a machine that cannot tell counts as plugged in.
+    auto adapter = co_await firmware.acAdapterRequest().send();
+    auto onBattery =
+        adapter.ok() && adapter.results().getPresent() && !adapter.results().getOnline();
+    auto after = sleepAfter(onBattery);
+    if (!after) {
+      co_return std::nullopt;
+    }
+
+    // Not idle for long enough since the last suspend; the compositor is not asked, which keeps
+    // this from starting it before anything else has.
+    auto now = monotonicNow();
+    auto quiet = now - std::min(quietSince_, now);
+    if (quiet < after) {
+      co_return after - quiet;
+    }
+
+    auto *compositor = co_await reachCompositor();
+    if (!compositor) {
+      co_return std::nullopt;
+    }
+    auto idle = co_await compositor->idleRequest().send();
+    if (!idle.ok()) {
+      base::logWarning("Asking the compositor how long it has been idle failed with %ld; the "
+                       "machine will not sleep when idle.",
+                       static_cast<long>(idle.status()));
+      co_return std::nullopt;
+    }
+
+    quiet = std::min(quiet, idle.results().getMicroseconds());
+    if (quiet < after) {
+      co_return after - quiet;
+    }
+
+    char reason[64];
+    snprintf(reason, sizeof(reason), "no input for %g minute(s) %s",
+             static_cast<double>(after) / 60'000'000.0, onBattery ? "on battery" : "plugged in");
+    (void)co_await suspendMachine(reason, false);
+
+    // Counted again from when the attempt ended, whether or not the machine slept.
+    co_return after;
   }
 
   // Periodically reports a battery change so watchers re-read firmware that never notifies.
@@ -686,9 +842,16 @@ private:
 
   // The lid as last read, or nothing before the first reading and after waking.
   std::optional<bool> lidOpen_;
+  bool settingsOpened_ = false;
   std::unique_ptr<settings::Store> settings_;
   std::unique_ptr<settings::Watcher> settingsWatcher_;
   SystemCallError failure_ = SystemCallError::kUnexpected;
+
+  // Idle sleep: when the countdown last started over (the service started, or a suspend ended),
+  // the timer sleepWhenIdle waits on, and whether rethinkIdle ran during its current check.
+  uint64_t quietSince_ = 0;
+  base::Timer idleTimer_;
+  bool idleRethought_ = false;
 
   bool compositorReached_ = false;
   std::unique_ptr<base::rpc::Client> compositorTransport_;

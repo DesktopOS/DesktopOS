@@ -1,10 +1,46 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Power",
-  "description": "What the machine does when its lid is closed.",
+  "description": "When the screen turns off and the machine sleeps without input, and what closing the lid does.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
+    "displayOffOnBattery": {
+      "type": "number",
+      "title": "On battery, turn off the screen after",
+      "description": "Minutes without keyboard or pointer input before the screen goes dark while the machine runs on its battery. Any input lights it again, and the key or click that does is not passed on. 0 never turns it off.",
+      "minimum": 0,
+      "maximum": 240,
+      "default": 5,
+      "x-ui-unit": "min"
+    },
+    "displayOffOnAC": {
+      "type": "number",
+      "title": "Plugged in, turn off the screen after",
+      "description": "Minutes without keyboard or pointer input before the screen goes dark while the machine is plugged in, or cannot tell whether it is. Any input lights it again, and the key or click that does is not passed on. 0 never turns it off.",
+      "minimum": 0,
+      "maximum": 240,
+      "default": 10,
+      "x-ui-unit": "min"
+    },
+    "sleepOnBattery": {
+      "type": "number",
+      "title": "On battery, sleep after",
+      "description": "Minutes without keyboard or pointer input before the machine suspends to memory while it runs on its battery, if every device can sleep. 0 never sleeps.",
+      "minimum": 0,
+      "maximum": 240,
+      "default": 15,
+      "x-ui-unit": "min"
+    },
+    "sleepOnAC": {
+      "type": "number",
+      "title": "Plugged in, sleep after",
+      "description": "Minutes without keyboard or pointer input before the machine suspends to memory while it is plugged in, or cannot tell whether it is, if every device can sleep. 0 never sleeps.",
+      "minimum": 0,
+      "maximum": 240,
+      "default": 30,
+      "x-ui-unit": "min"
+    },
     "lidClose": {
       "enum": ["sleep", "blank"],
       "title": "When the lid is closed",

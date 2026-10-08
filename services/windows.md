@@ -770,9 +770,20 @@ window or with `Settings set` applies from the next report.
 
 The Compositor turns the picture off with `Display.blank` (see
 [display.capnp](../drivers/display.capnp)) once no keyboard or pointer input has arrived for
-`system.display.blankAfter` minutes, ten by default; zero disables idle blanking. The countdown
-starts when the Compositor starts, and a changed setting applies at once, counted from the last
-input. Nothing else holds the screen on: a program playing video cannot yet ask for it to stay lit.
+`system.power.displayOffOnBattery` minutes while the machine runs on its battery, five by default,
+or `system.power.displayOffOnAC` minutes otherwise, ten by default
+([power/settings.json](power/settings.json)); zero disables idle blanking. It counts as on battery
+only when the firmware's AC adapter reports itself offline, so a machine with no adapter, or none
+the system can read, counts as plugged in. The adapter is read at startup and after the firmware
+reports a battery change or waking. The countdown starts when the Compositor starts, and a changed
+setting or power source applies at once, counted from the last input. Nothing else holds the screen
+on: a program playing video cannot yet ask for it to stay lit.
+
+The machine waking from a suspend counts as input, so the power button that woke it lights the
+screen and the countdown starts again. A brightness key the firmware reports counts too.
+`Compositor.idle` in [window.capnp](compositor/window.capnp) answers how long it has been since
+the last of these; the Power service sleeps the machine by it (see
+[sleeping when idle](power.md#sleeping-when-idle)).
 
 Closing the first ACPI lid blanks the display through the same path, even when idle blanking is disabled.
 The Compositor reads its state at startup and after every firmware event, so it also handles

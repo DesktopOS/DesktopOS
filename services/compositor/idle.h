@@ -64,6 +64,9 @@ public:
 
   bool blank() const { return blank_; }
 
+  // When input last arrived or the lid last opened, or when this was made if neither has.
+  uint64_t last() const { return last_; }
+
 private:
   bool pass(std::vector<uint16_t> &held, uint16_t code, uint8_t action);
 

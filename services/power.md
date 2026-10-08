@@ -1,7 +1,8 @@
 # Power
 
 The `Power` service shuts down, restarts and suspends the machine, and decides
-what closing the lid does. Callers ask it for a stop instead of coordinating one
+what closing the lid, the power and sleep buttons, and a long enough time without
+input do. Callers ask it for a stop instead of coordinating one
 themselves, because the steps span several components, some of which exist on
 only one architecture: the compositor owns the windows, the Loader holds the
 process handles, the namespace holds the mount table, the firmware provides
@@ -161,7 +162,8 @@ either case. A machine that cannot suspend logs that the screen is off instead.
 
 Only a transition suspends: the first reading, and the first after waking, only
 record the state, so a machine started or woken with its lid shut stays up. The
-setting is read when the lid first closes and followed after that.
+`system.power` settings are read once the firmware is reached and followed after
+that.
 
 ### The buttons
 
@@ -178,6 +180,36 @@ Only a button the FADT declares a fixed event reaches Power. A button the
 firmware describes as a `PNP0C0C` or `PNP0C0E` device is armed to wake the
 machine, but its notification is only logged; see
 [acpi/acpi.md](acpi/acpi.md#threads).
+
+### Sleeping when idle
+
+Power suspends the machine once no keyboard or pointer input has arrived for
+`system.power.sleepOnBattery` minutes while the machine runs on its battery, 15
+by default, or `system.power.sleepOnAC` minutes otherwise, 30 by default
+([power/settings.json](power/settings.json)); zero never sleeps. On battery means
+an AC adapter that reports itself offline, as for the screen's timeouts, which
+the compositor applies from the same domain
+([windows.md](windows.md#display-blanking)). The reason logged is "no input for
+N minute(s) on battery" or "plugged in".
+
+The compositor sees the input, so Power asks it with `Compositor.idle`. The
+countdown also starts over when the service starts and whenever a suspend ends,
+for any reason and whether or not the machine slept: the monotonic clock does not
+count the sleep, so the compositor's idle time after waking still includes the
+time before it. A machine that cannot suspend therefore tries again, and logs
+that it cannot, once per timeout of continued idleness.
+
+One check runs at a time, at the earliest moment the machine could be due: the
+timeout after the countdown last started over, and after that the time left
+going by the compositor's answer. The compositor is not asked before then, so
+this never starts it. A changed setting or a battery change from the firmware,
+which can mean the adapter changed, has the check run again at once. A machine
+without a firmware device, as every aarch64 board is, cannot suspend and has no
+idle check.
+
+Only input to the compositor counts. Typing over a network connection, a
+program running, or a closed lid (with `lidClose` set to `blank`) keeps nothing
+awake, and nothing can yet ask for the machine to stay up.
 
 ### Requesting a suspend
 
@@ -301,14 +333,17 @@ would no longer exist, so it is checked from outside the machine. `--power none`
 has the suite start a shell instead, for when you want to use the machine
 afterwards.
 
-The suite suspends twice on x86-64 under the harness, which it knows by the
+The suite suspends three times on x86-64 under the harness, which it knows by the
 `USBTEST` fixture. `watchAcpiPowerButton` has the harness press the power button
 and waits for Power's suspend to finish: `resumed`, or on the hardware device set
 the refusal described below. `useSuspend`
 ([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp)) then suspends
 through `suspend` and prints `SUSPEND requested` first, which makes sure the
 harness is connected to QMP. From then on the harness answers every `SUSPEND`
-event from QEMU by waiting a second and sending `system_wakeup`. QEMU resets every device on
+event from QEMU by waiting a second and sending `system_wakeup`. `useIdleSleep`
+sets `system.power.sleepOnAC` to fifteen seconds, which a QEMU machine uses since
+it has no AC adapter, waits for the suspend the Power service then starts, and
+puts the setting back. QEMU resets every device on
 waking, so every driver's resume runs. After waking the test checks that the
 monotonic clock did not count the sleep and the realtime clock did, and writes,
 syncs and reads back a file on the data volume, and every test after it runs on

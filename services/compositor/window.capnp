@@ -232,6 +232,12 @@ interface Compositor {
   # windows stay where they are. kNotFound for an unknown workspace. See services/windows.md,
   # Where windows go back to.
   resetWorkspace @11 (workspace :UInt32) -> ();
+
+  # How long it has been since the last keyboard or pointer input, a brightness key or the machine
+  # waking, in microseconds; counted from the compositor's start before any. The monotonic clock it
+  # is measured on does not count time asleep. The Power service suspends the machine by it; see
+  # services/power.md, Sleeping when idle.
+  idle @12 () -> (microseconds :UInt64);
 }
 
 interface Window {

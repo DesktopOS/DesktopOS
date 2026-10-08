@@ -20736,10 +20736,14 @@ static int evaluateAcpiObject() {
 #endif
 }
 
-// Whether the display is the firmware's framebuffer, which refuses to suspend; see suspend.cpp.
+// Whether the display is the firmware's framebuffer, which refuses to suspend, and following the
+// Power service through a suspend; see suspend.cpp.
 namespace desktop::suspend_test {
 bool firmwareDisplay();
-}
+desktop::base::Task followSuspend(desktop::rpc::Power::Client &power, bool refuses,
+                                  const char *what, bool &settled, int &failures,
+                                  std::function<void()> finish);
+} // namespace desktop::suspend_test
 
 // Has the emulator press the power button, waits for the ACPI service to report it, and then for
 // the suspend the Power service starts for it to finish.
@@ -20828,48 +20832,9 @@ static int watchAcpiPowerButton() {
     }
   };
 
-  // Follows the Power service from before the press until the suspend it starts has finished:
-  // `resumed` once the machine has slept and woken, or the stage back at idle after suspending if
-  // it could not sleep. Started first, so its first watch is sent before the button is pressed;
-  // answers about earlier events say neither.
-  executor.spawn([](desktop::rpc::Power::Client &power, bool refuses, bool &settled, int &failures,
-                    std::function<void()> finish) -> desktop::base::Task {
-    uint64_t seen = 0;
-    auto suspending = false;
-    for (;;) {
-      auto request = power.watchRequest();
-      request.setSeen(seen);
-      auto told = co_await request.send();
-      if (!told.ok()) {
-        desktop::base::logError("Power: watching for the button's suspend failed with %ld.",
-                                static_cast<long>(told.status()));
-        ++failures;
-        break;
-      }
-
-      seen = told.results().getCount();
-      auto stage = told.results().getStage();
-      if (told.results().getEvent() == ::Power::Event::RESUMED) {
-        desktop::base::logInfo("Power: the power button suspended the machine, and it woke.");
-        break;
-      }
-
-      suspending = suspending || (stage == ::Power::Stage::SUSPENDING);
-      if (suspending && (stage == ::Power::Stage::IDLE)) {
-        if (refuses) {
-          desktop::base::logInfo("Power: the power button's suspend was refused, as the "
-                                 "firmware's display does.");
-        } else {
-          desktop::base::logError("Power: the power button's suspend did not sleep.");
-          ++failures;
-        }
-        break;
-      }
-    }
-
-    settled = true;
-    finish();
-  }(power, refuses, settled, failures, finish));
+  // Started first, so its first watch is sent before the button is pressed.
+  executor.spawn(desktop::suspend_test::followSuspend(power, refuses, "the power button's suspend",
+                                                      settled, failures, finish));
 
   // Parked before the button is pressed. This is not required, since watch answers at once for an
   // event that already happened, but it is the order a caller would use.
@@ -20994,6 +20959,7 @@ int useDevices();
 int useClock();
 int useOpenSsl();
 int useSuspend(const std::string &dataRoot);
+int useIdleSleep();
 
 static int finishSuite();
 
@@ -21628,6 +21594,10 @@ int main(int argc, char *argv[], char *[]) {
   // suspended it once; this checks the clocks and a disk across a second, and forces a suspend
   // where the firmware's display refuses.
   if (auto result = runTest("useSuspend", [] { return useSuspend(testDataRoot); })) {
+    return result;
+  }
+
+  if (auto result = runTest("useIdleSleep", useIdleSleep)) {
     return result;
   }
 
