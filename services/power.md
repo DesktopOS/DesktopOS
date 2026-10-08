@@ -163,15 +163,28 @@ Only a transition suspends: the first reading, and the first after waking, only
 record the state, so a machine started or woken with its lid shut stays up. The
 setting is read when the lid first closes and followed after that.
 
-The sleep button suspends too, with the reason "the sleep button was pressed".
-The power button only reports; the shell asks what to do.
+### The buttons
+
+The power button and the sleep button both suspend, with the reasons "the power
+button was pressed" and "the sleep button was pressed"; watchers are told
+`powerButton` or `sleepButton` as well. Nothing asks first. A press that arrives
+while a suspend or a stop is under way is logged and dropped, which covers the
+press that woke the machine if the firmware reports it before the devices have
+resumed: `AcpiLeaveSleepState` clears a fixed button's status on waking, so it
+normally is not reported at all. Holding the power button to force the machine
+off is the hardware's and never reaches the system.
+
+Only a button the FADT declares a fixed event reaches Power. A button the
+firmware describes as a `PNP0C0C` or `PNP0C0E` device is armed to wake the
+machine, but its notification is only logged; see
+[acpi/acpi.md](acpi/acpi.md#threads).
 
 ### Requesting a suspend
 
-The shell's power menu and the power button's dialog offer Sleep
-([apps/shell/README.md](../apps/shell/README.md#power)). The command is `zzz
-[-f|--force] [reason...]`, named as on the BSDs since `suspend` is a shell builtin
-in zsh and bash; it returns once the machine is awake.
+The shell's power menu offers Sleep
+([apps/shell/README.md](../apps/shell/README.md#power)). The command is
+`shutdown -s [-f|--force] [reason...]`, which returns once the machine is awake;
+see [Requesting a stop](#requesting-a-stop).
 `desktop::power::suspend` in [base/power.h](../user-include/base/power.h) is the
 synchronous client.
 
@@ -256,9 +269,12 @@ manifests listing the services a program may open, checked in the Loader's
 
 ## Requesting a stop
 
-The shell command is `shutdown [-r|--reboot] [-h|--halt] [reason...]`. The
-reason is free text and is logged before anything is ended, so the log shows why
-the machine stopped. `desktop::power` in [base/power.h](../user-include/base/power.h)
+The shell command is `shutdown [-r|--reboot] [-h|--halt] [-s|--sleep
+[-f|--force]] [reason...]`. The reason is free text and is logged before anything
+is ended, so the log shows why the machine stopped. `-s` suspends instead and
+returns once the machine is awake; `-f` suspends past a driver that cannot bring
+its device back, as `suspend`'s `force` does. The source is
+[apps/power/shutdown.cpp](../apps/power/shutdown.cpp). `desktop::power` in [base/power.h](../user-include/base/power.h)
 is a synchronous client for code that is not written as coroutines.
 
 ## Testing
@@ -285,10 +301,14 @@ would no longer exist, so it is checked from outside the machine. `--power none`
 has the suite start a shell instead, for when you want to use the machine
 afterwards.
 
-The suite's `useSuspend` ([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp))
-suspends once on x86-64 under the harness, which it knows by the `USBTEST`
-fixture. It prints `SUSPEND requested`; the harness waits for QEMU's `SUSPEND`
-event, waits a second and sends `system_wakeup`. QEMU resets every device on
+The suite suspends twice on x86-64 under the harness, which it knows by the
+`USBTEST` fixture. `watchAcpiPowerButton` has the harness press the power button
+and waits for Power's suspend to finish: `resumed`, or on the hardware device set
+the refusal described below. `useSuspend`
+([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp)) then suspends
+through `suspend` and prints `SUSPEND requested` first, which makes sure the
+harness is connected to QMP. From then on the harness answers every `SUSPEND`
+event from QEMU by waiting a second and sending `system_wakeup`. QEMU resets every device on
 waking, so every driver's resume runs. After waking the test checks that the
 monotonic clock did not count the sleep and the realtime clock did, and writes,
 syncs and reads back a file on the data volume, and every test after it runs on

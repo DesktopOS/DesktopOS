@@ -314,16 +314,12 @@ stats_text_source = files('stats/text.cpp')
 stats_include_flags = ['-I' + meson.current_source_dir() / 'stats']
 stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger']
 
-# Shutdown. Not a statistic, so declared separately; it shares only the naming rule with the group
-# below: lowercase, since the shell resolves /Desktop/Apps/shutdown.
+# Shutdown, which also restarts and suspends. Not a statistic, so declared separately; it shares
+# only the naming rule with the group below: lowercase, since the shell resolves
+# /Desktop/Apps/shutdown.
 program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'terminal', 'logger']}
 app_programs += ['shutdown']
-
-# Suspending to RAM, named as on the BSDs since `suspend` is a shell builtin.
-program_sources += {'zzz': files('power/zzz.cpp')}
-program_schemas += {'zzz': ['power', 'service_registry', 'terminal', 'logger']}
-app_programs += ['zzz']
 
 # Battery readings, and the average draw over a period for measuring power changes.
 program_sources += {'battery': files('power/battery.cpp')}

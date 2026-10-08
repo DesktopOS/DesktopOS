@@ -33,9 +33,11 @@ uint64_t microseconds(clockid_t clock) {
   return (static_cast<uint64_t>(now.tv_sec) * 1000000) +
          (static_cast<uint64_t>(now.tv_nsec) / 1000);
 }
+} // namespace
 
 // Whether a display is the firmware's framebuffer, whose driver refuses to suspend since it could
-// not bring the picture back; see drivers/firmwarefb. The hardware device set has one.
+// not bring the picture back; see drivers/firmwarefb. The hardware device set has one. The power
+// button's test uses it too.
 bool firmwareDisplay() {
   base::Executor executor;
   if (!executor.valid()) {
@@ -68,6 +70,7 @@ bool firmwareDisplay() {
   return found;
 }
 
+namespace {
 // Writes a file on the data volume, syncs it, and reads it back: the sync reaches the disk, which
 // waking reset.
 int useDiskAfterWaking(const std::string &dataRoot) {

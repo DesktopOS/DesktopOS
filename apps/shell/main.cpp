@@ -29,9 +29,9 @@
 
 namespace desktop::shell {
 
-// What a surface the bar opens holds: the power menu, the power button's dialog, the brightness and
-// volume sliders, workspace controls, or Wi-Fi controls.
-enum class Surface { Menu, Dialog, Brightness, Volume, Workspaces, Rename, Wireless, Saved, Join };
+// What a surface the bar opens holds: the power menu, the brightness and volume sliders, workspace
+// controls, or Wi-Fi controls.
+enum class Surface { Menu, Brightness, Volume, Workspaces, Rename, Wireless, Saved, Join };
 
 class Application {
   struct Work {
@@ -378,7 +378,7 @@ private:
     }
   }
   // The power service, opened once and kept. Absent on a machine without one, meaning no battery
-  // reading or power button, and nothing the menu asks for can be done.
+  // reading, and nothing the menu asks for can be done.
   base::Async<rpc::Power::Client *> reachPower() {
     if (powerReached_) {
       co_return powerClient_.get();
@@ -484,12 +484,6 @@ private:
         if (co_await readPower()) {
           invalidate();
         }
-        break;
-
-      case ::Power::Event::POWER_BUTTON:
-        // A prompt rather than an action: the button may have been pressed accidentally, and
-        // stopping would lose whatever was open.
-        executor_.spawn(openSurface(Surface::Dialog));
         break;
 
       default:
@@ -1103,11 +1097,7 @@ private:
     float width = Model::kMenuWidth;
     float height = Model::kMenuHeight;
     const char *title = "Power menu";
-    if (kind == Surface::Dialog) {
-      width = Model::kDialogWidth;
-      height = Model::kDialogHeight;
-      title = "Power";
-    } else if (kind == Surface::Brightness || kind == Surface::Volume) {
+    if (kind == Surface::Brightness || kind == Surface::Volume) {
       width = Model::kLevelWidth;
       height = Model::kLevelHeight;
       title = kind == Surface::Volume ? "Volume" : "Brightness";
@@ -1133,7 +1123,7 @@ private:
 
     // The dialogs are the panel's, which the compositor centers over the screen and frames; the
     // menus and sliders are anchored popups whose contents draw their own edges.
-    auto dialog = kind == Surface::Dialog || kind == Surface::Rename || kind == Surface::Join;
+    auto dialog = kind == Surface::Rename || kind == Surface::Join;
     if (kind == Surface::Menu || kind == Surface::Workspaces) {
       auto menu = kind == Surface::Menu ? model_.menuView() : model_.workspacesView();
       width = std::max(width, ui::menuWidth(menu, model_.measure));
@@ -1238,8 +1228,6 @@ private:
 
   ui::Element surfaceView() {
     switch (surfaceKind_) {
-    case Surface::Dialog:
-      return model_.dialogView();
     case Surface::Volume:
       return model_.volumeView();
     case Surface::Brightness:
@@ -1339,10 +1327,9 @@ private:
         // Losing focus dismisses a menu or the slider. A press elsewhere focuses that window, which
         // the compositor decides and reports here. A dialog stays until it is answered or its
         // close button pressed, which is Cancel.
-        auto dismissed =
-            event.kind == window::Input::kClose ||
-            (event.kind == window::Input::kUnfocused && surfaceKind_ != Surface::Dialog &&
-             surfaceKind_ != Surface::Rename && surfaceKind_ != Surface::Join);
+        auto dismissed = event.kind == window::Input::kClose ||
+                         (event.kind == window::Input::kUnfocused &&
+                          surfaceKind_ != Surface::Rename && surfaceKind_ != Surface::Join);
         if (surfaceKind_ == Surface::Join && event.kind == window::Input::kKey &&
             event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
             event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE)) {

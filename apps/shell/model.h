@@ -10,12 +10,11 @@
 
 namespace desktop::shell {
 
-// What the bar and the surfaces it opens are made of: the power menu, the power button's dialog,
-// the brightness and volume sliders, the workspace menu with its rename dialog, and Wi-Fi.
+// What the bar and the surfaces it opens are made of: the power menu, the brightness and volume
+// sliders, the workspace menu with its rename dialog, and Wi-Fi.
 //
-// The views share the state they are drawn from: what the power menu offers and what the dialog
-// offers are the same three actions, the battery the bar draws is the
-// reading the shell last asked for, and the sliders show the values their services own.
+// The views share the state they are drawn from: the battery the bar draws is the reading the shell
+// last asked for, and the sliders show the values their services own.
 class Model {
 public:
   ui::State<std::string> name{""};
@@ -280,25 +279,28 @@ public:
     return ui::row("bar", std::move(children));
   }
 
-  // The power icon's menu shares its actions with the confirmation dialog.
+  // The power icon's menu: Sleep, Shut Down and Restart.
   ui::Element menuView() {
-    auto items = actions(false, kMenuWidth);
+    std::vector<ui::Element> items;
+    items.push_back(ui::button("sleep", "Sleep", {lifetime.token(), [this] {
+                                                    if (sleep) {
+                                                      sleep();
+                                                    }
+                                                  }}));
+    items.push_back(ui::button("shutdown", "Shut Down", {lifetime.token(), [this] {
+                                                           if (shutdown) {
+                                                             shutdown();
+                                                           }
+                                                         }}));
+    items.push_back(ui::button("restart", "Restart", {lifetime.token(), [this] {
+                                                        if (restart) {
+                                                          restart();
+                                                        }
+                                                      }}));
     for (auto &item : items) {
       item.role = ui::Role::MenuItem;
-      item.width = 0;
     }
     return ui::menu("menu", std::move(items), {lifetime.token(), dismiss});
-  }
-
-  // The dialog the power button raises: the same three actions plus Cancel. The button prompts
-  // rather than acting, since it may have been pressed accidentally.
-  ui::Element dialogView() {
-    std::vector<ui::Element> children;
-    for (auto &action : actions(true, kDialogWidth)) {
-      children.push_back(std::move(action));
-    }
-
-    return ui::column("dialog", std::move(children));
   }
 
   // The surface the brightness icon opens: the percentage over a slider from 0 to 100, which the
@@ -396,12 +398,10 @@ public:
   // Each surface's preferred size in logical units. The framework measures heights and divides
   // widths, but does not decide how large a window holding a column should be. Non-menu surfaces
   // use kPadding on every side: 22-unit buttons and the slider surfaces' 18-unit label, 4
-  // apart. The dialog's title is in the caption the compositor draws around it.
+  // apart. A dialog's title is in the caption the compositor draws around it.
   static constexpr float kPadding = 8;
   static constexpr float kMenuWidth = 160;
   static constexpr float kMenuHeight = 2 * ui::MenuMetrics::kInset + 3 * ui::MenuMetrics::kRow;
-  static constexpr float kDialogWidth = 260;
-  static constexpr float kDialogHeight = 2 * kPadding + 4 * 22 + 3 * 4;
 
   // The slider surfaces: wide enough for "100%" between the gaps either side, and a 131-unit
   // slider, whose thumb travels 120 units, below the 18-unit percentage.
@@ -419,39 +419,5 @@ public:
   // The rename dialog: the field over a row of buttons.
   static constexpr float kRenameWidth = 260;
   static constexpr float kRenameHeight = 2 * kPadding + 22 + 4 + 22;
-
-private:
-  // The confirmation dialog uses full-width push buttons.
-  std::vector<ui::Element> actions(bool cancellable, float surface) {
-    std::vector<ui::Element> children;
-    children.push_back(ui::button("sleep", "Sleep", {lifetime.token(), [this] {
-                                                       if (sleep) {
-                                                         sleep();
-                                                       }
-                                                     }}));
-    children.push_back(ui::button("shutdown", "Shut Down", {lifetime.token(), [this] {
-                                                              if (shutdown) {
-                                                                shutdown();
-                                                              }
-                                                            }}));
-    children.push_back(ui::button("restart", "Restart", {lifetime.token(), [this] {
-                                                           if (restart) {
-                                                             restart();
-                                                           }
-                                                         }}));
-    // Cancel is the power-button dialog's default, so Enter pressed without looking stops nothing.
-    if (cancellable) {
-      children.push_back(ui::defaultButton("cancel", "Cancel", {lifetime.token(), [this] {
-                                                                  if (dismiss) {
-                                                                    dismiss();
-                                                                  }
-                                                                }}));
-    }
-
-    for (auto &child : children) {
-      child.width = surface - 2 * kPadding;
-    }
-    return children;
-  }
 };
 } // namespace desktop::shell

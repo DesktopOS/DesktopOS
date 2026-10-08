@@ -289,10 +289,11 @@ private:
       switch (answered.results().getEvent()) {
       case ::Event::POWER_BUTTON:
         report(::Power::Event::POWER_BUTTON);
+        executor_.spawn(sleepForButton("the power button was pressed"));
         break;
       case ::Event::SLEEP_BUTTON:
         report(::Power::Event::SLEEP_BUTTON);
-        executor_.spawn(sleepButton());
+        executor_.spawn(sleepForButton("the sleep button was pressed"));
         break;
       case ::Event::BATTERY_CHANGED:
         report(::Power::Event::BATTERY_CHANGED);
@@ -345,8 +346,15 @@ private:
     }
   }
 
-  // A sleep button suspends, as its name says.
-  base::Task sleepButton() { (void)co_await suspendMachine("the sleep button was pressed", false); }
+  // The power and sleep buttons both suspend. A press while a suspend is under way, such as the
+  // one that woke the machine if the firmware reports it before the devices have resumed, finds the
+  // stage not idle and is dropped.
+  base::Task sleepForButton(const char *reason) {
+    auto error = co_await suspendMachine(reason, false);
+    if (error == SystemCallError::kNotReady) {
+      base::logInfo("Ignoring a button pressed while the machine is stopping or suspending.");
+    }
+  }
 
   // `system.power.lidClose`, read when the lid first closes and followed after that. "sleep" if
   // the settings cannot be read, which is the schema's default.

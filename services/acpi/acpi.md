@@ -122,7 +122,9 @@ General purpose events are enabled with `AcpiUpdateAllGpes` after the walk, sinc
 namespace gives wrong results. The power and sleep buttons are requested by name
 when the FADT declares them fixed events, since fixed events are not GPEs and
 ACPICA disables one that arrives with no handler. A button the FADT marks as a
-control-method device arrives through the namespace and GPE path instead.
+control-method device arrives through the namespace and GPE path instead, where
+nothing handles its notification yet: the global event handler logs it, and
+`watch` does not report it.
 
 The headless test harness exercises delivery. Its attached `USBTEST` fixture
 tells the suite that `tools/run.py` is watching; the suite then waits in `watch`,
@@ -130,7 +132,9 @@ logs `ACPI-EVENT power-button`, and the harness has QEMU raise the event through
 QMP. This covers the whole path: the line, the interrupt thread, the interpreter,
 the handler that counts the press, and the wake through the executor's port. The
 test gives up after ten seconds rather than waiting for the boot timeout, so the
-failure names the step reached. Runs on physical hardware skip it, since nothing
+failure names the step reached. The Power service suspends the machine for the
+press ([power.md](../power.md#the-buttons)), and the test then waits for that to
+finish. Runs on physical hardware skip it, since nothing
 can synthesize the press.
 
 ## The interface

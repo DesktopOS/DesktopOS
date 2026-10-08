@@ -98,8 +98,9 @@ MARKERS = (
 STOP_MARKER = "POWER-STOP requested"
 
 # The line saying the guest is about to suspend itself to RAM. Matched separately for the same reason as the stop
-# marker: the suspend is only tested on x86-64. Once QEMU reports the guest asleep, the harness waits
-# SUSPEND_WAKE_SECONDS and wakes it, as a power button or the lid would.
+# marker: the suspend is only tested on x86-64. It only makes sure QMP is connected: from then on, every time QEMU
+# reports the guest asleep, which the power button marker above also causes, the harness waits SUSPEND_WAKE_SECONDS
+# and wakes it, as a power button or the lid would.
 SUSPEND_MARKER = "SUSPEND requested"
 SUSPEND_WAKE_SECONDS = 1.0
 
@@ -224,17 +225,17 @@ def guest_stopped(qmp: Qmp, reason: str) -> bool:
     )
 
 
-def guest_suspended(qmp: Qmp) -> bool:
-    """Whether QEMU has reported the guest asleep, without waiting. QEMU raises SUSPEND when the guest's write to its
-    PM1 control register enters S3, and the guest's processors stop until system_wakeup."""
+def guest_suspends(qmp: Qmp) -> int:
+    """How many times QEMU has reported the guest asleep, without waiting. QEMU raises SUSPEND when the guest's write to
+    its PM1 control register enters S3, and the guest's processors stop until system_wakeup."""
     collect_events(qmp)
-    return any(held.get("event") == "SUSPEND" for held in qmp.events)
+    return sum(1 for held in qmp.events if held.get("event") == "SUSPEND")
 
 
 def provoke(qmp: Qmp, marker: str) -> None:
     if marker == MARKERS[5]:
         # The ACPI power button, the one event a q35 guest can receive without attaching hardware. QEMU raises the fixed
-        # event and keeps running; the guest only reports it.
+        # event and keeps running; the guest suspends, and the loop below wakes it.
         qmp.execute("system_powerdown")
     elif marker == MARKERS[0]:
         qmp.unplug("usb-root")
@@ -939,10 +940,9 @@ def watch(
     expect_stop = False
     stopping_at = None
 
-    # The suspend test: requested, when QEMU reported the guest asleep, and whether it has been woken.
-    suspend_requested = False
+    # Suspends: how many the harness has woken, and when QEMU reported the one it has not woken yet asleep.
+    wakes_sent = 0
     suspended_at = None
-    woken = False
 
     selector = selectors.DefaultSelector()
     selector.register(process.stdout, selectors.EVENT_READ)
@@ -982,14 +982,15 @@ def watch(
                 break
 
             # An asleep guest prints nothing, so this is checked whether or not the console has more.
-            if suspend_requested and not woken:
-                if suspended_at is None and guest_suspended(qmp):
+            if qmp is not None and stopping_at is None:
+                if suspended_at is None and guest_suspends(qmp) > wakes_sent:
                     suspended_at = time.monotonic()
                 if suspended_at is not None and time.monotonic() >= suspended_at + SUSPEND_WAKE_SECONDS:
                     qmp.execute("system_wakeup")
-                    woken = True
+                    wakes_sent += 1
+                    suspended_at = None
 
-            if not selector.select(min(remaining, 0.25 if suspend_requested and not woken else 1.0)):
+            if not selector.select(min(remaining, 0.25 if qmp is not None else 1.0)):
                 if process.poll() is not None:
                     if failed_at is None and stopping_at is None:
                         print("\nQEMU exited before the system came up.", file=sys.stderr)
@@ -1034,10 +1035,8 @@ def watch(
 
             expect_stop = expect_stop or (STOP_MARKER in transcript)
 
-            if qmp_path and not suspend_requested and SUSPEND_MARKER in transcript:
-                if qmp is None:
-                    qmp = Qmp(qmp_path, deadline)
-                suspend_requested = True
+            if qmp_path and qmp is None and SUSPEND_MARKER in transcript:
+                qmp = Qmp(qmp_path, deadline)
 
             if failed_at is not None:
                 continue

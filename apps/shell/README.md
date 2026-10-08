@@ -14,9 +14,8 @@ popup button switches to that popup. This uses the shared
 [popup trigger input handling](../../library/ui/README.md#layout-and-interaction).
 
 Type an installed name such as `Settings` or `Terminal`, then press Enter or click
-Launch; Launch is the bar's default button, disabled while the field is empty. The
-power-button dialog's default is Cancel, so an Enter pressed without looking stops
-nothing. Submitting clears the field. Names are case-sensitive; a bare name resolves to an
+Launch; Launch is the bar's default button, disabled while the field is empty.
+Submitting clears the field. Names are case-sensitive; a bare name resolves to an
 application bundle under `/User/Apps` before `/Desktop/Apps` (see
 [library/loader.md](../../library/loader.md#application-bundles)), and absolute
 executable paths also work. The field contains
@@ -51,12 +50,8 @@ Up/Down wrap through enabled rows, Home/End select the ends, Enter/Space activat
 or Tab dismiss. The selected workspace has a radio mark in the gutter. Menus scroll if the
 output constrains their height.
 
-The machine's power button shows the same three choices with a Cancel button, in a
-[dialog](../../services/windows.md#dialogs) of the panel, which the compositor centers
-over the screen. Its close button is Cancel too, and it stays open until one is
-pressed: another window taking focus does not dismiss it. The button prompts rather
-than acting immediately, since it may have been pressed accidentally and shutting
-down would lose whatever was open.
+The machine's power button suspends it without involving the shell; see
+[the buttons](../../services/power.md#the-buttons).
 
 The battery is shown only when present, with its percentage in the middle. While
 it charges, a bolt takes the percentage's place. On mains power without charging,

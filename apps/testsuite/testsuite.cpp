@@ -20736,12 +20736,20 @@ static int evaluateAcpiObject() {
 #endif
 }
 
-// Has the emulator press the power button and waits for the ACPI service to report it.
+// Whether the display is the firmware's framebuffer, which refuses to suspend; see suspend.cpp.
+namespace desktop::suspend_test {
+bool firmwareDisplay();
+}
+
+// Has the emulator press the power button, waits for the ACPI service to report it, and then for
+// the suspend the Power service starts for it to finish.
 //
 // This checks the whole event path: QEMU raises the fixed event, the kernel delivers the line to
 // the interrupt object the Device Manager created, the service's interrupt thread wakes and calls
 // into the interpreter, ACPICA dispatches to the handler that counts the press, and a caller parked
-// in watch() is woken through the executor's port.
+// in watch() is woken through the executor's port. The harness wakes the machine once QEMU reports
+// it asleep. On the hardware device set the firmware's display refuses to suspend, and the attempt
+// failing is what is expected.
 //
 // A deadlock anywhere there would hang the service, so this gives up after a timeout and fails
 // rather than waiting for the harness to time out the boot, which would not say which step was
@@ -20787,6 +20795,15 @@ static int watchAcpiPowerButton() {
     return 0;
   }
 
+  desktop::base::Channel powerChannel;
+  if (auto status = openService("power", powerChannel);
+      status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("ACPI: opening \"power\" failed with %ld.", static_cast<long>(status));
+    return 1;
+  }
+
+  auto refuses = desktop::suspend_test::firmwareDisplay();
+
   desktop::TimerHandle timer;
   if (desktop::base::timerCreate(&timer) != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("ACPI: there is no timer to give up with.");
@@ -20798,12 +20815,66 @@ static int watchAcpiPowerButton() {
   desktop::rpc::Acpi::Client firmware(transport);
   transport.start();
 
+  desktop::base::rpc::Client powerTransport(executor, std::move(powerChannel),
+                                            desktop::rpc::Power::kInterfaceId);
+  desktop::rpc::Power::Client power(powerTransport);
+  powerTransport.start();
+
   bool answered = false;
+  bool settled = false;
+  auto finish = [&executor, &answered, &settled] {
+    if (answered && settled) {
+      executor.stop();
+    }
+  };
+
+  // Follows the Power service from before the press until the suspend it starts has finished:
+  // `resumed` once the machine has slept and woken, or the stage back at idle after suspending if
+  // it could not sleep. Started first, so its first watch is sent before the button is pressed;
+  // answers about earlier events say neither.
+  executor.spawn([](desktop::rpc::Power::Client &power, bool refuses, bool &settled, int &failures,
+                    std::function<void()> finish) -> desktop::base::Task {
+    uint64_t seen = 0;
+    auto suspending = false;
+    for (;;) {
+      auto request = power.watchRequest();
+      request.setSeen(seen);
+      auto told = co_await request.send();
+      if (!told.ok()) {
+        desktop::base::logError("Power: watching for the button's suspend failed with %ld.",
+                                static_cast<long>(told.status()));
+        ++failures;
+        break;
+      }
+
+      seen = told.results().getCount();
+      auto stage = told.results().getStage();
+      if (told.results().getEvent() == ::Power::Event::RESUMED) {
+        desktop::base::logInfo("Power: the power button suspended the machine, and it woke.");
+        break;
+      }
+
+      suspending = suspending || (stage == ::Power::Stage::SUSPENDING);
+      if (suspending && (stage == ::Power::Stage::IDLE)) {
+        if (refuses) {
+          desktop::base::logInfo("Power: the power button's suspend was refused, as the "
+                                 "firmware's display does.");
+        } else {
+          desktop::base::logError("Power: the power button's suspend did not sleep.");
+          ++failures;
+        }
+        break;
+      }
+    }
+
+    settled = true;
+    finish();
+  }(power, refuses, settled, failures, finish));
 
   // Parked before the button is pressed. This is not required, since watch answers at once for an
   // event that already happened, but it is the order a caller would use.
-  executor.spawn([](desktop::base::Executor &executor, desktop::rpc::Acpi::Client &firmware,
-                    bool &answered, int &failures) -> desktop::base::Task {
+  executor.spawn([](desktop::rpc::Acpi::Client &firmware, bool &answered, int &failures,
+                    std::function<void()> finish) -> desktop::base::Task {
     auto request = firmware.watchRequest();
     request.setSeen(0);
 
@@ -20827,24 +20898,34 @@ static int watchAcpiPowerButton() {
                              static_cast<unsigned long long>(told.results().getCount()));
     }
 
-    executor.stop();
-  }(executor, firmware, answered, failures));
+    finish();
+  }(firmware, answered, failures, finish));
 
+  // Generous, since the press crosses a process, three threads and an emulator, and the suspend
+  // every device's driver twice.
   executor.spawn([](desktop::base::Executor &executor, desktop::TimerHandle timer, bool &answered,
-                    int &failures) -> desktop::base::Task {
+                    bool &settled, int &failures) -> desktop::base::Task {
+    desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 10000000, 0);
     co_await desktop::base::Awaitable(executor, timer);
     if (!answered) {
       desktop::base::logError("ACPI: no event arrived, so something between the line and the "
                               "interpreter is stuck.");
       ++failures;
       executor.stop();
+      co_return;
     }
-  }(executor, timer, answered, failures));
 
-  // Generous, since the path crosses a process, three threads and an emulator.
-  desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 10000000, 0);
+    desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 60000000, 0);
+    co_await desktop::base::Awaitable(executor, timer);
+    if (!settled) {
+      desktop::base::logError("Power: the power button's suspend did not finish within a minute.");
+      ++failures;
+      executor.stop();
+    }
+  }(executor, timer, answered, settled, failures));
 
   executor.run();
+  powerTransport.stop();
   transport.stop();
   desktop::base::handleClose(timer);
 
@@ -21543,7 +21624,9 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   // After the hot-plug and button tests, which use the harness's fixtures as they were plugged in,
-  // and before the rest, which then run on a machine that has slept.
+  // and before the rest, which then run on a machine that has slept. The button has already
+  // suspended it once; this checks the clocks and a disk across a second, and forces a suspend
+  // where the firmware's display refuses.
   if (auto result = runTest("useSuspend", [] { return useSuspend(testDataRoot); })) {
     return result;
   }

@@ -47,7 +47,8 @@ interface Power {
   enum Event {
     none @0;
 
-    # The power button was pressed. This service takes no action; watchers decide what to do.
+    # The power or sleep button was pressed. This service suspends the machine for either; see
+    # services/power.md.
     powerButton @1;
     sleepButton @2;
 

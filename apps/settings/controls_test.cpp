@@ -1753,14 +1753,12 @@ int tests(const char *output) {
           "volume slider sends percentage changes with shared keyboard steps");
   }
   {
-    // The two power surfaces, which are the same two actions with and without a way out.
+    // The power menu.
     shell::Model model;
     int stopped = 0;
     int restarted = 0;
-    int dismissed = 0;
     model.shutdown = [&] { ++stopped; };
     model.restart = [&] { ++restarted; };
-    model.dismiss = [&] { ++dismissed; };
 
     ui::Tree menu;
     menu.update(model.menuView());
@@ -1770,15 +1768,7 @@ int tests(const char *output) {
     check(click(menu, menu.find("restart")->bounds.x + 2, menu.find("restart")->bounds.y + 2) &&
               (restarted == 1),
           "a menu item does what it says");
-
-    ui::Tree dialog;
-    dialog.update(model.dialogView());
-    dialog.layout(shell::Model::kDialogWidth, shell::Model::kDialogHeight, 8);
-    check(dialog.find("cancel") != nullptr, "the power-button dialog can be refused");
-    check(click(dialog, dialog.find("cancel")->bounds.x + 2, dialog.find("cancel")->bounds.y + 2) &&
-              (dismissed == 1),
-          "and refusing it stops nothing");
-    check((stopped == 0) && (restarted == 1), "nothing was stopped by drawing either of them");
+    check(stopped == 0, "drawing the menu stops nothing");
   }
   {
     ui::Lifetime owner;
