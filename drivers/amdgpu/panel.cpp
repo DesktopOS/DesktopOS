@@ -261,8 +261,9 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
       self.link_.enhancedFraming ? " with enhanced framing" : "", downspread,
       self.link_.edpConfiguration);
   base::logInfo("  Pixel clock %u kHz from the DP DTO (DP reference %u MHz); display clock %u MHz; "
-                "DENTIST_DISPCLK_CNTL %08x.",
-                self.pixelClockKhz_, self.dprefclkMhz_, self.displayClockMhz_, self.dentist_);
+                "DENTIST_DISPCLK_CNTL %08x; source panel mode %08x.",
+                self.pixelClockKhz_, self.dprefclkMhz_, self.displayClockMhz_, self.dentist_,
+                mmio.read(self.link(kDpDphyInternalCtrl)));
   if (((self.link_.rate != 0x06) && (self.link_.rate != 0x0a) && (self.link_.rate != 0x14)) ||
       ((self.link_.lanes != 1) && (self.link_.lanes != 2) && (self.link_.lanes != 4))) {
     why = "firmware's link is not one this driver can train";
@@ -496,14 +497,29 @@ base::Async<bool> Panel::trainOnce() {
   writeDpcd(kDpcdSetPower, kPowerD0, "waking the sink");
   co_await sleep(std::chrono::microseconds(1000));
 
-  // dp_set_panel_mode: eDP's alternate scrambler reset, when the panel can.
+  // dp_set_panel_mode, with the source's half as dce110's setup_panel_mode writes it: eDP's
+  // alternate scrambler reset, when the panel can. amdgpu asks the PSP's display topology
+  // application for the source's half on DCN 1.0; firmware leaves it on at boot, and losing power
+  // clears it. The panel's half follows whatever the source's reads back, since a mismatch
+  // scrambles the video into colored noise.
   if (capabilities_[kEdpConfigurationCap] & kAlternateScramblerReset) {
+    auto was = mmio_.read(link(kDpDphyInternalCtrl));
+    mmio_.write(link(kDpDphyInternalCtrl), kDphyPanelModeEdp);
+    auto source = mmio_.read(link(kDpDphyInternalCtrl));
     uint8_t configuration = 0;
-    if (readDpcd(kDpcdEdpConfigurationSet, std::span(&configuration, 1), "its eDP configuration") &&
-        !(configuration & kAlternateScramblerReset)) {
-      writeDpcd(kDpcdEdpConfigurationSet,
-                static_cast<uint8_t>(configuration | kAlternateScramblerReset),
-                "its eDP panel mode");
+    if (readDpcd(kDpcdEdpConfigurationSet, std::span(&configuration, 1), "its eDP configuration")) {
+      auto wanted = static_cast<uint8_t>((source & kDphyPanelModeEdp)
+                                             ? (configuration | kAlternateScramblerReset)
+                                             : (configuration & ~kAlternateScramblerReset));
+      if (wanted != configuration) {
+        writeDpcd(kDpcdEdpConfigurationSet, wanted, "its eDP panel mode");
+      }
+      if (!assrReported_) {
+        assrReported_ = true;
+        base::logInfo("Alternate scrambler reset: source %08x, %08x after writing it; panel %02x, "
+                      "now %02x.",
+                      was, source, configuration, wanted);
+      }
     }
   }
 
@@ -630,6 +646,7 @@ base::Async<bool> Panel::trainOnce() {
 // perform_link_training_with_retries, without falling back to a slower link: the panel trained at
 // firmware's settings once.
 base::Async<bool> Panel::trainLink() {
+  assrReported_ = false;
   for (unsigned attempt = 1; attempt <= kTrainingAttempts; ++attempt) {
     if (co_await trainOnce()) {
       co_return true;

@@ -456,6 +456,14 @@ channel equalization on TPS2, or TPS3 if the sink has it, each lane's drive set 
 the transmitter table's `SETUP_VSEMPH` as amdgpu does. Up to four attempts, each after
 stopping the PHY.
 
+eDP's alternate scrambler reset has to be on at both ends or neither: a mismatch shows
+as moving colored noise. Firmware turns it on at both at boot, and the source's half
+(`DP_DPHY_INTERNAL_CTRL`) does not survive losing power. amdgpu turns it on for DCN 1.0
+through the PSP's display topology application, which this driver does not load, and
+the video BIOS's transmitter table does not set it. So the driver writes the source's
+half as DCE's `setup_panel_mode` does, reads it back, and sets the panel's
+`EDP_CONFIGURATION_SET` to match what it reads.
+
 The mode is not computed. What the pipe was configured with is recorded before the panel
 goes off and written back, in the order amdgpu's display core first writes each register
 in the laptop's trace ([dcn.h](dcn.h)): the display clocks' gating and dividers, the

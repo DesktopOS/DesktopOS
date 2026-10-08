@@ -55,6 +55,11 @@ inline constexpr uint32_t kDphyScramblerAdvance = 0x00000010;
 inline constexpr uint32_t kDphyScramblerBsCount = 0x0003ff00;
 inline constexpr unsigned kDphyScramblerBsCountShift = 8;
 inline constexpr Register kDpLinkFramingCntl{Block::kDce, 2, 0x2113, "DP0_DP_LINK_FRAMING_CNTL"};
+// The source's panel mode, whose 1 is eDP's alternate scrambler reset. dcn_1_0_offset.h leaves it
+// out, at the offset DCE and DCN 3 give it, since amdgpu enables it on DCN 1.0 through the PSP's
+// display topology application rather than by register.
+inline constexpr Register kDpDphyInternalCtrl{Block::kDce, 2, 0x210f, "DP0_DP_DPHY_INTERNAL_CTRL"};
+inline constexpr uint32_t kDphyPanelModeEdp = 0x00000001;
 inline constexpr uint32_t kDpIdleBsInterval = 0x0003ffff;
 inline constexpr uint32_t kDpVbidDisable = 0x01000000;
 inline constexpr uint32_t kDpVidEnhancedFrameMode = 0x10000000;

@@ -128,6 +128,8 @@ private:
   // From the sink's DPCD: its revision, its eDP revision, capabilities 000h-00Fh.
   std::array<uint8_t, 16> capabilities_{};
   uint8_t edpRevision_ = 0;
+  // Whether this lighting's training has logged the alternate scrambler reset yet.
+  bool assrReported_ = false;
   Link link_;
   // The first timing generator's pixel clock, from the DP DTO firmware programmed.
   uint32_t pixelClockKhz_ = 0;
