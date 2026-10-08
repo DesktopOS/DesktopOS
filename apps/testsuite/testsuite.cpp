@@ -677,6 +677,11 @@ static int discardsPagesetPages() {
 // Volatile memory is memory a program keeps only because keeping it is cheaper than rebuilding it.
 // Offering it counts its pages as available to the system; withdrawing the offer reports whether
 // they are still there. Nothing requests them here, so they are.
+//
+// The cache count is the whole machine's, and also counts every page a pager has supplied: code any
+// process, this one included, faults in while it is sampled moves it. So the offer is made up to
+// three times, and one attempt that sees exactly the offered pages come and go is enough. A page
+// faults in once, while an accounting mistake would show in every attempt.
 static int offersVolatileMemory() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kCachePages = 64;
@@ -694,51 +699,57 @@ static int offersVolatileMemory() {
     return 1;
   }
 
-  desktop::SystemMemoryInfo before = {};
-  if (auto error = desktop::base::systemMemoryInfo(&before);
-      error != desktop::SystemCallError::kSuccess) {
-    debugf("  systemMemoryInfo failed with %ld.\n", static_cast<long>(error));
-    return 1;
-  }
+  constexpr int kAttempts = 3;
+  auto counted = false;
+  for (int attempt = 0; (attempt < kAttempts) && !counted && !failures; ++attempt) {
+    desktop::SystemMemoryInfo before = {};
+    if (auto error = desktop::base::systemMemoryInfo(&before);
+        error != desktop::SystemCallError::kSuccess) {
+      debugf("  systemMemoryInfo failed with %ld.\n", static_cast<long>(error));
+      return 1;
+    }
 
-  long retained = 0;
-  failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
-              desktop::SystemCallError::kSuccess;
-  failures += !retained;
+    long retained = 0;
+    failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+                desktop::SystemCallError::kSuccess;
+    failures += !retained;
 
-  desktop::SystemMemoryInfo during = {};
-  desktop::base::systemMemoryInfo(&during);
-  if (during.cachedPages != before.cachedPages + kCachePages) {
-    debugf("  offering %zu page(s) moved the cache from %llu to %llu.\n", kCachePages,
-           static_cast<unsigned long long>(before.cachedPages),
-           static_cast<unsigned long long>(during.cachedPages));
-    ++failures;
-  }
+    desktop::SystemMemoryInfo during = {};
+    desktop::base::systemMemoryInfo(&during);
 
-  // Withdrawn with nothing having needed it: the pages belong to the program again and still hold
-  // what was written.
-  failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
-              desktop::SystemCallError::kSuccess;
-  if (!retained) {
-    debugf("  a volatile cache was taken while the machine had room to spare.\n");
-    ++failures;
-  }
-
-  auto bytes = reinterpret_cast<const volatile char *>(offeredAt);
-  for (size_t page = 0; page < kCachePages; ++page) {
-    if (bytes[page * kPageSize] != kPattern) {
-      debugf("  offered page %zu came back changed.\n", page);
+    // Withdrawn with nothing having needed it: the pages belong to the program again and still
+    // hold what was written.
+    failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
+                desktop::SystemCallError::kSuccess;
+    if (!retained) {
+      debugf("  a volatile cache was taken while the machine had room to spare.\n");
       ++failures;
-      break;
+    }
+
+    auto bytes = reinterpret_cast<const volatile char *>(offeredAt);
+    for (size_t page = 0; page < kCachePages; ++page) {
+      if (bytes[page * kPageSize] != kPattern) {
+        debugf("  offered page %zu came back changed.\n", page);
+        ++failures;
+        break;
+      }
+    }
+
+    desktop::SystemMemoryInfo after = {};
+    desktop::base::systemMemoryInfo(&after);
+    counted = (during.cachedPages == before.cachedPages + kCachePages) &&
+              (after.cachedPages == before.cachedPages);
+    if (!counted) {
+      debugf("  attempt %d: the cache went from %llu to %llu with %zu page(s) offered, then to "
+             "%llu.\n",
+             attempt + 1, static_cast<unsigned long long>(before.cachedPages),
+             static_cast<unsigned long long>(during.cachedPages), kCachePages,
+             static_cast<unsigned long long>(after.cachedPages));
     }
   }
 
-  desktop::SystemMemoryInfo after = {};
-  desktop::base::systemMemoryInfo(&after);
-  if (after.cachedPages != before.cachedPages) {
-    debugf("  taking the offer back left the cache at %llu against %llu.\n",
-           static_cast<unsigned long long>(after.cachedPages),
-           static_cast<unsigned long long>(before.cachedPages));
+  if (!counted) {
+    debugf("  no attempt counted the offered pages exactly.\n");
     ++failures;
   }
 
