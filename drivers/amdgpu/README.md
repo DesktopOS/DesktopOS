@@ -473,6 +473,16 @@ effects (enables, locks, blanks, the surface and its address, interrupts) are no
 record; the sequence writes them. The record is the firmware's mode as the driver shows
 it, which is the only mode the driver has.
 
+The trace is of a fast boot, in which amdgpu leaves alone what firmware set, so a register
+firmware sets and amdgpu never rewrites is missing from it. A suspend that kept power
+cannot show the gap; losing power does. After a suspend to RAM on the laptop, 426 of the
+pipe's registers (the timing generator, output formatting, pixel pipeline, hub, fetch and
+encoder, less HDMI, audio and status) were compared with their values before it: the
+scaler's ratios, filter positions, 2-tap control and blank sizes had reset, which showed as
+a flat gray screen, and are now recorded after the line buffer's. Otherwise only status, the
+watermark change request, clock gating overrides the sequence sets, the unused secondary
+surface's high address and the TMDS clock pattern differed.
+
 ### Waking the engines
 
 First, as `amdgpu_device_resume` posts the chip before any engine, the video BIOS's
