@@ -8,12 +8,15 @@ program_sources += {
   # Two programs over one bus, for the reason the USB pair below are two: the controller is what
   # publishes a port and the ATA command set is what makes what is on one a disk, and those are
   # different device classes to the Device Manager.
-  'Ahci': files('ahci/ahci.cpp'),
+  #
+  # block/buffers.cpp is the memory a driver lends its callers to transfer through; see
+  # drivers/block.capnp. AtaDisk lends what Ahci allocates, so only the controller maps them.
+  'Ahci': files('ahci/ahci.cpp', 'block/buffers.cpp'),
   'AtaDisk': files('ahci/atadisk.cpp'),
-  'Nvme': files('nvme/nvme.cpp'),
+  'Nvme': files('nvme/nvme.cpp', 'block/buffers.cpp'),
   'PciBus': files('pcibus/pcibus.cpp') + device_table_source,
   'Xhci': files('xhci/xhci.cpp', 'xhci/ring.cpp'),
-  'UsbStorage': files('usbstorage/usbstorage.cpp'),
+  'UsbStorage': files('usbstorage/usbstorage.cpp', 'block/buffers.cpp'),
   # Two programs over one report parser, as with the two virtio input drivers: keyboards and
   # pointers are the same interface class on the same bus, so which takes an interface is decided by
   # what the device says it reports, not by its identifiers.
@@ -30,7 +33,7 @@ program_sources += {
   'Hda': files('hda/hda.cpp'),
   'VirtioSound': files('virtiosound/virtiosound.cpp'),
   'VirtioEntropy': files('virtioentropy/virtioentropy.cpp'),
-  'VirtioBlock': files('virtioblock/virtioblock.cpp'),
+  'VirtioBlock': files('virtioblock/virtioblock.cpp', 'block/buffers.cpp'),
   # The ethernet class half, shared by every ethernet driver: connections, frame path ownership
   # and the pool. See drivers/ethernet.md.
   'VirtioNet': files('virtionet/virtionet.cpp', 'ethernet/device.cpp'),
@@ -168,7 +171,7 @@ endif
 # The RAM disk driver, on the one machine whose boot loader places disks in memory. See
 # kernel/boot.md.
 if arch == 'x86_64'
-  program_sources += {'RamDisk': files('ramdisk/ramdisk.cpp')}
+  program_sources += {'RamDisk': files('ramdisk/ramdisk.cpp', 'block/buffers.cpp')}
   program_schemas += {'RamDisk': ['device', 'block', 'service_registry', 'logger']}
   service_programs += ['RamDisk']
   package_manifests += files('ramdisk/ramdisk.json')

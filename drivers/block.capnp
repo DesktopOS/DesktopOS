@@ -18,14 +18,32 @@ enum Medium {
 interface Block {
   info @0 () -> (blockSize :UInt32, blockCount :UInt64, readOnly :Bool, medium :Medium);
 
-  # Bulk I/O transfers a pageset handle plus an offset. The returned count may be
-  # short; retry the remainder as needed. Handles move with each request, so retain
-  # a duplicate if the buffer is needed afterward. Registered buffers are unsupported.
-  read @1 (block :UInt64, count :UInt32, buffer :UInt32 $Rpc.handle(pageset), offset :UInt64)
-        -> (transferred :UInt32);
+  # Memory to transfer through, which the driver creates and maps once. `buffer` names it in read
+  # and write on this connection only, until released or the connection ends; `pages` is the
+  # caller's mapping of it, and `size` is what was asked for rounded up to whole pages.
+  #
+  # The driver creates it rather than taking the caller's so that its copies cannot block or fault.
+  # A caller's own pageset could be one its pager never fills, or one the caller revokes, since
+  # whoever creates a pageset holds kRevoke; either would stop the driver mid-copy. `pages` carries
+  # every right but kRevoke and kExecute. What the caller can still do with kAlloc and kWrite
+  # (discard, offer as volatile, supply its pages to a pager) leaves only zeroes behind, in its own
+  # data.
+  #
+  # A connection holds at most 16 buffers, 4 MB in all, each at most 1 MB: kOutOfBounds past
+  # those, and kInvalid for zero bytes. See drivers/block/buffers.h.
+  allocate @4 (size :UInt64) -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
 
-  write @2 (block :UInt64, count :UInt32, buffer :UInt32 $Rpc.handle(pageset), offset :UInt64)
-        -> (transferred :UInt32);
+  # kNotFound for a buffer this connection does not hold. A transfer already using it finishes
+  # first; the caller's mapping stays valid, but the memory is no longer the driver's to use.
+  release @5 (buffer :UInt32) -> ();
+
+  # Bulk I/O between `count` blocks at `block` and an allocated buffer, starting `offset` bytes
+  # into it. The returned count may be short; retry the remainder as needed. kNotFound names no
+  # buffer this connection holds, and kOutOfBounds a range past the end of the buffer or the
+  # device.
+  read @1 (block :UInt64, count :UInt32, buffer :UInt32, offset :UInt64) -> (transferred :UInt32);
+
+  write @2 (block :UInt64, count :UInt32, buffer :UInt32, offset :UInt64) -> (transferred :UInt32);
 
   # Flushes prior writes to durable storage for the whole underlying device, including when
   # called through a partition. Filesystem commit ordering depends on this barrier.

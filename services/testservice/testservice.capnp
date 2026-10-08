@@ -54,4 +54,8 @@ interface TestService {
   # Moves the real-time clock by `seconds` with clockSet, for checking that the network service
   # sets it back from a time server.
   shiftClock @6 (seconds :Int64) -> (status :Int64);
+
+  # A handle in a request, for the send-ownership checks in apps/testsuite/rpc.cpp, which never
+  # send it to this service: they answer it themselves or not at all.
+  keep @7 (pages :UInt32 $Rpc.handle(pageset)) -> ();
 }

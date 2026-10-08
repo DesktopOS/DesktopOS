@@ -314,6 +314,29 @@ protocols that accept scattered backing, such as virtio-gpu. Ordinary caller
 pagesets are not pinned DMA buffers. Block transfers copy through driver-owned DMA
 memory and can return partial transfers according to buffer capacity.
 
+## Block buffers
+
+A Block transfer names a buffer the driver lent the caller, by an id that means
+something on that connection only, never a pageset the caller supplies.
+`Block.allocate` creates the buffer, maps it in the driver once, and returns the
+caller's handle to it without `kRevoke`; `release`, or the connection ending,
+returns it. See [block.capnp](block.capnp) for the contract and limits, and
+[block/buffers.h](block/buffers.h) for the table every Block driver keeps per
+connection.
+
+The driver creates the memory because it copies to and from it, on the one
+executor thread that serves every caller and sometimes under the device's command
+lock. A caller's own pageset could stall that copy indefinitely (a pager-backed
+pageset whose pager never answers) or end the driver (one the caller revokes, since
+its creator holds `kRevoke`), and a driver receiving a handle cannot ask which it
+has. A lent buffer also saves each transfer a handle duplicate and a map and unmap.
+
+The Volumes service opens a disk connection of its own for each partition channel,
+so a partition's holder holds that connection's buffers alone and closing the
+channel returns them. AtaDisk lends what Ahci allocates through
+[AtaPort](ata.capnp), applying Block's limits per caller itself, since only the
+controller copies.
+
 Physical addresses are currently bus addresses. Adding an IOMMU/SMMU requires a
 per-device mapping and lifetime API; the current physical-address interface is not
 sufficient for isolation.
@@ -504,8 +527,10 @@ assembles, pointing its engine at its own DMA memory and returning the task file
 registers. The command is structured rather than raw frame bytes, so a driver cannot
 set the frame type, port multiplier port or C bit, none of which are its to choose.
 
-AtaDisk passes the caller's pageset straight to Ahci rather than copying through its
-own buffer; only its IDENTIFY buffer is allocated by it. It uses 48-bit commands where
+AtaDisk does not copy: the buffers its callers transfer through are Ahci's, lent on
+(see [Block buffers](#block-buffers)), and a command names one. Ahci copies between
+it and the port's DMA buffer under the port's lock, which is why the memory must be
+the controller's own. It uses 48-bit commands where
 the device has them enabled and 28-bit ones otherwise, reads capacity and logical
 sector size from IDENTIFY, and flushes with FLUSH CACHE EXT or FLUSH CACHE. A device
 with a write cache but neither command is the one case where `Block.flush` returns
@@ -568,7 +593,8 @@ or MSI. A namespace formatted with metadata, or with blocks outside 512 bytes to
 4 KB, is declined.
 
 The Device Manager's 1 MB pool holds the queues and eight 64 KB transfer slots,
-each with its own PRP list. A transfer copies through a slot as VirtioBlock's does,
+each with its own PRP list. A transfer copies between a slot and the caller's lent
+buffer as VirtioBlock's does,
 limited to the slot and to the controller's MDTS. Up to eight are outstanding, and
 a transfer arriving when all are busy waits for one. `Block.flush` sends Flush when
 the controller reports a volatile write cache, and succeeds at once when it has

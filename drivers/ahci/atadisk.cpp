@@ -5,6 +5,8 @@
  *   ATA disk driver
  *   Desktop Drivers
  **********************************************************/
+#include "../block/buffers.h"
+
 #include <algorithm>
 #include <ata.capnp.h>
 #include <ata.rpc.h>
@@ -261,14 +263,121 @@ base::Async<bool> prepare(BoundDevice &device, bool announce) {
   co_return device.prepared;
 }
 
+// Returns buffers to the controller once the caller they were lent to has gone. Takes the ids by
+// value, since the caller's service may be destroyed before this finishes.
+base::Task releaseLent(BoundDevice &device, std::vector<uint32_t> ids) {
+  for (auto id : ids) {
+    if (!device.online) {
+      co_return;
+    }
+
+    auto request = device.port->releaseRequest();
+    request.setBuffer(id);
+    (void)co_await request.send();
+  }
+}
+
 // The service a caller gets when it opens the disk.
 //
 // No serialization or buffer of its own. A command occupies the port's task file registers until
-// the device releases them, so the controller already admits one at a time, and the caller's
-// pageset is passed straight to it without copying here.
+// the device releases them, so the controller already admits one at a time. The caller's buffers
+// are the controller's, lent on, so a transfer names one and nothing is copied here.
 class BlockService : public rpc::Block::Service {
 public:
   explicit BlockService(BoundDevice &device) : device_(device) {}
+
+  // Allocated by the controller, which maps it, and lent on to the caller. Block's limits are
+  // applied here, since the controller's connection is shared by every caller of this disk. A
+  // buffer is counted from when it is asked for, so allocations awaiting the controller at once
+  // cannot together pass the limits.
+  base::rpc::Handled allocate(AllocateContext context) override {
+    auto size = context.params().getSize();
+    if (!size) {
+      context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    if (size > block::kLargestBuffer) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    auto rounded = alignUp(size, kPageSize);
+    if ((counted_ >= block::kMostBuffers) || (rounded > block::kMostBytes - bytes_)) {
+      context.fail(SystemCallError::kOutOfBounds);
+      co_return;
+    }
+
+    if (!device_.online) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    ++counted_;
+    bytes_ += rounded;
+
+    auto request = device_.port->allocateRequest();
+    request.setSize(size);
+    auto response = co_await request.send();
+    if (!response.ok() || ended_) {
+      --counted_;
+      bytes_ -= rounded;
+      if (response.ok()) {
+        executor().spawn(releaseLent(device_, {response.results().getBuffer()}));
+      }
+      context.fail(!device_.online || ended_ ? SystemCallError::kCanceled : response.status());
+      co_return;
+    }
+
+    auto id = response.results().getBuffer();
+    lent_.push_back({id, rounded});
+    context.results().setBuffer(id);
+    context.results().setSize(response.results().getSize());
+    context.handles.pages = response.handles.pages.take();
+    context.reply();
+    co_return;
+  }
+
+  // Forgotten here first, so no transfer of this caller's can name it once this begins.
+  base::rpc::Handled release(ReleaseContext context) override {
+    auto id = context.params().getBuffer();
+    auto found =
+        std::find_if(lent_.begin(), lent_.end(), [id](const Lent &lent) { return lent.id == id; });
+    if (found == lent_.end()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    --counted_;
+    bytes_ -= found->size;
+    lent_.erase(found);
+
+    if (!device_.online) {
+      context.reply();
+      co_return;
+    }
+
+    auto request = device_.port->releaseRequest();
+    request.setBuffer(id);
+    (void)co_await request.send();
+    context.reply();
+    co_return;
+  }
+
+  // The caller went: its buffers go back to the controller.
+  static void ended(void *state) {
+    auto &service = *static_cast<BlockService *>(state);
+    service.ended_ = true;
+
+    std::vector<uint32_t> ids;
+    for (const auto &lent : service.lent_) {
+      ids.push_back(lent.id);
+    }
+    service.lent_.clear();
+    if (!ids.empty()) {
+      service.executor().spawn(releaseLent(service.device_, std::move(ids)));
+    }
+  }
 
   base::rpc::Handled info(InfoContext context) override {
     if (!device_.online) {
@@ -341,13 +450,17 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
+    auto buffer = context.params().getBuffer();
 
-    // Owned however this ends, since the handle arrived with the message. Released below only when
-    // passed to the controller.
-    base::Pageset buffer = context.paramHandles.buffer.take();
-
-    if (!count || !buffer.valid()) {
+    if (!count) {
       context.fail(SystemCallError::kInvalid);
+      co_return;
+    }
+
+    // The controller checks the range against the buffer; whose buffer it is, only this knows.
+    if (std::none_of(lent_.begin(), lent_.end(),
+                     [buffer](const Lent &lent) { return lent.id == buffer; })) {
+      context.fail(SystemCallError::kNotFound);
       co_return;
     }
 
@@ -396,7 +509,7 @@ private:
     request.setOffset(offset);
     request.setWriting(writing);
     request.setTimeoutMilliseconds(beginCommand(device_));
-    request.handles.buffer = std::move(buffer);
+    request.setBuffer(buffer);
 
     auto response = co_await request.send();
     endCommand(device_);
@@ -416,7 +529,21 @@ private:
     co_return;
   }
 
+  struct Lent {
+    uint32_t id;
+    uint64_t size;
+  };
+
+  base::Executor &executor() const { return *device_.executor; }
+
   BoundDevice &device_;
+
+  // The controller's buffers this caller holds, and what they count against Block's limits,
+  // including allocations still awaiting the controller.
+  std::vector<Lent> lent_;
+  size_t counted_ = 0;
+  uint64_t bytes_ = 0;
+  bool ended_ = false;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
@@ -447,6 +574,7 @@ public:
     auto caller = std::make_unique<Caller>(device_);
     caller->server = std::make_unique<rpc::Block::Server>(
         executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -572,34 +700,50 @@ public:
 private:
   // Identifies the device and reads everything this driver needs from the response.
   base::Async<bool> identify(BoundDevice &device) {
-    auto extent = alignUp(kIdentifyLength, kPageSize);
-
-    base::Pageset pages;
-    base::Vmar mapping;
-    const uint8_t *identify = nullptr;
-
-    try {
-      pages = base::PagesetRef::create(extent);
-      pages.alloc(0, extent);
-      mapping = base::Vmar::reserve(kCurrentAddressSpace, extent);
-      identify = reinterpret_cast<const uint8_t *>(
-          mapping.map(pages, extent, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
-                      mapping.start()));
-    } catch (const std::exception &thrown) {
-      base::logError("Could not allocate an IDENTIFY buffer for %s: %s.", device.name.c_str(),
-                     thrown.what());
+    // Read through a buffer the controller lends, as a caller's transfers are, and copied out so it
+    // can be returned before the answer is examined.
+    auto allocation = device.port->allocateRequest();
+    allocation.setSize(kIdentifyLength);
+    auto allocated = co_await allocation.send();
+    if (!allocated.ok()) {
+      base::logError("Could not allocate an IDENTIFY buffer for %s: %ld.", device.name.c_str(),
+                     static_cast<long>(allocated.status()));
       co_return false;
     }
+
+    auto buffer = allocated.results().getBuffer();
+    auto extent = static_cast<size_t>(allocated.results().getSize());
+    base::Pageset pages = allocated.handles.pages.take();
 
     auto request = device.port->commandRequest();
     request.setCommand(kCommandIdentify);
     request.setLength(kIdentifyLength);
-
-    request.handles.buffer = pages.duplicate(PagesetRights::kAll);
+    request.setBuffer(buffer);
 
     auto response = co_await request.send();
 
-    if (!response.ok() || (response.results().getTransferred() < kIdentifyLength)) {
+    uint8_t identify[kIdentifyLength] = {};
+    auto read = response.ok() && (response.results().getTransferred() >= kIdentifyLength);
+    if (read) {
+      try {
+        auto mapping = base::Vmar::reserve(kCurrentAddressSpace, extent);
+        memcpy(identify,
+               reinterpret_cast<const void *>(mapping.map(pages, extent, MemoryPermissions::kRead,
+                                                          MemoryCache::kWriteBack, 0,
+                                                          mapping.start())),
+               kIdentifyLength);
+      } catch (const std::exception &thrown) {
+        base::logError("Could not map %s's IDENTIFY buffer: %s.", device.name.c_str(),
+                       thrown.what());
+        read = false;
+      }
+    }
+
+    auto release = device.port->releaseRequest();
+    release.setBuffer(buffer);
+    (void)co_await release.send();
+
+    if (!read) {
       base::logWarning("Declining %s: IDENTIFY failed (%ld).", device.name.c_str(),
                        static_cast<long>(response.status()));
       co_return false;

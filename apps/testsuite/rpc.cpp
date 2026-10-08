@@ -12,8 +12,6 @@
 #include <base/rpc/client.h>
 #include <base/rpc/message.h>
 #include <base/rpc/server.h>
-#include <block.capnp.h>
-#include <block.rpc.h>
 #include <capnp/message.h>
 #include <memory>
 #include <optional>
@@ -41,8 +39,8 @@ void failedWrite(Checks &checks, FailedWrite failure) {
   base::Executor executor;
   auto pair = base::Channel::create();
   auto original = base::Pageset::create(0x1000);
-  base::rpc::Client transport(executor, std::move(pair.first), rpc::Block::kInterfaceId);
-  rpc::Block::Client block(transport);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client service(transport);
   transport.start();
 
   auto expected = SystemCallError::kAccess;
@@ -64,13 +62,12 @@ void failedWrite(Checks &checks, FailedWrite failure) {
     if (failure == FailedWrite::kNoTransfer) {
       rights = rights & ~PagesetRights::kTransfer;
     }
-    auto request = block.readRequest();
-    request.setCount(1);
-    request.handles.buffer = original.duplicate(rights);
-    supplied = request.handles.buffer.handle();
+    auto request = service.keepRequest();
+    request.handles.pages = original.duplicate(rights);
+    supplied = request.handles.pages.handle();
     auto sending = request.send();
     checks.check(!sending.sent(), "a failed write reported handles consumed");
-    checks.check(request.handles.buffer.handle() == supplied,
+    checks.check(request.handles.pages.handle() == supplied,
                  "a failed write released the request's handle");
     checks.check(sending.await_ready(), "a failed write waited for a reply");
     auto response = sending.await_resume();
@@ -92,7 +89,7 @@ void oversizedWrite(Checks &checks) {
   base::Executor executor;
   auto pair = base::Channel::create();
   auto original = base::Pageset::create(0x1000);
-  base::rpc::Client transport(executor, std::move(pair.first), rpc::Block::kInterfaceId);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
   transport.start();
 
   PagesetHandle supplied;
@@ -123,23 +120,22 @@ void writtenCall(Checks &checks, bool canceled) {
   base::Executor executor;
   auto pair = base::Channel::create();
   auto original = base::Pageset::create(0x1000);
-  base::rpc::Client transport(executor, std::move(pair.first), rpc::Block::kInterfaceId);
-  rpc::Block::Client block(transport);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client service(transport);
   transport.start();
 
-  auto request = block.readRequest();
-  request.setCount(1);
-  request.handles.buffer = original.duplicate(PagesetRights::kAll);
-  auto supplied = request.handles.buffer.handle();
+  auto request = service.keepRequest();
+  request.handles.pages = original.duplicate(PagesetRights::kAll);
+  auto supplied = request.handles.pages.handle();
   auto sending = request.send();
-  checks.check(sending.sent() && !request.handles.buffer.valid(),
+  checks.check(sending.sent() && !request.handles.pages.valid(),
                "a successful write left the handle owned by the request");
   checks.check(base::handleClose(supplied) == SystemCallError::kBadFile,
                "a successful write left the source handle installed");
 
   base::rpc::Message incoming;
   if (incoming.receive(pair.second.handle()) == SystemCallError::kSuccess &&
-      incoming.validate(rpc::Block::kInterfaceId) == base::rpc::HeaderError::kValid) {
+      incoming.validate(rpc::TestService::kInterfaceId) == base::rpc::HeaderError::kValid) {
     checks.check(incoming.handleCount() == 1, "the receiver did not obtain the buffer");
     if (incoming.handleCount() == 1) {
       auto received = PagesetHandle(static_cast<uint64_t>(incoming.handles()[0].handle));
@@ -166,7 +162,7 @@ void writtenCall(Checks &checks, bool canceled) {
   auto response = sending.await_resume();
   auto expected = canceled ? SystemCallError::kCanceled : SystemCallError::kOutOfBounds;
   checks.check(response.status() == expected, "the written call returned the wrong failure");
-  checks.check(sending.sent() && !request.handles.buffer.valid(),
+  checks.check(sending.sent() && !request.handles.pages.valid(),
                "a reply failure changed handle ownership");
   checks.check(base::pagesetAlloc(original.handle(), 0, 0x1000) == SystemCallError::kSuccess,
                "reply failure invalidated the original buffer");

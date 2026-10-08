@@ -10488,8 +10488,47 @@ static desktop::base::Task deviceRegistryCaller(desktop::base::Executor &executo
   co_return;
 }
 
+// A buffer a Block connection lent, mapped here. Transfers name it by `id`, on that connection
+// only. See drivers/block.capnp.
+struct LentBuffer {
+  uint32_t id = 0;
+  desktop::base::Pageset pages;
+  desktop::base::Vmar vmar;
+  unsigned char *bytes = nullptr;
+};
+
+// Borrows `size` bytes from `block` into `into`. False if it would not lend them.
+static desktop::base::Async<bool> borrowBuffer(desktop::rpc::Block::Client &block, uint64_t size,
+                                               LentBuffer &into) {
+  auto request = block.allocateRequest();
+  request.setSize(size);
+  auto lent = co_await request.send();
+  if (!lent.ok() || (lent.results().getSize() < size)) {
+    debugf("  borrowing %llu bytes failed with %ld.\n", static_cast<unsigned long long>(size),
+           static_cast<long>(lent.status()));
+    co_return false;
+  }
+
+  into.id = lent.results().getBuffer();
+  into.pages = lent.handles.pages.take();
+  into.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
+  into.bytes = reinterpret_cast<unsigned char *>(
+      into.vmar.map(into.pages, size, desktop::MemoryPermissions::kReadWrite,
+                    desktop::MemoryCache::kWriteBack, 0, into.vmar.start()));
+  co_return true;
+}
+
+// Reads `count` blocks at `at` into the start of a borrowed buffer, all of them or false.
 static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block, uint64_t at,
-                                             uint32_t count, const desktop::base::PagesetRef &into);
+                                             uint32_t count, const LentBuffer &into) {
+  auto request = block.readRequest();
+  request.setBlock(at);
+  request.setCount(count);
+  request.setBuffer(into.id);
+  request.setOffset(0);
+  auto answer = co_await request.send();
+  co_return answer.ok() && (answer.results().getTransferred() == count);
+}
 
 // Asks every device to prepare for the machine stopping, then reads the first block of every disk
 // straight from its driver, past any cache. A prepared device must go on serving, since services
@@ -10535,10 +10574,9 @@ static desktop::base::Task preparedDevicesCaller(desktop::base::Executor &execut
     blockTransport.start();
 
     auto described = co_await disk.infoRequest().send();
-    auto buffer = desktop::base::PagesetRef::create(0x1000);
-    buffer.alloc(0, 0x1000);
+    LentBuffer buffer;
     if (!described.ok() || (described.results().getBlockSize() > 0x1000) ||
-        !co_await readBlocks(disk, 0, 1, buffer)) {
+        !co_await borrowBuffer(disk, 0x1000, buffer) || !co_await readBlocks(disk, 0, 1, buffer)) {
       debugf("  reading %s after preparing it failed.\n", name.cStr());
       ++failures;
     }
@@ -13425,13 +13463,14 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
          static_cast<unsigned long long>(blocks), described.results().getBlockSize());
 
   constexpr size_t kBufferSize = 0x1000;
-  auto buffer = desktop::base::PagesetRef::create(kBufferSize);
-  buffer.alloc(0, kBufferSize);
-
-  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBufferSize);
-  auto mapped = reinterpret_cast<const unsigned char *>(
-      vmar.map(buffer, kBufferSize, desktop::MemoryPermissions::kReadWrite,
-               desktop::MemoryCache::kWriteBack, 0, vmar.start()));
+  LentBuffer buffer;
+  if (!co_await borrowBuffer(volume, kBufferSize, buffer)) {
+    ++failures;
+    transport.close();
+    executor.stop();
+    co_return;
+  }
+  const unsigned char *mapped = buffer.bytes;
 
   // Block zero of a volume is the volume's first block, not the disk's. It holds whichever format
   // the build put on the volume: the FAT boot sector mtools wrote for tools/mkfatimage.py, or the
@@ -13444,8 +13483,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   auto request = volume.readRequest();
   request.setBlock(0);
   request.setCount(1);
+  request.setBuffer(buffer.id);
   request.setOffset(0);
-  request.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
 
   auto answer = co_await request.send();
   if (!answer.ok() || (answer.results().getTransferred() != 1)) {
@@ -13472,8 +13511,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   auto refused = volume.readRequest();
   refused.setBlock(blocks);
   refused.setCount(1);
+  refused.setBuffer(buffer.id);
   refused.setOffset(0);
-  refused.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
 
   auto declined = co_await refused.send();
   debugf("  reading one block past the end of %s said %ld.\n", names[0].cStr(),
@@ -13481,6 +13520,107 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   if (declined.ok()) {
     debugf("  a volume must not answer for a block outside itself.\n");
     ++failures;
+  }
+
+  // The lent buffers. A transfer names one by id and must stay inside it, the lent handle cannot
+  // take the pages back from the driver, and a connection's limits hold.
+  auto refusedWith = [&](desktop::SystemCallError said, desktop::SystemCallError wanted,
+                         const char *what) {
+    if (said != wanted) {
+      debugf("  %s said %ld, wanted %ld.\n", what, static_cast<long>(said),
+             static_cast<long>(wanted));
+      ++failures;
+    }
+  };
+
+  auto unknown = volume.readRequest();
+  unknown.setCount(1);
+  unknown.setBuffer(buffer.id + 1000);
+  refusedWith((co_await unknown.send()).status(), desktop::SystemCallError::kNotFound,
+              "reading into a buffer never lent");
+
+  auto past = volume.readRequest();
+  past.setCount(1);
+  past.setBuffer(buffer.id);
+  past.setOffset(kBufferSize - 256);
+  refusedWith((co_await past.send()).status(), desktop::SystemCallError::kOutOfBounds,
+              "reading past the end of a lent buffer");
+
+  if (desktop::base::pagesetRevoke(buffer.pages.handle()) != desktop::SystemCallError::kAccess) {
+    debugf("  a lent buffer's handle could revoke the driver's pages.\n");
+    ++failures;
+  }
+
+  auto empty = volume.allocateRequest();
+  empty.setSize(0);
+  refusedWith((co_await empty.send()).status(), desktop::SystemCallError::kInvalid,
+              "lending zero bytes");
+
+  auto huge = volume.allocateRequest();
+  huge.setSize(uint64_t{2} << 20);
+  refusedWith((co_await huge.send()).status(), desktop::SystemCallError::kOutOfBounds,
+              "lending more than a buffer may hold");
+
+  auto forgotten = volume.releaseRequest();
+  forgotten.setBuffer(buffer.id + 1000);
+  refusedWith((co_await forgotten.send()).status(), desktop::SystemCallError::kNotFound,
+              "releasing a buffer never lent");
+
+  // As many more as the connection may hold, then one past that. Released again after, which also
+  // checks that each one released is forgotten.
+  std::vector<uint32_t> borrowed;
+  for (;;) {
+    auto more = volume.allocateRequest();
+    more.setSize(kBufferSize);
+    auto lent = co_await more.send();
+    if (!lent.ok()) {
+      if (lent.status() != desktop::SystemCallError::kOutOfBounds) {
+        debugf("  lending past a connection's limit said %ld.\n", static_cast<long>(lent.status()));
+        ++failures;
+      }
+      break;
+    }
+    borrowed.push_back(lent.results().getBuffer());
+    if (borrowed.size() > 64) {
+      debugf("  a connection was lent more than 64 buffers.\n");
+      ++failures;
+      break;
+    }
+  }
+  for (auto id : borrowed) {
+    auto release = volume.releaseRequest();
+    release.setBuffer(id);
+    auto released = co_await release.send();
+    auto again = volume.releaseRequest();
+    again.setBuffer(id);
+    auto twice = co_await again.send();
+    if (!released.ok() || (twice.status() != desktop::SystemCallError::kNotFound)) {
+      debugf("  releasing buffer %u said %ld, and again %ld.\n", id,
+             static_cast<long>(released.status()), static_cast<long>(twice.status()));
+      ++failures;
+    }
+  }
+
+  // Ids are one connection's: another channel to the same volume cannot name this one's buffer.
+  auto otherRequest = volumes.openRequest();
+  otherRequest.setName(names[0]);
+  auto other = co_await otherRequest.send();
+  if (!other.ok()) {
+    debugf("  opening %s a second time failed with %ld.\n", names[0].cStr(),
+           static_cast<long>(other.status()));
+    ++failures;
+  } else {
+    desktop::base::rpc::Client otherTransport(executor, other.handles.volume.take(),
+                                              desktop::rpc::Block::kInterfaceId);
+    desktop::rpc::Block::Client otherVolume(otherTransport);
+    otherTransport.start();
+
+    auto borrowedElsewhere = otherVolume.readRequest();
+    borrowedElsewhere.setCount(1);
+    borrowedElsewhere.setBuffer(buffer.id);
+    refusedWith((co_await borrowedElsewhere.send()).status(), desktop::SystemCallError::kNotFound,
+                "reading into another channel's buffer");
+    otherTransport.close();
   }
 
   // Several reads at once, as a file system doing demand paging issues them.
@@ -13492,13 +13632,14 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   constexpr size_t kOverlapPage = 0x1000;
   constexpr size_t kOverlapSize = kAtOnce * kOverlapPage;
 
-  auto overlapping = desktop::base::PagesetRef::create(kOverlapSize);
-  overlapping.alloc(0, kOverlapSize);
-
-  auto overlapVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kOverlapSize);
-  auto landed = reinterpret_cast<const unsigned char *>(
-      overlapVmar.map(overlapping, kOverlapSize, desktop::MemoryPermissions::kReadWrite,
-                      desktop::MemoryCache::kWriteBack, 0, overlapVmar.start()));
+  LentBuffer overlapping;
+  if (!co_await borrowBuffer(volume, kOverlapSize, overlapping)) {
+    ++failures;
+    transport.close();
+    executor.stop();
+    co_return;
+  }
+  const unsigned char *landed = overlapping.bytes;
 
   std::vector<desktop::rpc::Block::ReadSend> sent;
   sent.reserve(kAtOnce);
@@ -13507,8 +13648,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
     auto concurrent = volume.readRequest();
     concurrent.setBlock(0);
     concurrent.setCount(1);
+    concurrent.setBuffer(overlapping.id);
     concurrent.setOffset(uint64_t{index} * kOverlapPage);
-    concurrent.handles.buffer = overlapping.duplicate(desktop::PagesetRights::kAll);
 
     // Sent here and awaited below, so every read is outstanding by the end of this loop.
     sent.push_back(concurrent.send());
@@ -14303,18 +14444,6 @@ struct VolumeHead {
 };
 
 // Reads a run of a volume's blocks into a buffer the caller owns.
-static desktop::base::Async<bool> readBlocks(desktop::rpc::Block::Client &block, uint64_t at,
-                                             uint32_t count,
-                                             const desktop::base::PagesetRef &into) {
-  auto request = block.readRequest();
-  request.setBlock(at);
-  request.setCount(count);
-  request.setOffset(0);
-  request.handles.buffer = into.duplicate(desktop::PagesetRights::kAll);
-  auto answer = co_await request.send();
-  co_return answer.ok() && (answer.results().getTransferred() == count);
-}
-
 // Reads a volume's label and generation from its first blocks.
 //
 // Block zero is the superblock and never changes; the four after it are the checkpoint slots, used
@@ -14326,12 +14455,11 @@ static desktop::base::Async<VolumeHead> readVolumeHead(desktop::rpc::Block::Clie
   constexpr unsigned kSlots = 4;
   VolumeHead described;
 
-  auto buffer = desktop::base::Pageset::create(kBlock);
-  buffer.alloc(0, kBlock);
-
-  auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kBlock);
-  auto at = reinterpret_cast<const unsigned char *>(
-      vmar.map(buffer, kBlock, desktop::MemoryPermissions::kRead));
+  LentBuffer buffer;
+  if (!co_await borrowBuffer(block, kBlock, buffer)) {
+    co_return described;
+  }
+  const unsigned char *at = buffer.bytes;
 
   // Eight device blocks per format block.
   if (!co_await readBlocks(block, 0, kBlock / 512, buffer)) {
@@ -19908,23 +20036,23 @@ static desktop::base::Task volumeClaimCaller(desktop::base::Executor &executor,
 
     // The holder can read and write: block 0 back to itself, then a flush.
     constexpr size_t kSize = 0x1000;
-    auto buffer = desktop::base::PagesetRef::create(kSize);
-    buffer.alloc(0, kSize);
+    LentBuffer buffer;
+    auto lent = co_await borrowBuffer(block, kSize, buffer);
     auto read = block.readRequest();
     read.setBlock(0);
     read.setCount(1);
+    read.setBuffer(buffer.id);
     read.setOffset(0);
-    read.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
     auto readAnswer = co_await read.send();
 
     auto write = block.writeRequest();
     write.setBlock(0);
     write.setCount(1);
+    write.setBuffer(buffer.id);
     write.setOffset(0);
-    write.handles.buffer = buffer.duplicate(desktop::PagesetRights::kAll);
     auto writeAnswer = co_await write.send();
     auto flushAnswer = co_await block.flushRequest().send();
-    if (!readAnswer.ok() || !writeAnswer.ok() || !flushAnswer.ok()) {
+    if (!lent || !readAnswer.ok() || !writeAnswer.ok() || !flushAnswer.ok()) {
       debugf("  the claim's own channel failed: read %ld, write %ld, flush %ld.\n",
              static_cast<long>(readAnswer.status()), static_cast<long>(writeAnswer.status()),
              static_cast<long>(flushAnswer.status()));

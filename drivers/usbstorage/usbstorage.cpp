@@ -5,6 +5,8 @@
  *   USB mass-storage driver
  *   Desktop Drivers
  **********************************************************/
+#include "../block/buffers.h"
+
 #include <algorithm>
 #include <array>
 #include <base/async.h>
@@ -56,10 +58,6 @@ constexpr uint8_t kScsiSynchronizeCache10 = 0x35;
 constexpr uint8_t kScsiRead16 = 0x88;
 constexpr uint8_t kScsiWrite16 = 0x8a;
 constexpr uint8_t kScsiReadCapacity16 = 0x9e;
-
-size_t alignUp(size_t value, size_t alignment) {
-  return (value + alignment - 1) & ~(alignment - 1);
-}
 
 uint32_t readBe32(const uint8_t *bytes) {
   return (uint32_t{bytes[0]} << 24) | (uint32_t{bytes[1]} << 16) | (uint32_t{bytes[2]} << 8) |
@@ -420,22 +418,6 @@ base::Async<bool> start(StorageTransport &transport, BoundDevice &device) {
   co_return true;
 }
 
-class Window {
-public:
-  Window(base::PagesetRef pages, size_t extent, bool writable) {
-    extent = alignUp(extent, kPageSize);
-    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, extent);
-    memory_ = reinterpret_cast<uint8_t *>(mapping_.map(
-        pages, extent, writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
-        MemoryCache::kWriteBack, 0, mapping_.start()));
-  }
-  uint8_t *memory() const { return memory_; }
-
-private:
-  base::Vmar mapping_;
-  uint8_t *memory_ = nullptr;
-};
-
 SystemCallError commandError(CommandOutcome outcome) {
   return outcome == CommandOutcome::canceled ? SystemCallError::kCanceled
                                              : SystemCallError::kUnexpected;
@@ -467,6 +449,20 @@ public:
     return transfer(std::move(context), true);
   }
 
+  base::rpc::Handled allocate(AllocateContext context) override {
+    block::answerAllocate(buffers_, context);
+    co_return;
+  }
+
+  base::rpc::Handled release(ReleaseContext context) override {
+    block::answerRelease(buffers_, context);
+    co_return;
+  }
+
+  // The caller went: its buffers go with it, though a transfer still running holds its own until
+  // done.
+  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+
   base::rpc::Handled flush(FlushContext context) override {
     auto held = co_await device_.commandLock.lock();
     if (!device_.online) {
@@ -494,9 +490,8 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    if (!count || !buffer.valid()) {
+    if (!count) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -515,8 +510,11 @@ private:
     auto maximum = static_cast<uint32_t>(kTransferSize / device_.blockSize);
     count = std::min(count, maximum);
     auto length = static_cast<size_t>(count) * device_.blockSize;
-    if (offset > std::numeric_limits<size_t>::max() - length) {
-      context.fail(SystemCallError::kOutOfBounds);
+
+    std::shared_ptr<block::Buffer> buffer;
+    if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+        found != SystemCallError::kSuccess) {
+      context.fail(found);
       co_return;
     }
 
@@ -526,53 +524,49 @@ private:
       co_return;
     }
 
-    try {
-      Window window(buffer, static_cast<size_t>(offset) + length, !writing);
-      if (writing) {
-        memcpy(device_.memory + kPayloadOffset, window.memory() + offset, length);
-      }
-
-      uint8_t command[16] = {};
-      size_t commandLength = 0;
-      if ((block <= std::numeric_limits<uint32_t>::max()) &&
-          (count <= std::numeric_limits<uint16_t>::max()) &&
-          (count - 1 <= std::numeric_limits<uint32_t>::max() - block)) {
-        command[0] = writing ? kScsiWrite10 : kScsiRead10;
-        writeBe32(command + 2, static_cast<uint32_t>(block));
-        writeBe16(command + 7, static_cast<uint16_t>(count));
-        commandLength = 10;
-      } else {
-        command[0] = writing ? kScsiWrite16 : kScsiRead16;
-        writeBe64(command + 2, block);
-        writeBe32(command + 10, count);
-        commandLength = 16;
-      }
-
-      auto result = co_await transport_.command(command, commandLength,
-                                                static_cast<uint32_t>(length), !writing);
-      if (result.outcome != CommandOutcome::good) {
-        context.fail(commandError(result.outcome));
-        co_return;
-      }
-      if (result.transferred % device_.blockSize) {
-        context.fail(SystemCallError::kUnexpected);
-        co_return;
-      }
-      auto transferred = result.transferred / device_.blockSize;
-      if (!writing && transferred) {
-        memcpy(window.memory() + offset, device_.memory + kPayloadOffset,
-               static_cast<size_t>(transferred) * device_.blockSize);
-      }
-      context.results().setTransferred(transferred);
-      context.reply();
-    } catch (...) {
-      context.fail(SystemCallError::kAccess);
+    if (writing) {
+      memcpy(device_.memory + kPayloadOffset, buffer->base() + offset, length);
     }
+
+    uint8_t command[16] = {};
+    size_t commandLength = 0;
+    if ((block <= std::numeric_limits<uint32_t>::max()) &&
+        (count <= std::numeric_limits<uint16_t>::max()) &&
+        (count - 1 <= std::numeric_limits<uint32_t>::max() - block)) {
+      command[0] = writing ? kScsiWrite10 : kScsiRead10;
+      writeBe32(command + 2, static_cast<uint32_t>(block));
+      writeBe16(command + 7, static_cast<uint16_t>(count));
+      commandLength = 10;
+    } else {
+      command[0] = writing ? kScsiWrite16 : kScsiRead16;
+      writeBe64(command + 2, block);
+      writeBe32(command + 10, count);
+      commandLength = 16;
+    }
+
+    auto result = co_await transport_.command(command, commandLength, static_cast<uint32_t>(length),
+                                              !writing);
+    if (result.outcome != CommandOutcome::good) {
+      context.fail(commandError(result.outcome));
+      co_return;
+    }
+    if (result.transferred % device_.blockSize) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    auto transferred = result.transferred / device_.blockSize;
+    if (!writing && transferred) {
+      memcpy(buffer->base() + offset, device_.memory + kPayloadOffset,
+             static_cast<size_t>(transferred) * device_.blockSize);
+    }
+    context.results().setTransferred(transferred);
+    context.reply();
     co_return;
   }
 
   BoundDevice &device_;
   StorageTransport transport_;
+  block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
@@ -603,6 +597,7 @@ public:
     auto caller = std::make_unique<Caller>(executor_, device_);
     caller->server = std::make_unique<rpc::Block::Server>(
         executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
     context.reply();

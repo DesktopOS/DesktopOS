@@ -410,7 +410,9 @@ removing a file releases its storage. Callers needing temporary open data can us
 Runtime link creation, cross-directory rename, hard links, atime and file locking
 remain unsupported. Sparse holes are supported by desktopfs.
 
-Block I/O still copies through driver DMA buffers. Direct DMA into file-cache pages
-would require pinning, lifetime rules and scatter-gather support. Registered block
-buffers could also avoid transferring a duplicated handle for every request. Neither
-extension is part of the current file protocol.
+Block I/O copies through driver DMA memory: the driver copies between it and a
+buffer it lent the volume's reader, a fill then moves that buffer's pages into the
+file, and writeback collects a file's pages into one (see
+[Block buffers](../drivers/README.md#block-buffers)). Direct DMA into file-cache
+pages would require pinning, lifetime rules and scatter-gather support, and is not
+part of the current file protocol.

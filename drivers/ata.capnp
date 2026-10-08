@@ -22,10 +22,11 @@ interface AtaPort {
   # `device` is the drive/head register, carrying the LBA bit and, for 28-bit commands, the top four
   # address bits.
   #
-  # Data moves through the controller's DMA memory, so `buffer` is an ordinary pageset that never
-  # reaches the device. A `length` above `maximumTransfer` is rejected rather than truncated: the
-  # transfer length is in the command's registers, and a controller shortening it would report a
-  # device error the device did not make.
+  # Data moves through the controller's DMA memory, copied to or from `buffer` at `offset`: one
+  # allocate returned, or zero for a command that moves nothing. kNotFound names no buffer this
+  # connection holds, and kOutOfBounds a range past its end. A `length` above `maximumTransfer` is
+  # rejected rather than truncated: the transfer length is in the command's registers, and a
+  # controller shortening it would report a device error the device did not make.
   #
   # `transferred` is the engine's count, less than `length` if the device stopped early.
   #
@@ -42,10 +43,20 @@ interface AtaPort {
               lba      :UInt64,
               count    :UInt16,
               device   :UInt8,
-              buffer   :UInt32 $Rpc.handle(pageset),
+              buffer   :UInt32,
               offset   :UInt64,
               length   :UInt32,
               writing  :Bool,
               timeoutMilliseconds :UInt32)
           -> (transferred :UInt32);
+
+  # Memory for commands to move data through, which the controller creates and maps once, as
+  # Block.allocate does and for the same reason: a disk driver's caller's pageset could block or
+  # end the controller's copy, under the lock that admits the port's commands. Ids are this
+  # connection's. There is no limit here beyond the 1 MB a buffer may be: the disk driver lends
+  # these to its own callers, and limits each of them as Block requires.
+  allocate @2 (size :UInt64) -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+
+  # kNotFound for a buffer this connection does not hold.
+  release @3 (buffer :UInt32) -> ();
 }

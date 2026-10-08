@@ -610,26 +610,41 @@ struct Disk {
   }
 };
 
-// A buffer the size of one chunk, shared with the drivers by pageset and read here by mapping.
+// A buffer the size of one chunk, lent by a partition's block driver and mapped here. A transfer
+// names a buffer its own connection was lent, so copying from one partition to another goes through
+// this process. See drivers/block.capnp.
 struct Buffer {
+  uint32_t id = 0;
   desktop::base::Pageset pages;
   desktop::base::Vmar vmar;
   uint8_t *bytes = nullptr;
-
-  Buffer()
-      : pages(desktop::base::PagesetRef::create(kChunk)),
-        vmar(desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kChunk)) {
-    pages.alloc(0, kChunk);
-    bytes =
-        reinterpret_cast<uint8_t *>(vmar.map(pages, kChunk, desktop::MemoryPermissions::kReadWrite,
-                                             desktop::MemoryCache::kWriteBack, 0, vmar.start()));
-  }
 };
 
+// Borrows a buffer from `disk`. Null, said why, if it would not lend one.
+desktop::base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk) {
+  auto request = disk.block->allocateRequest();
+  request.setSize(kChunk);
+  auto lent = co_await request.send();
+  if (!lent.ok() || (lent.results().getSize() < kChunk)) {
+    fprintf(stderr, "sysinstall: a partition would not lend a buffer (%ld).\n",
+            static_cast<long>(lent.status()));
+    co_return nullptr;
+  }
+
+  auto buffer = std::make_unique<Buffer>();
+  buffer->id = lent.results().getBuffer();
+  buffer->pages = lent.handles.pages.take();
+  buffer->vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kChunk);
+  buffer->bytes = reinterpret_cast<uint8_t *>(
+      buffer->vmar.map(buffer->pages, kChunk, desktop::MemoryPermissions::kReadWrite,
+                       desktop::MemoryCache::kWriteBack, 0, buffer->vmar.start()));
+  co_return buffer;
+}
+
 // Reads or writes `size` bytes at byte `offset` of a partition, retrying a short transfer for the
-// remainder as the Block class allows.
+// remainder as the Block class allows. `buffer` is one `disk` lent.
 desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, uint64_t size,
-                                    Buffer &buffer) {
+                                    const Buffer &buffer) {
   uint64_t done = 0;
   while (done < size) {
     auto first = (offset + done) / disk.blockSize;
@@ -640,8 +655,8 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
       auto request = disk.block->writeRequest();
       request.setBlock(first);
       request.setCount(count);
+      request.setBuffer(buffer.id);
       request.setOffset(done);
-      request.handles.buffer = buffer.pages.duplicate(desktop::PagesetRights::kAll);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         fprintf(stderr, "sysinstall: writing at byte %llu failed (%ld).\n",
@@ -653,8 +668,8 @@ desktop::base::Async<bool> transfer(Disk &disk, bool writing, uint64_t offset, u
       auto request = disk.block->readRequest();
       request.setBlock(first);
       request.setCount(count);
+      request.setBuffer(buffer.id);
       request.setOffset(done);
-      request.handles.buffer = buffer.pages.duplicate(desktop::PagesetRights::kAll);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         fprintf(stderr, "sysinstall: reading at byte %llu failed (%ld).\n",
@@ -984,20 +999,24 @@ bool writeFile(const std::string &path, const std::vector<uint8_t> &contents) {
   return true;
 }
 
-// Reads `size` bytes at `offset` of the system volume being installed: the running one through its
-// partition, or the fetched one from memory.
-desktop::base::Async<bool> readSource(Disk *running, const Fetched *build, uint64_t offset,
-                                      uint64_t size, Buffer &into) {
+// Reads `size` bytes at `offset` of the system volume being installed into `into`: the running one
+// through its partition and `lent`, a buffer it lent, or the fetched one from memory.
+desktop::base::Async<bool> readSource(Disk *running, const Buffer *lent, const Fetched *build,
+                                      uint64_t offset, uint64_t size, uint8_t *into) {
   if (!build) {
-    co_return co_await transfer(*running, false, offset, size, into);
+    if (!co_await transfer(*running, false, offset, size, *lent)) {
+      co_return false;
+    }
+    memcpy(into, lent->bytes, size);
+    co_return true;
   }
   // What the file holds, then the zeros it left out.
   auto from = build->volumeOffset + offset;
   auto held = from < build->image.size() ? std::min<uint64_t>(size, build->image.size() - from) : 0;
   if (held) {
-    memcpy(into.bytes, build->image.data() + from, held);
+    memcpy(into, build->image.data() + from, held);
   }
-  memset(into.bytes + held, 0, size - held);
+  memset(into + held, 0, size - held);
   co_return true;
 }
 
@@ -1040,14 +1059,24 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
   }
   Disk to(executor, claimed.handles.volume.take(), plan.slot->blockSize);
 
-  Buffer reading;
-  Buffer checking;
+  // What is written is read into `writing`, through `source` when it comes from the running volume.
+  // `checking` is what the slot reads back.
+  auto writing = co_await borrow(to);
+  auto checking = co_await borrow(to);
+  std::unique_ptr<Buffer> source;
+  if (running) {
+    source = co_await borrow(*running);
+  }
+  if (!writing || !checking || (running && !source)) {
+    co_return false;
+  }
+
   auto total = plan.systemBytes;
   unsigned reported = 0;
   for (uint64_t at = 0; at < total; at += kChunk) {
     auto size = std::min<uint64_t>(kChunk, total - at);
-    if (!co_await readSource(running.get(), build, at, size, reading) ||
-        !co_await transfer(to, true, at, size, reading)) {
+    if (!co_await readSource(running.get(), source.get(), build, at, size, writing->bytes) ||
+        !co_await transfer(to, true, at, size, *writing)) {
       co_return false;
     }
 
@@ -1068,11 +1097,11 @@ desktop::base::Async<bool> writeSlot(desktop::base::Executor &executor, Services
 
   for (uint64_t at = 0; at < total; at += kChunk) {
     auto size = std::min<uint64_t>(kChunk, total - at);
-    if (!co_await readSource(running.get(), build, at, size, reading) ||
-        !co_await transfer(to, false, at, size, checking)) {
+    if (!co_await readSource(running.get(), source.get(), build, at, size, writing->bytes) ||
+        !co_await transfer(to, false, at, size, *checking)) {
       co_return false;
     }
-    if (memcmp(reading.bytes, checking.bytes, size)) {
+    if (memcmp(writing->bytes, checking->bytes, size)) {
       fprintf(stderr, "sysinstall: %s reads back differently at byte %llu.\n",
               plan.slot->name.c_str(), static_cast<unsigned long long>(at));
       co_return false;

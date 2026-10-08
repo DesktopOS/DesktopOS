@@ -197,10 +197,22 @@ struct Access {
 // Every method forwards to the underlying disk with the partition's first block added. The bounds
 // check matters: a holder of this effectively holds the disk's channel, and the offset is all that
 // confines it to the partition.
+//
+// Each channel has a connection to the disk of its own rather than sharing the one discovery used,
+// so the buffers the driver lends through it are this channel's alone: an id another channel's
+// buffer has means nothing on this connection, and closing it returns them all.
 class Volume : public rpc::Block::Service {
 public:
-  Volume(Disk &disk, uint64_t first, uint64_t count, std::shared_ptr<const Access> access)
-      : disk_(disk), first_(first), count_(count), access_(std::move(access)) {}
+  Volume(base::Executor &executor, Disk &disk, base::Channel connection, uint64_t first,
+         uint64_t count, std::shared_ptr<const Access> access)
+      : disk_(disk), transport_(executor, std::move(connection), rpc::Block::kInterfaceId),
+        block_(transport_), first_(first), count_(count), access_(std::move(access)) {
+    transport_.start();
+  }
+
+  // The channel ended: the disk connection goes now rather than when this is reaped, so the
+  // driver releases the caller's buffers at once.
+  void close() { transport_.close(); }
 
   base::rpc::Handled info(InfoContext context) override {
     if (!usable()) {
@@ -212,6 +224,40 @@ public:
     context.results().setBlockCount(count_);
     context.results().setReadOnly(disk_.readOnly);
     context.results().setMedium(disk_.medium);
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled allocate(AllocateContext context) override {
+    if (!usable()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto request = block_.allocateRequest();
+    request.setSize(context.params().getSize());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
+    context.results().setBuffer(answer.results().getBuffer());
+    context.results().setSize(answer.results().getSize());
+    context.handles.pages = answer.handles.pages.take();
+    context.reply();
+    co_return;
+  }
+
+  base::rpc::Handled release(ReleaseContext context) override {
+    auto request = block_.releaseRequest();
+    request.setBuffer(context.params().getBuffer());
+    auto answer = co_await request.send();
+    if (!answer.ok()) {
+      context.fail(answer.status());
+      co_return;
+    }
+
     context.reply();
     co_return;
   }
@@ -230,11 +276,11 @@ public:
       co_return;
     }
 
-    auto request = disk_.block->readRequest();
+    auto request = block_.readRequest();
     request.setBlock(first_ + block);
     request.setCount(count);
+    request.setBuffer(context.params().getBuffer());
     request.setOffset(context.params().getOffset());
-    request.handles.buffer = std::move(context.paramHandles.buffer);
     auto answer = co_await request.send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
@@ -264,11 +310,11 @@ public:
       co_return;
     }
 
-    auto request = disk_.block->writeRequest();
+    auto request = block_.writeRequest();
     request.setBlock(first_ + block);
     request.setCount(count);
+    request.setBuffer(context.params().getBuffer());
     request.setOffset(context.params().getOffset());
-    request.handles.buffer = std::move(context.paramHandles.buffer);
     auto answer = co_await request.send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
@@ -295,7 +341,7 @@ public:
       co_return;
     }
 
-    auto answer = co_await disk_.block->flushRequest().send();
+    auto answer = co_await block_.flushRequest().send();
     if (!usable()) {
       context.fail(SystemCallError::kCanceled);
       co_return;
@@ -319,6 +365,8 @@ private:
   }
 
   Disk &disk_;
+  base::rpc::Client transport_;
+  rpc::Block::Client block_;
   uint64_t first_;
   uint64_t count_;
   std::shared_ptr<const Access> access_;
@@ -410,9 +458,21 @@ public:
     // Channels whose volume has been reaped hold their access nowhere else.
     std::erase_if(named->opened, [](const auto &access) { return access.use_count() == 1; });
 
+    // Listed before the disk is opened, so a claim meanwhile revokes this channel too. What the
+    // channel needs is copied out first, since volumes_ can grow while this waits.
     auto access = std::make_shared<Access>();
     named->opened.push_back(access);
-    context.handles.volume = base::Channel(serve(*named, std::move(access), nullptr));
+    auto &disk = *named->disk;
+    auto place = named->place;
+
+    auto connection = co_await connect(disk);
+    if (!connection.valid()) {
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    context.handles.volume = base::Channel(
+        serve(disk, std::move(connection), place.first, place.count, std::move(access), nullptr));
     context.reply();
     co_return;
   }
@@ -453,11 +513,28 @@ public:
       access->revoked = true;
     }
     named->opened.clear();
-    named->claimed = std::make_shared<Access>();
+    auto claimed = std::make_shared<Access>();
+    named->claimed = claimed;
     membershipChanged();
     desktop::base::logInfo("%s was claimed.", named->name.c_str());
 
-    context.handles.volume = base::Channel(serve(*named, named->claimed, named));
+    // Copied out before waiting, as in open().
+    auto &disk = *named->disk;
+    auto place = named->place;
+
+    auto connection = co_await connect(disk);
+    if (!connection.valid()) {
+      // Returned at once, as the end of the claim's channel would return it.
+      Served unserved;
+      unserved.registry = this;
+      unserved.claimed = std::move(claimed);
+      channelEnded(&unserved);
+      context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+
+    context.handles.volume = base::Channel(
+        serve(disk, std::move(connection), place.first, place.count, claimed, claimed));
     context.reply();
     co_return;
   }
@@ -523,10 +600,30 @@ private:
     return nullptr;
   }
 
+  // A connection to the disk of a channel's own; see Volume. Invalid if the disk has gone or would
+  // not open.
+  base::Async<base::Channel> connect(Disk &disk) {
+    if (!disk.active) {
+      co_return base::Channel();
+    }
+
+    auto request = devices_->openRequest();
+    request.setName(disk.name.c_str());
+    auto opened = co_await request.send();
+    if (!opened.ok()) {
+      desktop::base::logError("Opening %s for a volume failed with %ld.", disk.name.c_str(),
+                              static_cast<long>(opened.status()));
+      co_return base::Channel();
+    }
+
+    co_return opened.handles.device.take();
+  }
+
   // One channel per caller, answered here rather than passed on. Unlike the Device Manager, which
   // tells a driver about a caller, the partition layer replies itself. `claimed` is set for a
   // claim, whose end returns the partition.
-  ChannelHandle serve(Named &named, std::shared_ptr<Access> access, Named *claimed) {
+  ChannelHandle serve(Disk &disk, base::Channel connection, uint64_t first, uint64_t count,
+                      std::shared_ptr<Access> access, std::shared_ptr<Access> claimed) {
     // Channels whose callers have gone, swept when another opens. A finished server can still have
     // a call forwarded to the disk and using its volume, so it waits for those too.
     std::erase_if(channels_, [](const auto &channel) {
@@ -536,14 +633,12 @@ private:
     auto pair = base::Channel::create();
     auto channel = std::make_unique<Served>();
     channel->registry = this;
-    channel->volume = std::make_unique<Volume>(*named.disk, named.place.first, named.place.count,
+    channel->volume = std::make_unique<Volume>(executor_, disk, std::move(connection), first, count,
                                                std::move(access));
     channel->server =
         std::make_unique<rpc::Block::Server>(executor_, std::move(pair.second), *channel->volume);
-    if (claimed) {
-      channel->claimed = claimed->claimed;
-      channel->server->onEnded(&Registry::claimEnded, channel.get());
-    }
+    channel->claimed = std::move(claimed);
+    channel->server->onEnded(&Registry::channelEnded, channel.get());
     channel->server->start();
     channels_.push_back(std::move(channel));
     return pair.first.release();
@@ -558,10 +653,20 @@ private:
     std::shared_ptr<Access> claimed;
   };
 
-  // A claim's channel closed: the partition returns under a new name, so a watcher that never saw
-  // it leave still sees a partition it has not probed.
-  static void claimEnded(void *state) {
+  // A channel closed. Its disk connection closes with it, which returns its buffers to the driver.
+  //
+  // A claim's channel also returns the partition, under a new name, so a watcher that never saw it
+  // leave still sees a partition it has not probed.
+  static void channelEnded(void *state) {
     auto &channel = *static_cast<Served *>(state);
+    if (channel.volume) {
+      channel.volume->close();
+    }
+
+    if (!channel.claimed) {
+      return;
+    }
+
     auto &registry = *channel.registry;
     channel.claimed->revoked = true;
     for (auto &named : registry.volumes_) {
@@ -609,12 +714,21 @@ private:
     auto blockSize = disk->blockSize;
     if ((blockSize >= kSmallestBlock) && (blockSize <= kLargestBlock) &&
         !(blockSize & (blockSize - 1))) {
-      auto buffer = base::PagesetRef::create(kBufferSize);
-      buffer.alloc(0, kBufferSize);
+      // A buffer the driver lends, as every Block transfer goes through; returned once read.
+      auto allocation = disk->block->allocateRequest();
+      allocation.setSize(kBufferSize);
+      auto allocated = co_await allocation.send();
+      if (!allocated.ok()) {
+        desktop::base::logError("%s would not lend a buffer to read its front: %ld.", name.c_str(),
+                                static_cast<long>(allocated.status()));
+        co_return false;
+      }
+
+      auto buffer = allocated.results().getBuffer();
+      base::Pageset pages = allocated.handles.pages.take();
       auto vmar = base::Vmar::reserve(kCurrentAddressSpace, kBufferSize);
-      auto record = reinterpret_cast<const uint8_t *>(
-          vmar.map(buffer, kBufferSize, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0,
-                   vmar.start()));
+      auto record = reinterpret_cast<const uint8_t *>(vmar.map(
+          pages, kBufferSize, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, vmar.start()));
 
       // The start of the disk rather than its first block, since a GPT is a header and an array
       // after the MBR, and the array is checksummed as a whole. A shorter disk is read as far as it
@@ -624,8 +738,8 @@ private:
       auto readRequest = disk->block->readRequest();
       readRequest.setBlock(0);
       readRequest.setCount(blocks);
+      readRequest.setBuffer(buffer);
       readRequest.setOffset(0);
-      readRequest.handles.buffer = buffer.duplicate(PagesetRights::kAll);
 
       auto answer = co_await readRequest.send();
       if (!answer.ok() || (answer.results().getTransferred() != blocks)) {
@@ -635,6 +749,10 @@ private:
       }
 
       cut(*disk, record, blocks);
+
+      auto release = disk->block->releaseRequest();
+      release.setBuffer(buffer);
+      (void)co_await release.send();
     } else {
       desktop::base::logInfo("%s is %u bytes to a block, whose partition tables are not read.",
                              name.c_str(), blockSize);

@@ -1,3 +1,5 @@
+#include "../block/buffers.h"
+
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
@@ -16,35 +18,12 @@
 
 // Serves the disk images the EFI loader placed in memory as block devices. Each arrives as a
 // firmware:ramdisk device whose one register window is the disk's pages, which are ordinary RAM the
-// kernel reserved at boot; see kernel/boot.md. Transfers are copies between that mapping and the
-// caller's pageset, so there is no queue, interrupt or DMA.
+// kernel reserved at boot; see kernel/boot.md. Transfers are copies between that mapping and a
+// buffer lent to the caller, so there is no queue, interrupt or DMA.
 namespace desktop::ramdisk {
 namespace {
-constexpr size_t kPageSize = 4096;
-
 // What the loader guarantees every image is a whole number of.
 constexpr uint32_t kBlockSize = 512;
-
-// A caller's buffer, mapped for the length of one transfer. The same shape as the one in
-// drivers/virtioblock.
-class Window {
-public:
-  Window(PagesetHandle handle, size_t extent, bool writable) {
-    auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-    base::PagesetRef pageset(handle, rounded);
-
-    vmar_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
-    base_ = reinterpret_cast<uint8_t *>(vmar_.map(
-        pageset, rounded, writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
-        MemoryCache::kWriteBack, 0, vmar_.start()));
-  }
-
-  uint8_t *base() const { return base_; }
-
-private:
-  base::Vmar vmar_;
-  uint8_t *base_ = nullptr;
-};
 
 class Disk;
 
@@ -70,11 +49,25 @@ public:
     co_return;
   }
 
+  base::rpc::Handled allocate(AllocateContext context) override {
+    block::answerAllocate(buffers_, context);
+    co_return;
+  }
+
+  base::rpc::Handled release(ReleaseContext context) override {
+    block::answerRelease(buffers_, context);
+    co_return;
+  }
+
+  // The caller went: its buffers go with it.
+  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+
 private:
   // Reads and writes differ only in the copy direction, as in drivers/virtioblock.
   template <typename Context> base::rpc::Handled transfer(Context context, bool writing);
 
   Disk &disk_;
+  block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
@@ -106,6 +99,7 @@ public:
     auto caller = std::make_unique<Caller>(*this);
     caller->server = std::make_unique<rpc::Block::Server>(
         executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -151,9 +145,8 @@ base::rpc::Handled BlockService::transfer(Context context, bool writing) {
   auto block = context.params().getBlock();
   auto count = context.params().getCount();
   auto offset = context.params().getOffset();
-  base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-  if (!count || !buffer.valid()) {
+  if (!count) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
@@ -164,20 +157,18 @@ base::rpc::Handled BlockService::transfer(Context context, bool writing) {
   }
 
   auto length = static_cast<size_t>(count) * kBlockSize;
-  auto *disk = disk_.contents() + block * kBlockSize;
-
-  try {
-    Window window(buffer, static_cast<size_t>(offset) + length, !writing);
-    if (writing) {
-      memcpy(disk, window.base() + offset, length);
-    } else {
-      memcpy(window.base() + offset, disk, length);
-    }
-  } catch (const std::exception &thrown) {
-    base::logError("%s could not map the caller's buffer: %s.", disk_.name().c_str(),
-                   thrown.what());
-    context.fail(SystemCallError::kAccess);
+  std::shared_ptr<block::Buffer> buffer;
+  if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+      found != SystemCallError::kSuccess) {
+    context.fail(found);
     co_return;
+  }
+
+  auto *disk = disk_.contents() + block * kBlockSize;
+  if (writing) {
+    memcpy(disk, buffer->base() + offset, length);
+  } else {
+    memcpy(buffer->base() + offset, disk, length);
   }
 
   context.results().setTransferred(count);

@@ -451,6 +451,11 @@ invalidate overlapping entries before submission; reads overlapping intervening
 writes are not cached. All writes to a mounted volume must pass through its Reader
 for this invalidation to remain correct.
 
+Every transfer goes through one of the Reader's buffers, which the block driver lends
+(see [Block buffers](../drivers/README.md#block-buffers)): up to four 64 KB buffers
+for reads and four 256 KB buffers for cache fills and writeback, borrowed as they are
+first needed. A volume that is probed and not mounted borrows one.
+
 Volumes watches complete block-device membership snapshots. VFS watches volume
 snapshots, probes arrivals and names each one's mount point. Device, volume and
 namespace identities are monotonic within a boot.
@@ -463,6 +468,10 @@ partition leaves the membership, and the VFS withdraws its mount as it would a
 removed disk's. When that channel closes, the partition returns under a new name,
 so the VFS probes what was written rather than trusting what it cached. See
 [volume.capnp](volumes/volume.capnp).
+
+Each channel to a partition, opened or claimed, has a connection to the disk of its
+own, so the buffers its holder borrows are that channel's alone and return to the
+driver when it closes.
 
 Surprise removal withdraws the mount, cancels outstanding I/O, discards dirty state
 and revokes pager-backed mappings. Old handles fail with `kCanceled`; cached writes

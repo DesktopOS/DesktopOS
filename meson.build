@@ -2123,7 +2123,9 @@ if machine == 'pc'
 
   # A boot disk carrying both volumes as RAM disks, and nothing else to mount them from, so a run
   # from it reaches its volumes through drivers/ramdisk alone. Large enough for both beside what
-  # Boot.disk holds. Not built by default; tools/run.py --ram-disk builds it.
+  # Boot.disk holds, with room for the system volume to grow and for the command line file
+  # tools/run.py writes into the partition on every run. Not built by default; tools/run.py
+  # --ram-disk builds it.
   ram_disk_boot_disk = custom_target(
     'RamDisk.disk',
     output: 'RamDisk.disk',
@@ -2134,7 +2136,7 @@ if machine == 'pc'
       '--output',
       '@OUTPUT@',
       '--size',
-      '134217728',
+      '201326592',
       '--label',
       'BOOT',
       '--serial',

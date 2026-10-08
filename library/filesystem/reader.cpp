@@ -15,6 +15,7 @@
 #include <coroutine>
 #include <cstring>
 #include <deque>
+#include <exception>
 #include <filesystem/format.h>
 #include <memory>
 #include <utility>
@@ -38,8 +39,10 @@ constexpr size_t kClaimBufferSize = 64 * kPageSize;
 constexpr size_t kPieceSize = 16 * kPageSize;
 
 // Buffers per pool. Several, since the driver runs several transfers at once and the callers are
-// page faults. Each is a pageset, reservation and mapping held while the volume is mounted, so this
-// is also what a mounted volume costs in address space.
+// page faults. Each is lent by the block driver and mapped here while the volume is mounted, so
+// this is also what a mounted volume costs in address space, and what it holds of the driver's
+// limits (drivers/block.capnp). A pool borrows them as it needs them, so a volume probed and not
+// mounted borrows one.
 constexpr size_t kBuffers = 4;
 
 // The two pools. Format reads use the first; a cache fill holds one from the second while the
@@ -73,19 +76,20 @@ struct CacheEntry {
   std::vector<uint8_t> bytes;
 };
 
-// Where a read lands before it is examined. Created at mount rather than per operation, since each
-// costs a pageset, reservation and mapping.
+// Where a read lands before it is examined: memory the block driver lends, since a transfer names
+// one of its buffers rather than any pageset. Borrowed when a pool first needs it rather than per
+// operation, since each costs a round trip, a reservation and a mapping.
 struct Buffer {
+  uint32_t id;
   base::Pageset pages;
   base::Vmar reservation;
   uint8_t *at = nullptr;
 
   size_t size;
 
-  explicit Buffer(size_t bytes)
-      : pages(base::PagesetRef::create(bytes)),
+  Buffer(uint32_t lent, base::Pageset lentPages, size_t bytes)
+      : id(lent), pages(std::move(lentPages)),
         reservation(base::Vmar::reserve(kCurrentAddressSpace, bytes)), size(bytes) {
-    pages.alloc(0, bytes);
     at = reinterpret_cast<uint8_t *>(reservation.map(pages, bytes, MemoryPermissions::kReadWrite,
                                                      MemoryCache::kWriteBack, 0,
                                                      reservation.start()));
@@ -96,24 +100,22 @@ class BufferAwaiter;
 
 // One pool: its buffers, the free ones, and the waiters.
 struct Pool {
+  // Grows to kBuffers as reads need them, and never shrinks while mounted.
   std::vector<std::unique_ptr<Buffer>> buffers;
 
   // A fixed free list, since buffers are returned in ~Held, possibly while a read is failing.
   size_t free[kBuffers] = {};
   size_t freeCount = 0;
 
+  // Buffers being borrowed from the driver, which count against kBuffers already.
+  size_t borrowing = 0;
+
   // Reads waiting for a buffer, in arrival order. A released buffer goes straight to the first
   // waiter rather than being marked free, so a newly arriving read cannot take the buffer someone
   // was woken for.
   std::deque<BufferAwaiter *> waiting;
 
-  explicit Pool(size_t bytes) {
-    buffers.reserve(kBuffers);
-    for (size_t index = 0; index < kBuffers; ++index) {
-      buffers.push_back(std::make_unique<Buffer>(bytes));
-      free[freeCount++] = index;
-    }
-  }
+  Pool() { buffers.reserve(kBuffers); }
 };
 } // namespace
 
@@ -122,7 +124,7 @@ struct Reader::State {
   base::Executor &executor;
   base::rpc::Client transport;
   rpc::Block::Client block;
-  Pool pools[kPools] = {Pool(kPoolBufferSize[kReadPool]), Pool(kPoolBufferSize[kFillPool])};
+  Pool pools[kPools];
   bool active = true;
 
   CacheEntry cache[kCacheEntries];
@@ -148,6 +150,10 @@ struct Reader::State {
     auto &taken = pools[pool];
     return taken.freeCount ? taken.free[--taken.freeCount] : kNone;
   }
+
+  // A buffer from one pool: a free one, a new one if the pool has not borrowed all it may, or the
+  // next one released. kNone if the volume is gone or the pool has none and could borrow none.
+  base::Async<size_t> acquire(unsigned pool);
 
   void release(unsigned pool, size_t index) noexcept;
 };
@@ -241,6 +247,41 @@ private:
 };
 } // namespace
 
+base::Async<size_t> Reader::State::acquire(unsigned pool) {
+  if (!active) {
+    co_return kNone;
+  }
+
+  auto &taken = pools[pool];
+  if (taken.freeCount || (taken.buffers.size() + taken.borrowing >= kBuffers)) {
+    co_return co_await BufferAwaiter(*this, pool);
+  }
+
+  ++taken.borrowing;
+  auto request = block.allocateRequest();
+  request.setSize(kPoolBufferSize[pool]);
+  auto lent = co_await request.send();
+  --taken.borrowing;
+
+  if (lent.ok() && active && (lent.results().getSize() >= kPoolBufferSize[pool])) {
+    try {
+      taken.buffers.push_back(std::make_unique<Buffer>(
+          lent.results().getBuffer(), lent.handles.pages.take(), kPoolBufferSize[pool]));
+      co_return taken.buffers.size() - 1;
+    } catch (const std::exception &) {
+      // Unmapped here, so of no use; the driver takes it back when the volume closes.
+    }
+  }
+
+  // Nothing to wait for if the pool has no buffer to give back, which happens when the very first
+  // borrow fails: the device is gone or refusing.
+  if (taken.buffers.empty() && !taken.borrowing) {
+    co_return kNone;
+  }
+
+  co_return co_await BufferAwaiter(*this, pool);
+}
+
 void Reader::State::release(unsigned pool, size_t index) noexcept {
   auto &given = pools[pool];
   if (given.waiting.empty()) {
@@ -251,6 +292,15 @@ void Reader::State::release(unsigned pool, size_t index) noexcept {
   auto *next = given.waiting.front();
   given.waiting.pop_front();
   next->grant(index);
+}
+
+// A buffer from one pool, or an empty Held if none could be had.
+static base::Async<Held> hold(Reader &reader, Reader::State &state, unsigned pool) {
+  auto index = co_await state.acquire(pool);
+  if (index == Reader::State::kNone) {
+    co_return Held();
+  }
+  co_return Held(reader, pool, index);
 }
 
 Held &Held::operator=(Held &&other) noexcept {
@@ -280,6 +330,8 @@ const base::PagesetRef &Held::pages() const {
 }
 
 size_t Held::size() const { return reader_->state_->pools[pool_].buffers[index_]->size; }
+
+uint32_t Held::id() const { return reader_->state_->pools[pool_].buffers[index_]->id; }
 
 Reader::Reader(base::Executor &executor, ChannelHandle volume)
     : state_(std::make_unique<State>(executor, volume)) {}
@@ -313,19 +365,16 @@ base::Async<bool> Reader::describe() {
 
 // The parameters of one transfer in either direction. Reads and writes are separate generated
 // request types, so the loop cannot hold one request, but it can share this.
-//
-// The buffer is duplicated per transfer, since sending a handle gives it away and this pageset is
-// reused; drivers/block.capnp has no registered buffers.
 template <typename Request>
-static void describeTransfer(Request &request, uint64_t block, uint32_t count, uint64_t offset,
-                             const base::PagesetRef &buffer) {
+static void describeTransfer(Request &request, uint64_t block, uint32_t count, uint32_t buffer,
+                             uint64_t offset) {
   request.setBlock(block);
   request.setCount(count);
+  request.setBuffer(buffer);
   request.setOffset(offset);
-  request.handles.buffer = buffer.duplicate(PagesetRights::kAll);
 }
 
-base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
+base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const Held &buffer,
                                    uint64_t offset, bool writing) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kBlock, "transfer");
   base::traceCounter(desktop::TraceCategory::kBlock, "transferBlocks", count);
@@ -361,9 +410,8 @@ base::Async<bool> Reader::transfer(uint64_t block, uint32_t count, const base::P
   co_return ok;
 }
 
-base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count,
-                                        const base::PagesetRef &buffer, uint64_t offset,
-                                        bool writing) {
+base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count, const Held &buffer,
+                                        uint64_t offset, bool writing) {
   // One loop for both directions, as the block driver's own transfer() does, so the bounds
   // arithmetic exists once and read tests exercise the write path too.
   for (uint32_t done = 0; done < count;) {
@@ -374,7 +422,7 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count,
     uint32_t moved = 0;
     if (writing) {
       auto request = state_->block.writeRequest();
-      describeTransfer(request, at, left, into, buffer);
+      describeTransfer(request, at, left, buffer.id(), into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         co_return false;
@@ -383,7 +431,7 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count,
       moved = answer.results().getTransferred();
     } else {
       auto request = state_->block.readRequest();
-      describeTransfer(request, at, left, into, buffer);
+      describeTransfer(request, at, left, buffer.id(), into);
       auto answer = co_await request.send();
       if (!answer.ok()) {
         co_return false;
@@ -406,13 +454,23 @@ base::Async<bool> Reader::transferPiece(uint64_t block, uint32_t count,
   co_return true;
 }
 
-base::Async<bool> Reader::readInto(uint64_t block, uint32_t count, const base::PagesetRef &into,
+base::Async<bool> Reader::readInto(uint64_t block, uint32_t count, const Held &into,
                                    uint64_t offset) {
-  return transfer(block, count, into, offset, false);
+  // Checked here, since the driver checks only against the whole buffer, whose size this pool's
+  // request may have rounded up.
+  if (!into || (offset > into.size()) || (uint64_t{count} * blockSize_ > into.size() - offset)) {
+    co_return false;
+  }
+
+  co_return co_await transfer(block, count, into, offset, false);
 }
 
-base::Async<bool> Reader::writeFrom(uint64_t block, uint32_t count, const base::PagesetRef &from,
+base::Async<bool> Reader::writeFrom(uint64_t block, uint32_t count, const Held &from,
                                     uint64_t offset) {
+  if (!from || (offset > from.size()) || (uint64_t{count} * blockSize_ > from.size() - offset)) {
+    co_return false;
+  }
+
   if (readOnly_) {
     co_return false;
   }
@@ -428,7 +486,7 @@ base::Async<bool> Reader::write(uint64_t block, uint32_t count, const Held &held
   // The transfer counts itself as one write, so any other count means another write overlapped
   // this one and the bytes here may not be what the volume holds.
   auto writes = state_->writes;
-  if (!co_await writeFrom(block, count, held.pages(), 0)) {
+  if (!co_await writeFrom(block, count, held, 0)) {
     co_return false;
   }
 
@@ -443,7 +501,7 @@ base::Async<Held> Reader::buffer() {
   if (!state_->active) {
     co_return Held();
   }
-  co_return Held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
+  co_return co_await hold(*this, *state_, kReadPool);
 }
 
 // The only path that reads from the cache. readInto fills file cache pages, a buffer's worth of
@@ -458,7 +516,10 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
 
   // A buffer even on a hit, since callers receive a Held and need somewhere to keep the bytes. The
   // copy replaces a round trip to another process.
-  Held held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
+  auto held = co_await hold(*this, *state_, kReadPool);
+  if (!held) {
+    co_return Held();
+  }
 
   if (cacheable) {
     if (const auto *entry = state_->cached(block, count)) {
@@ -468,7 +529,7 @@ base::Async<Held> Reader::read(uint64_t block, uint32_t count) {
   }
 
   auto writes = state_->writes;
-  if (!co_await readInto(block, count, held.pages(), 0)) {
+  if (!co_await readInto(block, count, held, 0)) {
     co_return Held();
   }
 
@@ -504,7 +565,10 @@ base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
 
   // The read pool rather than the fill pool, since a cache fill holds a fill buffer for its whole
   // duration and this is called beneath one.
-  Held held(*this, kReadPool, co_await BufferAwaiter(*state_, kReadPool));
+  auto held = co_await hold(*this, *state_, kReadPool);
+  if (!held) {
+    co_return false;
+  }
   memset(held.data(), 0, kReadBufferSize);
 
   auto most = static_cast<uint32_t>(kReadBufferSize / blockSize_);
@@ -514,7 +578,7 @@ base::Async<bool> Reader::zero(uint64_t block, uint32_t count) {
       want = most;
     }
 
-    if (!co_await writeFrom(block + done, want, held.pages(), 0)) {
+    if (!co_await writeFrom(block + done, want, held, 0)) {
       co_return false;
     }
 
@@ -528,7 +592,7 @@ base::Async<Held> Reader::claim() {
   if (!state_->active) {
     co_return Held();
   }
-  co_return Held(*this, kFillPool, co_await BufferAwaiter(*state_, kFillPool));
+  co_return co_await hold(*this, *state_, kFillPool);
 }
 
 void Reader::cancel() {

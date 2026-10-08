@@ -84,8 +84,9 @@ class Reader;
 
 // One buffer from a volume's pool, held for the lifetime of this object.
 //
-// Used both for read results and for filling cache pages: a page-aligned run of memory backed by a
-// pageset, so a driver can transfer into it and the kernel can be given its pages.
+// Used both for read results and for filling cache pages: a page-aligned run of memory the block
+// driver lent (see drivers/block.capnp), so a transfer can name it and the kernel can be given its
+// pages.
 //
 // Move-only; the destructor returns the buffer, so a failed read does not leak one.
 class Export Held {
@@ -112,6 +113,9 @@ public:
 
   // How many bytes the buffer holds, which depends on the pool it came from.
   size_t size() const;
+
+  // The block driver's name for the buffer, which transfers give.
+  uint32_t id() const;
 
 private:
   Reader *reader_;
@@ -162,15 +166,13 @@ public:
   // and that read must not wait for a buffer the fill is holding.
   base::Async<Held> claim();
 
-  // Reads directly into another pageset, as cache filling does, so the driver writes the data in
-  // place instead of into a buffer that is then copied.
-  base::Async<bool> readInto(uint64_t block, uint32_t count, const base::PagesetRef &into,
-                             uint64_t offset);
+  // Reads into a held buffer at `offset`, as cache filling does into a claimed one before giving
+  // its pages to the file. False if the blocks do not fit there or the transfer failed.
+  base::Async<bool> readInto(uint64_t block, uint32_t count, const Held &into, uint64_t offset);
 
-  // The reverse, used by writeback: collected pages go straight to the device. False if the device
-  // is read-only or the transfer failed.
-  base::Async<bool> writeFrom(uint64_t block, uint32_t count, const base::PagesetRef &from,
-                              uint64_t offset);
+  // The reverse, used by writeback: pages collected into a claimed buffer go to the device from
+  // there. False if the device is read-only, the blocks do not fit, or the transfer failed.
+  base::Async<bool> writeFrom(uint64_t block, uint32_t count, const Held &from, uint64_t offset);
 
   // Writes one of this reader's buffers, as a format updating its metadata does (read, modify,
   // write back). `count` blocks must fit in the buffer.
@@ -215,11 +217,11 @@ private:
   std::unique_ptr<State> state_;
 
   // One transfer in either direction; the two functions above are views of it.
-  base::Async<bool> transfer(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
-                             uint64_t offset, bool writing);
+  base::Async<bool> transfer(uint64_t block, uint32_t count, const Held &buffer, uint64_t offset,
+                             bool writing);
 
   // One piece of a transfer, asked of the device again for whatever it leaves short.
-  base::Async<bool> transferPiece(uint64_t block, uint32_t count, const base::PagesetRef &buffer,
+  base::Async<bool> transferPiece(uint64_t block, uint32_t count, const Held &buffer,
                                   uint64_t offset, bool writing);
 
   uint32_t blockSize_ = 0;

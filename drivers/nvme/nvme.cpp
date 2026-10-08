@@ -5,6 +5,8 @@
  *   NVMe controller
  *   Desktop Drivers
  **********************************************************/
+#include "../block/buffers.h"
+
 #include <pci/pci.h>
 
 #include <algorithm>
@@ -277,26 +279,6 @@ uint64_t now() {
   return seconds * 1000000 + nanoseconds / 1000;
 }
 
-// The caller's buffer, mapped for the duration of one transfer. The controller never sees it; this
-// is the other end of the copy through the pool.
-class Window {
-public:
-  Window(PagesetHandle handle, size_t extent, bool writable) {
-    auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-    base::PagesetRef pageset(handle, rounded);
-    vmar_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
-    base_ = reinterpret_cast<uint8_t *>(vmar_.map(
-        pageset, rounded, writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
-        MemoryCache::kWriteBack, 0, vmar_.start()));
-  }
-
-  uint8_t *base() const { return base_; }
-
-private:
-  base::Vmar vmar_;
-  uint8_t *base_ = nullptr;
-};
-
 // The Autonomous Power State Transition feature's data: for each power state, the state to move to
 // after the drive has been idle in it for a time (5.27.1.6). A zero entry never moves.
 struct PowerStatePlan {
@@ -390,8 +372,23 @@ public:
   base::rpc::Handled write(WriteContext context) override;
   base::rpc::Handled flush(FlushContext context) override;
 
+  base::rpc::Handled allocate(AllocateContext context) override {
+    block::answerAllocate(buffers_, context);
+    co_return;
+  }
+
+  base::rpc::Handled release(ReleaseContext context) override {
+    block::answerRelease(buffers_, context);
+    co_return;
+  }
+
+  // The caller went: its buffers go with it, though a transfer still running holds its own until
+  // done.
+  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+
 private:
   Controller &controller_;
+  block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
@@ -422,6 +419,7 @@ public:
     auto caller = std::make_unique<Caller>(controller_);
     caller->server = std::make_unique<rpc::Block::Server>(
         executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
     context.reply();
@@ -509,12 +507,13 @@ public:
     co_return;
   }
 
-  base::rpc::Handled read(rpc::Block::Service::ReadContext context) {
-    return transfer(std::move(context), false);
+  base::rpc::Handled read(rpc::Block::Service::ReadContext context, const block::Buffers &buffers) {
+    return transfer(std::move(context), buffers, false);
   }
 
-  base::rpc::Handled write(rpc::Block::Service::WriteContext context) {
-    return transfer(std::move(context), true);
+  base::rpc::Handled write(rpc::Block::Service::WriteContext context,
+                           const block::Buffers &buffers) {
+    return transfer(std::move(context), buffers, true);
   }
 
   // A controller without a volatile write cache has nothing to lose, so it is already flushed; one
@@ -1114,13 +1113,15 @@ private:
     co_return SystemCallError::kSuccess;
   }
 
-  template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
+  // The buffers are the calling connection's, which outlive the call: a connection's service is
+  // destroyed only once no call to it is being answered.
+  template <typename Context>
+  base::rpc::Handled transfer(Context context, const block::Buffers &buffers, bool writing) {
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    if (!count || !buffer.valid()) {
+    if (!count) {
       context.fail(SystemCallError::kInvalid);
       co_return;
     }
@@ -1138,6 +1139,14 @@ private:
     }
     count = std::min<uint32_t>(count, static_cast<uint32_t>(most / blockSize_));
 
+    auto length = static_cast<size_t>(count) * blockSize_;
+    std::shared_ptr<block::Buffer> buffer;
+    if (auto found = buffers.find(context.params().getBuffer(), offset, length, buffer);
+        found != SystemCallError::kSuccess) {
+      context.fail(found);
+      co_return;
+    }
+
     auto index = co_await SlotAwaiter(*this);
     if (index == kNoSlot) {
       context.fail(SystemCallError::kCanceled);
@@ -1145,49 +1154,42 @@ private:
     }
 
     auto &slot = slots_[index];
-    auto length = static_cast<size_t>(count) * blockSize_;
 
-    try {
-      Window window(buffer, static_cast<size_t>(offset) + length, !writing);
-      if (writing) {
-        memcpy(slot.payload, window.base() + offset, length);
-      }
+    // The controller never sees the buffer, whose pages' addresses are unknown here; it is the
+    // other end of the copy through the pool.
+    if (writing) {
+      memcpy(slot.payload, buffer->base() + offset, length);
+    }
 
-      // The buffer is contiguous, so its first page is PRP1 and the rest are either PRP2 itself or
-      // a list PRP2 points to (4.1.1).
-      Command command{};
-      command.dword0 = writing ? kWrite : kRead;
-      command.namespaceId = namespaceId_;
-      command.prp1 = slot.payloadAddress;
-      auto pages = (length + kPageSize - 1) / kPageSize;
-      if (pages == 2) {
-        command.prp2 = slot.payloadAddress + kPageSize;
-      } else if (pages > 2) {
-        for (size_t page = 1; page < pages; ++page) {
-          slot.prpList[page - 1] = slot.payloadAddress + page * kPageSize;
-        }
-        command.prp2 = slot.prpListAddress;
+    // The buffer is contiguous, so its first page is PRP1 and the rest are either PRP2 itself or a
+    // list PRP2 points to (4.1.1).
+    Command command{};
+    command.dword0 = writing ? kWrite : kRead;
+    command.namespaceId = namespaceId_;
+    command.prp1 = slot.payloadAddress;
+    auto pages = (length + kPageSize - 1) / kPageSize;
+    if (pages == 2) {
+      command.prp2 = slot.payloadAddress + kPageSize;
+    } else if (pages > 2) {
+      for (size_t page = 1; page < pages; ++page) {
+        slot.prpList[page - 1] = slot.payloadAddress + page * kPageSize;
       }
-      command.dword10 = static_cast<uint32_t>(block);
-      command.dword11 = static_cast<uint32_t>(block >> 32);
-      command.dword12 = count - 1;
+      command.prp2 = slot.prpListAddress;
+    }
+    command.dword10 = static_cast<uint32_t>(block);
+    command.dword11 = static_cast<uint32_t>(block >> 32);
+    command.dword12 = count - 1;
 
-      auto status = co_await issueTransfer(index, command);
-      if (status != SystemCallError::kSuccess) {
-        base::logError("%s failed a %s of %u blocks at %llu.", name_.c_str(),
-                       writing ? "write" : "read", count, static_cast<unsigned long long>(block));
-        context.fail(status);
-        co_return;
-      }
-
-      if (!writing) {
-        memcpy(window.base() + offset, slot.payload, length);
-      }
-    } catch (const std::exception &thrown) {
-      base::logError("%s could not map the caller's buffer: %s.", name_.c_str(), thrown.what());
-      releaseSlot(index);
-      context.fail(SystemCallError::kAccess);
+    auto status = co_await issueTransfer(index, command);
+    if (status != SystemCallError::kSuccess) {
+      base::logError("%s failed a %s of %u blocks at %llu.", name_.c_str(),
+                     writing ? "write" : "read", count, static_cast<unsigned long long>(block));
+      context.fail(status);
       co_return;
+    }
+
+    if (!writing) {
+      memcpy(buffer->base() + offset, slot.payload, length);
     }
 
     releaseSlot(index);
@@ -1487,11 +1489,11 @@ base::rpc::Handled BlockService::info(InfoContext context) {
 }
 
 base::rpc::Handled BlockService::read(ReadContext context) {
-  return controller_.read(std::move(context));
+  return controller_.read(std::move(context), buffers_);
 }
 
 base::rpc::Handled BlockService::write(WriteContext context) {
-  return controller_.write(std::move(context));
+  return controller_.write(std::move(context), buffers_);
 }
 
 base::rpc::Handled BlockService::flush(FlushContext context) {

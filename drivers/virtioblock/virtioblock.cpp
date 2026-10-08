@@ -5,6 +5,8 @@
  *   Virtio block driver
  *   Desktop Drivers
  **********************************************************/
+#include "../block/buffers.h"
+
 #include <virtio/pci.h>
 #include <virtio/queue.h>
 #include <virtio/transport.h>
@@ -203,31 +205,6 @@ uint8_t *mapRegisters(BoundDevice &device, ::Device::Reader description) {
 
   return reinterpret_cast<uint8_t *>(base) + description.getRegisterOffset();
 }
-
-// The caller's buffer, mapped for the duration of one transfer.
-//
-// The device cannot use it directly: devices address memory physically, neither architecture has an
-// IOMMU, and an ordinary pageset is scattered pages whose addresses are unknown here. So transfers
-// go through the Device Manager's pool, and this is the other end of that copy.
-class Window {
-public:
-  Window(desktop::PagesetHandle handle, size_t extent, bool writable) {
-    auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-    desktop::base::PagesetRef pageset(handle, rounded);
-
-    vmar_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
-    base_ = reinterpret_cast<uint8_t *>(vmar_.map(
-        pageset, rounded,
-        writable ? desktop::MemoryPermissions::kReadWrite : desktop::MemoryPermissions::kRead,
-        desktop::MemoryCache::kWriteBack, 0, vmar_.start()));
-  }
-
-  uint8_t *base() const { return base_; }
-
-private:
-  desktop::base::Vmar vmar_;
-  uint8_t *base_ = nullptr;
-};
 
 // Takes a free slot, or returns kNoSlot. Marking it taken here, not when the request is built,
 // makes this a claim rather than an observation.
@@ -476,6 +453,20 @@ public:
     return transfer(std::move(context), true);
   }
 
+  desktop::base::rpc::Handled allocate(AllocateContext context) override {
+    desktop::block::answerAllocate(buffers_, context);
+    co_return;
+  }
+
+  desktop::base::rpc::Handled release(ReleaseContext context) override {
+    desktop::block::answerRelease(buffers_, context);
+    co_return;
+  }
+
+  // The caller went: its buffers go with it, though a transfer still running holds its own until
+  // done.
+  static void ended(void *state) { static_cast<BlockService *>(state)->buffers_.clear(); }
+
   // Flushes the device's write-back cache, replying only once it is done.
   //
   // Two descriptors rather than three, the only difference from a transfer: a flush carries no
@@ -549,9 +540,8 @@ private:
     auto block = context.params().getBlock();
     auto count = context.params().getCount();
     auto offset = context.params().getOffset();
-    desktop::base::PagesetRef buffer(context.paramHandles.buffer.handle());
 
-    if (!count || !buffer.valid()) {
+    if (!count) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -573,6 +563,14 @@ private:
       count = most;
     }
 
+    auto length = static_cast<size_t>(count) * kBlockSize;
+    std::shared_ptr<desktop::block::Buffer> buffer;
+    if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+        found != desktop::SystemCallError::kSuccess) {
+      context.fail(found);
+      co_return;
+    }
+
     // Waits rather than refusing, through a suspend as for a slot. kNotReady only helps a caller
     // that can choose when to retry, and the callers here are page faults.
     while (device_.suspended) {
@@ -586,69 +584,61 @@ private:
     }
 
     auto &slot = device_.slots[index];
-    auto length = static_cast<size_t>(count) * kBlockSize;
 
-    try {
-      Window window(buffer, static_cast<size_t>(offset) + length, !writing);
+    // The device cannot use the buffer directly: devices address memory physically, neither
+    // architecture has an IOMMU, and the buffer is scattered pages whose addresses are unknown
+    // here. So transfers go through the Device Manager's pool, and the buffer is the other end of
+    // the copy.
+    if (writing) {
+      memcpy(slot.payload, buffer->base() + offset, length);
+    }
 
-      if (writing) {
-        memcpy(slot.payload, window.base() + offset, length);
-      }
+    slot.request->type = writing ? kRequestWrite : kRequestRead;
+    slot.request->reserved = 0;
+    slot.request->sector = block;
 
-      slot.request->type = writing ? kRequestWrite : kRequestRead;
-      slot.request->reserved = 0;
-      slot.request->sector = block;
+    // A value the device never writes, so an untouched status does not read as success.
+    *slot.status = 0xff;
 
-      // A value the device never writes, so an untouched status does not read as success.
-      *slot.status = 0xff;
+    // Three descriptors form a block request chain: the device reads the header, reads or writes
+    // the payload, and writes the status byte.
+    desktop::virtio::Queue::Buffer buffers[] = {
+        {slot.requestAddress, sizeof(Request), false},
+        {slot.payloadAddress, static_cast<uint32_t>(length), !writing},
+        {slot.statusAddress, 1, true},
+    };
 
-      // Three descriptors form a block request chain: the device reads the header, reads or writes
-      // the payload, and writes the status byte.
-      desktop::virtio::Queue::Buffer buffers[] = {
-          {slot.requestAddress, sizeof(Request), false},
-          {slot.payloadAddress, static_cast<uint32_t>(length), !writing},
-          {slot.statusAddress, 1, true},
-      };
-
-      if (!device_.queue.offer(buffers, 3, slot.head)) {
-        releaseSlot(device_, index);
-        context.fail(desktop::SystemCallError::kNotReady);
-        co_return;
-      }
-
-      slot.offered = true;
-      device_.transport->notify(0);
-
-      // The pump takes the completion from the ring and wakes this. That is why the pump exists:
-      // the interrupt only says something finished, and with several transfers outstanding it is
-      // usually another one.
-      co_await CompletionAwaiter(device_, index);
-
-      if (device_.stopped) {
-        releaseSlot(device_, index);
-        context.fail(desktop::SystemCallError::kCanceled);
-        co_return;
-      }
-
-      auto status = *slot.status;
-      if (status != kStatusOk) {
-        desktop::base::logError("%s failed a transfer at block %llu with status %u.",
-                                device_.name.c_str(), static_cast<unsigned long long>(block),
-                                status);
-        releaseSlot(device_, index);
-        context.fail(desktop::SystemCallError::kUnexpected);
-        co_return;
-      }
-
-      if (!writing) {
-        memcpy(window.base() + offset, slot.payload, length);
-      }
-    } catch (const std::exception &thrown) {
-      desktop::base::logError("%s could not map the caller's buffer: %s.", device_.name.c_str(),
-                              thrown.what());
+    if (!device_.queue.offer(buffers, 3, slot.head)) {
       releaseSlot(device_, index);
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kNotReady);
       co_return;
+    }
+
+    slot.offered = true;
+    device_.transport->notify(0);
+
+    // The pump takes the completion from the ring and wakes this. That is why the pump exists: the
+    // interrupt only says something finished, and with several transfers outstanding it is usually
+    // another one.
+    co_await CompletionAwaiter(device_, index);
+
+    if (device_.stopped) {
+      releaseSlot(device_, index);
+      context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+
+    auto status = *slot.status;
+    if (status != kStatusOk) {
+      desktop::base::logError("%s failed a transfer at block %llu with status %u.",
+                              device_.name.c_str(), static_cast<unsigned long long>(block), status);
+      releaseSlot(device_, index);
+      context.fail(desktop::SystemCallError::kUnexpected);
+      co_return;
+    }
+
+    if (!writing) {
+      memcpy(buffer->base() + offset, slot.payload, length);
     }
 
     releaseSlot(device_, index);
@@ -658,6 +648,7 @@ private:
   }
 
   BoundDevice &device_;
+  desktop::block::Buffers buffers_;
 };
 
 // One caller's connection. The server is declared after the service it answers through, so it is
@@ -684,6 +675,7 @@ public:
     auto caller = std::make_unique<Caller>(device_);
     caller->server = std::make_unique<desktop::rpc::Block::Server>(
         executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->onEnded(&BlockService::ended, &caller->service);
     caller->server->start();
     callers_.push_back(std::move(caller));
 

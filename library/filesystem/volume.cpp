@@ -1112,7 +1112,7 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
         continue;
       }
 
-      if (!co_await reader->readInto(where.block, blocks, scratch.pages(), done)) {
+      if (!co_await reader->readInto(where.block, blocks, scratch, done)) {
         ok = false;
         break;
       }
@@ -1415,8 +1415,7 @@ base::Async<bool> Volume::State::writeCollected(File &file, const Held &scratch,
       }
 
       auto count = uint64_t{blocks} * blockSize;
-      if (!co_await reader->writeFrom(where.block, blocks, scratch.pages(),
-                                      page * kPageSize + moved)) {
+      if (!co_await reader->writeFrom(where.block, blocks, scratch, page * kPageSize + moved)) {
         co_return false;
       }
 

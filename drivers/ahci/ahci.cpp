@@ -6,6 +6,8 @@
  *   Desktop Drivers
  **********************************************************/
 #include "ahci.h"
+
+#include "../block/buffers.h"
 #include <pci/pci.h>
 
 #include <algorithm>
@@ -114,25 +116,6 @@ private:
   Completion &completion_;
 };
 
-// The caller's buffer, mapped for the duration of one command. The device never sees it; this is
-// the other end of the copy through the pool.
-class Window {
-public:
-  Window(base::PagesetRef pages, size_t extent, bool writable) {
-    extent = alignUp(extent, kPageSize);
-    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, extent);
-    memory_ = reinterpret_cast<uint8_t *>(mapping_.map(
-        pages, extent, writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,
-        MemoryCache::kWriteBack, 0, mapping_.start()));
-  }
-
-  uint8_t *memory() const { return memory_; }
-
-private:
-  base::Vmar mapping_;
-  uint8_t *memory_ = nullptr;
-};
-
 // One controller port: the memory its engine reads and its command state.
 struct Port {
   explicit Port(base::Executor &executor) : lock(executor) {}
@@ -159,8 +142,8 @@ struct Port {
   uint64_t publication = 0;
 };
 
-// One command's data, as the caller's mapped memory rather than the port's buffer. Empty for a
-// command that transfers nothing.
+// One command's data, as the caller's buffer rather than the port's. Empty for a command that
+// transfers nothing.
 struct Transfer {
   uint8_t *memory = nullptr;
   size_t length = 0;
@@ -178,9 +161,26 @@ public:
   base::rpc::Handled info(InfoContext context) override;
   base::rpc::Handled command(CommandContext context) override;
 
+  base::rpc::Handled allocate(AllocateContext context) override {
+    block::answerAllocate(buffers_, context);
+    co_return;
+  }
+
+  base::rpc::Handled release(ReleaseContext context) override {
+    block::answerRelease(buffers_, context);
+    co_return;
+  }
+
+  // The disk driver went: the buffers it lent go with it.
+  static void ended(void *state) { static_cast<PortService *>(state)->buffers_.clear(); }
+
 private:
   Controller &controller_;
   Port &port_;
+
+  // No count or total limit: the disk driver is the only caller, and limits what each of its own
+  // callers holds. See drivers/ata.capnp.
+  block::Buffers buffers_{std::numeric_limits<size_t>::max(), std::numeric_limits<uint64_t>::max()};
 };
 
 // A bus has nothing to say to callers but must accept them, since every bound device is reachable
@@ -872,6 +872,7 @@ private:
       auto service = std::make_unique<PortService>(*this, *port);
       auto server =
           std::make_unique<rpc::AtaPort::Server>(executor_, std::move(pair.first), *service);
+      server->onEnded(&PortService::ended, service.get());
       server->start();
 
       auto request = manager_->publishRequest();
@@ -995,7 +996,6 @@ base::rpc::Handled PortService::command(CommandContext context) {
   auto length = context.params().getLength();
   auto offset = context.params().getOffset();
   auto writing = context.params().getWriting();
-  base::Pageset buffer = context.paramHandles.buffer.take();
 
   if (!port_.online) {
     context.fail(SystemCallError::kCanceled);
@@ -1009,64 +1009,60 @@ base::rpc::Handled PortService::command(CommandContext context) {
 
   // The engine's byte count field is length minus one and must be even, so odd lengths are not
   // supported.
-  if (length && (!buffer.valid() || (length & 1))) {
+  if (length & 1) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
 
-  if (offset > std::numeric_limits<uint64_t>::max() - length) {
-    context.fail(SystemCallError::kOutOfBounds);
+  // Found before claiming the port, so a command naming no buffer of this connection fails off the
+  // path that holds the port's lock. Held until the command is done, whatever the disk driver
+  // releases meanwhile.
+  std::shared_ptr<block::Buffer> buffer;
+  Transfer transfer;
+  if (length) {
+    if (auto found = buffers_.find(context.params().getBuffer(), offset, length, buffer);
+        found != SystemCallError::kSuccess) {
+      context.fail(found);
+      co_return;
+    }
+
+    transfer.memory = buffer->base() + offset;
+    transfer.length = length;
+    transfer.writing = writing;
+  }
+
+  // The caller may allow longer than the usual five seconds, up to kLongestTimeout, for a command
+  // that waits on the medium, such as the first after a disk has spun down.
+  auto allowed = uint64_t{context.params().getTimeoutMilliseconds()} * 1000;
+  allowed = allowed ? std::min(allowed, kLongestTimeout) : kCommandTimeout;
+
+  auto result = co_await controller_.issue(port_, context.params().getCommand(),
+                                           context.params().getFeatures(),
+                                           context.params().getLba(), context.params().getCount(),
+                                           context.params().getDevice(), transfer, allowed);
+
+  if (result.canceled) {
+    context.fail(SystemCallError::kCanceled);
     co_return;
   }
 
-  try {
-    // Mapped before claiming the port: mapping the caller's pages can fail, and doing it first
-    // keeps the failure off the path that holds the port's lock.
-    std::unique_ptr<Window> window;
-    Transfer transfer;
-    if (length) {
-      window = std::make_unique<Window>(buffer, static_cast<size_t>(offset) + length, !writing);
-      transfer.memory = window->memory() + offset;
-      transfer.length = length;
-      transfer.writing = writing;
-    }
-
-    // The caller may allow longer than the usual five seconds, up to kLongestTimeout, for a command
-    // that waits on the medium, such as the first after a disk has spun down.
-    auto allowed = uint64_t{context.params().getTimeoutMilliseconds()} * 1000;
-    allowed = allowed ? std::min(allowed, kLongestTimeout) : kCommandTimeout;
-
-    auto result = co_await controller_.issue(port_, context.params().getCommand(),
-                                             context.params().getFeatures(),
-                                             context.params().getLba(), context.params().getCount(),
-                                             context.params().getDevice(), transfer, allowed);
-
-    if (result.canceled) {
-      context.fail(SystemCallError::kCanceled);
-      co_return;
-    }
-
-    if (result.timedOut) {
-      base::logError("%s port %u did not answer command %02x.", controller_.name().c_str(),
-                     port_.index, context.params().getCommand());
-      context.fail(SystemCallError::kTimedOut);
-      co_return;
-    }
-
-    if (result.failed) {
-      base::logError("%s port %u failed command %02x: status %02x, error %02x.",
-                     controller_.name().c_str(), port_.index, context.params().getCommand(),
-                     result.status, result.error);
-      context.fail(SystemCallError::kUnexpected);
-      co_return;
-    }
-
-    context.results().setTransferred(result.transferred);
-    context.reply();
-  } catch (const std::exception &) {
-    context.fail(SystemCallError::kAccess);
+  if (result.timedOut) {
+    base::logError("%s port %u did not answer command %02x.", controller_.name().c_str(),
+                   port_.index, context.params().getCommand());
+    context.fail(SystemCallError::kTimedOut);
+    co_return;
   }
 
+  if (result.failed) {
+    base::logError("%s port %u failed command %02x: status %02x, error %02x.",
+                   controller_.name().c_str(), port_.index, context.params().getCommand(),
+                   result.status, result.error);
+    context.fail(SystemCallError::kUnexpected);
+    co_return;
+  }
+
+  context.results().setTransferred(result.transferred);
+  context.reply();
   co_return;
 }
 
