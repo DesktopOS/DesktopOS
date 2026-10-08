@@ -81,6 +81,10 @@ public:
   // again as they did at bind. False if the RLC is not running or did not enter safe mode.
   bool disableClockGating();
 
+  // gfx_v9_0_enable_gfx_cg_power_gating: RLC_PG_CNTL's GFX_POWER_GATING_ENABLE set in RLC safe
+  // mode. False if the RLC is not running or did not enter safe mode.
+  bool enablePowerGating();
+
   // gfx_v9_0_ring_test_ring: a SET_UCONFIG_REG packet writing SCRATCH_REG0. True if the value lands
   // in time.
   bool testRing();

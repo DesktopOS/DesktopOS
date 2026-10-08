@@ -374,6 +374,8 @@ inline constexpr Register kGcRlcCsibLength{Block::kGc, 1, 0x4ca4, "RLC_CSIB_LENG
 inline constexpr Register kGcRlcSrmCntl{Block::kGc, 1, 0x4c80, "RLC_SRM_CNTL"};
 inline constexpr Register kGcRlcJumpTableRestore{Block::kGc, 1, 0x4c1e, "RLC_JUMP_TABLE_RESTORE"};
 inline constexpr Register kGcRlcPgCntl{Block::kGc, 1, 0x4c43, "RLC_PG_CNTL"};
+// RLC_PG_CNTL's GFX_POWER_GATING_ENABLE, which the SMU sets on SetGfxCGPG and GFXOFF needs.
+inline constexpr uint32_t kRlcPgGfxPowerGatingEnable = 0x00000001;
 inline constexpr Register kGcRlcPgDelay{Block::kGc, 1, 0x4c4d, "RLC_PG_DELAY"};
 inline constexpr Register kGcRlcPgDelay2{Block::kGc, 1, 0x4c1f, "RLC_PG_DELAY_2"};
 inline constexpr Register kGcRlcPgDelay3{Block::kGc, 1, 0x4c78, "RLC_PG_DELAY_3"};

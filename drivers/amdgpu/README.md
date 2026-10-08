@@ -495,7 +495,12 @@ PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. Af
 graphics engines as at bind, with their ring test, their interrupts, and the three
 end-of-pipe fences bind checks them with; every client's
 VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
-as at bind, the graphics ring's doorbell, clock gating and GFXOFF. Each ring starts empty,
+as at bind, the graphics ring's doorbell, clock gating and GFXOFF. GFXOFF needs
+`RLC_PG_CNTL`'s `GFX_POWER_GATING_ENABLE`, which the SMU sets on `SetGfxCGPG`; at bind
+firmware has left the RLC running when that message goes, but after a suspend to RAM it
+goes while the RLC is stopped, and the bit stayed clear. So before GFXOFF is allowed again
+the message is sent again with the RLC running, and if the bit still does not come it is
+set in RLC safe mode as `gfx_v9_0_enable_gfx_cg_power_gating` sets it. Each ring starts empty,
 with its fence at the last value it handed out: fence numbers carry on, and a client's
 first submission waits for the previous fence before flushing its VMID. A submission
 still pending, which only a ring that did not drain leaves, never completes, and its
@@ -907,7 +912,8 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
   machine without one refuses to suspend. On the laptop a suspend to RAM (production build,
   2026-10-08) woke with the desktop shown and working, in 197 ms of the driver's resume.
   After waking GFXOFF was not seen to switch the engine off within 10 s, as it does within
-  3 s of bind; whether it ever does is not yet known. `amdgpucycle=1` does not predict a
+  3 s of bind, with graphics power gating left off; whether restoring it (see Waking the
+  engines) lets GFXOFF work again has not yet been checked on the laptop. `amdgpucycle=1` does not predict a
   suspend (see [Checking without sleeping](#checking-without-sleeping)). See
   [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the

@@ -487,6 +487,19 @@ bool Graphics::disableClockGating() {
   return true;
 }
 
+bool Graphics::enablePowerGating() {
+  if (!(mmio_.read(kRlcCntl) & kRlcEnable)) {
+    return false;
+  }
+  mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand | kRlcSafeModeEnter);
+  if (!poll(mmio_, kGcRlcSafeMode, kRlcSafeModeCommand, 0)) {
+    return false;
+  }
+  mmio_.modify(kGcRlcPgCntl, 0, kRlcPgGfxPowerGatingEnable);
+  mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
+  return true;
+}
+
 bool Graphics::testRing() {
   mmio_.write(kGcScratchReg0, kTestSeed);
   emit(packet3(kOpSetUconfigReg, 1));
