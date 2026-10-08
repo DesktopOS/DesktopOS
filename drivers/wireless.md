@@ -324,7 +324,7 @@ restores only the header), and the radio wakes idle: the held calls run, and the
 wireless service joins a known network again, as after losing one, and that join brings
 the hardware up from reset, firmware and all, as any interface coming up does. iwm's own
 `iwm_activate` is not called. Under QEMU the simulator suspends and resumes this way in
-every test run; iwm's has not yet resumed cleanly on the laptop.
+every test run, and iwm on the laptop rejoins its network after a suspend to RAM.
 
 ### The wireless service
 

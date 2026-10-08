@@ -201,8 +201,8 @@ and refuses on a machine whose display it could not learn that way. Under QEMU e
 resume runs, since QEMU resets every device on waking; on the hardware device set the
 suite forces the suspend past the framebuffer. QEMU's HDA controller is in the device
 set only with `--audio none --audio-device hda`, so HDA's resume runs under QEMU only
-then. On the laptop a suspend to RAM wakes with the display, Ethernet and the PCI
-functions back; HDA's and the Wi-Fi radio's resume are untested there.
+then. On the laptop a suspend to RAM wakes with the display, Ethernet, the PCI
+functions, sound and Wi-Fi back.
 
 ## Authority and binding
 
