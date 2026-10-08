@@ -311,6 +311,9 @@ public:
   // Frames are moved, not copied. The source keeps its size and claims but loses the pages, so its
   // mappings must be torn down (using the reverse map) and will fault in fresh zero pages. Copying
   // would cost an allocation and a page-sized memcpy for every page of every file read.
+  //
+  // `from` must be zero-filled: taking a pager-backed page would empty another pager's cache, and
+  // fixed pages are not the kernel's to move.
   void supply(size_t offset, Pageset &from, size_t fromOffset, size_t size);
 
   // Permanently fails an unanswered range and wakes its waiters.

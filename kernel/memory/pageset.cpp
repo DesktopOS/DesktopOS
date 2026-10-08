@@ -966,7 +966,7 @@ void Pageset::supply(size_t offset, Pageset &from, size_t fromOffset, size_t siz
   }
 
   // Supplying from itself would take this lock twice.
-  if (&from == this) {
+  if ((&from == this) || (from.source_ != Source::kZero)) {
     throw InvalidParameterException();
   }
 

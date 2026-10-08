@@ -23,9 +23,15 @@ SystemCall SystemCallError pagerCreate(PortHandle port, PagerHandle *pager);
 SystemCall SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size,
                                               PagesetHandle *pageset);
 
-// Copies a page-aligned range from an allocated anonymous pageset into missing pages of a
-// pager-backed pageset. The source remains unchanged. Installing the range wakes every faulter
-// waiting on it, and supplying more than was requested is allowed for readahead.
+// Moves a page-aligned range of frames from an anonymous pageset into missing pages of a
+// pager-backed pageset. Nothing is copied: afterward the source range reads as zeroes, produced
+// again on its next access. A source page allocated but never touched is produced first, so an
+// untouched buffer supplies zeroes; the source range must be allocated. Installing the range wakes
+// every faulter waiting on it, and supplying more than was requested is allowed for readahead.
+//
+// The source handle must carry kRead and kWrite, since emptying the range changes what every holder
+// of the source reads; kAccess otherwise. A source that is the target or is not anonymous is
+// kInvalid, and a target page already present or failed is kExists.
 SystemCall SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target,
                                             size_t targetOffset, PagesetHandle source,
                                             size_t sourceOffset, size_t size);

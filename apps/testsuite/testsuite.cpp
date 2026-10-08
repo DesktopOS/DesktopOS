@@ -2954,6 +2954,21 @@ static int usePager() {
   failures +=
       desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kSuccess;
 
+  // Supplying empties the source, so it takes a handle that may change the source. A holder that
+  // may only read it is refused and the source keeps its page, as is a source another pager
+  // backs, whose pages are that pager's cache.
+  sourceBytes[0] = 0x31;
+  auto readOnly = source.duplicate(desktop::PagesetRights::kRead);
+  auto refused = pager.createPageset(kKey + 5, kPagerPageSize);
+  auto readOnlySupply =
+      desktop::base::pagerSupplyPages(pager, refused, 0, readOnly, 0, kPagerPageSize);
+  debugf("Supplying from a read-only source handle: %ld.\n", static_cast<long>(readOnlySupply));
+  failures += readOnlySupply != desktop::SystemCallError::kAccess;
+  failures += sourceBytes[0] != 0x31;
+  failures += desktop::base::pagerSupplyPages(pager, refused, 0, target, 0, kPagerPageSize) !=
+              desktop::SystemCallError::kInvalid;
+  failures += *reinterpret_cast<const unsigned char *>(first) != 0x31;
+
   // Converting a mapping to private memory before touching it. Its first write must request the
   // source page, copy it, then retry the write without changing the adjacent shared page. It uses
   // its own pageset, so the write is what requests the page.

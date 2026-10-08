@@ -121,7 +121,8 @@ SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target, size_t
   if (!sourcePageset || (sourcePageset == destination)) {
     return SystemCallError::kInvalid;
   }
-  if (!hasRights(sourceRights, PagesetRights::kRead)) {
+  // Supplying moves the frames out of the source, which changes what it holds for every holder.
+  if (!hasRights(sourceRights, PagesetRights::kRead | PagesetRights::kWrite)) {
     return SystemCallError::kAccess;
   }
 
