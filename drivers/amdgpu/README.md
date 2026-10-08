@@ -511,6 +511,13 @@ sequences on the laptop without a suspend, though not what losing power does to 
 engines. Without the power going, the PSP may refuse a second `SETUP_TMR`; that is then
 logged and the firmware loaded into the region it has.
 
+It is a poor stand-in for a suspend. Registers that only lose their value with the power,
+such as the source's alternate scrambler reset and the scaler's setup, keep firmware's
+values through it, so it passes where a suspend fails. The reverse also happens: with
+power kept, the engines restart over state that a suspend clears, and on the laptop the
+first client submission afterwards never completed, or the ring test failed, unless
+`gfxoff=0`. That is not understood and does not happen after a suspend to RAM.
+
 ### What has been checked
 
 The interpreter's tests ([atom_test.cpp](atom_test.cpp)) run on the build machine
@@ -895,13 +902,18 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
   DCC, and splitting the screen across two pipes as amdgpu does all wait for a
   display driver proper, which would compute deadlines with amdgpu's display mode
   library.
-- **Suspend for one panel, not yet working.** Waking lights only a built-in eDP panel on
-  the first pipe, in the mode firmware set, at the link firmware trained, with no fallback
-  to a slower link; a machine without one refuses to suspend. On the laptop,
-  `amdgpucycle=1` relights the panel, but the first client submission afterwards never
-  completes unless `gfxoff=0`; after a suspend to RAM the panel has come back noisy and
-  then gray, with no log of the wake. See [Suspend and resume](#suspend-and-resume).
+- **Suspend for one panel.** Waking lights only a built-in eDP panel on the first pipe, in
+  the mode firmware set, at the link firmware trained, with no fallback to a slower link; a
+  machine without one refuses to suspend. On the laptop a suspend to RAM (production build,
+  2026-10-08) woke with the desktop shown and working, in 197 ms of the driver's resume.
+  After waking GFXOFF was not seen to switch the engine off within 10 s, as it does within
+  3 s of bind; whether it ever does is not yet known. `amdgpucycle=1` does not predict a
+  suspend (see [Checking without sleeping](#checking-without-sleeping)). See
+  [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the
   screen with it. The [kept log](../../services/output.md#kept-logs)
   survives on a boot with `keeplog=<path>`. Each step that can hang calls `logSync`
-  first, so the lines saying what it was about to do are stored.
+  first, so the lines saying what it was about to do are stored. A kept log on a USB
+  stick records nothing after a suspend to RAM, since the stick comes back as a new
+  device; `logview -w` piped to a small Python script that writes standard input to a TCP
+  socket, with `nc -lk` listening on another machine, carries the log across one.

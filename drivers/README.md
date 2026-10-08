@@ -200,9 +200,9 @@ through the video BIOS (see [amdgpu/README.md](amdgpu/README.md#suspend-and-resu
 and refuses on a machine whose display it could not learn that way. Under QEMU every
 resume runs, since QEMU resets every device on waking; on the hardware device set the
 suite forces the suspend past the framebuffer. On the laptop a suspend to RAM wakes with
-the network working; AmdGpu's resume is still being brought up there (see its README),
-and a log kept on a USB stick records nothing after waking, so the xHCI and USB storage
-resumes are not yet known to work on hardware.
+the display, Ethernet and the PCI functions back. xHCI restores none of its devices and
+publishes them again as new ones, so a volume on a USB stick is replaced by another; HDA
+finds no audio function group, and the Wi-Fi radio cannot load its firmware.
 
 ## Authority and binding
 
