@@ -158,6 +158,10 @@ element does not fail its package.
 and no package argument, which is how HID over I2C finds its descriptor. It
 takes the UUID as text and converts it to the byte order `ToUUID` produces.
 
+`table` returns a firmware table by signature and instance, header included, as
+`AcpiGetTable` finds it, copied into a pageset, since a table can be larger than a
+message. AmdGpu reads its video BIOS from `VFCT` this way.
+
 `powerOff` and `reset` never reply, since the caller is gone before a reply could
 be written. `watch` replies when an event has occurred that the caller has not
 seen, with a count so a slow caller learns it missed some. The service acts on

@@ -20664,6 +20664,42 @@ static int evaluateAcpiObject() {
       ++failures;
     }
 
+    // A table every ACPI machine has, whole: its header names it and gives the size returned.
+    auto fadt = firmware.tableRequest();
+    fadt.setSignature("FACP");
+    fadt.setInstance(1);
+    auto table = co_await fadt.send();
+    if (!table.ok()) {
+      desktop::base::logError("ACPI: reading the FADT failed with %ld.",
+                              static_cast<long>(table.status()));
+      ++failures;
+    } else {
+      auto size = static_cast<size_t>(table.results().getSize());
+      auto rounded = (size + 4095) & ~size_t{4095};
+      desktop::base::Pageset pages(
+          desktop::base::PagesetRef(table.handles.pages.release(), rounded));
+      auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
+      auto *bytes = reinterpret_cast<const uint8_t *>(
+          mapping.map(pages, rounded, desktop::MemoryPermissions::kRead,
+                      desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+      uint32_t length = 0;
+      memcpy(&length, bytes + 4, sizeof(length));
+      if ((size < 36) || memcmp(bytes, "FACP", 4) || (length != size)) {
+        desktop::base::logError("ACPI: the FADT came back as %zu bytes headed %.4s, length %u.",
+                                size, reinterpret_cast<const char *>(bytes), length);
+        ++failures;
+      }
+    }
+    auto absent = firmware.tableRequest();
+    absent.setSignature("NOPE");
+    absent.setInstance(1);
+    auto refused = co_await absent.send();
+    if (refused.ok() || (refused.status() != desktop::SystemCallError::kNotFound)) {
+      desktop::base::logError("ACPI: reading a table that does not exist answered %ld.",
+                              static_cast<long>(refused.status()));
+      ++failures;
+    }
+
     executor.stop();
   }(executor, firmware, failures));
 

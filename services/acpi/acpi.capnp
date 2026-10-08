@@ -96,6 +96,12 @@ interface Acpi {
   # kNoCall if the firmware does not offer S3, or the kernel has no way to enter it. Otherwise the
   # kernel's error if the machine did not sleep.
   suspend @10 () -> ();
+
+  # The firmware's `instance`th table (from 1) with the four-character `signature`, such as "VFCT",
+  # whole and with its header, in a pageset `size` bytes long, since a table can be larger than a
+  # message. A GPU driver finds its video BIOS this way. kNotFound if there is no such table.
+  table @11 (signature :Text, instance :UInt32)
+      -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
 }
 
 # One device on an I2C bus, from its _CRS.

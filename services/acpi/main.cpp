@@ -21,6 +21,7 @@
 #include <base/process.h>
 #include <base/rpc/client.h>
 #include <base/rpc/server.h>
+#include <base/vmar.h>
 #include <coroutine>
 #include <cstring>
 #include <device.capnp.h>
@@ -33,6 +34,8 @@
 #include <vector>
 
 namespace {
+
+constexpr size_t kPageSize = 4096;
 
 // Runs work on the ACPI thread and resumes the caller when it finishes.
 //
@@ -391,6 +394,36 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled table(TableContext context) override {
+    Table work = {.signature = context.params().getSignature().cStr(),
+                  .instance = context.params().getInstance()};
+    if ((work.signature.size() != ACPI_NAMESEG_SIZE) || !work.instance) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    co_await OnAcpiThread(port_, runTable, &work);
+    if (work.bytes.empty()) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+
+    auto size = work.bytes.size();
+    auto rounded = (size + kPageSize - 1) & ~(kPageSize - 1);
+    auto pages = desktop::base::PagesetRef::create(rounded);
+    pages.alloc(0, rounded);
+    {
+      auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
+      auto *at = reinterpret_cast<uint8_t *>(
+          mapping.map(pages, rounded, desktop::MemoryPermissions::kReadWrite,
+                      desktop::MemoryCache::kWriteBack, 0, mapping.start()));
+      memcpy(at, work.bytes.data(), size);
+    }
+    context.handles.pages = std::move(pages);
+    context.results().setSize(size);
+    context.reply();
+  }
+
   desktop::base::rpc::Handled watch(WatchContext context) override {
     co_await UntilEvent(context.params().getSeen());
 
@@ -416,6 +449,13 @@ private:
     uint8_t uuid[16] = {};
     uint64_t revision = 0;
     uint64_t function = 0;
+  };
+
+  struct Table {
+    std::string signature;
+    uint32_t instance = 0;
+    // A copy, so the table need not stay mapped for the executor.
+    std::vector<uint8_t> bytes;
   };
 
   struct Connections {
@@ -496,6 +536,18 @@ private:
     if (ACPI_SUCCESS(work.status) && !work.answer.Pointer) {
       work.status = AE_NULL_OBJECT;
     }
+  }
+
+  static void runTable(void *state) {
+    auto &work = *static_cast<Table *>(state);
+    ACPI_TABLE_HEADER *found = nullptr;
+    if (ACPI_FAILURE(AcpiGetTable(ACPI_STRING(work.signature.c_str()), work.instance, &found)) ||
+        !found) {
+      return;
+    }
+    auto *bytes = reinterpret_cast<const uint8_t *>(found);
+    work.bytes.assign(bytes, bytes + found->Length);
+    AcpiPutTable(found);
   }
 
   static void runI2cDevices(void *state) {
