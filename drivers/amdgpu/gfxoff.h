@@ -49,6 +49,8 @@ public:
 private:
   // Allows it again once kIdle has passed with no graphics-core access. One runs at a time.
   base::Task allowWhenIdle();
+  // Looks for the engine off for a while after GFXOFF is first allowed from `when`, and logs it.
+  base::Task watch(const char *when);
 
   bool engineOn() const;
 

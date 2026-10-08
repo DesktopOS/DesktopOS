@@ -2118,20 +2118,27 @@ private:
       usleep(2000);
     }
     // The last of what was written to the ring, which holds the stuck submission and where the CP
-    // read to, and what each of the ring's own waits is waiting on: the fence in memory, and the
-    // VMID's invalidation.
-    constexpr uint64_t kRingTail = 0x80;
+    // read to, less rows of padding, and what each of the ring's own waits is waiting on: the fence
+    // in memory, and the VMID's invalidation.
+    constexpr uint64_t kRingTail = 0x400;
+    constexpr uint32_t kRingNop = 0xffff1000;
     auto end = gfx_->writePointer();
     auto from = (end > kRingTail) ? ((end - kRingTail) & ~uint64_t{7}) : 0;
-    base::logError("  Ring at %llx to %llx; fence in memory %x; PWR_MISC_CNTL_STATUS %08x.",
+    base::logError("  Ring at %llx to %llx, padding left out; fence in memory %x; "
+                   "PWR_MISC_CNTL_STATUS %08x.",
                    static_cast<unsigned long long>(from), static_cast<unsigned long long>(end),
                    gfx_->completed(), mmio_.read(kPwrMiscCntlStatus));
     for (auto at = from; at < end; at += 8) {
       char text[8 * 9 + 1] = {};
+      bool padding = true;
       for (uint32_t i = 0; i < 8; ++i) {
-        snprintf(text + i * 9, 10, " %08x", gfx_->ringDword(at + i));
+        auto dword = gfx_->ringDword(at + i);
+        padding = padding && (dword == kRingNop);
+        snprintf(text + i * 9, 10, " %08x", dword);
       }
-      base::logError("    ring %04llx:%s", static_cast<unsigned long long>(at), text);
+      if (!padding) {
+        base::logError("    ring %04llx:%s", static_cast<unsigned long long>(at), text);
+      }
     }
     if (overdue.context) {
       auto vmid = overdue.context->vmid();

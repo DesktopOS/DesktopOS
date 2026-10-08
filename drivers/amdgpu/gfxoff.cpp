@@ -60,27 +60,7 @@ bool GfxOff::start() {
 
   // Watched for a while, so the log says whether it works on this machine. The power status is
   // outside the graphics core, so reading it never wakes the engine.
-  executor_.spawn([](GfxOff &self) -> base::Task {
-    auto timer = base::Timer::create();
-    for (uint64_t waited = 0; waited < kWatch; waited += kWatchPeriod) {
-      timer.set(kSystemCallTimerRelative, kWatchPeriod);
-      (void)co_await base::Awaitable(self.executor_, timer.handle());
-      if (self.seenOff_) {
-        co_return;
-      }
-      if (self.allowed_ && !self.engineOn()) {
-        self.seenOff_ = true;
-        base::logInfo("The graphics engine powered off while idle (GFXOFF), %llu ms after it was "
-                      "first allowed.",
-                      static_cast<unsigned long long>((waited + kWatchPeriod) / 1000));
-        co_return;
-      }
-    }
-    base::logInfo("The graphics engine was not seen off in the %llu s after GFXOFF was allowed "
-                  "(PWR_MISC_CNTL_STATUS %08x).",
-                  static_cast<unsigned long long>(kWatch / 1000000),
-                  self.mmio_.read(kPwrMiscCntlStatus));
-  }(*this));
+  executor_.spawn(watch("it was first allowed"));
 
   return true;
 }
@@ -147,11 +127,35 @@ void GfxOff::resume() {
   }
   started_ = true;
   allowed_ = false;
+  // So the log says whether the engine goes off again after waking.
+  seenOff_ = false;
   lastAccess_ = now();
   if (!waiting_) {
     waiting_ = true;
     executor_.spawn(allowWhenIdle());
   }
+  executor_.spawn(watch("the device woke"));
+}
+
+base::Task GfxOff::watch(const char *when) {
+  auto timer = base::Timer::create();
+  for (uint64_t waited = 0; waited < kWatch; waited += kWatchPeriod) {
+    timer.set(kSystemCallTimerRelative, kWatchPeriod);
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    if (seenOff_ || !started_) {
+      co_return;
+    }
+    if (allowed_ && !engineOn()) {
+      seenOff_ = true;
+      base::logInfo("The graphics engine powered off while idle (GFXOFF), %llu ms after %s.",
+                    static_cast<unsigned long long>((waited + kWatchPeriod) / 1000), when);
+      co_return;
+    }
+  }
+  base::logInfo("The graphics engine was not seen off in the %llu s after %s (PWR_MISC_CNTL_STATUS "
+                "%08x).",
+                static_cast<unsigned long long>(kWatch / 1000000), when,
+                mmio_.read(kPwrMiscCntlStatus));
 }
 
 base::Task GfxOff::allowWhenIdle() {

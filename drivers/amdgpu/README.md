@@ -319,9 +319,10 @@ while one is outstanding, so an idle GPU does not wake the driver. It reports th
 CP's state once per stuck submission; for the graphics ring that includes the
 indirect buffers the CP is in, sampled six times 2 ms apart to tell a loop from a
 stall, and the first 64 and last 16 dwords of each, read through the client's own
-buffers, where a chain to the next buffer would be; the last 128 dwords written to the
-ring; and the two things the ring itself waits on before a client's buffers, the fence
-in memory and the VMID's invalidation request, acknowledge and page table base.
+buffers, where a chain to the next buffer would be; the last 1024 dwords written to
+the ring, less its padding; and the two things the ring itself waits on before a
+client's buffers, the fence in memory and the VMID's invalidation request,
+acknowledge and page table base.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both
