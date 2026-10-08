@@ -65,6 +65,8 @@ program_sources += {
   # Temporary files, a file system in memory with no device: a file is an anonymous pageset, so like
   # the archive it neither reads nor pages and the library is not needed. See services/files.md.
   'TmpFs': files('tmpfs/tmpfs.cpp'),
+  # /dev, a directory of devices served as streams, with nothing stored. See services/files.md.
+  'DevFs': files('devfs/devfs.cpp'),
   # The naming rule is a separate file so mount point naming can be tested on the build machine,
   # like manifest policy. The Loader's manifest parser is compiled again here, as the Device Manager
   # does, since the namespace needs to know which programs declare a file system, which each
@@ -102,9 +104,9 @@ program_libraries += {
 # Paths from the source root, since the schema directory is also the --src-prefix for the capnp
 # targets, which are built at the top level.
 #
-# Schemas live with the program that serves them, except filesystem.capnp: four programs serve it,
-# so it sits at the top of services/, as drivers/ keeps block.capnp above the drivers implementing
-# it.
+# Schemas live with the program that serves them, except filesystem.capnp: several programs serve
+# it, so it sits at the top of services/, as drivers/ keeps block.capnp above the drivers
+# implementing it.
 capnp_schemas += {
   'loader': 'services/loader/loader.capnp',
   'service_registry': 'services/loader/service_registry.capnp',
@@ -164,6 +166,7 @@ program_schemas += {
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
   'TmpFs': ['filesystem', 'service_registry', 'logger'],
+  'DevFs': ['filesystem', 'terminal', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'Stats': ['stats', 'vfs', 'device', 'network', 'service_registry', 'logger'],
 }
@@ -207,6 +210,7 @@ service_programs += [
   'DesktopFs',
   'ArchiveFs',
   'TmpFs',
+  'DevFs',
   'Vfs',
   'Stats',
 ]
@@ -223,6 +227,7 @@ service_manifests += files(
   'desktopfs/desktopfs.json',
   'archivefs/archivefs.json',
   'tmpfs/tmpfs.json',
+  'devfs/devfs.json',
   'vfs/vfs.json',
   'stats/stats.json',
   'power/power.json',

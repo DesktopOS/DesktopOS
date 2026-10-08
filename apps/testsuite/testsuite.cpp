@@ -7359,9 +7359,9 @@ static int usePython() {
 // The network utilities, run after useNetwork has seen the lease: net's summary, ping and lookup,
 // and the counters sysctl reads through the Stats service. Failures are logged rather than
 // debugf'd, as in usePython, so a headless run says which.
-// What the C library provides in place of fork, /etc and /dev: posix_spawn() over the Loader, with
-// its file actions translated into the child's three streams, the one-user database, and /dev/null.
-// See library/base/mlibc/spawn.cpp and users.cpp, and Files::openAt.
+// What the C library provides in place of fork and /etc: posix_spawn() over the Loader, with its
+// file actions translated into the child's three streams, and the one-user database. See
+// library/base/mlibc/spawn.cpp and users.cpp. useDevices covers /dev.
 static int usePosixAdditions() {
   int failures = 0;
 
@@ -7468,16 +7468,6 @@ static int usePosixAdditions() {
   if (const auto *group = getgrgid(getgid()); !group || strcmp(group->gr_name, "user")) {
     desktop::base::logError("getgrgid(%u) found no group.", static_cast<unsigned>(getgid()));
     ++failures;
-  }
-
-  int null = open("/dev/null", O_RDWR);
-  char byte = 0;
-  if (null < 0 || write(null, "gone", 4) != 4 || read(null, &byte, 1) != 0 || isatty(null)) {
-    desktop::base::logError("/dev/null did not discard and end (%d, errno %d).", null, errno);
-    ++failures;
-  }
-  if (null >= 0) {
-    close(null);
   }
   return failures;
 }
@@ -20857,6 +20847,7 @@ static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
 int useTemporaryFiles();
+int useDevices();
 int useClock();
 int useOpenSsl();
 int useSuspend(const std::string &dataRoot);
@@ -21435,6 +21426,11 @@ int main(int argc, char *argv[], char *[]) {
 
   // The same calls on /tmp, which is in memory rather than on a volume.
   if (auto result = runTest("useTemporaryFiles", useTemporaryFiles)) {
+    return result;
+  }
+
+  // /dev, whose names open as streams rather than files.
+  if (auto result = runTest("useDevices", useDevices)) {
     return result;
   }
 

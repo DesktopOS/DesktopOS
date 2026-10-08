@@ -36,7 +36,7 @@ listed in [openssl-port.py](../../tools/openssl-port.py):
 | `no-secure-memory` | The secure heap needs `mlock`, which has no sysdep here. |
 | `no-afalgeng`, `no-devcryptoeng`, `no-ktls` | Linux kernel interfaces. |
 | `no-quic` | Nothing uses it yet. |
-| `--with-rand-seed=getrandom` | Seeding calls `getentropy`, which the C library answers from the [kernel generator](../../kernel/random.md). There is no `/dev/urandom` fallback. |
+| `--with-rand-seed=getrandom` | Seeding calls `getentropy`, which the C library answers from the [kernel generator](../../kernel/random.md). OpenSSL does not fall back to reading `/dev/urandom`. |
 
 On aarch64, `crypto/armcap.c` is compiled with `OSSL_IMPLEMENT_GETAUXVAL`, so OpenSSL reads the
 instruction set extensions from `AT_HWCAP` and `AT_HWCAP2`, which the kernel derives from the ID

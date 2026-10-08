@@ -451,7 +451,7 @@ phases build on:
 
 - The C library supplies what POSIX ports expect where the system has nothing underneath:
   `posix_spawn` over the Loader in place of `fork` and `exec`, a one-user database in place
-  of `/etc/passwd`, and `/dev/null` (see [the C library](../library/README.md#the-c-library)).
+  of `/etc/passwd` (see [the C library](../library/README.md#the-c-library)).
   A port rewrites its forks into `posix_spawn` rather than the system growing `fork`.
 - A stream message carries at most 32 KiB, under the kernel's channel limit; the C library
   splits larger writes. The traffic class is a socket option like the others.

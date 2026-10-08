@@ -1257,7 +1257,8 @@ int Sysdeps<Stat>::operator()(mlibc::fsfd_target fsfdt, int fd, const char *path
     break;
 
   case desktop::base::FileKind::kCharacter:
-    statbuf->st_mode = static_cast<mode_t>(S_IFCHR | 0666);
+  case desktop::base::FileKind::kDevice:
+    statbuf->st_mode = static_cast<mode_t>(S_IFCHR | 0444 | writable);
     break;
 
   case desktop::base::FileKind::kRegular:

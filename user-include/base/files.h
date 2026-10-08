@@ -18,10 +18,19 @@
 
 namespace desktop::base {
 
-// Descriptor kinds reported to libc. kCharacter denotes a terminal; kFifo denotes other
-// streams; kSocket a socket. stdio and isatty use the distinction for buffering and terminal
+// Descriptor kinds reported to libc. kCharacter denotes a terminal; kDevice a device in /dev,
+// which stat() also reports as a character device but isatty() does not take for a terminal; kFifo
+// other streams; kSocket a socket. stdio and isatty use the distinction for buffering and terminal
 // behavior.
-enum class FileKind : uint32_t { kRegular, kDirectory, kCharacter, kSymbolic, kFifo, kSocket };
+enum class FileKind : uint32_t {
+  kRegular,
+  kDirectory,
+  kCharacter,
+  kSymbolic,
+  kFifo,
+  kSocket,
+  kDevice
+};
 
 // What stat() reports.
 //

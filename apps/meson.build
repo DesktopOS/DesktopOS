@@ -204,6 +204,7 @@ program_sources += {
     'testsuite/wireless.cpp',
     'testsuite/names.cpp',
     'testsuite/temporary.cpp',
+    'testsuite/devices.cpp',
     'testsuite/clock.cpp',
     'testsuite/suspend.cpp',
     'testsuite/openssl.cpp',

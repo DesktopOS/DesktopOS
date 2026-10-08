@@ -67,8 +67,8 @@ and [temporary files](#temporary-files) anonymous ones. Every form returns an of
 and byte size, so clients need no format-specific path.
 
 There is no `File.read` RPC. libc reads regular files by copying from their mappings.
-Terminals and pipes instead expose [Stream](terminal/terminal.capnp), which is not
-mappable.
+Terminals, pipes and [devices](#devices) instead expose [Stream](terminal/terminal.capnp),
+which is not mappable.
 
 ## Namespace and mounting
 
@@ -86,7 +86,8 @@ Probe results are retained for mounting rather than discarded and reread.
 The Loader uses archive images for bootstrap and namespace files after the system
 volume is available. Both feed the same image-placement machinery.
 
-`/tmp` is the one mount with no volume behind it; see [Temporary files](#temporary-files).
+`/tmp` and `/dev` are the mounts with no volume behind them; see
+[Temporary files](#temporary-files) and [Devices](#devices).
 
 ## Watching directories
 
@@ -199,6 +200,34 @@ grows over them again.
 Names are matched with ASCII case folded, as on the volumes, and are at most 255
 bytes. There are no links and no executable attribute. A mount asking for read-only
 access makes the whole file system read-only, as for a volume.
+
+## Devices
+
+`/dev` is served by [DevFs](devfs/devfs.cpp): one directory, fixed when the program is
+built, holding `null` and `urandom`. A name there is of kind `stream`, and opening it
+returns a [Stream](terminal/terminal.capnp) channel rather than a File, which
+`Directory.open` says with its `stream` result. There are no device numbers: what a
+device does is decided by the service that answered the open, so nothing else needs to
+know which device a name is.
+
+| Name | Reading | Writing |
+|---|---|---|
+| `null` | ends at once | discarded |
+| `urandom` | bytes from the kernel's generator, as `getentropy` reads it (see [random.md](../kernel/random.md)) | discarded, not mixed into the generator |
+
+The C library opens a device as a descriptor of its own. Reads and writes are messages
+to DevFs, a read of at most 32 KiB each, and a read is waited for without the table
+lock as a standard stream's is. `stat` reports a character device, `isatty` says no,
+seeking is `ESPIPE`, `mmap` is `ENODEV` and `ftruncate` is `EINVAL`; `O_TRUNC` and
+`O_APPEND` are ignored, so `> /dev/null` works. A device has no readiness event, so
+`poll` finds it always ready. A child given one through `posix_spawn` or a shell
+redirection is served it from the parent's descriptor, as for a file. The directory
+takes no new names; `Directory.setModified` is accepted and kept until DevFs exits.
+Names are matched with ASCII case folded, as on the volumes.
+
+As with `/tmp`, VFS publishes `/dev` at assembly and opens `filesystem.devfs` from the
+system volume the first time something reaches `/dev`, so DevFs is not in the boot
+archive.
 
 ## Reverse mappings and lock order
 
@@ -320,12 +349,11 @@ thread's turn wakes its own thread through a futex. See `Files::awaitRead` in
 [files.cpp](../library/base-cpp/files.cpp). This does not make a general Executor
 thread-safe.
 
-There is no mounted `/dev`; the descriptor table answers three names itself.
-`/dev/tty` and `/dev/console` open the terminal the process was started with, as a
-stream descriptor like descriptor zero, or fail with `ENXIO` without one. `/dev/null`
-opens a descriptor whose reads end at once and whose writes are discarded; `fstat`
-reports it as an empty regular file, since a character device is what `isatty`
-takes for a terminal. See `Files::openAt` in [files.cpp](../library/base-cpp/files.cpp).
+The descriptor table answers `/dev/tty` and `/dev/console` itself, before walking:
+they open the terminal the process was started with, as a stream descriptor like
+descriptor zero, or fail with `ENXIO` without one. They are not names in the
+[device file system](#devices), which serves every process alike and so cannot know
+whose terminal is meant. See `Files::openAt` in [files.cpp](../library/base-cpp/files.cpp).
 
 `fcntl(F_SETFL)` changes only a socket's `O_NONBLOCK`; other descriptors accept and
 ignore it, and none but sockets can be nonblocking.

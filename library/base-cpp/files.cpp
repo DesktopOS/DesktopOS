@@ -75,8 +75,6 @@ bool isTerminalPath(std::string_view path) {
   return (path == "/dev/tty") || (path == "/dev/console");
 }
 
-bool isNullPath(std::string_view path) { return path == "/dev/null"; }
-
 // One open file: its pageset, where it is mapped, and the read position.
 struct FileDescription {
   base::Pageset pages;
@@ -111,6 +109,10 @@ struct FileDescription {
   // pages; its bytes are the target Directory.readLink returned.
   bool symbolic = false;
   std::string target;
+
+  // Only for a name that opens as a Stream, such as /dev/null: the channel, in place of pages.
+  // open() keeps it for a DeviceDescription; stat() closes it with this.
+  base::Channel stream;
 };
 
 // A descriptor over a fixed run of caller-supplied bytes, read once.
@@ -118,12 +120,25 @@ struct FileDescription {
 // This is what a here-document needs. Upstream zsh writes a temporary file, opens and unlinks it,
 // which needs a writable temporary directory and a removed file that stays readable;
 // Directory.remove frees the blocks, so that does not work here.
-//
-// /dev/null is one with no bytes that also accepts and discards writes.
 struct MemoryDescription {
   std::vector<uint8_t> bytes;
   uint64_t position = 0;
-  bool null = false;
+};
+
+// A device: a name in /dev that opened as a Stream rather than a File. Reads and writes are
+// messages, as for a standard stream, but it is never a terminal and has no readiness event, so it
+// is always ready. See services/files.md#devices.
+//
+// Destroyed with the table lock and executor held, as every descriptor is, which closes the channel
+// and tells the device's service the caller has gone.
+struct DeviceDescription {
+  std::unique_ptr<base::rpc::Client> transport;
+  std::unique_ptr<rpc::Stream::Client> client;
+
+  // What stat() reports, from the walk, since a Stream cannot describe itself.
+  uint64_t device = 0;
+  uint64_t modified = 0;
+  uint64_t inode = 0;
 };
 
 // Process-local pipe buffer with its own lock and wait state. Descriptor lookup
@@ -356,6 +371,7 @@ struct Descriptor {
   std::shared_ptr<FileDescription> file;
   std::shared_ptr<DirectoryDescription> directory;
   std::shared_ptr<MemoryDescription> memory;
+  std::shared_ptr<DeviceDescription> device;
 
   // One end of a pipe. Both ends share the object, so which end this is is recorded here and copied
   // by duplicates.
@@ -499,6 +515,9 @@ private:
 
   // The channel this process was created with for a standard descriptor; invalid if none was given.
   static ChannelHandle givenChannelFor(int descriptor);
+
+  // Writes to a stream, a standard one or a device. Returns an errno.
+  int writeStream(rpc::Stream::Client &client, const void *buffer, size_t count, long *transferred);
 
   // The transport behind what streamFor() resolved: the descriptor's own stream, or the terminal's.
   // Used to tell whether a failed call means the far end has gone.
@@ -946,9 +965,13 @@ base::Task writeToTerminal(base::Executor &executor, rpc::Stream::Client &termin
 // One stream read. Unlike a file read this sends a message, since a stream has no pages; the
 // service holds the request until input is available. Ends the read rather than stopping the
 // executor, since it may finish on another thread's turn.
+//
+// `keep` holds whatever owns the stream for as long as the read is outstanding: the read is waited
+// for without the table lock, so another thread can close a device's descriptor meanwhile. A
+// standard stream is never destroyed and passes nothing.
 base::Task readFromStream(Files &owner, rpc::Stream::Client &stream,
                           const base::rpc::Client &transport, void *buffer, size_t count,
-                          StreamRead &into) {
+                          StreamRead &into, std::shared_ptr<void> keep = nullptr) {
   auto request = stream.readRequest();
   request.setCount(static_cast<uint32_t>(count > kStreamChunk ? kStreamChunk : count));
 
@@ -1111,6 +1134,15 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     co_return;
   }
   into.device = opened.device;
+
+  if (opened.stream.valid()) {
+    into.stream = std::move(opened.stream);
+    into.modified = opened.modified;
+    into.inode = opened.inode;
+    error = 0;
+    executor.stop();
+    co_return;
+  }
 
   if (opened.symbolic) {
     into.symbolic = true;
@@ -1660,29 +1692,10 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return error;
   }
 
-  // There is no mounted /dev. /dev/null is a descriptor of its own: reads find the end at once and
-  // writes are discarded. It reports itself as an empty regular file, since a character device here
-  // is what isatty() takes for a terminal.
-  if (isNullPath(resolved)) {
-    if (flags & O_DIRECTORY) {
-      return ENOTDIR;
-    }
-    if ((flags & O_CREAT) && (flags & O_EXCL)) {
-      return EEXIST;
-    }
-
-    Descriptor opened;
-    opened.open = true;
-    opened.flags = flags;
-    opened.memory = std::make_shared<MemoryDescription>();
-    opened.memory->null = true;
-    opened.path = std::move(resolved);
-    return place(std::move(opened), 0, descriptor);
-  }
-
-  // The other names there are process-local views of the terminal this process was created with,
-  // for applications opening their controlling tty. As stream descriptors, fstat, termios and
-  // readiness behave exactly as for descriptor zero.
+  // Process-local views of the terminal this process was created with, for applications opening
+  // their controlling tty, answered before the walk: the terminal is this process's, so the device
+  // file system cannot serve it. As stream descriptors, fstat, termios and readiness behave exactly
+  // as for descriptor zero.
   if (isTerminalPath(resolved)) {
     if ((flags & O_DIRECTORY) || ((flags & O_CREAT) && (flags & O_EXCL))) {
       return (flags & O_DIRECTORY) ? ENOTDIR : EEXIST;
@@ -1749,8 +1762,23 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   Descriptor opened;
   opened.open = true;
   opened.flags = flags;
-  opened.file = std::move(file);
   opened.path = std::move(resolved);
+
+  // A device. O_TRUNC and O_APPEND mean nothing to it, as POSIX has it for a character device.
+  if (file->stream.valid()) {
+    auto device = std::make_shared<DeviceDescription>();
+    device->transport = std::make_unique<base::rpc::Client>(executor_, std::move(file->stream),
+                                                            rpc::Stream::kInterfaceId);
+    device->client = std::make_unique<rpc::Stream::Client>(*device->transport);
+    device->transport->start();
+    device->device = file->device;
+    device->modified = file->modified;
+    device->inode = file->inode;
+    opened.device = std::move(device);
+    return place(std::move(opened), 0, descriptor);
+  }
+
+  opened.file = std::move(file);
 
   // Truncate before anything is written, as O_TRUNC specifies. Done after mapping, since the file
   // was opened for writing, which permits setting the length.
@@ -1933,6 +1961,24 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
     return EISDIR;
   }
 
+  // Waited for without the table lock like a standard stream's read, although no device here makes
+  // a reader wait.
+  if (entry->device) {
+    if ((entry->flags & O_ACCMODE) == O_WRONLY) {
+      return EBADF;
+    }
+    if (!count) {
+      *transferred = 0;
+      return 0;
+    }
+
+    auto &device = *entry->device;
+    executor_.spawn(readFromStream(*this, *device.client, *device.transport, buffer, count, pending,
+                                   entry->device));
+    pending.started = true;
+    return 0;
+  }
+
   if (entry->memory) {
     auto &memory = *entry->memory;
     auto left = (memory.position < memory.bytes.size()) ? memory.bytes.size() - memory.position : 0;
@@ -1979,9 +2025,11 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       return EBADF;
     }
 
-    if (entry->memory && entry->memory->null && ((entry->flags & O_ACCMODE) != O_RDONLY)) {
-      *transferred = static_cast<long>(count);
-      return 0;
+    if (entry->device) {
+      if ((entry->flags & O_ACCMODE) == O_RDONLY) {
+        return EBADF;
+      }
+      return writeStream(*entry->device->client, buffer, count, transferred);
     }
 
     if (!entry->file || !entry->file->writable) {
@@ -2037,33 +2085,8 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   // would leave a program whose terminal was closed writing to the debug port indefinitely, as a
   // redraw loop would.
   //
-  // A blocking write writes everything, in messages the channel can carry; a stream taking less of
-  // one ends it there.
   if (auto *client = streamFor(stream)) {
-    const auto *from = static_cast<const uint8_t *>(buffer);
-    size_t done = 0;
-    while (done < count) {
-      auto chunk = (count - done < kStreamChunk) ? count - done : kStreamChunk;
-      long written = 0;
-      int error = EIO;
-      executor_.spawn(writeToTerminal(executor_, *client, from + done, chunk, written, error));
-      executor_.run();
-
-      if (error) {
-        if (!done) {
-          return error;
-        }
-        break;
-      }
-
-      done += static_cast<size_t>(written);
-      if (static_cast<size_t>(written) < chunk) {
-        break;
-      }
-    }
-
-    *transferred = static_cast<long>(done);
-    return 0;
+    return writeStream(*client, buffer, count, transferred);
   }
 
   // The debug port, for programs that cannot reach a terminal at all: before the Device Manager has
@@ -2076,6 +2099,36 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   }
 
   *transferred = static_cast<long>(written);
+  return 0;
+}
+
+// A blocking write writes everything, in messages the channel can carry; a stream taking less of
+// one ends it there.
+int Files::writeStream(rpc::Stream::Client &client, const void *buffer, size_t count,
+                       long *transferred) {
+  const auto *from = static_cast<const uint8_t *>(buffer);
+  size_t done = 0;
+  while (done < count) {
+    auto chunk = (count - done < kStreamChunk) ? count - done : kStreamChunk;
+    long written = 0;
+    int error = EIO;
+    executor_.spawn(writeToTerminal(executor_, client, from + done, chunk, written, error));
+    executor_.run();
+
+    if (error) {
+      if (!done) {
+        return error;
+      }
+      break;
+    }
+
+    done += static_cast<size_t>(written);
+    if (static_cast<size_t>(written) < chunk) {
+      break;
+    }
+  }
+
+  *transferred = static_cast<long>(done);
   return 0;
 }
 
@@ -2198,7 +2251,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   auto *entry = find(descriptor);
-  if (entry && (entry->pipe || entry->handle)) {
+  if (entry && (entry->pipe || entry->handle || entry->device)) {
     return ESPIPE;
   }
   if (!entry) {
@@ -2326,6 +2379,14 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
       return 0;
     }
 
+    if (entry->device) {
+      into->kind = base::FileKind::kDevice;
+      into->device = entry->device->device;
+      into->modified = entry->device->modified;
+      into->inode = entry->device->inode;
+      return 0;
+    }
+
     if (entry->socket) {
       into->kind = base::FileKind::kSocket;
       return 0;
@@ -2368,10 +2429,6 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     into->kind = base::FileKind::kCharacter;
     return 0;
   }
-  if (isNullPath(resolved)) {
-    into->kind = base::FileKind::kRegular;
-    return 0;
-  }
 
   FileDescription measured;
   auto directory = false;
@@ -2381,9 +2438,10 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
 
   // Directories report no size (the formats do not agree on one, and DirectoryEntry reports zero),
   // but do report their modification time, which walk() requested.
-  into->kind = measured.symbolic ? base::FileKind::kSymbolic
-               : directory       ? base::FileKind::kDirectory
-                                 : base::FileKind::kRegular;
+  into->kind = measured.symbolic         ? base::FileKind::kSymbolic
+               : directory               ? base::FileKind::kDirectory
+               : measured.stream.valid() ? base::FileKind::kDevice
+                                         : base::FileKind::kRegular;
   into->size = directory ? 0 : measured.size;
   into->device = measured.device;
   into->modified = measured.modified;
@@ -2398,6 +2456,9 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
   }
 
   auto *entry = find(descriptor);
+  if (entry && entry->device) {
+    return ENODEV;
+  }
   if (!entry || !entry->file) {
     return EBADF;
   }
@@ -2612,6 +2673,9 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
     }
 
     auto *entry = find(descriptor);
+    if (entry && entry->device) {
+      return EINVAL;
+    }
     if (!entry || !entry->file) {
       return EBADF;
     }
@@ -2774,6 +2838,7 @@ int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *us
     record->d_reclen = static_cast<reclen_t>(recordSize);
     record->d_type = (source.kind == ::Kind::DIRECTORY) ? DT_DIR
                      : (source.kind == ::Kind::SYMLINK) ? DT_LNK
+                     : (source.kind == ::Kind::STREAM)  ? DT_CHR
                                                         : DT_REG;
     memcpy(record->d_name, source.name.c_str(), source.name.size() + 1);
 
@@ -2794,7 +2859,7 @@ int Files::access(const char *path, int mode) {
   if (auto error = normalize(path, resolved)) {
     return error;
   }
-  if (isTerminalPath(resolved) || isNullPath(resolved)) {
+  if (isTerminalPath(resolved)) {
     return 0;
   }
 
@@ -3150,13 +3215,13 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
       source = entry->pipe->watched[entry->writer ? 1 : 0];
     } else if (entry->socket) {
       source = entry->socket->data()->event();
-    } else if (!entry->file && !entry->memory) {
+    } else if (!entry->file && !entry->memory && !entry->device) {
       return ENOSYS;
     }
   }
 
-  // Regular files never wait, nor does a stream with no event. End of file counts as readable,
-  // since the read reporting it completes immediately.
+  // Regular files never wait, nor do devices or a stream with no event. End of file counts as
+  // readable, since the read reporting it completes immediately.
   if (!source.valid()) {
     return 0;
   }

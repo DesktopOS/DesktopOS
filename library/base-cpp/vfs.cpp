@@ -134,7 +134,13 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       auto file = co_await request.send();
       if (file.ok()) {
         opened.status = SystemCallError::kSuccess;
-        opened.file = file.handles.file.take();
+        if (file.results().getStream()) {
+          opened.stream = file.handles.file.take();
+          opened.modified = file.results().getModified();
+          opened.inode = file.results().getInode();
+        } else {
+          opened.file = file.handles.file.take();
+        }
         if (auto changed = file.results().getDevice()) {
           opened.device = changed;
         }

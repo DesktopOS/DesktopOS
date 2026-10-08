@@ -10,6 +10,10 @@ enum Kind {
   file @0;
   directory @1;
   symlink @2;
+
+  # A name that opens as a Stream (services/terminal/terminal.capnp) rather than a File: what POSIX
+  # calls a character device, such as /dev/null. See services/files.md#devices.
+  stream @3;
 }
 
 # One directory entry. Not a handle: listing and opening are separate so listing a thousand files
@@ -107,7 +111,12 @@ interface Directory {
   # file is on the current mount. A namespace directory sets it when `name` crosses into another
   # mount, and the client-side path walker carries the last nonzero value through the rest of the
   # walk.
-  open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel), device :UInt64);
+  #
+  # A name of kind `stream` opens as a Stream rather than a File, and `stream` says which the
+  # channel speaks. A Stream cannot describe itself, so its entry's `modified` and `inode` come with
+  # it; for a file they are zero, and File.map reports them.
+  open @0 (name :Text) -> (file :UInt32 $Rpc.handle(channel), device :UInt64, stream :Bool,
+                           modified :UInt64, inode :UInt64);
 
   # The same for directories, which need a separate call since they are served by a different
   # interface and each channel speaks one. `device` has the same meaning as for open().

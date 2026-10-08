@@ -28,18 +28,22 @@
 namespace desktop::vfs {
 
 // The result of a walk. Exactly one member is valid; a path naming a directory returns `directory`,
-// and the caller reads the one it asked for. Either closes with the result unless taken.
+// and the caller reads the one it asked for. Each closes with the result unless taken.
 struct Opened {
   SystemCallError status = SystemCallError::kNotFound;
   base::Channel file;
   base::Channel directory;
+
+  // A Stream, for a name of kind `stream` such as /dev/null, with `modified` and `inode` set below.
+  // See services/files.md#devices.
+  base::Channel stream;
 
   // The device the opened object belongs to. Directory operations return zero while a walk stays on
   // its mount and a nonzero replacement when it crosses into another.
   uint64_t device = 0;
 
   // Set when the walk was told not to follow its last component and that component was a symbolic
-  // link; the text and attributes are then the link's own.
+  // link; the text and attributes are then the link's own. A stream's attributes are also set.
   bool symbolic = false;
   std::string target;
   uint64_t modified = 0;

@@ -43,7 +43,7 @@
 
 // Mount namespace: /Desktop is the system volume; other recognized volumes appear under
 // /Volumes. /User links to the configured user volume, and /Home to the Home directory on it. /tmp
-// is held in memory.
+// is held in memory, and /dev holds devices.
 // Formats serve content below mount points; this service assembles roots and reports mount
 // membership.
 // Clients walk Directory capabilities, including readLink, one component at a time.
@@ -70,6 +70,12 @@ constexpr const char *kHomeDirectory = "Home";
 constexpr const char *kTemporaryMount = "tmp";
 constexpr const char *kTemporaryService = "filesystem.tmpfs";
 constexpr const char *kTemporarySource = "tmpfs";
+
+// /dev, where devices such as /dev/null are names that open as streams. Reached on first use for
+// the same reasons as /tmp. See services/files.md#devices.
+constexpr const char *kDeviceMount = "dev";
+constexpr const char *kDeviceService = "filesystem.devfs";
+constexpr const char *kDeviceSource = "devfs";
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
@@ -474,20 +480,8 @@ public:
 
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
 
-    // Published now and reached on first use; see kTemporaryMount. A namespace whose /tmp service
-    // cannot be started still has /tmp, and opening it fails, as a mount point on a failing volume
-    // does.
-    auto temporary = std::make_unique<Format>();
-    temporary->service = kTemporaryService;
-    temporary->probes = false;
-    formats_.push_back(std::move(temporary));
-
-    Mounts::Point point{kTemporaryMount, kTemporarySource, formats_.size() - 1, nextDevice_++,
-                        false};
-    point.formatName = kTemporarySource;
-    point.label = kTemporaryMount;
-    point.identifier = kTemporarySource;
-    roots.push_back(std::move(point));
+    roots.push_back(deviceless(kTemporaryMount, kTemporaryService, kTemporarySource));
+    roots.push_back(deviceless(kDeviceMount, kDeviceService, kDeviceSource));
 
     assignInodes(volumes);
     assignInodes(roots);
@@ -695,6 +689,22 @@ public:
   }
 
 private:
+  // A mount with no volume behind it, such as /tmp: published now and its service reached on first
+  // use; see kTemporaryMount. A namespace whose service cannot be started still has the mount
+  // point, and opening it fails, as a mount point on a failing volume does.
+  Mounts::Point deviceless(const char *mount, const char *service, const char *source) {
+    auto format = std::make_unique<Format>();
+    format->service = service;
+    format->probes = false;
+    formats_.push_back(std::move(format));
+
+    Mounts::Point point{mount, source, formats_.size() - 1, nextDevice_++, false};
+    point.formatName = source;
+    point.label = mount;
+    point.identifier = source;
+    return point;
+  }
+
   void assignInodes(std::vector<Mounts::Point> &points) {
     for (auto &point : points) {
       point.inode = nextInode_++;
@@ -936,7 +946,8 @@ private:
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::FileSystem::Client> client;
 
-    // Whether volumes are offered to it. False for /tmp's, which has no volumes, only itself.
+    // Whether volumes are offered to it. False for /tmp's and /dev's, which have no volumes, only
+    // themselves.
     bool probes = true;
   };
 
