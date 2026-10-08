@@ -4983,10 +4983,10 @@ redirectedLauncher(desktop::base::Executor &executor, desktop::rpc::Loader::Clie
 
 // Asking the Loader to end every app, which this program may not do.
 //
-// The restriction is the point. Only the program declaring the `power` service may ask, and the
-// Loader identifies the caller by the session the connection was opened from, not by the message,
-// so nothing this program could send would pass. The Power service exercises the permitted path;
-// see services/power.md.
+// The restriction is the point. Only a program whose manifest declares `loader:end` may ask, and
+// the Loader takes the caller's manifest from the session the connection was opened from, not from
+// the message, so nothing this program could send would pass. The Power service exercises the
+// permitted path; see services/power.md.
 static desktop::base::Task endProgramsCaller(desktop::base::Executor &executor,
                                              desktop::rpc::Loader::Client &loader, int &failures) {
   auto request = loader.endProgramsRequest();
@@ -4998,7 +4998,7 @@ static desktop::base::Task endProgramsCaller(desktop::base::Executor &executor,
          static_cast<long>(answer.ok() ? desktop::SystemCallError::kSuccess : answer.status()));
 
   if (answer.ok() || (answer.status() != desktop::SystemCallError::kAccess)) {
-    debugf("  a program that is not the power service was not refused.\n");
+    debugf("  a program that does not declare loader:end was not refused.\n");
     ++failures;
   }
 
@@ -20955,6 +20955,7 @@ static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
 int useTemporaryFiles();
+int useDeclaredUse(const std::string &root);
 int useDevices();
 int useClock();
 int useOpenSsl();
@@ -21507,6 +21508,11 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useFileSystem", useFileSystem)) {
+    return result;
+  }
+
+  // After useFileSystem, which finds the data volume this writes its bundle to.
+  if (auto result = runTest("useDeclaredUse", [] { return useDeclaredUse(testDataRoot); })) {
     return result;
   }
 

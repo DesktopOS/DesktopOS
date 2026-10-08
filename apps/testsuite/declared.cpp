@@ -1,0 +1,162 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ **********************************************************/
+#include <base/log.h>
+#include <cerrno>
+#include <cstdio>
+#include <fstream>
+#include <iterator>
+#include <spawn.h>
+#include <string>
+#include <sys/stat.h>
+#include <sys/wait.h>
+#include <unistd.h>
+#include <vector>
+
+// Declared use: a program opens only the baseline and what its manifest declares, and a device only
+// if it declared the device's class. Checked through AccessProbe, whose system manifest declares
+// `stats` and `devices` with no scope, and copies of it as a bundle and at a plain path. See
+// library/loader.md#declared-use.
+namespace desktop::declared_test {
+namespace {
+
+// AccessProbe's exit codes; see apps/accessprobe/accessprobe.cpp.
+constexpr int kAllowed = 0;
+constexpr int kRefused = 13;
+
+// What a launch that the Loader would not start reports, distinct from any exit code.
+constexpr int kNotStarted = -1;
+
+constexpr const char *kProbe = "/Desktop/Apps/AccessProbe";
+
+struct Checks {
+  int failures = 0;
+
+  // Logged rather than printed, so a headless run's console says which check failed.
+  void expect(int got, int wanted, const char *what) {
+    if (got != wanted) {
+      desktop::base::logError("Declared use: %s gave %d, wanted %d.", what, got, wanted);
+      ++failures;
+    }
+  }
+};
+
+// Starts `program` with `arguments` and returns its exit code, or kNotStarted.
+int run(const std::string &program, std::vector<const char *> arguments) {
+  arguments.insert(arguments.begin(), program.c_str());
+  arguments.push_back(nullptr);
+  char *environment[] = {nullptr};
+  pid_t child = -1;
+  if (posix_spawn(&child, program.c_str(), nullptr, nullptr,
+                  const_cast<char *const *>(arguments.data()), environment)) {
+    return kNotStarted;
+  }
+
+  int status = 0;
+  if ((waitpid(child, &status, 0) != child) || !WIFEXITED(status)) {
+    return kNotStarted;
+  }
+  return WEXITSTATUS(status);
+}
+
+std::string read(const char *path) {
+  std::ifstream in(path, std::ios::binary);
+  return std::string(std::istreambuf_iterator<char>(in), std::istreambuf_iterator<char>());
+}
+
+bool write(const std::string &path, const std::string &bytes) {
+  std::ofstream out(path, std::ios::binary | std::ios::trunc);
+  out.write(bytes.data(), static_cast<std::streamsize>(bytes.size()));
+  return bool(out.flush());
+}
+
+// The system's copy, under its catalog declaration.
+void installed(Checks &checks) {
+  checks.expect(run(kProbe, {"service", "stats"}), kAllowed, "a declared service");
+  checks.expect(run(kProbe, {"service", "logger"}), kAllowed, "a baseline service");
+  checks.expect(run(kProbe, {"service", "windows"}), kRefused, "an undeclared service");
+  checks.expect(run(kProbe, {"service", "filesystem.desktopfs"}), kRefused,
+                "a file system's service it did not declare");
+  checks.expect(run(kProbe, {"list"}), kAllowed, "listing devices with no scope");
+  checks.expect(run(kProbe, {"device", "block/0"}), kRefused, "a device of an undeclared class");
+  checks.expect(run(kProbe, {"rescan"}), kRefused, "rescanning without the scope");
+}
+
+// Copies of the same image elsewhere, which do not borrow the system's declaration.
+void elsewhere(Checks &checks, const std::string &root, const std::string &image) {
+  // A plain path: only the baseline, whatever the program is called.
+  const auto loose = root + "/AccessProbe";
+  if (!write(loose, image) || chmod(loose.c_str(), 0755)) {
+    desktop::base::logError("Declared use: %s could not be written (errno %d).", loose.c_str(),
+                            errno);
+    ++checks.failures;
+    return;
+  }
+  checks.expect(run(loose, {"service", "stats"}), kRefused,
+                "a program outside the system named after one in it");
+  checks.expect(run(loose, {"service", "logger"}), kAllowed, "the baseline at a plain path");
+  (void)unlink(loose.c_str());
+
+  // A bundle, first without a manifest, then with each kind of manifest.
+  const auto bundle = root + "/AccessBundle";
+  const auto program = bundle + "/AccessBundle";
+  const auto manifest = bundle + "/Manifest.json";
+  auto remove = [&] {
+    (void)unlink(manifest.c_str());
+    (void)unlink(program.c_str());
+    (void)rmdir(bundle.c_str());
+  };
+
+  // The volume keeps writes, so a run that stopped part way leaves its bundle behind.
+  remove();
+  if (mkdir(bundle.c_str(), 0755) || !write(program, image) || chmod(program.c_str(), 0755)) {
+    desktop::base::logError("Declared use: the bundle could not be written (errno %d).", errno);
+    ++checks.failures;
+    return;
+  }
+
+  checks.expect(run(program, {"service", "stats"}), kRefused, "a bundle without a manifest");
+  checks.expect(run(program, {"service", "logger"}), kAllowed, "the baseline in a bundle");
+
+  if (write(manifest, R"({"program": "AccessBundle", "uses": ["stats"]})")) {
+    checks.expect(run(program, {"service", "stats"}), kAllowed, "a service a bundle declared");
+    checks.expect(run(program, {"service", "windows"}), kRefused,
+                  "a service a bundle did not declare");
+  }
+
+  // What only the system grants, a manifest naming another program, and one that does not parse
+  // all stop the launch rather than run the program with less than it asked for.
+  for (const char *refused : {R"({"program": "AccessBundle", "uses": ["devices:block"]})",
+                              R"({"program": "AccessBundle", "uses": ["volumes"]})",
+                              R"({"program": "AccessBundle", "uses": ["loader:end"]})",
+                              R"({"program": "AccessProbe", "uses": ["stats"]})",
+                              R"({"program": "AccessBundle", "uses": ["stats"], "x": 1})"}) {
+    if (write(manifest, refused)) {
+      checks.expect(run(program, {"service", "logger"}), kNotStarted, refused);
+    }
+  }
+
+  remove();
+}
+} // namespace
+} // namespace desktop::declared_test
+
+// `root` is a writable directory on a volume programs can be started from.
+int useDeclaredUse(const std::string &root) {
+  using namespace desktop::declared_test;
+  Checks checks;
+  installed(checks);
+
+  const auto image = read(kProbe);
+  if (image.empty()) {
+    desktop::base::logError("Declared use: %s could not be read.", kProbe);
+    return checks.failures + 1;
+  }
+
+  const auto scratch = root + "/declared";
+  (void)mkdir(scratch.c_str(), 0755);
+  elsewhere(checks, scratch, image);
+  (void)rmdir(scratch.c_str());
+  return checks.failures;
+}

@@ -246,14 +246,18 @@ interface DeviceProvider {
 
 # The device directory, which the rest of the system uses.
 #
-# Reached by opening the service name `devices`, so every program can use the channel it was created
-# with.
+# Reached by opening the service name `devices`, which a program's manifest must declare. Each
+# connection is limited by the `devices` scopes its program declared, which the Loader passes with
+# it: listing, describing and watching need none, since they report facts rather than grant access,
+# while `open`, `rescan`, `prepareToStop` and `suspend` each need the scope named below and fail with
+# kAccess without it. See library/loader.md#declared-use.
 interface DeviceRegistry {
   # The devices of a class, by name. An empty class names all of them.
   list @0 (class :Text) -> (devices :List(Text));
 
   # A channel to the named device, speaking its class's interface. kNotFound if no bound device has
-  # the name.
+  # the name, and kAccess if the caller did not declare the device's class as a scope, such as
+  # `devices:block` for "block/0".
   open @1 (name :Text) -> (device :UInt32 $Rpc.handle(channel));
 
   # Offers every unbound device to every driver, not only those in the boot archive, and returns the
@@ -262,8 +266,9 @@ interface DeviceRegistry {
   # The startup pass covers only the archive's drivers, since others cannot start until the system
   # volume is mounted. The Loader calls this once it is, and it first reads the installed volume's
   # driver manifests, so a driver whose program is only on the volume needs no manifest in the
-  # archive. It is idempotent: a device already offered
-  # to a driver is not offered to it again, so a second call costs only a walk of the list.
+  # archive. It is idempotent: a device already offered to a driver is not offered to it again, so
+  # a second call costs only a walk of the list. Needs the scope `rescan`, which the Loader's
+  # own connection carries.
   rescan @2 () -> (bound :UInt32);
 
   # A lossless membership watch. Generation zero returns immediately; otherwise the call waits
@@ -281,8 +286,7 @@ interface DeviceRegistry {
   # children are prepared before the bus, and replies once all have answered. `prepared` counts the
   # devices whose drivers did something. The Power service calls this after flushing the volumes.
   #
-  # Anyone can call it, as anyone can ask Power to stop the machine; a device prepared by mistake
-  # is brought back by its next request.
+  # Needs the scope `suspend`. A device prepared by mistake is brought back by its next request.
   prepareToStop @5 () -> (prepared :UInt32);
 
   # Suspends the machine to RAM, and replies once it has woken.
@@ -299,6 +303,6 @@ interface DeviceRegistry {
   # that refuses is left as it is and the machine suspends anyway, for testing the rest on machines
   # with a driver that cannot yet resume; that device may not work afterwards. kNoCall also if
   # there is no firmware device, or it cannot suspend this machine. The Power service calls this
-  # after flushing the volumes.
+  # after flushing the volumes. Needs the scope `suspend`.
   suspend @6 (force :Bool) -> (suspended :UInt32);
 }

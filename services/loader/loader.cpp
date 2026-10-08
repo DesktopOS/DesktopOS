@@ -741,7 +741,9 @@ private:
 // finds nothing and fails.
 class ConnectionLoader final : public desktop::rpc::Loader::Service {
 public:
-  ConnectionLoader(LoaderService &loader, uint64_t session) : loader_(loader), session_(session) {}
+  // `mayEnd` is whether the session declared `loader:end`, which endPrograms requires.
+  ConnectionLoader(LoaderService &loader, uint64_t session, bool mayEnd)
+      : loader_(loader), session_(session), mayEnd_(mayEnd) {}
 
   desktop::base::rpc::Handled launch(LaunchContext context) override;
   desktop::base::rpc::Handled openObject(OpenObjectContext context) override;
@@ -751,6 +753,7 @@ public:
 private:
   LoaderService &loader_;
   const uint64_t session_;
+  const bool mayEnd_;
 };
 
 // The loader's implementation, used both for itself and for callers.
@@ -1084,12 +1087,21 @@ public:
                                           desktop::rpc::ServiceRegistry::OpenContext context) {
     std::string name = context.params().getName().cStr();
 
-    // The loader provides this service itself, so it answers directly.
+    // The loader provides this service itself, so it answers directly. Every program may open it,
+    // and its one scope is checked by the method it allows.
     if (name == kLoaderService) {
+      const auto *asking = sessionById(session);
+      std::vector<std::string> scopes;
+      if (!asking || !loader::grants(asking->uses, name, scopes)) {
+        context.fail(SystemCallError::kAccess);
+        co_return;
+      }
+      auto mayEnd = std::find(scopes.begin(), scopes.end(), kEndScope) != scopes.end();
+
       auto pair = desktop::base::Channel::create();
 
       Connection connection;
-      connection.service = std::make_unique<ConnectionLoader>(*this, session);
+      connection.service = std::make_unique<ConnectionLoader>(*this, session, mayEnd);
       connection.server = std::make_unique<desktop::rpc::Loader::Server>(
           executor_, std::move(pair.first), *connection.service);
       connection.server->start();
@@ -1142,8 +1154,10 @@ public:
       }
 
       if (!loader::grants(asking->uses, name, scopes)) {
-        desktop::base::logWarning("%s opened %s, which its manifest does not declare.",
+        desktop::base::logWarning("%s asked for %s, which its manifest does not declare.",
                                   asking->application.c_str(), name.c_str());
+        status = SystemCallError::kAccess;
+        co_return desktop::base::Channel();
       }
     }
 
@@ -1424,17 +1438,15 @@ public:
   //
   // Here because only the Loader holds process handles. See services/power.md for where this fits
   // in the shutdown order.
-  desktop::base::rpc::Handled endPrograms(uint64_t sessionId,
+  // `mayEnd` is whether the connection was opened by a session declaring `loader:end`. That comes
+  // from the manifest of the session the connection was opened from, not from the message, and the
+  // Loader created that session with the process, so it cannot be forged.
+  desktop::base::rpc::Handled endPrograms(uint64_t sessionId, bool mayEnd,
                                           desktop::rpc::Loader::EndProgramsContext context) {
-    // The caller is identified by the session its connection was opened from, not by the message.
-    // The Loader created that session with the process, so it cannot be forged; a program launched
-    // under the name `Power` provides nothing and fails the first check.
     auto *caller = sessionById(sessionId);
-    const auto *power = declarationFor("power");
-    if (!caller || caller->ended || !caller->provided || !power ||
-        (caller->name != power->program)) {
-      desktop::base::logWarning("%s asked to end programs but is not the power service.",
-                                caller ? caller->name.c_str() : "A collected session");
+    if (!caller || caller->ended || !mayEnd) {
+      desktop::base::logWarning("%s asked to end programs without declaring loader:end.",
+                                caller ? caller->application.c_str() : "A collected session");
       context.fail(SystemCallError::kAccess);
       co_return;
     }
@@ -1701,6 +1713,9 @@ private:
   // The service the loader provides itself. No manifest declares it, since its provider is this
   // program, which is already running.
   static constexpr const char *kLoaderService = "loader";
+
+  // The scope of `loader` that allows endPrograms.
+  static constexpr std::string_view kEndScope = "end";
 
   // A package manifest is any .json file in the manifest directory, so adding a service means
   // adding a file.
@@ -2325,7 +2340,7 @@ desktop::base::rpc::Handled ConnectionLoader::closeObject(CloseObjectContext con
 }
 
 desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext context) {
-  return loader_.endPrograms(session_, std::move(context));
+  return loader_.endPrograms(session_, mayEnd_, std::move(context));
 }
 } // namespace
 

@@ -53,7 +53,9 @@ to be tried. This is required for virtio-MMIO slots: the compatible string descr
 the transport, while its DeviceID register identifies the attached device or an
 empty slot.
 
-Drivers are declared by their manifests' `devices` keys. At startup the Device
+Drivers are declared by their manifests' `devices` keys, and a driver's first
+service is named `driver.<name>`, which the Device Manager's `driver.*` grant
+reaches (see [Declared use](../library/loader.md#declared-use)). At startup the Device
 Manager reads the boot archive's manifests, which cover the drivers needed to mount
 the system volume, and binds only drivers whose programs are in the archive. Once
 the Loader has mounted the volume it calls `rescan`, and the manager first reads
@@ -220,6 +222,14 @@ A driver normally uses handles prepared by the Device Manager. Some drivers rece
 additional rights explicitly, such as VirtioGpu's scattered-memory allocation.
 The manifest records startup grants; subsequent handle transfer can delegate them.
 See [manifest.h](../services/loader/manifest.h) for accepted keys and validation.
+
+Opening a bound device is a grant too. A program reaches a device through
+`DeviceRegistry.open` only if its manifest declares the device's class as a scope of
+`devices`, such as `devices:block` for the Volumes service or `devices:firmware` for
+the drivers that call ACPI methods through `firmware/0`
+([firmware.cpp](firmware/firmware.cpp)). A driver needs no such grant for the device
+it was bound to, which arrives with `DriverProvider.bind`. See
+[Declared use](../library/loader.md#declared-use).
 
 `DriverProvider.bind` receives the device description and handles and returns a
 `DeviceProvider` channel. A pageset can begin before the device's registers: drivers

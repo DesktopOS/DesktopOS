@@ -1608,7 +1608,7 @@ private:
     desktop::base::logWarning("%s asked for %s without declaring devices:%.*s.",
                               application_.empty() ? "The Loader" : application_.c_str(), asked,
                               static_cast<int>(scope.size()), scope.data());
-    return true;
+    return false;
   }
 
   Manager &manager_;

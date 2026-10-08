@@ -14,18 +14,100 @@ namespace under `/Desktop/Apps` and `/Desktop/Services`, with shared libraries i
 Archive and namespace sources both provide pagesets and file windows to the same
 image-placement code.
 
+## Declared use
+
+A program opens only the services its manifest says it uses, plus a baseline every
+program has. The Loader checks each `ServiceRegistry.open` against the session the
+registry channel belongs to, and refuses anything else with `kAccess`, logging a
+warning that names the program and the service, so a missing grant shows in the
+log rather than only as a failed call.
+
+**The baseline** is what the base libraries reach on any program's behalf:
+`logger`, `vfs` (files), `terminal` (standard streams) and `loader` (starting
+programs, `dlopen`). It is `kBaseline` in
+[manifest.h](../services/loader/manifest.h). Everything else, sockets included, is
+declared.
+
+**`uses`** in a manifest is a list of strings, each one of:
+
+- `name`: may open the service `name`.
+- `name:scope`: may open `name`, and its provider is told `scope` with the
+  connection (`Provider.connect` in
+  [service_registry.capnp](../services/loader/service_registry.capnp)). Several
+  entries can give one service several scopes, and a scope may be given for a
+  baseline service. What a scope means is the provider's business.
+- `prefix.*`: may open every service whose name starts with `prefix.`, with no
+  scopes. The Device Manager has `driver.*` and Vfs `filesystem.*`, because each
+  opens the services of manifests it reads itself; the parser requires a driver's
+  first service to be named `driver.<name>` and a file system's
+  `filesystem.<name>` so those grants reach them.
+
+The parser refuses a repeated entry, an empty name or scope, a `*` anywhere but a
+whole last component, a wildcard with a scope, and a bare baseline name.
+
+**Which declaration applies** is decided when the program starts and kept for its
+life:
+
+| Started from | Uses |
+|---|---|
+| The boot archive, `/Desktop/Apps/<name>` or `/Desktop/Services/<name>` | The catalog declaration whose `program` is `<name>`, or only the baseline if there is none |
+| A bundle, `<dir>/<name>/<name>` anywhere else | Its `Manifest.json`, or only the baseline if it has none; see [Application bundles](#application-bundles) |
+| Any other path | Only the baseline |
+
+So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants.
+An application's manifest declares `program` and `uses` and nothing else, and is
+installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
+makes a manifest a service's, and the keys only a service can use (`system`,
+`devices`, `class`, `bus`, `dma`, `filesystems`, `start`) require it. A program that
+is both, such as Terminal, has one manifest for both. Programs that need only the
+baseline, such as zsh and the toybox commands, have none.
+
+The Loader's own opens are not checked, and carry the scopes they need: its open of
+`devices` to rescan after mounting the system volume carries `rescan`.
+
+**Scopes defined so far:**
+
+| Service | Scope | Allows |
+|---|---|---|
+| `devices` | none | `list`, `describe`, `watch` |
+| `devices` | a device class, such as `block` | `open` of a device of that class |
+| `devices` | `rescan` | `rescan` |
+| `devices` | `suspend` | `prepareToStop` and `suspend` |
+| `loader` | `end` | `Loader.endPrograms` |
+
+The device scopes are enforced by the Device Manager, which holds each caller's
+scopes beside its connection; see
+[device.capnp](../services/devicemanager/device.capnp). A driver may not declare a
+class named `rescan` or `suspend`.
+
+### Limitations
+
+- **Starting a program is not a grant.** `loader` is in the baseline, and a program
+  started through `Loader.launch` runs with its own declaration, so a program
+  without `network` can start `curl`. Capping what a launched program may use by
+  what its starter may use is the follow-up.
+- **Files are not covered.** `vfs` is in the baseline and the namespace serves
+  every path to every program.
+- **GPU access is display access.** libgpu reaches a GPU through `display/0`'s
+  `accelerator`, since no driver yet publishes a `gpu` device, so a Vulkan program
+  declares `devices:display`, which also lets it set modes.
+- **Services are trusted with what they open.** A service can pass on a channel it
+  opened, so its declaration bounds what its callers can reach through it too.
+
 ## Application bundles
 
 A program outside `/Desktop` is in a **bundle**: a directory holding the program and,
-optionally, a `Libraries` directory of its own. Bundles do not use each other's
-libraries. A bundle is the unit that is installed, moved and deleted, and naming the
-program after its directory stands in for a manifest. Bundles are relocatable, so the
-same directory runs as `/User/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
+optionally, a `Libraries` directory of its own and a `Manifest.json`. Bundles do not
+use each other's libraries. A bundle is the unit that is installed, moved and deleted,
+and is identified by its program being named after its directory. Bundles are
+relocatable, so the same directory runs as `/User/Apps/Doom/Doom` or
+`/Volumes/<stick>/Doom/Doom`.
 
 ```
-/User/Apps/Doom/              the bundle
-/User/Apps/Doom/Doom          its program, named after the bundle
-/User/Apps/Doom/Libraries/    its private libraries, optional
+/User/Apps/Doom/                the bundle
+/User/Apps/Doom/Doom            its program, named after the bundle
+/User/Apps/Doom/Libraries/      its private libraries, optional
+/User/Apps/Doom/Manifest.json   what it uses, optional
 ```
 
 - **Bare names.** An application name resolves to `/User/Apps/<name>/<name>` if that
@@ -43,12 +125,22 @@ same directory runs as `/User/Apps/Doom/Doom` or `/Volumes/<stick>/Doom/Doom`.
 - **No caching.** `/Desktop/Libraries` is walked and mapped once, since the sealed
   volume cannot change. A bundle's `Libraries` is walked and mapped at each launch,
   so a replaced library is used by the next launch.
+- **Manifest.** `Manifest.json` declares what the bundle's program uses (see
+  [Declared use](#declared-use)): `{"program": "Doom", "uses": ["windows", "audio"]}`.
+  `program` must be the bundle's name, and nothing but `program` and `uses` may
+  appear. A bundle may not use what only the system's manifests grant: `devices` with
+  any scope, `volumes`, a wildcard, a `driver.` or `filesystem.` service, or a scope of
+  `loader`. The manifest is not authenticated, so it limits honest programs rather
+  than confining hostile ones; what makes it a boundary is that the system-only
+  services stay out of reach. A manifest that does not parse or breaks these rules
+  fails the launch, with the reason in the log, rather than running the program with
+  grants it did not expect. Without a manifest the program has only the baseline.
 - **Identity.** A program launched from outside `/Desktop/Apps` and
   `/Desktop/Services` is identified by its full path (see
   [workspaces.md](../services/workspaces.md)). `/User/Apps/Doom/Doom` is stable, but a
   mount point name under `/Volumes` depends on discovery order, so the same bundle on
   a stick can arrive with a different identity, and workspace placement memory with
-  it. There are no application manifests, identities or sandboxing.
+  it.
 - **Launching from zsh.** zsh searches `PATH` itself and skips directories, so a
   bundle is launched from a shell by its absolute path. The desktop panel's launcher
   goes through the Loader and resolves a bare name.

@@ -282,22 +282,23 @@ for watchers from the first `watch`.
 
 ## Authority
 
-Two separate grants are involved, and neither can be claimed by the caller.
+Several grants are involved, and none can be claimed by the caller.
 
 - `systemPower` and `systemSuspend` need `SystemRights::kPowerOff`, spelled
   `power` in a manifest. [power/power.json](power/power.json) requests it, and
   [acpi/acpi.json](acpi/acpi.json) for `systemSuspend`, which it calls from
   ACPICA's last step before the sleep.
-- `Loader.endPrograms` is refused unless the calling session provides a service
-  and is the program named in the `power` service's declaration. The Loader
-  created that session with the process, so nothing in the message can forge it,
-  and a program launched under the name `Power` is refused.
+- `Loader.endPrograms` needs the scope `loader:end`, and
+  `DeviceRegistry.prepareToStop` and `suspend` need `devices:suspend`. Power's
+  manifest declares both. The scopes come from the manifest of the session the
+  connection was opened from, which the Loader created with the process, so
+  nothing in a message can forge them, and a program merely named `Power`
+  outside `/Desktop/Services` has only the baseline.
+- Opening `power` at all needs `power` in the opener's `uses`: the Shell,
+  `shutdown` and `battery` declare it. Any of them can stop or suspend the
+  machine; the service does not distinguish between its callers.
 
-**Any program can open `power` and shut the machine down or suspend it.**
-`ServiceRegistry.open` has no access policy. The session check above protects
-the Loader's method, not this service. Fixing this needs a `requires` key in
-manifests listing the services a program may open, checked in the Loader's
-`connectTo`. That work touches every manifest and has not been done.
+See [Declared use](../library/loader.md#declared-use).
 
 ## Requesting a stop
 

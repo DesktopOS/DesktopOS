@@ -206,6 +206,7 @@ program_sources += {
     'testsuite/wireless.cpp',
     'testsuite/names.cpp',
     'testsuite/temporary.cpp',
+    'testsuite/declared.cpp',
     'testsuite/devices.cpp',
     'testsuite/clock.cpp',
     'testsuite/suspend.cpp',
@@ -224,6 +225,7 @@ program_sources += {
     'ui-demo/drawing_raster.cpp',
   ) + terminal_input_source + compositor_frame_source + boot_archive_source + device_table_source + hid_report_source,
   'Hello': files('hello/hello.cpp'),
+  'AccessProbe': files('accessprobe/accessprobe.cpp'),
   'zsh': zsh_sources,
 }
 
@@ -238,6 +240,7 @@ program_libraries += {
 # and service_registry, the Device Manager serves device, and TestSuite calls all of them.
 program_schemas += {
   'Hello': ['service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
+  'AccessProbe': ['device', 'service_registry', 'vfs', 'filesystem', 'terminal', 'logger'],
   'TestSuite': [
     'testservice',
     'playback',
@@ -297,11 +300,12 @@ program_generated_headers += {'zsh': [zsh_generated[zsh_generated_dependency_ind
 
 app_programs += ['zsh']
 
-# The suite, and the program it launches to check loading from the volume, are installed only in
-# test builds. Both are still compiled in production, like everything else; see meson.build.
+# The suite, the program it launches to check loading from the volume, and the one it launches to
+# check what a manifest allows, are installed only in test builds. All are still compiled in
+# production, like everything else; see meson.build.
 if testing
-  app_programs += ['TestSuite', 'Hello']
-  package_manifests += files('testsuite/testsuite.json')
+  app_programs += ['TestSuite', 'Hello', 'AccessProbe']
+  package_manifests += files('testsuite/testsuite.json', 'accessprobe/accessprobe.json')
 endif
 
 #############################################################

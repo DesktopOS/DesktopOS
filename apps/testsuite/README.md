@@ -38,6 +38,15 @@ connections invoke `authority`; the in-process RPC fixture owns the `describe`
 encoding checks. Keep the external service: an in-process server cannot verify
 Loader startup handles or manifest rights.
 
+[Declared use](declared.cpp) is checked from
+[AccessProbe](../accessprobe/accessprobe.cpp), since the suite's own manifest grants
+it nearly everything. The probe's system manifest declares `stats` and `devices`; the
+test checks that it can open those and the baseline but not another service, a device
+class or `rescan`, that a copy at a plain path gets only the baseline, and that a copy
+as a bundle on the data volume gets what its `Manifest.json` declares and fails to
+start when that asks for what only the system grants. See
+[loader.md](../../library/loader.md#declared-use).
+
 [Hello](../hello/hello.cpp) supplies a distinct executable with a recognizable
 exit status. `useLoader` launches it once with default arguments and once with
 explicit arguments and environment. Namespace and redirection tests also use it
