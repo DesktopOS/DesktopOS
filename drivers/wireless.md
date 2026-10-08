@@ -310,13 +310,21 @@ hold up the stop. The radio is then idle, and serves on: the wireless service jo
 again on seeing it idle, so a stop that fails leaves Wi-Fi working.
 
 **Suspending.** The radio answers `DeviceProvider.suspend` the same way: it leaves its
-network and stops, and the frame path's buffers go back to the Ethernet class. On resume
-iwm's driver programs its MSI-X table again (waking clears it, and PciBus restores only
-configuration space), and the radio wakes idle: the wireless service joins a known
-network again, as after losing one, and that join brings the hardware up from reset,
-firmware and all, as any interface coming up does. iwm's own `iwm_activate` resume and
-wakeup are not used. Under QEMU the simulator suspends and resumes this way in every
-test run; iwm's has not run on the laptop.
+network and stops, and the frame path's buffers go back to the Ethernet class. Leaving
+makes the radio idle, which the wireless service answers at once with a scan, and a scan
+brings the hardware up and loads its firmware; so from the start of a suspend until
+resume, `Wireless.scan`, `join` and `leave` wait (`Radio::whileAwake`), including one
+already queued for the control thread. A scan the control thread is in when the suspend
+arrives is cut short by the leave, which runs on its own thread; a second leave on the
+control thread then stops a radio that a scan or join brought up after the first.
+
+On resume iwm's driver clears the retry timeout at configuration offset `0x41` and
+programs its MSI-X table again, as `iwm_resume` does (waking resets both, and PciBus
+restores only the header), and the radio wakes idle: the held calls run, and the
+wireless service joins a known network again, as after losing one, and that join brings
+the hardware up from reset, firmware and all, as any interface coming up does. iwm's own
+`iwm_activate` is not called. Under QEMU the simulator suspends and resumes this way in
+every test run; iwm's has not yet resumed cleanly on the laptop.
 
 ### The wireless service
 

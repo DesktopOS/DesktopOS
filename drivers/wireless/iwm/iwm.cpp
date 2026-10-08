@@ -293,9 +293,11 @@ public:
 
     kept->radio = std::make_unique<wireless::Radio>(executor_, name, interface);
 
-    // Waking from suspend clears the MSI-X table, which is in a register window; PciBus restores
-    // only configuration space.
+    // Waking from suspend clears the MSI-X table, which is in a register window, and the retry
+    // timeout iwm_attach cleared, which is past the header; PciBus restores only the header. The
+    // timeout is cleared again as iwm_resume does.
     kept->radio->restoreBus = [kept, messageAddress, messageData] {
+      kept->configuration[0x41] = 0;
       const char *reason = nullptr;
       return kept->pci.programOneVector(kept->bars, messageAddress, messageData, reason);
     };

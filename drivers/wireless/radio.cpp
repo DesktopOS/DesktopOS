@@ -135,7 +135,7 @@ public:
       std::vector<bsd_wlan_network> networks(kScanCapacity);
       size_t count = 0;
       int error = 0;
-      co_await radio_.layer([&] {
+      co_await radio_.whileAwake([&] {
         error = bsd_wlan_scan(radio_.interface_, ssid.data(), ssid.size(), networks.data(),
                               networks.size(), &count);
       });
@@ -189,7 +189,7 @@ public:
     std::vector<uint8_t> key(pmk.begin(), pmk.end());
     auto kind = static_cast<int>(security);
     int error = 0;
-    co_await radio_.layer([&] {
+    co_await radio_.whileAwake([&] {
       error = bsd_wlan_join(radio_.interface_, name.data(), name.size(),
                             station.empty() ? nullptr : station.data(), kind,
                             key.empty() ? nullptr : key.data());
@@ -205,7 +205,7 @@ public:
 
   base::rpc::Handled leave(LeaveContext context) override {
     int error = 0;
-    co_await radio_.layer([&] { error = bsd_wlan_leave(radio_.interface_); });
+    co_await radio_.whileAwake([&] { error = bsd_wlan_leave(radio_.interface_); });
     if (error != 0) {
       context.fail(errorOf(error));
       co_return;
@@ -278,7 +278,8 @@ private:
 Radio::Radio(base::Executor &executor, std::string name, ifnet *interface)
     : Device(executor, std::move(name),
              {.receiveBuffers = 64, .transmitBuffers = 64, .bufferSize = 2048, .receiveOffset = 2}),
-      Wakeable(executor), scanDone(executor), interface_(interface), statusChanged_(executor) {
+      Wakeable(executor), scanDone(executor), interface_(interface), awake_(executor),
+      statusChanged_(executor) {
   medium = ::Ethernet::Medium::WIRELESS;
 }
 
@@ -487,8 +488,16 @@ base::Async<bool> Radio::prepareToStop() {
 // Leaves the network and stops the radio, as for the machine stopping; the driver's stop ends its
 // DMA. The frame path's buffers are the class's again, so none is kept here. The radio wakes idle,
 // and the wireless service, seeing it so, joins a known network again, as after losing one.
+//
+// Leaving makes the radio idle, and the wireless service answers that with a scan at once, which
+// would bring the hardware up and load its firmware as the machine sleeps. Calls from here on wait
+// for resume. The first leave, on its own thread, cuts short a scan the control thread is in; a
+// scan or join that got past the check before it may have brought the radio up again, so a second
+// leave follows on the control thread, after whatever was there.
 base::Async<bool> Radio::suspendDevice() {
+  asleep_ = true;
   co_await LayerCall(executor_, [this] { bsd_wlan_leave(interface_); }, LayerCall::kOwnThread);
+  co_await layer([this] { bsd_wlan_leave(interface_); });
   receiveFree_.clear();
   outgoing_.clear();
   co_return true;
@@ -496,7 +505,31 @@ base::Async<bool> Radio::suspendDevice() {
 
 // Bringing the radio up again is the next join's, which starts the hardware from reset as any
 // ifconfig up does, loading its firmware again.
-base::Async<bool> Radio::resumeDevice() { co_return !restoreBus || restoreBus(); }
+base::Async<bool> Radio::resumeDevice() {
+  auto restored = !restoreBus || restoreBus();
+  asleep_ = false;
+  awake_.notify();
+  co_return restored;
+}
+
+base::Async<bool> Radio::whileAwake(std::function<void()> work) {
+  for (;;) {
+    while (asleep_) {
+      co_await awake_;
+    }
+    auto held = false;
+    co_await layer([&] {
+      if (asleep_) {
+        held = true;
+        return;
+      }
+      work();
+    });
+    if (!held) {
+      co_return true;
+    }
+  }
+}
 
 base::Channel Radio::openWireless() {
   // Controls whose callers have gone. Joining, leaving, scanning and status calls wait with their

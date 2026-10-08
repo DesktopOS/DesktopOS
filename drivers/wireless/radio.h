@@ -118,6 +118,11 @@ public:
 
   LayerCall layer(std::function<void()> work) { return LayerCall(executor_, std::move(work)); }
 
+  // Runs `work`, a net80211 call that may bring the radio up, on the control thread once the radio
+  // is awake. Asked for between suspend and resume, or reaching the control thread after suspend
+  // began, it waits for resume and runs then, so nothing starts the hardware as it loses power.
+  base::Async<bool> whileAwake(std::function<void()> work);
+
   // The status as last read, its generation, and the coroutines waiting for it to change.
   const bsd_wlan_status &status() const { return status_; }
   uint64_t statusGeneration() const { return statusGeneration_; }
@@ -174,6 +179,10 @@ private:
     uint32_t length;
   };
   std::vector<Outgoing> outgoing_;
+
+  // Set from suspend until resume, and read on the control thread by whileAwake's work.
+  std::atomic<bool> asleep_ = false;
+  base::Waiters awake_;
 
   bsd_wlan_status status_ = {};
   bool linkReported_ = false;
