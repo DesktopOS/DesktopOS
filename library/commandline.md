@@ -26,6 +26,7 @@ the log and trace settings to child environments.
 | `measure=composition,writes` | none | Benchmarks the test suite runs besides its checks: `composition`, see [measuring composition](../services/windows.md#measuring-composition), and `writes`, see [write throughput](../services/storage.md#write-throughput) |
 | `graphics=vulkan` | none | Set by `tools/run.py --graphics`; the test suite expects a Vulkan device only when it is `vulkan` |
 | `gfxoff=0` | none | The AMD GPU driver keeps the graphics engine powered while idle; see [its README](../drivers/amdgpu/README.md#current-behavior) |
+| `gfxcg=0` | none | The AMD GPU driver leaves graphics clock gating off; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `amdgpufault=1` | none | The AMD GPU driver ends its checks with a fault that stops the first MEC, and serves no clients; see [its README](../drivers/amdgpu/README.md#current-behavior) |
 | `amdgpucycle=1` | none | The AMD GPU driver suspends and resumes itself once bring-up settles, with the power on, so the panel goes dark and comes back; see [its README](../drivers/amdgpu/README.md#checking-without-sleeping) |
 

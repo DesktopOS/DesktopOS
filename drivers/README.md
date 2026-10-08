@@ -199,9 +199,10 @@ and FirmwareFb knows only the framebuffer's memory. AmdGpu lights its panel agai
 through the video BIOS (see [amdgpu/README.md](amdgpu/README.md#suspend-and-resume)),
 and refuses on a machine whose display it could not learn that way. Under QEMU every
 resume runs, since QEMU resets every device on waking; on the hardware device set the
-suite forces the suspend past the framebuffer. No suspend has run on the laptop yet, so
-neither AmdGpu's resume nor the NVMe, RTL8168, Wi-Fi, HDA, MP2, GPIO and HID over I2C
-resumes have run on hardware.
+suite forces the suspend past the framebuffer. On the laptop a suspend to RAM wakes with
+the network working; AmdGpu's resume is still being brought up there (see its README),
+and a log kept on a USB stick records nothing after waking, so the xHCI and USB storage
+resumes are not yet known to work on hardware.
 
 ## Authority and binding
 

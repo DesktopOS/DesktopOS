@@ -227,6 +227,8 @@ constexpr const char *kFaultCheckOption = "amdgpufault";
 
 // The boot option that keeps the graphics engine powered while idle: gfxoff=0. See gfxoff.h.
 constexpr const char *kGfxOffOption = "gfxoff";
+// gfxcg=0 leaves graphics clock gating off while still letting the engine power off.
+constexpr const char *kGfxCgOption = "gfxcg";
 
 // The boot option that has the driver, once bring-up has settled, suspend the device and resume it
 // as if the machine had slept, without the power going: amdgpucycle=1. The panel goes dark and
@@ -584,7 +586,7 @@ public:
       // amdgpu_device_ip_suspend_phase1 ungates clock gating before the engines stop. Left on, a
       // wake that kept power (amdgpucycle=1) restarts the RLC and loads the CP's firmware with
       // medium-grain gating already active, unlike at bind.
-      if (gfxDoorbell_ && !gfx_->disableClockGating()) {
+      if (clockGating_ && !gfx_->disableClockGating()) {
         base::logWarning("The RLC did not leave clock gating before the suspend.");
       }
       gfx_->stop();
@@ -662,9 +664,16 @@ public:
       engines = startGraphics();
       if (engines) {
         gfx_->enableInterrupts();
-        if (!gfxHub_->restoreContexts()) {
-          base::logError("The GFXHUB did not acknowledge the contexts' flushes after waking.");
-        }
+        // The fences bind checked, each a RELEASE_MEM with its cache actions and end-of-pipe
+        // interrupt, so a ring that cannot finish one shows before a client's work does.
+        auto &gfx = *gfx_;
+        engines = co_await checkRounds(
+            "the CP", "end-of-pipe interrupt", endOfPipes_, [&gfx] { return gfx.signal(); },
+            [&gfx](uint32_t value) { return gfx.signalled(value); },
+            [this, &gfx] { reportGraphics(gfx); });
+      }
+      if (engines && !gfxHub_->restoreContexts()) {
+        base::logError("The GFXHUB did not acknowledge the contexts' flushes after waking.");
       }
     }
     if (engines && compute_) {
@@ -683,7 +692,7 @@ public:
     }
     if (engines && gfxDoorbell_) {
       gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
-      if (!gfx_->enableClockGating()) {
+      if (clockGating_ && !gfx_->enableClockGating()) {
         base::logWarning("The RLC did not take graphics clock gating after waking.");
       }
       if (gfxOff_) {
@@ -2532,7 +2541,10 @@ private:
       gfxDoorbell_ = true;
 
       // amdgpu's late init turns clock gating on before it lets the engine power off.
-      if (gfx_->enableClockGating()) {
+      if (base::commandLineOption(kGfxCgOption) == "0") {
+        base::logInfo("Graphics clock gating stays off (gfxcg=0).");
+      } else if (gfx_->enableClockGating()) {
+        clockGating_ = true;
         base::logInfo("Graphics clock gating is on: RLC_CGCG_CGLS_CTRL %08x, "
                       "RLC_CGTT_MGCG_OVERRIDE %08x, RLC_PG_CNTL %08x.",
                       read(kGcRlcCgcgCglsCtrl), read(kGcRlcCgttMgcgOverride), read(kGcRlcPgCntl));
@@ -2701,6 +2713,8 @@ private:
   bool pspStarted_ = false;
   bool computePolling_ = false;
   bool gfxDoorbell_ = false;
+  // Whether graphics clock gating was turned on at bind, and so again on waking.
+  bool clockGating_ = false;
   bool suspended_ = false;
   // The function's message interrupt, which waking clears from its MSI-X table.
   uint64_t messageAddress_ = 0;

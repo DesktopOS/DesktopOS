@@ -312,7 +312,7 @@ On the HP EliteBook 745 G6 (x86_64 test build, compositor on the GPU, kept log o
 every sample. If 50 wakes in a row find it on, it logs
 that GFXOFF has not been seen to switch the engine off. `gfxoff=0` on the boot
 command line keeps the engine powered, and skips the clock gating and the doorbell
-switch too.
+switch too. `gfxcg=0` skips only the clock gating.
 
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
 while one is outstanding, so an idle GPU does not wake the driver. It reports the
@@ -478,7 +478,8 @@ it, which is the only mode the driver has.
 Before the display: the PSP's ring, trusted region and the twelve firmware images, as at
 bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
 PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
-graphics engines as at bind, with their ring test, and their interrupts; every client's
+graphics engines as at bind, with their ring test, their interrupts, and the three
+end-of-pipe fences bind checks them with; every client's
 VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
 as at bind, the graphics ring's doorbell, clock gating and GFXOFF. Each ring starts empty,
 with its fence at the last value it handed out: fence numbers carry on, and a client's
@@ -880,10 +881,12 @@ then asked for a 141 MHz display clock through the second mailbox (message 4).
   DCC, and splitting the screen across two pipes as amdgpu does all wait for a
   display driver proper, which would compute deadlines with amdgpu's display mode
   library.
-- **Suspend for one panel, untried.** Waking lights only a built-in eDP panel on the
-  first pipe, in the mode firmware set, at the link firmware trained, with no fallback to a
-  slower link; a machine without one refuses to suspend. None of it has run on hardware
-  yet. See [Suspend and resume](#suspend-and-resume).
+- **Suspend for one panel, not yet working.** Waking lights only a built-in eDP panel on
+  the first pipe, in the mode firmware set, at the link firmware trained, with no fallback
+  to a slower link; a machine without one refuses to suspend. On the laptop,
+  `amdgpucycle=1` relights the panel, but the first client submission afterwards never
+  completes unless `gfxoff=0`; after a suspend to RAM the panel has come back noisy and
+  then gray, with no log of the wake. See [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the
   screen with it. The [kept log](../../services/output.md#kept-logs)
   survives on a boot with `keeplog=<path>`. Each step that can hang calls `logSync`
