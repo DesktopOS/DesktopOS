@@ -617,6 +617,12 @@ public:
     base::logSync();
     auto started = std::chrono::steady_clock::now();
 
+    // amdgpu_device_resume posts the chip first: losing power leaves the memory controller's view
+    // of the frame buffer at its reset value, and the PSP refuses its ring until the video BIOS has
+    // run.
+    if (!panel_->initializeChip()) {
+      base::logError("The video BIOS could not initialize the chip after waking.");
+    }
     auto memory = frameBuffer();
     auto found = readFrameBuffer();
     if ((found.gpu != memory.gpu) || (found.physical != memory.physical) ||

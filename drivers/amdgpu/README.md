@@ -417,8 +417,8 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
 Lighting the panel follows what amdgpu does on resume (`dcn10_init_hw`, then the commit
 of the cached state), in this order:
 
-1. The video BIOS's `asic_init`, if its scratch register says the chip was not
-   initialized since power came on, and leaving VGA mode if the display is in it.
+1. The video BIOS's `asic_init` if waking has not already run it (see Waking the
+   engines), and leaving VGA mode if the display is in it.
 2. The display engine's golden settings: `EnableDispPowerGating` with `ATOM_INIT`, then
    each of the four pipes disabled.
 3. The display clocks: the SMU told one display is up, with the lowest data fabric and
@@ -475,7 +475,11 @@ it, which is the only mode the driver has.
 
 ### Waking the engines
 
-Before the display: the PSP's ring, trusted region and the twelve firmware images, as at
+First, as `amdgpu_device_resume` posts the chip before any engine, the video BIOS's
+`asic_init` if its scratch register says the chip was not initialized since power came
+on: until it runs, the memory controller's view of the frame buffer is at its reset value
+(GPU address 0) and the PSP refuses its ring. Then, before the display: the PSP's ring,
+trusted region and the twelve firmware images, as at
 bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
 PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
 graphics engines as at bind, with their ring test, their interrupts, and the three

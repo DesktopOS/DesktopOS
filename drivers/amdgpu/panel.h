@@ -49,6 +49,12 @@ public:
   // the timing generator stopped. The pipe must already be blanked. Always true.
   base::Async<bool> powerDown();
 
+  // amdgpu_device_asic_init, when the video BIOS's scratch says the chip was not set up since power
+  // came on: its asic_init with the boot-up clocks, which among the rest puts the frame buffer
+  // where firmware had it. Waking runs it before anything else touches the chip. True if the chip
+  // was set up already or the table ran.
+  bool initializeChip();
+
   // Lights the panel again, from the state waking leaves (and, for a check, from the state
   // powerDown leaves). As amdgpu does on resume: the video BIOS's initialization if it says the
   // chip needs it, VGA left, its golden settings, the display clocks, the link encoder and AUX set

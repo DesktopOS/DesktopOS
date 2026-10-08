@@ -723,6 +723,16 @@ base::Async<bool> Panel::powerDown() {
   co_return true;
 }
 
+bool Panel::initializeChip() {
+  if (mmio_.read(kBiosScratch7) & kBiosAsicInitComplete) {
+    return true;
+  }
+  uint32_t parameters[16] = {bios_.bootupEngineClock(), bios_.bootupMemoryClock()};
+  base::logInfo("The video BIOS says the chip is not initialized; running its asic_init.");
+  base::logSync();
+  return atom(kAsicInit, parameters, "initializing the chip");
+}
+
 base::Async<bool> Panel::powerUp() {
   if (!saved_) {
     base::logError("Not lighting the panel: nothing was recorded before it went off.");
@@ -730,14 +740,8 @@ base::Async<bool> Panel::powerUp() {
   }
   logState("before lighting the panel");
 
-  // amdgpu_device_asic_init, when the video BIOS's scratch says the chip was not set up since power
-  // came on: asic_init with the boot-up clocks.
-  if (!(mmio_.read(kBiosScratch7) & kBiosAsicInitComplete)) {
-    uint32_t parameters[16] = {bios_.bootupEngineClock(), bios_.bootupMemoryClock()};
-    base::logInfo("The video BIOS says the chip is not initialized; running its asic_init.");
-    if (!atom(kAsicInit, parameters, "initializing the chip")) {
-      co_return false;
-    }
+  if (!initializeChip()) {
+    co_return false;
   }
 
   // dcn10_disable_vga.
