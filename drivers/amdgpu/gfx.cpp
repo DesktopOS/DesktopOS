@@ -142,6 +142,8 @@ constexpr uint32_t kCpMemLightSleep = 0x00000001;
 constexpr uint32_t kCgcg3d = 0x0000003e;
 constexpr uint32_t kCpWptrPollForCgcg = 0x00900100;
 constexpr uint32_t kCgcg = 0x0000363f;
+// RLC_CGCG_CGLS_CTRL's and RLC_CGCG_CGLS_CTRL_3D's CGCG_EN and CGLS_EN.
+constexpr uint32_t kCgcgCglsEnable = 0x00000003;
 
 // CP_RB_DOORBELL_CONTROL's offset field, the same bits as the range registers': the doorbell's
 // byte offset in the doorbell BAR. The upper bound amdgpu writes is the field's whole mask (trace
@@ -462,6 +464,25 @@ bool Graphics::enableClockGating() {
   mmio_.write(kGcRlcCgcgCglsCtrl, kCgcg);
 
   // amdgpu_gfx_rlc_exit_safe_mode, which does not wait.
+  mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
+  return true;
+}
+
+bool Graphics::disableClockGating() {
+  if (!(mmio_.read(kRlcCntl) & kRlcEnable)) {
+    return false;
+  }
+  mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand | kRlcSafeModeEnter);
+  if (!poll(mmio_, kGcRlcSafeMode, kRlcSafeModeCommand, 0)) {
+    return false;
+  }
+
+  // Coarse-grain gating before medium-grain, as amdgpu orders it.
+  mmio_.modify(kGcRlcCgcgCglsCtrl, kCgcgCglsEnable, 0);
+  mmio_.modify(kGcRlcCgcgCglsCtrl3d, kCgcgCglsEnable, 0);
+  mmio_.modify(kGcRlcCgttMgcgOverride, 0, kMgcgOverrideFirst | kMgcgOverrideRlc);
+  mmio_.modify(kGcCpMemSlpCntl, kCpMemLightSleep, 0);
+
   mmio_.write(kGcRlcSafeMode, kRlcSafeModeCommand);
   return true;
 }

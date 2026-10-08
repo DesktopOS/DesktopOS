@@ -581,6 +581,12 @@ public:
       gfxOff_->suspend();
     }
     if (gfx_) {
+      // amdgpu_device_ip_suspend_phase1 ungates clock gating before the engines stop. Left on, a
+      // wake that kept power (amdgpucycle=1) restarts the RLC and loads the CP's firmware with
+      // medium-grain gating already active, unlike at bind.
+      if (gfxDoorbell_ && !gfx_->disableClockGating()) {
+        base::logWarning("The RLC did not leave clock gating before the suspend.");
+      }
       gfx_->stop();
     }
     if (ih_) {
@@ -2278,7 +2284,8 @@ private:
     base::logInfo("Restarting the RLC with a %zu-byte clear state at GPU %llx.",
                   Graphics::clearStateSize(),
                   static_cast<unsigned long long>(gfxMemory.clearState.gpu));
-    for (const auto *reg : {&kRlcCntl, &kGcRlcPgCntl, &kGcRlcGpmStat, &kPwrMiscCntlStatus}) {
+    for (const auto *reg : {&kRlcCntl, &kGcRlcPgCntl, &kGcRlcGpmStat, &kPwrMiscCntlStatus,
+                            &kGcRlcCgttMgcgOverride, &kGcRlcCgcgCglsCtrl3d, &kGcCpMemSlpCntl}) {
       dump(*reg);
     }
     base::logSync();

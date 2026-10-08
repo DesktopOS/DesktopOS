@@ -75,6 +75,12 @@ public:
   // the engine has done its checks. False if the RLC is not running or did not enter safe mode.
   bool enableClockGating();
 
+  // gfx_v9_0_update_gfx_clock_gating turning gating off, as amdgpu's suspend does before the RLC
+  // and CP stop: coarse-grain and 3D gating and light sleep off, then medium-grain gating
+  // overridden and the CP's memory light sleep off, in RLC safe mode, so the RLC and CP start
+  // again as they did at bind. False if the RLC is not running or did not enter safe mode.
+  bool disableClockGating();
+
   // gfx_v9_0_ring_test_ring: a SET_UCONFIG_REG packet writing SCRATCH_REG0. True if the value lands
   // in time.
   bool testRing();

@@ -407,8 +407,9 @@ Bring-up must have finished first; a suspend waits for it. Then the driver:
    next vertical blank, the sink waited on to go idle and put in D3, the PHY stopped and
    its encoder reset, the stream's front end disconnected, the panel's power off, and the
    timing generator stopped.
-4. Keeps the graphics engine on (GFXOFF disallowed), halts the CP and the MECs, stops the
-   RLC and the IH, and takes the PSP's ring back.
+4. Keeps the graphics engine on (GFXOFF disallowed), turns clock gating off as amdgpu's
+   first suspend phase ungates it, halts the CP and the MECs, stops the RLC and the IH, and
+   takes the PSP's ring back.
 
 ### Waking the display
 
