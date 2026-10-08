@@ -510,6 +510,10 @@ uint32_t Graphics::submit(const Submission &submission) {
 
 uint32_t Graphics::completed() const { return read32(memory_.writeback.cpu + kFenceOffset); }
 
+uint32_t Graphics::ringDword(uint64_t index) const {
+  return read32(memory_.ring.cpu + (index % capacity()) * 4);
+}
+
 uint64_t Graphics::readPointer() const { return mmio_.read(kGcCpRb0Rptr); }
 
 uint64_t Graphics::writtenBackReadPointer() const {

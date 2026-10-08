@@ -2111,6 +2111,35 @@ private:
       }
       usleep(2000);
     }
+    // The last of what was written to the ring, which holds the stuck submission and where the CP
+    // read to, and what each of the ring's own waits is waiting on: the fence in memory, and the
+    // VMID's invalidation.
+    constexpr uint64_t kRingTail = 0x80;
+    auto end = gfx_->writePointer();
+    auto from = (end > kRingTail) ? ((end - kRingTail) & ~uint64_t{7}) : 0;
+    base::logError("  Ring at %llx to %llx; fence in memory %x; PWR_MISC_CNTL_STATUS %08x.",
+                   static_cast<unsigned long long>(from), static_cast<unsigned long long>(end),
+                   gfx_->completed(), mmio_.read(kPwrMiscCntlStatus));
+    for (auto at = from; at < end; at += 8) {
+      char text[8 * 9 + 1] = {};
+      for (uint32_t i = 0; i < 8; ++i) {
+        snprintf(text + i * 9, 10, " %08x", gfx_->ringDword(at + i));
+      }
+      base::logError("    ring %04llx:%s", static_cast<unsigned long long>(at), text);
+    }
+    if (overdue.context) {
+      auto vmid = overdue.context->vmid();
+      auto flush =
+          overdue.context->hub().ringFlush(vmid, overdue.context->root(), kGfxInvalidationEngine);
+      base::logError("  VMID %u: invalidation request [%x] %08x, acknowledge [%x] %08x (waits for "
+                     "%08x); page table base [%x] %08x [%x] %08x, expected %llx.",
+                     vmid, flush.request, mmio_.readIndex(flush.request), flush.acknowledge,
+                     mmio_.readIndex(flush.acknowledge), 1u << vmid, flush.tableBaseLo,
+                     mmio_.readIndex(flush.tableBaseLo), flush.tableBaseHi,
+                     mmio_.readIndex(flush.tableBaseHi),
+                     static_cast<unsigned long long>(flush.tableBase));
+    }
+
     for (const auto &buffer : overdue.buffers) {
       base::logError("  Submitted IB %llx, %x dwords.",
                      static_cast<unsigned long long>(buffer.address), buffer.dwords);

@@ -99,6 +99,9 @@ public:
   uint64_t readPointer() const;
   uint64_t writtenBackReadPointer() const;
 
+  // The dword at `index` in the ring, which wraps, for reporting what a stopped ring holds.
+  uint32_t ringDword(uint64_t index) const;
+
 private:
   void emit(uint32_t dword);
   // Pads with NOPs to amdgpu's 256-dword alignment and moves the write pointer.
