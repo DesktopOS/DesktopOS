@@ -33,6 +33,11 @@ public:
   // does for messages that take none.
   Answer send(uint16_t message, std::optional<uint32_t> argument = std::nullopt) const;
 
+  // Sends one message through the second mailbox, which the display clocks are set through, as
+  // rv1_vbios_smu_send_msg_with_param does: clear the response, write the argument in MHz and the
+  // message, and wait up to 10 ms for a response. The value is the clock the SMU set.
+  Answer sendDisplay(uint16_t message, uint32_t argument) const;
+
   // A response code as rv_ppsmc.h names it.
   static const char *describe(uint32_t response);
 

@@ -10,6 +10,7 @@
 #include "pm4.h"
 #include "registers.h"
 
+#include <array>
 #include <cstdint>
 
 namespace desktop::amdgpu {
@@ -139,6 +140,10 @@ public:
   // The caller flushes it afterwards.
   void disableContext(uint32_t vmid);
 
+  // Enables every process VMID enabled now again with the same table, and flushes each, after
+  // waking cleared the hub. False if a flush is not acknowledged.
+  bool restoreContexts();
+
   // Invalidates a VMID's translations and waits for the hub to acknowledge. False if it does not.
   // The driver's own flushes use invalidation engine 17, as amdgpu's do.
   bool flush(uint32_t vmid = 0);
@@ -166,5 +171,7 @@ public:
 private:
   const Mmio &mmio_;
   const HubRegisters &registers_;
+  // Each process VMID's root table while enabled, or zero.
+  std::array<uint64_t, 16> roots_{};
 };
 } // namespace desktop::amdgpu

@@ -9,7 +9,9 @@ PSP 10 security processor and an SMU 10 power controller. It is built for x86-64
 
 The driver identifies the chip, reports the state firmware left it in, maps the
 carve-out and serves [`Display`](../display.capnp) for the surface firmware left on
-the screen. It then asks the SMU what it is running, reads the firmware the PSP will
+the screen. It then reads the video BIOS and learns from it and the panel what
+lighting the panel again after a suspend takes ([Suspend and resume](#suspend-and-resume)),
+asks the SMU what it is running, reads the firmware the PSP will
 load, starts the PSP and has it load the engines' firmware, starts SDMA and checks that it writes
 memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring and one
 compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
@@ -26,7 +28,9 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    physical memory, and a fixed set of registers: memory size, straps, frame buffer
    location, the graphics block's status and engine control registers, and the PSP
    and SMU message registers.
-4. Calls `logSync`, then sends the SMU the four queries amdgpu starts with,
+4. Reads the video BIOS from ACPI's `VFCT` table and attaches the built-in panel; see
+   [Suspend and resume](#suspend-and-resume). Then calls `logSync` and sends the SMU the
+   four queries amdgpu starts with,
    `GetSmuVersion`, `GetDriverIfVersion`, `GetMinGfxclkFrequency` and
    `GetMaxGfxclkFrequency`, and logs the answers. None changes the SMU's state. The
    mailbox handshake, in [smu.cpp](smu.cpp), is amdgpu's `smu10_smumgr.c`: wait for
@@ -335,6 +339,155 @@ base table, taken from Linux's amdgpu, which is MIT licensed. The Raven family u
 the Vega 10 base table, as amdgpu's `soc15_reg_base_init` does.
 
 QEMU emulates no AMD GPU, so this driver runs only on hardware.
+
+## Suspend and resume
+
+The driver suspends and resumes with the machine as
+[drivers/README.md](../README.md#suspend-and-resume) describes. Suspending to RAM takes
+the GPU's power, and firmware does not run its graphics driver again on the way back,
+so waking leaves the engines without firmware and the display engine with none of its
+settings: the panel dark, its link down and its power off. Resuming does what binding
+did for the engines, and lights the panel from nothing, which binding never had to,
+since firmware had.
+
+### The video BIOS
+
+An APU has no option ROM; the system firmware hands its video BIOS to the operating
+system in ACPI's `VFCT` table, which the driver reads through
+[`Acpi.table`](../../services/acpi/acpi.capnp) ([vbios.cpp](vbios.cpp)). The image is
+AtomBIOS: data tables describing the board, and command tables, byte code the vendor
+wrote to do what a driver cannot know how to on a given board, such as sequence the
+panel's power, start a PHY at a link rate, or set a pixel clock. amdgpu's display core
+calls these tables for exactly those steps, so this driver does too, through an
+interpreter ([atom.cpp](atom.cpp)) that is amdgpu's `atom.c` opcode for opcode, with
+its bounds turned into failures and a table that spins on one jump for 2 s stopped
+(amdgpu allows 20 s). Like amdgpu, it reads zero through an indirect I/O port the image
+does not define and drops writes through one, and logs that.
+
+From the display object table the driver finds the eDP connector's path: the encoder
+whose transmitter drives it, and the hot plug detect pin and DDC line its records name,
+looked up in the GPIO pin table as amdgpu's display core resolves them.
+
+### Attaching the panel
+
+Before its first SMU query the driver learns what it will need to light the panel
+again ([panel.cpp](panel.cpp)):
+
+- the path above, and that the video BIOS has the versions of the transmitter control
+  (1.6), pixel clock (1.7) and display power gating (2.1) tables whose parameters it
+  fills;
+- that firmware left the path's DIG enabled with one front end, which takes the first
+  timing generator, whose pixel clock is a DP DTO, and the pixel clock itself, the DTO's
+  phase;
+- over the panel's AUX channel ([aux.cpp](aux.cpp), amdgpu's `dce_aux.c` on DCN 1.0), the
+  sink's capabilities, its eDP revision, and the link firmware trained: its rate, lanes,
+  enhanced framing, downspread and eDP configuration.
+
+If any of this is missing or unlike what the sequences below assume, the driver logs
+why and refuses `DeviceProvider.suspend`, as it did before, so the machine does not
+sleep.
+
+### Suspending
+
+Bring-up must have finished first; a suspend waits for it. Then the driver:
+
+1. Holds clients: a context made or closed, a submission or a buffer freed waits until
+   resume, and the kernel rings take nothing more. What they already have is given up to
+   2 s to complete.
+2. Blanks the pipe as `Display.blank` does and holds it: a flip meanwhile is taken as
+   while blanked, and blanking waits. The backlight's PWM goes to zero.
+3. Records the pipe's configuration (below), then switches the panel off as amdgpu's
+   display core drops a stream on eDP: the backlight enable off, the stream stopped at the
+   next vertical blank, the sink waited on to go idle and put in D3, the PHY stopped and
+   its encoder reset, the stream's front end disconnected, the panel's power off, and the
+   timing generator stopped.
+4. Keeps the graphics engine on (GFXOFF disallowed), halts the CP and the MECs, stops the
+   RLC and the IH, and takes the PSP's ring back.
+
+### Waking the display
+
+Lighting the panel follows what amdgpu does on resume (`dcn10_init_hw`, then the commit
+of the cached state), in this order:
+
+1. The video BIOS's `asic_init`, if its scratch register says the chip was not
+   initialized since power came on, and leaving VGA mode if the display is in it.
+2. The display engine's golden settings: `EnableDispPowerGating` with `ATOM_INIT`, then
+   each of the four pipes disabled.
+3. The display clocks: the SMU told one display is up, with the lowest data fabric and
+   display controller clocks and deep sleep clock amdgpu asked for on the laptop, then the
+   display clock through the SMU's second mailbox, as `rv1_update_clocks` sets it, sized
+   for the pixel clock as amdgpu's display mode library sizes it for one unscaled pipe
+   (0.5% spread and 1% margin: 141 MHz for 138.65 MHz). The DP reference clock is set too
+   if its divider changed.
+4. The link encoder: the PHY's `INIT`, the AUX channel's and DIG's hot plug pin, and the
+   recorded AUX PHY and hot plug detect settings.
+5. Power gating handed back to the hardware, and the first pipe's DPP and DCHUBP powered
+   on.
+6. The recorded hub settings: its view of the frame buffer, watermarks and arbitration.
+7. The timing generator's clocks on, the pixel clock set by `SetPixelClock` on the DP DTO,
+   the recorded timing and output formatting, and the generator started showing black.
+8. The stream: its front end on the timing generator, its recorded attributes, then the
+   panel's power on and hot plug detect awaited (300 ms), and the link trained.
+9. The stream unblanked as `enc1_stream_encoder_dp_unblank` does: the M/N ratio seeded and
+   measured, the FIFO resynchronized, video on from the next frame.
+10. The recorded pipe configuration, under the timing generator's update lock, with the
+    pipe blanked.
+
+The Presenter then programs the surface it shows, enables the flip interrupt and
+unblanks, unless the pipe was blanked before the suspend; the backlight enable comes on
+once the sink says it is ready (eDP 1.2's `SINK_STATUS`), and the PWM is written back
+at its level.
+
+Link training is `dp_perform_8b_10b_link_training`'s at firmware's rate, lanes, framing
+and downspread, with no fallback to a slower link: clock recovery on TPS1 from swing and
+pre-emphasis 0, following the sink's requests at the highest any lane asks for, then
+channel equalization on TPS2, or TPS3 if the sink has it, each lane's drive set through
+the transmitter table's `SETUP_VSEMPH` as amdgpu does. Up to four attempts, each after
+stopping the PHY.
+
+The mode is not computed. What the pipe was configured with is recorded before the panel
+goes off and written back, in the order amdgpu's display core first writes each register
+in the laptop's trace ([dcn.h](dcn.h)): the display clocks' gating and dividers, the
+hub, the timing generator and output formatting, the stream's attributes, and the pipe's
+fetch, deadlines, color, scaler and blending. Registers written in sequence or with side
+effects (enables, locks, blanks, the surface and its address, interrupts) are not in the
+record; the sequence writes them. The record is the firmware's mode as the driver shows
+it, which is the only mode the driver has.
+
+### Waking the engines
+
+Before the display: the PSP's ring, trusted region and the twelve firmware images, as at
+bind; the MMHUB's VMID 0, which the display engine reaches memory through, whatever the
+PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
+graphics engines as at bind, with their ring test, and their interrupts; every client's
+VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
+as at bind, the graphics ring's doorbell, clock gating and GFXOFF. Each ring starts empty;
+a submission still pending, which only a ring that did not drain leaves, never completes,
+and its context is lost. Then the held clients go on. Only what bring-up reached is
+started again, and a part that fails is logged and the rest still run.
+
+### Checking without sleeping
+
+`amdgpucycle=1` on the boot command line has the driver, two seconds after bring-up
+settles, suspend and resume the device alone, a second apart, with the power on
+throughout: the panel goes dark and comes back. It checks the power-down and power-up
+sequences on the laptop without a suspend, though not what losing power does to the
+engines. Without the power going, the PSP may refuse a second `SETUP_TMR`; that is then
+logged and the firmware loaded into the region it has.
+
+### What has been checked
+
+The interpreter's tests ([atom_test.cpp](atom_test.cpp)) run on the build machine
+against images the test builds. Off the build machine, the laptop's own image (from the
+2026-09-27 Linux captures) was run through this interpreter against a register file
+replayed from the Linux trace: `EnableDispPowerGating(ATOM_INIT)` wrote the same 126
+registers with the same values in the same order as amdgpu's call at trace lines
+1291-1480; the eDP transmitter's `INIT` touched nothing, as in the trace;
+`SetPixelClock` on the DP DTO wrote the pixel clock to `DP_DTO0_PHASE` and enabled the
+DTO; `SetDCEClock` asks the SMU's second mailbox for the display clock, as amdgpu does;
+and the transmitter's `ENABLE`, `DISABLE`, `POWER_ON`, `POWER_OFF`, backlight and
+`SETUP_VSEMPH` actions ran without a fault, the PLL waits aside. None of this, the AUX
+channel, link training, or any suspend has yet run on the laptop.
 
 ## Reference data
 
@@ -664,6 +817,31 @@ amdgpu's `dce_panel_cntl_set_backlight` writes the count itself, and so does
 None of this has run on the laptop yet. The brightness keys are the compositor's; see
 [Brightness](../../services/windows.md#brightness).
 
+### The panel and its video BIOS
+
+From the same captures: Linux fetched the video BIOS from `VFCT` (`SWBRT48929.001`,
+2019/08/23), 54272 bytes. Its command tables include transmitter control 1.6, DIG
+encoder control 1.5, pixel clock 1.7, display power gating 2.1, DCE clock 2.1 and AUX
+channel transaction 1.2, the versions amdgpu's display core takes on DCN 1.0. Its
+display object table has five paths: the eDP connector on UNIPHY A, with hot plug
+detect pin 1 and DDC line 1 (AUX channel 0); DisplayPort on UNIPHY B, C and D; and the
+USB-C connector's records.
+
+Over AUX the panel reported DPCD 1.1 and eDP 1.2, at most two lanes at HBR (2.7 Gbps),
+no TPS3, `MAX_DOWNSPREAD` `41` (0.5% downspread, and training without the AUX
+handshake), eDP configuration `0b` (alternate scrambler reset among it), and a training
+interval of 0. Firmware had trained it to `LINK_BW_SET` `0a` and `LANE_COUNT_SET` `82`:
+two lanes at HBR with enhanced framing. It refused writes of the source's OUI (`303h`)
+and of the PSR configuration (`170h`). The first timing generator ran at 138.65 MHz
+(`DP_DTO0_PHASE` `0843a190` over a DP reference of 598.875 MHz) for 2080 by 1111 total.
+
+amdgpu kept that link: its display core took the eDP as firmware lit it (eDP fast boot),
+so the trace has no panel power-up or link training to compare with. It did run
+`dcn10_init_hw`, whose golden settings call is in the trace, and it told the SMU one
+display (`SetDisplayCount` 1), a fabric clock of at least 400 MHz, a display controller
+clock of at least 300 MHz and a deep sleep clock of 9 MHz, the lowest levels it listed,
+then asked for a 141 MHz display clock through the second mailbox (message 4).
+
 ## Limitations
 
 - **No GPU reset.** Clock gating outside the graphics engine (memory hubs, ATHUB, HDP,
@@ -681,12 +859,10 @@ None of this has run on the laptop yet. The brightness keys are the compositor's
   DCC, and splitting the screen across two pipes as amdgpu does all wait for a
   display driver proper, which would compute deadlines with amdgpu's display mode
   library.
-- **No suspend.** The driver refuses `DeviceProvider.suspend`, so a machine it drives
-  cannot suspend to RAM. Waking leaves the GPU as power-on does: everything bind does
-  would have to run again (the PSP and its firmware, the rings, the memory hubs), and the
-  display engine would have to be programmed from nothing, which needs modesetting:
-  firmware does not run its graphics driver again on the way back from S3. See
-  [Suspend and resume](../README.md#suspend-and-resume).
+- **Suspend for one panel, untried.** Waking lights only a built-in eDP panel on the
+  first pipe, in the mode firmware set, at the link firmware trained, with no fallback to a
+  slower link; a machine without one refuses to suspend. None of it has run on hardware
+  yet. See [Suspend and resume](#suspend-and-resume).
 - **Logs from hardware.** The laptop has no serial port, and a hung GPU can take the
   screen with it. The [kept log](../../services/output.md#kept-logs)
   survives on a boot with `keeplog=<path>`. Each step that can hang calls `logSync`

@@ -41,6 +41,10 @@ public:
     uint32_t data[4] = {};
   };
 
+  // vega10_ih_toggle_interrupts(false), before a suspend: the ring stops taking entries and
+  // raising interrupts. start takes it up again, empty.
+  void stop();
+
   // Takes the next entry. False when there are none; the caller then calls release.
   bool take(Entry &entry);
 

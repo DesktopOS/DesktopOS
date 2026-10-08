@@ -7,6 +7,8 @@
  **********************************************************/
 #include "smu.h"
 
+#include "dcn.h"
+
 #include <chrono>
 
 namespace desktop::amdgpu {
@@ -15,6 +17,9 @@ namespace {
 // amdgpu's limit for every register wait (AMDGPU_MAX_USEC_TIMEOUT). On a Ryzen 5 PRO 3500U under
 // Linux, each of the SMU's answers during init took well under a millisecond.
 constexpr auto kResponseTimeout = std::chrono::milliseconds(100);
+
+// rv1_smu_wait_for_response's limit: 1000 polls 10 us apart.
+constexpr auto kDisplayResponseTimeout = std::chrono::milliseconds(10);
 
 void relax() { asm volatile("pause"); }
 } // namespace
@@ -40,11 +45,10 @@ uint32_t Smu::awaitResponse() const {
 Smu::Answer Smu::send(uint16_t message, std::optional<uint32_t> argument) const {
   Answer answer;
 
-  // The previous message's response. Zero here means a message is still outstanding, from firmware
-  // or an earlier timed-out call, and sending over it would lose one of the two answers.
-  if (!awaitResponse()) {
-    return answer;
-  }
+  // The previous message's response. Zero after the wait means a message is still outstanding,
+  // from firmware or an earlier timed-out call, or that none was ever sent, as after waking; like
+  // smu10_send_msg_to_smc, this sends anyway, since waiting longer would not change it.
+  (void)awaitResponse();
 
   mmio_.write(kMp1C2pMsg90, 0);
   if (argument) {
@@ -54,6 +58,21 @@ Smu::Answer Smu::send(uint16_t message, std::optional<uint32_t> argument) const 
 
   answer.response = awaitResponse();
   answer.value = mmio_.read(kMp1C2pMsg82);
+  return answer;
+}
+
+Smu::Answer Smu::sendDisplay(uint16_t message, uint32_t argument) const {
+  mmio_.write(kMp1C2pMsg91, 0);
+  mmio_.write(kMp1C2pMsg83, argument);
+  mmio_.write(kMp1C2pMsg67, message);
+
+  Answer answer;
+  auto deadline = std::chrono::steady_clock::now() + kDisplayResponseTimeout;
+  while (!(answer.response = mmio_.read(kMp1C2pMsg91)) &&
+         (std::chrono::steady_clock::now() < deadline)) {
+    relax();
+  }
+  answer.value = mmio_.read(kMp1C2pMsg83);
   return answer;
 }
 

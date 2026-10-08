@@ -117,6 +117,15 @@ public:
   // The flip interrupt arrived: the flip in flight, if any, has completed.
   void flipped();
 
+  // Before a suspend, once nothing is in flight: the pipe blanked as for Display.blank, then held
+  // until resume. Meanwhile a flip is taken as while blanked, and blank waits. Always true.
+  base::Async<bool> suspend();
+
+  // After the display engine was lit again with the pipe blanked and its registers lost: the flip
+  // interrupt enabled, and what is shown programmed as the pipe unblanks, which it does now unless
+  // it was blanked before the suspend. Always true.
+  base::Async<bool> resume();
+
   // Called as each flip completes with the owner of what is now shown, or null for the CPU
   // surface.
   void onShown(std::function<void(const void *owner)> shown) { onShown_ = std::move(shown); }
@@ -158,6 +167,9 @@ private:
   bool blanked_ = false;
   // A blank or unblank is under way; flips wait for it.
   bool changing_ = false;
+  // Between suspend and resume; blanking waits.
+  bool suspended_ = false;
+  bool showingAtSuspend_ = false;
   // What was shown while blanked, which the pipe takes as it is unblanked.
   std::optional<Surface> deferred_;
   base::Waiters settled_{executor_};

@@ -71,6 +71,7 @@ public:
 
   // What the display shows, which the context's buffers can be presented to.
   Presenter *presenter() { return server_.device_.presenter; }
+  Device &device() { return server_.device_; }
 
   const DeviceInfo &info() const { return server_.device_.info; }
 
@@ -276,9 +277,9 @@ public:
   }
 
   base::rpc::Handled destroy(DestroyContext context) override {
+    co_await owner_.device().untilAwake();
     close();
     context.reply();
-    co_return;
   }
 
   // Frees the buffer once the GPU is done with it. The response memory lives as long as the
@@ -374,6 +375,7 @@ base::rpc::Handled ContextService::submit(SubmitContext context) {
 
   // The command may be changed by the client while it runs, so it runs from a copy.
   std::vector<uint8_t> bytes(command.begin(), command.end());
+  co_await device().untilAwake();
   auto held = co_await lock_.lock();
   if (closing_ || !native_) {
     context.fail(SystemCallError::kCanceled);
@@ -393,6 +395,7 @@ base::Async<bool> ContextService::close() {
     co_return true;
   }
   closing_ = true;
+  co_await device().untilAwake();
   // Once any command under way has run.
   auto held = co_await lock_.lock();
   for (auto &resource : resources_) {
@@ -441,6 +444,8 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
     context.fail(SystemCallError::kInvalid);
     co_return;
   }
+
+  co_await device_.untilAwake();
 
   // Contexts whose callers have gone. Submissions and blob creation wait on the GPU using their
   // service, so a server goes once idle too.

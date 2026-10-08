@@ -133,6 +133,27 @@ void GfxOff::awaken() {
   }
 }
 
+void GfxOff::suspend() {
+  if (!started_) {
+    return;
+  }
+  awaken();
+  started_ = false;
+}
+
+void GfxOff::resume() {
+  if (started_) {
+    return;
+  }
+  started_ = true;
+  allowed_ = false;
+  lastAccess_ = now();
+  if (!waiting_) {
+    waiting_ = true;
+    executor_.spawn(allowWhenIdle());
+  }
+}
+
 base::Task GfxOff::allowWhenIdle() {
   auto timer = base::Timer::create();
   for (;;) {
@@ -146,6 +167,9 @@ base::Task GfxOff::allowWhenIdle() {
   }
 
   waiting_ = false;
+  if (!started_) {
+    co_return;
+  }
   Smu smu(mmio_);
   auto answer = smu.send(smu10::kAllowGfxOff);
   if (!answer.ok()) {

@@ -41,6 +41,15 @@ public:
   // A ring retired submissions: waiters on it recheck.
   void retired() { device_.retired.notify(); }
 
+  // While suspended, whatever would reach the device waits; then it goes on, and waiters for ring
+  // space recheck.
+  void hold() { device_.held = true; }
+  void release() {
+    device_.held = false;
+    device_.awake.notify();
+    device_.retired.notify();
+  }
+
 private:
   friend class ContextService;
 

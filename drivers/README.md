@@ -191,15 +191,17 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
 | HID touchpad | Nothing | Selects the touchpad input mode again |
-| Firmware framebuffer, AmdGpu | Refuse | |
+| AmdGpu | Holds clients' work until the rings drain, blanks the pipe, records its configuration and switches the panel off as amdgpu does, then stops the engines | Loads the engines' firmware and starts the hubs, interrupts, rings and clients' VMIDs again, and lights the panel from nothing: the video BIOS's tables, link training, and the pipe's recorded configuration |
+| Firmware framebuffer | Refuse | |
 
-The firmware framebuffer and AmdGpu refuse because waking leaves the display engine
-unprogrammed and neither can program it: FirmwareFb knows only the framebuffer's
-memory, and AmdGpu keeps the mode firmware set rather than setting one; see
-[amdgpu/README.md](amdgpu/README.md#limitations). Under QEMU every resume runs, since
-QEMU resets every device on waking; on the hardware device set the suite forces the
-suspend past the framebuffer. The NVMe, RTL8168, Wi-Fi, HDA, MP2, GPIO and HID over I2C
-resumes have not run on the laptop, which cannot suspend while AmdGpu refuses.
+The firmware framebuffer refuses because waking leaves the display engine unprogrammed
+and FirmwareFb knows only the framebuffer's memory. AmdGpu lights its panel again
+through the video BIOS (see [amdgpu/README.md](amdgpu/README.md#suspend-and-resume)),
+and refuses on a machine whose display it could not learn that way. Under QEMU every
+resume runs, since QEMU resets every device on waking; on the hardware device set the
+suite forces the suspend past the framebuffer. No suspend has run on the laptop yet, so
+neither AmdGpu's resume nor the NVMe, RTL8168, Wi-Fi, HDA, MP2, GPIO and HID over I2C
+resumes have run on hardware.
 
 ## Authority and binding
 

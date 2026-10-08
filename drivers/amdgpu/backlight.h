@@ -34,8 +34,17 @@ public:
   // Switches the backlight off, or back on at its level.
   void light(bool lit);
 
+  // Before a suspend: switched off, and the PWM left alone until restore; a level set meanwhile is
+  // kept for it.
+  void suspend();
+
+  // After waking reset the PWM: its period and controls written back as take found them, and the
+  // backlight on at its level if it was on before the suspend.
+  void restore();
+
 private:
-  Backlight(const Mmio &mmio, uint32_t period, unsigned bits);
+  Backlight(const Mmio &mmio, uint32_t period, unsigned bits, uint32_t control,
+            uint32_t periodControl);
 
   // The share of the period the PWM is to be active for, as 16.16 fixed point.
   void program(uint32_t share);
@@ -43,8 +52,13 @@ private:
   const Mmio *mmio_;
   uint32_t period_;
   unsigned bits_;
+  // BL_PWM_CNTL and BL_PWM_PERIOD_CNTL as firmware left them.
+  uint32_t control_;
+  uint32_t periodControl_;
   uint16_t level_ = kBrightest;
   bool lit_ = true;
+  bool suspended_ = false;
+  bool litAtSuspend_ = false;
   bool warnedPending_ = false;
 };
 } // namespace desktop::amdgpu

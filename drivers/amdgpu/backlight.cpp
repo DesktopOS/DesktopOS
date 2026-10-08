@@ -39,8 +39,10 @@ uint16_t levelOf(uint32_t share) {
 }
 } // namespace
 
-Backlight::Backlight(const Mmio &mmio, uint32_t period, unsigned bits)
-    : mmio_(&mmio), period_(period), bits_(bits) {}
+Backlight::Backlight(const Mmio &mmio, uint32_t period, unsigned bits, uint32_t control,
+                     uint32_t periodControl)
+    : mmio_(&mmio), period_(period), bits_(bits), control_(control), periodControl_(periodControl) {
+}
 
 // dce_panel_cntl_hw_init, keeping the period firmware set: the BIOS is told the driver sets the
 // brightness, and the PWM output is on. Firmware's level is read back as dce_get_16_bit_backlight
@@ -60,7 +62,7 @@ std::optional<Backlight> Backlight::take(const Mmio &mmio) {
     return std::nullopt;
   }
 
-  Backlight backlight(mmio, period, bits);
+  Backlight backlight(mmio, period, bits, control, periodControl);
   auto share = static_cast<uint32_t>((uint64_t{control & kBlActiveCountMask} << bits) / period);
   backlight.level_ = levelOf(share);
   mmio.modify(kBiosScratch2, 0, kBiosDriverBrightness);
@@ -73,7 +75,7 @@ std::optional<Backlight> Backlight::take(const Mmio &mmio) {
 
 void Backlight::set(uint16_t level) {
   level_ = level;
-  if (lit_) {
+  if (lit_ && !suspended_) {
     program(shareOf(level));
   }
 }
@@ -83,7 +85,24 @@ void Backlight::light(bool lit) {
     return;
   }
   lit_ = lit;
-  program(lit ? shareOf(level_) : 0);
+  if (!suspended_) {
+    program(lit ? shareOf(level_) : 0);
+  }
+}
+
+void Backlight::suspend() {
+  litAtSuspend_ = lit_;
+  light(false);
+  suspended_ = true;
+}
+
+void Backlight::restore() {
+  suspended_ = false;
+  mmio_->write(kBlPwmPeriodCntl, periodControl_);
+  mmio_->write(kBlPwmCntl, control_ & ~kBlActiveCountMask);
+  mmio_->modify(kBiosScratch2, 0, kBiosDriverBrightness);
+  lit_ = false;
+  light(litAtSuspend_);
 }
 
 // The active count is the share of the period, shifted so the period's integer bits are the top of

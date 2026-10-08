@@ -125,6 +125,21 @@ public:
     write(reg, ((clear == 0xffffffff) ? 0 : (read(reg) & ~clear)) | set);
   }
 
+  // A register by its dword index from the BAR's start, as the video BIOS's tables name them. These
+  // skip the graphics guard: the tables reach the display, the SMU and the bus interface, never
+  // the graphics core.
+  uint32_t readIndex(uint32_t index) const {
+    auto at = size_t{index} * 4;
+    return (at + 4 <= size_) ? *reinterpret_cast<const volatile uint32_t *>(base_ + at) : 0;
+  }
+
+  void writeIndex(uint32_t index, uint32_t value) const {
+    auto at = size_t{index} * 4;
+    if (at + 4 <= size_) {
+      *reinterpret_cast<volatile uint32_t *>(base_ + at) = value;
+    }
+  }
+
 private:
   void awaken(const Register &reg) const {
     if (gfxOff_ && (reg.block == Block::kGc)) {
@@ -816,6 +831,15 @@ inline constexpr uint16_t kAllowGfxOff = 0x07;
 inline constexpr uint16_t kDisallowGfxOff = 0x08;
 inline constexpr uint16_t kPowerUpSdma = 0x0e;
 inline constexpr uint16_t kSetGfxCgpg = 0x2f;
+// What the display needs of the data fabric and the display controller's clock (rv_ppsmc.h), as
+// amdgpu's display core asks through pp_smu.
+inline constexpr uint16_t kSetHardMinFclkByFreq = 0x12;
+inline constexpr uint16_t kSetDisplayCount = 0x18;
+inline constexpr uint16_t kSetHardMinDcefclkByFreq = 0x20;
+inline constexpr uint16_t kSetMinDeepSleepDcefclk = 0x24;
+// The display clocks, through the second mailbox (rv1_clk_mgr_vbios_smu.c's VBIOSSMC_MSG_*).
+inline constexpr uint16_t kSetDispclkFreq = 0x04;
+inline constexpr uint16_t kSetDprefclkFreq = 0x05;
 
 inline constexpr uint32_t kResultOk = 0x01;
 inline constexpr uint32_t kResultFailed = 0xff;

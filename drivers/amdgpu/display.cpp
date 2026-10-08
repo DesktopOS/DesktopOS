@@ -309,7 +309,7 @@ base::Async<bool> Presenter::until(std::function<bool()> reached) {
 // double buffered, so it takes effect from the start of a frame; the wait for it covers either.
 // The flip in flight completes before anything changes.
 base::Async<bool> Presenter::blank(bool blanked) {
-  while (pending_ || changing_) {
+  while (pending_ || changing_ || suspended_) {
     co_await settled_;
   }
   if (blanked == blanked_) {
@@ -367,6 +367,33 @@ base::Async<bool> Presenter::blank(bool blanked) {
 
   changing_ = false;
   settled_.notify();
+  co_return true;
+}
+
+base::Async<bool> Presenter::suspend() {
+  while (pending_ || changing_) {
+    co_await settled_;
+  }
+  showingAtSuspend_ = !blanked_;
+  if (!blanked_) {
+    co_await blank(true);
+  }
+  suspended_ = true;
+  co_return true;
+}
+
+// Waking reset the pipe, so what it shows, deferred or not, is programmed whole as it unblanks.
+base::Async<bool> Presenter::resume() {
+  mmio_.modify(kHubp0FlipInterrupt, 0, kFlipInterruptEnable);
+  if (!deferred_) {
+    deferred_ = Surface{shown_, programmed_};
+  }
+  (void)underflowed();
+  suspended_ = false;
+  settled_.notify();
+  if (showingAtSuspend_) {
+    co_await blank(false);
+  }
   co_return true;
 }
 

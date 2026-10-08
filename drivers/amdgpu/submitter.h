@@ -56,6 +56,15 @@ public:
   Submitted submit(Context &context, uint32_t timeline, std::span<const IndirectBuffer> buffers,
                    std::function<void()> retired = {});
 
+  // While the device is suspended: hasRoom answers false, so callers wait, until release().
+  void hold() { held_ = true; }
+  void release() { held_ = false; }
+
+  // The ring was started again from empty, as after waking: all of it is free, and each VMID is
+  // flushed before its next submission. Submissions still pending never completed, and their
+  // contexts are lost. Returns how many there were.
+  size_t restarted();
+
   // Called after each accepted submission, such as to start watching for one that never completes.
   void onSubmit(std::function<void()> submitted) { submitted_ = std::move(submitted); }
 
@@ -101,5 +110,6 @@ private:
   uint64_t retiredPointer_;
   std::optional<uint32_t> reported_;
   std::function<void()> submitted_;
+  bool held_ = false;
 };
 } // namespace desktop::amdgpu

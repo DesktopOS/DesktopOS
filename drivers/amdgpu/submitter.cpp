@@ -12,6 +12,9 @@
 namespace desktop::amdgpu {
 
 bool Submitter::hasRoom(size_t buffers) const {
+  if (held_) {
+    return false;
+  }
   // Everything after the last retired submission may still be unread, so a new one must fit in
   // what that leaves of the ring.
   auto used = ring_.writePointer() - retiredPointer_;
@@ -67,6 +70,18 @@ void Submitter::retire() {
     }
     done.context->complete(done.timeline, done.sequence);
   }
+}
+
+size_t Submitter::restarted() {
+  auto lost = pending_.size();
+  for (auto &entry : pending_) {
+    entry.context->lose();
+  }
+  pending_.clear();
+  retiredPointer_ = ring_.writePointer();
+  flushed_.fill(0);
+  reported_.reset();
+  return lost;
 }
 
 std::optional<Submitter::Overdue> Submitter::overdue(std::chrono::steady_clock::duration limit) {

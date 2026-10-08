@@ -35,6 +35,13 @@ public:
   // Before a graphics-core register access. Cheap when the engine is already being kept on.
   void awaken();
 
+  // Before a suspend: the engine kept on, and nothing more asked of the SMU until resume. Waking
+  // leaves GFXOFF disallowed, as at power-up.
+  void suspend();
+
+  // Once the engine runs again after waking: allowed again once it has been idle for kIdle.
+  void resume();
+
   // How often the engine was woken for a register access, and whether it has been seen off.
   uint64_t wakes() const { return wakes_; }
   bool seenOff() const { return seenOff_; }

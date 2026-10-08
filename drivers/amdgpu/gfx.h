@@ -53,8 +53,15 @@ public:
   bool startRlc(std::span<const std::span<const uint8_t>> jumpTables);
 
   // gfx_v9_0_cp_resume less the compute queues: halts the CP, sets up CP_RB0, unhalts the CE, PFP
-  // and ME, submits the clear state as gfx_v9_0_cp_gfx_start does, then unhalts the MECs.
+  // and ME, submits the clear state as gfx_v9_0_cp_gfx_start does, then unhalts the MECs. The ring
+  // starts empty, on its write pointer register, so after useDoorbell it is called again only with
+  // nothing outstanding, and useDoorbell again after it.
   void startRing();
+
+  // gfx_v9_0_hw_fini's part before a suspend: the CP's graphics and compute engines halted, then
+  // the RLC stopped. Run with nothing outstanding; configure, startRlc and startRing start it all
+  // again.
+  void stop();
 
   // Moves the ring from writing CP_RB0_WPTR to ringing `doorbell`, the dword at `index` in the
   // doorbell BAR, as gfx_v9_0_cp_gfx_resume sets it up when amdgpu uses one: the write pointer goes

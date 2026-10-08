@@ -5,6 +5,7 @@
  *   AMD GPU driver
  *   Desktop Drivers
  **********************************************************/
+#include "../firmware/firmware.h"
 #include "compute.h"
 #include "context.h"
 #include "display.h"
@@ -16,13 +17,17 @@
 #include "ih.h"
 #include "info.h"
 #include "native.h"
+#include "panel.h"
 #include "psp.h"
 #include "registers.h"
 #include "sdma.h"
 #include "server.h"
 #include "smu.h"
 #include "submitter.h"
+#include "vbios.h"
 
+#include <acpi.capnp.h>
+#include <acpi.rpc.h>
 #include <algorithm>
 #include <base/async.h>
 #include <base/channel.h>
@@ -223,6 +228,16 @@ constexpr const char *kFaultCheckOption = "amdgpufault";
 // The boot option that keeps the graphics engine powered while idle: gfxoff=0. See gfxoff.h.
 constexpr const char *kGfxOffOption = "gfxoff";
 
+// The boot option that has the driver, once bring-up has settled, suspend the device and resume it
+// as if the machine had slept, without the power going: amdgpucycle=1. The panel goes dark and
+// comes back, which checks its power-down and power-up sequences on their own.
+constexpr const char *kCycleOption = "amdgpucycle";
+constexpr auto kCycleSettle = std::chrono::seconds(2);
+constexpr auto kCycleDark = std::chrono::seconds(1);
+
+// How long a suspend waits for the kernel rings to finish what clients gave them.
+constexpr auto kDrainTimeout = std::chrono::seconds(2);
+
 // What each context may allocate. Fixed for now; see Limitations in the README.
 constexpr Context::Limits kContextLimits{.vram = 512ull << 20, .gtt = 1ull << 30};
 
@@ -353,6 +368,14 @@ public:
     waiting_.notify();
   }
 
+  // Returns once bring-up has decided whether callers are served. Always true.
+  base::Async<bool> untilDecided() {
+    while (!decided_) {
+      co_await waiting_;
+    }
+    co_return true;
+  }
+
   base::rpc::Handled capabilities(CapabilitiesContext context) override {
     while (!decided_) {
       co_await waiting_;
@@ -382,11 +405,40 @@ private:
   base::Waiters waiting_{executor_};
 };
 
+// What suspending and resuming the device does, which the driver supplies.
+class Suspendable {
+public:
+  virtual base::Async<bool> suspendDevice() = 0;
+  virtual base::Async<bool> resumeDevice() = 0;
+
+protected:
+  ~Suspendable() = default;
+};
+
 // Every bound device is reachable by its manager-assigned name, so the driver accepts callers and
 // answers them as a display, whose accelerator is the GPU behind the gate.
 class Callers : public rpc::DeviceProvider::Service {
 public:
-  explicit Callers(base::Executor &executor) : executor_(executor), gate_(executor) {}
+  Callers(base::Executor &executor, Suspendable &device)
+      : executor_(executor), device_(device), gate_(executor) {}
+
+  // Refused (kNotFound) when the device cannot be brought back; see Suspend and resume in the
+  // README.
+  base::rpc::Handled suspend(SuspendContext context) override {
+    if (!co_await device_.suspendDevice()) {
+      context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+  }
+
+  base::rpc::Handled resume(ResumeContext context) override {
+    if (!co_await device_.resumeDevice()) {
+      context.fail(SystemCallError::kUnexpected);
+      co_return;
+    }
+    context.reply();
+  }
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!display_) {
@@ -417,6 +469,7 @@ public:
 
 private:
   base::Executor &executor_;
+  Suspendable &device_;
   Gate gate_;
   DisplayService *display_ = nullptr;
   std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
@@ -434,7 +487,7 @@ struct Refusing {
   }
 };
 
-class Driver : public rpc::DriverProvider::Service {
+class Driver : public rpc::DriverProvider::Service, public Suspendable {
 public:
   explicit Driver(base::Executor &executor) : executor_(executor) {}
 
@@ -492,7 +545,159 @@ public:
     context.handles.provider = std::move(pair.second);
     context.reply();
     executor_.spawn(bringUp());
+    if (base::commandLineOption(kCycleOption) == "1") {
+      executor_.spawn(cycle());
+    }
     co_return;
+  }
+
+  // Before a suspend: clients' work finished and held, the panel switched off as amdgpu does
+  // before a suspend, and the engines stopped. Refused if the panel could not be brought back.
+  base::Async<bool> suspendDevice() override {
+    if (!panel_) {
+      base::logWarning("Refusing to suspend %s: the display could not be lit again (%s).",
+                       name_.c_str(), panelWhy_.c_str());
+      co_return false;
+    }
+    co_await callers_.gate().untilDecided();
+    base::logInfo("Suspending %s.", name_.c_str());
+    base::logSync();
+
+    if (server_) {
+      server_->hold();
+    }
+    for (auto *submitter : submitters()) {
+      submitter->hold();
+    }
+    co_await drain();
+
+    co_await presenter_->suspend();
+    if (backlight_) {
+      backlight_->suspend();
+    }
+    co_await panel_->powerDown();
+
+    if (gfxOff_) {
+      gfxOff_->suspend();
+    }
+    if (gfx_) {
+      gfx_->stop();
+    }
+    if (ih_) {
+      ih_->stop();
+    }
+    if (pspStarted_) {
+      if (!psp().destroyRing()) {
+        base::logWarning("The PSP did not give up its ring.");
+      }
+    }
+    suspended_ = true;
+    base::logInfo("Suspended %s.", name_.c_str());
+    co_return true;
+  }
+
+  // After waking, which removed the GPU's power: the PSP, its firmware and the memory hub first,
+  // then interrupts, then the panel lit and the pipe shown again, then the graphics and compute
+  // engines and the clients' address spaces, then the held work let through. Each part is what
+  // bring-up got to; a part that fails is logged and the rest still run.
+  base::Async<bool> resumeDevice() override {
+    if (!suspended_) {
+      co_return true;
+    }
+    suspended_ = false;
+    base::logInfo("Resuming %s.", name_.c_str());
+    base::logSync();
+    auto started = std::chrono::steady_clock::now();
+
+    auto memory = frameBuffer();
+    auto found = readFrameBuffer();
+    if ((found.gpu != memory.gpu) || (found.physical != memory.physical) ||
+        (found.size != memory.size)) {
+      base::logError("After waking the frame buffer reads %llu MB at GPU %llx, physical %llx; it "
+                     "was at GPU %llx, physical %llx.",
+                     static_cast<unsigned long long>(found.size >> 20),
+                     static_cast<unsigned long long>(found.gpu),
+                     static_cast<unsigned long long>(found.physical),
+                     static_cast<unsigned long long>(memory.gpu),
+                     static_cast<unsigned long long>(memory.physical));
+    }
+    auto work = memory.size - kTmrSize - kWorkSize;
+    bool engines = true;
+    if (pspStarted_) {
+      auto ring = psp();
+      engines = startPspRing(ring, true) && loadFirmware(ring, work);
+    }
+    // The display reaches memory through the MMHUB, so it is set up whatever the PSP did.
+    if (hub_ && !startMmhub(work)) {
+      engines = false;
+    }
+    if (ih_) {
+      const char *reason = nullptr;
+      volatile uint8_t *bars[6] = {};
+      bars[kRegisterBar] = registers_;
+      if (!pci_.programOneVector(bars, messageAddress_, messageData_, reason)) {
+        base::logError("Could not program %s's interrupt after waking: %s.", name_.c_str(), reason);
+      }
+      ih_->start(carveOut(work_ + kDefaultPageOffset, kPspPage));
+    }
+
+    // The Presenter is let go even if the panel did not light, so blanking and presenting do not
+    // wait for it forever.
+    auto lit = co_await panel_->powerUp();
+    co_await presenter_->resume();
+    if (lit) {
+      co_await panel_->lightBacklight(true);
+    }
+    if (backlight_) {
+      backlight_->restore();
+    }
+
+    if (engines && gfx_) {
+      engines = startGraphics();
+      if (engines) {
+        gfx_->enableInterrupts();
+        if (!gfxHub_->restoreContexts()) {
+          base::logError("The GFXHUB did not acknowledge the contexts' flushes after waking.");
+        }
+      }
+    }
+    if (engines && compute_) {
+      compute_->start();
+      compute_->enableInterrupts();
+      if (computePolling_) {
+        compute_->enablePolling();
+      }
+    }
+    for (auto *submitter : submitters()) {
+      if (auto lost = submitter->restarted()) {
+        base::logWarning("%zu submissions had not completed before the suspend; their contexts are "
+                         "lost.",
+                         lost);
+      }
+    }
+    if (engines && gfxDoorbell_) {
+      gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
+      if (!gfx_->enableClockGating()) {
+        base::logWarning("The RLC did not take graphics clock gating after waking.");
+      }
+      if (gfxOff_) {
+        gfxOff_->resume();
+      }
+    }
+    for (auto *submitter : submitters()) {
+      submitter->release();
+    }
+    if (server_) {
+      server_->release();
+    }
+
+    base::logInfo("Resumed %s in %lld ms%s%s.", name_.c_str(),
+                  static_cast<long long>(std::chrono::duration_cast<std::chrono::milliseconds>(
+                                             std::chrono::steady_clock::now() - started)
+                                             .count()),
+                  lit ? "" : "; the panel did not light",
+                  engines ? "" : "; the engines did not start");
+    co_return lit;
   }
 
 private:
@@ -519,9 +724,116 @@ private:
     return true;
   }
 
+  // Reads the video BIOS from ACPI's VFCT table and learns from it and the panel what lighting the
+  // panel again after a suspend takes. Without it the driver refuses to suspend.
+  base::Async<bool> attachPanel() {
+    auto channel = co_await drivers::openFirmware(executor_);
+    if (!channel.valid()) {
+      panelWhy_ = "there is no ACPI service to read the video BIOS from";
+      base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
+      co_return false;
+    }
+    std::vector<uint8_t> vfct;
+    {
+      base::rpc::Client transport(executor_, std::move(channel), rpc::Acpi::kInterfaceId);
+      rpc::Acpi::Client acpi(transport);
+      transport.start();
+      auto request = acpi.tableRequest();
+      request.setSignature("VFCT");
+      request.setInstance(1);
+      auto answer = co_await request.send();
+      if (answer.ok()) {
+        auto size = static_cast<size_t>(answer.results().getSize());
+        auto rounded = alignUp(size, kPageSize);
+        base::Pageset pages(base::PagesetRef(answer.handles.pages.release(), rounded));
+        auto mapping = base::Vmar::reserve(kCurrentAddressSpace, rounded);
+        auto *bytes = reinterpret_cast<const uint8_t *>(mapping.map(
+            pages, rounded, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, mapping.start()));
+        vfct.assign(bytes, bytes + size);
+      }
+      transport.stop();
+    }
+    if (vfct.empty()) {
+      panelWhy_ = "the firmware has no VFCT table to read the video BIOS from";
+      base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
+      co_return false;
+    }
+
+    std::string error;
+    auto bios = VideoBios::fromVfct(vfct, kAmd, device_, error);
+    if (!bios) {
+      panelWhy_ = "the video BIOS is unusable: " + error;
+      base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
+      co_return false;
+    }
+    base::logInfo("Video BIOS %s from VFCT, %zu bytes.", bios->atom().partNumber().c_str(),
+                  bios->atom().size());
+    panel_ = Panel::attach(executor_, mmio_, std::move(*bios), panelWhy_);
+    if (!panel_) {
+      base::logWarning("%s cannot suspend: %s.", name_.c_str(), panelWhy_.c_str());
+      co_return false;
+    }
+    co_return true;
+  }
+
+  // amdgpucycle=1: once bring-up has decided, a suspend and resume of the device alone.
+  base::Task cycle() {
+    co_await callers_.gate().untilDecided();
+    auto timer = base::Timer::create();
+    timer.set(kSystemCallTimerRelative,
+              std::chrono::duration_cast<std::chrono::microseconds>(kCycleSettle).count());
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    base::logInfo("Suspending and resuming %s as if the machine had slept (%s=1).", name_.c_str(),
+                  kCycleOption);
+    if (!co_await suspendDevice()) {
+      co_return;
+    }
+    timer.set(kSystemCallTimerRelative,
+              std::chrono::duration_cast<std::chrono::microseconds>(kCycleDark).count());
+    (void)co_await base::Awaitable(executor_, timer.handle());
+    co_await resumeDevice();
+  }
+
+  // The kernel rings clients' work runs on, once started.
+  std::vector<Submitter *> submitters() {
+    std::vector<Submitter *> all;
+    for (auto *submitter : {&gfxSubmitter_, &computeSubmitter_}) {
+      if (*submitter) {
+        all.push_back(&**submitter);
+      }
+    }
+    return all;
+  }
+
+  // Waits up to kDrainTimeout for every submission already given to a ring to complete.
+  base::Async<bool> drain() {
+    auto timer = base::Timer::create();
+    auto deadline = std::chrono::steady_clock::now() + kDrainTimeout;
+    auto busy = [this] {
+      auto all = submitters();
+      return std::any_of(all.begin(), all.end(), [](Submitter *s) { return s->pending() != 0; });
+    };
+    while (busy() && (std::chrono::steady_clock::now() < deadline)) {
+      timer.set(kSystemCallTimerRelative, 10000);
+      (void)co_await base::Awaitable(executor_, timer.handle());
+    }
+    if (busy()) {
+      base::logWarning("Suspending with work still on the kernel rings.");
+    }
+    co_return true;
+  }
+
+  // The PSP's ring and its buffers, where startPsp put them.
+  Psp psp() {
+    auto work = frameBuffer().size - kTmrSize - kWorkSize;
+    return Psp(mmio_, carveOut(work + kRingOffset, kPspPage),
+               carveOut(work + kFenceOffset, kPspPage), carveOut(work + kCommandOffset, kPspPage));
+  }
+
   // The GPU behind the display: the SMU, firmware, PSP and interrupts, then the checks that decide
   // whether the gate serves callers.
   base::Task bringUp() {
+    co_await attachPanel();
     querySmu();
     readFirmware();
     if (!startPsp()) {
@@ -739,10 +1051,20 @@ private:
 
     auto memory = frameBuffer();
     auto work = memory.size - kTmrSize - kWorkSize;
-    Psp psp(mmio_, carveOut(work + kRingOffset, kPspPage), carveOut(work + kFenceOffset, kPspPage),
-            carveOut(work + kCommandOffset, kPspPage));
+    auto ring = psp();
+    if (!startPspRing(ring, false)) {
+      return false;
+    }
+    pspStarted_ = true;
+    return loadFirmware(ring, work) && startSdma(work);
+  }
 
-    auto ring = carveOut(work + kRingOffset, kPspPage);
+  // Gives the PSP its ring and reserves its trusted region. After a resume without the power going,
+  // as amdgpucycle=1 does, the PSP may still hold the region; a refused SETUP_TMR is then only
+  // logged.
+  bool startPspRing(Psp &psp, bool resuming) {
+    auto memory = frameBuffer();
+    auto ring = carveOut(memory.size - kTmrSize - kWorkSize + kRingOffset, kPspPage);
     base::logInfo("Creating the PSP's ring at GPU %llx.",
                   static_cast<unsigned long long>(ring.gpu));
     base::logSync();
@@ -765,12 +1087,47 @@ private:
       return false;
     }
     if (result.status) {
-      base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
-      return false;
+      if (!resuming) {
+        base::logError("The PSP refused SETUP_TMR with status %x.", result.status);
+        return false;
+      }
+      base::logWarning("The PSP refused SETUP_TMR with status %x after waking; loading firmware "
+                       "into the region it has.",
+                       result.status);
     }
 
     base::logInfo("The PSP set up its trusted region.");
-    return loadFirmware(psp, work) && startSdma(work);
+    return true;
+  }
+
+  // The MMHUB's VMID 0, which SDMA, the IH and the display engine reach memory through, as
+  // mmhub_v1_0.c sets it up. False if the hub does not acknowledge its flush.
+  bool startMmhub(uint64_t work) {
+    auto memory = frameBuffer();
+    auto pageTable = carveOut(work + kPageTableOffset, kPspPage);
+    auto defaultPage = carveOut(work + kDefaultPageOffset, kPspPage);
+    memset(const_cast<uint8_t *>(pageTable.cpu), 0, pageTable.size);
+    memset(const_cast<uint8_t *>(defaultPage.cpu), 0, defaultPage.size);
+    publish();
+
+    base::logInfo("Enabling the MMHUB's system aperture over GPU %llx-%llx.",
+                  static_cast<unsigned long long>(memory.gpu),
+                  static_cast<unsigned long long>(memory.gpu + memory.size - 1));
+    base::logSync();
+    if (!hub_) {
+      hub_.emplace(mmio_, kMmhub);
+    }
+    hub_->enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1, pageTable, defaultPage,
+                             &variant() == &kRaven2);
+    if (!hub_->flush()) {
+      base::logError("The MMHUB did not acknowledge a TLB flush.");
+      return false;
+    }
+    for (const auto *reg : {&kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl,
+                            &kMmVmL2Cntl, &kMmVmContext0Cntl}) {
+      dump(*reg);
+    }
+    return true;
   }
 
   const Firmware *findFirmware(const char *name) const {
@@ -892,29 +1249,10 @@ private:
   // is synced first, and a failure reports the engine's and hub's state. The hub and engine are
   // kept for the interrupt check. True if the fill was right.
   bool startSdma(uint64_t work) {
-    auto memory = frameBuffer();
-    auto pageTable = carveOut(work + kPageTableOffset, kPspPage);
-    auto defaultPage = carveOut(work + kDefaultPageOffset, kPspPage);
-    memset(const_cast<uint8_t *>(pageTable.cpu), 0, pageTable.size);
-    memset(const_cast<uint8_t *>(defaultPage.cpu), 0, defaultPage.size);
-    publish();
-
-    base::logInfo("Enabling the MMHUB's system aperture over GPU %llx-%llx.",
-                  static_cast<unsigned long long>(memory.gpu),
-                  static_cast<unsigned long long>(memory.gpu + memory.size - 1));
-    base::logSync();
-    hub_.emplace(mmio_, kMmhub);
-    auto &hub = *hub_;
-    hub.enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1, pageTable, defaultPage,
-                           &variant() == &kRaven2);
-    if (!hub.flush()) {
-      base::logError("The MMHUB did not acknowledge a TLB flush.");
+    if (!startMmhub(work)) {
       return false;
     }
-    for (const auto *reg : {&kMmSystemApertureLow, &kMmSystemApertureHigh, &kMmMxL1TlbCntl,
-                            &kMmVmL2Cntl, &kMmVmContext0Cntl}) {
-      dump(*reg);
-    }
+    auto &hub = *hub_;
 
     base::logInfo("Powering SDMA up.");
     base::logSync();
@@ -1002,8 +1340,9 @@ private:
       reason = "its MSI-X table is not in the register BAR";
       co_return false;
     }
-    if (!pci_.programOneVector(bars, response.results().getAddress(), response.results().getData(),
-                               reason)) {
+    messageAddress_ = response.results().getAddress();
+    messageData_ = response.results().getData();
+    if (!pci_.programOneVector(bars, messageAddress_, messageData_, reason)) {
       co_return false;
     }
 
@@ -1225,6 +1564,7 @@ private:
                                submit, signalled, report))) {
       base::logWarning("Turning on write pointer polling for the compute queue.");
       compute.enablePolling();
+      computePolling_ = true;
       if (!(co_await checkRounds("the polled compute queue", "end-of-pipe interrupt",
                                  computeEndOfPipes_, submit, signalled, report))) {
         co_return;
@@ -1797,7 +2137,9 @@ private:
     auto memory = frameBuffer();
     base::logInfo("Enabling the GFXHUB's system aperture.");
     base::logSync();
-    gfxHub_.emplace(mmio_, kGfxhub);
+    if (!gfxHub_) {
+      gfxHub_.emplace(mmio_, kGfxhub);
+    }
     gfxHub_->enableSystemDomain(memory.gpu, memory.gpu + memory.size - 1,
                                 carveOut(work_ + kPageTableOffset, kPspPage),
                                 carveOut(work_ + kDefaultPageOffset, kPspPage), false);
@@ -1812,7 +2154,9 @@ private:
         .clearState = carveOut(work_ + kClearStateOffset, kPspPage),
         .jumpTable = carveOut(work_ + kJumpTableOffset, Graphics::kJumpTableSize),
     };
-    gfx_.emplace(mmio_, gfxMemory);
+    if (!gfx_) {
+      gfx_.emplace(mmio_, gfxMemory);
+    }
     auto &gfx = *gfx_;
     base::logInfo("Writing the graphics golden settings.");
     base::logSync();
@@ -2075,6 +2419,7 @@ private:
     if (base::commandLineOption(kGfxOffOption) != "0") {
       // The RLC gates the CP once it sees it idle, after which only a doorbell reaches it.
       gfx_->useDoorbell(doorbells_ + size_t{kGraphicsDoorbellIndex} * 4, kGraphicsDoorbellIndex);
+      gfxDoorbell_ = true;
 
       // amdgpu's late init turns clock gating on before it lets the engine power off.
       if (gfx_->enableClockGating()) {
@@ -2123,7 +2468,16 @@ private:
     uint64_t size = 0;
   };
 
+  // Read once, at bind: firmware places the frame buffer, and the driver's every address in it
+  // follows, so a suspend must not move it. Resume logs what the registers say after waking.
   FrameBuffer frameBuffer() const {
+    if (!frameBuffer_) {
+      frameBuffer_ = readFrameBuffer();
+    }
+    return *frameBuffer_;
+  }
+
+  FrameBuffer readFrameBuffer() const {
     FrameBuffer found;
     auto base = uint64_t{read(kMcVmFbLocationBase) & kFbLocationMask} << kFbLocationShift;
     auto top = uint64_t{read(kMcVmFbLocationTop) & kFbLocationMask} << kFbLocationShift;
@@ -2226,10 +2580,22 @@ private:
   std::unique_ptr<base::rpc::Client> managerTransport_;
   std::unique_ptr<rpc::DeviceManager::Client> manager_;
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer_;
-  Callers callers_{executor_};
+  Callers callers_{executor_, *this};
   std::unique_ptr<Presenter> presenter_;
   std::optional<Backlight> backlight_;
   std::unique_ptr<DisplayService> display_;
+  // What lights the panel again after a suspend, or why there is nothing that can.
+  std::unique_ptr<Panel> panel_;
+  std::string panelWhy_ = "the video BIOS has not been read yet";
+  // How far bring-up got, which resume repeats.
+  bool pspStarted_ = false;
+  bool computePolling_ = false;
+  bool gfxDoorbell_ = false;
+  bool suspended_ = false;
+  // The function's message interrupt, which waking clears from its MSI-X table.
+  uint64_t messageAddress_ = 0;
+  uint32_t messageData_ = 0;
+  mutable std::optional<FrameBuffer> frameBuffer_;
 };
 
 // Called by the Loader when the Device Manager opens the name this process declares.

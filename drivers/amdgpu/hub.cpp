@@ -111,6 +111,7 @@ void MemoryHub::enableSystemDomain(uint64_t frameBufferStart, uint64_t frameBuff
 }
 
 void MemoryHub::enableContext(uint32_t vmid, uint64_t root) {
+  roots_[vmid] = root;
   const auto &r = registers_;
   auto shift = [](const Register &reg, uint32_t by) {
     return Register{reg.block, reg.segment, reg.offset + by, reg.name};
@@ -130,10 +131,22 @@ void MemoryHub::enableContext(uint32_t vmid, uint64_t root) {
 }
 
 void MemoryHub::disableContext(uint32_t vmid) {
+  roots_[vmid] = 0;
   const auto &r = registers_;
   mmio_.modify(Register{r.context1Cntl.block, r.context1Cntl.segment,
                         r.context1Cntl.offset + (vmid - 1), r.context1Cntl.name},
                kContextEnable, 0);
+}
+
+bool MemoryHub::restoreContexts() {
+  bool acknowledged = true;
+  for (uint32_t vmid = 1; vmid < roots_.size(); ++vmid) {
+    if (roots_[vmid]) {
+      enableContext(vmid, roots_[vmid]);
+      acknowledged = flush(vmid) && acknowledged;
+    }
+  }
+  return acknowledged;
 }
 
 bool MemoryHub::flush(uint32_t vmid) {

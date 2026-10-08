@@ -133,11 +133,11 @@ default answer to `DeviceProvider.suspend` is `kNotFound`, which means exactly
 that; the manager resumes the devices already suspended, logs which driver
 refused, and the call fails with `kNoCall`. The firmware framebuffer refuses,
 since waking leaves the display engine unprogrammed and FirmwareFb knows only the
-framebuffer's memory; AmdGpu refuses, since it has no modesetting to program its
-display again after the GPU loses power. So the HP EliteBook 745 G6, whose
-display AmdGpu drives, cannot suspend yet. `force` suspends anyway, leaving a
-refusing device as it is, to test the rest on such a machine; the device may not
-work afterwards.
+framebuffer's memory. AmdGpu lights its panel again after waking through the video
+BIOS, and refuses only where it could not learn the panel that way; see
+[drivers/amdgpu/README.md](../drivers/amdgpu/README.md#suspend-and-resume). `force`
+suspends anyway, leaving a refusing device as it is, to test the rest on such a
+machine; the device may not work afterwards.
 
 A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
 `kNoCall` without suspending anything.

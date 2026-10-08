@@ -42,6 +42,17 @@ struct Device {
   Presenter *presenter = nullptr;
   // Woken whenever a ring retires submissions, or a context is lost.
   base::Waiters retired{executor};
+  // Set while the device is suspended: whatever would touch it (a context made or closed, a
+  // submission, a buffer freed) waits in `awake` until it is resumed.
+  bool held = false;
+  base::Waiters awake{executor};
+
+  base::Async<bool> untilAwake() {
+    while (held) {
+      co_await awake;
+    }
+    co_return true;
+  }
 };
 
 // One client's side of Mesa's amdgpu native-context protocol, as virglrenderer's amdgpu renderer

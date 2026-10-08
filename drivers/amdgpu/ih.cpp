@@ -59,6 +59,10 @@ void InterruptRing::start(const CarveOutRange &dummyPage) {
   mmio_.write(kIhRbCntl, control | kIhRbEnable | kIhRbGpuTimestamp | kIhEnableInterrupt);
 }
 
+void InterruptRing::stop() {
+  mmio_.write(kIhRbCntl, mmio_.read(kIhRbCntl) & ~(kIhRbEnable | kIhEnableInterrupt));
+}
+
 bool InterruptRing::take(Entry &entry) {
   // vega10_ih_get_wptr: the written-back pointer, and on overflow the register's, continuing from
   // the oldest entry not yet overwritten and clearing the overflow so the next is seen.

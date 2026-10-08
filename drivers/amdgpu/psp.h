@@ -27,6 +27,10 @@ public:
   // Gives the PSP the ring. False, with `error` set, if it does not accept it in time.
   bool createRing(std::string &error);
 
+  // Takes the ring back, as psp_v10_0_ring_stop does before a suspend, so the PSP takes a new one
+  // after. False if it does not answer in time.
+  bool destroyRing();
+
   struct Result {
     // Whether the PSP set the fence before the timeout.
     bool completed = false;

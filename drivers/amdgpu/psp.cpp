@@ -21,6 +21,9 @@ constexpr uint32_t kRingTypeKernelMode = 2;
 constexpr uint32_t kResponseFlag = 0x80000000;
 constexpr uint32_t kResponseMask = 0x8000ffff;
 
+// psp_gfx_if.h's GFX_CTRL_CMD_ID_DESTROY_RINGS, in C2PMSG_64's command field.
+constexpr uint32_t kDestroyRings = 0x00030000;
+
 // psp_gfx_if.h's command IDs this driver sends.
 constexpr uint32_t kCommandSetupTmr = 0x5;
 constexpr uint32_t kCommandLoadIpFirmware = 0x6;
@@ -79,6 +82,18 @@ bool Psp::createRing(std::string &error) {
   char text[96];
   snprintf(text, sizeof(text), "C2PMSG_64 reads %08x, not an answer with status zero", answer);
   error = text;
+  return false;
+}
+
+bool Psp::destroyRing() {
+  mmio_.write(kMp0C2pMsg64, kDestroyRings);
+  usleep(std::chrono::duration_cast<std::chrono::microseconds>(kRingSettle).count());
+  auto deadline = std::chrono::steady_clock::now() + kRingTimeout;
+  do {
+    if (mmio_.read(kMp0C2pMsg64) & kResponseFlag) {
+      return true;
+    }
+  } while (std::chrono::steady_clock::now() < deadline);
   return false;
 }
 

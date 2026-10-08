@@ -321,7 +321,18 @@ bool Graphics::startRlc(std::span<const std::span<const uint8_t>> jumpTables) {
   return true;
 }
 
+void Graphics::stop() {
+  mmio_.modify(kCpMeCntl, 0, kCpMeHaltAll);
+  usleep(50);
+  mmio_.write(kCpMecCntl, kCpMecHaltAll);
+  usleep(50);
+  mmio_.modify(kGcCpIntCntlRing0, kCpIntGuiIdleMask, 0);
+  mmio_.modify(kRlcCntl, kRlcEnable, 0);
+}
+
 void Graphics::startRing() {
+  doorbell_ = nullptr;
+
   // gfx_v9_0_cp_gfx_enable(false) and gfx_v9_0_cp_compute_enable(false).
   mmio_.modify(kCpMeCntl, 0, kCpMeHaltAll);
   usleep(50);

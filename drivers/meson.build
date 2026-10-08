@@ -131,6 +131,8 @@ if arch == 'x86_64'
   program_sources += {
     'AmdGpu': files(
       'amdgpu/amdgpu.cpp',
+      'amdgpu/atom.cpp',
+      'amdgpu/aux.cpp',
       'amdgpu/backlight.cpp',
       'amdgpu/compute.cpp',
       'amdgpu/context.cpp',
@@ -143,15 +145,20 @@ if arch == 'x86_64'
       'amdgpu/ih.cpp',
       'amdgpu/info.cpp',
       'amdgpu/native.cpp',
+      'amdgpu/panel.cpp',
       'amdgpu/psp.cpp',
       'amdgpu/sdma.cpp',
       'amdgpu/server.cpp',
       'amdgpu/smu.cpp',
       'amdgpu/submitter.cpp',
+      'amdgpu/vbios.cpp',
       'amdgpu/vm.cpp',
+      'firmware/firmware.cpp',
     ),
   }
-  program_schemas += {'AmdGpu': ['device', 'display', 'gpu', 'service_registry', 'logger']}
+  program_schemas += {
+    'AmdGpu': ['device', 'display', 'gpu', 'acpi', 'power', 'gpio', 'service_registry', 'logger'],
+  }
   program_libraries += {'AmdGpu': ['pci']}
   program_extra_flags += {'AmdGpu': amdgpu_protocol_flags}
   service_programs += ['AmdGpu']
