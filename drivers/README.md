@@ -186,7 +186,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | Ethernet class | Takes back every buffer; frames being sent are dropped | Offers the receive buffers again and calls `opened` |
 | RTL8168 | Stops the chip as `halt` does | Bind's initialization, then its rings through `opened` |
 | Wi-Fi radio | Leaves the network, stopping the radio | The wireless service joins again, as after losing a network |
-| HDA | Takes the control lock, stops the stream; queued periods are dropped as played | Resets the controller and codec, configures the stream and starts it if it was playing |
+| HDA | Takes the control lock, stops the stream; queued periods are dropped as played | Resets the controller with its command rings from their first entry, waits for the codec to ask for an address, discovers and routes it again, configures the stream and starts it if it was playing |
 | AMD GPIO | Keeps every pin's register | Writes them back |
 | AMD MP2 | Takes the transfer lock | Enables again each bus it had enabled |
 | HID over I2C | Puts the device to sleep | Powers it on and resets it |
@@ -199,10 +199,10 @@ and FirmwareFb knows only the framebuffer's memory. AmdGpu lights its panel agai
 through the video BIOS (see [amdgpu/README.md](amdgpu/README.md#suspend-and-resume)),
 and refuses on a machine whose display it could not learn that way. Under QEMU every
 resume runs, since QEMU resets every device on waking; on the hardware device set the
-suite forces the suspend past the framebuffer. On the laptop a suspend to RAM wakes with
-the display, Ethernet and the PCI functions back. xHCI restores none of its devices and
-publishes them again as new ones, so a volume on a USB stick is replaced by another; HDA
-finds no audio function group, and the Wi-Fi radio cannot load its firmware.
+suite forces the suspend past the framebuffer. QEMU's HDA controller is in the device
+set only with `--audio none --audio-device hda`, so HDA's resume runs under QEMU only
+then. On the laptop a suspend to RAM wakes with the display, Ethernet and the PCI functions
+back; HDA's resume has not been run there, and the Wi-Fi radio cannot load its firmware.
 
 ## Authority and binding
 

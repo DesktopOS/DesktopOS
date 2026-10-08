@@ -34,7 +34,13 @@ pin; unplugging reverses that routing. ALC215 headphone activation includes the
 amplifier's low-power transition and settling waits, so switching can take longer
 than the polling interval. The hardware route remains independent of the master
 volume setting. Microphone recording, headset buttons, mute LEDs, HDMI audio,
-suspend/resume, and in-place recovery after failure are not implemented.
+and in-place recovery after failure are not implemented. Suspend and resume are in
+[the drivers' table](README.md#suspend-and-resume).
+
+Binding and resuming reset the controller and wait up to 100 ms after the link leaves
+reset for a codec to ask for an address, which the specification allows 521 µs but a
+codec just given power again may take longer; discovery then runs on whichever codecs
+asked.
 
 ## Playback memory and completion
 

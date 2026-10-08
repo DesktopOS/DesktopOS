@@ -23,6 +23,7 @@
 #include <base/timer.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
+#include <cstdio>
 #include <cstring>
 #include <ctime>
 #include <device.capnp.h>
@@ -328,7 +329,12 @@ struct BoundDevice {
           break;
         }
     }
-    require(found, "HDA controller has no audio function group");
+    if (!found) {
+      char reason[80];
+      snprintf(reason, sizeof(reason), "HDA controller has no audio function group (codecs %#x)",
+               mask);
+      throw std::runtime_error(reason);
+    }
     --codec;
     // The laptop's analog codec and QEMU's codec are supported. HDMI is a different routing
     // contract, so it is not admitted simply because it also has an audio function group.
@@ -416,7 +422,11 @@ struct BoundDevice {
     require(co_await pause(1000), "HDA reset timer failed");
     write<uint32_t>(kGctl, 1);
     require(co_await wait<uint32_t>(kGctl, 1, 1), "HDA controller did not leave reset");
+    // Codecs ask for an address within 521 us of the link leaving reset. One just given power
+    // again may be slower, so give it up to 100 ms before discovery finds no codec.
     require(co_await pause(1000), "HDA codec discovery timer failed");
+    for (unsigned waited = 0; !(read<uint16_t>(kState) & 0x7fff) && waited < 100; ++waited)
+      require(co_await pause(1000), "HDA codec discovery timer failed");
     auto caps = read<uint16_t>(0);
     require((caps >> 12) & 0xf, "HDA controller has no output stream");
     require((caps & 1) || address + kDmaSize <= uint64_t{1} << 32,
@@ -437,6 +447,11 @@ struct BoundDevice {
     rirbEntries = setSize(kRirbSize);
     writeAddress(kCorbBase, address);
     writeAddress(kRirbBase, address + kPageSize);
+    // Both rings start again from entry zero, and so must the driver's places in them: on a
+    // resume they still hold where the last commands left them, and reading the zeroed response
+    // ring from there takes each empty entry for a reply of zero from codec 0.
+    corbWrite = 0;
+    rirbRead = 0;
     write<uint16_t>(kCorbWp, 0);
     write<uint16_t>(kCorbRp, 0x8000);
     // Reset the read pointer, then clear the reset bit before publishing commands.
