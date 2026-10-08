@@ -427,7 +427,10 @@ of the cached state), in this order:
 7. The timing generator's clocks on, the pixel clock set by `SetPixelClock` on the DP DTO,
    the recorded timing and output formatting, and the generator started showing black.
 8. The stream: its front end on the timing generator, its recorded attributes, then the
-   panel's power on and hot plug detect awaited (300 ms), and the link trained.
+   panel's power on and hot plug detect awaited (300 ms), and the link trained. The
+   transmitter table's `ENABLE` rewrites `DIG_BE_CNTL`, so the DIG is connected to its
+   front end and hot plug pin after training, as `dce110_enable_stream` connects it after
+   enabling the link.
 9. The stream unblanked as `enc1_stream_encoder_dp_unblank` does: the M/N ratio seeded and
    measured, the FIFO resynchronized, video on from the next frame.
 10. The recorded pipe configuration, under the timing generator's update lock, with the
@@ -461,9 +464,11 @@ bind; the MMHUB's VMID 0, which the display engine reaches memory through, whate
 PSP did; the function's MSI-X vector, which waking clears, and the IH's ring. After it: the
 graphics engines as at bind, with their ring test, and their interrupts; every client's
 VMID on the GFXHUB with its own tables, which survive in memory; the compute queue; and,
-as at bind, the graphics ring's doorbell, clock gating and GFXOFF. Each ring starts empty;
-a submission still pending, which only a ring that did not drain leaves, never completes,
-and its context is lost. Then the held clients go on. Only what bring-up reached is
+as at bind, the graphics ring's doorbell, clock gating and GFXOFF. Each ring starts empty,
+with its fence at the last value it handed out: fence numbers carry on, and a client's
+first submission waits for the previous fence before flushing its VMID. A submission
+still pending, which only a ring that did not drain leaves, never completes, and its
+context is lost. Then the held clients go on. Only what bring-up reached is
 started again, and a part that fails is logged and the rest still run.
 
 ### Checking without sleeping

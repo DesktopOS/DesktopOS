@@ -839,18 +839,23 @@ base::Async<bool> Panel::powerUp() {
                (kDisablePointVblank << kOtgDisablePointCntlShift) | kOtgMasterEnable);
 
   // core_link_enable_stream: the front end on the timing generator, the stream's attributes, the
-  // DIG in DP mode, then the link.
+  // DIG in DP mode, then the link. The transmitter's enable table rewrites DIG_BE_CNTL, so as
+  // dce110_enable_stream does, the back end is connected to the front end (and its hot plug pin
+  // chosen again) once the link is up.
   mmio_.write(stream(kDigFeCntl), frontEndControl_ & ~kDigStart);
   restore(stream_);
   mmio_.modify(link(kDigBeCntl), kDigMode, 0);
   if (!co_await powerPanel(true)) {
     co_return false;
   }
-  mmio_.modify(link(kDigBeCntl), 0, (1u << frontEnd_) << kDigFeSourceSelectShift);
   if (!co_await trainLink()) {
     co_return false;
   }
-  mmio_.modify(link(kDigBeCntl), kDigMode, 0);
+  auto trained = mmio_.read(link(kDigBeCntl));
+  mmio_.modify(link(kDigBeCntl), kDigMode | kDigFeSourceSelect | kDigHpdSelect,
+               ((1u << frontEnd_) << kDigFeSourceSelectShift) | (path_.hpd << kDigHpdSelectShift));
+  base::logInfo("DIG_BE_CNTL %08x after training, %08x with the front end connected.", trained,
+                mmio_.read(link(kDigBeCntl)));
 
   // enc1_stream_encoder_dp_unblank: the M/N ratio started at its nominal value and then measured,
   // the FIFO resynchronized, and the stream on from the next frame.

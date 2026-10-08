@@ -342,6 +342,9 @@ void Graphics::startRing() {
   // gfx_v9_0_cp_gfx_resume, with the doorbell off.
   memset(const_cast<uint8_t *>(memory_.ring.cpu), 0, memory_.ring.size);
   memset(const_cast<uint8_t *>(memory_.writeback.cpu), 0, memory_.writeback.size);
+  // Every fence up to the last one handed out has landed or been abandoned; the next pipeline
+  // synchronization waits for the last value, so a restarted ring starts its fence there.
+  write32(memory_.writeback.cpu + kFenceOffset, fenceValue_);
   publish();
 
   mmio_.write(kGcCpRbWptrDelay, 0);
