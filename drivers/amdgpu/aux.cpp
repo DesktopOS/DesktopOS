@@ -158,10 +158,16 @@ AuxChannel::Result AuxChannel::transfer(bool write, uint32_t address, std::span<
                !count) {
       result = Result::kInvalidReply;
     } else {
-      // read_channel_reply: the first byte's command nibble, then a read's data.
-      mmio_.modify(reg(kAuxSwData), kAuxSwIndex, 0);
-      mmio_.modify(reg(kAuxSwData), 0, kAuxSwAutoincrementDisable);
-      mmio_.modify(reg(kAuxSwData), 0, kAuxSwDataRw);
+      // read_channel_reply: the buffer pointed at its first byte for reading, then the first
+      // byte's command nibble and a read's data. As REG_UPDATE_SEQ_3 does, the register is read
+      // once and the three fields written in turn: each read of AUX_SW_DATA moves the buffer's
+      // index on, so reading it again between the writes would skip reply bytes.
+      auto select = mmio_.read(reg(kAuxSwData)) & ~kAuxSwIndex;
+      mmio_.write(reg(kAuxSwData), select);
+      select |= kAuxSwAutoincrementDisable;
+      mmio_.write(reg(kAuxSwData), select);
+      select |= kAuxSwDataRw;
+      mmio_.write(reg(kAuxSwData), select);
       auto command = ((mmio_.read(reg(kAuxSwData)) & kAuxSwDataByte) >> kAuxSwDataByteShift) >> 4;
       if (command == kReplyAck) {
         replied = count - 1;

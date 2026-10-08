@@ -246,12 +246,6 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
   self.link_.lanes = set[1] & kLaneCountMask;
   self.link_.enhancedFraming = set[1] & kEnhancedFraming;
   self.link_.downspread = downspread;
-  if (((self.link_.rate != 0x06) && (self.link_.rate != 0x0a) && (self.link_.rate != 0x14)) ||
-      ((self.link_.lanes != 1) && (self.link_.lanes != 2) && (self.link_.lanes != 4))) {
-    why = "firmware's link is not one this driver can train";
-    return nullptr;
-  }
-
   const auto &caps = self.capabilities_;
   base::logInfo("Built-in panel: connector %04x on UNIPHY %c (encoder %04x), DIG front end %u, "
                 "hot plug pin %u, AUX channel %u; video BIOS %s.",
@@ -269,6 +263,12 @@ std::unique_ptr<Panel> Panel::attach(base::Executor &executor, const Mmio &mmio,
   base::logInfo("  Pixel clock %u kHz from the DP DTO (DP reference %u MHz); display clock %u MHz; "
                 "DENTIST_DISPCLK_CNTL %08x.",
                 self.pixelClockKhz_, self.dprefclkMhz_, self.displayClockMhz_, self.dentist_);
+  if (((self.link_.rate != 0x06) && (self.link_.rate != 0x0a) && (self.link_.rate != 0x14)) ||
+      ((self.link_.lanes != 1) && (self.link_.lanes != 2) && (self.link_.lanes != 4))) {
+    why = "firmware's link is not one this driver can train";
+    return nullptr;
+  }
+
   return panel;
 }
 
