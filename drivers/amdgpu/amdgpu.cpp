@@ -2047,15 +2047,18 @@ private:
       timer.set(kSystemCallTimerRelative, kOverdueCheckMicroseconds);
       (void)co_await base::Awaitable(executor_, timer.handle());
       reportOverdue("graphics ring", *gfxSubmitter_, endOfPipes_,
-                    [this] { reportGraphics(*gfx_); });
+                    [this](const Submitter::Overdue &overdue) {
+                      reportGraphics(*gfx_);
+                      reportIndirectBuffers(overdue);
+                    });
       reportOverdue("compute queue", *computeSubmitter_, computeEndOfPipes_,
-                    [this] { reportCompute(*compute_); });
+                    [this](const Submitter::Overdue &) { reportCompute(*compute_); });
     }
     watchingSubmissions_ = false;
   }
 
   void reportOverdue(const char *ring, Submitter &submitter, const Counted &endOfPipes,
-                     const std::function<void()> &report) {
+                     const std::function<void(const Submitter::Overdue &)> &report) {
     auto overdue = submitter.overdue(kOverdueSubmission);
     if (!overdue) {
       return;
@@ -2070,13 +2073,77 @@ private:
         overdue->completed, overdue->pending, static_cast<unsigned long long>(interrupts_),
         static_cast<unsigned long long>(entries_),
         static_cast<unsigned long long>(endOfPipes.count));
-    report();
+    report(*overdue);
     auto before = submitter.pending();
     submitter.retire();
     base::logWarning("  Retiring without an interrupt retired %zu of %zu.",
                      before - submitter.pending(), before);
     if ((submitter.pending() != before) && server_) {
       server_->retired();
+    }
+  }
+
+  // Where in a stuck submission's indirect buffers the CP is, sampled a few times so a loop can be
+  // told from a stall, and the dwords there and at the end of each, where a chain to the next one
+  // is.
+  void reportIndirectBuffers(const Submitter::Overdue &overdue) const {
+    auto ib = [this](const Register &lo, const Register &hi) {
+      return (uint64_t{mmio_.read(hi) & 0xffff} << 32) | mmio_.read(lo);
+    };
+    std::vector<std::pair<uint64_t, uint32_t>> seen;
+    for (unsigned sample = 1; sample <= 6; ++sample) {
+      auto ib1 = ib(kGcCpIb1BaseLo, kGcCpIb1BaseHi);
+      auto ib1Size = mmio_.read(kGcCpIb1Bufsz);
+      auto ib2 = ib(kGcCpIb2BaseLo, kGcCpIb2BaseHi);
+      auto ib2Size = mmio_.read(kGcCpIb2Bufsz);
+      base::logError("  IB sample %u: IB1 %llx size %x (command %x, offset %x); IB2 %llx size %x "
+                     "(command %x, offset %x); PFP %x, ME %x, PFP header %08x",
+                     sample, static_cast<unsigned long long>(ib1), ib1Size,
+                     mmio_.read(kGcCpIb1CmdBufsz), mmio_.read(kGcCpIb1Offset),
+                     static_cast<unsigned long long>(ib2), ib2Size, mmio_.read(kGcCpIb2CmdBufsz),
+                     mmio_.read(kGcCpIb2Offset), mmio_.read(kGcCpPfpInstrPntr),
+                     mmio_.read(kGcCpMeInstrPntr), mmio_.read(kGcCpPfpHeaderDump));
+      for (auto [address, size] : {std::pair{ib1, ib1Size}, std::pair{ib2, ib2Size}}) {
+        if (address && size && (seen.size() < 4) &&
+            std::find(seen.begin(), seen.end(), std::pair{address, size}) == seen.end()) {
+          seen.push_back({address, size});
+        }
+      }
+      usleep(2000);
+    }
+    for (const auto &buffer : overdue.buffers) {
+      base::logError("  Submitted IB %llx, %x dwords.",
+                     static_cast<unsigned long long>(buffer.address), buffer.dwords);
+      seen.push_back({buffer.address, buffer.dwords});
+    }
+    if (!overdue.context) {
+      return;
+    }
+    constexpr uint32_t kHead = 64;
+    constexpr uint32_t kTail = 16;
+    for (auto [address, size] : seen) {
+      auto dump = [&](uint32_t from, uint32_t count) {
+        for (uint32_t at = from; at < from + count; at += 8) {
+          uint32_t dwords[8] = {};
+          auto row = std::min<uint32_t>(8, from + count - at);
+          if (!overdue.context->read(address + uint64_t{at} * 4, std::span(dwords, row))) {
+            base::logError("    %llx+%x: not in the context's mappings",
+                           static_cast<unsigned long long>(address), at);
+            return;
+          }
+          char text[8 * 9 + 1] = {};
+          for (uint32_t i = 0; i < row; ++i) {
+            snprintf(text + i * 9, 10, " %08x", dwords[i]);
+          }
+          base::logError("    %llx+%03x:%s", static_cast<unsigned long long>(address), at, text);
+        }
+      };
+      base::logError("  IB %llx, %x dwords:", static_cast<unsigned long long>(address), size);
+      dump(0, std::min(size, kHead));
+      if (size > kHead) {
+        auto tail = std::max(kHead, size - kTail);
+        dump(tail, size - tail);
+      }
     }
   }
 

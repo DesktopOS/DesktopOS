@@ -16,6 +16,7 @@
 #include <functional>
 #include <optional>
 #include <span>
+#include <vector>
 
 namespace desktop::amdgpu {
 
@@ -86,6 +87,8 @@ public:
     uint32_t sequence;
     size_t pending;
     std::chrono::steady_clock::duration waited;
+    const Context *context;
+    std::vector<IndirectBuffer> buffers;
   };
   std::optional<Overdue> overdue(std::chrono::steady_clock::duration limit);
 
@@ -99,6 +102,7 @@ private:
     uint64_t end;
     std::function<void()> retired;
     std::chrono::steady_clock::time_point submitted;
+    std::vector<IndirectBuffer> buffers;
   };
 
   CommandRing &ring_;

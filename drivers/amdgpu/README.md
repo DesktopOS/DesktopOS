@@ -315,7 +315,11 @@ command line keeps the engine powered, and skips the clock gating and the doorbe
 switch too.
 
 The check for a submission that has waited too long (1 s, every 250 ms) runs only
-while one is outstanding, so an idle GPU does not wake the driver.
+while one is outstanding, so an idle GPU does not wake the driver. It reports the
+CP's state once per stuck submission; for the graphics ring that includes the
+indirect buffers the CP is in, sampled six times 2 ms apart to tell a loop from a
+stall, and the first 64 and last 16 dwords of each, read through the client's own
+buffers, where a chain to the next buffer would be.
 
 SDMA's ring and writeback page, the page table and default page both hubs share, the
 fill buffer, the IH's ring and writeback, the RLC's and graphics ring's buffers, both

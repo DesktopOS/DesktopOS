@@ -148,6 +148,10 @@ public:
   // an indirect buffer.
   bool mapped(uint64_t address, uint64_t size) const;
 
+  // Reads dwords at `address` through the driver's view of the buffer mapped there, for reporting
+  // what a stuck ring was running. False if they do not lie in one mapping.
+  bool read(uint64_t address, std::span<uint32_t> into) const;
+
   // The next sequence on `timeline`, below DESKTOP_GPU_MAX_TIMELINES. Sequences start at 1.
   uint32_t nextSequence(uint32_t timeline) { return ++issued_[timeline]; }
 
@@ -172,6 +176,7 @@ private:
     uint64_t address;
     uint64_t size;
     const Buffer *buffer;
+    uint64_t offset;
   };
 
   Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits);

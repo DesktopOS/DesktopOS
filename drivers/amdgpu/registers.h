@@ -433,6 +433,17 @@ inline constexpr Register kGcCpCeHeaderDump{Block::kGc, 0, 0x01a4, "CP_CE_HEADER
 inline constexpr Register kGcCpPfpInstrPntr{Block::kGc, 0, 0x01a5, "CP_PFP_INSTR_PNTR"};
 inline constexpr Register kGcCpMeInstrPntr{Block::kGc, 0, 0x01a6, "CP_ME_INSTR_PNTR"};
 inline constexpr Register kGcCpCeInstrPntr{Block::kGc, 0, 0x01a7, "CP_CE_INSTR_PNTR"};
+// The indirect buffers the CP is in: their bases and sizes, and how far through each it is.
+inline constexpr Register kGcCpIb1BaseLo{Block::kGc, 1, 0x20cc, "CP_IB1_BASE_LO"};
+inline constexpr Register kGcCpIb1BaseHi{Block::kGc, 1, 0x20cd, "CP_IB1_BASE_HI"};
+inline constexpr Register kGcCpIb1Bufsz{Block::kGc, 1, 0x20ce, "CP_IB1_BUFSZ"};
+inline constexpr Register kGcCpIb1CmdBufsz{Block::kGc, 1, 0x20c0, "CP_IB1_CMD_BUFSZ"};
+inline constexpr Register kGcCpIb1Offset{Block::kGc, 1, 0x2092, "CP_IB1_OFFSET"};
+inline constexpr Register kGcCpIb2BaseLo{Block::kGc, 1, 0x20cf, "CP_IB2_BASE_LO"};
+inline constexpr Register kGcCpIb2BaseHi{Block::kGc, 1, 0x20d0, "CP_IB2_BASE_HI"};
+inline constexpr Register kGcCpIb2Bufsz{Block::kGc, 1, 0x20d1, "CP_IB2_BUFSZ"};
+inline constexpr Register kGcCpIb2CmdBufsz{Block::kGc, 1, 0x20c1, "CP_IB2_CMD_BUFSZ"};
+inline constexpr Register kGcCpIb2Offset{Block::kGc, 1, 0x2093, "CP_IB2_OFFSET"};
 inline constexpr Register kGcGrbmStatusSe0{Block::kGc, 0, 0x0005, "GRBM_STATUS_SE0"};
 inline constexpr Register kGcRlcStat{Block::kGc, 1, 0x4c04, "RLC_STAT"};
 inline constexpr Register kGcRlcSafeMode{Block::kGc, 1, 0x4c05, "RLC_SAFE_MODE"};

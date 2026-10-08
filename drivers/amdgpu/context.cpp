@@ -209,7 +209,7 @@ bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint6
         flags ? flags : PageTables::kSystemReadWrite);
   }
   if (mapped) {
-    mappings_.push_back({address, size, &buffer});
+    mappings_.push_back({address, size, &buffer, offset});
   }
   changed();
   return mapped;
@@ -230,6 +230,22 @@ bool Context::mapped(uint64_t address, uint64_t size) const {
     return (address >= mapping.address) && (size <= mapping.size) &&
            (address - mapping.address <= mapping.size - size);
   });
+}
+
+bool Context::read(uint64_t address, std::span<uint32_t> into) const {
+  auto size = uint64_t{into.size()} * 4;
+  for (const auto &mapping : mappings_) {
+    if ((address >= mapping.address) && (size <= mapping.size) &&
+        (address - mapping.address <= mapping.size - size) && mapping.buffer->cpu()) {
+      const auto *from = reinterpret_cast<const volatile uint32_t *>(
+          mapping.buffer->cpu() + mapping.offset + (address - mapping.address));
+      for (size_t i = 0; i < into.size(); ++i) {
+        into[i] = from[i];
+      }
+      return true;
+    }
+  }
+  return false;
 }
 
 void Context::complete(uint32_t timeline, uint32_t sequence) {
