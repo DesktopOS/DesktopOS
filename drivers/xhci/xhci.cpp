@@ -410,8 +410,8 @@ public:
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
 
-    base::logInfo("Took %s: xHCI %x, %u ports, %u slots, %s addressing%s.", name_.c_str(), version_,
-                  ports_, slots_, wide_ ? "64-bit" : "32-bit",
+    base::logInfo("Took %s: xHCI %x, %u ports (%s), %u slots, %s addressing%s.", name_.c_str(),
+                  version_, ports_, portProtocols().c_str(), slots_, wide_ ? "64-bit" : "32-bit",
                   contextSize_ == 64 ? ", 64-byte contexts" : "");
     context.reply();
     executor_.spawn(pump());
@@ -555,6 +555,7 @@ private:
   static constexpr uint32_t kPortConnected = 1 << 0;
   static constexpr uint32_t kPortEnabled = 1 << 1;
   static constexpr uint32_t kPortReset = 1 << 4;
+  static constexpr uint32_t kPortConnectChange = 1 << 17;
   static constexpr unsigned kPortLinkStateShift = 5;
   static constexpr uint32_t kPortLinkStateMask = 0xf;
   static constexpr unsigned kLinkInactive = 6;
@@ -668,6 +669,31 @@ private:
       offset = next ? offset + next * 4 : 0;
     }
     return true;
+  }
+
+  // Which ports speak which USB, from the Supported Protocol capabilities, as "USB 2 1-4, USB 3
+  // 5-8". A connector has a port of each, so this pairs a SuperSpeed port with its USB 2 half.
+  std::string portProtocols() const {
+    std::string result;
+    auto offset = static_cast<size_t>(read32(controller_, kCapabilityParameters1) >> 16) * 4;
+    for (unsigned capabilities = 0; offset && capabilities < 256; ++capabilities) {
+      auto header = read32(controller_, offset);
+      if ((header & 0xff) == 2) {
+        auto ports = read32(controller_, offset + 8);
+        auto first = ports & 0xff;
+        auto count = (ports >> 8) & 0xff;
+        if (count) {
+          result += std::string(result.empty() ? "" : ", ") + "USB " +
+                    std::to_string(header >> 24) + " " + std::to_string(first);
+          if (count > 1) {
+            result += "-" + std::to_string(first + count - 1);
+          }
+        }
+      }
+      auto next = (header >> 8) & 0xff;
+      offset = next ? offset + next * 4 : 0;
+    }
+    return result.empty() ? "no protocols listed" : result;
   }
 
   bool start(const char *&reason) {
@@ -1779,6 +1805,37 @@ private:
     return nullptr;
   }
 
+  // A connection is enumerated only once it has held for 100 ms, as USB 2 requires of a host and as
+  // Linux's hub_port_debounce does, sampling every 25 ms for at most 1.5 s. Besides a plug bouncing
+  // on its way in, this passes over a SuperSpeed device appearing for a moment on its connector's
+  // USB 2 port, as one may while its link trains on waking. True if the port settled connected.
+  static constexpr uint64_t kDebounceStep = 25000;
+  static constexpr uint64_t kDebounceStable = 100000;
+  static constexpr uint64_t kDebounceDeadline = 1500000;
+
+  base::Async<bool> debounceRootPort(unsigned number) {
+    auto connected = (port(number) & kPortConnected) != 0;
+    uint64_t stable = 0;
+    for (uint64_t waited = 0; waited < kDebounceDeadline; waited += kDebounceStep) {
+      (void)co_await delay(kDebounceStep);
+      auto status = port(number);
+      auto now = (status & kPortConnected) != 0;
+      if ((status & kPortConnectChange) || (now != connected)) {
+        if (status & kPortConnectChange) {
+          writePort(number, (status & kPortNeutral) | kPortConnectChange);
+        }
+        connected = now;
+        stable = 0;
+        continue;
+      }
+      stable += kDebounceStep;
+      if (stable >= kDebounceStable) {
+        co_return connected;
+      }
+    }
+    co_return false;
+  }
+
   base::Task serviceRootChanges() {
     while (portChangePending_) {
       portChangePending_ = false;
@@ -1794,13 +1851,13 @@ private:
           }
           continue;
         }
-        if (existing) {
+        if (existing || !(co_await debounceRootPort(portNumber))) {
           continue;
         }
         auto device = co_await enumeratePort(portNumber);
         if (!device || !(co_await acceptDevice(std::move(device)))) {
-          base::logError("%s could not enumerate hot-plugged root port %u.", name_.c_str(),
-                         portNumber);
+          base::logError("%s could not enumerate hot-plugged root port %u (status %08x).",
+                         name_.c_str(), portNumber, port(portNumber));
         }
       }
     }
