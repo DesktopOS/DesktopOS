@@ -262,6 +262,15 @@ hid_test = executable(
 )
 test('HID reports', hid_test)
 
+# The AtomBIOS interpreter, on images built by the test. See drivers/amdgpu/README.md.
+atom_test = executable(
+  'atom-test',
+  files('amdgpu/atom_test.cpp', 'amdgpu/atom.cpp'),
+  native: true,
+  cpp_args: ['-std=gnu++23'] + first_party_warning_flags,
+)
+test('AtomBIOS interpreter', atom_test)
+
 # Fixed cyclic DMA accounting, including coalesced positions, starvation and wraparound.
 hda_ring_test = executable(
   'hda-ring-test',
