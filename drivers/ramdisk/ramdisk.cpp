@@ -46,34 +46,14 @@ private:
   uint8_t *base_ = nullptr;
 };
 
-class Disk final : public rpc::Block::Service, public rpc::DeviceProvider::Service {
+class Disk;
+
+// What one caller that opens the disk is served.
+class BlockService final : public rpc::Block::Service {
 public:
-  Disk(base::Executor &executor, std::string name, base::Pageset pages, size_t size)
-      : executor_(executor), name_(std::move(name)), pages_(std::move(pages)),
-        blocks_(size / kBlockSize) {
-    // Write-back, the only attribute the kernel allows for a view of RAM it maps itself.
-    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
-    contents_ = reinterpret_cast<uint8_t *>(mapping_.map(
-        pages_, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping_.start()));
-  }
+  explicit BlockService(Disk &disk) : disk_(disk) {}
 
-  base::rpc::Handled connect(ConnectContext context) override {
-    auto caller =
-        std::make_unique<rpc::Block::Server>(executor_, context.paramHandles.client.take(), *this);
-    caller->start();
-    callers_.push_back(std::move(caller));
-    context.reply();
-    co_return;
-  }
-
-  base::rpc::Handled info(InfoContext context) override {
-    context.results().setBlockSize(kBlockSize);
-    context.results().setBlockCount(blocks_);
-    context.results().setReadOnly(false);
-    context.results().setMedium(::Medium::MEMORY);
-    context.reply();
-    co_return;
-  }
+  base::rpc::Handled info(InfoContext context) override;
 
   base::rpc::Handled read(ReadContext context) override {
     return transfer(std::move(context), false);
@@ -86,6 +66,48 @@ public:
   // Memory is as durable as this device gets: nothing it holds survives the machine stopping, and
   // nothing written to it is pending anywhere else.
   base::rpc::Handled flush(FlushContext context) override {
+    context.reply();
+    co_return;
+  }
+
+private:
+  // Reads and writes differ only in the copy direction, as in drivers/virtioblock.
+  template <typename Context> base::rpc::Handled transfer(Context context, bool writing);
+
+  Disk &disk_;
+};
+
+// One caller's connection. The server is declared after the service it answers through, so it is
+// destroyed first.
+struct Caller {
+  explicit Caller(Disk &disk) : service(disk) {}
+
+  BlockService service;
+  std::unique_ptr<rpc::Block::Server> server;
+};
+
+class Disk final : public rpc::DeviceProvider::Service {
+public:
+  Disk(base::Executor &executor, std::string name, base::Pageset pages, size_t size)
+      : executor_(executor), name_(std::move(name)), pages_(std::move(pages)),
+        blocks_(size / kBlockSize) {
+    // Write-back, the only attribute the kernel allows for a view of RAM it maps itself.
+    mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
+    contents_ = reinterpret_cast<uint8_t *>(mapping_.map(
+        pages_, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping_.start()));
+  }
+
+  base::rpc::Handled connect(ConnectContext context) override {
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    auto caller = std::make_unique<Caller>(*this);
+    caller->server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
     context.reply();
     co_return;
   }
@@ -103,54 +125,65 @@ public:
 
   const std::string &name() const { return name_; }
   uint64_t blocks() const { return blocks_; }
+  uint8_t *contents() const { return contents_; }
 
 private:
-  // Reads and writes differ only in the copy direction, as in drivers/virtioblock.
-  template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
-    auto block = context.params().getBlock();
-    auto count = context.params().getCount();
-    auto offset = context.params().getOffset();
-    base::PagesetRef buffer(context.paramHandles.buffer.handle());
-
-    if (!count || !buffer.valid()) {
-      context.fail(SystemCallError::kInvalid);
-      co_return;
-    }
-
-    if ((block >= blocks_) || (count > blocks_ - block)) {
-      context.fail(SystemCallError::kOutOfBounds);
-      co_return;
-    }
-
-    auto length = static_cast<size_t>(count) * kBlockSize;
-    auto *disk = contents_ + block * kBlockSize;
-
-    try {
-      Window window(buffer, static_cast<size_t>(offset) + length, !writing);
-      if (writing) {
-        memcpy(disk, window.base() + offset, length);
-      } else {
-        memcpy(window.base() + offset, disk, length);
-      }
-    } catch (const std::exception &thrown) {
-      base::logError("%s could not map the caller's buffer: %s.", name_.c_str(), thrown.what());
-      context.fail(SystemCallError::kAccess);
-      co_return;
-    }
-
-    context.results().setTransferred(count);
-    context.reply();
-    co_return;
-  }
-
   base::Executor &executor_;
   std::string name_;
   base::Pageset pages_;
   base::Vmar mapping_;
   uint8_t *contents_ = nullptr;
   uint64_t blocks_;
-  std::vector<std::unique_ptr<rpc::Block::Server>> callers_;
+  std::vector<std::unique_ptr<Caller>> callers_;
 };
+
+base::rpc::Handled BlockService::info(InfoContext context) {
+  context.results().setBlockSize(kBlockSize);
+  context.results().setBlockCount(disk_.blocks());
+  context.results().setReadOnly(false);
+  context.results().setMedium(::Medium::MEMORY);
+  context.reply();
+  co_return;
+}
+
+template <typename Context>
+base::rpc::Handled BlockService::transfer(Context context, bool writing) {
+  auto block = context.params().getBlock();
+  auto count = context.params().getCount();
+  auto offset = context.params().getOffset();
+  base::PagesetRef buffer(context.paramHandles.buffer.handle());
+
+  if (!count || !buffer.valid()) {
+    context.fail(SystemCallError::kInvalid);
+    co_return;
+  }
+
+  if ((block >= disk_.blocks()) || (count > disk_.blocks() - block)) {
+    context.fail(SystemCallError::kOutOfBounds);
+    co_return;
+  }
+
+  auto length = static_cast<size_t>(count) * kBlockSize;
+  auto *disk = disk_.contents() + block * kBlockSize;
+
+  try {
+    Window window(buffer, static_cast<size_t>(offset) + length, !writing);
+    if (writing) {
+      memcpy(disk, window.base() + offset, length);
+    } else {
+      memcpy(window.base() + offset, disk, length);
+    }
+  } catch (const std::exception &thrown) {
+    base::logError("%s could not map the caller's buffer: %s.", disk_.name().c_str(),
+                   thrown.what());
+    context.fail(SystemCallError::kAccess);
+    co_return;
+  }
+
+  context.results().setTransferred(count);
+  context.reply();
+  co_return;
+}
 
 class Driver final : public rpc::DriverProvider::Service, public rpc::Provider::Service {
 public:

@@ -149,7 +149,6 @@ struct BoundDevice {
   base::AsyncMutex commandLock;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
-  std::vector<std::unique_ptr<rpc::Block::Server>> callers;
 };
 
 class StorageTransport {
@@ -490,32 +489,6 @@ public:
     co_return;
   }
 
-  // Holds every command from now until resume, by taking the lock each one takes, which also waits
-  // out the one under way; then writes the device's cache to the medium, since the power goes.
-  base::Async<bool> suspend() {
-    suspendHeld_.emplace(co_await device_.commandLock.lock());
-    if (device_.online) {
-      uint8_t command[10] = {kScsiSynchronizeCache10};
-      auto result = co_await transport_.command(command, sizeof(command), 0, false);
-      if (result.outcome == CommandOutcome::checkCondition) {
-        (void)co_await requestSense(transport_, device_);
-      }
-    }
-    co_return true;
-  }
-
-  // The controller addressed and configured the device again before this. A device that lost power
-  // reports a unit attention before anything else, so it is asked until ready, then the held
-  // commands go through.
-  base::Async<bool> resume() {
-    auto ready = !device_.online || co_await waitUntilReady(transport_, device_);
-    if (!ready) {
-      base::logError("%s was not ready after waking.", device_.name.c_str());
-    }
-    suspendHeld_.reset();
-    co_return ready;
-  }
-
 private:
   template <typename Context> base::rpc::Handled transfer(Context context, bool writing) {
     auto block = context.params().getBlock();
@@ -600,35 +573,67 @@ private:
 
   BoundDevice &device_;
   StorageTransport transport_;
-  std::optional<base::AsyncMutex::Guard> suspendHeld_;
+};
+
+// One caller's connection. The server is declared after the service it answers through, so it is
+// destroyed first.
+struct Caller {
+  Caller(base::Executor &executor, BoundDevice &device) : service(executor, device) {}
+
+  BlockService service;
+  std::unique_ptr<rpc::Block::Server> server;
 };
 
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:
   DeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(executor, device) {}
+      : executor_(executor), device_(device), transport_(executor, device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.online) {
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
-    auto server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), service_);
-    server->start();
-    device_.callers.push_back(std::move(server));
+
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    auto caller = std::make_unique<Caller>(executor_, device_);
+    caller->server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
     context.reply();
     co_return;
   }
 
+  // Holds every command from now until resume, by taking the lock each one takes, which also waits
+  // out the one under way; then writes the device's cache to the medium, since the power goes.
   base::rpc::Handled suspend(SuspendContext context) override {
-    (void)co_await service_.suspend();
+    suspendHeld_.emplace(co_await device_.commandLock.lock());
+    if (device_.online) {
+      uint8_t command[10] = {kScsiSynchronizeCache10};
+      auto result = co_await transport_.command(command, sizeof(command), 0, false);
+      if (result.outcome == CommandOutcome::checkCondition) {
+        (void)co_await requestSense(transport_, device_);
+      }
+    }
     context.reply();
     co_return;
   }
 
+  // The controller addressed and configured the device again before this. A device that lost power
+  // reports a unit attention before anything else, so it is asked until ready, then the held
+  // commands go through.
   base::rpc::Handled resume(ResumeContext context) override {
-    if (!co_await service_.resume()) {
+    auto ready = !device_.online || co_await waitUntilReady(transport_, device_);
+    if (!ready) {
+      base::logError("%s was not ready after waking.", device_.name.c_str());
+    }
+    suspendHeld_.reset();
+    if (!ready) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }
@@ -648,7 +653,9 @@ public:
 private:
   base::Executor &executor_;
   BoundDevice &device_;
-  BlockService service_;
+  StorageTransport transport_;
+  std::optional<base::AsyncMutex::Guard> suspendHeld_;
+  std::vector<std::unique_ptr<Caller>> callers_;
 };
 
 class UsbStorage : public rpc::DriverProvider::Service {

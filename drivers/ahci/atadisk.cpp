@@ -175,7 +175,6 @@ struct BoundDevice {
   std::unique_ptr<rpc::AtaPort::Client> port;
 
   std::unique_ptr<rpc::DeviceProvider::Server> providerServer;
-  std::vector<std::unique_ptr<rpc::Block::Server>> callers;
 };
 
 base::Async<bool> prepare(BoundDevice &device, bool announce);
@@ -420,10 +419,19 @@ private:
   BoundDevice &device_;
 };
 
+// One caller's connection. The server is declared after the service it answers through, so it is
+// destroyed first.
+struct Caller {
+  explicit Caller(BoundDevice &device) : service(device) {}
+
+  BlockService service;
+  std::unique_ptr<rpc::Block::Server> server;
+};
+
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:
   DeviceServer(base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(device) {}
+      : executor_(executor), device_(device) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     if (!device_.online) {
@@ -431,10 +439,16 @@ public:
       co_return;
     }
 
-    auto server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), service_);
-    server->start();
-    device_.callers.push_back(std::move(server));
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    auto caller = std::make_unique<Caller>(device_);
+    caller->server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
     context.reply();
     co_return;
   }
@@ -484,7 +498,7 @@ public:
 private:
   base::Executor &executor_;
   BoundDevice &device_;
-  BlockService service_;
+  std::vector<std::unique_ptr<Caller>> callers_;
 };
 
 class AtaDisk : public rpc::DriverProvider::Service {

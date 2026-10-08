@@ -394,21 +394,36 @@ private:
   Controller &controller_;
 };
 
-// The manager's side: one Block server per connecting caller.
+// One caller's connection. The server is declared after the service it answers through, so it is
+// destroyed first.
+struct Caller {
+  explicit Caller(Controller &controller) : service(controller) {}
+
+  BlockService service;
+  std::unique_ptr<rpc::Block::Server> server;
+};
+
+// The manager's side: one Block service and server per connecting caller.
 class DeviceServer : public rpc::DeviceProvider::Service {
 public:
   DeviceServer(base::Executor &executor, Controller &controller)
-      : executor_(executor), controller_(controller), service_(controller) {}
+      : executor_(executor), controller_(controller) {}
 
   base::rpc::Handled prepareToStop(PrepareToStopContext context) override;
   base::rpc::Handled suspend(SuspendContext context) override;
   base::rpc::Handled resume(ResumeContext context) override;
 
   base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), service_);
-    server->start();
-    callers_.push_back(std::move(server));
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    auto caller = std::make_unique<Caller>(controller_);
+    caller->server = std::make_unique<rpc::Block::Server>(
+        executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
     context.reply();
     co_return;
   }
@@ -416,8 +431,7 @@ public:
 private:
   base::Executor &executor_;
   Controller &controller_;
-  BlockService service_;
-  std::vector<std::unique_ptr<rpc::Block::Server>> callers_;
+  std::vector<std::unique_ptr<Caller>> callers_;
 };
 
 // One controller, and the namespace it serves. The process drives every controller it is bound to,

@@ -188,7 +188,6 @@ struct BoundDevice {
   bool flushes = false;
 
   std::unique_ptr<desktop::rpc::DeviceProvider::Server> providerServer;
-  std::vector<std::unique_ptr<desktop::rpc::Block::Server>> callers;
 };
 
 // A register window, mapped uncached so accesses reach the device.
@@ -661,17 +660,32 @@ private:
   BoundDevice &device_;
 };
 
-// The manager's side: one server per connecting caller.
+// One caller's connection. The server is declared after the service it answers through, so it is
+// destroyed first.
+struct Caller {
+  explicit Caller(BoundDevice &device) : service(device) {}
+
+  BlockService service;
+  std::unique_ptr<desktop::rpc::Block::Server> server;
+};
+
+// The manager's side: one service and server per connecting caller.
 class DeviceServer : public desktop::rpc::DeviceProvider::Service {
 public:
   DeviceServer(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), service_(device) {}
+      : executor_(executor), device_(device) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<desktop::rpc::Block::Server>(
-        executor_, context.paramHandles.client.take(), service_);
-    server->start();
-    device_.callers.push_back(std::move(server));
+    // Callers that have gone, with no call still being answered.
+    std::erase_if(callers_, [](const auto &caller) {
+      return caller->server->finished() && caller->server->idle();
+    });
+
+    auto caller = std::make_unique<Caller>(device_);
+    caller->server = std::make_unique<desktop::rpc::Block::Server>(
+        executor_, context.paramHandles.client.take(), caller->service);
+    caller->server->start();
+    callers_.push_back(std::move(caller));
 
     context.reply();
     co_return;
@@ -715,7 +729,7 @@ public:
 private:
   desktop::base::Executor &executor_;
   BoundDevice &device_;
-  BlockService service_;
+  std::vector<std::unique_ptr<Caller>> callers_;
 };
 
 class VirtioBlock : public desktop::rpc::DriverProvider::Service {
