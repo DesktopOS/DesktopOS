@@ -1,6 +1,7 @@
 {
   "program": "Network",
   "services": ["network"],
+  "uses": ["devices:ethernet"],
   "start": "boot",
   "system": ["clock"]
 }

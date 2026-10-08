@@ -1,0 +1,25 @@
+{
+  "program": "TestSuite",
+  "uses": [
+    "testservice",
+    "windows",
+    "audio",
+    "power",
+    "stats",
+    "network",
+    "wireless",
+    "wirelesssim",
+    "volumes",
+    "filesystem.desktopfs",
+    "devices:audio-output",
+    "devices:block",
+    "devices:bus",
+    "devices:display",
+    "devices:entropy",
+    "devices:ethernet",
+    "devices:firmware",
+    "devices:keyboard",
+    "devices:pointer",
+    "devices:suspend"
+  ]
+}

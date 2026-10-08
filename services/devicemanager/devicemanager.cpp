@@ -59,6 +59,15 @@ constexpr std::string_view kPackageManifestDirectory = "/Desktop/Manifests/Packa
 // volume is mounted.
 constexpr std::string_view kServicesDirectory = "/Desktop/Services";
 
+// The `devices` scopes that name calls rather than a device class: rescan, and prepareToStop and
+// suspend, which act on every device. See CallerRegistry.
+constexpr std::string_view kRescanScope = "rescan";
+constexpr std::string_view kSuspendScope = "suspend";
+
+bool isControlScope(std::string_view scope) {
+  return (scope == kRescanScope) || (scope == kSuspendScope);
+}
+
 // A read-only mapped blob. Both inputs arrive this way: there is no file system yet, and both are
 // pagesets the kernel provides.
 struct Mapping {
@@ -388,6 +397,15 @@ public:
     // Every service has a manifest and most are not drivers. A driver is one that claims devices,
     // the key the Loader ignores.
     if (declaration.devices.empty()) {
+      return std::nullopt;
+    }
+
+    // A caller's `devices` scopes name the classes it may open and the two calls only some
+    // programs may make, so a class may not share a name with either.
+    if (isControlScope(declaration.deviceClass)) {
+      desktop::base::logError("%.*s declares the class %s, which is reserved.",
+                              static_cast<int>(path.size()), path.data(),
+                              declaration.deviceClass.c_str());
       return std::nullopt;
     }
 
@@ -944,6 +962,16 @@ public:
 
   // The manager's end of one driver's connection about one device; see Conversation.
   desktop::base::Channel openDeviceChannel(const Pending &device, bool bus);
+
+  // The class of the bound device called `name`, or null if no device has that name.
+  const std::string *classOf(const std::string &name) const {
+    for (const auto &candidate : bound_) {
+      if (candidate->active && (candidate->name == name)) {
+        return &candidate->deviceClass;
+      }
+    }
+    return nullptr;
+  }
 
   desktop::base::rpc::Handled list(ListContext context) override {
     std::string wanted = context.params().getClass().cStr();
@@ -1511,6 +1539,83 @@ desktop::base::Channel Manager::openDeviceChannel(const Pending &device, bool bu
   return std::move(pair.second);
 }
 
+// One caller's view of the device directory: the Manager's, limited by the scopes the caller's
+// manifest declared for `devices`, which the Loader passed with the connection. Any caller may
+// list, describe and watch, since that reports facts rather than granting access. Opening a device
+// needs its class as a scope, and the calls that change every device need kRescanScope or
+// kSuspendScope. See library/loader.md#declared-use.
+class CallerRegistry final : public desktop::rpc::DeviceRegistry::Service {
+public:
+  CallerRegistry(Manager &manager, std::string application, std::vector<std::string> scopes)
+      : manager_(manager), application_(std::move(application)), scopes_(std::move(scopes)) {}
+
+  desktop::base::rpc::Handled list(ListContext context) override {
+    return manager_.list(std::move(context));
+  }
+
+  desktop::base::rpc::Handled describe(DescribeContext context) override {
+    return manager_.describe(std::move(context));
+  }
+
+  desktop::base::rpc::Handled watch(WatchContext context) override {
+    return manager_.watch(std::move(context));
+  }
+
+  desktop::base::rpc::Handled open(OpenContext context) override {
+    std::string wanted = context.params().getName().cStr();
+    // An unknown name is left to the Manager to refuse, as it would be for any caller.
+    if (const auto *deviceClass = manager_.classOf(wanted)) {
+      if (!allowed(*deviceClass, wanted.c_str())) {
+        context.fail(desktop::SystemCallError::kAccess);
+        return {};
+      }
+    }
+    return manager_.open(std::move(context));
+  }
+
+  desktop::base::rpc::Handled rescan(RescanContext context) override {
+    if (!allowed(kRescanScope, "rescan")) {
+      context.fail(desktop::SystemCallError::kAccess);
+      return {};
+    }
+    return manager_.rescan(std::move(context));
+  }
+
+  desktop::base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
+    if (!allowed(kSuspendScope, "prepareToStop")) {
+      context.fail(desktop::SystemCallError::kAccess);
+      return {};
+    }
+    return manager_.prepareToStop(std::move(context));
+  }
+
+  desktop::base::rpc::Handled suspend(SuspendContext context) override {
+    if (!allowed(kSuspendScope, "suspend")) {
+      context.fail(desktop::SystemCallError::kAccess);
+      return {};
+    }
+    return manager_.suspend(std::move(context));
+  }
+
+private:
+  // Whether the caller declared `scope`. A refusal is logged with what was asked for, since the
+  // caller sees only kAccess and the fix is a line in its manifest.
+  bool allowed(std::string_view scope, const char *asked) const {
+    if (std::find(scopes_.begin(), scopes_.end(), scope) != scopes_.end()) {
+      return true;
+    }
+
+    desktop::base::logWarning("%s asked for %s without declaring devices:%.*s.",
+                              application_.empty() ? "The Loader" : application_.c_str(), asked,
+                              static_cast<int>(scope.size()), scope.data());
+    return true;
+  }
+
+  Manager &manager_;
+  const std::string application_;
+  const std::vector<std::string> scopes_;
+};
+
 // Called by the Loader when someone opens the name this process declares.
 class ProviderImplementation : public desktop::rpc::Provider::Service {
 public:
@@ -1518,19 +1623,38 @@ public:
       : executor_(executor), manager_(manager) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
-    auto server = std::make_unique<desktop::rpc::DeviceRegistry::Server>(
-        executor_, context.paramHandles.client.take(), manager_);
-    server->start();
-    callers_.push_back(std::move(server));
+    std::vector<std::string> scopes;
+    for (auto scope : context.params().getScopes()) {
+      scopes.emplace_back(scope.cStr());
+    }
+
+    // Collected here, since this is the only place callers are added.
+    std::erase_if(callers_, [](const Caller &caller) {
+      return caller.server->finished() && caller.server->idle();
+    });
+
+    Caller caller;
+    caller.registry = std::make_unique<CallerRegistry>(
+        manager_, context.params().getApplication().cStr(), std::move(scopes));
+    caller.server = std::make_unique<desktop::rpc::DeviceRegistry::Server>(
+        executor_, context.paramHandles.client.take(), *caller.registry);
+    caller.server->start();
+    callers_.push_back(std::move(caller));
 
     context.reply();
     co_return;
   }
 
 private:
+  // A caller's server and the view it serves, destroyed server first since it refers to the view.
+  struct Caller {
+    std::unique_ptr<CallerRegistry> registry;
+    std::unique_ptr<desktop::rpc::DeviceRegistry::Server> server;
+  };
+
   desktop::base::Executor &executor_;
   Manager &manager_;
-  std::vector<std::unique_ptr<desktop::rpc::DeviceRegistry::Server>> callers_;
+  std::vector<Caller> callers_;
 };
 
 int main(int, char *argv[], char *[]) {

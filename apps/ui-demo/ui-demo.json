@@ -1,0 +1,1 @@
+{ "program": "ui-demo", "uses": ["windows", "stats"] }

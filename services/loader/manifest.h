@@ -14,15 +14,31 @@
 
 namespace loader {
 
-// Package manifest declaration. program is a logical name under /Desktop/Services.
-// Services, device matches and startup grants are declared before launch so the Loader
-// can demand-start providers. See the parser below for accepted keys.
+// The services every program may open without declaring them: what the C and C++ base libraries
+// reach on a program's behalf for logging, files, standard streams, starting programs and dlopen.
+// See library/loader.md#declared-use.
+inline constexpr std::string_view kBaseline[] = {"logger", "vfs", "terminal", "loader"};
+
+// Package manifest declaration. `program` is a logical name under /Desktop/Services for a program
+// that provides services, and under /Desktop/Apps for one that only uses them. Services, device
+// matches, startup grants and the services a program may open are declared before launch, so the
+// Loader can demand-start providers and refuse what was not declared. See the parser below for
+// accepted keys.
 struct Declaration {
   static constexpr size_t kDefaultDmaSize = 256 * 1024;
   static constexpr size_t kMaximumDmaSize = 4 * 1024 * 1024;
 
   std::string program;
+
+  // The names this program provides. Empty for an application, which is started by name and that
+  // nothing opens.
   std::vector<std::string> services;
+
+  // What this program may open beyond kBaseline, as written: `name` for a service, `name:scope`
+  // for a service with a scope its provider interprets, or `prefix.*` for every service whose name
+  // starts with `prefix.`. See grants() and library/loader.md#declared-use.
+  std::vector<std::string> uses;
+
   desktop::SystemRights system = desktop::SystemRights::kNone;
 
   // The device identifiers this program drives, as <desktop/device_table.h> spells them, and the
@@ -32,6 +48,9 @@ struct Declaration {
   // program's permissions belong in one place and each reader takes the keys it needs. Both readers
   // must know every key, since an unrecognized key is rejected by name, which is worth the
   // duplication.
+  //
+  // A driver's first service is named `driver.<name>`, which is how the Device Manager's
+  // `driver.*` grant reaches it.
   std::vector<std::string> devices;
   std::string deviceClass;
 
@@ -39,7 +58,8 @@ struct Declaration {
   //
   // Read by the namespace rather than the Loader, like `devices`. The names are only for logging
   // which format claimed a volume: matching is done by asking each format, not by comparing names,
-  // since a volume identifies itself only in its first block.
+  // since a volume identifies itself only in its first block. A file system's first service is
+  // named `filesystem.<name>`, which is how the namespace's `filesystem.*` grant reaches it.
   std::vector<std::string> filesystems;
 
   // Whether this driver may publish devices on its bus. Only a bus driver can see its children
@@ -78,4 +98,18 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 // conflict in `error`.
 bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarations,
                     std::string &error);
+
+// Whether a program declaring `uses` may open `service`, either through kBaseline or a `uses`
+// entry. When it may, `scopes` receives the scope of every `service:scope` entry, in declared
+// order, and is otherwise left empty.
+bool grants(const std::vector<std::string> &uses, std::string_view service,
+            std::vector<std::string> &scopes);
+
+// Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
+// bundle directory named `bundle`. A bundle declares what it uses and nothing else, names itself,
+// and may not use what only a system manifest can grant: device access, the partition layer, a
+// wildcard, a driver or file system's service, or a scope of the Loader. False, with `error` set,
+// if it breaks any of those rules. See library/loader.md#bundles.
+bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
+                            std::string &error);
 } // namespace loader

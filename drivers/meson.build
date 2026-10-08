@@ -85,7 +85,7 @@ if ps2_drivers
   }
 
   service_programs += ['I8042', 'Ps2Keyboard', 'Ps2Mouse']
-  service_manifests += files(
+  package_manifests += files(
     'i8042/i8042.json',
     'ps2/ps2keyboard.json',
     'ps2/ps2mouse.json',
@@ -109,7 +109,7 @@ if arch == 'x86_64'
   }
   program_libraries += {'AmdMp2': ['pci']}
   service_programs += ['AmdGpio', 'AmdMp2', 'I2cHid']
-  service_manifests += files('amdgpio/amdgpio.json', 'amdmp2/amdmp2.json', 'i2chid/i2chid.json')
+  package_manifests += files('amdgpio/amdgpio.json', 'amdmp2/amdmp2.json', 'i2chid/i2chid.json')
 endif
 
 # Where Mesa's amdgpu native-context protocol is defined: its headers, and libdrm's amdgpu.h for the
@@ -162,7 +162,7 @@ if arch == 'x86_64'
   program_libraries += {'AmdGpu': ['pci']}
   program_extra_flags += {'AmdGpu': amdgpu_protocol_flags}
   service_programs += ['AmdGpu']
-  service_manifests += files('amdgpu/amdgpu.json')
+  package_manifests += files('amdgpu/amdgpu.json')
 endif
 
 # The RAM disk driver, on the one machine whose boot loader places disks in memory. See
@@ -171,7 +171,7 @@ if arch == 'x86_64'
   program_sources += {'RamDisk': files('ramdisk/ramdisk.cpp')}
   program_schemas += {'RamDisk': ['device', 'block', 'service_registry', 'logger']}
   service_programs += ['RamDisk']
-  service_manifests += files('ramdisk/ramdisk.json')
+  package_manifests += files('ramdisk/ramdisk.json')
 endif
 
 capnp_schemas += {
@@ -237,7 +237,7 @@ service_programs += [
   'HidTouchpad',
 ]
 
-service_manifests += files(
+package_manifests += files(
   'ahci/ahci.json',
   'ahci/atadisk.json',
   'nvme/nvme.json',

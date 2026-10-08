@@ -32,9 +32,12 @@ interface ServiceRegistry {
 # installed under in /Desktop/Apps or /Desktop/Services, the absolute path it was launched from
 # anywhere else, and empty for the Loader's own opens. `service` is the name that was opened, which
 # tells a program whose manifest declares several names which one the caller wants; it is empty for
-# the Loader's own opens. The Loader supplies all three on this private channel; a caller cannot
-# choose another session's identity or another program's name.
+# the Loader's own opens. `scopes` are what the caller's manifest declared for this name: `devices`
+# for a manifest saying `devices:block` and `devices:keyboard` gets `block` and `keyboard`, and a
+# service decides what each means (see library/loader.md#declared-use). The Loader's own opens carry
+# the scopes the Loader needs. The Loader supplies all four on this private channel; a caller cannot
+# choose another session's identity, another program's name or scopes it did not declare.
 interface Provider {
   connect @0 (client :UInt32 $Rpc.handle(channel), session :UInt64, application :Text,
-              service :Text) -> ();
+              service :Text, scopes :List(Text)) -> ();
 }

@@ -1,1 +1,7 @@
-{ "program": "Power", "services": ["power"], "start": "boot", "system": ["power"] }
+{
+  "program": "Power",
+  "services": ["power"],
+  "uses": ["devices:suspend", "devices:firmware", "windows", "loader:end"],
+  "start": "boot",
+  "system": ["power"]
+}

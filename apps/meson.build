@@ -1,8 +1,10 @@
 #############################################################
 #   Desktop Applications
 #
-#   An application is a program started by name. No manifest declares it
-#   and nothing routes callers to it: it runs and then exits.
+#   An application is a program started by name. Nothing routes callers
+#   to it: it runs and then exits. Its manifest, if it has one, declares
+#   only the services it uses; one without a manifest uses only the
+#   baseline. See library/loader.md#declared-use.
 #
 #   Declarations only. The Programs section of the top-level meson.build
 #   compiles and links what is named here.
@@ -299,6 +301,7 @@ app_programs += ['zsh']
 # test builds. Both are still compiled in production, like everything else; see meson.build.
 if testing
   app_programs += ['TestSuite', 'Hello']
+  package_manifests += files('testsuite/testsuite.json')
 endif
 
 #############################################################
@@ -320,11 +323,13 @@ stats_schemas = ['stats', 'service_registry', 'vfs', 'filesystem', 'terminal', '
 program_sources += {'shutdown': files('power/shutdown.cpp')}
 program_schemas += {'shutdown': ['power', 'service_registry', 'terminal', 'logger']}
 app_programs += ['shutdown']
+package_manifests += files('power/shutdown.json')
 
 # Battery readings, and the average draw over a period for measuring power changes.
 program_sources += {'battery': files('power/battery.cpp')}
 program_schemas += {'battery': ['power', 'service_registry', 'terminal', 'logger']}
 app_programs += ['battery']
+package_manifests += files('power/battery.json')
 
 # What the network service has configured, and echo requests through it; see services/network.md.
 program_sources += {'net': files('network/net.cpp')}
@@ -332,6 +337,7 @@ program_schemas += {
   'net': ['network', 'wirelessnetworks', 'wireless', 'service_registry', 'terminal', 'logger'],
 }
 app_programs += ['net']
+package_manifests += files('network/net.json')
 
 # Copies the running build, or one it fetches, onto a disk it can boot from. Named sysinstall because
 # toybox provides install. It reads the seal from a boot archive, hence the archive reader; fetches
@@ -344,6 +350,7 @@ program_schemas += {
 program_libraries += {'sysinstall': ['libcurl', 'libcrypto', 'settings']}
 program_extra_flags += {'sysinstall': curl_include + openssl_include}
 app_programs += ['sysinstall']
+package_manifests += files('install/sysinstall.json')
 
 # Reads the live kernel log ring through Logger, which holds the read-log right.
 program_sources += {'logview': files('logview/logview.cpp')}
@@ -361,6 +368,7 @@ program_sources += {'vkinfo': files('vulkan/vkinfo.cpp')}
 program_schemas += {'vkinfo': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkinfo': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkinfo']
+package_manifests += files('vulkan/vkinfo.json')
 
 # Takes the screen through VK_KHR_display and presents a cleared swapchain image each frame, timed.
 # Like vkinfo, it opens the loader at run time and says so where there is no display to present to.
@@ -368,6 +376,7 @@ program_sources += {'vkpresent': files('vulkan/vkpresent.cpp')}
 program_schemas += {'vkpresent': ['service_registry', 'terminal', 'logger']}
 program_extra_flags += {'vkpresent': ['-I' + src_root / 'external' / 'mesa' / 'include']}
 app_programs += ['vkpresent']
+package_manifests += files('vulkan/vkpresent.json')
 
 # Takes the screen through drawing::VulkanDisplay and presents a compositor-shaped frame drawn with
 # Skia Graphite each frame, timing each part.
@@ -377,12 +386,18 @@ program_schemas += {'graphitepresent': ['service_registry', 'terminal', 'logger'
 program_libraries += {'graphitepresent': ['skia', 'drawing', 'gpu']}
 program_extra_flags += {'graphitepresent': skia_public_flags + ['-I' + src_root / 'drivers'] + amdgpu_protocol_flags}
 app_programs += ['graphitepresent']
+package_manifests += files('vulkan/graphitepresent.json')
 
 foreach name : ['ps', 'free', 'uptime', 'sysctl', 'mount', 'lsdev', 'top', 'df']
   program_sources += {name: files('stats' / (name + '.cpp')) + stats_text_source}
   program_schemas += {name: stats_schemas}
   program_extra_flags += {name: stats_include_flags}
   app_programs += [name]
+  package_manifests += configure_file(
+    input: 'stats/manifest.json.in',
+    output: name + '.json',
+    configuration: {'PROGRAM': name},
+  )
 endforeach
 
 # Formatting, the meaning of "used", and which name maps to which value. None of it touches a
@@ -728,6 +743,7 @@ python_stdlib = custom_target(
 exporting_programs += ['python']
 
 app_programs += ['python']
+package_manifests += files('../ports/python/python.json')
 
 program_sources += {
   'ui-demo': files(
@@ -739,6 +755,7 @@ program_sources += {
 program_libraries += {'ui-demo': ['window', 'font', 'skia', 'drawing']}
 program_schemas += {'ui-demo': ['keyboard']}
 app_programs += ['ui-demo']
+package_manifests += files('ui-demo/ui-demo.json')
 
 drawing_test = executable(
   'drawing-test',
@@ -767,6 +784,7 @@ program_libraries += {'Settings': ['settings', 'ui', 'window', 'font', 'skia', '
 program_schemas += {'Settings': ['keyboard', 'pointer']}
 program_extra_flags += {'Settings': skia_public_flags}
 app_programs += ['Settings', 'Terminal']
+package_manifests += files('settings/settings.json')
 program_sources += {'TestSuite': program_sources['TestSuite'] + ui_window_sources}
 program_libraries += {'TestSuite': program_libraries['TestSuite'] + ['settings', 'ui']}
 
@@ -811,8 +829,10 @@ program_schemas += {
 }
 program_extra_flags += {'Shell': skia_public_flags}
 app_programs += ['Shell']
+package_manifests += files('shell/shell.json')
 
 # A manual application-playback diagnostic through the Audio service.
 program_sources += {'sound-tone': files('audio/sound-tone.cpp')}
 program_schemas += {'sound-tone': ['playback', 'service_registry', 'terminal', 'logger']}
 app_programs += ['sound-tone']
+package_manifests += files('audio/sound-tone.json')

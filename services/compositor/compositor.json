@@ -1,4 +1,12 @@
 {
   "program": "Compositor",
-  "services": ["windows"]
+  "services": ["windows"],
+  "uses": [
+    "audio",
+    "devices:display",
+    "devices:firmware",
+    "devices:keyboard",
+    "devices:pointer",
+    "devices:touchpad"
+  ]
 }

@@ -1,6 +1,6 @@
 {
   "program": "Acpi",
-  "services": ["firmware.acpi"],
+  "services": ["driver.acpi"],
   "devices": ["firmware:acpi"],
   "class": "firmware",
   "bus": true,

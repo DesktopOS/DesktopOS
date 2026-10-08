@@ -1,5 +1,6 @@
 {
   "program": "DeviceManager",
   "services": ["devices"],
+  "uses": ["driver.*"],
   "system": ["physical-memory", "contiguous-memory", "interrupts"]
 }

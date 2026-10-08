@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>
+#include <iterator>
 #include <utility>
 
 namespace loader {
@@ -20,12 +21,77 @@ namespace {
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
-         (key == "start");
+         (key == "start") || (key == "uses");
 }
 
 bool isProgramName(std::string_view name) {
   return !name.empty() && (name != ".") && (name != "..") &&
          (name.find('/') == std::string_view::npos);
+}
+
+bool isBaseline(std::string_view service) {
+  return std::find(std::begin(kBaseline), std::end(kBaseline), service) != std::end(kBaseline);
+}
+
+// One `uses` entry, split into the service name (or a wildcard's prefix, including its final dot)
+// and the scope after the first colon.
+struct Use {
+  std::string_view name;
+  std::string_view scope;
+  bool scoped = false;
+  bool wildcard = false;
+};
+
+Use splitUse(std::string_view entry) {
+  Use use;
+  auto colon = entry.find(':');
+  use.name = entry.substr(0, colon);
+  if (colon != std::string_view::npos) {
+    use.scoped = true;
+    use.scope = entry.substr(colon + 1);
+  }
+
+  if (use.name.ends_with(".*")) {
+    use.wildcard = true;
+    use.name.remove_suffix(1);
+  }
+  return use;
+}
+
+// Whether `entry` is a `uses` entry, with `error` saying why not. Checked when parsing, so grants()
+// can assume every entry is well formed.
+bool checkUse(std::string_view entry, std::string &error) {
+  auto use = splitUse(entry);
+  auto quoted = "\"" + std::string(entry) + "\"";
+  if (use.name.empty() || (use.wildcard && (use.name == "."))) {
+    error = "use " + quoted + " names no service";
+    return false;
+  }
+
+  if (use.name.find('*') != std::string_view::npos) {
+    error = "use " + quoted + " has a wildcard that is not a whole last name component";
+    return false;
+  }
+
+  if (use.scoped && (use.scope.empty() || (use.scope.find(':') != std::string_view::npos))) {
+    error = "use " + quoted + " has an empty scope or more than one";
+    return false;
+  }
+
+  // A wildcard reaches services discovered from other manifests, whose providers cannot know what
+  // a scope written here would mean.
+  if (use.wildcard && use.scoped) {
+    error = "use " + quoted + " is a wildcard with a scope";
+    return false;
+  }
+
+  // Every program has these, so declaring one would suggest a program without it could exist.
+  if (!use.wildcard && !use.scoped && isBaseline(use.name)) {
+    error = "use " + quoted + " is granted to every program";
+    return false;
+  }
+
+  return true;
 }
 
 bool systemRight(std::string_view name, desktop::SystemRights &right) {
@@ -114,45 +180,81 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 
   auto program = object->if_contains("program");
   if (!program || !program->is_string()) {
-    error = "\"program\" is required and names a service program";
+    error = "\"program\" is required and names the program";
     return false;
   }
 
   declaration.program = program->get_string().c_str();
   if (!isProgramName(declaration.program)) {
-    error = "\"program\" is not a single service name";
+    error = "\"program\" is not a single program name";
     return false;
   }
 
+  // Optional: an application provides nothing and declares only what it uses.
   auto services = object->if_contains("services");
-  if (!services || !services->is_array()) {
-    error = "\"services\" is required and is an array of names";
-    return false;
+  if (services) {
+    if (!services->is_array()) {
+      error = "\"services\" is an array of names";
+      return false;
+    }
+
+    for (const auto &name : services->get_array()) {
+      if (!name.is_string()) {
+        error = "\"services\" holds names, which are strings";
+        return false;
+      }
+
+      declaration.services.emplace_back(name.get_string().c_str());
+      if (declaration.services.back().empty()) {
+        error = "a service name is empty";
+        return false;
+      }
+
+      // The two characters `uses` gives meaning to.
+      if (declaration.services.back().find_first_of(":*") != std::string::npos) {
+        error = "service \"" + declaration.services.back() + "\" contains ':' or '*'";
+        return false;
+      }
+
+      if (std::find(declaration.services.begin(), declaration.services.end() - 1,
+                    declaration.services.back()) != declaration.services.end() - 1) {
+        error = "service \"" + declaration.services.back() + "\" is repeated";
+        return false;
+      }
+    }
+
+    // A program declaring the key but no names cannot be requested, so the manifest is probably
+    // incomplete. One without the key is an application.
+    if (declaration.services.empty()) {
+      error = "\"services\" is empty";
+      return false;
+    }
   }
 
-  for (const auto &name : services->get_array()) {
-    if (!name.is_string()) {
-      error = "\"services\" holds names, which are strings";
+  auto uses = object->if_contains("uses");
+  if (uses) {
+    if (!uses->is_array()) {
+      error = "\"uses\" is an array of service names";
       return false;
     }
 
-    declaration.services.emplace_back(name.get_string().c_str());
-    if (declaration.services.back().empty()) {
-      error = "a service name is empty";
-      return false;
-    }
+    for (const auto &entry : uses->get_array()) {
+      if (!entry.is_string()) {
+        error = "\"uses\" holds service names, which are strings";
+        return false;
+      }
 
-    if (std::find(declaration.services.begin(), declaration.services.end() - 1,
-                  declaration.services.back()) != declaration.services.end() - 1) {
-      error = "service \"" + declaration.services.back() + "\" is repeated";
-      return false;
-    }
-  }
+      declaration.uses.emplace_back(entry.get_string().c_str());
+      if (!checkUse(declaration.uses.back(), error)) {
+        return false;
+      }
 
-  // A program declaring nothing cannot be requested, so the manifest is probably incomplete.
-  if (declaration.services.empty()) {
-    error = "\"services\" is empty";
-    return false;
+      if (std::find(declaration.uses.begin(), declaration.uses.end() - 1,
+                    declaration.uses.back()) != declaration.uses.end() - 1) {
+        error = "use \"" + declaration.uses.back() + "\" is repeated";
+        return false;
+      }
+    }
   }
 
   auto system = object->if_contains("system");
@@ -310,6 +412,30 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     declaration.startAtBoot = start->get_string() == "boot";
   }
 
+  // What a program may be given or started for belongs to a program the Loader starts as a service.
+  // An application is started by name, with no system rights and nothing routed to it.
+  if (declaration.services.empty()) {
+    for (const char *key : {"system", "devices", "class", "bus", "filesystems", "dma", "start"}) {
+      if (object->contains(key)) {
+        error = "\"" + std::string(key) + "\" belongs to a program that declares services";
+        return false;
+      }
+    }
+  }
+
+  // The names the Device Manager's and the namespace's wildcard grants reach. Both open the first
+  // service of each manifest they recognize.
+  if (!declaration.devices.empty() && !declaration.services.front().starts_with("driver.")) {
+    error = "a driver's first service is named driver.<name>";
+    return false;
+  }
+
+  if (!declaration.filesystems.empty() &&
+      !declaration.services.front().starts_with("filesystem.")) {
+    error = "a file system's first service is named filesystem.<name>";
+    return false;
+  }
+
   if (declaration.bus && declaration.devices.empty()) {
     error = "\"bus\" belongs to a driver, which is a program that declares devices";
     return false;
@@ -349,6 +475,56 @@ bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarati
   }
 
   declarations.push_back(std::move(declaration));
+  return true;
+}
+
+bool grants(const std::vector<std::string> &uses, std::string_view service,
+            std::vector<std::string> &scopes) {
+  scopes.clear();
+  auto granted = isBaseline(service);
+  for (const auto &entry : uses) {
+    auto use = splitUse(entry);
+    if (use.wildcard) {
+      granted = granted || ((service.size() > use.name.size()) && service.starts_with(use.name));
+      continue;
+    }
+
+    if (use.name != service) {
+      continue;
+    }
+
+    granted = true;
+    if (use.scoped) {
+      scopes.emplace_back(use.scope);
+    }
+  }
+
+  return granted;
+}
+
+bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
+                            std::string &error) {
+  if (declaration.program != bundle) {
+    error = "\"program\" is \"" + declaration.program + "\" in the bundle " + std::string(bundle);
+    return false;
+  }
+
+  // The rest of a provider's keys need services, so refusing services refuses them too.
+  if (!declaration.services.empty()) {
+    error = "a bundle provides no services";
+    return false;
+  }
+
+  for (const auto &entry : declaration.uses) {
+    auto use = splitUse(entry);
+    if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
+        use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
+        ((use.name == "loader") && use.scoped)) {
+      error = "use \"" + entry + "\" is granted only by the system's manifests";
+      return false;
+    }
+  }
+
   return true;
 }
 } // namespace loader

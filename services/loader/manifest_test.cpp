@@ -122,13 +122,13 @@ int main() {
   // declared together: devices with no class bind something nothing can then ask for, and a class
   // with no devices names a kind of thing this program will never have one of.
   failures += expectDriver(
-      R"({"program":"Program","services":["service"],"devices":["dt:virtio,mmio","pci:1af4:1001"],"class":"block"})");
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:virtio,mmio","pci:1af4:1001"],"class":"block"})");
 
   {
     loader::Declaration driver;
     std::string dmaError;
     if (!loader::parseManifest(
-            R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":0})",
+            R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","dma":0})",
             driver, dmaError) ||
         driver.dmaSize != 0) {
       std::fprintf(stderr, "A zero-DMA driver manifest was not preserved: %s.\n", dmaError.c_str());
@@ -140,7 +140,7 @@ int main() {
     loader::Declaration driver;
     std::string dmaError;
     if (!loader::parseManifest(
-            R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":4194304})",
+            R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","dma":4194304})",
             driver, dmaError) ||
         driver.dmaSize != loader::Declaration::kMaximumDmaSize) {
       std::fprintf(stderr, "A 4 MB DMA driver manifest was not preserved: %s.\n", dmaError.c_str());
@@ -149,44 +149,47 @@ int main() {
   }
 
   failures += expectRefused(
-      R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":4097})",
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","dma":4097})",
       "power of two");
   failures += expectRefused(
-      R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c","dma":8388608})",
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","dma":8388608})",
       "4 MB");
-  failures += expectRefused(R"({"program":"Program","services":["service"],"dma":0})", "driver");
-
   failures +=
-      expectRefused(R"({"program":"Program","services":["service"],"devices":"dt:x"})", "array");
+      expectRefused(R"({"program":"Program","services":["driver.service"],"dma":0})", "driver");
+
   failures += expectRefused(
-      R"({"program":"Program","services":["service"],"devices":[1],"class":"c"})", "strings");
+      R"({"program":"Program","services":["driver.service"],"devices":"dt:x"})", "array");
   failures += expectRefused(
-      R"({"program":"Program","services":["service"],"devices":["dt:x","dt:x"],"class":"c"})",
+      R"({"program":"Program","services":["driver.service"],"devices":[1],"class":"c"})",
+      "strings");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x","dt:x"],"class":"c"})",
       "repeated");
 
   // An identifier with no namespace matches nothing, which would be a driver that quietly never
   // binds rather than one that was written wrong.
   failures += expectRefused(
-      R"({"program":"Program","services":["service"],"devices":["virtio,mmio"],"class":"c"})",
+      R"({"program":"Program","services":["driver.service"],"devices":["virtio,mmio"],"class":"c"})",
       "namespace");
 
   // A file system names the formats it reads. That is not what matches it to a volume (every file
   // system is asked to recognise a volume's first block), so unlike `devices` nothing else has to
   // be declared with it.
-  failures +=
-      expectFileSystem(R"({"program":"Program","services":["service"],"filesystems":["fat"]})");
+  failures += expectFileSystem(
+      R"({"program":"Program","services":["filesystem.service"],"filesystems":["fat"]})");
 
-  failures +=
-      expectRefused(R"({"program":"Program","services":["service"],"filesystems":"fat"})", "array");
-  failures +=
-      expectRefused(R"({"program":"Program","services":["service"],"filesystems":[1]})", "strings");
   failures += expectRefused(
-      R"({"program":"Program","services":["service"],"filesystems":["fat","fat"]})", "repeated");
+      R"({"program":"Program","services":["filesystem.service"],"filesystems":"fat"})", "array");
+  failures += expectRefused(
+      R"({"program":"Program","services":["filesystem.service"],"filesystems":[1]})", "strings");
+  failures += expectRefused(
+      R"({"program":"Program","services":["filesystem.service"],"filesystems":["fat","fat"]})",
+      "repeated");
 
-  failures += expectRefused(R"({"program":"Program","services":["service"],"devices":["dt:x"]})",
-                            "together");
-  failures +=
-      expectRefused(R"({"program":"Program","services":["service"],"class":"block"})", "together");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"]})", "together");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"class":"block"})", "together");
 
   // A service the Loader starts without a caller. On demand is the default and may be said.
   {
@@ -211,6 +214,122 @@ int main() {
       expectRefused(R"({"program":"Program","services":["service"],"start":true})", "demand");
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"start":"later"})", "demand");
+
+  // The names the Device Manager's and the namespace's wildcard grants reach.
+  failures += expectRefused(
+      R"({"program":"Program","services":["service"],"devices":["dt:x"],"class":"c"})", "driver.");
+  failures += expectRefused(R"({"program":"Program","services":["service"],"filesystems":["fat"]})",
+                            "filesystem.");
+  failures += expectRefused(R"({"program":"Program","services":["a:b"]})", "contains");
+  failures += expectRefused(R"({"program":"Program","services":["a.*"]})", "contains");
+
+  // An application declares what it uses and provides nothing, so nothing that is given to or
+  // started for a service applies to it.
+  {
+    loader::Declaration application;
+    std::string applicationError;
+    if (!loader::parseManifest(
+            R"({"program":"Program","uses":["windows","devices:display","driver.*"]})", application,
+            applicationError) ||
+        !application.services.empty() || (application.uses.size() != 3) ||
+        (application.uses[1] != "devices:display")) {
+      std::fprintf(stderr, "An application manifest was not preserved: %s.\n",
+                   applicationError.c_str());
+      ++failures;
+    }
+  }
+
+  failures += expectManifest(R"({"program":"Program","services":["service"],"uses":[]})",
+                             desktop::SystemRights::kNone);
+  failures += expectRefused(R"({"program":"Program","services":[]})", "empty");
+  failures += expectRefused(R"({"program":"Program","system":["power"]})", "services");
+  failures += expectRefused(R"({"program":"Program","start":"boot"})", "services");
+  failures += expectRefused(R"({"program":"Program","devices":["dt:x"],"class":"c"})", "services");
+  failures += expectRefused(R"({"program":"Program","filesystems":["fat"]})", "services");
+
+  failures += expectRefused(R"({"program":"Program","uses":"windows"})", "array");
+  failures += expectRefused(R"({"program":"Program","uses":[1]})", "strings");
+  failures += expectRefused(R"({"program":"Program","uses":["windows","windows"]})", "repeated");
+  failures += expectRefused(R"({"program":"Program","uses":[""]})", "names no service");
+  failures += expectRefused(R"({"program":"Program","uses":[":scope"]})", "names no service");
+  failures += expectRefused(R"({"program":"Program","uses":[".*"]})", "names no service");
+  failures += expectRefused(R"({"program":"Program","uses":["devices:"]})", "scope");
+  failures += expectRefused(R"({"program":"Program","uses":["devices:a:b"]})", "scope");
+  failures += expectRefused(R"({"program":"Program","uses":["*"]})", "wildcard");
+  failures += expectRefused(R"({"program":"Program","uses":["driver*"]})", "wildcard");
+  failures += expectRefused(R"({"program":"Program","uses":["a.*.b"]})", "wildcard");
+  failures += expectRefused(R"({"program":"Program","uses":["driver.*:scope"]})", "wildcard");
+  failures += expectRefused(R"({"program":"Program","uses":["logger"]})", "every program");
+  {
+    loader::Declaration scopedBaseline;
+    std::string scopedError;
+    if (!loader::parseManifest(R"({"program":"Program","uses":["loader:end"]})", scopedBaseline,
+                               scopedError)) {
+      std::fprintf(stderr, "A scope of a baseline service was refused: %s.\n", scopedError.c_str());
+      ++failures;
+    }
+  }
+
+  // What a list of uses lets a program open, and the scopes its provider is told.
+  {
+    const std::vector<std::string> uses = {"windows", "devices:block", "devices:keyboard",
+                                           "driver.*", "loader:end"};
+    std::vector<std::string> scopes;
+    auto expectGrant = [&](const char *service, bool granted, std::vector<std::string> expected) {
+      if ((loader::grants(uses, service, scopes) != granted) || (scopes != expected)) {
+        std::fprintf(stderr, "The grant for %s was wrong.\n", service);
+        ++failures;
+      }
+    };
+
+    expectGrant("windows", true, {});
+    expectGrant("devices", true, {"block", "keyboard"});
+    expectGrant("driver.nvme", true, {});
+    expectGrant("driver.", false, {});
+    expectGrant("driver", false, {});
+    expectGrant("drivers.nvme", false, {});
+    expectGrant("audio", false, {});
+    expectGrant("logger", true, {});
+    expectGrant("vfs", true, {});
+    expectGrant("loader", true, {"end"});
+    expectGrant("terminal", true, {});
+
+    if (loader::grants({}, "windows", scopes) || !loader::grants({}, "terminal", scopes)) {
+      std::fprintf(stderr, "An empty list granted more or less than the baseline.\n");
+      ++failures;
+    }
+  }
+
+  // A bundle names itself, provides nothing, and may not use what only the system grants.
+  {
+    auto expectBundle = [&](const char *text, bool accepted, const char *expected) {
+      loader::Declaration bundle;
+      std::string bundleError;
+      if (!loader::parseManifest(text, bundle, bundleError)) {
+        std::fprintf(stderr, "A bundle manifest did not parse: %s.\n", bundleError.c_str());
+        ++failures;
+        return;
+      }
+
+      if ((loader::checkBundleDeclaration(bundle, "Doom", bundleError) != accepted) ||
+          (!accepted && (bundleError.find(expected) == std::string::npos))) {
+        std::fprintf(stderr, "A bundle manifest was judged wrongly: %s.\n", bundleError.c_str());
+        ++failures;
+      }
+    };
+
+    expectBundle(R"({"program":"Doom","uses":["windows","audio"]})", true, "");
+    expectBundle(R"({"program":"Doom"})", true, "");
+    expectBundle(R"({"program":"Quake","uses":["windows"]})", false, "program");
+    expectBundle(R"({"program":"Doom","services":["doom"]})", false, "services");
+    expectBundle(R"({"program":"Doom","uses":["devices"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["devices:keyboard"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["volumes"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["network.*"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["driver.nvme"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["filesystem.fat"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["loader:end"]})", false, "system");
+  }
 
   std::vector<loader::Declaration> declarations;
   std::string error;

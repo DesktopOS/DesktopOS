@@ -1,6 +1,7 @@
 {
   "program": "WirelessSim",
   "services": ["driver.wirelesssim", "wirelesssim"],
+  "uses": ["devices:ethernet"],
   "devices": ["software:wirelesssim"],
   "class": "ethernet",
   "dma": 0,

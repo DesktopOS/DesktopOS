@@ -1,4 +1,5 @@
 {
   "program": "Audio",
-  "services": ["audio"]
+  "services": ["audio"],
+  "uses": ["devices:audio-output"]
 }

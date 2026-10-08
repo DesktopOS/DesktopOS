@@ -1,5 +1,6 @@
 {
   "program": "FatFs",
   "services": ["filesystem.fat"],
+  "uses": ["volumes"],
   "filesystems": ["fat"]
 }

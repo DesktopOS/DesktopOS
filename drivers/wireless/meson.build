@@ -199,7 +199,7 @@ wireless_sim_test = executable(
 test('simulated wireless medium', wireless_sim_test, timeout: 120)
 if testing
   service_programs += ['WirelessSim']
-  service_manifests += files('sim/wirelesssim.json')
+  package_manifests += files('sim/wirelesssim.json')
 endif
 
 #############################################################
@@ -240,4 +240,4 @@ program_libraries += {'Iwm': ['pci']}
 program_schemas += {'Iwm': ['device', 'ethernet', 'wireless', 'service_registry', 'logger']}
 program_extra_flags += {'Iwm': openbsd_include_flags}
 service_programs += ['Iwm']
-service_manifests += files('iwm/iwm.json')
+package_manifests += files('iwm/iwm.json')

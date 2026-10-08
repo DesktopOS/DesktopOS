@@ -1,0 +1,1 @@
+{ "program": "shutdown", "uses": ["power"] }

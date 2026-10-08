@@ -1,5 +1,6 @@
 {
   "program": "Wireless",
   "services": ["wireless"],
+  "uses": ["devices:ethernet", "devices:firmware"],
   "start": "boot"
 }

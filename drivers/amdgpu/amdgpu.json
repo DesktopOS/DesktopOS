@@ -1,6 +1,7 @@
 {
   "program": "AmdGpu",
   "services": ["driver.amdgpu"],
+  "uses": ["devices:firmware"],
   "devices": ["pci:1002:15dd", "pci:1002:15d8"],
   "class": "display",
   "dma": 0,

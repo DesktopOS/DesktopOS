@@ -140,9 +140,9 @@ can synthesize the press.
 ## The interface
 
 Callers use [acpi.capnp](acpi.capnp). The service registers under the class
-`firmware`, so callers open `firmware/0` through the `DeviceRegistry`. The
-service's own name, `firmware.acpi`, belongs to the Device Manager, where it
-implements `DriverProvider`.
+`firmware`, so callers that declare `devices:firmware` open `firmware/0` through
+the `DeviceRegistry`. The service's own name, `driver.acpi`, belongs to the Device
+Manager, where it implements `DriverProvider`.
 
 `evaluate` returns what a namespace object produced: an integer, a string, a
 buffer, or a nested package of those. It is a diagnostic that returns the

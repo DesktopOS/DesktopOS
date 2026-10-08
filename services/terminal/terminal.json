@@ -1,4 +1,5 @@
 {
   "program": "Terminal",
-  "services": ["terminal"]
+  "services": ["terminal"],
+  "uses": ["windows"]
 }

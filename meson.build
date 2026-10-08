@@ -606,7 +606,7 @@ exporting_programs = []
 app_programs = []
 service_programs = []
 capnp_schemas = {}
-service_manifests = []
+package_manifests = []
 
 # Build FreeType for native font and compositor tests as well as the target.
 # The host build uses its own C library and allocator.
@@ -1533,7 +1533,7 @@ foreach name : boot_service_programs
 endforeach
 
 # Only declarations needed before the handover belong here. The system volume still receives all
-# service_manifests below.
+# package_manifests below.
 foreach manifest : boot_service_manifests
   boot_archive_command += [
     '--entry',
@@ -1732,7 +1732,7 @@ foreach entry : [
   desktop_inputs += license_file
 endforeach
 
-foreach manifest : service_manifests
+foreach manifest : package_manifests
   desktop_command += [
     '--entry',
     '/Manifests/Packages/' + fs.name(manifest),

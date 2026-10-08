@@ -1,4 +1,5 @@
 {
   "program": "Volumes",
-  "services": ["volumes"]
+  "services": ["volumes"],
+  "uses": ["devices:block"]
 }

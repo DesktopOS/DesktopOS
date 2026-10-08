@@ -1,4 +1,5 @@
 {
   "program": "Vfs",
-  "services": ["vfs"]
+  "services": ["vfs"],
+  "uses": ["volumes", "filesystem.*"]
 }

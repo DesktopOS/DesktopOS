@@ -1,5 +1,6 @@
 {
   "program": "DesktopFs",
   "services": ["filesystem.desktopfs"],
+  "uses": ["volumes"],
   "filesystems": ["desktopfs"]
 }

@@ -100,6 +100,10 @@ constexpr std::string_view kTerminalService = "terminal";
 // last component of kLibrariesDirectory.
 constexpr std::string_view kLibrariesName = "Libraries";
 
+// The manifest a bundle may carry beside its program, declaring what it uses. See
+// library/loader.md#bundles.
+constexpr std::string_view kBundleManifestName = "Manifest.json";
+
 constexpr size_t kPageSize = 0x1000;
 
 // How long endPrograms waits after terminating a program for its reaper to free the memory.
@@ -540,6 +544,11 @@ struct Session {
   // for any other, so a program elsewhere cannot pass for an installed one. See Provider.connect.
   std::string application;
 
+  // What the program may open beyond the baseline, fixed when it starts: its catalog declaration's
+  // `uses` for a program installed in the system's Apps or Services directory, its Manifest.json
+  // for a bundle, and nothing for any other path. See library/loader.md#declared-use.
+  std::vector<std::string> uses;
+
   Launched launched;
 
   // The server reading the loader's end of the service registry channel, which it owns: requests
@@ -889,7 +898,7 @@ public:
       //
       // A warning rather than a failure: a machine that binds nothing can still run, and the
       // initial program should get the chance to report what it found.
-      auto devices = co_await connectTo(kDeviceService, status);
+      auto devices = co_await connectTo(kDeviceService, status, 0, {"rescan"});
       if (devices.valid()) {
         desktop::base::rpc::Client transport(executor_, std::move(devices),
                                              desktop::rpc::DeviceRegistry::kInterfaceId);
@@ -966,14 +975,15 @@ public:
       return nullptr;
     }
 
-    return startWith(name, service, systemRights, image, std::move(libraries), nullptr,
-                     std::move(streams), std::move(arguments), std::move(environment));
+    return startWith(name, service, systemRights, catalogUses(name), image, std::move(libraries),
+                     nullptr, std::move(streams), std::move(arguments), std::move(environment));
   }
 
   // The rest of starting a program, once its image and library source are known. Everything from
   // here is the same for archive and volume programs.
   Session *startWith(const char *name, bool service, desktop::SystemRights systemRights,
-                     const loader::Located &image, std::shared_ptr<const loader::Source> libraries,
+                     std::vector<std::string> uses, const loader::Located &image,
+                     std::shared_ptr<const loader::Source> libraries,
                      std::unique_ptr<MappedImage> program, Streams streams = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
@@ -1015,6 +1025,7 @@ public:
       session->id = ++lastSessionId_;
       session->name = name;
       session->application = name;
+      session->uses = std::move(uses);
 
       // Before the graph is resolved, since the graph points into these mappings: the program's own
       // for the executable, and the source's for each library.
@@ -1107,15 +1118,33 @@ public:
   //
   // Implements ServiceRegistry::open, and is also used by the loader to reach services itself (such
   // as the namespace), since it is the registry. `requester` is the requesting session, or zero for
-  // the loader's own opens.
-  desktop::base::Async<desktop::base::Channel>
-  connectTo(const std::string &name, SystemCallError &status, uint64_t requester = 0) {
+  // the loader's own opens, which may open anything and pass `ownScopes` as their scopes.
+  desktop::base::Async<desktop::base::Channel> connectTo(const std::string &name,
+                                                         SystemCallError &status,
+                                                         uint64_t requester = 0,
+                                                         std::vector<std::string> ownScopes = {}) {
     status = SystemCallError::kNotFound;
 
     auto declaration = declarationFor(name);
     if (!declaration) {
       desktop::base::logDebug("No manifest declares a service called %s.", name.c_str());
       co_return desktop::base::Channel();
+    }
+
+    // Only what the requester's manifest declares, checked before anything is started for it. See
+    // library/loader.md#declared-use.
+    auto scopes = std::move(ownScopes);
+    if (requester) {
+      const auto *asking = sessionById(requester);
+      if (!asking) {
+        status = SystemCallError::kAccess;
+        co_return desktop::base::Channel();
+      }
+
+      if (!loader::grants(asking->uses, name, scopes)) {
+        desktop::base::logWarning("%s opened %s, which its manifest does not declare.",
+                                  asking->application.c_str(), name.c_str());
+      }
     }
 
     // A successful namespace activation replaces declarations_ while this call may be suspended on
@@ -1171,6 +1200,11 @@ public:
     request.setService(name);
     if (const auto *asking = sessionById(requester)) {
       request.setApplication(asking->application);
+    }
+
+    auto scopeList = request.initScopes(static_cast<unsigned>(scopes.size()));
+    for (unsigned at = 0; at < scopes.size(); ++at) {
+      scopeList.set(at, scopes[at].c_str());
     }
 
     auto response = co_await request.send();
@@ -1307,13 +1341,27 @@ public:
                                          where + " and " + std::string(kLibrariesDirectory));
     }
 
+    // What it may open. A program installed in the system's Apps or Services directory has its
+    // catalog declaration. A bundle, a directory named after its program, may carry its own
+    // manifest. Anything else has the baseline, so a program elsewhere cannot borrow an installed
+    // one's declaration by taking its name.
+    auto installed = (directory == kAppsDirectory) || (directory == kServicesDirectory);
+    std::vector<std::string> uses;
+    if (installed) {
+      uses = catalogUses(name);
+    } else if (directory.substr(directory.rfind('/') + 1) == name) {
+      if (!co_await bundleUsesAt(root, directory, name, uses)) {
+        co_return nullptr;
+      }
+    }
+
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
-    auto *session = startWith(name.c_str(), asService, systemRights, image, std::move(libraries),
-                              std::move(program), std::move(streams), std::move(arguments),
-                              std::move(environment));
+    auto *session = startWith(name.c_str(), asService, systemRights, std::move(uses), image,
+                              std::move(libraries), std::move(program), std::move(streams),
+                              std::move(arguments), std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
-    if (session && (directory != kAppsDirectory) && (directory != kServicesDirectory)) {
+    if (session && !installed) {
       session->application = path;
     }
 
@@ -1773,6 +1821,55 @@ private:
     co_return librarySources_.emplace(path, std::move(source)).first->second;
   }
 
+  // The `uses` of the catalog declaration for `program`, or none for a program no manifest
+  // declares, such as a toybox command.
+  std::vector<std::string> catalogUses(const std::string &program) const {
+    for (const auto &declaration : declarations_) {
+      if (declaration.program == program) {
+        return declaration.uses;
+      }
+    }
+    return {};
+  }
+
+  // Reads the Manifest.json of the bundle at `directory`, whose program is `name`, into `uses`. A
+  // bundle without one uses only the baseline. False if the manifest is there but cannot be read,
+  // does not parse or asks for more than a bundle may, which fails the launch: running with
+  // silently dropped grants would fail later, further from the cause.
+  desktop::base::Async<bool> bundleUsesAt(desktop::rpc::Directory::Client &root,
+                                          const std::string &directory, const std::string &name,
+                                          std::vector<std::string> &uses) {
+    auto path = directory + '/' + std::string(kBundleManifestName);
+    auto opened = co_await desktop::vfs::openPath(executor_, root, path);
+    if (opened.status == SystemCallError::kNotFound) {
+      co_return true;
+    }
+    if (!opened.ok() || !opened.file.valid()) {
+      desktop::base::logError("%s could not be opened: %ld.", path.c_str(),
+                              static_cast<long>(opened.status));
+      co_return false;
+    }
+
+    MappedImage manifest;
+    manifest.name = path;
+    if (!co_await mapImage(executor_, std::move(opened.file), manifest)) {
+      co_return false;
+    }
+
+    loader::Declaration declaration;
+    std::string error;
+    auto text =
+        std::string_view(static_cast<const char *>(manifest.payload.data), manifest.payload.size);
+    if (!loader::parseManifest(text, declaration, error) ||
+        !loader::checkBundleDeclaration(declaration, name, error)) {
+      desktop::base::logError("%s is not a bundle manifest: %s.", path.c_str(), error.c_str());
+      co_return false;
+    }
+
+    uses = std::move(declaration.uses);
+    co_return true;
+  }
+
   // A bundle's Libraries directory at `path`, walked and mapped for this launch only: unlike the
   // system's, it is on a writable volume and can change between launches. `into` is left null when
   // the bundle has no such directory, which is not a failure. False if it is there but cannot be
@@ -1859,8 +1956,8 @@ private:
   // bootstrap catalog in place rather than produce a hybrid of the two.
   desktop::base::Async<bool> readInstalledCatalog(desktop::rpc::Directory::Client &root,
                                                   std::vector<loader::Declaration> &installed) {
-    // Both are required parts of an install even though adopting the service catalog does not yet
-    // read them, so their absence is found here rather than at a later launch.
+    // Both are required parts of an install. Applications are checked against the manifests below;
+    // libraries are not read here, so their absence is found now rather than at a later launch.
     std::vector<std::string> applicationFiles;
     std::vector<std::string> libraryFiles;
     if (!co_await listFiles(root, kAppsDirectory, applicationFiles) ||
@@ -1907,7 +2004,8 @@ private:
         provided += service;
       }
 
-      desktop::base::logDebug("%s declares %s providing%s.", path.c_str(), program.c_str(),
+      desktop::base::logDebug("%s declares %s%s%s.", path.c_str(), program.c_str(),
+                              provided.empty() ? ", an application" : " providing",
                               provided.c_str());
     }
 
@@ -1916,12 +2014,17 @@ private:
       co_return false;
     }
 
+    // A program providing services is started from Services; one that only uses them, an
+    // application, from Apps.
     for (const auto &declaration : installed) {
-      if (std::find(serviceFiles.begin(), serviceFiles.end(), declaration.program) ==
-          serviceFiles.end()) {
+      const auto &files = declaration.services.empty() ? applicationFiles : serviceFiles;
+      if (std::find(files.begin(), files.end(), declaration.program) == files.end()) {
         desktop::base::logWarning(
-            "The installed catalog declares %s, but /Desktop/Services does not hold it.",
-            declaration.program.c_str());
+            "The installed catalog declares %s, but %.*s does not hold it.",
+            declaration.program.c_str(),
+            static_cast<int>(
+                (declaration.services.empty() ? kAppsDirectory : kServicesDirectory).size()),
+            (declaration.services.empty() ? kAppsDirectory : kServicesDirectory).data());
         co_return false;
       }
     }

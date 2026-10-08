@@ -215,9 +215,10 @@ service_programs += [
   'Stats',
 ]
 
-# The manifests declaring what each service provides. The Loader reads them from
+# The manifests declaring what each service provides and uses. The Loader reads them from
 # /Desktop/Manifests/Packages rather than having them compiled in, so the set of services is data.
-service_manifests += files(
+# Applications' manifests join them there; see apps/meson.build.
+package_manifests += files(
   'logger/logger.json',
   'terminal/terminal.json',
   'compositor/compositor.json',
@@ -237,7 +238,7 @@ service_manifests += files(
 # system rights, so test builds alone install it.
 if testing
   service_programs += ['TestService']
-  service_manifests += files('testservice/testservice.json')
+  package_manifests += files('testservice/testservice.json')
 endif
 
 # Shuts down the machine, and is the one interface for requesting it. It uses the firmware where
@@ -302,7 +303,7 @@ if host_machine.cpu_family() == 'x86_64'
   program_schemas += {'Acpi': ['acpi', 'gpio', 'power', 'device', 'service_registry', 'logger']}
 
   service_programs += ['Acpi']
-  service_manifests += files('acpi/acpi.json')
+  package_manifests += files('acpi/acpi.json')
 endif
 
 # Manifest policy is ordinary JSON and can be tested on the build machine without booting an image.
@@ -526,7 +527,7 @@ program_libraries += {'Audio': ['settings']}
 program_sources += {'Audio': files('audio/audio.cpp', 'audio/mixer.cpp')}
 program_schemas += {'Audio': ['playback', 'audio', 'device', 'service_registry', 'logger']}
 service_programs += ['Audio']
-service_manifests += files('audio/audio.json')
+package_manifests += files('audio/audio.json')
 
 # Interfaces, addresses and the TCP/IP stack; see services/network.md. lwIP is upstream C compiled into
 # the program, configured by lwipopts.h and arch/cc.h beside the service, and is the one copy in the
@@ -595,7 +596,7 @@ program_schemas += {
   'Network': ['network', 'ethernet', 'device', 'service_registry', 'logger'],
 }
 service_programs += ['Network']
-service_manifests += files('network/network.json')
+package_manifests += files('network/network.json')
 
 # Which Wi-Fi network each radio joins: policy over the radios' Wireless interfaces, with known
 # networks in system.wireless. See drivers/wireless.md, The wireless service.
@@ -620,7 +621,7 @@ program_schemas += {
   ],
 }
 service_programs += ['Wireless']
-service_manifests += files('wireless/wireless.json')
+package_manifests += files('wireless/wireless.json')
 
 wireless_policy_test = executable(
   'wireless-policy-test',
