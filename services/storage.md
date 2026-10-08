@@ -3,7 +3,8 @@
 The Volumes service discovers partitions on block devices. VFS probes their
 filesystems and mounts recognized volumes. Desktopfs is the native copy-on-write
 format; FAT supports boot and removable media, and ArchiveFs exposes the in-memory
-bootstrap archive. See [files.md](files.md) for paging and filesystem service APIs.
+bootstrap archive. `/tmp` has no volume; see [Temporary files](files.md#temporary-files).
+See [files.md](files.md) for paging and filesystem service APIs.
 
 ## Desktopfs layout
 

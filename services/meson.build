@@ -62,6 +62,9 @@ program_sources += {
   # The archive, a file system already in memory: its bytes are in a pageset before the program
   # starts, so a file is a window onto that pageset and the library is not needed.
   'ArchiveFs': files('archivefs/archivefs.cpp', 'archivefs/archive.cpp') + boot_archive_source,
+  # Temporary files, a file system in memory with no device: a file is an anonymous pageset, so like
+  # the archive it neither reads nor pages and the library is not needed. See services/files.md.
+  'TmpFs': files('tmpfs/tmpfs.cpp'),
   # The naming rule is a separate file so mount point naming can be tested on the build machine,
   # like manifest policy. The Loader's manifest parser is compiled again here, as the Device Manager
   # does, since the namespace needs to know which programs declare a file system, which each
@@ -99,7 +102,7 @@ program_libraries += {
 # Paths from the source root, since the schema directory is also the --src-prefix for the capnp
 # targets, which are built at the top level.
 #
-# Schemas live with the program that serves them, except filesystem.capnp: three programs serve it,
+# Schemas live with the program that serves them, except filesystem.capnp: four programs serve it,
 # so it sits at the top of services/, as drivers/ keeps block.capnp above the drivers implementing
 # it.
 capnp_schemas += {
@@ -160,6 +163,7 @@ program_schemas += {
   'FatFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'DesktopFs': ['filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'ArchiveFs': ['filesystem', 'service_registry', 'logger'],
+  'TmpFs': ['filesystem', 'service_registry', 'logger'],
   'Vfs': ['vfs', 'filesystem', 'volume', 'block', 'service_registry', 'logger'],
   'Stats': ['stats', 'vfs', 'device', 'network', 'service_registry', 'logger'],
 }
@@ -202,6 +206,7 @@ service_programs += [
   'FatFs',
   'DesktopFs',
   'ArchiveFs',
+  'TmpFs',
   'Vfs',
   'Stats',
 ]
@@ -217,6 +222,7 @@ service_manifests += files(
   'fatfs/fatfs.json',
   'desktopfs/desktopfs.json',
   'archivefs/archivefs.json',
+  'tmpfs/tmpfs.json',
   'vfs/vfs.json',
   'stats/stats.json',
   'power/power.json',

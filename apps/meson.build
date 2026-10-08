@@ -203,6 +203,7 @@ program_sources += {
     'testsuite/network.cpp',
     'testsuite/wireless.cpp',
     'testsuite/names.cpp',
+    'testsuite/temporary.cpp',
     'testsuite/clock.cpp',
     'testsuite/suspend.cpp',
     'testsuite/openssl.cpp',

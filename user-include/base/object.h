@@ -105,7 +105,7 @@ public:
 
   Owned &operator=(Owned &&other) noexcept {
     if (this != &other) {
-      discard();
+      closeQuietly();
       static_cast<Ref &>(*this) = other;
       other.handle_ = HandleType();
     }
@@ -116,7 +116,7 @@ public:
   Owned(const Owned &) = delete;
   Owned &operator=(const Owned &) = delete;
 
-  ~Owned() { discard(); }
+  ~Owned() { closeQuietly(); }
 
   // Releases ownership without closing, for handles passed to something that takes ownership
   // (channelWrite and processCreate both do).
@@ -142,7 +142,7 @@ public:
   // Closes the current handle and takes ownership of `handle`.
   void reset(HandleType handle = HandleType()) {
     if (!(this->handle_ == handle)) {
-      discard();
+      closeQuietly();
       this->handle_ = handle;
     }
   }
@@ -150,7 +150,7 @@ public:
 private:
   // The destructor's close. Throwing from a destructor during unwinding would terminate, and there
   // is nobody to report to; close() is for callers who want the error.
-  void discard() {
+  void closeQuietly() {
     if (this->handle_.isValid()) {
       handleClose(this->handle_);
       this->handle_ = HandleType();

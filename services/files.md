@@ -62,8 +62,9 @@ its format needs to read metadata. Concurrent requests wait for available buffer
 rather than failing merely because another transfer is in flight.
 
 ArchiveFs returns a window into the boot archive's existing pageset. Payloads are
-page aligned and padded with zeroes. Disk files use their own pager-backed pagesets.
-Both forms return an offset and byte size, so clients need no archive-specific path.
+page aligned and padded with zeroes. Disk files use their own pager-backed pagesets,
+and [temporary files](#temporary-files) anonymous ones. Every form returns an offset
+and byte size, so clients need no format-specific path.
 
 There is no `File.read` RPC. libc reads regular files by copying from their mappings.
 Terminals and pipes instead expose [Stream](terminal/terminal.capnp), which is not
@@ -84,6 +85,8 @@ Probe results are retained for mounting rather than discarded and reread.
 
 The Loader uses archive images for bootstrap and namespace files after the system
 volume is available. Both feed the same image-placement machinery.
+
+`/tmp` is the one mount with no volume behind it; see [Temporary files](#temporary-files).
 
 ## Watching directories
 
@@ -152,6 +155,50 @@ again, so changes during the delay produce no second callback. Symlinks along th
 path are followed when it is walked. Changing a link, or renaming a directory above
 the watched one, is not noticed until the watched directory itself reports
 something.
+
+## Temporary files
+
+`/tmp` is held in memory by [TmpFs](tmpfs/tmpfs.cpp), so nothing written there
+reaches a disk, and nothing survives a restart. Production sets `TMPDIR=/tmp`, and
+mlibc's `tmpfile` and `tmpnam` use `/tmp` regardless.
+
+A file is an anonymous pageset and a directory is a list in the service. `File.map`
+hands out the pageset like any other file's, so programs read and write it through
+their mappings and TmpFs never sees the bytes. There is no pager: a page is produced
+zeroed on its first touch and needs no write grant, so `File.allocate` only grows the
+file, and `File.flush` has nothing to write and only reports the file changed to
+watchers of its directory. Directory watching otherwise follows the table above.
+Under memory pressure the pages are compressed like other anonymous memory; with no
+swap, they are never written out.
+
+TmpFs is not in the boot archive, since nothing needs it to mount a volume. VFS
+publishes `/tmp` when it assembles the namespace and opens `filesystem.tmpfs` from
+the system volume the first time something reaches `/tmp` or asks for its free
+space. Until then `Vfs.flush` counts it as flushed without starting it; afterwards
+asking it succeeds with nothing to write.
+
+The pages belong to no process, so the out-of-memory killer cannot recover them.
+TmpFs therefore limits the sum of its files' lengths, each rounded up to a page, to
+half the machine's memory as `systemMemoryInfo` reports it at startup. A length past
+the limit fails with `kNoMemory`, which `write` and `ftruncate` report as ENOSPC. The
+limit counts lengths, not touched pages, so a sparse file costs its whole length. A
+file is also limited to 1 GB, the largest pageset the kernel gives a page table
+(`Pageset::kMaxSize`).
+
+Removing a name does not free the file while anything holds it open, as POSIX
+`unlink` requires and `tmpfile` relies on. A writer's `File` channel keeps the file,
+and the limit counts it, until the descriptor closes. A reader closes its channel
+once it has mapped the file, so its mapping alone keeps the pages, which the limit no
+longer counts.
+
+Shrinking a file zeroes the rest of its new last page and frees every page past it
+with `pagesetDiscard`. A mapping made while the file was longer can still store past
+the new end afterwards, since nothing revokes it, and those bytes reappear if the file
+grows over them again.
+
+Names are matched with ASCII case folded, as on the volumes, and are at most 255
+bytes. There are no links and no executable attribute. A mount asking for read-only
+access makes the whole file system read-only, as for a volume.
 
 ## Reverse mappings and lock order
 
@@ -329,8 +376,9 @@ USB removal withdraws mounts, cancels I/O and detaches their pager-backed mappin
 Existing operations fail with `kCanceled`; dirty state is discarded because the
 medium is gone. See [storage.md](storage.md) for essential-volume behavior.
 
-Open-file lifetime does not provide POSIX unlink-while-open semantics: removing a
-file releases its storage. Callers needing temporary open data must account for this.
+On a volume, open-file lifetime does not provide POSIX unlink-while-open semantics:
+removing a file releases its storage. Callers needing temporary open data can use
+[`/tmp`](#temporary-files), which does provide them.
 Runtime link creation, cross-directory rename, hard links, atime and file locking
 remain unsupported. Sparse holes are supported by desktopfs.
 

@@ -20856,6 +20856,7 @@ int useNetwork();
 static int useNetworkUtilities();
 int useSockets();
 int useNameResolution();
+int useTemporaryFiles();
 int useClock();
 int useOpenSsl();
 int useSuspend(const std::string &dataRoot);
@@ -21429,6 +21430,11 @@ int main(int argc, char *argv[], char *[]) {
 
   // Writing through the same descriptors.
   if (auto result = runTest("usePosixWrites", usePosixWrites)) {
+    return result;
+  }
+
+  // The same calls on /tmp, which is in memory rather than on a volume.
+  if (auto result = runTest("useTemporaryFiles", useTemporaryFiles)) {
     return result;
   }
 

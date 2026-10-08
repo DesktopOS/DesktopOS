@@ -42,7 +42,8 @@
 #include <volume.rpc.h>
 
 // Mount namespace: /Desktop is the system volume; other recognized volumes appear under
-// /Volumes. /User links to the configured user volume, and /Home to the Home directory on it.
+// /Volumes. /User links to the configured user volume, and /Home to the Home directory on it. /tmp
+// is held in memory.
 // Formats serve content below mount points; this service assembles roots and reports mount
 // membership.
 // Clients walk Directory capabilities, including readLink, one component at a time.
@@ -58,6 +59,17 @@ constexpr const char *kVolumesMount = "Volumes";
 constexpr const char *kUserMount = "User";
 constexpr const char *kHomeMount = "Home";
 constexpr const char *kHomeDirectory = "Home";
+
+// /tmp, where temporary files go: a file system in memory, so they never reach a disk, under the
+// name every POSIX program looks for. See services/files.md#temporary-files.
+//
+// Its service is opened the first time something reaches /tmp rather than at assembly. Nothing
+// needs it to mount a volume, so it is not in the boot archive, and the Loader cannot start a
+// program from the system volume while the namespace that volume is mounted in is still being
+// assembled.
+constexpr const char *kTemporaryMount = "tmp";
+constexpr const char *kTemporaryService = "filesystem.tmpfs";
+constexpr const char *kTemporarySource = "tmpfs";
 
 // Device zero means "inherit the current mount" in Directory replies, so real devices start at one.
 // The namespace itself is one device, and each mounted volume gets the next as the fixed tree is
@@ -301,7 +313,7 @@ public:
   Namespace(base::Executor &executor, base::Channel registry)
       : executor_(executor),
         registryTransport_(executor, std::move(registry), rpc::ServiceRegistry::kInterfaceId),
-        registry_(registryTransport_) {
+        registry_(registryTransport_), connecting_(executor) {
     registryTransport_.start();
   }
 
@@ -310,7 +322,7 @@ public:
   // Mounts a source again and returns a fresh root. Sending a handle transfers it, so the held one
   // cannot be handed out; the file system service's caching makes remounting cheap.
   base::Async<base::Channel> remount(const std::string &source, size_t format, bool readOnly) {
-    if (format >= formats_.size()) {
+    if ((format >= formats_.size()) || !co_await reach(format)) {
       co_return base::Channel();
     }
 
@@ -461,6 +473,22 @@ public:
     }
 
     roots.push_back({kVolumesMount, std::string(), 0, 0, false});
+
+    // Published now and reached on first use; see kTemporaryMount. A namespace whose /tmp service
+    // cannot be started still has /tmp, and opening it fails, as a mount point on a failing volume
+    // does.
+    auto temporary = std::make_unique<Format>();
+    temporary->service = kTemporaryService;
+    temporary->probes = false;
+    formats_.push_back(std::move(temporary));
+
+    Mounts::Point point{kTemporaryMount, kTemporarySource, formats_.size() - 1, nextDevice_++,
+                        false};
+    point.formatName = kTemporarySource;
+    point.label = kTemporaryMount;
+    point.identifier = kTemporarySource;
+    roots.push_back(std::move(point));
+
     assignInodes(volumes);
     assignInodes(roots);
     volumes_ = std::make_unique<Mounts>(*this, std::move(volumes), kNamespaceInode + 1);
@@ -557,17 +585,27 @@ public:
     // Sources are collected before any is asked, since asking suspends and a mount can be removed
     // meanwhile, so pointers into either list would not survive the first await. A source gone by
     // its turn returns kNotFound and counts as a failure, which is accurate: it was not flushed.
+    //
+    // A format never reached has had nothing written to it, so it is counted as flushed rather than
+    // started just to be asked.
     std::vector<std::pair<std::string, size_t>> wanted;
+    uint32_t flushed = 0;
+    uint32_t failed = 0;
     for (const auto *list : {root_.get(), volumes_.get()}) {
       for (const auto &point : list->points()) {
-        if (point.active && !point.source.empty() && (point.format < formats_.size())) {
-          wanted.emplace_back(point.source, point.format);
+        if (!point.active || point.source.empty() || (point.format >= formats_.size())) {
+          continue;
         }
+
+        if (!formats_[point.format]->client) {
+          ++flushed;
+          continue;
+        }
+
+        wanted.emplace_back(point.source, point.format);
       }
     }
 
-    uint32_t flushed = 0;
-    uint32_t failed = 0;
     for (const auto &[source, format] : wanted) {
       auto request = formats_[format]->client->flushRequest();
       request.setSource(source.c_str());
@@ -619,6 +657,11 @@ public:
 
     if (source.empty() || (format >= formats_.size())) {
       context.fail(SystemCallError::kNotFound);
+      co_return;
+    }
+
+    if (!co_await reach(format)) {
+      context.fail(SystemCallError::kUnexpected);
       co_return;
     }
 
@@ -886,12 +929,44 @@ private:
     co_return names;
   }
 
-  // One opened file system service.
+  // One file system service, opened when assembly starts or, for one that is not asked to recognize
+  // volumes, the first time one of its mounts is reached.
   struct Format {
     std::string service;
     std::unique_ptr<base::rpc::Client> transport;
     std::unique_ptr<rpc::FileSystem::Client> client;
+
+    // Whether volumes are offered to it. False for /tmp's, which has no volumes, only itself.
+    bool probes = true;
   };
+
+  // Opens a format's service if it has not been. False if it could not be, which the next caller
+  // tries again.
+  //
+  // Serialized, so two callers reaching /tmp at once start one service between them rather than
+  // each asking the Loader.
+  base::Async<bool> reach(size_t format) {
+    if (formats_[format]->client) {
+      co_return true;
+    }
+
+    auto held = co_await connecting_.lock();
+    if (formats_[format]->client) {
+      co_return true;
+    }
+
+    auto reached = co_await open(formats_[format]->service.c_str());
+    if (!reached.valid()) {
+      co_return false;
+    }
+
+    auto &opened = *formats_[format];
+    opened.transport = std::make_unique<base::rpc::Client>(executor_, std::move(reached),
+                                                           rpc::FileSystem::kInterfaceId);
+    opened.client = std::make_unique<rpc::FileSystem::Client>(*opened.transport);
+    opened.transport->start();
+    co_return true;
+  }
 
   static constexpr size_t kNoFormat = ~size_t{0};
 
@@ -997,18 +1072,13 @@ private:
     }
 
     for (const auto &name : names_) {
-      auto reached = co_await open(name.c_str());
-      if (!reached.valid()) {
-        continue;
-      }
-
       auto format = std::make_unique<Format>();
       format->service = name;
-      format->transport = std::make_unique<base::rpc::Client>(executor_, std::move(reached),
-                                                              rpc::FileSystem::kInterfaceId);
-      format->client = std::make_unique<rpc::FileSystem::Client>(*format->transport);
-      format->transport->start();
       formats_.push_back(std::move(format));
+
+      if (!co_await reach(formats_.size() - 1)) {
+        formats_.pop_back();
+      }
     }
 
     co_return true;
@@ -1022,6 +1092,10 @@ private:
     Recognised found;
 
     for (size_t index = 0; index < formats_.size(); ++index) {
+      if (!formats_[index]->probes) {
+        continue;
+      }
+
       auto request = formats_[index]->client->probeRequest();
       request.setSource(source.c_str());
 
@@ -1112,6 +1186,9 @@ private:
   // the link is a second name, not a second mount.
   std::string userVolume_;
   std::vector<std::unique_ptr<Format>> formats_;
+
+  // Held while a format's service is being opened; see reach().
+  base::AsyncMutex connecting_;
   std::unique_ptr<base::rpc::Client> volumesTransport_;
   std::unique_ptr<rpc::VolumeRegistry::Client> volumeRegistry_;
   std::unique_ptr<Mounts> root_;

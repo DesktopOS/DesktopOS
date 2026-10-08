@@ -187,7 +187,8 @@ initial_program = testing ? 'TestSuite' : 'Shell'
 initial_environment = testing ? [] : [
   'PATH=/Desktop/Apps',
   'HOME=/Home',
-  'TMPDIR=/Home',
+  # In memory, so temporary files never reach a disk; see services/files.md#temporary-files.
+  'TMPDIR=/tmp',
   # xterm-256color rather than a name unique to this terminal. TERM names share one namespace with
   # every other terminal, and a program seeing an unknown name has nothing to look up: CPython's
   # line editor keeps built-in capability tables keyed by name and falls back to `dumb`, refusing to

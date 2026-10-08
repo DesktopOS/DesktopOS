@@ -140,8 +140,8 @@ interface Directory {
 
   # Removes a name. Returns kNotFound if absent or kNotReady for a nonempty directory.
   # Open cache entries become stale and lose pending write grants, but existing mappings
-  # are not revoked. Storage is released immediately; POSIX unlink-while-open lifetime
-  # is unsupported.
+  # are not revoked. A volume releases storage immediately, without POSIX unlink-while-open
+  # lifetime; /tmp keeps a file until nothing holds it open. See services/files.md.
   remove @5 (name :Text) -> ();
 
   # Without `replace`, kExists if the destination exists. With it, an existing destination of the

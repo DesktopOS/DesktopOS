@@ -1,0 +1,5 @@
+{
+  "program": "TmpFs",
+  "services": ["filesystem.tmpfs"],
+  "filesystems": ["tmpfs"]
+}
