@@ -178,7 +178,7 @@ the MSI capability; HDA writes its snooping or traffic class byte again.
 | AHCI | Takes every port's lock and stops the ports | Resets the controller and starts every port again |
 | ATA disk | Holds commands, flushes the cache and spins the disk down | Lets them through; the first is given a spun-down disk's time |
 | RAM disk | Nothing | Nothing |
-| xHCI | Holds transfers and commands, waits out those under way, halts | Resets the controller over the same memory; addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
+| xHCI | Holds transfers and commands, waits out those under way, halts | Resets the controller over the same memory and waits, up to 2 s, for each port that had a device to show one again, since a SuperSpeed link trains again from the start; a link that failed to train is warm reset. Then addresses and configures each device again on a new slot, hubs first, and queues again the interrupt polls class drivers were waiting on. A device that is gone, or a different one, is removed |
 | USB storage | Takes the command lock, synchronizes the cache | Waits for the unit attention to pass |
 | USB keyboard and pointer | Releases what is held | Sets report protocol and the idle rate again |
 | i8042 | Takes the command lock, stops both ports | Initializes the controller again |

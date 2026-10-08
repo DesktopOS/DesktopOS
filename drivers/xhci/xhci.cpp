@@ -271,8 +271,9 @@ public:
   }
 
   // Waking reset the controller and every device behind it, which lost its address and
-  // configuration. The controller is started again over the same memory, and each device is
-  // addressed and configured again on a slot of its own, hubs before what is behind them, with its
+  // configuration. The controller is started again over the same memory, each port that had a
+  // device is given time to see it again (see settleRootPorts), and each device is addressed and
+  // configured again on a slot of its own, hubs before what is behind them, with its
   // interfaces still published: their drivers see the same device, and resume their own class
   // state. A device that is gone, or not the one that was there, is removed, as on unplugging,
   // with whatever was behind it.
@@ -286,6 +287,8 @@ public:
     for (auto &row : activeTransfers_) {
       std::fill(std::begin(row), std::end(row), nullptr);
     }
+
+    auto settled = restarted ? co_await settleRootPorts() : 0;
 
     // A hub comes before the devices behind it in the list, so each is restored after its hub.
     std::vector<Device *> lost;
@@ -316,8 +319,10 @@ public:
       }
     }
 
-    base::logInfo("%s restored %u USB device(s) after waking%s.", name_.c_str(), restored,
-                  lost.empty() ? "" : "; the rest are found again as if plugged in");
+    base::logInfo(
+        "%s restored %u USB device(s) after waking, its root ports settling in %llu ms%s.",
+        name_.c_str(), restored, static_cast<unsigned long long>(settled / 1000),
+        lost.empty() ? "" : "; the rest are found again as if plugged in");
 
     // Whatever was plugged in while the machine slept, and what was behind a removed hub.
     portChangePending_ = true;
@@ -550,6 +555,11 @@ private:
   static constexpr uint32_t kPortConnected = 1 << 0;
   static constexpr uint32_t kPortEnabled = 1 << 1;
   static constexpr uint32_t kPortReset = 1 << 4;
+  static constexpr unsigned kPortLinkStateShift = 5;
+  static constexpr uint32_t kPortLinkStateMask = 0xf;
+  static constexpr unsigned kLinkInactive = 6;
+  static constexpr unsigned kLinkCompliance = 10;
+  static constexpr uint32_t kPortWarmReset = 1u << 31;
   static constexpr uint32_t kPortChangeBits = 0x00fe0000;
   static constexpr uint32_t kPortNeutral = 0x0e00c3e0;
 
@@ -1358,7 +1368,9 @@ private:
   base::Async<bool> restoreDevice(Device &device) {
     unsigned speed = 0;
     if (device.parent) {
-      speed = co_await resetHubPort(*device.parent, device.parentPort, true);
+      if (co_await settleHubPort(*device.parent, device.parentPort)) {
+        speed = co_await resetHubPort(*device.parent, device.parentPort, true);
+      }
     } else if (resetPort(device.rootPort)) {
       speed = (port(device.rootPort) >> 10) & 0xf;
     }
@@ -1666,6 +1678,61 @@ private:
   // nothing attached pays the deadline once, at boot.
   static constexpr uint64_t kPortPollInterval = 20000;
   static constexpr uint64_t kPortSettleDeadline = 500000;
+
+  // A port reset with the controller, or powered again on a hub, shows the device on it only once
+  // it has seen it again, as at bind: USB 2 debounces the connection, and a SuperSpeed link trains
+  // from the start, its port reading empty until the link is up. Resume watches each port that had
+  // a device until it shows one again, for as long as Linux's wait_for_connected does; only a port
+  // whose device was taken away while the machine slept waits out the deadline.
+  static constexpr uint64_t kResumeSettleDeadline = 2000000;
+
+  // Waits for every root port that had a device to show one again, and returns how long that took.
+  // A SuperSpeed link that failed to train is left Inactive or in Compliance mode, out of which
+  // only a warm reset brings it; each such port is given one.
+  base::Async<uint64_t> settleRootPorts() {
+    std::vector<unsigned> waiting;
+    for (auto &device : devices_) {
+      if (device->connected && !device->parent) {
+        waiting.push_back(device->rootPort);
+      }
+    }
+    std::vector<bool> warmed(ports_ + 1, false);
+    uint64_t waited = 0;
+    for (;;) {
+      std::erase_if(waiting, [&](unsigned number) { return (port(number) & kPortConnected) != 0; });
+      for (auto number : waiting) {
+        auto status = port(number);
+        auto link = (status >> kPortLinkStateShift) & kPortLinkStateMask;
+        if (!warmed[number] && ((link == kLinkInactive) || (link == kLinkCompliance))) {
+          warmed[number] = true;
+          writePort(number, (status & kPortNeutral) | kPortWarmReset);
+        }
+      }
+      if (waiting.empty() || (waited >= kResumeSettleDeadline)) {
+        co_return waited;
+      }
+      (void)co_await delay(kPortPollInterval);
+      waited += kPortPollInterval;
+    }
+  }
+
+  // The same for a port on a hub that resume powered again. False if it shows no device by the
+  // deadline, or the hub does not answer.
+  base::Async<bool> settleHubPort(Device &hub, unsigned portNumber) {
+    for (uint64_t waited = 0;; waited += kPortPollInterval) {
+      auto status = co_await hubPortStatus(hub, portNumber, true);
+      if (status == 0xffffffffu) {
+        co_return false;
+      }
+      if (status & kHubPortConnected) {
+        co_return true;
+      }
+      if (waited >= kResumeSettleDeadline) {
+        co_return false;
+      }
+      (void)co_await delay(kPortPollInterval);
+    }
+  }
 
   base::Task initialScan() {
     std::vector<bool> attempted(ports_ + 1, false);
