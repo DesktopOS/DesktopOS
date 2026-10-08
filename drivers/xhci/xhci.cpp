@@ -673,8 +673,9 @@ private:
 
   // Which ports speak which USB, from the Supported Protocol capabilities, as "USB 2 1-4, USB 3
   // 5-8". A connector has a port of each, so this pairs a SuperSpeed port with its USB 2 half.
+  // Some controllers give each port a capability of its own; adjacent ones are joined.
   std::string portProtocols() const {
-    std::string result;
+    std::vector<unsigned> major(ports_ + 1, 0);
     auto offset = static_cast<size_t>(read32(controller_, kCapabilityParameters1) >> 16) * 4;
     for (unsigned capabilities = 0; offset && capabilities < 256; ++capabilities) {
       auto header = read32(controller_, offset);
@@ -682,16 +683,29 @@ private:
         auto ports = read32(controller_, offset + 8);
         auto first = ports & 0xff;
         auto count = (ports >> 8) & 0xff;
-        if (count) {
-          result += std::string(result.empty() ? "" : ", ") + "USB " +
-                    std::to_string(header >> 24) + " " + std::to_string(first);
-          if (count > 1) {
-            result += "-" + std::to_string(first + count - 1);
-          }
+        for (auto number = first; number && (number < first + count) && (number <= ports_);
+             ++number) {
+          major[number] = header >> 24;
         }
       }
       auto next = (header >> 8) & 0xff;
       offset = next ? offset + next * 4 : 0;
+    }
+
+    std::string result;
+    for (unsigned number = 1; number <= ports_;) {
+      auto last = number;
+      while ((last < ports_) && (major[last + 1] == major[number])) {
+        ++last;
+      }
+      if (major[number]) {
+        result += std::string(result.empty() ? "" : ", ") + "USB " + std::to_string(major[number]) +
+                  " " + std::to_string(number);
+        if (last > number) {
+          result += "-" + std::to_string(last);
+        }
+      }
+      number = last + 1;
     }
     return result.empty() ? "no protocols listed" : result;
   }
@@ -1261,8 +1275,11 @@ private:
     if (!speed) {
       co_return false;
     }
-    auto child = co_await enumeratePort(hub.rootPort, &hub, portNumber, speed);
+    std::string failure;
+    auto child = co_await enumeratePort(hub.rootPort, failure, &hub, portNumber, speed);
     if (!child) {
+      base::logError("%s could not enumerate port %u of the hub on root port %u: %s.",
+                     name_.c_str(), portNumber, hub.rootPort, failure.c_str());
       co_return false;
     }
     co_return co_await acceptDevice(std::move(child));
@@ -1495,20 +1512,26 @@ private:
     co_return true;
   }
 
-  base::Async<std::unique_ptr<Device>> enumeratePort(unsigned rootPort, Device *parent = nullptr,
+  // On failure, `failure` says which step failed, for the caller's message.
+  base::Async<std::unique_ptr<Device>> enumeratePort(unsigned rootPort, std::string &failure,
+                                                     Device *parent = nullptr,
                                                      unsigned parentPort = 0,
                                                      unsigned childSpeed = 0) {
     if (!parent) {
       if (!resetPort(rootPort)) {
+        failure = (port(rootPort) & kPortConnected) ? "the port did not finish its reset"
+                                                    : "the device left the port as it was reset";
         co_return nullptr;
       }
       childSpeed = (port(rootPort) >> 10) & 0xf;
     } else if (!parentPort || (parentPort > 15) || (parent->tier >= 5)) {
+      failure = "the hub is too deep";
       co_return nullptr;
     }
 
     auto enabled = co_await command({0, 0, trbType(kTrbEnableSlot)});
     if (!enabled.ok || !enabled.slot || (enabled.slot > slots_)) {
+      failure = "enabling a slot failed with completion code " + std::to_string(enabled.code);
       co_return nullptr;
     }
 
@@ -1536,6 +1559,7 @@ private:
     device->control.maxPacket = device->speed >= 4 ? 512 : (device->speed == 3 ? 64 : 8);
     if (!device->deviceContext.memory || !device->inputContext.memory || !device->bounce.memory ||
         !device->control.ring.create(pool_)) {
+      failure = "the DMA pool is full";
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1549,6 +1573,7 @@ private:
     auto addressed = co_await command(
         {device->inputContext.physical, 0, trbType(kTrbAddressDevice) | (device->slot << 24)});
     if (!addressed.ok) {
+      failure = "addressing it failed with completion code " + std::to_string(addressed.code);
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1559,6 +1584,7 @@ private:
                           static_cast<uint16_t>(kDescriptorDevice << 8), 0, sizeof(descriptor)};
     auto gotDevice = co_await controlTransfer(*device, getDevice, descriptor);
     if (!gotDevice.ok || (gotDevice.transferred < sizeof(descriptor)) || (descriptor[1] != 1)) {
+      failure = "it did not give its device descriptor";
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1578,6 +1604,8 @@ private:
       auto evaluated = co_await command(
           {device->inputContext.physical, 0, trbType(kTrbEvaluateContext) | (device->slot << 24)});
       if (!evaluated.ok) {
+        failure =
+            "setting its packet size failed with completion code " + std::to_string(evaluated.code);
         co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
         co_return nullptr;
       }
@@ -1590,6 +1618,7 @@ private:
     auto total = static_cast<size_t>(header[2] | (uint16_t{header[3]} << 8));
     if (!gotHeader.ok || (gotHeader.transferred < sizeof(header)) || (total < sizeof(header)) ||
         (total > 4096)) {
+      failure = "it did not give its configuration descriptor";
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1601,6 +1630,7 @@ private:
     auto gotConfiguration =
         co_await controlTransfer(*device, getConfiguration, configuration.data());
     if (!gotConfiguration.ok || (gotConfiguration.transferred < total)) {
+      failure = "it did not give its whole configuration";
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1641,6 +1671,7 @@ private:
           endpoint.interval = configuration[at + 6];
           endpoint.dci = (endpoint.address & 0xf) * 2 + ((endpoint.address & 0x80) ? 1 : 0);
           if (!endpoint.dci || (endpoint.dci >= 32) || !endpoint.ring.create(pool_)) {
+            failure = "an endpoint is invalid, or the DMA pool is full";
             co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
             co_return nullptr;
           }
@@ -1667,6 +1698,7 @@ private:
         endpoint.bounce = pool_.allocate(kPageSize, 64, kBoundary);
         endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
         if (!endpoint.bounce.memory) {
+          failure = "the DMA pool is full";
           co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
           co_return nullptr;
         }
@@ -1679,6 +1711,8 @@ private:
     auto configured = co_await command(
         {device->inputContext.physical, 0, trbType(kTrbConfigureEndpoint) | (device->slot << 24)});
     if (!configured.ok) {
+      failure = "configuring its endpoints failed with completion code " +
+                std::to_string(configured.code);
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1686,6 +1720,7 @@ private:
     SetupPacket select{0x00, kRequestSetConfiguration, device->configuration, 0, 0};
     auto selected = co_await controlTransfer(*device, select, nullptr);
     if (!selected.ok) {
+      failure = "it refused its configuration";
       co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
       co_return nullptr;
     }
@@ -1775,9 +1810,10 @@ private:
         // every interval; hot plug handles later attempts.
         attempted[portNumber] = true;
 
-        auto device = co_await enumeratePort(portNumber);
+        std::string failure;
+        auto device = co_await enumeratePort(portNumber, failure);
         if (!device) {
-          base::logError("%s could not enumerate root port %u.", name_.c_str(), portNumber);
+          reportEnumerationFailure(portNumber, failure);
           continue;
         }
         (void)co_await acceptDevice(std::move(device));
@@ -1836,6 +1872,19 @@ private:
     co_return false;
   }
 
+  // A device that left while it was being enumerated is not an error: the scan finds the port
+  // empty next time, or the device on the connector's other port.
+  void reportEnumerationFailure(unsigned number, const std::string &failure) {
+    auto status = port(number);
+    if (status & kPortConnected) {
+      base::logError("%s could not enumerate root port %u (status %08x): %s.", name_.c_str(),
+                     number, status, failure.c_str());
+    } else {
+      base::logInfo("%s: the device on root port %u left while being enumerated (status %08x): %s.",
+                    name_.c_str(), number, status, failure.c_str());
+    }
+  }
+
   base::Task serviceRootChanges() {
     while (portChangePending_) {
       portChangePending_ = false;
@@ -1854,10 +1903,13 @@ private:
         if (existing || !(co_await debounceRootPort(portNumber))) {
           continue;
         }
-        auto device = co_await enumeratePort(portNumber);
-        if (!device || !(co_await acceptDevice(std::move(device)))) {
-          base::logError("%s could not enumerate hot-plugged root port %u (status %08x).",
-                         name_.c_str(), portNumber, port(portNumber));
+        std::string failure;
+        auto device = co_await enumeratePort(portNumber, failure);
+        if (!device) {
+          reportEnumerationFailure(portNumber, failure);
+        } else if (!(co_await acceptDevice(std::move(device)))) {
+          base::logError("%s could not publish the device on root port %u.", name_.c_str(),
+                         portNumber);
         }
       }
     }
