@@ -208,10 +208,9 @@ public:
   desktop::base::rpc::Handled read(ReadContext context) override {
     char buffer[kReadChunk];
     uint64_t start = 0;
-    size_t copied = 0;
-    auto error =
-        desktop::base::debugLogRead(desktop::base::systemHandle(), context.params().getPosition(),
-                                    buffer, sizeof(buffer), &start, &copied);
+    size_t copied = sizeof(buffer);
+    auto error = desktop::base::debugLogRead(
+        desktop::base::systemHandle(), context.params().getPosition(), buffer, &copied, &start);
     if (error != desktop::SystemCallError::kSuccess) {
       context.fail(error);
       co_return;

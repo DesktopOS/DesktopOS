@@ -111,8 +111,8 @@ SystemCall SystemCallError portCreate(PortHandle *port);
 SystemCall SystemCallError portSend(PortHandle port, const PortPacket *packet);
 
 // Waits for packets and removes them in arrival order. Requires kWait.
-// `count` is array capacity on entry and packets written on return. It must be
-// positive; values above the kernel's batch limit are clamped to that limit.
+// `count` is in and out (see systemcall.h); a capacity above the kernel's batch limit is taken as
+// the limit.
 //
 // Waits until `deadline` (see time.h): kTimedOut once it passes with nothing queued, and at once
 // for a deadline already passed. If the destination cannot be written, no packets are removed.

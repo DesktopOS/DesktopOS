@@ -650,13 +650,12 @@ int Sysdeps<Sysconf>::operator()(int number, long *result) {
   switch (number) {
   case _SC_NPROCESSORS_CONF:
   case _SC_NPROCESSORS_ONLN: {
-    // The full array, because `reported` is capped at `count`: asking about one processor would
-    // report one.
+    // The full array, because the count written is capped at the capacity: asking about one
+    // processor would report one.
     desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
     uint64_t upMicroseconds = 0;
-    size_t reported = 0;
-    auto queried = desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
-                                                      &upMicroseconds, &reported);
+    size_t reported = desktop::kMaxProcessorInfoCount;
+    auto queried = desktop::base::systemProcessorInfo(processors, &reported, &upMicroseconds);
     if (failed(queried)) {
       return errorOf(queried);
     }

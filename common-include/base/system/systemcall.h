@@ -17,6 +17,15 @@
 //
 // The dispatcher translates exceptions into error codes; exceptions never cross the syscall
 // boundary. Call numbers follow declaration order and are not stable across kernel builds.
+//
+// A call that fills an array takes its size through an in/out count: the capacity on entry, the
+// number of elements written on return. Two kinds differ in what a short array means:
+// - A result that is only useful whole (channelRead's message, systemCommandLine's string) is not
+//   written at all into an array too small for it. The call returns kBufferTooSmall with the count
+//   set to the size needed, so a capacity of zero asks only for that.
+// - A list or a stream (portWait, processList, threadList, systemProcessorInfo, systemRegionInfo,
+//   debugLogRead) is written as far as it fits, and the caller asks again for the rest. A capacity
+//   above the call's batch limit is taken as the limit.
 
 // Marks a declaration as a system call. Expands to nothing (the compiler sees an ordinary
 // declaration); tools/syscalls.py reads it.

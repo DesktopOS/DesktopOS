@@ -97,6 +97,11 @@ inline uint64_t microsecondsFor(uint64_t deadline) {
   return (deadline / 1000) + ((deadline % 1000) != 0);
 }
 
+// Reads the capacity a list call was given through its in/out count (see systemcall.h): kFault if
+// the count cannot be read and written, kInvalid for zero, and a capacity above `limit` taken as
+// `limit`.
+SystemCallError readCapacity(AddressSpace &space, size_t *count, size_t limit, size_t &capacity);
+
 // Touches every page of an output parameter before the syscall has side effects,
 // resolving demand faults as needed. Call before taking handler locks.
 // The mapping may change afterward; AddressSpace::copyIn must still validate the copy.

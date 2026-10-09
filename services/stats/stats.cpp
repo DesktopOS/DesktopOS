@@ -49,8 +49,8 @@ struct Processors {
 };
 
 bool readProcessors(Processors &into) {
-  auto error = base::systemProcessorInfo(into.entries, desktop::kMaxProcessorInfoCount,
-                                         &into.upMicroseconds, &into.count);
+  into.count = desktop::kMaxProcessorInfoCount;
+  auto error = base::systemProcessorInfo(into.entries, &into.count, &into.upMicroseconds);
   if (error != SystemCallError::kSuccess) {
     base::logError("Reading the processors failed with %ld.", static_cast<long>(error));
     return false;
@@ -209,10 +209,9 @@ public:
 
   base::rpc::Handled processes(ProcessesContext context) override {
     desktop::ProcessListEntry entries[desktop::kMaxProcessListBatch];
-    size_t reported = 0;
+    size_t reported = desktop::kMaxProcessListBatch;
 
-    auto error = base::processList(context.params().getCursor(), entries,
-                                   desktop::kMaxProcessListBatch, &reported);
+    auto error = base::processList(context.params().getCursor(), entries, &reported);
     if (error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
@@ -286,10 +285,9 @@ public:
     auto id = context.params().getProcess();
 
     desktop::ThreadListEntry entries[desktop::kMaxProcessListBatch];
-    size_t reported = 0;
+    size_t reported = desktop::kMaxProcessListBatch;
 
-    auto error = base::threadList(id, context.params().getCursor(), entries,
-                                  desktop::kMaxProcessListBatch, &reported);
+    auto error = base::threadList(id, context.params().getCursor(), entries, &reported);
     if (error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
@@ -395,9 +393,8 @@ public:
 
   base::rpc::Handled allocator(AllocatorContext context) override {
     desktop::SystemRegionInfo regions[desktop::kMaxRegionInfoCount];
-    size_t count = 0;
-    if (auto error = base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount, &count);
-        error != SystemCallError::kSuccess) {
+    size_t count = desktop::kMaxRegionInfoCount;
+    if (auto error = base::systemRegionInfo(regions, &count); error != SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
     }

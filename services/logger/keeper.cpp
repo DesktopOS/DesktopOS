@@ -158,9 +158,9 @@ void Keeper::drain() {
 
   for (;;) {
     uint64_t start = 0;
-    size_t copied = 0;
-    auto error = base::debugLogRead(base::systemHandle(), position_, buffer.data(), buffer.size(),
-                                    &start, &copied);
+    size_t copied = buffer.size();
+    auto error =
+        base::debugLogRead(base::systemHandle(), position_, buffer.data(), &copied, &start);
     if (error != SystemCallError::kSuccess) {
       // The manifest grants the right, so this means a broken install. Said once.
       note(base::LogLevel::kError,

@@ -106,8 +106,9 @@ kernel_cpp_sources = boot_archive_source + device_table_source + lz4_source + fi
   # The system call handlers, one source per interface header in
   # common-include/base/system. They are here rather than with the subsystem
   # each one reaches into because what they have in common -- a user mode
-  # caller, pointers that have to be checked before they are touched, a negated
-  # errno for a result -- matters more than what they call.
+  # caller, pointers that have to be checked before they are touched, an errno
+  # for a result -- matters more than what they call.
+  'syscall/arguments.cpp',
   'syscall/channel.cpp',
   'syscall/event.cpp',
   'syscall/debug.cpp',

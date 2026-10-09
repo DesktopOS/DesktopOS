@@ -272,50 +272,52 @@ SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint6
   return SystemCallError::kSuccess;
 }
 
-SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, size_t count,
-                            size_t *reported) {
-  if (!count || (count > desktop::kMaxProcessListBatch)) {
-    return SystemCallError::kInvalid;
+SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, size_t *count) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxProcessListBatch, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
   }
 
-  auto &space = currentProcess()->addressSpace();
-
-  // Validate both before the walk, and so before any lock: isWritable takes a lock and may fault in
-  // a page, neither of which is allowed while holding the live list. A caller whose buffer is too
+  // Validated before the walk, and so before any lock: isWritable takes a lock and may fault in a
+  // page, neither of which is allowed while holding the live list. A caller whose buffer is too
   // short is refused here with nothing written.
-  if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
+  if (!isWritable(space, entries, capacity * sizeof(*entries))) {
     return SystemCallError::kFault;
   }
 
   // Staged on the kernel stack and copied out afterwards, so the copy does not happen under the
   // live list lock. kMaxProcessListBatch keeps this within the thread's four-page kernel stack.
   desktop::ProcessListEntry staged[desktop::kMaxProcessListBatch];
-  auto written = Process::list(after, staged, count);
+  auto written = Process::list(after, staged, capacity);
 
   space.copyIn(entries, staged, written * sizeof(*staged));
-  space.copyIn(reported, &written, sizeof(written));
+  space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }
 
 SystemCallError threadList(uint64_t process, uint64_t after, desktop::ThreadListEntry *entries,
-                           size_t count, size_t *reported) {
-  if (!count || (count > desktop::kMaxProcessListBatch)) {
-    return SystemCallError::kInvalid;
+                           size_t *count) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxProcessListBatch, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
   }
 
-  auto &space = currentProcess()->addressSpace();
-  if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
+  if (!isWritable(space, entries, capacity * sizeof(*entries))) {
     return SystemCallError::kFault;
   }
 
   desktop::ThreadListEntry staged[desktop::kMaxProcessListBatch];
   size_t written = 0;
-  if (!Process::listThreads(process, after, staged, count, written)) {
+  if (!Process::listThreads(process, after, staged, capacity, written)) {
     return SystemCallError::kNotFound;
   }
 
   space.copyIn(entries, staged, written * sizeof(*staged));
-  space.copyIn(reported, &written, sizeof(written));
+  space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

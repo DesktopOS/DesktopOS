@@ -86,23 +86,12 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  if (!isWritable(space, count)) {
-    return SystemCallError::kFault;
-  }
-
-  // Copied out of user memory, as portSend copies its packet, so the length cannot change after it
-  // is checked.
-  size_t requested = 0;
-  if (!space.copyOut(&requested, count, sizeof(requested))) {
-    return SystemCallError::kFault;
-  }
-
   // A zero-length array could never receive anything, so it is refused rather than waited on.
-  if (!requested) {
-    return SystemCallError::kInvalid;
+  size_t requested = 0;
+  if (auto error = readCapacity(space, count, Port::kMaxBatch, requested);
+      error != SystemCallError::kSuccess) {
+    return error;
   }
-
-  requested = std::min(requested, Port::kMaxBatch);
 
   // Validate the whole array before waiting, so a bad buffer is reported without dequeuing
   // anything, and any pages the reservation promised are produced now rather than after a possibly

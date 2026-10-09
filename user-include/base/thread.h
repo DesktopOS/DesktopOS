@@ -54,8 +54,8 @@ inline uint64_t threadSystemCalls() {
 
   // Listing starts at an ID, so asking for one entry from this thread's returns this thread.
   ThreadListEntry entry = {};
-  size_t reported = 0;
-  if ((threadList(process, thread, &entry, 1, &reported) != SystemCallError::kSuccess) ||
+  size_t reported = 1;
+  if ((threadList(process, thread, &entry, &reported) != SystemCallError::kSuccess) ||
       (reported != 1) || (entry.id != thread)) {
     return 0;
   }

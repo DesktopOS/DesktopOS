@@ -13,18 +13,19 @@
 namespace desktop::base {
 
 std::string commandLine() {
+  // Asked for its size first, then read: the line does not change after boot.
   size_t length = 0;
-  if (systemCommandLine(nullptr, 0, &length) != SystemCallError::kSuccess) {
+  if (systemCommandLine(nullptr, &length) != SystemCallError::kBufferTooSmall) {
     return {};
   }
 
-  std::string line(length + 1, '\0');
-  size_t reported = 0;
-  if (systemCommandLine(line.data(), line.size(), &reported) != SystemCallError::kSuccess) {
+  std::string line(length, '\0');
+  if (systemCommandLine(line.data(), &length) != SystemCallError::kSuccess) {
     return {};
   }
 
-  line.resize(std::min(length, reported));
+  // Without the terminator, which the length counts.
+  line.resize(length - 1);
   return line;
 }
 

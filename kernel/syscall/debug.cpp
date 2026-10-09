@@ -61,8 +61,8 @@ SystemCallError debugConsoleRelease() {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffer, size_t capacity,
-                             uint64_t *start, size_t *copied) {
+SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffer, size_t *length,
+                             uint64_t *start) {
   auto &caller = *currentProcess();
 
   SystemRights rights;
@@ -75,7 +75,9 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
   }
 
   auto &space = caller.addressSpace();
-  if (!isWritable(space, start) || !isWritable(space, copied) || !isUserRange(buffer, capacity)) {
+  size_t capacity = 0;
+  if (!isWritable(space, start) || !isWritable(space, length) ||
+      !space.copyOut(&capacity, length, sizeof(capacity)) || !isUserRange(buffer, capacity)) {
     return SystemCallError::kFault;
   }
 
@@ -113,7 +115,7 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
   }
 
   space.copyIn(start, &first, sizeof(first));
-  space.copyIn(copied, &count, sizeof(count));
+  space.copyIn(length, &count, sizeof(count));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

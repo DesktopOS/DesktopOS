@@ -449,44 +449,43 @@ static int useMemoryInfo() {
 static int useCommandLine() {
   int failures = 0;
 
-  // Length only, which is how a caller learns how much to request.
+  // A capacity of zero asks for the size, which counts the terminator.
   size_t length = 0;
-  if (auto error = desktop::base::systemCommandLine(nullptr, 0, &length);
+  if (auto error = desktop::base::systemCommandLine(nullptr, &length);
+      error != desktop::SystemCallError::kBufferTooSmall) {
+    debugf("systemCommandLine failed with %d.\n", static_cast<int>(error));
+    return 1;
+  }
+
+  std::string line(length, '\0');
+  size_t reported = length;
+  if (auto error = desktop::base::systemCommandLine(line.data(), &reported);
       error != desktop::SystemCallError::kSuccess) {
     debugf("systemCommandLine failed with %d.\n", static_cast<int>(error));
     return 1;
   }
 
-  std::string line(length + 1, '\0');
-  size_t reported = 0;
-  if (auto error = desktop::base::systemCommandLine(line.data(), line.size(), &reported);
-      error != desktop::SystemCallError::kSuccess) {
-    debugf("systemCommandLine failed with %d.\n", static_cast<int>(error));
-    return 1;
-  }
-
-  // The whole line, terminated, and the same length the previous call reported.
+  // The whole line, terminated, and the same size the previous call reported.
   failures += reported != length;
-  failures += strlen(line.c_str()) != length;
-  line.resize(length);
+  failures += strlen(line.c_str()) + 1 != length;
+  line.resize(length - 1);
 
   desktop::base::logInfo("The command line is \"%s\".", line.c_str());
 
-  // A buffer smaller than the line is filled and terminated rather than rejected, and the length
-  // still gives the full size, telling the caller it saw only part.
-  if (length) {
-    char narrow[2] = {'\x7f', '\x7f'};
-    failures += desktop::base::systemCommandLine(narrow, sizeof(narrow), &reported) !=
-                desktop::SystemCallError::kSuccess;
+  // A buffer one byte too small receives nothing, and the count still gives the size needed.
+  {
+    std::string narrow(length - 1, '\x7f');
+    reported = narrow.size();
+    failures += desktop::base::systemCommandLine(narrow.data(), &reported) !=
+                desktop::SystemCallError::kBufferTooSmall;
     failures += reported != length;
-    failures += narrow[0] != line[0];
-    failures += narrow[1] != '\0';
+    failures += narrow.find_first_not_of('\x7f') != std::string::npos;
   }
 
-  // The out pointer is checked for writability before anything is written through it, so a bad one
-  // is rejected rather than partially written.
+  // The count is checked for writability before anything is written through it, so a bad one is
+  // rejected rather than partially written.
   failures +=
-      desktop::base::systemCommandLine(nullptr, 0, nullptr) != desktop::SystemCallError::kFault;
+      desktop::base::systemCommandLine(nullptr, nullptr) != desktop::SystemCallError::kFault;
 
   return failures;
 }
@@ -501,9 +500,9 @@ static int useKeptLog() {
 
   char byte = 0;
   uint64_t start = 0;
-  size_t copied = 0;
-  failures += desktop::base::debugLogRead(desktop::base::systemHandle(), 0, &byte, 1, &start,
-                                          &copied) == desktop::SystemCallError::kSuccess;
+  size_t copied = 1;
+  failures += desktop::base::debugLogRead(desktop::base::systemHandle(), 0, &byte, &copied,
+                                          &start) == desktop::SystemCallError::kSuccess;
 
   // A line the log cannot already hold, and nothing to look for if this boot's level drops it.
   if (!desktop::base::logEnabled(desktop::base::LogLevel::kInfo)) {
@@ -1333,9 +1332,9 @@ static int processListCounters(uint64_t id, bool complain) {
 
   for (;;) {
     desktop::ProcessListEntry entries[kBatch];
-    size_t reported = 0;
+    size_t reported = kBatch;
 
-    if (desktop::base::processList(after, entries, kBatch, &reported) !=
+    if (desktop::base::processList(after, entries, &reported) !=
         desktop::SystemCallError::kSuccess) {
       return 1;
     }
@@ -1401,9 +1400,9 @@ static int useProcessList() {
   uint64_t after = 0;
   for (;;) {
     desktop::ProcessListEntry entries[kBatch];
-    size_t reported = 0;
+    size_t reported = kBatch;
 
-    if (auto error = desktop::base::processList(after, entries, kBatch, &reported);
+    if (auto error = desktop::base::processList(after, entries, &reported);
         error != desktop::SystemCallError::kSuccess) {
       debugf("processList failed with %d.\n", static_cast<int>(error));
       return 1;
@@ -1481,10 +1480,9 @@ static int useProcessList() {
   after = 0;
   for (;;) {
     desktop::ProcessListEntry one = {};
-    size_t reported = 0;
+    size_t reported = 1;
 
-    if (desktop::base::processList(after, &one, 1, &reported) !=
-        desktop::SystemCallError::kSuccess) {
+    if (desktop::base::processList(after, &one, &reported) != desktop::SystemCallError::kSuccess) {
       ++failures;
       break;
     }
@@ -1514,23 +1512,25 @@ static int useProcessList() {
     }
   }
 
-  // What the call rejects: a zero-sized batch and one past the limit are kInvalid, and a buffer the
-  // caller does not own is kFault, checked before walking, so a rejected call writes nothing.
-  desktop::ProcessListEntry scratch[kBatch];
-  size_t reported = 1;
+  // What the call rejects: a zero-sized batch is kInvalid, and a buffer or count the caller does
+  // not own is kFault, checked before walking, so a rejected call writes nothing. A batch past the
+  // limit is taken as the limit.
+  desktop::ProcessListEntry scratch[desktop::kMaxProcessListBatch + 1];
+  size_t reported = 0;
   failures +=
-      desktop::base::processList(0, scratch, 0, &reported) != desktop::SystemCallError::kInvalid;
-  failures += desktop::base::processList(0, scratch, kBatch + 1, &reported) !=
-              desktop::SystemCallError::kInvalid;
+      desktop::base::processList(0, scratch, &reported) != desktop::SystemCallError::kInvalid;
+  reported = desktop::kMaxProcessListBatch + 1;
   failures +=
-      desktop::base::processList(0, nullptr, 1, &reported) != desktop::SystemCallError::kFault;
-  failures +=
-      desktop::base::processList(0, scratch, 1, nullptr) != desktop::SystemCallError::kFault;
+      desktop::base::processList(0, scratch, &reported) != desktop::SystemCallError::kSuccess;
+  failures += reported > desktop::kMaxProcessListBatch;
+  reported = 1;
+  failures += desktop::base::processList(0, nullptr, &reported) != desktop::SystemCallError::kFault;
+  failures += desktop::base::processList(0, scratch, nullptr) != desktop::SystemCallError::kFault;
 
   // An identity past every process returns an empty result rather than failing, which is what a
   // caller resuming from the end of the list sees.
   reported = 1;
-  failures += desktop::base::processList(all.back().id + 1000, scratch, kBatch, &reported) !=
+  failures += desktop::base::processList(all.back().id + 1000, scratch, &reported) !=
               desktop::SystemCallError::kSuccess;
   failures += reported != 0;
 
@@ -1557,9 +1557,9 @@ static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures
 
   for (;;) {
     desktop::ProcessListEntry entries[kBatch];
-    size_t reported = 0;
+    size_t reported = kBatch;
 
-    if (auto error = desktop::base::processList(after, entries, kBatch, &reported);
+    if (auto error = desktop::base::processList(after, entries, &reported);
         error != desktop::SystemCallError::kSuccess) {
       desktop::base::logError("useProcessorTime: listing processes failed with %ld.",
                               static_cast<long>(error));
@@ -1588,9 +1588,8 @@ static uint64_t chargedMicroseconds(uint64_t id, uint64_t &uptime, int &failures
   }
 
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
-  size_t count = 0;
-  if (auto error = desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
-                                                      &uptime, &count);
+  size_t count = desktop::kMaxProcessorInfoCount;
+  if (auto error = desktop::base::systemProcessorInfo(processors, &count, &uptime);
       error != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("useProcessorTime: reading the processors failed with %ld.",
                             static_cast<long>(error));
@@ -1625,10 +1624,9 @@ static int useProcessorTime() {
 
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
   uint64_t uptime = 0;
-  size_t count = 0;
+  size_t count = desktop::kMaxProcessorInfoCount;
 
-  if (auto error = desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
-                                                      &uptime, &count);
+  if (auto error = desktop::base::systemProcessorInfo(processors, &count, &uptime);
       error != desktop::SystemCallError::kSuccess) {
     debugf("systemProcessorInfo failed with %d.\n", static_cast<int>(error));
     return 1;
@@ -1653,8 +1651,8 @@ static int useProcessorTime() {
   // Time advances, and no counter goes backward.
   desktop::SystemProcessorInfo again[desktop::kMaxProcessorInfoCount];
   uint64_t later = 0;
-  size_t againCount = 0;
-  desktop::base::systemProcessorInfo(again, desktop::kMaxProcessorInfoCount, &later, &againCount);
+  size_t againCount = desktop::kMaxProcessorInfoCount;
+  desktop::base::systemProcessorInfo(again, &againCount, &later);
 
   check(later > uptime, "the uptime did not move between two calls", later, uptime);
   check(againCount == count, "the processor count changed between two calls", againCount, count);
@@ -1710,19 +1708,23 @@ static int useProcessorTime() {
         static_cast<unsigned long long>(wall), count);
   }
 
-  // What the call rejects.
-  size_t reported = 1;
-  check(desktop::base::systemProcessorInfo(processors, 0, &uptime, &reported) ==
+  // What the call rejects, and a capacity past the limit taken as the limit.
+  size_t reported = 0;
+  check(desktop::base::systemProcessorInfo(processors, &reported, &uptime) ==
             desktop::SystemCallError::kInvalid,
         "asking about no processors was not refused", 0, 0);
-  check(desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount + 1, &uptime,
-                                           &reported) == desktop::SystemCallError::kInvalid,
-        "asking about more processors than the limit was not refused",
-        desktop::kMaxProcessorInfoCount + 1, desktop::kMaxProcessorInfoCount);
-  check(desktop::base::systemProcessorInfo(nullptr, 1, &uptime, &reported) ==
+  desktop::SystemProcessorInfo extra[desktop::kMaxProcessorInfoCount + 1];
+  reported = desktop::kMaxProcessorInfoCount + 1;
+  check((desktop::base::systemProcessorInfo(extra, &reported, &uptime) ==
+         desktop::SystemCallError::kSuccess) &&
+            (reported <= desktop::kMaxProcessorInfoCount),
+        "asking about more processors than the limit was not clamped",
+        desktop::kMaxProcessorInfoCount + 1, reported);
+  reported = 1;
+  check(desktop::base::systemProcessorInfo(nullptr, &reported, &uptime) ==
             desktop::SystemCallError::kFault,
         "a null entry buffer was not refused", 0, 0);
-  check(desktop::base::systemProcessorInfo(processors, 1, nullptr, &reported) ==
+  check(desktop::base::systemProcessorInfo(processors, &reported, nullptr) ==
             desktop::SystemCallError::kFault,
         "a null uptime was not refused", 0, 0);
 
@@ -1738,9 +1740,9 @@ static int useAllocatorInfo() {
   int failures = 0;
 
   desktop::SystemRegionInfo regions[desktop::kMaxRegionInfoCount];
-  size_t count = 0;
+  size_t count = desktop::kMaxRegionInfoCount;
 
-  if (auto error = desktop::base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount, &count);
+  if (auto error = desktop::base::systemRegionInfo(regions, &count);
       error != desktop::SystemCallError::kSuccess) {
     debugf("systemRegionInfo failed with %d.\n", static_cast<int>(error));
     return 1;
@@ -1824,14 +1826,18 @@ static int useAllocatorInfo() {
                             static_cast<unsigned long long>(parked));
   }
 
-  // What the calls reject.
-  size_t reported = 1;
+  // What the calls reject, and a capacity past the limit taken as the limit.
+  size_t reported = 0;
   failures +=
-      desktop::base::systemRegionInfo(regions, 0, &reported) != desktop::SystemCallError::kInvalid;
-  failures += desktop::base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount + 1,
-                                              &reported) != desktop::SystemCallError::kInvalid;
+      desktop::base::systemRegionInfo(regions, &reported) != desktop::SystemCallError::kInvalid;
+  desktop::SystemRegionInfo extra[desktop::kMaxRegionInfoCount + 1];
+  reported = desktop::kMaxRegionInfoCount + 1;
   failures +=
-      desktop::base::systemRegionInfo(nullptr, 1, &reported) != desktop::SystemCallError::kFault;
+      desktop::base::systemRegionInfo(extra, &reported) != desktop::SystemCallError::kSuccess;
+  failures += reported > desktop::kMaxRegionInfoCount;
+  reported = 1;
+  failures +=
+      desktop::base::systemRegionInfo(nullptr, &reported) != desktop::SystemCallError::kFault;
   failures += desktop::base::systemPoolInfo(nullptr) != desktop::SystemCallError::kFault;
 
   return failures;
@@ -7227,10 +7233,9 @@ static int usePython() {
   // and a constant would fail on a machine started with fewer.
   desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount];
   uint64_t processorUptime = 0;
-  size_t processorCount = 0;
-  if (desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount,
-                                         &processorUptime,
-                                         &processorCount) != desktop::SystemCallError::kSuccess) {
+  size_t processorCount = desktop::kMaxProcessorInfoCount;
+  if (desktop::base::systemProcessorInfo(processors, &processorCount, &processorUptime) !=
+      desktop::SystemCallError::kSuccess) {
     desktop::base::logError("The kernel did not say how many processors there are.");
     ++failures;
   }
@@ -13950,9 +13955,8 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
 
   desktop::SystemProcessorInfo directProcessors[desktop::kMaxProcessorInfoCount];
   uint64_t upMicroseconds = 0;
-  size_t processorCount = 0;
-  desktop::base::systemProcessorInfo(directProcessors, desktop::kMaxProcessorInfoCount,
-                                     &upMicroseconds, &processorCount);
+  size_t processorCount = desktop::kMaxProcessorInfoCount;
+  desktop::base::systemProcessorInfo(directProcessors, &processorCount, &upMicroseconds);
 
   auto listedProcessors = processors.results().getProcessors();
   failures += listedProcessors.size() != processorCount;
@@ -14025,9 +14029,8 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   auto matched = 0;
   for (;;) {
     desktop::ProcessListEntry entries[desktop::kMaxProcessListBatch];
-    size_t got = 0;
-    if (desktop::base::processList(after, entries, desktop::kMaxProcessListBatch, &got) !=
-        desktop::SystemCallError::kSuccess) {
+    size_t got = desktop::kMaxProcessListBatch;
+    if (desktop::base::processList(after, entries, &got) != desktop::SystemCallError::kSuccess) {
       ++failures;
       break;
     }

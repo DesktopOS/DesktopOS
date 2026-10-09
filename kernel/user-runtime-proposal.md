@@ -196,7 +196,7 @@ ones, so returning IDs at creation only saves the creator a second call.
 An optional boot-information extent can publish the command-line string and
 length. systemCommandLine is unprivileged and the kernel retains a fixed 512-byte
 buffer; see [its contract](../library/commandline.md#kernel-interface). Preserve
-length, truncation and termination behavior in a library copy helper. This is
+the size query and termination behavior in a library copy helper. This is
 a complete syscall-removal candidate, but a cold startup read has lower priority
 than clocks and self-identity.
 

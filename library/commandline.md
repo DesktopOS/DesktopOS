@@ -77,10 +77,12 @@ uses the image's arguments, `update --image` copies the image's arguments, and
 a fixed 512-byte buffer before its source memory becomes unavailable. Longer
 strings are truncated. The kernel stores the text without parsing the options.
 
-`systemCommandLine(buffer, capacity, length)` is unprivileged. It reports the full
-stored length and copies a NUL-terminated string when capacity is nonzero. Callers
-can query the length with zero capacity and need not depend on the kernel's limit.
-See [system.h](../common-include/base/system/system.h) for the declaration.
+`systemCommandLine(buffer, length)` is unprivileged. `length` is the buffer's
+capacity on entry; the whole NUL-terminated line is copied when it fits, and
+otherwise nothing is and the call returns `kBufferTooSmall` with `length` set to the
+size needed, terminator included. Callers can query the size with zero capacity and
+need not depend on the kernel's limit. See
+[system.h](../common-include/base/system/system.h) for the declaration.
 
 [trace.md](trace.md) lists trace categories. [output.md](../services/output.md)
 describes Logger configuration and the debug-port fallback.

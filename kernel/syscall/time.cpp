@@ -40,21 +40,6 @@ SystemCallError clockGet(Clock clock, uint64_t *nanoseconds) {
   return SystemCallError::kSuccess;
 }
 
-int64_t timeoutFor(uint64_t deadline) {
-  if (deadline == kDeadlineNever) {
-    return -1;
-  }
-
-  auto due = microsecondsFor(deadline);
-  auto now = getMonotonicTicks();
-  if (due <= now) {
-    return 0;
-  }
-
-  // At most 2^64 / 1000 microseconds, which an int64_t holds.
-  return static_cast<int64_t>(due - now);
-}
-
 SystemCallError clockSet(SystemHandle system, uint64_t nanoseconds) {
   SystemRights rights;
   if (!currentProcess()->handles().lookup<System>(slotOf(system), rights)) {

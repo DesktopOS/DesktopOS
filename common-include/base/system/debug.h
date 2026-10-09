@@ -30,14 +30,15 @@ SystemCall SystemCallError debugConsoleRelease();
 // Copies text the kernel kept of what was written to the debug port, starting at byte `position`
 // of everything written since boot. The kernel keeps the most recent 1 MB.
 //
-// `start` receives the position of the first byte copied, which is later than `position` when the
-// bytes between were overwritten, and `copied` how many were copied: fewer than `capacity` only
-// when the copy reached the newest byte. A caller continues from `start + copied`. Carriage returns
-// the port adds before newlines are not kept.
+// `length` is in and out (see systemcall.h): on return, how many bytes were copied, fewer than the
+// capacity only when the copy reached the newest byte. A capacity of zero copies nothing but still
+// reports `start`. `start` receives the position of the first byte copied, which is later than
+// `position` when the bytes between were overwritten. A caller continues from `start + length`.
+// Carriage returns the port adds before newlines are not kept.
 //
 // Requires kReadLog on system, since the text holds every program's log lines.
 SystemCall SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffer,
-                                        size_t capacity, uint64_t *start, size_t *copied);
+                                        size_t *length, uint64_t *start);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

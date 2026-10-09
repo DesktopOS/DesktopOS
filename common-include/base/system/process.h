@@ -203,14 +203,14 @@ SystemCall SystemCallError processSetPageLimit(ProcessHandle process, uint64_t p
 // Lists processes in ascending identity order, including kernel identity zero. Unprivileged;
 // returned identities do not grant handles or control over processes.
 //
-// `after` is inclusive: start at zero, then continue at one past the last returned identity.
-// `reported` receives the entry count; fewer than requested marks the end. `count` must not
-// exceed kMaxProcessListBatch, which bounds kernel-stack staging under the live-list lock.
+// `count` is in and out (see systemcall.h), at most kMaxProcessListBatch, which bounds kernel-stack
+// staging under the live-list lock; zero is kInvalid. `after` is inclusive: start at zero, then
+// continue at one past the last returned identity. Fewer entries than the capacity marks the end.
 //
 // This is not an atomic snapshot. A process alive throughout the walk appears exactly once;
 // processes that start or exit during it may be absent.
 SystemCall SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries,
-                                       size_t count, size_t *reported);
+                                       size_t *count);
 
 // Lists one process's threads, oldest first, starting at ID `after`.
 //
@@ -219,8 +219,7 @@ SystemCall SystemCallError processList(uint64_t after, desktop::ProcessListEntry
 //
 // Unprivileged, like processList: thread IDs cannot be turned into handles either.
 SystemCall SystemCallError threadList(uint64_t process, uint64_t after,
-                                      desktop::ThreadListEntry *entries, size_t count,
-                                      size_t *reported);
+                                      desktop::ThreadListEntry *entries, size_t *count);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

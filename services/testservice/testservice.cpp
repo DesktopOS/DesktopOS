@@ -198,9 +198,9 @@ private:
   static uint64_t deepEntries() {
     desktop::SystemProcessorInfo processors[desktop::kMaxProcessorInfoCount] = {};
     uint64_t up = 0;
-    size_t reported = 0;
-    if ((desktop::base::systemProcessorInfo(processors, desktop::kMaxProcessorInfoCount, &up,
-                                            &reported) != desktop::SystemCallError::kSuccess) ||
+    size_t reported = desktop::kMaxProcessorInfoCount;
+    if ((desktop::base::systemProcessorInfo(processors, &reported, &up) !=
+         desktop::SystemCallError::kSuccess) ||
         !reported) {
       return 0;
     }

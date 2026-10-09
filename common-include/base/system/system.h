@@ -185,21 +185,21 @@ SystemCall SystemCallError systemPressureObject(desktop::PressureHandle *pressur
 
 // Reports each processor's time since boot, and the uptime.
 //
-// `reported` receives the number of entries written, which is the processor count if `count` was
-// large enough; a smaller `count` is not an error. The uptime is returned alongside because callers
-// compute ratios against it and reading it separately would take it at a different moment. It is
-// read after the counters and is never earlier than any of them, so subtractions cannot underflow.
+// `count` is in and out (see systemcall.h), at most kMaxProcessorInfoCount; on return it is the
+// processor count if the capacity was large enough. The uptime is returned alongside because
+// callers compute ratios against it and reading it separately would take it at a different moment.
+// It is read after the counters and is never earlier than any of them, so subtractions cannot
+// underflow.
 //
 // Unprivileged, like systemMemoryInfo.
-SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t count,
-                                               uint64_t *upMicroseconds, size_t *reported);
+SystemCall SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t *count,
+                                               uint64_t *upMicroseconds);
 
-// Reports each region of physical memory and its free blocks. `reported` receives the number
-// written; a smaller `count` than the machine has is not an error.
+// Reports each region of physical memory and its free blocks. `count` is in and out (see
+// systemcall.h), at most kMaxRegionInfoCount.
 //
 // Unprivileged, like systemMemoryInfo.
-SystemCall SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t count,
-                                            size_t *reported);
+SystemCall SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t *count);
 
 // Reports the kernel's pool; there is only one.
 SystemCall SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info);
@@ -207,12 +207,12 @@ SystemCall SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info);
 // Returns the boot command line, which lets whoever boots the machine choose logging and tracing
 // without rebuilding. See library/commandline.md for the words it accepts.
 //
-// `buffer` receives as much as `capacity` allows, always terminated. `length` receives the full
-// length without the terminator, so a caller with too small a buffer can retry; a `capacity` of
-// zero only queries the length, and `buffer` may be null.
+// `length` is in and out (see systemcall.h), counting bytes with the terminator. A buffer too
+// small for the whole line receives nothing, and `length` is set to the size it needs; a capacity
+// of zero only asks for that, and `buffer` may then be null.
 //
 // Unprivileged: the boot configuration is not secret from programs on the machine.
-SystemCall SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length);
+SystemCall SystemCallError systemCommandLine(char *buffer, size_t *length);
 
 // Makes the kernel behave as if `pages` fewer pages were free, returning the previous value through
 // `previous`. Zero turns it off.

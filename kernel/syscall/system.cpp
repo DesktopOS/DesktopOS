@@ -46,15 +46,17 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t count,
-                                    uint64_t *upMicroseconds, size_t *reported) {
-  if (!count || (count > desktop::kMaxProcessorInfoCount)) {
-    return SystemCallError::kInvalid;
+SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_t *count,
+                                    uint64_t *upMicroseconds) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxProcessorInfoCount, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
   }
 
-  auto &space = currentProcess()->addressSpace();
-  if (!isWritable(space, upMicroseconds) || !isWritable(space, reported) ||
-      !isWritable(space, entries, count * sizeof(*entries))) {
+  if (!isWritable(space, upMicroseconds) ||
+      !isWritable(space, entries, capacity * sizeof(*entries))) {
     return SystemCallError::kFault;
   }
 
@@ -68,7 +70,7 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
   };
   Staged staged[desktop::kMaxProcessorInfoCount];
   size_t written = 0;
-  for (unsigned number = 0; (number < processorCount()) && (written < count); ++number) {
+  for (unsigned number = 0; (number < processorCount()) && (written < capacity); ++number) {
     auto *block = pcb(number);
     if (!block) {
       continue;
@@ -120,18 +122,19 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
   }
 
   space.copyIn(upMicroseconds, &now, sizeof(now));
-  space.copyIn(reported, &written, sizeof(written));
+  space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }
 
-SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t count,
-                                 size_t *reported) {
-  if (!count || (count > desktop::kMaxRegionInfoCount)) {
-    return SystemCallError::kInvalid;
+SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t *count) {
+  auto &space = currentProcess()->addressSpace();
+  size_t capacity = 0;
+  if (auto error = readCapacity(space, count, desktop::kMaxRegionInfoCount, capacity);
+      error != SystemCallError::kSuccess) {
+    return error;
   }
 
-  auto &space = currentProcess()->addressSpace();
-  if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
+  if (!isWritable(space, entries, capacity * sizeof(*entries))) {
     return SystemCallError::kFault;
   }
 
@@ -139,10 +142,10 @@ SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t coun
   // written once during boot), but copying out entry by entry through a user pointer would be
   // wasteful.
   desktop::SystemRegionInfo staged[desktop::kMaxRegionInfoCount];
-  auto written = regionInfo(staged, count);
+  auto written = regionInfo(staged, capacity);
 
   space.copyIn(entries, staged, written * sizeof(*staged));
-  space.copyIn(reported, &written, sizeof(written));
+  space.copyIn(count, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }
 
@@ -159,25 +162,25 @@ SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length) {
+SystemCallError systemCommandLine(char *buffer, size_t *length) {
   auto &space = currentProcess()->addressSpace();
-  if (!isWritable(space, length) || (capacity && !isWritable(space, buffer, capacity))) {
+  size_t capacity = 0;
+  if (!isWritable(space, length) || !space.copyOut(&capacity, length, sizeof(capacity))) {
     return SystemCallError::kFault;
   }
 
   auto line = commandLine();
-  size_t size = strlen(line);
-
-  // The terminator is written separately because truncation is measured against the caller's
-  // buffer: a short buffer gets a shorter, still terminated string, and `length` tells the caller
-  // it was truncated.
-  if (capacity) {
-    size_t written = (size < (capacity - 1)) ? size : (capacity - 1);
-    char terminator = '\0';
-    space.copyIn(buffer, line, written);
-    space.copyIn(buffer + written, &terminator, sizeof(terminator));
+  size_t size = strlen(line) + 1;
+  if (capacity < size) {
+    space.copyIn(length, &size, sizeof(size));
+    return SystemCallError::kBufferTooSmall;
   }
 
+  if (!isWritable(space, buffer, size)) {
+    return SystemCallError::kFault;
+  }
+
+  space.copyIn(buffer, line, size);
   space.copyIn(length, &size, sizeof(size));
   return SystemCallError::kSuccess;
 }
