@@ -118,6 +118,17 @@ SystemCall SystemCallError pagesetResize(PagesetHandle pageset, size_t size);
 // Fixed pagesets return kInvalid too.
 SystemCall SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size);
 
+// Makes `payer` pay for the pageset's memory from now on, in place of the calling process: its
+// pages, wherever they are mapped, count in the payer's pagesetPages and against its page limit.
+// For a service holding memory on a client's behalf, such as a window buffer or a new process's
+// data. See "Pageset charges" in kernel/memory/memory.md.
+//
+// Only the process paying for the pageset may pass it on (kAccessDenied otherwise), and only to a
+// process whose handle carries kCharge (kAccessDenied). kInvalid for a pageset that is not charged
+// to anyone because it holds no allocated memory: physical and pager-backed pagesets. kPeerClosed
+// for a payer that has exited. Needs no right on the pageset, since paying for it is the authority.
+SystemCall SystemCallError pagesetCharge(PagesetHandle pageset, ProcessHandle payer);
+
 // Marks anonymous pages volatile, allowing the kernel to reclaim reconstructible contents.
 // Dropped pages read as zeroes on subsequent access. When restoring nonvolatile state,
 // retained is true only if no pages were dropped; otherwise rebuild the cached contents.

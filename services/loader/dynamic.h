@@ -132,13 +132,14 @@ bool extendGraph(const Source &libraries, const std::string &name, bool global,
 // segments, so the child needs no interpreter for startup binding.
 // reservations retains allocated VMARs for the caller; entryPoint receives the biased entry.
 // On exception, the caller releases reservations already accumulated.
-void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
-               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint);
+void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
+               uintptr_t &entryPoint);
 
 // Places loaded-object metadata in a separate reservation and returns ownership.
 // The initial stack points to it; runtime startup and later thread creation use
 // its object locations, constructors and TLS layout. Retain it for the process lifetime.
-desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
+desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                                  const std::vector<Object> &objects, uintptr_t &address);
 
 // Places and relocates the objects from `added` onward into a running process.
@@ -150,6 +151,7 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
 // `reservations` gets the object reservations and any descriptor-argument reservation, which the
 // caller keeps as long as the process may reach the objects. Nothing is appended if loading throws:
 // what was placed is released, the added objects are unusable, and the caller drops them.
-void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &objects, size_t added,
+void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+               std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations);
 } // namespace desktop::loader

@@ -95,8 +95,12 @@ struct Bootstrap {
 // Maps an image into the target address space. Read-only segments share its pageset;
 // writable segments use copy-on-write. Retain the returned reservation while the
 // process needs these mappings. Failure releases the partially populated reservation.
-desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
-                               Layout &layout);
+//
+// `payer` is the new process, which pays for the pagesets made for it here (see pagesetCharge);
+// its handle needs kCharge. The same holds for every function below and in dynamic.h that takes
+// one.
+desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+                               const Located &image, Layout &layout);
 
 // Builds a process's initial stack from an already validated executable payload
 // and returns the reservation holding it; `stackTop` receives the initial stack
@@ -108,8 +112,8 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
 //
 // The addresses are the new process's; the bytes are written through a local mapping of the same
 // pages, since there is no way to write into another address space directly.
-desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Payload &payload,
-                               const Layout &layout, const char *name,
+desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+                               const Payload &payload, const Layout &layout, const char *name,
                                const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop);

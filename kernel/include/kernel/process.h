@@ -11,6 +11,7 @@
 #include <base/system/handle.h>
 #include <base/system/process.h>
 #include <boost/intrusive/list.hpp>
+#include <kernel/account.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/semaphore.h>
@@ -127,6 +128,11 @@ public:
   // (the one boot built). Throws after teardown has released it, which is only reachable through a
   // handle to an exited process.
   AddressSpace &addressSpace() const;
+
+  // What the process pays for pagesets with, or null once teardown has released its address space
+  // (the account is closed by then anyway). Safe on a process exiting concurrently, unlike
+  // addressSpace().
+  MemoryAccountRef account();
 
   // Ends the process with the given exit code: every thread is asked to terminate, and the last to
   // reach the reaper runs teardown. The first call sets the code; later calls do nothing, so a

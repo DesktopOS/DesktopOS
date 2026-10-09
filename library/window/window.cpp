@@ -132,6 +132,11 @@ base::Async<bool> Window::open(const char *title, Role role) {
     request.setTitle(title);
     request.setRole(roleOf(role));
 
+    // This program pays for its own buffers. The handle lets the compositor make it do so and
+    // nothing else; kTransfer is only what sending it takes.
+    request.handles.payer = base::ProcessRef(kCurrentProcess)
+                                .duplicate(ProcessRights::kCharge | ProcessRights::kTransfer);
+
     auto made = co_await request.send();
     if (made.ok()) {
       window = made.handles.window.take();

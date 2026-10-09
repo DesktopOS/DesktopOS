@@ -668,21 +668,25 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
       throw desktop::InvalidFormatException();
     }
 
-    phase("Loading the object graph",
-          [&] { loader::loadGraph(launched.space, objects, launched.image, layout.entryPoint); });
+    phase("Loading the object graph", [&] {
+      loader::loadGraph(launched.space, launched.process.handle(), objects, launched.image,
+                        layout.entryPoint);
+    });
 
     launched.image.push_back(phase("Placing the module table", [&] {
-      return loader::placeModules(launched.space, objects, bootstrap.modules);
+      return loader::placeModules(launched.space, launched.process.handle(), objects,
+                                  bootstrap.modules);
     }));
   } else {
-    launched.image.push_back(phase(
-        "Placing the image", [&] { return loader::placeImage(launched.space, image, layout); }));
+    launched.image.push_back(phase("Placing the image", [&] {
+      return loader::placeImage(launched.space, launched.process.handle(), image, layout);
+    }));
   }
 
   uintptr_t stackTop = 0;
   launched.stack = phase("Building the initial stack", [&] {
-    return loader::buildStack(launched.space, payload, layout, name, arguments, environment,
-                              bootstrap, stackTop);
+    return loader::buildStack(launched.space, launched.process.handle(), payload, layout, name,
+                              arguments, environment, bootstrap, stackTop);
   });
 
   desktop::base::logDebug(
@@ -1628,7 +1632,8 @@ public:
     }
 
     try {
-      loader::loadAdded(launched.space, launched.objects, added, launched.image);
+      loader::loadAdded(launched.space, launched.process.handle(), launched.objects, added,
+                        launched.image);
     } catch (const std::exception &thrown) {
       launched.objects.resize(before);
       desktop::base::logWarning("%s asked for %s, which failed to load: %s.", session->name.c_str(),

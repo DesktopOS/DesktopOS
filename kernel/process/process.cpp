@@ -324,6 +324,11 @@ AddressSpace &Process::addressSpace() const {
   return *addressSpace_;
 }
 
+MemoryAccountRef Process::account() {
+  Spinlock::Region lock(lock_);
+  return addressSpace_ ? MemoryAccountRef(addressSpace_->account()) : nullptr;
+}
+
 void Process::addThread(Thread *thread) {
   Spinlock::Region lock(lock_);
 

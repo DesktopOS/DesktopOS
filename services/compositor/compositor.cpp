@@ -562,6 +562,9 @@ int32_t logicalPoint(int32_t pixels, uint32_t scale) {
 // also what window buffers are made by, since which kind a window gets follows the backend.
 class Screen : public desktop::compositor::Buffers {
 public:
+  // The client process a window's buffers are charged to; see Compositor.createWindow.
+  using Payer = std::shared_ptr<const desktop::base::Process>;
+
   // Both defined out of line, since a vector of windows cannot be destroyed where WindowService is
   // incomplete. The two classes refer to each other: a window commits to the screen, and the screen
   // configures windows.
@@ -590,13 +593,15 @@ public:
   // for, which decides where it opens; see Workspaces::open. A `parent` makes the window a dialog
   // of it: floating, centered over it, and modal to it. `popupOwner` instead links an undecorated
   // overlay to its anchor owner, without making it modal. See Window.dialog and Window.popup.
+  //
+  // `payer` is the client process its buffers are charged to, which its dialogs and popups share.
   desktop::ChannelHandle createWindow(std::string title, ::WindowRole role, std::string application,
-                                      uint32_t parent = 0, uint32_t popupOwner = 0,
+                                      Payer payer, uint32_t parent = 0, uint32_t popupOwner = 0,
                                       Rectangle popup = {}, bool tooltip = false);
 
-  desktop::ChannelHandle openPopup(uint32_t owner, std::string application, int32_t &x, int32_t &y,
-                                   uint32_t aw, uint32_t ah, uint32_t &width, uint32_t &height,
-                                   bool tooltip, desktop::SystemCallError &error);
+  desktop::ChannelHandle openPopup(uint32_t owner, std::string application, Payer payer, int32_t &x,
+                                   int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
+                                   uint32_t &height, bool tooltip, desktop::SystemCallError &error);
 
   // The dialog that takes a window's presses and focus, the newest open over it and then the newest
   // over that, or zero if it has none.
@@ -1154,7 +1159,7 @@ bool Screen::reposition(uint32_t identifier, int32_t &x, int32_t &y, uint32_t &w
 Screen::~Screen() = default;
 
 desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role,
-                                            std::string application, uint32_t parent,
+                                            std::string application, Payer payer, uint32_t parent,
                                             uint32_t popupOwner, Rectangle popup, bool tooltip) {
   auto panel = role == ::WindowRole::PANEL;
   auto overlay = role == ::WindowRole::OVERLAY;
@@ -1193,15 +1198,16 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   WindowService::Resize resize;
   WindowService::Capture capture;
   if (!overlay) {
-    popper = [this, identifier, application](int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
-                                             uint32_t &width, uint32_t &height, bool tooltip,
-                                             desktop::SystemCallError &error) {
-      return openPopup(identifier, application, x, y, aw, ah, width, height, tooltip, error);
+    popper = [this, identifier, application, payer](int32_t &x, int32_t &y, uint32_t aw,
+                                                    uint32_t ah, uint32_t &width, uint32_t &height,
+                                                    bool tooltip, desktop::SystemCallError &error) {
+      return openPopup(identifier, application, payer, x, y, aw, ah, width, height, tooltip, error);
     };
-    dialog = [this, identifier, application](std::string title, desktop::SystemCallError &error) {
+    dialog = [this, identifier, application, payer](std::string title,
+                                                    desktop::SystemCallError &error) {
       reap();
       error = desktop::SystemCallError::kNoMemory;
-      return createWindow(std::move(title), ::WindowRole::TILED, application, identifier);
+      return createWindow(std::move(title), ::WindowRole::TILED, application, payer, identifier);
     };
   }
   if (!overlay && !panel) {
@@ -1216,6 +1222,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
       std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_,
       [this] { redecorate(); });
+  service->setPayer(std::move(payer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
 
@@ -1283,9 +1290,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   return pair.second.release();
 }
 
-desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, int32_t &x,
-                                         int32_t &y, uint32_t aw, uint32_t ah, uint32_t &width,
-                                         uint32_t &height, bool tooltip,
+desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application, Payer payer,
+                                         int32_t &x, int32_t &y, uint32_t aw, uint32_t ah,
+                                         uint32_t &width, uint32_t &height, bool tooltip,
                                          desktop::SystemCallError &error) {
   auto *entry = entryFor(owner);
   auto *focused = entryFor(seat_.focus());
@@ -1315,8 +1322,8 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
     }
   }
   error = desktop::SystemCallError::kNoMemory;
-  auto channel =
-      createWindow({}, ::WindowRole::OVERLAY, std::move(application), 0, owner, area, tooltip);
+  auto channel = createWindow({}, ::WindowRole::OVERLAY, std::move(application), std::move(payer),
+                              0, owner, area, tooltip);
   if (channel.isValid()) {
     x = int32_t(area.x) - int32_t(ox);
     y = int32_t(area.y) - int32_t(oy);
@@ -3193,8 +3200,17 @@ public:
   desktop::base::rpc::Handled createWindow(CreateWindowContext context) override {
     screen_.reap();
 
+    // Required, and checked here rather than when the first buffer is charged, so a client that
+    // cannot pay finds out from the call that set it up.
+    auto payer = std::make_shared<const desktop::base::Process>(context.paramHandles.payer.take());
+    if (!payer->valid() || !desktop::hasRights(payer->info().rights.as<desktop::ProcessRights>(),
+                                               desktop::ProcessRights::kCharge)) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
+      co_return;
+    }
+
     auto window = screen_.createWindow(context.params().getTitle().cStr(),
-                                       context.params().getRole(), application_);
+                                       context.params().getRole(), application_, std::move(payer));
     if (!window.isValid()) {
       context.fail(desktop::SystemCallError::kNoMemory);
       co_return;

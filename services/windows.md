@@ -38,6 +38,14 @@ into a raster surface over the display's framebuffer, and a pass sends all of it
 rectangles in one `Display.flush`, which the driver shows together. A failed flush marks
 every rectangle damaged again, since it does not say which reached the screen.
 
+The compositor makes these pagesets but the client pays for them: `Compositor.createWindow`
+takes a `payer` process handle carrying `kCharge`, normally the client's own, and each
+buffer's charge is passed to it with `pagesetCharge` before the client gets its handle. A
+program drawing large or many windows is then what its page limit and the out-of-memory
+killer count them against; see
+[pageset charges](../kernel/memory/memory.md#pageset-charges). The window's dialogs and
+popups share its payer. GPU buffers are exported by the GPU driver and stay charged there.
+
 On the GPU, each window buffer is a
 [shared image](../library/drawing/README.md#shared-images). The client maps its pages and
 draws into them as before, and Graphite samples the same memory in place, so a commit

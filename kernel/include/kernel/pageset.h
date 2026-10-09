@@ -418,6 +418,22 @@ public:
   // pageset is already charged, cannot be, or the account is closed.
   bool charge(MemoryAccount &account);
 
+  enum class TransferResult {
+    kMoved,
+
+    // Holds no allocated memory, so nobody is charged for it.
+    kNotChargeable,
+
+    // `from` is not the account paying for it.
+    kNotPayer,
+
+    // `to` is closed: its process has exited.
+    kClosed
+  };
+
+  // Moves the charge from `from`, which must be paying for it, to `to`. For pagesetCharge.
+  TransferResult transfer(const MemoryAccount &from, MemoryAccount &to);
+
   // Moves the charge to `to`, or to unattributed memory if null, and returns the account that paid
   // until now. ChargeLock (account.cpp) must be held; the caller drops the returned reference after
   // releasing it.

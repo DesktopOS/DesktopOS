@@ -457,6 +457,11 @@ using ProcessHandle = TypedHandle<ProcessTag>;
 //
 // kTerminate is separate because it is the opposite power: stopping code rather than adding it.
 // Waiting for a process to exit needs neither.
+//
+// kCharge lets pagesetCharge make the process pay for a pageset: a service passes the memory it
+// holds for a client to that client this way. It reads nothing and runs nothing, but a process that
+// pays for more can be ended at its page limit or chosen by the out-of-memory killer, so it is
+// given only to a process trusted that far.
 enum class ProcessRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
@@ -464,8 +469,9 @@ enum class ProcessRights : uint64_t {
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
   kCreateThread = 1ull << 3,
   kTerminate = 1ull << 4,
+  kCharge = 1ull << 5,
 
-  kAll = kDuplicate | kTransfer | kObserve | kCreateThread | kTerminate
+  kAll = kDuplicate | kTransfer | kObserve | kCreateThread | kTerminate | kCharge
 };
 
 template <> inline constexpr bool kIsRights<ProcessRights> = true;

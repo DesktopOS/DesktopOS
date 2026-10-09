@@ -61,6 +61,45 @@ SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *page
   return SystemCallError::kSuccess;
 }
 
+SystemCallError pagesetCharge(PagesetHandle pageset, ProcessHandle payer) {
+  auto &caller = *currentProcess();
+
+  PagesetRights pagesetRights;
+  auto charged = caller.handles().lookup<Pageset>(slotOf(pageset), pagesetRights);
+  ProcessRights payerRights;
+  auto target = resolve(caller, payer, payerRights);
+  if (!charged || !target) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(payerRights, ProcessRights::kCharge)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // The caller is running, so it still has its account; the payer may not.
+  auto from = caller.account();
+  auto to = target->account();
+  if (!to) {
+    return SystemCallError::kPeerClosed;
+  }
+
+  switch (charged->transfer(*from, *to)) {
+  case Pageset::TransferResult::kMoved:
+    return SystemCallError::kSuccess;
+
+  case Pageset::TransferResult::kNotChargeable:
+    return SystemCallError::kInvalid;
+
+  case Pageset::TransferResult::kNotPayer:
+    return SystemCallError::kAccessDenied;
+
+  case Pageset::TransferResult::kClosed:
+    return SystemCallError::kPeerClosed;
+  }
+
+  return SystemCallError::kUnexpected;
+}
+
 SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, size_t size,
                                       uint32_t options, PagesetHandle *pageset) {
   auto &caller = *currentProcess();

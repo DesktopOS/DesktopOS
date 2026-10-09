@@ -45,6 +45,10 @@ public:
   // The range stays allocated.
   void discard(size_t offset, size_t size) const { check(pagesetDiscard(handle_, offset, size)); }
 
+  // Makes `payer`, whose handle needs kCharge, pay for these pages in place of this process, which
+  // must be paying for them now. For memory a service holds on a client's behalf.
+  void charge(ProcessHandle payer) const { check(pagesetCharge(handle_, payer)); }
+
   // An empty pageset of `size` bytes, with every right but kRevoke, which only `options`
   // kPagesetRevocable adds. Each factory below takes the same options.
   static Pageset create(size_t size, uint32_t options = 0);

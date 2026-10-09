@@ -4,6 +4,7 @@
 #include "seat.h"
 #include <base/log.h>
 #include <base/pageset.h>
+#include <base/process.h>
 #include <base/rpc/server.h>
 #include <base/vmar.h>
 #include <deque>
@@ -115,6 +116,10 @@ public:
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
+
+  // The client process that pays for this window's buffers; see Compositor.createWindow. Shared by
+  // the windows one connection makes, and the dialogs and popups they open.
+  void setPayer(std::shared_ptr<const desktop::base::Process> payer) { payer_ = std::move(payer); }
 
   // The configuration last sent to this window. The generation changes only when one of the other
   // three fields does, so a client passing back the generation it drew for is asking about a real
@@ -475,6 +480,12 @@ public:
 
       // The client's handle to the same pages. It may write them but cannot shrink them, since a
       // pageset only grows, so they keep covering the stride and height returned here.
+      // The client pays for its buffers, so a program drawing many large windows is what a page
+      // limit or the out-of-memory killer finds, not the compositor.
+      if (memory->charged && payer_) {
+        memory->pages.charge(payer_->handle());
+      }
+
       copy = memory->pages
                  .duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
                             desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve)
@@ -648,6 +659,9 @@ private:
   std::string *clipboard_;
   uint32_t identifier_;
   std::string title_;
+
+  // Null until setPayer, which every window the compositor makes for a client gets.
+  std::shared_ptr<const desktop::base::Process> payer_;
   // Rebuilds captions, including the visible caption when this window is a hidden tab.
   std::function<void()> redecorate_;
 

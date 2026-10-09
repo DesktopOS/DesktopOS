@@ -23,6 +23,11 @@ struct WindowMemory {
   desktop::base::Pageset pages;
   uint32_t stride = 0;
 
+  // Whether the compositor made the pages itself and so pays for them, which lets it pass the
+  // charge to the client the buffer is for. Pages exported by a GPU driver are that driver's to
+  // charge.
+  bool charged = false;
+
   // Whatever keeps the images valid, such as the compositor's own mapping of the pages. Before the
   // images, so it is destroyed after them, and after the pages, so it goes before them.
   std::shared_ptr<void> keep;
@@ -69,6 +74,7 @@ public:
       }
       memory.keep = std::move(mapping);
       memory.stride = stride;
+      memory.charged = true;
       return memory;
     } catch (const std::exception &thrown) {
       why = thrown.what();

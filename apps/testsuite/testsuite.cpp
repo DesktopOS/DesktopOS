@@ -769,6 +769,109 @@ static int chargesPagesetsToTheirCreator() {
   return failures;
 }
 
+// pagesetCharge: a pageset's charge moves to a process whose handle carries kCharge, only from the
+// process paying for it, and comes back to this process, the oldest surviving mapper, once that
+// process is gone. The other process is an empty one from processCreate, which never runs: its
+// account closes when its last handle does.
+//
+// Checked up to three times, as in chargesPagesetsToTheirCreator, since other threads of this
+// process may create pagesets meanwhile.
+static int chargesPagesetsToAnotherProcess() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 32;
+  constexpr int kAttempts = 3;
+
+  debugf("Charging pagesets to another process:\n");
+  int failures = 0;
+  auto counted = false;
+
+  for (int attempt = 0; (attempt < kAttempts) && !counted && !failures; ++attempt) {
+    desktop::PagesetHandle pages;
+    desktop::VmarHandle vmar;
+    uintptr_t at = 0;
+    if (auto built = makeFilledPageset(kPages, 0x6e, &pages, &vmar, &at);
+        built != desktop::SystemCallError::kSuccess) {
+      debugf("  building the pageset failed with %ld.\n", static_cast<long>(built));
+      return failures + 1;
+    }
+
+    constexpr char kName[] = "ChargeTest";
+    desktop::ProcessHandle child;
+    desktop::AddressSpaceHandle space;
+    if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+        desktop::SystemCallError::kSuccess) {
+      debugf("  processCreate failed.\n");
+      return failures + 1;
+    }
+
+    // Without kCharge the other process has not agreed to pay.
+    desktop::ProcessHandle observer;
+    failures += desktop::base::handleDuplicate(child, desktop::ProcessRights::kObserve,
+                                               &observer) != desktop::SystemCallError::kSuccess;
+    if (desktop::base::pagesetCharge(pages, observer) != desktop::SystemCallError::kAccessDenied) {
+      debugf("  a charge moved to a process handle without kCharge.\n");
+      ++failures;
+    }
+
+    uint64_t before = 0;
+    uint64_t moved = 0;
+    uint64_t childCharge = 0;
+    uint64_t returned = 0;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, before);
+    failures += desktop::base::pagesetCharge(pages, child) != desktop::SystemCallError::kSuccess;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, moved);
+    failures += !pagesetChargeOf(observer, childCharge);
+
+    // Only the payer may pass it on, and this process no longer pays.
+    if (desktop::base::pagesetCharge(pages, desktop::kCurrentProcess) !=
+        desktop::SystemCallError::kAccessDenied) {
+      debugf("  a process that does not pay for a pageset moved its charge.\n");
+      ++failures;
+    }
+
+    // Ending the other process leaves this one the only mapper, so the charge comes back.
+    failures += desktop::base::handleClose(observer) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(child) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(space) != desktop::SystemCallError::kSuccess;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, returned);
+
+    failures +=
+        desktop::base::vmarFree(vmar, at, kPages * kPageSize) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(pages) != desktop::SystemCallError::kSuccess;
+
+    counted = (moved + kPages == before) && (childCharge == kPages) && (returned == before);
+    if (!counted) {
+      debugf(
+          "  attempt %d: this process paid for %llu page(s), then %llu with the charge moved and "
+          "%llu once the other ended; the other paid for %llu.\n",
+          attempt + 1, static_cast<unsigned long long>(before),
+          static_cast<unsigned long long>(moved), static_cast<unsigned long long>(returned),
+          static_cast<unsigned long long>(childCharge));
+    }
+  }
+
+  if (!counted) {
+    debugf("  no attempt saw the charge move and come back exactly.\n");
+    ++failures;
+  }
+
+  // Memory nobody allocated is charged to nobody.
+  desktop::PagesetHandle archive;
+  if (desktop::base::pagesetBootArchive(&archive) == desktop::SystemCallError::kSuccess) {
+    if (desktop::base::pagesetCharge(archive, desktop::kCurrentProcess) !=
+        desktop::SystemCallError::kInvalid) {
+      debugf("  the boot archive's charge moved.\n");
+      ++failures;
+    }
+    desktop::base::handleClose(archive);
+  } else {
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Offering volatile memory while the system does not need it.
 //
 // Volatile memory is memory a program keeps only because keeping it is cheaper than rebuilding it.
@@ -11345,9 +11448,24 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
                                         desktop::rpc::Compositor::Client &compositor,
                                         uint32_t displayWidth, uint32_t displayHeight,
                                         int &failures) {
+  // A window needs a process to charge its buffers to.
+  auto unpaid = co_await [&] {
+    auto request = compositor.createWindowRequest();
+    request.setTitle("Test");
+    return request.send();
+  }();
+  if (unpaid.status() != desktop::SystemCallError::kAccessDenied) {
+    debugf("  a window with no process to charge was not refused (%ld).\n",
+           static_cast<long>(unpaid.status()));
+    ++failures;
+  }
+
   auto made = co_await [&] {
     auto request = compositor.createWindowRequest();
     request.setTitle("Test");
+    request.handles.payer =
+        desktop::base::ProcessRef(desktop::kCurrentProcess)
+            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
     return request.send();
   }();
 
@@ -11678,6 +11796,9 @@ static desktop::base::Task makeWindow(desktop::base::Executor &executor,
                                       int &failures) {
   auto request = compositor.createWindowRequest();
   request.setTitle(title);
+  request.handles.payer =
+      desktop::base::ProcessRef(desktop::kCurrentProcess)
+          .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
 
   auto made = co_await request.send();
   if (made.ok()) {
@@ -11809,6 +11930,9 @@ static desktop::base::Task overlayCaller(desktop::base::Executor &executor,
     auto request = compositor.createWindowRequest();
     request.setTitle(title);
     request.setRole(role);
+    request.handles.payer =
+        desktop::base::ProcessRef(desktop::kCurrentProcess)
+            .duplicate(desktop::ProcessRights::kCharge | desktop::ProcessRights::kTransfer);
 
     auto made = co_await request.send();
     co_return made.ok() ? made.handles.window.release() : desktop::ChannelHandle();
@@ -22224,6 +22348,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("chargesPagesetsToTheirCreator", chargesPagesetsToTheirCreator)) {
+    return result;
+  }
+
+  if (auto result = runTest("chargesPagesetsToAnotherProcess", chargesPagesetsToAnotherProcess)) {
     return result;
   }
 

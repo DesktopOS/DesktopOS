@@ -1041,6 +1041,25 @@ bool Pageset::charge(MemoryAccount &account) {
   return true;
 }
 
+Pageset::TransferResult Pageset::transfer(const MemoryAccount &from, MemoryAccount &to) {
+  if (!chargeable()) {
+    return TransferResult::kNotChargeable;
+  }
+
+  MemoryAccountRef previous;
+  Spinlock::Region lock(ChargeLock);
+  if (payer_.get() != &from) {
+    return TransferResult::kNotPayer;
+  }
+
+  if (!to.open_) {
+    return TransferResult::kClosed;
+  }
+
+  previous = moveChargeLocked(&to);
+  return TransferResult::kMoved;
+}
+
 MemoryAccountRef Pageset::moveChargeLocked(MemoryAccount *to) {
   MemoryAccountRef previous;
   {

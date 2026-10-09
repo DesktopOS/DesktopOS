@@ -171,7 +171,13 @@ interface Compositor {
   # never sees that frame.
   #
   # `role` selects the kind of window. kNoMemory for a second panel, or an overlay past the limit.
-  createWindow @0 (title :Text, role :WindowRole = tiled) -> (window :UInt32 $Rpc.handle(channel));
+  #
+  # `payer` is the process the window's buffers are charged to, normally the caller itself, by a
+  # handle with kCharge (kAccessDenied without one), and kTransfer, which sending it takes. The compositor makes the buffers and passes
+  # their charge on (see pagesetCharge), so the program drawing them is the one a page limit or the
+  # out-of-memory killer counts them against. Its dialogs and popups are charged to the same process.
+  createWindow @0 (title :Text, role :WindowRole = tiled, payer :UInt32 $Rpc.handle(process))
+      -> (window :UInt32 $Rpc.handle(channel));
 
   # Asks every window to close and returns how many were asked.
   #

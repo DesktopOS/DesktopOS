@@ -668,7 +668,8 @@ void mapAt(desktop::base::VmarRef vmar, uintptr_t address, size_t size,
 // process built from the same image without copying. This is correct only because none of these
 // objects has relocations outside a writable segment. Writable segments get their own pagesets,
 // filled here with the file's bytes and left mapped so relocation can patch them.
-void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &placement) {
+void placeObject(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, const Object &object,
+                 Placement &placement) {
   for (size_t i = 0; i < object.phdrCount; ++i) {
     const auto &phdr = object.phdrs[i];
     if (phdr.p_type != PT_LOAD) {
@@ -705,6 +706,7 @@ void placeObject(desktop::base::VmarRef vmar, const Object &object, Placement &p
     span.vmar = vmar;
 
     span.pageset = desktop::base::Pageset::create(extent);
+    span.pageset.charge(payer);
     span.pageset.alloc(0, extent);
 
     // A local mapping to fill it through, since a pageset has no address.
@@ -918,8 +920,9 @@ void label(const desktop::base::Vmar &reservation, const Object &object) {
 }
 } // namespace
 
-void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &objects,
-               std::vector<desktop::base::Vmar> &reservations, uintptr_t &entryPoint) {
+void loadGraph(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+               std::vector<Object> &objects, std::vector<desktop::base::Vmar> &reservations,
+               uintptr_t &entryPoint) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadGraph");
   Placement placement;
 
@@ -1016,7 +1019,7 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 
   desktop::base::traceBegin(desktop::TraceCategory::kLoader, "placeObjects");
   for (size_t i = 0; i < objects.size(); ++i) {
-    placeObject(reservations[i], objects[i], placement);
+    placeObject(reservations[i], payer, objects[i], placement);
   }
   desktop::base::traceEnd(desktop::TraceCategory::kLoader, "placeObjects");
 
@@ -1088,7 +1091,8 @@ void loadGraph(desktop::base::AddressSpaceRef space, std::vector<Object> &object
       static_cast<unsigned long long>(unresolved));
 }
 
-void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &objects, size_t added,
+void loadAdded(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+               std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kLoader, "loadAdded");
   if (added >= objects.size()) {
@@ -1131,7 +1135,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
 
   Placement placement;
   for (size_t i = added; i < objects.size(); ++i) {
-    placeObject(placed[i - added], objects[i], placement);
+    placeObject(placed[i - added], payer, objects[i], placement);
   }
 
   if (descriptors) {
@@ -1145,6 +1149,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
     span.permissions = desktop::MemoryPermissions::kRead;
     span.vmar = reservation;
     span.pageset = desktop::base::Pageset::create(extent);
+    span.pageset.charge(payer);
     span.pageset.alloc(0, extent);
     span.scratchVmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
     span.scratch = span.scratchVmar.start();
@@ -1219,7 +1224,7 @@ void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &object
   }
 }
 
-desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
+desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
                                  const std::vector<Object> &objects, uintptr_t &address) {
   // The names follow the table in the same mapping, so one mapping holds everything and the names
   // are readable by the process rather than pointers into the loader.
@@ -1232,6 +1237,7 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
   auto extent = alignUp(header + names);
 
   auto pageset = desktop::base::Pageset::create(extent);
+  pageset.charge(payer);
   pageset.alloc(0, extent);
 
   // The target address is chosen before writing, since the table points at its own strings and

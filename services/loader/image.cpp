@@ -162,9 +162,10 @@ bool imageBounds(const Payload &payload, uintptr_t &base, uintptr_t &limit) {
 // It gets its own single-page pageset, mapped read-only so the vmarAlloc over the segment makes it
 // copy-on-write like the rest. Its contents do not depend on the process, so another process from
 // the same image could share it until writing.
-void placeTailPage(desktop::base::VmarRef vmar, uintptr_t address, const uint8_t *source,
-                   size_t used) {
+void placeTailPage(desktop::base::VmarRef vmar, desktop::ProcessHandle payer, uintptr_t address,
+                   const uint8_t *source, size_t used) {
   auto pageset = desktop::base::Pageset::create(kPageSize);
+  pageset.charge(payer);
   pageset.alloc(0, kPageSize);
 
   // A local mapping to fill it through, since a pageset has no address.
@@ -210,9 +211,9 @@ void placeSharedSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef a
 // One vmarAlloc covers all of it, making read-only pageset mappings copy-on-write and unmapped
 // ranges anonymous zero-filled memory, which matches the file-backed and zero-filled parts of the
 // segment.
-void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef archive,
-                         const Payload &payload, const Elf64_Phdr &phdr,
-                         desktop::MemoryPermissions permissions) {
+void placePrivateSegment(desktop::base::VmarRef vmar, desktop::ProcessHandle payer,
+                         desktop::base::PagesetRef archive, const Payload &payload,
+                         const Elf64_Phdr &phdr, desktop::MemoryPermissions permissions) {
   auto start = alignDown(phdr.p_vaddr);
   auto fileEnd = phdr.p_vaddr + phdr.p_filesz;
   auto whole = alignDown(fileEnd);
@@ -225,15 +226,15 @@ void placePrivateSegment(desktop::base::VmarRef vmar, desktop::base::PagesetRef 
   if (fileEnd > whole) {
     auto source =
         static_cast<const uint8_t *>(payload.data) + phdr.p_offset + (whole - phdr.p_vaddr);
-    placeTailPage(vmar, whole, source, fileEnd - whole);
+    placeTailPage(vmar, payer, whole, source, fileEnd - whole);
   }
 
   vmar.alloc(alignUp(phdr.p_vaddr + phdr.p_memsz) - start, permissions, start);
 }
 } // namespace
 
-desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Located &image,
-                               Layout &layout) {
+desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+                               const Located &image, Layout &layout) {
   const auto &payload = image.payload;
   auto header = static_cast<const Elf64_Ehdr *>(payload.data);
   if (!isLoadable(payload, header) || !imageBounds(payload, layout.base, layout.limit)) {
@@ -268,7 +269,7 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
     }
 
     if (phdr.p_flags & PF_W) {
-      placePrivateSegment(vmar, image.pages, payload, phdr, permissions);
+      placePrivateSegment(vmar, payer, image.pages, payload, phdr, permissions);
     } else {
       placeSharedSegment(vmar, image.pages, payload, phdr, permissions);
     }
@@ -283,8 +284,8 @@ desktop::base::Vmar placeImage(desktop::base::AddressSpaceRef space, const Locat
   return vmar;
 }
 
-desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Payload &payload,
-                               const Layout &layout, const char *name,
+desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, desktop::ProcessHandle payer,
+                               const Payload &payload, const Layout &layout, const char *name,
                                const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop) {
@@ -330,6 +331,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Paylo
   vmar.label("stack", 5, start);
 
   auto pageset = desktop::base::Pageset::create(stackSize);
+  pageset.charge(payer);
   pageset.alloc(0, stackSize);
 
   // The same pages mapped locally, since there is no way to write into another address space.

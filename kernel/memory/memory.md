@@ -87,7 +87,17 @@ block is counted whole at creation. Offered volatile pages stay charged until th
 reclaimed. The slot table, eight bytes per page of the pageset's size, is kernel
 memory and not part of this charge.
 
-The process that creates a pageset pays for it, whoever maps or touches it.
+The process that creates a pageset pays for it, whoever maps or touches it, until it
+passes the charge on with `pagesetCharge`. Only the paying process may do so, and only to
+a process whose handle carries `ProcessRights::kCharge`, which that process gives out to
+agree to pay. The Loader charges each process it builds for the pagesets it makes for it:
+writable segments, segment tail pages, the module table, TLS descriptor arguments and the
+initial stack. The compositor charges each raster window buffer to the process
+`Compositor.createWindow` names (see [windows.md](../../services/windows.md)). GPU window
+buffers, tmpfs files, socket buffers, audio pools and Device Manager DMA pools stay
+charged to the service that makes them: none of those services holds a handle to the
+process it serves, and tmpfs in particular can become the out-of-memory killer's choice
+when `/tmp` is large.
 
 When that process exits, `Process::teardown` closes its account after releasing its
 handles and address space, so what remains charged there is mapped elsewhere or held
@@ -110,7 +120,9 @@ pageset's choice of account. It is outside a pageset's `mappingsLock_` and `page
 and inside an address space's `regionLock_`, and is taken only when a pageset is
 created, destroyed, moved or mapped, never on a fault.
 `checkCharges` in [pageset_test.cpp](pageset_test.cpp) covers counting, closing and
-adoption; `chargesPagesetsToTheirCreator` in the suite covers a process's own figures.
+adoption; `chargesPagesetsToTheirCreator` in the suite covers a process's own figures, and
+`chargesPagesetsToAnotherProcess` covers `pagesetCharge` and the charge returning to the
+oldest surviving mapper.
 
 ## Simulating a shortage
 
