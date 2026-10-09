@@ -9,6 +9,38 @@ The executor drains ready continuations before waiting on its port. Queue overfl
 resumes a continuation inline, so callers must allow reentrancy. `stop()` changes
 the loop flag; it does not wake a thread blocked in `portWait`.
 
+## Waiting on objects
+
+`Awaitable` binds an object to the executor's port for one wait, with
+`objectWaitAsync`, and cancels the binding when the await ends. `Watch` binds once
+and keeps the binding until it is destroyed, so a loop that waits on the same
+object again and again makes no binding calls per wait. The RPC client's reader
+and the server's loop each hold one on their channel. Both resume with the
+packet's status and keep its count. See
+[object.h](../common-include/base/system/object.h) for what each kind of source
+reports.
+
+A binding's key is an `Operation` allocated apart from the waiting coroutine's
+frame, since a packet naming it can arrive after the frame is gone. A packet that
+arrives while no coroutine waits on its operation is kept, and the next await of
+that `Watch` returns at once. Releasing a binding frees its operation at once if
+the binding has already sent its last packet, or if `objectWaitCancel` removes it
+before it reports again. Otherwise a packet is still on its way, either because one
+was already queued or because the handle was closed and the binding's last packet
+is queued; the operation is marked abandoned, and the executor frees it when that
+packet arrives instead of resuming anything.
+
+Closing or transferring a watched handle ends its binding with a final `kCanceled`
+packet. An `Awaitable` returns it; a `Watch` returns it from that await and every
+later one, without suspending. RPC readers rely on this: destroying a client or
+server closes its channel, which wakes its reader to find its owner gone.
+
+A counting source such as a channel reports while its count is nonzero, and the
+kernel offers the binding again as it delivers a packet, before the reader has
+read anything. A reader that drains the channel after one packet therefore usually
+finds it empty after the next. Treat a wake as a reason to read until empty, not as
+a message.
+
 ## Shutdown
 
 Stopping an RPC client, transport or window completes its pending calls with
@@ -96,17 +128,18 @@ times as rough.
 |---|---|---|---|---|---|
 | Per-wait binding, flat-array copy | aarch64 | 546 | 956 | 12.02, 7.00 | 13.00, 8.00 |
 | Per-wait binding, flat-array copy | x86_64 | 262 | 612 | 7.00, 7.00 | 8.00, 8.00 |
+| `Watch` per reader | aarch64 | 358 | 525 | 11.01, 6.00 | 12.00, 7.00 |
+| `Watch` per reader | x86_64 | 229 | 530 | 6.00, 5.98 | 7.00, 7.00 |
 
-A service's seven calls are: the wait that returns the request's packet; cancelling
-the binding, which reports that a second packet is already queued; reading the
-request; writing the reply; reading the empty channel; binding again; and the wait
-that returns the second packet, which the executor discards. That second packet
-is the counting source's level: the kernel offers the binding again as it delivers
-the first, while the message is still unread. The 16 KiB echo adds one read on each
-side, since the receive buffer starts at 1 KiB and a message that does not fit is
-read again. The aarch64 client's extra five calls are made inside `Client::call`
-but outside the channel write. mimalloc, whose clock reads and page releases are
-system calls, is the likely source; that is unconfirmed.
+A service's six calls are: the wait that returns the request's packet; reading the
+request; writing the reply; reading the empty channel; the wait that returns the
+binding's second packet; and reading the empty channel again. The second packet is
+the level described under [waiting on objects](#waiting-on-objects). A client makes
+the same calls with the write first. The 16 KiB echo adds one read on each side,
+since the receive buffer starts at 1 KiB and a message that does not fit is read
+again. The aarch64 client's extra five calls are made inside `Client::call` but
+outside the channel write. mimalloc, whose clock reads and page releases are system
+calls, is the likely source; that is unconfirmed.
 
 ## Possible parallel execution
 

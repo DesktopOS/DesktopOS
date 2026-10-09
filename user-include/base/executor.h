@@ -29,6 +29,10 @@ struct Operation {
   // The packet's count: an event's bits, or a counting source's count, as a hint.
   uint64_t count = 0;
 
+  // Set when a packet arrived with no coroutine waiting, which only a Watch allows: its binding
+  // outlives each await. The next await takes it rather than suspending.
+  bool pending = false;
+
   // Set when the waiting coroutine is gone but a packet referring to this may still arrive. The
   // executor discards such packets instead of resuming the handle, which is why this outlives the
   // frame: a level source can report once more between the packet that woke the coroutine and the
@@ -204,6 +208,57 @@ private:
 
   // Allocated separately from this object, and so from the coroutine frame, because a packet
   // referring to it can still arrive after the frame is gone.
+  Operation *operation_ = nullptr;
+
+  // Why there is no operation, when the binding could not be made.
+  SystemCallError status_ = SystemCallError::kSuccess;
+};
+
+// Watches an object for as long as this exists, resuming whoever awaits it each time the object
+// reports. One binding serves every wait, where an Awaitable makes and cancels one per wait; for a
+// source read in a loop, such as a channel, that is two system calls saved on every wake.
+//
+// Awaiting returns at once if the object reported since the last await, and otherwise suspends
+// until it does. Each await consumes every report made since the last, so a counting source must
+// be drained before awaiting again, as with an Awaitable; a report can also be stale by the time it
+// is taken.
+//
+// kCanceled is final: once the watched handle is closed, every await returns it without suspending.
+// Any other failure to bind is returned the same way. Only one coroutine may await at a time.
+//
+// `options` are objectWaitAsync's, as for Awaitable.
+class Export Watch {
+public:
+  Watch(Executor &executor, Handle object, long options = 0);
+  ~Watch();
+
+  Watch(const Watch &) = delete;
+  Watch &operator=(const Watch &) = delete;
+
+  class Export Awaiter {
+  public:
+    explicit Awaiter(Watch &watch) : watch_(watch) {}
+
+    // Names required by the language, as above.
+    bool await_ready() const noexcept;
+    void await_suspend(std::coroutine_handle<> handle) const noexcept;
+    SystemCallError await_resume() const noexcept;
+
+  private:
+    Watch &watch_;
+  };
+
+  Awaiter operator co_await() noexcept { return Awaiter(*this); }
+
+  // The latest packet's count: an event's bits when it reported, or zero if nothing has.
+  uint64_t count() const noexcept { return operation_ ? operation_->count : 0; }
+
+private:
+  Executor &executor_;
+  Handle object_;
+
+  // Allocated separately for the reason an Awaitable's is: a packet referring to it can still
+  // arrive after this is gone.
   Operation *operation_ = nullptr;
 
   // Why there is no operation, when the binding could not be made.

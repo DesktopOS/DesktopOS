@@ -111,19 +111,31 @@ Task Server::serve(std::shared_ptr<Shared> shared) {
     co_return;
   }
 
+  // One binding for the loop's life, rather than one per wait, released with the frame as the
+  // client's reader releases its own.
+  Watch readable(executor_, channel_.handle());
+
+  // Kept across reads, so a read that finds nothing reuses the buffer. A handler takes it with it.
+  Message message;
+
   while (running_) {
-    Message message;
     auto status = message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
-      // A channel is a counting source, so this binding repeats and the wait can be made again.
-      co_await Awaitable(executor_, channel_.handle());
+      auto woken = co_await readable;
 
       // Everything below touches the server, and this is the only point where it can have been
-      // destroyed while this frame was suspended. Destroying it closes the channel, which cancels
-      // this wait, so a destroyed server's loop reaches this check once its executor next runs.
+      // destroyed while this frame was suspended. Destroying it closes the channel, which ends the
+      // watch with kCanceled, so a destroyed server's loop reaches this check once its executor
+      // next runs.
       if (shared->server == nullptr) {
         co_return;
+      }
+
+      // The watch has ended, by the channel being closed or transferred, or could not be made.
+      // Nothing would wake this again.
+      if (woken != SystemCallError::kSuccess) {
+        break;
       }
 
       continue;

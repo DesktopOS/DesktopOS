@@ -146,19 +146,31 @@ Task Client::reader(std::shared_ptr<bool> alive) {
     co_return;
   }
 
+  // One binding for the reader's life, rather than one per wait. Released when the frame is, which
+  // the checks of `alive` below allow for: a closed channel's binding has already ended.
+  Watch readable(executor_, channel_.handle());
+
+  // Kept across reads, so a read that finds nothing reuses the buffer. A reply takes it with it.
+  Message message;
+
   while (running_) {
-    Message message;
     auto status = message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
-      // A channel is a counting source, so this binding repeats and the wait can be made again.
-      co_await Awaitable(executor_, channel_.handle());
+      auto woken = co_await readable;
 
       // Everything below touches the client, and this is the only point where it can have been
-      // destroyed while this frame was suspended. Destroying it closes the channel, which cancels
-      // this wait, so a destroyed client's reader reaches this check once its executor next runs.
+      // destroyed while this frame was suspended. Destroying it closes the channel, which ends the
+      // watch with kCanceled, so a destroyed client's reader reaches this check once its executor
+      // next runs.
       if (!*alive) {
         co_return;
+      }
+
+      // The watch has ended, by the channel being closed or transferred, or could not be made.
+      // Nothing would wake this again.
+      if (woken != SystemCallError::kSuccess) {
+        break;
       }
 
       continue;

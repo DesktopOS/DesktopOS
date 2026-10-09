@@ -8,6 +8,7 @@
 #include <base/executor.h>
 #include <base/handle.h>
 #include <new>
+#include <utility>
 
 namespace desktop::base {
 
@@ -87,7 +88,15 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 
       operation->status = static_cast<SystemCallError>(packet.status);
       operation->count = packet.signal.count;
-      ready(operation->handle);
+
+      // Cleared as it is resumed, so a later packet for a binding that persists (a Watch, or a
+      // level source reporting again before an Awaitable is cancelled) is kept for the next await
+      // rather than resuming a coroutine that has moved on.
+      if (operation->handle) {
+        ready(std::exchange(operation->handle, {}));
+      } else {
+        operation->pending = true;
+      }
     }
   }
 
@@ -128,28 +137,82 @@ bool Awaitable::await_suspend(std::coroutine_handle<> handle) noexcept {
   return true;
 }
 
-Awaitable::~Awaitable() {
-  if (!operation_) {
-    return;
-  }
-
+// Releases a binding's operation once nothing will refer to it: at once if the binding has ended or
+// can be cancelled before reporting again, and otherwise when the packet already on its way
+// arrives, which the executor discards.
+static void release(Handle object, PortHandle port, Operation *operation) {
   // The binding reported that it ended, so nothing else refers to this.
-  if (operation_->status == SystemCallError::kCanceled) {
-    delete operation_;
+  if (operation->status == SystemCallError::kCanceled) {
+    delete operation;
     return;
   }
 
-  // Cancelled explicitly, because a counting source is level-triggered: it can report again between
-  // the packet that woke this coroutine and this point, naming an operation the frame is about to
-  // release.
-  auto error = objectWaitCancel(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_));
-  if (error == SystemCallError::kSuccess) {
-    delete operation_;
+  if (objectWaitCancel(object, port, reinterpret_cast<uintptr_t>(operation)) ==
+      SystemCallError::kSuccess) {
+    delete operation;
     return;
   }
 
-  // A packet is already in flight and cannot be recalled. The executor discards it on arrival.
-  operation_->abandoned = true;
+  // A packet is already in flight and cannot be recalled, or the handle was closed and the
+  // binding's last packet is. The executor discards it on arrival.
+  operation->handle = {};
+  operation->abandoned = true;
+}
+
+Awaitable::~Awaitable() {
+  // Cancelled explicitly rather than left to report once, because a counting source is level
+  // triggered: it can report again between the packet that woke this coroutine and this point,
+  // naming an operation the frame is about to release.
+  if (operation_) {
+    release(object_, executor_.port(), operation_);
+  }
+}
+
+Watch::Watch(Executor &executor, Handle object, long options)
+    : executor_(executor), object_(object) {
+  operation_ = new (std::nothrow) Operation();
+  if (!operation_) {
+    status_ = SystemCallError::kNoMemory;
+    return;
+  }
+
+  auto error =
+      objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_), options);
+  if (error != SystemCallError::kSuccess) {
+    delete operation_;
+    operation_ = nullptr;
+    status_ = error;
+  }
+}
+
+Watch::~Watch() {
+  if (operation_) {
+    release(object_, executor_.port(), operation_);
+  }
+}
+
+bool Watch::Awaiter::await_ready() const noexcept {
+  auto *operation = watch_.operation_;
+  if (!operation || (operation->status == SystemCallError::kCanceled)) {
+    return true;
+  }
+
+  return std::exchange(operation->pending, false);
+}
+
+void Watch::Awaiter::await_suspend(std::coroutine_handle<> handle) const noexcept {
+  watch_.operation_->handle = handle;
+}
+
+SystemCallError Watch::Awaiter::await_resume() const noexcept {
+  auto *operation = watch_.operation_;
+  if (!operation) {
+    return watch_.status_;
+  }
+
+  // Taken by this resumption, whether it suspended or found the packet waiting.
+  operation->pending = false;
+  return operation->status;
 }
 
 AsyncMutex::Guard::~Guard() {
