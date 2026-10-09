@@ -54,8 +54,10 @@ SystemCall SystemCallError threadCreate(ProcessHandle process, void *entryPoint,
 // Starts a thread created by threadCreate. Starting one already started returns kInvalid.
 SystemCall SystemCallError threadStart(ThreadHandle thread);
 
-// Yields by waiting on the calling thread's timer for a one-microsecond relative deadline. Returns
-// once the wait ends and the caller is scheduled again.
+// Gives the rest of the calling thread's slice to other threads at its priority, as sched_yield
+// does, and returns once it runs again; at once if no such thread is waiting. Threads at a lower
+// priority are not given the processor, so a thread waiting for one to make progress should block
+// on something instead. See kernel/scheduling-design.md.
 SystemCall SystemCallError threadYield();
 
 // Sets the calling thread's latency class. A value that names no ThreadLatency returns kInvalid. A

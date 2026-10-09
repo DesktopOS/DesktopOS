@@ -38,6 +38,7 @@ Relevant properties, because the design below either keeps or replaces each one:
 | Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, performance states from `_PSS` ([performance.md](performance.md)) |
 | Priority from user space | No system call sets it |
 | Latency class from user space | `threadSetLatency`, for the calling thread; interactive also runs at the fastest performance state |
+| Yield | `threadYield` moves the caller's deadline a slice later and reschedules if a thread at its level or above is queued; lower levels never run because of it |
 | Scheduling groups | None; processes are a flat set |
 
 Two of these are worth calling out as advantages. Nothing in user space can set a

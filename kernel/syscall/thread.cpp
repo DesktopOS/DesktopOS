@@ -12,7 +12,7 @@
 namespace desktop::kernel::syscall {
 
 SystemCallError threadYield() {
-  sleep(1);
+  Thread::yield();
   return SystemCallError::kSuccess;
 }
 

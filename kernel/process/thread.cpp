@@ -495,6 +495,27 @@ Thread::Priority Thread::getPriority() { return priority_; }
 
 Thread::Latency Thread::getLatency() { return latency_; }
 
+void Thread::yield() {
+  auto *self = currentThread();
+
+  {
+    Spinlock::Region lock(SchedulerLock);
+    if (!self->competing_ || !preemptionPending(levelOf(*self))) {
+      return;
+    }
+
+    // As if the slice had run out, which is what makes a yield more than a reschedule: selection
+    // at this level then prefers every thread whose deadline is earlier, while the virtual runtime,
+    // and so the share this thread is owed, is unchanged.
+    self->virtualDeadline_ += self->slice_;
+  }
+
+  // The scheduler takes a queued thread over the running one, so it switches; this thread is
+  // queued again and resumes when its turn comes. If the thread has moved to another processor
+  // since the check, that processor reschedules instead, which a hint can afford.
+  invokeScheduler(-1);
+}
+
 void Thread::setLatency(Latency latency) {
   Spinlock::Region lock(SchedulerLock);
 

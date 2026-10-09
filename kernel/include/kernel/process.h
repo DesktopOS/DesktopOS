@@ -330,6 +330,13 @@ public:
                           void *argument = nullptr);
 
   static ThreadRef current();
+
+  // Gives the rest of the calling thread's slice to the threads competing at its level, as
+  // sched_yield does: its deadline moves a slice later, and the scheduler runs again if a thread at
+  // its level or above is waiting. Returns at once otherwise. A thread at a lower level is never
+  // given the processor this way, so a thread waiting for one to make progress blocks instead.
+  static void yield();
+
   uint_fast8_t getAbsolutePriority();
   // The thread's object ID (see Object::id).
   uint64_t getId() { return id(); }
