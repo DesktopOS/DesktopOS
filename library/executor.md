@@ -87,10 +87,10 @@ the run, so it includes about one extra round trip spread over 200.
 
 Measured 2026-10-08 with QEMU 11.1.1 (TCG, no hardware acceleration) on an Apple
 M1 Pro, 4 processors and 1 GiB, test builds. Times are medians in microseconds;
-calls are per round trip, client and service. Under TCG, two aarch64 boots of
-builds that differed only outside this path measured 546 and 411 microseconds for
-the small echo, so compare the call counts, which repeat exactly, and treat times
-as rough.
+calls are per round trip, client and service. Under TCG, three aarch64 boots of
+builds that differed only outside this path measured 546, 411 and 359 microseconds
+for the small echo, so compare the call counts, which repeat exactly, and treat
+times as rough.
 
 | Build | Architecture | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
 |---|---|---|---|---|---|

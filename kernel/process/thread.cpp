@@ -538,6 +538,14 @@ int Thread::processWaitBlocks(bool abandonAll) {
 
     if (block->WaiterHook::is_linked()) {
       object->waiters_.erase(Waiters::s_iterator_to(*block));
+
+      // Still queued, so never signalled and never acquired: its count goes back now, under the
+      // lock that removed it. A negative count stands for that many queued blocks, so returning it
+      // later would leave a window where a signal sees the count as owed to a waiter that is gone,
+      // wakes nobody, and reports nothing to watchers; the count it then raised would report never.
+      if (object->kind_ == Object::Kind::kCounting) {
+        ++object->signal_;
+      }
     }
   }
 
@@ -554,26 +562,21 @@ int Thread::processWaitBlocks(bool abandonAll) {
     }
   }
 
-  // Every other object this thread waited on is abandoned, before or after the acquired one, and
-  // all of them if the wait timed out or was abandoned. Counting objects took a count at
-  // registration, which must be returned or the next waiter will block on a count that is never
-  // delivered.
+  // Every other signalled block is abandoned too, before or after the acquired one, and all of them
+  // if the wait timed out or was abandoned. A signaller gave each a count that must be returned or
+  // the next waiter will block on a count that is never delivered. Unsignalled blocks returned
+  // theirs above.
   for (const auto &block : awaiting_) {
     auto object = block->object;
-    if ((block.get() == acquired) || (object->kind_ != Object::Kind::kCounting)) {
+    if ((block.get() == acquired) || !block->signalled ||
+        (object->kind_ != Object::Kind::kCounting)) {
       continue;
     }
 
+    // Through the signal path, which may wake another waiter or report to watchers. Locked, since
+    // signalLocked does not take the lock itself.
     Spinlock::Region lock(object->lock_);
-
-    // A signalled block was given its count by a signaller, so return it through the signal path,
-    // which may wake another waiter. An unsignalled block's count is returned directly.
-    if (block->signalled) {
-      // The object lock is already held and is not recursive.
-      object->signalLocked(1, INT_MAX, pending);
-    } else {
-      ++object->signal_;
-    }
+    object->signalLocked(1, INT_MAX, pending);
   }
 
   // The timer's block has number -1, so a wait satisfied only by its deadline reports a timeout,

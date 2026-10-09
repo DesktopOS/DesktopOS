@@ -18788,6 +18788,94 @@ static int useTimers() {
   return failures;
 }
 
+// A binding kept across reads must report every message, however a write lines up with a read that
+// finds nothing. An empty read takes the channel's count with a zero-timeout wait and gives it
+// back; a write landing between the two once went to the departed waiter, told no watcher, and left
+// its message unread with nothing to report it. A binding made per wait hid that, since making one
+// reports a message already waiting.
+//
+// Statistical, since the window is a few instructions: the writer sends each message as soon as the
+// reader has taken the last, so the reader's empty read and the next write overlap. A lost report
+// shows as a wait that times out with a message queued.
+static int raceEmptyReads() {
+  constexpr int kMessages = 3000;
+  constexpr int64_t kPatience = 2000000;
+
+  desktop::PortHandle port;
+  desktop::ChannelHandle reading;
+  desktop::ChannelHandle writing;
+  auto error = desktop::base::portCreate(&port);
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::channelCreate(&reading, &writing);
+  }
+  if (error == desktop::SystemCallError::kSuccess) {
+    error = desktop::base::objectWaitAsync(reading, port, 1, 0);
+  }
+  if (error != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Setting up the empty-read race failed with %ld.",
+                            static_cast<long>(error));
+    return 1;
+  }
+
+  std::atomic<int> taken = 0;
+  std::atomic<bool> stopping = false;
+  std::thread writer([&] {
+    for (int sent = 0; sent < kMessages; ++sent) {
+      while ((taken.load(std::memory_order_acquire) < sent) &&
+             !stopping.load(std::memory_order_relaxed)) {
+        desktop::base::threadYield();
+      }
+      if (stopping.load(std::memory_order_relaxed)) {
+        return;
+      }
+      (void)desktop::base::channelWrite(writing, &sent, sizeof(sent), nullptr, 0);
+    }
+  });
+
+  int failures = 0;
+  int received = 0;
+  while (received < kMessages) {
+    desktop::PortPacket packet{};
+    auto waited = waitOne(port, packet, kPatience);
+
+    for (;;) {
+      int value = 0;
+      size_t size = sizeof(value);
+      size_t handles = 0;
+      if (desktop::base::channelRead(reading, &value, &size, nullptr, &handles) !=
+          desktop::SystemCallError::kSuccess) {
+        break;
+      }
+
+      if (waited != desktop::SystemCallError::kSuccess) {
+        desktop::base::logError("Message %d of %d was queued with nothing reporting it.", received,
+                                kMessages);
+        ++failures;
+      }
+
+      ++received;
+      taken.store(received, std::memory_order_release);
+    }
+
+    if (failures || (waited != desktop::SystemCallError::kSuccess)) {
+      break;
+    }
+  }
+
+  if (!failures && (received != kMessages)) {
+    desktop::base::logError("The empty-read race received %d of %d messages.", received, kMessages);
+    ++failures;
+  }
+
+  stopping.store(true, std::memory_order_relaxed);
+  writer.join();
+
+  desktop::base::handleClose(writing);
+  desktop::base::handleClose(reading);
+  desktop::base::handleClose(port);
+  return failures;
+}
+
 // Exercises bindings: a source reporting to a port instead of being polled, how a counting source's
 // reports differ from a broadcast one's, what closing a bound handle reports, and two ports bound
 // to each other, which constrains how signalling is built.
@@ -21436,6 +21524,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useBindings", useBindings)) {
+    return result;
+  }
+
+  if (auto result = runTest("raceEmptyReads", raceEmptyReads)) {
     return result;
   }
 
