@@ -566,7 +566,6 @@ public:
     }
     device_.prepared = device_.accepting = true;
     context.handles.pages = std::move(shared);
-    context.results().setSize(kPayloadSize);
     if (context.reply() != SystemCallError::kSuccess)
       co_await release(device_);
     co_return;

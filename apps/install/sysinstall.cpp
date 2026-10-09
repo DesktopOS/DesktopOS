@@ -625,7 +625,8 @@ desktop::base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk) {
   auto request = disk.block->allocateRequest();
   request.setSize(kChunk);
   auto lent = co_await request.send();
-  if (!lent.ok() || (lent.results().getSize() < kChunk)) {
+  desktop::base::Pageset pages = lent.ok() ? lent.handles.pages.take() : desktop::base::Pageset{};
+  if (!lent.ok() || (pages.size() < kChunk)) {
     fprintf(stderr, "sysinstall: a partition would not lend a buffer (%ld).\n",
             static_cast<long>(lent.status()));
     co_return nullptr;
@@ -633,7 +634,7 @@ desktop::base::Async<std::unique_ptr<Buffer>> borrow(Disk &disk) {
 
   auto buffer = std::make_unique<Buffer>();
   buffer->id = lent.results().getBuffer();
-  buffer->pages = lent.handles.pages.take();
+  buffer->pages = std::move(pages);
   buffer->vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kChunk);
   buffer->bytes = reinterpret_cast<uint8_t *>(
       buffer->vmar.map(buffer->pages, kChunk, desktop::MemoryPermissions::kReadWrite,

@@ -121,7 +121,6 @@ void Socket::start(tcp_pcb *accepted) {
   transmit_ = base + header_->transmitOffset;
 
   handed_.pages = pages_.duplicate(kClientPageRights);
-  handed_.size = size;
 
   auto events = base::Event::create();
   event_ = std::move(events.first);
@@ -700,7 +699,6 @@ base::rpc::Handled Socket::accept(AcceptContext context) {
   }
 
   auto &handed = socket->handed();
-  context.results().setSize(handed.size);
   setEndpoint(context.results().initRemote(), socket->remoteAddress(), socket->remotePort());
   context.handles.socket = std::move(handed.channel);
   context.handles.pages = std::move(handed.pages);

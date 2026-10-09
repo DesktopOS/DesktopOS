@@ -6,7 +6,7 @@ using Rpc = import "/base/rpc/desktop.capnp";
 # Input is interleaved signed 16-bit little-endian PCM. See services/audio.md.
 interface Audio {
   configure @0 (sampleRate :UInt32, channels :UInt32)
-    -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64,
+    -> (pages :UInt32 $Rpc.handle(pageset),
         maxFrames :UInt32, queueBuffers :UInt32, outputRate :UInt32,
         outputPeriodFrames :UInt32);
   acquire @1 () -> (buffer :UInt32, lease :UInt64, offset :UInt64, capacityFrames :UInt32);

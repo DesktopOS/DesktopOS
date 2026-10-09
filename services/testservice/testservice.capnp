@@ -26,7 +26,8 @@ struct Sample {
 interface TestService {
   # Three shapes the generator has to describe: a method with no handles either
   # way, one whose results carry a handle beside the payload, and one that
-  # returns nothing at all.
+  # returns nothing at all. attach's `size` is that payload, whatever a test
+  # chooses, and not the pageset's size.
 
   describe @0 (detail :Text) -> (sample :Sample);
   attach @1 (name :Text) -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);

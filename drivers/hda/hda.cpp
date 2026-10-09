@@ -757,7 +757,6 @@ public:
     device_.owner = this;
     device_.prepared = device_.accepting = true;
     context.handles.pages = std::move(shared);
-    context.results().setSize(kPayloadSize);
     if (context.reply() != SystemCallError::kSuccess)
       co_await stopDevice();
     co_return;

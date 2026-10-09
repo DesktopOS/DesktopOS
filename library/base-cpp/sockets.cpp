@@ -215,8 +215,9 @@ bool isTrafficClass(int level, int name, int family) {
 }
 } // namespace
 
-SocketData::SocketData(int family, int type, base::Pageset pages, size_t size, base::Event event)
+SocketData::SocketData(int family, int type, base::Pageset pages, base::Event event)
     : family_(family), type_(type), pages_(std::move(pages)), event_(std::move(event)) {
+  auto size = pages_.size();
   mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
   auto *base = reinterpret_cast<uint8_t *>(mapping_.map(
       pages_, size, MemoryPermissions::kReadWrite, MemoryCache::kWriteBack, 0, mapping_.start()));
@@ -781,9 +782,8 @@ int SocketControl::accept(std::shared_ptr<SocketControl> &accepted, sockaddr *ad
     base::Pageset pages = response.handles.pages.take();
     base::Event event = response.handles.event.take();
     try {
-      auto data =
-          std::make_shared<SocketData>(data_->family(), data_->type(), std::move(pages),
-                                       static_cast<size_t>(results.getSize()), std::move(event));
+      auto data = std::make_shared<SocketData>(data_->family(), data_->type(), std::move(pages),
+                                               std::move(event));
       if (!data->valid()) {
         error = EIO;
         co_return true;
@@ -1062,9 +1062,7 @@ int NetworkConnection::open(int family, int type, int protocol,
     base::Pageset pages = response.handles.pages.take();
     base::Event event = response.handles.event.take();
     try {
-      auto data = std::make_shared<SocketData>(family, kind, std::move(pages),
-                                               static_cast<size_t>(response.results().getSize()),
-                                               std::move(event));
+      auto data = std::make_shared<SocketData>(family, kind, std::move(pages), std::move(event));
       if (!data->valid()) {
         error = EIO;
         co_return true;

@@ -243,7 +243,6 @@ public:
     }
 
     context.results().setBuffer(answer.results().getBuffer());
-    context.results().setSize(answer.results().getSize());
     context.handles.pages = answer.handles.pages.take();
     context.reply();
     co_return;

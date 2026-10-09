@@ -25,8 +25,7 @@ Buffer::Buffer(size_t size)
 
 base::Pageset Buffer::lend() const { return pages_.duplicate(kLentRights); }
 
-SystemCallError Buffers::allocate(uint64_t size, uint32_t &id, base::Pageset &lent,
-                                  uint64_t &rounded) {
+SystemCallError Buffers::allocate(uint64_t size, uint32_t &id, base::Pageset &lent) {
   if (!size) {
     return SystemCallError::kInvalid;
   }
@@ -36,7 +35,7 @@ SystemCallError Buffers::allocate(uint64_t size, uint32_t &id, base::Pageset &le
     return SystemCallError::kOutOfBounds;
   }
 
-  rounded = (size + kPageSize - 1) & ~(kPageSize - 1);
+  auto rounded = (size + kPageSize - 1) & ~(kPageSize - 1);
   if ((entries_.size() >= mostBuffers_) || (rounded > mostBytes_ - bytes_)) {
     return SystemCallError::kOutOfBounds;
   }

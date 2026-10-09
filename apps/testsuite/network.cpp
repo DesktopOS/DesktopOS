@@ -135,22 +135,20 @@ base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint
     co_return false;
   }
 
-  auto size = opened.results().getSize();
   auto stride = opened.results().getStride();
   auto bufferSize = opened.results().getBufferSize();
   auto receiveBuffers = opened.results().getReceiveBuffers();
   auto transmitBuffers = opened.results().getTransmitBuffers();
-  if (!receiveBuffers || !transmitBuffers || bufferSize > stride ||
-      uint64_t{stride} * (receiveBuffers + transmitBuffers) > size ||
+  base::Pageset pages = opened.handles.pages.take();
+  auto size = size_t{stride} * (receiveBuffers + transmitBuffers);
+  if (!receiveBuffers || !transmitBuffers || bufferSize > stride || size > pages.size() ||
       headroom + kMinimumFrame > bufferSize) {
     test.check(false, "pool layout is inconsistent");
     co_return false;
   }
 
-  base::Pageset pages = opened.handles.pages.take();
-  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
-  auto *pool = reinterpret_cast<uint8_t *>(
-      mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+  auto *pool = reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
   test.check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
              "client received revocation authority");
 

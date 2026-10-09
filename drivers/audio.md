@@ -22,9 +22,9 @@ configuration and buffer metadata during playback. The driver does not map or
 copy PCM: virtio descriptors point directly at the producer's shared storage.
 
 `configure(sampleRate, periodFrames)` claims exclusive ownership for its connection,
-sends SET_PARAMS followed by PREPARE, and returns `pages` and its byte `size`.
-Choose a rate from `info` and 1–1024 frames per period. Map the returned pageset
-once with read/write permissions and write-back caching. Each configuration has a
+sends SET_PARAMS followed by PREPARE, and returns `pages`, whose size the pageset
+reports. Choose a rate from `info` and 1–1024 frames per period. Map the returned
+pageset once with read/write permissions and write-back caching. Each configuration has a
 separate 32 KiB contiguous allocation containing eight page-aligned PCM ranges.
 Queue rings, transfer headers, and device-written completion status remain in the
 private DMA allocation and are never exposed to the producer.

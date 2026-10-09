@@ -33,7 +33,6 @@ class Sockets;
 struct Handed {
   base::Channel channel;
   base::Pageset pages;
-  uint64_t size = 0;
   base::Event event;
 };
 

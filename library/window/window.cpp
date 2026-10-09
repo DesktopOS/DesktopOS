@@ -229,12 +229,12 @@ base::Async<Frame> Window::acquire() {
 
     auto buffer = std::make_shared<Frame::Storage>();
     buffer->identifier = acquired.results().getBuffer();
-    auto extent = acquired.results().getSize();
     auto stride = acquired.results().getStride();
+    auto extent = uint64_t(stride) * configuration.pixelHeight();
     buffer->pages = base::Pageset(acquired.handles.pages.release());
     bool mapped = false;
-    if (extent <= SIZE_MAX && stride >= uint64_t(configuration.pixelWidth()) * 4 &&
-        extent >= uint64_t(stride) * configuration.pixelHeight()) {
+    // Mapping fails unless the pages cover every row.
+    if (extent <= SIZE_MAX && stride >= uint64_t(configuration.pixelWidth()) * 4) {
       try {
         buffer->mapping = base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
         auto *pixels = reinterpret_cast<uint32_t *>(

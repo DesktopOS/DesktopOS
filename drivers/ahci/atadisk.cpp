@@ -332,7 +332,6 @@ public:
     auto id = response.results().getBuffer();
     lent_.push_back({id, rounded});
     context.results().setBuffer(id);
-    context.results().setSize(response.results().getSize());
     context.handles.pages = response.handles.pages.take();
     context.reply();
     co_return;
@@ -712,7 +711,6 @@ private:
     }
 
     auto buffer = allocated.results().getBuffer();
-    auto extent = static_cast<size_t>(allocated.results().getSize());
     base::Pageset pages = allocated.handles.pages.take();
 
     auto request = device.port->commandRequest();
@@ -726,11 +724,11 @@ private:
     auto read = response.ok() && (response.results().getTransferred() >= kIdentifyLength);
     if (read) {
       try {
-        auto mapping = base::Vmar::reserve(kCurrentAddressSpace, extent);
+        auto mapping = base::Vmar::reserve(kCurrentAddressSpace, kIdentifyLength);
         memcpy(identify,
-               reinterpret_cast<const void *>(mapping.map(pages, extent, MemoryPermissions::kRead,
-                                                          MemoryCache::kWriteBack, 0,
-                                                          mapping.start())),
+               reinterpret_cast<const void *>(
+                   mapping.map(pages, kIdentifyLength, MemoryPermissions::kRead,
+                               MemoryCache::kWriteBack, 0, mapping.start())),
                kIdentifyLength);
       } catch (const std::exception &thrown) {
         base::logError("Could not map %s's IDENTIFY buffer: %s.", device.name.c_str(),

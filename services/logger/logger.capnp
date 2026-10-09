@@ -45,13 +45,13 @@ interface Logger {
 
   # The level in force for a tag, so callers can skip formatting lines that will be dropped.
   #
-  # Also where to keep reading it: `pages` is a read-only page set of `size` bytes, the same one for
-  # every caller, whose byte at `slot` holds the tag's level as a Level value and changes when the
-  # level does. Programs read their own tag's slot before every line, so a change reaches them
-  # without a message. Slot 0 always holds trace; a tag given it, because the slots ran out, has every
-  # line sent and filtered here. See services/output.md.
+  # Also where to keep reading it: `pages` is a read-only page set, the same one for every caller,
+  # whose byte at `slot` holds the tag's level as a Level value and changes when the level does.
+  # Programs read their own tag's slot before every line, so a change reaches them without a
+  # message. Slot 0 always holds trace; a tag given it, because the slots ran out, has every line
+  # sent and filtered here. See services/output.md.
   levelOf @2 (tag :Text)
-      -> (level :Level, slot :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+      -> (level :Level, slot :UInt32, pages :UInt32 $Rpc.handle(pageset));
 
   # Starts keeping the kernel's copy of the debug port at an absolute path, moving an existing file
   # to path + ".previous". The Loader calls this once the system volume is mounted, when keeplog=

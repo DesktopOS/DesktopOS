@@ -56,18 +56,17 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   unsigned depth = std::min<unsigned>(4, configured.results().getQueueBuffers());
   printf("Playing a 440 Hz stereo tone for %u second(s) at %u Hz.\n", seconds, rate);
   fflush(stdout);
-  auto poolSize = configured.results().getSize();
   base::Pageset pages{configured.handles.pages.release()};
-  if (!poolSize || poolSize > SIZE_MAX) {
+  auto poolSize = pages.size();
+  if (!poolSize) {
     finish("invalid PCM pool size");
     co_return;
   }
   base::Vmar mapping;
   uint8_t *pool = nullptr;
   try {
-    mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(poolSize));
-    pool = reinterpret_cast<uint8_t *>(mapping.map(pages, static_cast<size_t>(poolSize),
-                                                   MemoryPermissions::kReadWrite,
+    mapping = base::Vmar::reserve(kCurrentAddressSpace, poolSize);
+    pool = reinterpret_cast<uint8_t *>(mapping.map(pages, poolSize, MemoryPermissions::kReadWrite,
                                                    MemoryCache::kWriteBack, 0, mapping.start()));
   } catch (const std::exception &) {
     finish("cannot map PCM pool");

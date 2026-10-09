@@ -103,9 +103,9 @@ base::Task Interface::run() {
   bufferSize_ = results.getBufferSize();
   receiveBuffers_ = results.getReceiveBuffers();
   transmitBuffers_ = results.getTransmitBuffers();
-  auto size = static_cast<size_t>(results.getSize());
+  // Mapping the pool fails unless the pages cover every buffer.
+  auto size = size_t{stride_} * (receiveBuffers_ + transmitBuffers_);
   if (!receiveBuffers_ || !transmitBuffers_ || bufferSize_ > stride_ ||
-      uint64_t{stride_} * (receiveBuffers_ + transmitBuffers_) > size ||
       headroom_ + maxFrame_ > bufferSize_ || maxFrame_ > 0xffff) {
     base::logWarning("%s's frame pool is inconsistent.", name_.c_str());
     stop();

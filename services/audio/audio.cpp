@@ -184,7 +184,6 @@ public:
       canceled = false;
       lastMixed = 0;
       context.handles.pages = std::move(shared);
-      context.results().setSize(kPoolSize);
       context.results().setMaxFrames(kFrames);
       context.results().setQueueBuffers(kBuffers);
       context.results().setOutputRate(audio.rate);
@@ -553,13 +552,12 @@ base::Async<SystemCallError> Audio::prepare() {
       co_return configured.status();
     }
     outputPages_ = configured.handles.pages.take();
-    auto size = configured.results().getSize();
     SystemCallError status = SystemCallError::kSuccess;
     try {
-      if (!size || size > SIZE_MAX) {
+      outputSize_ = outputPages_.size();
+      if (!outputSize_) {
         status = SystemCallError::kInvalid;
       } else {
-        outputSize_ = static_cast<size_t>(size);
         outputMapping_ = base::Vmar::reserve(kCurrentAddressSpace, outputSize_);
         pcm_ = reinterpret_cast<uint8_t *>(
             outputMapping_.map(outputPages_, outputSize_, MemoryPermissions::kReadWrite));

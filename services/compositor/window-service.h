@@ -474,7 +474,7 @@ public:
       }
 
       // The client's handle to the same pages. It may write them but cannot shrink them, since a
-      // pageset only grows, so the size returned here remains valid.
+      // pageset only grows, so they keep covering the stride and height returned here.
       copy = memory->pages
                  .duplicate(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRead |
                             desktop::PagesetRights::kWrite | desktop::PagesetRights::kObserve)
@@ -488,7 +488,6 @@ public:
 
     Storage buffer{nextBuffer_++, width, height, std::move(*memory)};
     context.results().setBuffer(buffer.identifier);
-    context.results().setSize(buffer.memory.size);
     context.results().setStride(buffer.memory.stride);
     context.handles.pages = desktop::base::Pageset(copy);
     storage_.push_back(std::move(buffer));

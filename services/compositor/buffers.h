@@ -21,7 +21,6 @@ namespace desktop::compositor {
 struct WindowMemory {
   // Duplicated to the client, which maps them writable. At least `stride` times the height.
   desktop::base::Pageset pages;
-  size_t size = 0;
   uint32_t stride = 0;
 
   // Whatever keeps the images valid, such as the compositor's own mapping of the pages. Before the
@@ -69,7 +68,6 @@ public:
         return std::nullopt;
       }
       memory.keep = std::move(mapping);
-      memory.size = size;
       memory.stride = stride;
       return memory;
     } catch (const std::exception &thrown) {

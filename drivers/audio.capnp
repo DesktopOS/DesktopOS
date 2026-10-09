@@ -10,7 +10,7 @@ interface AudioOutput {
                  minPeriodFrames :UInt32);
   # A session's PCM-only pool. Map once with write-back caching; stop revokes the pageset.
   configure @1 (sampleRate :UInt32, periodFrames :UInt32)
-    -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+    -> (pages :UInt32 $Rpc.handle(pageset));
   # Consumes a writable lease. The buffer becomes available again when this call finishes.
   # latencyFrames estimates remaining playback latency, not an audible fence.
   submit @2 (buffer :UInt32, lease :UInt64, frames :UInt32) -> (latencyFrames :UInt32);

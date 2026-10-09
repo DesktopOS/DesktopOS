@@ -12,7 +12,7 @@ conversion and summation.
 
 `configure(sampleRate, channels)` accepts integer rates from 8,000 through 192,000
 Hz and one or two interleaved channels of signed 16-bit little-endian PCM. It
-returns a shared pageset, its byte size, `maxFrames`, `queueBuffers`, the chosen
+returns a shared pageset, `maxFrames`, `queueBuffers`, the chosen
 `outputRate`, and `outputPeriodFrames` (the device period at that rate).
 Map the pageset once with read/write permissions and write-back
 caching. There are eight input buffers, each holding up to 1,024 frames, in a

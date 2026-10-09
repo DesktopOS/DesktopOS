@@ -10709,7 +10709,7 @@ static desktop::base::Async<bool> borrowBuffer(desktop::rpc::Block::Client &bloc
   auto request = block.allocateRequest();
   request.setSize(size);
   auto lent = co_await request.send();
-  if (!lent.ok() || (lent.results().getSize() < size)) {
+  if (!lent.ok()) {
     debugf("  borrowing %llu bytes failed with %ld.\n", static_cast<unsigned long long>(size),
            static_cast<long>(lent.status()));
     co_return false;
@@ -10717,6 +10717,11 @@ static desktop::base::Async<bool> borrowBuffer(desktop::rpc::Block::Client &bloc
 
   into.id = lent.results().getBuffer();
   into.pages = lent.handles.pages.take();
+  if (into.pages.size() != ((size + 0xfff) & ~uint64_t{0xfff})) {
+    debugf("  borrowing %llu bytes lent %zu.\n", static_cast<unsigned long long>(size),
+           into.pages.size());
+    co_return false;
+  }
   into.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
   into.bytes = reinterpret_cast<unsigned char *>(
       into.vmar.map(into.pages, size, desktop::MemoryPermissions::kReadWrite,
@@ -11362,19 +11367,19 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   }
 
   auto stride = first.results().getStride();
-  auto extent = static_cast<size_t>(first.results().getSize());
+  auto extent = static_cast<size_t>(stride) * pixelHeight;
   auto firstBuffer = first.results().getBuffer();
+  desktop::base::Pageset pages(first.handles.pages.release());
 
-  if (stride < pixelWidth * 4 || extent < static_cast<size_t>(stride) * pixelHeight) {
-    debugf("  a %u byte stride and %llu bytes for %ux%u, which does not hold it.\n", stride,
-           static_cast<unsigned long long>(extent), pixelWidth, pixelHeight);
+  if (stride < pixelWidth * 4 || pages.size() < extent) {
+    debugf("  a %u byte stride and %zu bytes for %ux%u, which does not hold it.\n", stride,
+           pages.size(), pixelWidth, pixelHeight);
     ++failures;
     transport.stop();
     executor.stop();
     co_return;
   }
 
-  desktop::base::Pageset pages(first.handles.pages.release());
   auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *base = reinterpret_cast<uint8_t *>(
       reservation.map(pages, extent, desktop::MemoryPermissions::kReadWrite,

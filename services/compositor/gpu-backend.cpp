@@ -149,7 +149,6 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
     return std::nullopt;
   }
 
-  memory.size = static_cast<size_t>(size);
   memory.stride = stride;
   memory.texture = shared->image->image();
   memory.keep = std::move(shared);

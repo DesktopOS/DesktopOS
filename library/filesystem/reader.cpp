@@ -263,13 +263,14 @@ base::Async<size_t> Reader::State::acquire(unsigned pool) {
   auto lent = co_await request.send();
   --taken.borrowing;
 
-  if (lent.ok() && active && (lent.results().getSize() >= kPoolBufferSize[pool])) {
+  if (lent.ok() && active) {
+    // Mapping fails, as a short buffer would, unless the pages cover what was asked for.
     try {
       taken.buffers.push_back(std::make_unique<Buffer>(
           lent.results().getBuffer(), lent.handles.pages.take(), kPoolBufferSize[pool]));
       co_return taken.buffers.size() - 1;
     } catch (const std::exception &) {
-      // Unmapped here, so of no use; the driver takes it back when the volume closes.
+      // Short or unmapped here, so of no use; the driver takes it back when the volume closes.
     }
   }
 

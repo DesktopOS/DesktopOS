@@ -55,7 +55,7 @@ interface AtaPort {
   # end the controller's copy, under the lock that admits the port's commands. Ids are this
   # connection's. There is no limit here beyond the 1 MB a buffer may be: the disk driver lends
   # these to its own callers, and limits each of them as Block requires.
-  allocate @2 (size :UInt64) -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+  allocate @2 (size :UInt64) -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset));
 
   # kNotFound for a buffer this connection does not hold.
   release @3 (buffer :UInt32) -> ();

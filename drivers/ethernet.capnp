@@ -43,7 +43,7 @@ interface Ethernet {
   # Claims the frame path for this connection and returns its pool. Buffers [0, receiveBuffers)
   # receive and the next transmitBuffers transmit; buffer i begins at i * stride and is
   # bufferSize bytes. Map once with read/write permissions and write-back caching.
-  open @2 () -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64, stride :UInt32,
+  open @2 () -> (pages :UInt32 $Rpc.handle(pageset), stride :UInt32,
                  bufferSize :UInt32, receiveBuffers :UInt32, transmitBuffers :UInt32);
 
   # Returns `returned` as release does, then waits for at least one received frame. Each frame's

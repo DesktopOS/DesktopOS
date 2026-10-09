@@ -277,8 +277,8 @@ the current one; otherwise it waits for a change. A resize or layout change upda
 the content dimensions and generation.
 
 `acquire(width, height)` allocates a buffer in the compositor and returns its ID,
-pageset, size and stride. The compositor knows the allocation size directly;
-received pageset handles do not provide a size query. Clients must use the returned
+pageset and stride. The pages cover at least `stride * height` bytes, which is what
+a client maps; a GPU allocation may extend past that. Clients must use the returned
 stride rather than assume tightly packed rows.
 
 `commit` submits a buffer, render scale, configuration generation and damage list

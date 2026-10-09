@@ -63,10 +63,10 @@ public:
                    uint64_t largest = kLargestBuffer)
       : mostBuffers_(mostBuffers), mostBytes_(mostBytes), largest_(largest) {}
 
-  // Creates and maps a buffer of `size` bytes rounded up to whole pages, and returns its id, the
-  // caller's handle and the rounded size. kInvalid for zero bytes, kOutOfBounds past a limit, and
-  // kNoMemory when the pages cannot be had.
-  SystemCallError allocate(uint64_t size, uint32_t &id, base::Pageset &lent, uint64_t &rounded);
+  // Creates and maps a buffer of `size` bytes rounded up to whole pages, and returns its id and the
+  // caller's handle. kInvalid for zero bytes, kOutOfBounds past a limit, and kNoMemory when the
+  // pages cannot be had.
+  SystemCallError allocate(uint64_t size, uint32_t &id, base::Pageset &lent);
 
   // False if no buffer has this id.
   bool release(uint32_t id);
@@ -100,15 +100,13 @@ private:
 template <typename Context> void answerAllocate(Buffers &buffers, Context &context) {
   uint32_t id = 0;
   base::Pageset lent;
-  uint64_t size = 0;
-  auto status = buffers.allocate(context.params().getSize(), id, lent, size);
+  auto status = buffers.allocate(context.params().getSize(), id, lent);
   if (status != SystemCallError::kSuccess) {
     context.fail(status);
     return;
   }
 
   context.results().setBuffer(id);
-  context.results().setSize(size);
   context.handles.pages = std::move(lent);
   context.reply();
 }

@@ -509,7 +509,6 @@ public:
 
     // A reply that cannot be delivered leaves the handles in the context, which closes them, and
     // closing the channel's far end ends the socket.
-    context.results().setSize(handed.size);
     context.handles.socket = std::move(handed.channel);
     context.handles.pages = std::move(handed.pages);
     context.handles.event = std::move(handed.event);

@@ -20,7 +20,7 @@ interface Block {
 
   # Memory to transfer through, which the driver creates and maps once. `buffer` names it in read
   # and write on this connection only, until released or the connection ends; `pages` is the
-  # caller's mapping of it, and `size` is what was asked for rounded up to whole pages.
+  # caller's handle to it, a pageset of `size` rounded up to whole pages.
   #
   # The driver creates it rather than taking the caller's so that its copies cannot block or fault.
   # A caller's own pageset could be one its pager never fills, or a revocable one the caller
@@ -31,7 +31,7 @@ interface Block {
   #
   # A connection holds at most 16 buffers, 4 MB in all, each at most 1 MB: kOutOfBounds past
   # those, and kInvalid for zero bytes. See drivers/block/buffers.h.
-  allocate @4 (size :UInt64) -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+  allocate @4 (size :UInt64) -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset));
 
   # kNotFound for a buffer this connection does not hold. A transfer already using it finishes
   # first; the caller's mapping stays valid, but the memory is no longer the driver's to use.

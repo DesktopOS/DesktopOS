@@ -180,7 +180,6 @@ public:
       try {
         context.handles.pages = page_.share();
         results.setSlot(published_.slotFor(name, filter_));
-        results.setSize(page_.size());
       } catch (const std::exception &thrown) {
         desktop::base::log(desktop::base::LogLevel::kWarning,
                            "Levels cannot be shared with %s: %s.", std::string(name).c_str(),

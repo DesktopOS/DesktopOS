@@ -94,8 +94,8 @@ public:
       co_return opened.status();
     }
     auto results = opened.results();
-    auto size = static_cast<size_t>(results.getSize());
     stride_ = results.getStride();
+    auto size = size_t{stride_} * (results.getReceiveBuffers() + results.getTransmitBuffers());
     try {
       pages_ = base::Pageset(opened.handles.pages.release());
       mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);

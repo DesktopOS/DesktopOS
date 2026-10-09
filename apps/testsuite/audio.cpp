@@ -93,16 +93,15 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     check(false, "output configuration failed");
     co_return false;
   }
-  auto size = configured.results().getSize();
+  base::Pageset pages = configured.handles.pages.take();
+  auto size = pages.size();
   if (!size || size > 1024 * 1024) {
     check(false, "invalid output pool size");
     co_return false;
   }
-  base::Pageset pages = configured.handles.pages.take();
-  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
-  auto *pcm = reinterpret_cast<uint8_t *>(
-      mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
-  memset(pcm, 0, static_cast<size_t>(size));
+  auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+  auto *pcm = reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
+  memset(pcm, 0, size);
   check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
         "output client received revocation authority");
   check((co_await configure(frames)).status() == SystemCallError::kNotReady,
@@ -167,11 +166,11 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
     co_return false;
   }
   base::Pageset nextPages = next.handles.pages.take();
-  auto nextMapping =
-      base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(next.results().getSize()));
-  auto *nextPcm = reinterpret_cast<uint8_t *>(nextMapping.map(
-      nextPages, static_cast<size_t>(next.results().getSize()), MemoryPermissions::kReadWrite));
-  memset(nextPcm, 0, static_cast<size_t>(next.results().getSize()));
+  auto nextSize = nextPages.size();
+  auto nextMapping = base::Vmar::reserve(kCurrentAddressSpace, nextSize);
+  auto *nextPcm = reinterpret_cast<uint8_t *>(
+      nextMapping.map(nextPages, nextSize, MemoryPermissions::kReadWrite));
+  memset(nextPcm, 0, nextSize);
   for (uint32_t i = 0; i < depth; ++i) {
     auto acquired = co_await output.acquireRequest().send();
     if (!acquired.ok()) {
@@ -387,7 +386,6 @@ base::Task exercise(base::Executor &executor, int &failures) {
       check(false, "configuration failed");
       co_return false;
     }
-    auto size = configured.results().getSize();
     auto frames = configured.results().getMaxFrames();
     auto count = configured.results().getQueueBuffers();
     check(configured.results().getOutputRate() >= 8000 &&
@@ -396,14 +394,15 @@ base::Task exercise(base::Executor &executor, int &failures) {
               configured.results().getOutputPeriodFrames() <= 1024,
           "invalid output mixing quantum");
     base::Pageset pages = configured.handles.pages.take();
+    auto size = pages.size();
     if (!size || size > uint64_t{1024} * 1024 || !frames || !count || count > 32) {
       check(false, "invalid pool metadata");
       co_return false;
     }
-    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
-    auto *pcm = reinterpret_cast<uint8_t *>(
-        mapping.map(pages, static_cast<size_t>(size), MemoryPermissions::kReadWrite));
-    memset(pcm, 0, static_cast<size_t>(size));
+    auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
+    auto *pcm =
+        reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
+    memset(pcm, 0, size);
     check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
           "client received pool revocation authority");
     auto invalidLease = co_await audio.acquireRequest().send();
@@ -484,7 +483,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     std::deque<rpc::Audio::SubmitSend> pending;
     if (secondConfigured.ok()) {
       secondPages = secondConfigured.handles.pages.take();
-      auto secondSize = static_cast<size_t>(secondConfigured.results().getSize());
+      auto secondSize = secondPages.size();
       secondMapping = base::Vmar::reserve(kCurrentAddressSpace, secondSize);
       auto *samples = reinterpret_cast<uint8_t *>(
           secondMapping.map(secondPages, secondSize, MemoryPermissions::kReadWrite));

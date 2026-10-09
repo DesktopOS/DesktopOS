@@ -254,9 +254,10 @@ interface Window {
   # out from directly, and so a client cannot hand it memory that would fault while it composes.
   #
   # The stride is returned rather than derived from the width, as with Display.mode, since an
-  # allocator may align rows. `buffer` identifies it in later calls.
+  # allocator may align rows. The pages cover at least `stride` times `height` bytes, which is all a
+  # client maps; a GPU allocation may have more after that. `buffer` identifies it in later calls.
   acquire @1 (width :UInt32, height :UInt32)
-      -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), size :UInt64, stride :UInt32);
+      -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), stride :UInt32);
 
   # Disposes of a buffer. Returns kNotReady while displayed or referenced by an
   # outstanding commit, and kNotFound for an unknown buffer.

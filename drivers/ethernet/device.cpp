@@ -129,7 +129,6 @@ public:
     }
 
     auto results = context.results();
-    results.setSize(size);
     results.setStride(layout.bufferSize);
     results.setBufferSize(layout.bufferSize);
     results.setReceiveBuffers(layout.receiveBuffers);

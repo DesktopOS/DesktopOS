@@ -34,7 +34,7 @@ namespace desktop::files {
 class SocketData {
 public:
   // Maps `pages`. Throws if they cannot be mapped.
-  SocketData(int family, int type, base::Pageset pages, size_t size, base::Event event);
+  SocketData(int family, int type, base::Pageset pages, base::Event event);
   SocketData(const SocketData &) = delete;
   SocketData &operator=(const SocketData &) = delete;
 
