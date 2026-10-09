@@ -911,13 +911,12 @@ void Volume::State::forget(Inode parent, const std::string &name, Inode removed)
 }
 
 uint64_t Volume::State::now() const {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(Clock::kRealtime, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kRealtime, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
-  return seconds;
+  return nanoseconds / 1000000000;
 }
 
 base::Async<bool> Volume::State::refresh(Directory &directory) {
@@ -1015,7 +1014,7 @@ base::Task Volume::State::serve() {
     size_t count = sizeof(packets) / sizeof(packets[0]);
 
     auto status = base::portWait(port.handle(), packets, &count, 0);
-    if (status == SystemCallError::kNotReady) {
+    if (status == SystemCallError::kTimedOut) {
       // Waits for the port to have packets again; the loop above takes them.
       co_await base::Awaitable(executor, port.handle());
       continue;
@@ -1600,7 +1599,8 @@ base::Task Volume::State::flusher() {
     // Rearmed each time rather than periodic: this waits for a quiet interval after the last flush.
     // An idle volume costs one wakeup every five seconds, and a busy one does not accumulate
     // deadlines behind a writeback still in progress.
-    flushTimer.set(kSystemCallTimerRelative, kFlushInterval, kFlushInterval / 2);
+    flushTimer.setAfter(std::chrono::microseconds(kFlushInterval),
+                        std::chrono::microseconds(kFlushInterval / 2));
     co_await base::Awaitable(executor, flushTimer.handle());
     if (active) {
       (void)co_await flushEverything();

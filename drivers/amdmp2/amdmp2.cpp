@@ -107,10 +107,9 @@ constexpr uint64_t kParked = 3600ull * 1000 * 1000;
 constexpr unsigned kBusCount = 2;
 
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  (void)base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds);
-  return seconds * 1000000 + nanoseconds / 1000;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
 }
 
 // The MP2's speed codes, from the fastest clock the bus's devices accept. Linux uses 400 kHz for a
@@ -260,7 +259,7 @@ public:
 
     auto timer = base::Timer::create();
     timer_ = std::move(timer);
-    timer_.set(kSystemCallTimerRelative, kParked);
+    timer_.setAfter(std::chrono::microseconds(kParked));
 
     auto signal = base::Channel::create();
     wakeRead_ = std::move(signal.first);
@@ -414,7 +413,7 @@ private:
   // holds the lock.
   base::Async<uint32_t> issue(unsigned bus, uint32_t command) {
     pending_ = {.bus = bus, .event = 0, .deadline = now() + kCommandTimeout, .active = true};
-    timer_.set(kSystemCallTimerRelative, kCommandTimeout);
+    timer_.setAfter(std::chrono::microseconds(kCommandTimeout));
     write(bus ? kCommandBus1 : kCommandBus0, command);
 
     while (pending_.active) {
@@ -512,7 +511,7 @@ private:
         }
       }
 
-      timer_.set(kSystemCallTimerRelative, kParked);
+      timer_.setAfter(std::chrono::microseconds(kParked));
     }
   }
 

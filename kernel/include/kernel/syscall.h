@@ -8,6 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <base/system/time.h>
 #include <cstdint>
 #include <exception>
 #include <kernel/address_space.h>
@@ -81,6 +82,19 @@ inline bool isProtection(MemoryPermissions value) {
   }
 
   return false;
+}
+
+// The timeout the kernel's waits take for a call's deadline (see kDeadlineNever in
+// <base/system/time.h>): -1 for kDeadlineNever, zero for a deadline already passed, and otherwise
+// the microseconds left, rounded up so a wait never ends before its deadline.
+//
+// Taken once, as the call starts: the kernel waits time out relative to when they are armed, and
+// whatever the call does before arming one only makes it later.
+int64_t timeoutFor(uint64_t deadline);
+
+// The deadline in the kernel's microseconds, rounded up so a timer never fires before it.
+inline uint64_t microsecondsFor(uint64_t deadline) {
+  return (deadline / 1000) + ((deadline % 1000) != 0);
 }
 
 // Touches every page of an output parameter before the syscall has side effects,

@@ -20,7 +20,7 @@ A DBG boot runs `randomSelfTest`, which checks the block function against RFC 84
 ## Seeding
 
 Each add carries a count of bits the caller vouches for. The generator counts as seeded once 256
-credited bits have arrived. `randomRead` waits for that, or fails at once when asked not to wait.
+credited bits have arrived. `randomRead` waits for that until its deadline, and fails at once given one already passed.
 The kernel's own reads do not wait.
 
 | Source | Where | Credit |

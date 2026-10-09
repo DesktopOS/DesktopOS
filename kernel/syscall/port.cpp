@@ -75,16 +75,13 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, int64_t timeout) {
+SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, uint64_t deadline) {
   auto slot = slotOf(port);
   if (!slot) {
     return SystemCallError::kBadFile;
   }
 
-  // -1 waits indefinitely and 0 only takes what is queued. Anything lower is refused.
-  if (timeout < -1) {
-    return SystemCallError::kInvalid;
-  }
+  auto timeout = timeoutFor(deadline);
 
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
@@ -130,7 +127,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, in
 
   auto taken = target->claimPackets(requested, timeout);
   if (!taken) {
-    return SystemCallError::kNotReady;
+    return SystemCallError::kTimedOut;
   }
 
   // Validate again, since the wait may be long and the array's reservation may be released

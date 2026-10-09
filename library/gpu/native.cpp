@@ -3,6 +3,7 @@
 
 #include <base/async.h>
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/executor.h>
 #include <base/files.h>
 #include <base/log.h>
@@ -571,7 +572,7 @@ void call(desktop_gpu &gpu, const std::function<desktop::base::Task(Completion &
       }
     }
 
-    desktop::base::futexWait(&gpu.epoch, epoch, -1);
+    desktop::base::futexWait(&gpu.epoch, epoch, desktop::kDeadlineNever);
   }
 
   drive(gpu, done);
@@ -866,14 +867,13 @@ int desktop_gpu_wait_progress(desktop_gpu_context *context, uint32_t generation,
     return -1;
   }
 
-  // Microseconds, rounded up so a short wait still waits, and -1 for none.
-  int64_t micros = -1;
+  auto deadline = desktop::kDeadlineNever;
   if (timeout != UINT64_MAX) {
-    auto rounded = timeout / 1000 + (timeout % 1000 != 0);
-    micros = rounded > static_cast<uint64_t>(INT64_MAX) ? INT64_MAX : static_cast<int64_t>(rounded);
+    deadline = desktop::base::systemDeadline(desktop::base::deadlineAfter(
+        std::chrono::nanoseconds(timeout > INT64_MAX ? INT64_MAX : timeout)));
   }
 
   auto status = desktop::base::futexWait(reinterpret_cast<int *>(&context->progress->generation),
-                                         static_cast<int>(generation), micros);
+                                         static_cast<int>(generation), deadline);
   return status == desktop::SystemCallError::kTimedOut ? 1 : 0;
 }

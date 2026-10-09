@@ -1496,7 +1496,8 @@ public:
           break;
         }
 
-        timer.set(desktop::kSystemCallTimerRelative, kSlice * 1000, kSlice * 1000 / 2);
+        timer.setAfter(std::chrono::microseconds(kSlice * 1000),
+                       std::chrono::microseconds(kSlice * 1000 / 2));
         co_await desktop::base::Awaitable(executor_, timer.handle());
       }
 

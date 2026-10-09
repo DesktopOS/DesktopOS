@@ -624,7 +624,7 @@ void Station::end() {
 
 void Station::wake() {
   woken_ = true;
-  timer_.set(kSystemCallTimerRelative, 0);
+  timer_.setAfter(std::chrono::microseconds(0));
 }
 
 base::Task Station::run() {
@@ -757,7 +757,7 @@ base::Task Station::policy() {
     if (woken_) {
       sleep = 0;
     }
-    timer_.set(kSystemCallTimerRelative, sleep);
+    timer_.setAfter(std::chrono::microseconds(sleep));
     (void)co_await base::Awaitable(manager_.executor(), timer_.handle());
   }
 }
@@ -932,7 +932,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
     base::Timer timer = base::Timer::create();
   };
   auto deadline = std::make_shared<Deadline>();
-  deadline->timer.set(kSystemCallTimerRelative, kJoinLimit);
+  deadline->timer.setAfter(std::chrono::microseconds(kJoinLimit));
   manager_.executor().spawn([](Station &station, std::shared_ptr<Deadline> deadline) -> base::Task {
     Running running(station.running_);
     (void)co_await base::Awaitable(station.manager_.executor(), deadline->timer.handle());
@@ -966,7 +966,7 @@ base::Async<Station::Joined> Station::joinNow(KnownNetwork network) {
     }
     co_await statusChanged_;
   }
-  deadline->timer.set(kSystemCallTimerRelative, 0);
+  deadline->timer.setAfter(std::chrono::microseconds(0));
 
   if (succeeded) {
     base::logInfo("%s joined %s.", name_.c_str(), printable(network.ssid).c_str());

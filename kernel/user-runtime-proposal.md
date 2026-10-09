@@ -12,7 +12,7 @@ An RX helper image could use the same data/discovery contract if needed later.
 ## Current behavior and opportunities
 
 [clockGet](syscall/time.cpp) supports realtime and monotonic clocks, returning
-seconds and nanoseconds with microsecond granularity. Both ports compute
+nanoseconds with microsecond granularity. Both ports compute
 monotonic time by dividing a hardware counter by an integer number of ticks per
 microsecond, and realtime by adding an offset, set at boot from the battery-backed
 clock and replaced by clockSet: [x86_64](arch/x86_64/time.cpp),

@@ -273,10 +273,9 @@ struct Slot {
 constexpr size_t kNoSlot = ~size_t{0};
 
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  (void)base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds);
-  return seconds * 1000000 + nanoseconds / 1000;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
 }
 
 // The Autonomous Power State Transition feature's data: for each power state, the state to move to
@@ -637,7 +636,7 @@ private:
         co_return false;
       }
 
-      timer.set(kSystemCallTimerRelative, kReadyPoll);
+      timer.setAfter(std::chrono::microseconds(kReadyPoll));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
   }
@@ -906,7 +905,7 @@ private:
     auto timer = base::Timer::create();
     for (;;) {
       auto seen = commands_;
-      timer.set(kSystemCallTimerRelative, kRenotifyDelay);
+      timer.setAfter(std::chrono::microseconds(kRenotifyDelay));
       (void)co_await base::Awaitable(executor_, timer.handle());
 
       if (shutDown_ || stopped_ || (now() >= stoppingUntil_)) {
@@ -938,7 +937,7 @@ private:
     auto started = now();
 
     while (outstanding() && !stopped_ && (now() - started < kCommandTimeout)) {
-      timer.set(kSystemCallTimerRelative, kReadyPoll);
+      timer.setAfter(std::chrono::microseconds(kReadyPoll));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
 
@@ -951,7 +950,7 @@ private:
     while (!(complete = ((read32(registers_, kStatus) & kStatusShutdownMask) ==
                          kStatusShutdownComplete)) &&
            (now() - notified < shutdownTimeout_)) {
-      timer.set(kSystemCallTimerRelative, kReadyPoll);
+      timer.setAfter(std::chrono::microseconds(kReadyPoll));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
 
@@ -1265,7 +1264,7 @@ private:
 
       auto at = now();
       if (earliest > at) {
-        timer.set(kSystemCallTimerRelative, earliest - at);
+        timer.setAfter(std::chrono::microseconds(earliest - at));
         (void)co_await base::Awaitable(executor_, timer.handle());
         at = now();
       }

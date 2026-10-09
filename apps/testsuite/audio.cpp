@@ -291,7 +291,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     auto store = settings::domain::open({}, "system.audio", error);
     auto timer = base::Timer::create();
     auto pause = [&](uint64_t delay) -> base::Async<bool> {
-      timer.set(kSystemCallTimerRelative, delay);
+      timer.setAfter(std::chrono::microseconds(delay));
       co_return (co_await base::Awaitable(executor, timer.handle())) == SystemCallError::kSuccess;
     };
     if (store) {

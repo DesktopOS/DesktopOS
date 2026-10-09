@@ -6,6 +6,7 @@
  *   Desktop Test Suite
  **********************************************************/
 #include <atomic>
+#include <base/clock.h>
 #include <base/handle.h>
 #include <base/log.h>
 #include <base/system/event.h>
@@ -47,10 +48,21 @@ int expect(SystemCallError error, SystemCallError wanted, const char *what) {
   return 1;
 }
 
-// One packet, or kNotReady when none arrives within `timeout` microseconds.
+// The deadline for a wait of `timeout` microseconds: none for -1, and one already passed for zero.
+uint64_t deadlineIn(int64_t timeout) {
+  if (timeout < 0) {
+    return kDeadlineNever;
+  }
+  if (!timeout) {
+    return 0;
+  }
+  return base::systemDeadline(base::deadlineAfter(std::chrono::microseconds(timeout)));
+}
+
+// One packet, or kTimedOut when none arrives within `timeout` microseconds.
 SystemCallError take(PortHandle port, PortPacket &packet, int64_t timeout) {
   size_t count = 1;
-  return base::portWait(port, &packet, &count, timeout);
+  return base::portWait(port, &packet, &count, deadlineIn(timeout));
 }
 
 // Masks, rearming and clearing on one pair with a single binding.
@@ -73,7 +85,7 @@ int checkMasks(EventHandle mine, EventHandle theirs, PortHandle port) {
   failures += expect(base::eventSignalPeer(theirs, 0, kWritable), SystemCallError::kSuccess,
                      "setting writable from the peer");
   PortPacket packet{};
-  if (take(port, packet, 0) != SystemCallError::kNotReady) {
+  if (take(port, packet, 0) != SystemCallError::kTimedOut) {
     failures += report("a bit outside the mask was reported");
   }
 
@@ -174,7 +186,10 @@ int checkWakeup(EventHandle mine, EventHandle theirs, PortHandle port) {
     PortHandle sleeper;
     if (base::portCreate(&sleeper) == SystemCallError::kSuccess) {
       base::objectWaitAsync(timer, sleeper, 0, kSignalReady, kWaitOnce);
-      base::timerSet(timer, kSystemCallTimerRelative, 20000, 0);
+      base::timerSet(timer,
+                     desktop::base::systemDeadline(
+                         desktop::base::deadlineAfter(std::chrono::microseconds(20000))),
+                     0);
       PortPacket fired{};
       take(sleeper, fired, -1);
       base::handleClose(sleeper);

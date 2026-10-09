@@ -901,7 +901,7 @@ private:
 
   base::Task timeout(Completion &completion, uint64_t serial) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, 5ull * 1000 * 1000);
+    timer.setAfter(std::chrono::microseconds(5ull * 1000 * 1000));
     (void)co_await base::Awaitable(executor_, timer.handle());
     if (completion.active && !completion.done && (completion.serial == serial)) {
       base::logError("%s timed out waiting for TRB %llx (%u bytes): USBSTS %08x, IMAN %08x, "
@@ -1072,7 +1072,7 @@ private:
 
   base::Async<bool> delay(uint64_t microseconds) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     (void)co_await base::Awaitable(executor_, timer.handle());
     co_return true;
   }

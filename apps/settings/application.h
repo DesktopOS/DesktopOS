@@ -140,7 +140,7 @@ private:
       co_return;
     }
     timer_ = base::Timer::create();
-    timer_.set(kSystemCallTimerRelative, 500000);
+    timer_.setAfter(std::chrono::microseconds(500000));
     auto status = co_await base::Awaitable(executor_, timer_.handle());
     timer_.close();
     if (!running_ || !*live || status != SystemCallError::kSuccess) {
@@ -206,7 +206,7 @@ private:
       }
       // A newly held scroll arrow or channel starts the repeat's first, longer delay.
       if (running_ && tree.repeating() && !repeatHeld_) {
-        repeatTimer_.set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatDelay);
+        repeatTimer_.setAfter(std::chrono::microseconds(ui::ScrollBar::kRepeatDelay));
         if (!repeatWaiting_) {
           executor_.spawn(repeat());
         }
@@ -228,7 +228,7 @@ private:
       if (tree.repeat()) {
         invalidate();
       }
-      repeatTimer_.set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatInterval);
+      repeatTimer_.setAfter(std::chrono::microseconds(ui::ScrollBar::kRepeatInterval));
     }
     repeatWaiting_ = false;
   }

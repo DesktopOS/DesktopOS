@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/clock.h>
 #include <base/object.h>
 #include <base/system/port.h>
 #include <stddef.h>
@@ -28,29 +29,30 @@ public:
   // number; sending to a full one throws NotReadyException rather than waiting.
   void send(const PortPacket &packet) const { check(portSend(handle_, &packet)); }
 
-  // Waits for one packet. The timeout is in microseconds: -1 waits indefinitely, 0 only takes what
-  // is queued. Throws NotReadyException on timeout.
-  PortPacket wait(int64_t timeout = -1) const {
+  // Waits for one packet until `deadline`; one already passed only takes what is queued. Throws
+  // TimedOutException when the deadline passes.
+  PortPacket wait(Deadline deadline = kForever) const {
     PortPacket packet{};
     size_t count = 1;
-    check(portWait(handle_, &packet, &count, timeout));
+    check(portWait(handle_, &packet, &count, systemDeadline(deadline)));
 
     return packet;
   }
 
   // Waits for one packet, then takes whatever else is queued, up to `count`, and returns how many
   // were written. Batching saves a call per packet.
-  size_t wait(PortPacket *packets, size_t count, int64_t timeout = -1) const {
-    check(portWait(handle_, packets, &count, timeout));
+  size_t wait(PortPacket *packets, size_t count, Deadline deadline = kForever) const {
+    check(portWait(handle_, packets, &count, systemDeadline(deadline)));
 
     return count;
   }
 
-  // Like wait, but returns false on timeout instead of throwing, for polling. `count` is the array
-  // capacity on input and packets written on output; zero on false.
-  bool tryWait(PortPacket *packets, size_t *count, int64_t timeout = 0) const {
-    auto error = portWait(handle_, packets, count, timeout);
-    if (error == SystemCallError::kNotReady) {
+  // Like wait, but returns false once the deadline passes instead of throwing; the default only
+  // takes what is queued. `count` is the array capacity on input and packets written on output;
+  // zero on false.
+  bool tryWait(PortPacket *packets, size_t *count, Deadline deadline = {}) const {
+    auto error = portWait(handle_, packets, count, systemDeadline(deadline));
+    if (error == SystemCallError::kTimedOut) {
       *count = 0;
       return false;
     }

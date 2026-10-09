@@ -67,12 +67,11 @@ constexpr uint64_t kFallbackSleepOnAC = 30 * 60'000'000ull;
 
 // Microseconds on the monotonic clock, which the compositor's idle time is also measured on.
 uint64_t monotonicNow() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kMonotonic, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
-  return seconds * 1'000'000 + nanoseconds / 1000;
+  return nanoseconds / 1000;
 }
 
 ::Power::Stage StageNow = ::Power::Stage::IDLE;
@@ -257,8 +256,7 @@ public:
       // Realtime, which the kernel advances by what the machine's clock counted asleep; the
       // monotonic clock does not count it.
       uint64_t asleep = 0;
-      uint64_t nanoseconds = 0;
-      (void)base::clockGet(Clock::kRealtime, &asleep, &nanoseconds);
+      (void)base::clockGet(Clock::kRealtime, &asleep);
       auto request = devicesClient_->suspendRequest();
       request.setForce(force);
       auto answered = co_await request.send();
@@ -266,9 +264,9 @@ public:
 
       if (answered.ok()) {
         uint64_t awake = 0;
-        (void)base::clockGet(Clock::kRealtime, &awake, &nanoseconds);
+        (void)base::clockGet(Clock::kRealtime, &awake);
         base::logInfo("Woke after %llu s; %u device(s) slept.",
-                      static_cast<unsigned long long>(awake - asleep),
+                      static_cast<unsigned long long>((awake - asleep) / 1000000000),
                       answered.results().getSuspended());
       } else if (error == SystemCallError::kNoCall) {
         base::logInfo("This machine cannot suspend.");
@@ -451,7 +449,7 @@ private:
     }
 
     quietSince_ = monotonicNow();
-    idleTimer_.set(kSystemCallTimerRelative, 0);
+    idleTimer_.setAfter(std::chrono::microseconds(0));
     for (;;) {
       auto status = co_await base::Awaitable(executor_, idleTimer_.handle());
       if (status != SystemCallError::kSuccess) {
@@ -464,13 +462,14 @@ private:
       auto wait = co_await untilIdleSleep(firmware);
       if (idleRethought_) {
         // Something changed while that ran; it decides again with the new state.
-        idleTimer_.set(kSystemCallTimerRelative, 0);
+        idleTimer_.setAfter(std::chrono::microseconds(0));
       } else if (wait) {
-        idleTimer_.set(kSystemCallTimerRelative, *wait, kIdleSlack);
+        idleTimer_.setAfter(std::chrono::microseconds(*wait),
+                            std::chrono::microseconds(kIdleSlack));
       } else {
         // Arming unsignals the timer and cancelling leaves it unarmed, so the wait lasts until
         // rethinkIdle.
-        idleTimer_.set(kSystemCallTimerRelative, kIdleSlack);
+        idleTimer_.setAfter(std::chrono::microseconds(kIdleSlack));
         idleTimer_.cancel();
       }
     }
@@ -483,7 +482,7 @@ private:
       return;
     }
     idleRethought_ = true;
-    idleTimer_.set(kSystemCallTimerRelative, 0);
+    idleTimer_.setAfter(std::chrono::microseconds(0));
   }
 
   // Suspends the machine if it has been idle long enough. Returns how long until it could next be,
@@ -537,7 +536,8 @@ private:
   base::Task poll() {
     auto timer = base::Timer::create();
     while (true) {
-      timer.set(kSystemCallTimerRelative, kPollMilliseconds * 1000, kPollMilliseconds * 1000 / 4);
+      timer.setAfter(std::chrono::microseconds(kPollMilliseconds * 1000),
+                     std::chrono::microseconds(kPollMilliseconds * 1000 / 4));
       if (co_await base::Awaitable(executor_, timer.handle()) != SystemCallError::kSuccess) {
         co_return;
       }
@@ -736,7 +736,7 @@ private:
 
       // Neither request replies on success. Wait a bounded time, then fall back to the kernel.
       auto timer = base::Timer::create();
-      timer.set(kSystemCallTimerRelative, kStopMilliseconds * 1000);
+      timer.setAfter(std::chrono::microseconds(kStopMilliseconds * 1000));
       co_await base::Awaitable(executor_, timer.handle());
     }
 

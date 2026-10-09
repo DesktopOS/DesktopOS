@@ -275,7 +275,7 @@ void Presenter::flipped() {
 base::Task Presenter::watch(uint64_t generation) {
   auto timer = base::Timer::create();
   for (;;) {
-    timer.set(kSystemCallTimerRelative, kFlipWatchMicroseconds);
+    timer.setAfter(std::chrono::microseconds(kFlipWatchMicroseconds));
     (void)co_await base::Awaitable(executor_, timer.handle());
     if (!pending_ || (flips_ != generation)) {
       co_return;
@@ -296,7 +296,7 @@ base::Async<bool> Presenter::until(std::function<bool()> reached) {
     if (waited >= kFlipWatchMicroseconds) {
       co_return false;
     }
-    timer.set(kSystemCallTimerRelative, kBlankPollMicroseconds);
+    timer.setAfter(std::chrono::microseconds(kBlankPollMicroseconds));
     (void)co_await base::Awaitable(executor_, timer.handle());
   }
   co_return true;

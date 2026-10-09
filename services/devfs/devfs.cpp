@@ -51,13 +51,12 @@ constexpr uint64_t kRootInode = 1;
 
 // Seconds since the epoch, or zero, which means unknown, if the clock cannot say.
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(Clock::kRealtime, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kRealtime, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
-  return seconds;
+  return nanoseconds / 1000000000;
 }
 
 // What a device does with the bytes it is given and asked for.
@@ -117,7 +116,8 @@ public:
     }
 
     auto data = context.results().initData(count);
-    if (count && (base::randomRead(data.begin(), count, -1) != SystemCallError::kSuccess)) {
+    if (count &&
+        (base::randomRead(data.begin(), count, kDeadlineNever) != SystemCallError::kSuccess)) {
       context.fail(SystemCallError::kUnexpected);
       co_return;
     }

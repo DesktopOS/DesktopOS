@@ -73,7 +73,7 @@ struct PathWatch::State {
 
   // Waits on the timer, which the destructor fires early.
   base::Async<bool> pause(uint64_t microseconds) {
-    timer.set(kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     (void)co_await base::Awaitable(executor, timer.handle());
     co_return !stopped;
   }
@@ -291,7 +291,7 @@ PathWatch::~PathWatch() {
   if (state_->rootTransport) {
     state_->rootTransport->stop();
   }
-  state_->timer.set(kSystemCallTimerRelative, 0);
+  state_->timer.setAfter(std::chrono::microseconds(0));
 }
 
 } // namespace desktop::vfs

@@ -497,7 +497,7 @@ void received(void *state, udp_pcb *, pbuf *packet, const ip_addr_t *source, u16
     if (answers(reply, attempt.identifier, attempt.name, attempt.type)) {
       attempt.reply = std::move(reply);
       attempt.answered = true;
-      attempt.timer.set(kSystemCallTimerRelative, 0);
+      attempt.timer.setAfter(std::chrono::microseconds(0));
     }
   }
   pbuf_free(packet);
@@ -598,7 +598,7 @@ base::Async<Resolver::Outcome> Resolver::attempt(Question &question, const DnsSe
     co_return Outcome::kFailed;
   }
 
-  sent->timer.set(kSystemCallTimerRelative, timeout);
+  sent->timer.setAfter(std::chrono::microseconds(timeout));
   (void)co_await base::Awaitable(stack_.executor(), sent->timer.handle());
   udp_remove(std::exchange(sent->pcb, nullptr));
   if (!sent->answered) {

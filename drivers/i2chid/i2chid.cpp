@@ -91,10 +91,9 @@ constexpr size_t kBufferedReports = 256;
 constexpr uint32_t kReadBatch = 64;
 
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  (void)base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds);
-  return seconds * 1000000 + nanoseconds / 1000;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
 }
 
 uint16_t little16(const std::vector<uint8_t> &bytes, size_t at) {
@@ -399,7 +398,7 @@ private:
   base::Task safetyPoll() {
     auto timer = base::Timer::create();
     while (online_) {
-      timer.set(kSystemCallTimerRelative, kSafetyPoll);
+      timer.setAfter(std::chrono::microseconds(kSafetyPoll));
       (void)co_await base::Awaitable(executor_, timer.handle());
       while (online_ && (co_await readInput() == Input::kReport)) {
       }
@@ -412,7 +411,7 @@ private:
     auto timer = base::Timer::create();
     while (online_) {
       auto active = now() - lastReport < kActiveFor;
-      timer.set(kSystemCallTimerRelative, active ? kActivePoll : kIdlePoll);
+      timer.setAfter(std::chrono::microseconds(active ? kActivePoll : kIdlePoll));
       (void)co_await base::Awaitable(executor_, timer.handle());
       if (co_await readInput() == Input::kReport) {
         lastReport = now();
@@ -461,7 +460,7 @@ private:
   // Async has no void form, so this answers whether the wait finished.
   base::Async<bool> sleep(uint64_t microseconds) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     co_return co_await base::Awaitable(executor_, timer.handle()) == SystemCallError::kSuccess;
   }
 

@@ -23,10 +23,9 @@ namespace {
 constexpr uint64_t kRetryInterval = 250 * 1000;
 
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  (void)base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds);
-  return seconds * 1000000 + nanoseconds / 1000;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
 }
 
 // The device registry.
@@ -96,7 +95,7 @@ base::Async<base::Channel> openByFirmwareName(base::Executor &executor, std::str
       co_return base::Channel();
     }
 
-    timer.set(kSystemCallTimerRelative, kRetryInterval);
+    timer.setAfter(std::chrono::microseconds(kRetryInterval));
     (void)co_await base::Awaitable(executor, timer.handle());
   }
 }

@@ -963,11 +963,11 @@ base::Task demoTests(Harness &test, demo::Application &application) {
   co_await test.submitted;
   test.present();
   auto timer = base::Timer::create();
-  timer.set(kSystemCallTimerRelative, 100000);
+  timer.setAfter(std::chrono::microseconds(100000));
   (void)co_await base::Awaitable(test.executor, timer.handle());
   auto paused = application.frames();
   test.check(paused == 2, "pause produces a final status image and then stops drawing");
-  timer.set(kSystemCallTimerRelative, 100000);
+  timer.setAfter(std::chrono::microseconds(100000));
   (void)co_await base::Awaitable(test.executor, timer.handle());
   test.check(application.frames() == paused && !test.submitted.signaled,
              "paused event loop submits no periodic frames");
@@ -975,7 +975,7 @@ base::Task demoTests(Harness &test, demo::Application &application) {
   test.service.reconfigure(321, 261, 180);
   co_await test.submitted;
   test.present();
-  timer.set(kSystemCallTimerRelative, 50000);
+  timer.setAfter(std::chrono::microseconds(50000));
   (void)co_await base::Awaitable(test.executor, timer.handle());
   test.check(application.frames() == paused + 1, "resize redraws a paused window once");
 
@@ -995,7 +995,7 @@ template <typename Predicate> base::Async<bool> eventually(Harness &test, Predic
     if (ready()) {
       co_return true;
     }
-    timer.set(kSystemCallTimerRelative, 20000);
+    timer.setAfter(std::chrono::microseconds(20000));
     (void)co_await base::Awaitable(test.executor, timer.handle());
   }
   co_return ready();
@@ -1069,7 +1069,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
              "Settings presents its initial declaration");
   auto timer = base::Timer::create();
   auto frames = application.frames;
-  timer.set(kSystemCallTimerRelative, 100000);
+  timer.setAfter(std::chrono::microseconds(100000));
   (void)co_await base::Awaitable(test.executor, timer.handle());
   test.check(frames == 1 && application.frames == frames, "idle Settings does not submit frames");
   compositor::Event event;

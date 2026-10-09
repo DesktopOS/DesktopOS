@@ -17,21 +17,16 @@ namespace {
 constexpr size_t kChunk = 256;
 } // namespace
 
-SystemCallError randomRead(void *buffer, size_t length, int64_t timeout) {
-  if (timeout < -1) {
-    return SystemCallError::kInvalid;
-  }
+SystemCallError randomRead(void *buffer, size_t length, uint64_t deadline) {
+  auto timeout = timeoutFor(deadline);
 
   if (!isUserRange(buffer, length)) {
     return SystemCallError::kAccess;
   }
 
+  // Only a wait abandoned because the thread is ending returns unseeded with no deadline.
   if (!kernel::randomWaitSeeded(timeout)) {
-    if (!timeout) {
-      return SystemCallError::kNotReady;
-    }
-
-    return (timeout > 0) ? SystemCallError::kTimedOut : SystemCallError::kInterrupted;
+    return (timeout >= 0) ? SystemCallError::kTimedOut : SystemCallError::kInterrupted;
   }
 
   auto &space = currentProcess()->addressSpace();

@@ -59,7 +59,7 @@ int64_t now(clockid_t clock) {
 
 // Without the clock right, nothing can set the time, through the system call or the C library.
 void unprivileged(Checks &checks) {
-  checks.check(base::clockSet(base::systemHandle(), 0, 0) == SystemCallError::kBadFile,
+  checks.check(base::clockSet(base::systemHandle(), 0) == SystemCallError::kBadFile,
                "clockSet without a System handle did not fail with kBadFile");
 
   timespec time{};
@@ -80,7 +80,7 @@ struct Fixture {
 
 base::Async<bool> pause(base::Executor &executor, uint64_t microseconds) {
   auto timer = base::Timer::create();
-  timer.set(kSystemCallTimerRelative, microseconds);
+  timer.setAfter(std::chrono::microseconds(microseconds));
   (void)co_await base::Awaitable(executor, timer.handle());
   co_return true;
 }

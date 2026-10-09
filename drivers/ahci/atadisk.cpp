@@ -100,10 +100,9 @@ constexpr uint16_t kSectorSizeValid = 0x4000;
 constexpr uint16_t kSectorSizeLarge = 1 << 12;
 
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  (void)base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds);
-  return seconds * 1000000 + nanoseconds / 1000;
+  (void)base::clockGet(Clock::kMonotonic, &nanoseconds);
+  return nanoseconds / 1000;
 }
 
 size_t alignUp(size_t value, size_t alignment) {
@@ -195,7 +194,7 @@ base::Task restandby(BoundDevice &device) {
   auto timer = base::Timer::create();
   for (;;) {
     auto seen = device.commands;
-    timer.set(kSystemCallTimerRelative, kRestandbyDelay);
+    timer.setAfter(std::chrono::microseconds(kRestandbyDelay));
     (void)co_await base::Awaitable(*device.executor, timer.handle());
 
     if (!device.online || device.prepared || (now() >= device.stoppingUntil)) {

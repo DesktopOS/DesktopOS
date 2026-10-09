@@ -20,13 +20,12 @@ namespace desktop::compositor {
 namespace {
 // Microseconds on the monotonic clock, as the compositor counts.
 uint64_t monotonicNow() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(Clock::kMonotonic, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }
-  return seconds * 1'000'000 + nanoseconds / 1000;
+  return nanoseconds / 1000;
 }
 
 // What keeps a GPU window buffer valid: the shared image, the compositor's import of its memory,

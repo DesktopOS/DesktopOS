@@ -1167,7 +1167,7 @@ private:
 
   desktop::base::Async<bool> pause(uint64_t microseconds) {
     auto timer = desktop::base::Timer::create();
-    timer.set(desktop::kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     (void)co_await desktop::base::Awaitable(executor_, timer.handle());
     co_return true;
   }

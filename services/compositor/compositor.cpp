@@ -98,13 +98,12 @@ constexpr uint64_t kFallbackBlankOnAC = 10 * 60'000'000ull;
 
 // Microseconds on the monotonic clock, the unit timers and the Idle policy count in.
 uint64_t monotonicNow() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }
-  return seconds * 1'000'000 + nanoseconds / 1000;
+  return nanoseconds / 1000;
 }
 constexpr uint32_t kGpuMemoryHost3d = 2;
 constexpr uint32_t kGpuBlobMappable = 1;
@@ -195,7 +194,7 @@ public:
       return;
     }
     // Arming again moves the deadline a waiting save is bound to.
-    saveTimer_.set(desktop::kSystemCallTimerRelative, kSaveDelay);
+    saveTimer_.setAfter(std::chrono::microseconds(kSaveDelay));
     if (!saving_) {
       saving_ = true;
       executor_->spawn(saveLater());
@@ -2608,7 +2607,7 @@ void Screen::wake() {
 }
 
 desktop::base::Task Screen::paceTo(uint64_t start) {
-  paceTimer_.set(desktop::kSystemCallTimerAbsolute, start);
+  paceTimer_.set(desktop::base::Deadline(std::chrono::microseconds(start)));
   auto status = co_await desktop::base::Awaitable(executor_, paceTimer_.handle());
   paced_ = false;
   if (status != desktop::SystemCallError::kSuccess) {
@@ -2820,7 +2819,8 @@ bool Screen::carries(Entry &entry, uint64_t now) {
 }
 
 desktop::base::Task Screen::wakeHidden(uint64_t due) {
-  hiddenTimer_.set(desktop::kSystemCallTimerAbsolute, due, kHiddenSlack);
+  hiddenTimer_.set(desktop::base::Deadline(std::chrono::microseconds(due)),
+                   std::chrono::microseconds(kHiddenSlack));
   auto status = co_await desktop::base::Awaitable(executor_, hiddenTimer_.handle());
   hiddenArmed_ = false;
   if (status != desktop::SystemCallError::kSuccess) {
@@ -2974,7 +2974,8 @@ void Screen::countDown(bool moved) {
       return;
     }
     if (deadline) {
-      idleTimer_.set(desktop::kSystemCallTimerAbsolute, *deadline, kIdleSlack);
+      idleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(*deadline)),
+                     std::chrono::microseconds(kIdleSlack));
     } else {
       idleTimer_.cancel();
     }
@@ -3001,7 +3002,8 @@ void Screen::countDown(bool moved) {
 
 desktop::base::Task Screen::watchIdle() {
   for (auto deadline = idle_.deadline(); blankable_ && deadline; deadline = idle_.deadline()) {
-    idleTimer_.set(desktop::kSystemCallTimerAbsolute, *deadline, kIdleSlack);
+    idleTimer_.set(desktop::base::Deadline(std::chrono::microseconds(*deadline)),
+                   std::chrono::microseconds(kIdleSlack));
     auto status = co_await desktop::base::Awaitable(executor_, idleTimer_.handle());
     if (status != desktop::SystemCallError::kSuccess) {
       desktop::base::logError("Waiting for the screen to go idle failed with %ld.",
@@ -3535,7 +3537,7 @@ desktop::base::Task coast(std::shared_ptr<desktop::compositor::Gestures> gesture
                           Screen &screen) {
   auto timer = desktop::base::Timer::create();
   while (gestures->coasting()) {
-    timer.set(desktop::kSystemCallTimerRelative, kCoastInterval);
+    timer.setAfter(std::chrono::microseconds(kCoastInterval));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
     auto output = gestures->coast(monotonicNow());
     if (!output.empty()) {

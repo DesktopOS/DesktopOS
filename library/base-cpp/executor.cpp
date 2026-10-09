@@ -60,7 +60,7 @@ void Executor::run(void (*stray)(const PortPacket &)) {
     // One trap collects as many completions as are available, spreading its cost across them.
     PortPacket packets[16];
     size_t count = 16;
-    if (portWait(port_, packets, &count, -1) != SystemCallError::kSuccess) {
+    if (portWait(port_, packets, &count, kDeadlineNever) != SystemCallError::kSuccess) {
       break;
     }
 

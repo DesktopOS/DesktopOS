@@ -624,7 +624,7 @@ private:
       auto timer = base::Timer::create();
       while (!std::all_of(served.begin(), served.end(),
                           [](const auto *stream) { return stream->finished(); })) {
-        timer.set(kSystemCallTimerRelative, 1);
+        timer.setAfter(std::chrono::microseconds(1));
         (void)co_await base::Awaitable(executor_, timer.handle());
       }
     }

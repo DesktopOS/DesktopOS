@@ -5,6 +5,7 @@
  *   Describing and replacing handles
  *   Desktop Test Suite
  **********************************************************/
+#include <base/clock.h>
 #include <base/handle.h>
 #include <base/log.h>
 #include <base/pageset.h>
@@ -304,8 +305,10 @@ int checkReplace() {
 
   PortPacket packet{};
   size_t count = 1;
-  failures += expect(base::portWait(port, &packet, &count, 1000000), SystemCallError::kSuccess,
-                     "waiting for the cancelled binding");
+  failures +=
+      expect(base::portWait(port, &packet, &count,
+                            base::systemDeadline(base::deadlineAfter(std::chrono::seconds(1)))),
+             SystemCallError::kSuccess, "waiting for the cancelled binding");
   if ((count != 1) || (packet.key != 7) ||
       (packet.status != static_cast<int32_t>(SystemCallError::kCanceled))) {
     failures += report("replacing a watched handle did not cancel its binding");

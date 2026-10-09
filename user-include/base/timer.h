@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <base/clock.h>
 #include <base/object.h>
 #include <base/system/timer.h>
 #include <stdint.h>
@@ -23,13 +24,18 @@ class TimerRef : public ObjectRef<TimerTag, TimerRef> {
 public:
   using ObjectRef::ObjectRef;
 
-  // Arms the timer. Deadlines are microseconds on the monotonic clock, interpreted according to
-  // `type`. `slack` is how late it may fire, which lets several timers expire in one interrupt.
+  // Arms the timer to fire at `deadline`. `slack` is how late it may fire, which lets several
+  // timers expire in one interrupt.
   //
   // Arming replaces any previous setting and unsignals the timer even if it had fired, so a binding
   // made before this hears about this deadline, not the previous one.
-  void set(SystemCallTimerType type, uint64_t deadline, uint64_t slack = 0) const {
-    check(timerSet(handle_, type, deadline, slack));
+  void set(Deadline deadline, std::chrono::nanoseconds slack = {}) const {
+    check(timerSet(handle_, systemDeadline(deadline), slackOf(slack)));
+  }
+
+  // Arms the timer to fire `delay` from now.
+  void setAfter(std::chrono::nanoseconds delay, std::chrono::nanoseconds slack = {}) const {
+    set(deadlineAfter(delay), slack);
   }
 
   // Cancels the deadline, returning false rather than throwing if there was none (a fired timer has
@@ -50,6 +56,11 @@ public:
     check(timerCreate(&timer));
 
     return Timer(timer);
+  }
+
+private:
+  static uint64_t slackOf(std::chrono::nanoseconds slack) {
+    return (slack.count() < 0) ? 0 : static_cast<uint64_t>(slack.count());
   }
 };
 } // namespace desktop::base

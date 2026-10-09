@@ -763,7 +763,7 @@ void Files::takeExecutor() {
       ++waiting_;
     }
 
-    base::futexWait(&epoch_, epoch, -1);
+    base::futexWait(&epoch_, epoch, kDeadlineNever);
 
     std::lock_guard held(turnLock_);
     --waiting_;
@@ -817,7 +817,7 @@ void Files::awaitRead(StreamRead &read) {
     }
 
     if (!leading) {
-      base::futexWait(&epoch_, epoch, -1);
+      base::futexWait(&epoch_, epoch, kDeadlineNever);
       std::lock_guard held(turnLock_);
       --waiting_;
       continue;

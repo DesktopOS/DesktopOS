@@ -747,7 +747,7 @@ private:
 
   base::Task timeout(Completion &completion, uint64_t serial, uint64_t allowed) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, allowed);
+    timer.setAfter(std::chrono::microseconds(allowed));
     (void)co_await base::Awaitable(executor_, timer.handle());
     if (completion.active && !completion.done && (completion.serial == serial)) {
       completion.timedOut = true;

@@ -243,7 +243,7 @@ base::Task pump(BoundDevice &device) {
 }
 base::Task watchdog(BoundDevice &device) {
   while (!device.dead) {
-    device.timer.set(kSystemCallTimerRelative, 100000);
+    device.timer.setAfter(std::chrono::microseconds(100000));
     auto status = co_await base::Awaitable(device.executor, device.timer.handle());
     if (device.dead)
       co_return;

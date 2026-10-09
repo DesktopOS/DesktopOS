@@ -70,13 +70,12 @@ thread_local Buffer *Current = nullptr;
 thread_local bool Flushing = false;
 
 uint64_t nowMicroseconds() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (clockGet(Clock::kMonotonic, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
-  return (seconds * 1000000) + (nanoseconds / 1000);
+  return nanoseconds / 1000;
 }
 
 void initialize() {

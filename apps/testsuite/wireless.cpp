@@ -85,7 +85,7 @@ struct Test {
 };
 
 base::Task watchdog(Test &test) {
-  test.timer.set(kSystemCallTimerRelative, test.deadline);
+  test.timer.setAfter(std::chrono::microseconds(test.deadline));
   for (;;) {
     (void)co_await base::Awaitable(test.executor, test.timer.handle());
     if (test.done) {
@@ -293,7 +293,7 @@ base::Async<base::Channel> findStation(Test &test, uint8_t (&address)[6]) {
 base::Task exercise(Test &test, const std::string &uplinkText) {
   auto finish = [&] {
     test.done = true;
-    test.timer.set(kSystemCallTimerRelative, 0);
+    test.timer.setAfter(std::chrono::microseconds(0));
   };
 
   uint8_t uplink[6];
@@ -627,7 +627,7 @@ base::Task exercise(Test &test, const std::string &uplinkText) {
 base::Task exerciseService(Test &test, const std::string &uplinkText) {
   auto finish = [&] {
     test.done = true;
-    test.timer.set(kSystemCallTimerRelative, 0);
+    test.timer.setAfter(std::chrono::microseconds(0));
   };
 
   uint8_t uplink[6];

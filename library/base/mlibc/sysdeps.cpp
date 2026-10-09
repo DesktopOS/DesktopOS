@@ -412,13 +412,12 @@ public:
     return 0;
   }
 
-  // Waits for any bound end to report, or until `timeout` microseconds pass (-1 for no limit).
-  // Returns false when the time ran out.
-  bool wait(int64_t timeout, int *error) {
+  // Waits for any bound end to report, or until the deadline passes. Returns false when it has.
+  bool wait(uint64_t deadline, int *error) {
     desktop::PortPacket packets[16];
     size_t taken = 16;
-    auto waited = desktop::base::portWait(port_, packets, &taken, timeout);
-    if (waited == SystemCallError::kNotReady) {
+    auto waited = desktop::base::portWait(port_, packets, &taken, deadline);
+    if (waited == SystemCallError::kTimedOut) {
       return false;
     }
     if (waited != SystemCallError::kSuccess) {
@@ -439,16 +438,26 @@ private:
   bool watching_ = false;
 };
 
-// Microseconds from now until a deadline on the monotonic clock, or zero if it has passed.
-int64_t remainingMicroseconds(int64_t deadline) {
-  time_t seconds = 0;
-  long nanos = 0;
-  if (sysdep<ClockGet>(CLOCK_MONOTONIC, &seconds, &nanos)) {
-    return 0;
+// A duration of whole seconds and nanoseconds within the second, in nanoseconds, saturating at
+// kDeadlineNever: a wait too long to count lasts forever, which it would come to anyway.
+uint64_t nanosecondsOf(uint64_t seconds, uint64_t nanoseconds) {
+  if (seconds > (desktop::kDeadlineNever - nanoseconds) / 1000000000) {
+    return desktop::kDeadlineNever;
   }
 
-  auto now = static_cast<int64_t>(seconds) * 1000000ll + nanos / 1000;
-  return (deadline > now) ? (deadline - now) : 0;
+  return seconds * 1000000000 + nanoseconds;
+}
+
+// The deadline `nanoseconds` from now, saturating at kDeadlineNever. Returns an errno.
+int deadlineAfter(uint64_t nanoseconds, uint64_t *deadline) {
+  uint64_t now = 0;
+  if (auto result = desktop::base::clockGet(desktop::Clock::kMonotonic, &now); failed(result)) {
+    return errorOf(result);
+  }
+
+  *deadline =
+      (nanoseconds > desktop::kDeadlineNever - now) ? desktop::kDeadlineNever : now + nanoseconds;
+  return 0;
 }
 } // namespace
 
@@ -468,14 +477,11 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
     return ENOSYS;
   }
 
-  int64_t deadline = -1;
+  uint64_t deadline = desktop::kDeadlineNever;
   if (timeout > 0) {
-    time_t seconds = 0;
-    long nanos = 0;
-    if (auto error = sysdep<ClockGet>(CLOCK_MONOTONIC, &seconds, &nanos)) {
+    if (auto error = deadlineAfter(static_cast<uint64_t>(timeout) * 1000000, &deadline)) {
       return error;
     }
-    deadline = static_cast<int64_t>(seconds) * 1000000ll + nanos / 1000 + timeout * 1000ll;
   }
 
   PollWatch watch(fds, count);
@@ -502,19 +508,10 @@ int Sysdeps<Poll>::operator()(struct pollfd *fds, nfds_t count, int timeout, int
   }
 
   // A packet says an end changed, which may be back by the time it is read, so readiness is read
-  // again after each and the wait resumes with what remains of the timeout.
+  // again after each and the wait resumes until the same deadline.
   while (true) {
-    int64_t left = -1;
-    if (deadline >= 0) {
-      left = remainingMicroseconds(deadline);
-      if (!left) {
-        *numEvents = 0;
-        return 0;
-      }
-    }
-
     int error = 0;
-    if (!watch.wait(left, &error)) {
+    if (!watch.wait(deadline, &error)) {
       *numEvents = 0;
       return 0;
     }
@@ -1003,17 +1000,16 @@ int Sysdeps<VmProtect>::operator()(void *pointer, size_t size, int prot) {
 }
 
 int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
 
-  auto result = desktop::base::clockGet(static_cast<desktop::Clock>(clock), &seconds, &nanoseconds);
+  auto result = desktop::base::clockGet(static_cast<desktop::Clock>(clock), &nanoseconds);
 
   if (failed(result)) {
     return errorOf(result);
   }
 
-  *secs = static_cast<time_t>(seconds);
-  *nanos = static_cast<long>(nanoseconds);
+  *secs = static_cast<time_t>(nanoseconds / 1000000000);
+  *nanos = static_cast<long>(nanoseconds % 1000000000);
   return 0;
 }
 
@@ -1022,12 +1018,15 @@ int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
   if (clock != CLOCK_REALTIME) {
     return EINVAL;
   }
-  if (secs < 0 || nanos < 0) {
+  // Past the year 2554 does not fit the nanoseconds the clock is set in.
+  if (secs < 0 || nanos < 0 || nanos >= 1000000000 ||
+      static_cast<uint64_t>(secs) > (UINT64_MAX - static_cast<uint64_t>(nanos)) / 1000000000) {
     return EINVAL;
   }
 
-  auto result = desktop::base::clockSet(desktop::base::systemHandle(), static_cast<uint64_t>(secs),
-                                        static_cast<uint64_t>(nanos));
+  auto result = desktop::base::clockSet(desktop::base::systemHandle(),
+                                        static_cast<uint64_t>(secs) * 1000000000 +
+                                            static_cast<uint64_t>(nanos));
   if (result == SystemCallError::kAccess || result == SystemCallError::kBadFile) {
     return EPERM;
   }
@@ -1043,27 +1042,26 @@ int Sysdeps<Umask>::operator()(mode_t mode, mode_t *old) {
   return 0;
 }
 
-// Sleep on a private futex word until the deadline. Round sub-microsecond delays
-// up and retry spurious wakeups. Signals do not interrupt this wait.
+// Sleeps on a private futex word until a deadline on the monotonic clock, since a sleep is a
+// duration and should not change if the date is set. A spurious wakeup waits again for the same
+// deadline. Signals do not interrupt this wait.
 int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
   if (*secs < 0 || *nanos < 0 || *nanos >= 1000000000l) {
     return EINVAL;
   }
-
-  int64_t remaining = (static_cast<int64_t>(*secs) * 1000000ll) + ((*nanos + 999) / 1000);
-  if (remaining <= 0) {
+  if (!*secs && !*nanos) {
     return 0;
   }
 
-  // The monotonic clock: a sleep is a duration and should not change if the date is set.
-  struct timespec start = {};
-  if (clock_gettime(CLOCK_MONOTONIC, &start)) {
-    return EINVAL;
+  uint64_t deadline = 0;
+  if (auto error = deadlineAfter(
+          nanosecondsOf(static_cast<uint64_t>(*secs), static_cast<uint64_t>(*nanos)), &deadline)) {
+    return error;
   }
 
   int word = 0;
   while (true) {
-    auto error = desktop::base::futexWait(&word, 0, remaining);
+    auto error = desktop::base::futexWait(&word, 0, deadline);
     if (error == desktop::SystemCallError::kTimedOut) {
       return 0;
     }
@@ -1071,20 +1069,6 @@ int Sysdeps<Sleep>::operator()(time_t *secs, long *nanos) {
     if (error != desktop::SystemCallError::kSuccess) {
       return static_cast<int>(error);
     }
-
-    struct timespec now = {};
-    if (clock_gettime(CLOCK_MONOTONIC, &now)) {
-      return EINVAL;
-    }
-
-    auto elapsed =
-        ((now.tv_sec - start.tv_sec) * 1000000ll) + ((now.tv_nsec - start.tv_nsec) / 1000ll);
-    remaining -= elapsed;
-    if (remaining <= 0) {
-      return 0;
-    }
-
-    start = now;
   }
 }
 
@@ -1170,7 +1154,7 @@ int Sysdeps<Readv>::operator()(int fd, const struct iovec *vectors, int count,
 
 // Waits for the kernel's generator to be seeded, as getrandom does on Linux. See kernel/random.md.
 int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
-  switch (desktop::base::randomRead(buffer, length, -1)) {
+  switch (desktop::base::randomRead(buffer, length, desktop::kDeadlineNever)) {
   case desktop::SystemCallError::kSuccess:
     return 0;
   case desktop::SystemCallError::kAccess:
@@ -1928,17 +1912,21 @@ int Sysdeps<SetItimer>::operator()(int which, const struct itimerval *, struct i
 int Sysdeps<FutexWait>::operator()(int *pointer, int expected, const struct timespec *time) {
   // A null time waits forever. Otherwise it is how long to wait, as with Linux's FUTEX_WAIT: every
   // caller in mlibc converts its absolute deadline first (time_absolute_to_relative), in the clock
-  // the deadline is in. The kernel takes microseconds, rounded up so a short wait is not a zero
-  // one.
-  int64_t timeout = -1;
+  // the deadline is in, so it becomes a deadline on the monotonic clock here.
+  uint64_t deadline = desktop::kDeadlineNever;
   if (time) {
-    if (time->tv_sec < 0 || time->tv_nsec < 0) {
+    if (time->tv_sec < 0 || time->tv_nsec < 0 || time->tv_nsec >= 1000000000l) {
       return EINVAL;
     }
-    timeout = (static_cast<int64_t>(time->tv_sec) * 1000000ll) + ((time->tv_nsec + 999) / 1000ll);
+
+    if (auto error = deadlineAfter(nanosecondsOf(static_cast<uint64_t>(time->tv_sec),
+                                                 static_cast<uint64_t>(time->tv_nsec)),
+                                   &deadline)) {
+      return error;
+    }
   }
 
-  auto error = desktop::base::futexWait(pointer, expected, timeout);
+  auto error = desktop::base::futexWait(pointer, expected, deadline);
   return (error == desktop::SystemCallError::kSuccess) ? 0 : static_cast<int>(error);
 }
 

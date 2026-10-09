@@ -5,6 +5,7 @@
  *   Object signals
  *   Desktop Test Suite
  **********************************************************/
+#include <base/clock.h>
 #include <base/log.h>
 #include <base/system/channel.h>
 #include <base/system/handle.h>
@@ -36,10 +37,21 @@ int expect(SystemCallError error, SystemCallError wanted, const char *what) {
   return 1;
 }
 
-// One packet, or kNotReady when none arrives within `timeout` microseconds.
+// The deadline for a wait of `timeout` microseconds: none for -1, and one already passed for zero.
+uint64_t deadlineIn(int64_t timeout) {
+  if (timeout < 0) {
+    return kDeadlineNever;
+  }
+  if (!timeout) {
+    return 0;
+  }
+  return base::systemDeadline(base::deadlineAfter(std::chrono::microseconds(timeout)));
+}
+
+// One packet, or kTimedOut when none arrives within `timeout` microseconds.
 SystemCallError take(PortHandle port, PortPacket &packet, int64_t timeout) {
   size_t count = 1;
-  return base::portWait(port, &packet, &count, timeout);
+  return base::portWait(port, &packet, &count, deadlineIn(timeout));
 }
 
 // How many packets are queued now, taking each.
@@ -291,7 +303,10 @@ int checkTimerModes() {
 
   int edges = 0;
   for (int round = 0; round < 2; ++round) {
-    failures += expect(base::timerSet(timer, kSystemCallTimerRelative, 2000, 0),
+    failures += expect(base::timerSet(timer,
+                                      desktop::base::systemDeadline(desktop::base::deadlineAfter(
+                                          std::chrono::microseconds(2000))),
+                                      0),
                        SystemCallError::kSuccess, "arming the timer");
     PortPacket packet{};
     if (take(edge, packet, 2000000) == SystemCallError::kSuccess) {

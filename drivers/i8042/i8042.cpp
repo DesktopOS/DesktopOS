@@ -373,7 +373,7 @@ public:
       }
 
       auto interval = (waited < kBriefWait) ? kPollInterval : kSlowPollInterval;
-      timer.set(kSystemCallTimerRelative, interval);
+      timer.setAfter(std::chrono::microseconds(interval));
       if (co_await base::Awaitable(executor_, timer.handle()) != SystemCallError::kSuccess) {
         break;
       }

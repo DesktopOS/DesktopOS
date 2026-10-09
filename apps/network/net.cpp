@@ -568,7 +568,7 @@ base::Async<int> ping(base::Executor &executor, rpc::Network::Client &network, s
   unsigned answered = 0;
   for (unsigned sent = 0; sent < count; ++sent) {
     if (sent) {
-      timer.set(kSystemCallTimerRelative, 1'000'000);
+      timer.setAfter(std::chrono::microseconds(1'000'000));
       (void)co_await base::Awaitable(executor, timer.handle());
     }
 

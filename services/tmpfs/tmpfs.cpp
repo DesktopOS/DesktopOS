@@ -63,13 +63,12 @@ uint64_t roundDown(uint64_t value, uint64_t to) { return value / to * to; }
 
 // Seconds since the epoch, or zero, which means unknown, if the clock cannot say.
 uint64_t now() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(Clock::kRealtime, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kRealtime, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
-  return seconds;
+  return nanoseconds / 1000000000;
 }
 
 // Whether a name can be stored. Any byte but the separator and the terminator, as POSIX allows,

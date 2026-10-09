@@ -7,6 +7,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include <base/channel.h>
+#include <base/clock.h>
 #include <base/commandline.h>
 #include <base/error.h>
 #include <base/executor.h>
@@ -202,6 +203,18 @@ static void debugf(const char *format, ...) {
   }
 
   desktop::base::logDebug("%.*s", static_cast<int>(length), message);
+}
+
+// The deadline for a wait of `timeout` microseconds: none for -1, and one already passed for zero.
+static uint64_t deadlineIn(int64_t timeout) {
+  if (timeout < 0) {
+    return desktop::kDeadlineNever;
+  }
+  if (!timeout) {
+    return 0;
+  }
+  return desktop::base::systemDeadline(
+      desktop::base::deadlineAfter(std::chrono::microseconds(timeout)));
 }
 
 // The calling process's ID and its creator's, as getpid and getppid report them.
@@ -498,7 +511,7 @@ static int useKeptLog() {
   }
 
   uint64_t unique = 0;
-  desktop::base::randomRead(&unique, sizeof(unique), -1);
+  desktop::base::randomRead(&unique, sizeof(unique), desktop::kDeadlineNever);
   char marker[64];
   snprintf(marker, sizeof(marker), "Kept-log marker %016llx",
            static_cast<unsigned long long>(unique));
@@ -1016,9 +1029,10 @@ static int reportsEachPressureChangeOnce() {
     for (;;) {
       desktop::PortPacket packet{};
       size_t delivered = 1;
-      auto told = desktop::base::portWait(port, &packet, &delivered, found ? 0 : timeout);
+      auto told =
+          desktop::base::portWait(port, &packet, &delivered, deadlineIn(found ? 0 : timeout));
       if (told != desktop::SystemCallError::kSuccess) {
-        failures += told != desktop::SystemCallError::kNotReady;
+        failures += told != desktop::SystemCallError::kTimedOut;
         return found;
       }
 
@@ -2316,7 +2330,8 @@ static int mapPageset() {
   // would mean the key never changed. See kernel/random.md.
   uint8_t randomBytes[2][32] = {};
   desktop::base::logInfo("Reading random bytes with a five-second seed timeout.");
-  auto firstRandom = desktop::base::randomRead(randomBytes[0], sizeof(randomBytes[0]), 5000000);
+  auto firstRandom =
+      desktop::base::randomRead(randomBytes[0], sizeof(randomBytes[0]), deadlineIn(5000000));
   if (firstRandom != desktop::SystemCallError::kSuccess) {
     if (firstRandom == desktop::SystemCallError::kTimedOut) {
       desktop::base::logError("The random generator was not seeded within five seconds.");
@@ -2776,7 +2791,7 @@ void *answerPageRequest(void *context) {
   auto &answer = *static_cast<PagerAnswer *>(context);
   desktop::PortPacket packet{};
   size_t count = 1;
-  auto error = desktop::base::portWait(answer.port, &packet, &count, -1);
+  auto error = desktop::base::portWait(answer.port, &packet, &count, desktop::kDeadlineNever);
   if ((error != desktop::SystemCallError::kSuccess) || (count != 1) ||
       (packet.type != desktop::PortPacket::Type::kPager) ||
       (packet.pager.command != desktop::PagerCommand::kRead) ||
@@ -2825,7 +2840,7 @@ void *answerWriteRequest(void *context) {
   // A timeout rather than an indefinite wait, since the check is that a packet arrives at all: a
   // page wrongly left writable produces no fault and no request, and the responder would wait
   // forever instead of reporting it.
-  auto error = desktop::base::portWait(answer.port, &packet, &count, 10000000);
+  auto error = desktop::base::portWait(answer.port, &packet, &count, deadlineIn(10000000));
   if ((error != desktop::SystemCallError::kSuccess) || (count != 1) ||
       (packet.type != desktop::PortPacket::Type::kPager) ||
       (packet.pager.command != desktop::PagerCommand::kWrite)) {
@@ -2949,7 +2964,7 @@ static int usePager() {
   desktop::PortPacket none{};
   size_t noneCount = 1;
   failures +=
-      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kTimedOut;
 
   // A supplied page may be passed to a system call as a buffer. What it sends is whatever the pager
   // put there, so it is taken off the port again to leave nothing behind.
@@ -3036,7 +3051,7 @@ static int usePager() {
 
   noneCount = 1;
   failures +=
-      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kNotReady;
+      desktop::base::portWait(port, &none, &noneCount, 0) != desktop::SystemCallError::kTimedOut;
 
   // Writing through a mapping of the cache. A supplied page is mapped read-only regardless of the
   // window's permissions, so the first write faults and asks the pager where the bytes will go
@@ -3146,7 +3161,8 @@ static int usePager() {
 
   desktop::PortPacket complete{};
   size_t completeCount = 1;
-  auto completed = desktop::base::portWait(port, &complete, &completeCount, -1);
+  auto completed =
+      desktop::base::portWait(port, &complete, &completeCount, desktop::kDeadlineNever);
   failures += (completed != desktop::SystemCallError::kSuccess) || (completeCount != 1) ||
               (complete.type != desktop::PortPacket::Type::kPager) || (complete.key != kKey) ||
               (complete.pager.command != desktop::PagerCommand::kComplete);
@@ -3737,7 +3753,7 @@ static int setThreadLatency() {
 static desktop::SystemCallError waitOne(desktop::PortHandle port, desktop::PortPacket &packet,
                                         int64_t timeout) {
   size_t count = 1;
-  return desktop::base::portWait(port, &packet, &count, timeout);
+  return desktop::base::portWait(port, &packet, &count, deadlineIn(timeout));
 }
 
 // Exercises ports: the queue, the order packets leave it, the two rights a port handle can carry,
@@ -3799,7 +3815,7 @@ static int usePort() {
 
   desktop::PortPacket batch[8]{};
   size_t batched = 8;
-  error = desktop::base::portWait(port, batch, &batched, -1);
+  error = desktop::base::portWait(port, batch, &batched, desktop::kDeadlineNever);
   debugf("Asking for 8 packets with 5 queued: %ld, got %llu.\n", static_cast<long>(error),
          static_cast<unsigned long long>(batched));
 
@@ -4322,7 +4338,10 @@ static int useExecutor() {
 
   // Neither has run yet: spawning queues a task rather than starting it, so both wait for the loop
   // below rather than running in the order written.
-  desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 30000, 0);
+  desktop::base::timerSet(
+      timer,
+      desktop::base::systemDeadline(desktop::base::deadlineAfter(std::chrono::microseconds(30000))),
+      0);
 
   char message = 'x';
   desktop::base::channelWrite(second, &message, sizeof(message), nullptr, 0);
@@ -6372,7 +6391,7 @@ public:
 private:
   desktop::base::Task interruptAfterDelay(unsigned generation) {
     auto timer = desktop::base::Timer::create();
-    timer.set(desktop::kSystemCallTimerRelative, 50000);
+    timer.setAfter(std::chrono::microseconds(50000));
     (void)co_await desktop::base::Awaitable(executor_, timer.handle());
     if ((generation != foregroundGeneration_) || !foreground_) {
       co_return;
@@ -7860,7 +7879,7 @@ static desktop::base::Task settingsCaller(desktop::base::Executor &executor, int
 
   auto timer = desktop::base::Timer::create();
   auto sleep = [&](uint64_t microseconds) -> desktop::base::Async<bool> {
-    timer.set(desktop::kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
     co_return true;
   };
@@ -8082,7 +8101,7 @@ static desktop::base::Task watchTerminalRun(desktop::base::Executor &executor,
 
   auto timer = desktop::base::Timer::create();
   while (terminal.captured().size() < kRunaway) {
-    timer.set(desktop::kSystemCallTimerRelative, 250000);
+    timer.setAfter(std::chrono::microseconds(250000));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
   }
 
@@ -13232,7 +13251,7 @@ static int measureComposition() {
     }
     // Let the 140 ms entrance finish before measuring movement alone.
     auto timer = desktop::base::Timer::create();
-    timer.set(desktop::kSystemCallTimerRelative, 200'000);
+    timer.setAfter(std::chrono::microseconds(200'000));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
     executor.stop();
   }(executor, overlay, granted, ready));
@@ -13258,10 +13277,10 @@ static int measureComposition() {
             std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - started).count()));
         // Geometry replies do not wait for presentation. Leave damage to the compositor's pacing
         // rather than force a full-screen redraw to synchronize each movement.
-        timer.set(desktop::kSystemCallTimerRelative, 16'667);
+        timer.setAfter(std::chrono::microseconds(16'667));
         (void)co_await desktop::base::Awaitable(executor, timer.handle());
       }
-      timer.set(desktop::kSystemCallTimerRelative, 100'000);
+      timer.setAfter(std::chrono::microseconds(100'000));
       (void)co_await desktop::base::Awaitable(executor, timer.handle());
       executor.stop();
     }(executor, overlay, granted, moves, moved));
@@ -15260,7 +15279,7 @@ static desktop::base::Async<bool> answeredWithin(desktop::base::Executor &execut
   constexpr uint64_t kStep = 10000;
   auto timer = desktop::base::Timer::create();
   for (uint64_t waited = 0; !watched.done && (waited < microseconds); waited += kStep) {
-    timer.set(desktop::kSystemCallTimerRelative, kStep);
+    timer.setAfter(std::chrono::microseconds(kStep));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
   }
   co_return watched.done;
@@ -15377,7 +15396,7 @@ static desktop::base::Task watchCaller(desktop::base::Executor &executor,
 
   auto timer = desktop::base::Timer::create();
   auto pause = [&]() -> desktop::base::Async<bool> {
-    timer.set(desktop::kSystemCallTimerRelative, 20000);
+    timer.setAfter(std::chrono::microseconds(20000));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
     co_return true;
   };
@@ -15672,7 +15691,7 @@ static desktop::base::Task followCaller(desktop::base::Executor &executor, int &
   unsigned calls = 0;
   auto timer = desktop::base::Timer::create();
   auto sleep = [&](uint64_t microseconds) -> desktop::base::Async<bool> {
-    timer.set(desktop::kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     (void)co_await desktop::base::Awaitable(executor, timer.handle());
     co_return true;
   };
@@ -18377,24 +18396,27 @@ static int useFutexes() {
   // between losing the exchange and arriving here, the holder may have released the word and woken
   // a queue this thread had not joined yet. kNotReady is EAGAIN, 11.
   debugf("Parking on a word that changed: %ld.\n",
-         static_cast<long>(desktop::base::futexWait(&word, 2, -1)));
+         static_cast<long>(desktop::base::futexWait(&word, 2, desktop::kDeadlineNever)));
 
-  // Matching, but with a zero timeout, which checks rather than waits.
+  // Matching, but with a deadline already passed, which checks rather than waits.
   debugf("Parking with no time to wait: %ld.\n",
          static_cast<long>(desktop::base::futexWait(&word, 1, 0)));
 
-  // Matching, with a deadline. Nothing will wake it, so it returns at the deadline, and the elapsed
-  // time shows the thread was descheduled rather than refused. kTimedOut is ETIMEDOUT, 110.
-  timespec before;
-  timespec after;
-  clock_gettime(CLOCK_MONOTONIC, &before);
-  auto parked = desktop::base::futexWait(&word, 1, 50000);
-  clock_gettime(CLOCK_MONOTONIC, &after);
-
-  auto elapsed =
-      ((after.tv_sec - before.tv_sec) * 1000000ll) + ((after.tv_nsec - before.tv_nsec) / 1000ll);
-  debugf("Parking for 50000 microseconds: %ld, after %lld.\n", static_cast<long>(parked),
-         static_cast<long long>(elapsed));
+  // Matching, with a deadline. Nothing will wake it, so it returns kTimedOut at the deadline and
+  // not before: the deadline is the time the call ends, however the wait got there. Spurious
+  // wakeups are allowed, so one waits again for the same deadline.
+  auto deadline = desktop::base::deadlineAfter(std::chrono::microseconds(50000));
+  auto parked = desktop::SystemCallError::kSuccess;
+  while (parked == desktop::SystemCallError::kSuccess) {
+    parked = desktop::base::futexWait(&word, 1, desktop::base::systemDeadline(deadline));
+  }
+  auto early = desktop::base::MonotonicClock::now() < deadline;
+  debugf("Parking until a deadline 50000 microseconds away: %ld.\n", static_cast<long>(parked));
+  if ((parked != desktop::SystemCallError::kTimedOut) || early) {
+    desktop::base::logError("A futex deadline ended with %ld%s.", static_cast<long>(parked),
+                            early ? " before the deadline" : "");
+    return 1;
+  }
 
   // Waking a word nobody waits on. The waker holds the lock, not the waiters, so zero woken is a
   // normal answer.
@@ -18735,9 +18757,15 @@ static int useTimers() {
   // calls succeed.
   debugf("Arming a timer twice: %ld, %ld.\n",
          static_cast<long>(
-             desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 1000000, 0)),
+             desktop::base::timerSet(timer,
+                                     desktop::base::systemDeadline(desktop::base::deadlineAfter(
+                                         std::chrono::microseconds(1000000))),
+                                     0)),
          static_cast<long>(
-             desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000)));
+             desktop::base::timerSet(timer,
+                                     desktop::base::systemDeadline(desktop::base::deadlineAfter(
+                                         std::chrono::microseconds(50000))),
+                                     5000000)));
 
   // Cancelling, then finding nothing left to cancel. A deadline can be withdrawn until it passes,
   // which lets a timer serve as the timeout on something that finished in time. kNotReady is
@@ -18755,7 +18783,10 @@ static int useTimers() {
   timespec after;
   clock_gettime(CLOCK_MONOTONIC, &before);
 
-  error = desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 50000, 5000);
+  error = desktop::base::timerSet(
+      timer,
+      desktop::base::systemDeadline(desktop::base::deadlineAfter(std::chrono::microseconds(50000))),
+      5000000);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("Arming the bound timer failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -18803,7 +18834,10 @@ static int useTimers() {
   }
 
   clock_gettime(CLOCK_MONOTONIC, &before);
-  error = desktop::base::timerSet(shortTimer, desktop::kSystemCallTimerRelative, kShortDeadline, 0);
+  error = desktop::base::timerSet(shortTimer,
+                                  desktop::base::systemDeadline(desktop::base::deadlineAfter(
+                                      std::chrono::microseconds(kShortDeadline))),
+                                  0);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("Arming a short deadline failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -19648,7 +19682,7 @@ static int useObjects() {
   // Arming and disarming, where disarming a timer that was never armed is an answer rather than a
   // failure.
   auto timer = desktop::base::Timer::create();
-  timer.set(desktop::kSystemCallTimerRelative, 60ull * 1000 * 1000);
+  timer.setAfter(std::chrono::microseconds(60ull * 1000 * 1000));
 
   bool disarmed = timer.cancel();
   bool again = timer.cancel();
@@ -21289,7 +21323,10 @@ static int watchAcpiPowerButton() {
   // every device's driver twice.
   executor.spawn([](desktop::base::Executor &executor, desktop::TimerHandle timer, bool &answered,
                     bool &settled, int &failures) -> desktop::base::Task {
-    desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 10000000, 0);
+    desktop::base::timerSet(timer,
+                            desktop::base::systemDeadline(
+                                desktop::base::deadlineAfter(std::chrono::microseconds(10000000))),
+                            0);
     co_await desktop::base::Awaitable(executor, timer);
     if (!answered) {
       desktop::base::logError("ACPI: no event arrived, so something between the line and the "
@@ -21299,7 +21336,10 @@ static int watchAcpiPowerButton() {
       co_return;
     }
 
-    desktop::base::timerSet(timer, desktop::kSystemCallTimerRelative, 60000000, 0);
+    desktop::base::timerSet(timer,
+                            desktop::base::systemDeadline(
+                                desktop::base::deadlineAfter(std::chrono::microseconds(60000000))),
+                            0);
     co_await desktop::base::Awaitable(executor, timer);
     if (!settled) {
       desktop::base::logError("Power: the power button's suspend did not finish within a minute.");

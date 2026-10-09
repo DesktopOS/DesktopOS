@@ -315,7 +315,7 @@ public:
 
   base::Async<bool> delay(uint64_t microseconds) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, microseconds);
+    timer.setAfter(std::chrono::microseconds(microseconds));
     auto status = co_await base::Awaitable(executor_, timer.handle());
     co_return status == SystemCallError::kSuccess;
   }

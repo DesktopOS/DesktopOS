@@ -140,7 +140,7 @@ void GfxOff::resume() {
 base::Task GfxOff::watch(const char *when) {
   auto timer = base::Timer::create();
   for (uint64_t waited = 0; waited < kWatch; waited += kWatchPeriod) {
-    timer.set(kSystemCallTimerRelative, kWatchPeriod);
+    timer.setAfter(std::chrono::microseconds(kWatchPeriod));
     (void)co_await base::Awaitable(executor_, timer.handle());
     if (seenOff_ || !started_) {
       co_return;
@@ -166,7 +166,7 @@ base::Task GfxOff::allowWhenIdle() {
     if (quiet >= kIdle) {
       break;
     }
-    timer.set(kSystemCallTimerRelative, kIdle - quiet);
+    timer.setAfter(std::chrono::microseconds(kIdle - quiet));
     (void)co_await base::Awaitable(executor_, timer.handle());
   }
 

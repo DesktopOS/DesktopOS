@@ -20,13 +20,12 @@ long __desktop_mimalloc_release(uintptr_t address, size_t size) {
 }
 
 uint64_t __desktop_mimalloc_clock_millis(void) {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }
-  return seconds * 1000 + nanoseconds / 1000000;
+  return nanoseconds / 1000000;
 }
 
 void __desktop_mimalloc_stderr(const char *message, size_t length) {

@@ -266,7 +266,7 @@ base::Task repeat(base::Executor &executor, BoundDevice &device, ::Key key, uint
   auto timer = base::Timer::create();
   auto wait = kRepeatDelay;
   for (;;) {
-    timer.set(kSystemCallTimerRelative, wait);
+    timer.setAfter(std::chrono::microseconds(wait));
     auto status = co_await base::Awaitable(executor, timer.handle());
     if ((status != SystemCallError::kSuccess) || (device.generation != generation) ||
         !device.interface.online()) {

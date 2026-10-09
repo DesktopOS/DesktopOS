@@ -8,6 +8,7 @@
 #include "keeper.h"
 
 #include <algorithm>
+#include <base/clock.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/system/debug.h>
@@ -23,7 +24,7 @@ namespace {
 
 // How often new text is stored when nobody asks. A hang loses at most this much, less whatever a
 // program stored with logSync before the step that hung.
-constexpr int64_t kIntervalMicroseconds = 1000 * 1000;
+constexpr auto kInterval = std::chrono::seconds(1);
 
 // Read from the kernel this much at a time.
 constexpr size_t kChunk = 64 * 1024;
@@ -119,7 +120,7 @@ void Keeper::loop() {
     }
 
     if (answering.empty()) {
-      base::futexWait(&requests_, seen, kIntervalMicroseconds);
+      base::futexWait(&requests_, seen, base::systemDeadline(base::deadlineAfter(kInterval)));
     }
   }
 }

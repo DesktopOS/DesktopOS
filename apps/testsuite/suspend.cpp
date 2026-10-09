@@ -298,7 +298,7 @@ int useIdleSleep() {
 
     // Power follows the setting within a moment and the suspend takes seconds; a minute means
     // something is stuck.
-    timer.set(kSystemCallTimerRelative, 60'000'000);
+    timer.setAfter(std::chrono::microseconds(60'000'000));
     co_await base::Awaitable(executor, timer.handle());
     if (!settled) {
       base::logError("Idle sleep: no suspend finished within a minute of the setting changing.");

@@ -348,7 +348,7 @@ void Panel::restore(const std::vector<Saved> &saved) {
 base::Async<bool> Panel::sleep(std::chrono::microseconds time) {
   if (time.count() > 0) {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, static_cast<uint64_t>(time.count()));
+    timer.setAfter(std::chrono::microseconds(static_cast<uint64_t>(time.count())));
     (void)co_await base::Awaitable(executor_, timer.handle());
   }
   co_return true;

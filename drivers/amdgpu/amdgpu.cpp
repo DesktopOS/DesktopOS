@@ -800,16 +800,16 @@ private:
   base::Task cycle() {
     co_await callers_.gate().untilDecided();
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative,
-              std::chrono::duration_cast<std::chrono::microseconds>(kCycleSettle).count());
+    timer.setAfter(std::chrono::microseconds(
+        std::chrono::duration_cast<std::chrono::microseconds>(kCycleSettle).count()));
     (void)co_await base::Awaitable(executor_, timer.handle());
     base::logInfo("Suspending and resuming %s as if the machine had slept (%s=1).", name_.c_str(),
                   kCycleOption);
     if (!co_await suspendDevice()) {
       co_return;
     }
-    timer.set(kSystemCallTimerRelative,
-              std::chrono::duration_cast<std::chrono::microseconds>(kCycleDark).count());
+    timer.setAfter(std::chrono::microseconds(
+        std::chrono::duration_cast<std::chrono::microseconds>(kCycleDark).count()));
     (void)co_await base::Awaitable(executor_, timer.handle());
     co_await resumeDevice();
   }
@@ -834,7 +834,7 @@ private:
       return std::any_of(all.begin(), all.end(), [](Submitter *s) { return s->pending() != 0; });
     };
     while (busy() && (std::chrono::steady_clock::now() < deadline)) {
-      timer.set(kSystemCallTimerRelative, 10000);
+      timer.setAfter(std::chrono::microseconds(10000));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
     if (busy()) {
@@ -896,7 +896,7 @@ private:
       if (cleared && (flips_.count != before)) {
         break;
       }
-      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      timer.setAfter(std::chrono::microseconds(kInterruptPollMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
 
@@ -1508,7 +1508,7 @@ private:
 
       auto deadline = submitted + kInterruptTimeout;
       while ((counted.count == before) && (std::chrono::steady_clock::now() < deadline)) {
-        timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+        timer.setAfter(std::chrono::microseconds(kInterruptPollMicroseconds));
         (void)co_await base::Awaitable(executor_, timer.handle());
       }
 
@@ -1884,7 +1884,7 @@ private:
     auto timer = base::Timer::create();
     auto deadline = std::chrono::steady_clock::now() + kInterruptTimeout;
     while (!queue.signalled(value) && (std::chrono::steady_clock::now() < deadline)) {
-      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      timer.setAfter(std::chrono::microseconds(kInterruptPollMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
     co_return queue.signalled(value);
@@ -1896,7 +1896,7 @@ private:
     auto timer = base::Timer::create();
     auto deadline = std::chrono::steady_clock::now() + kInterruptTimeout;
     while ((counted.count == before) && (std::chrono::steady_clock::now() < deadline)) {
-      timer.set(kSystemCallTimerRelative, kInterruptPollMicroseconds);
+      timer.setAfter(std::chrono::microseconds(kInterruptPollMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
     }
     co_return counted.count != before;
@@ -2064,7 +2064,7 @@ private:
   base::Task watchSubmissions() {
     auto timer = base::Timer::create();
     while (gfxSubmitter_->pending() || computeSubmitter_->pending()) {
-      timer.set(kSystemCallTimerRelative, kOverdueCheckMicroseconds);
+      timer.setAfter(std::chrono::microseconds(kOverdueCheckMicroseconds));
       (void)co_await base::Awaitable(executor_, timer.handle());
       reportOverdue("graphics ring", *gfxSubmitter_, endOfPipes_,
                     [this](const Submitter::Overdue &overdue) {

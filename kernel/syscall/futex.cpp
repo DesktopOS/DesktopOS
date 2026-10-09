@@ -20,10 +20,8 @@ namespace {
 constexpr unsigned kResolveAttempts = 4;
 } // namespace
 
-SystemCallError futexWait(int *address, int expected, int64_t timeout) {
-  if (timeout < -1) {
-    return SystemCallError::kInvalid;
-  }
+SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
+  auto timeout = timeoutFor(deadline);
 
   auto &space = currentProcess()->addressSpace();
   FutexWaiter waiter;

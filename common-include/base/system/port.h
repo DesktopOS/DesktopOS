@@ -8,6 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <base/system/time.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -113,11 +114,10 @@ SystemCall SystemCallError portSend(PortHandle port, const PortPacket *packet);
 // `count` is array capacity on entry and packets written on return. It must be
 // positive; values above the kernel's batch limit are clamped to that limit.
 //
-// Timeout is in microseconds: -1 waits indefinitely, 0 polls, and values below -1
-// are invalid. An expired wait returns kNotReady. If the destination cannot be
-// written, no packets are removed.
+// Waits until `deadline` (see time.h): kTimedOut once it passes with nothing queued, and at once
+// for a deadline already passed. If the destination cannot be written, no packets are removed.
 SystemCall SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count,
-                                    int64_t timeout);
+                                    uint64_t deadline);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

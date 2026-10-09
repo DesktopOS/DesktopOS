@@ -437,7 +437,7 @@ void Audio::keepVolume(double percent) {
       saveTimer_ = base::Timer::create();
     }
     // Rearming moves the deadline of the outstanding wait.
-    saveTimer_.set(kSystemCallTimerRelative, 1'000'000);
+    saveTimer_.setAfter(std::chrono::microseconds(1'000'000));
     if (!saving_) {
       saving_ = true;
       executor.spawn(saveVolume());

@@ -28,21 +28,16 @@ int futex_wake(uint32_t *addr, int32_t count) {
  * is one. Answers as Linux's FUTEX_WAIT_BITSET does: 0 after a wake, which may be spurious, and -1
  * with errno EAGAIN when the word already differs or ETIMEDOUT when the time passes. */
 int futex_wait(uint32_t *addr, int32_t value, const struct timespec *timeout) {
-  int64_t micros = -1;
+  /* CLOCK_MONOTONIC is the clock system call deadlines are read on, so the time is one already;
+   * one before boot has passed. */
+  auto deadline = desktop::kDeadlineNever;
   if (timeout) {
-    struct timespec now;
-    clock_gettime(CLOCK_MONOTONIC, &now);
-    int64_t left = (static_cast<int64_t>(timeout->tv_sec) - now.tv_sec) * 1000000000 +
-                   (timeout->tv_nsec - now.tv_nsec);
-    if (left <= 0) {
-      errno = ETIMEDOUT;
-      return -1;
-    }
-    /* Rounded up, so a wait shorter than a microsecond still waits. */
-    micros = (left + 999) / 1000;
+    deadline = (timeout->tv_sec < 0) ? 0
+                                     : static_cast<uint64_t>(timeout->tv_sec) * 1000000000 +
+                                           static_cast<uint64_t>(timeout->tv_nsec);
   }
 
-  auto status = desktop::base::futexWait(reinterpret_cast<int *>(addr), value, micros);
+  auto status = desktop::base::futexWait(reinterpret_cast<int *>(addr), value, deadline);
   switch (status) {
   case desktop::SystemCallError::kSuccess:
     return 0;

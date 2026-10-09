@@ -204,7 +204,7 @@ void finish(base::Executor &executor, Stack::Echo &echo) {
 
 base::Task expire(base::Executor &executor, std::shared_ptr<Stack::Echo> echo, uint64_t timeout) {
   auto timer = base::Timer::create();
-  timer.set(kSystemCallTimerRelative, timeout);
+  timer.setAfter(std::chrono::microseconds(timeout));
   (void)co_await base::Awaitable(executor, timer.handle());
   finish(executor, *echo);
 }
@@ -274,7 +274,7 @@ Stack::Stack(base::Executor &executor)
   executor_.spawn(timers());
 }
 
-void Stack::poke() { timer_.set(kSystemCallTimerRelative, 0); }
+void Stack::poke() { timer_.setAfter(std::chrono::microseconds(0)); }
 
 void Stack::changed() {
   if (!++generation_) {
@@ -313,7 +313,7 @@ base::Task Stack::timers() {
     uint64_t sleep = sys_timeouts_sleeptime();
     sleep = sleep == SYS_TIMEOUTS_SLEEPTIME_INFINITE ? kLongestSleep
                                                      : std::min(sleep * 1000, kLongestSleep);
-    timer_.set(kSystemCallTimerRelative, sleep);
+    timer_.setAfter(std::chrono::microseconds(sleep));
     (void)co_await base::Awaitable(executor_, timer_.handle());
   }
 }

@@ -107,7 +107,7 @@ struct Test {
 
 // Ends the executor once the test is done, or abandons the test's waits at the deadline first.
 base::Task watchdog(Test &test) {
-  test.timer.set(kSystemCallTimerRelative, kDeadline);
+  test.timer.setAfter(std::chrono::microseconds(kDeadline));
   for (;;) {
     (void)co_await base::Awaitable(test.executor, test.timer.handle());
     if (test.done) {
@@ -275,7 +275,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
     if (free.status() != SystemCallError::kNotReady) {
       break;
     }
-    timer.set(kSystemCallTimerRelative, 10'000);
+    timer.setAfter(std::chrono::microseconds(10'000));
     (void)co_await base::Awaitable(test.executor, timer.handle());
   }
 
@@ -309,7 +309,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
         test.check((co_await one.closeRequest().send()).ok(), "close after reopen failed");
         break;
       }
-      timer.set(kSystemCallTimerRelative, 10'000);
+      timer.setAfter(std::chrono::microseconds(10'000));
       (void)co_await base::Awaitable(test.executor, timer.handle());
     }
     test.check(status == SystemCallError::kSuccess, "disconnect did not release the frame path");
@@ -320,7 +320,7 @@ base::Async<bool> exerciseFramePath(Test &test, rpc::Ethernet::Client &one,
 base::Task exercise(Test &test) {
   auto finish = [&] {
     test.done = true;
-    test.timer.set(kSystemCallTimerRelative, 0);
+    test.timer.setAfter(std::chrono::microseconds(0));
   };
 
   auto registryOpened = co_await base::openService(test.executor, "devices");
@@ -497,7 +497,7 @@ base::Task exercise(Test &test) {
 base::Task exerciseService(Test &test) {
   auto finish = [&] {
     test.done = true;
-    test.timer.set(kSystemCallTimerRelative, 0);
+    test.timer.setAfter(std::chrono::microseconds(0));
   };
 
   auto opened = co_await base::openService(test.executor, "network");

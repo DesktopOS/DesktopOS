@@ -13,7 +13,7 @@
 // The kernel side of common-include/base/system/time.h.
 namespace desktop::kernel::syscall {
 
-SystemCallError clockGet(Clock clock, uint64_t *seconds, uint64_t *nanoseconds) {
+SystemCallError clockGet(Clock clock, uint64_t *nanoseconds) {
   uint64_t microseconds;
 
   switch (clock) {
@@ -30,20 +30,32 @@ SystemCallError clockGet(Clock clock, uint64_t *seconds, uint64_t *nanoseconds) 
   }
 
   auto &space = currentProcess()->addressSpace();
-  uint64_t whole = microseconds / 1000000;
-  uint64_t rest = (microseconds % 1000000) * 1000;
-
-  // Validate both separate output pointers before writing either result.
-  if (!isWritable(space, seconds) || !isWritable(space, nanoseconds)) {
+  if (!isWritable(space, nanoseconds)) {
     return SystemCallError::kAccess;
   }
 
-  space.copyIn(seconds, &whole, sizeof(whole));
-  space.copyIn(nanoseconds, &rest, sizeof(rest));
+  // 2^64 nanoseconds is over five centuries, from the epoch or from boot.
+  uint64_t value = microseconds * 1000;
+  space.copyIn(nanoseconds, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 
-SystemCallError clockSet(SystemHandle system, uint64_t seconds, uint64_t nanoseconds) {
+int64_t timeoutFor(uint64_t deadline) {
+  if (deadline == kDeadlineNever) {
+    return -1;
+  }
+
+  auto due = microsecondsFor(deadline);
+  auto now = getMonotonicTicks();
+  if (due <= now) {
+    return 0;
+  }
+
+  // At most 2^64 / 1000 microseconds, which an int64_t holds.
+  return static_cast<int64_t>(due - now);
+}
+
+SystemCallError clockSet(SystemHandle system, uint64_t nanoseconds) {
   SystemRights rights;
   if (!currentProcess()->handles().lookup<System>(slotOf(system), rights)) {
     return SystemCallError::kBadFile;
@@ -53,12 +65,7 @@ SystemCallError clockSet(SystemHandle system, uint64_t seconds, uint64_t nanosec
     return SystemCallError::kAccess;
   }
 
-  // Bounded so the product below cannot wrap: 2^64 microseconds is over half a million years.
-  if ((nanoseconds >= 1000000000) || (seconds > (UINT64_MAX / 1000000 - 1))) {
-    return SystemCallError::kInvalid;
-  }
-
-  setRealtimeClock(seconds * 1000000 + nanoseconds / 1000);
+  setRealtimeClock(nanoseconds / 1000);
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

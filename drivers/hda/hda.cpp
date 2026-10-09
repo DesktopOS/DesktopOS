@@ -130,7 +130,7 @@ struct BoundDevice {
   }
   base::Async<bool> pause(uint64_t delay) {
     auto clock = base::Timer::create();
-    clock.set(kSystemCallTimerRelative, delay);
+    clock.setAfter(std::chrono::microseconds(delay));
     co_return co_await base::Awaitable(executor, clock.handle()) == SystemCallError::kSuccess;
   }
   template <typename T> base::Async<bool> wait(size_t offset, T mask, T expected) {
@@ -672,7 +672,7 @@ base::Task watchdog(BoundDevice &device) {
         device.running
             ? std::clamp<uint32_t>(device.periodBytes * 1000000ull / 4 / 48000 / 2, 1000, 10000)
             : 10000;
-    device.timer.set(kSystemCallTimerRelative, delay);
+    device.timer.setAfter(std::chrono::microseconds(delay));
     auto status = co_await base::Awaitable(device.executor, device.timer.handle());
     if (device.dead)
       co_return;
@@ -685,7 +685,7 @@ base::Task watchdog(BoundDevice &device) {
 base::Task watchJack(BoundDevice &device) {
   try {
     while (!device.dead) {
-      device.jackTimer.set(kSystemCallTimerRelative, 100000);
+      device.jackTimer.setAfter(std::chrono::microseconds(100000));
       auto status = co_await base::Awaitable(device.executor, device.jackTimer.handle());
       if (device.dead)
         co_return;

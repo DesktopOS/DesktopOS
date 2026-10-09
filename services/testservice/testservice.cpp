@@ -168,9 +168,10 @@ public:
     timespec now{};
     clock_gettime(CLOCK_REALTIME, &now);
     auto target = now.tv_sec + context.params().getSeconds();
-    auto status = (target < 0) ? desktop::SystemCallError::kInvalid
-                               : desktop::base::clockSet(system_, static_cast<uint64_t>(target),
-                                                         static_cast<uint64_t>(now.tv_nsec));
+    auto status =
+        (target < 0) ? desktop::SystemCallError::kInvalid
+                     : desktop::base::clockSet(system_, static_cast<uint64_t>(target) * 1000000000 +
+                                                            static_cast<uint64_t>(now.tv_nsec));
     context.results().setStatus(static_cast<int64_t>(status));
     context.reply();
     co_return;

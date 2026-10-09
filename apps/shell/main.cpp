@@ -330,7 +330,7 @@ private:
           tooltip_->dismiss();
         }
         if (!clockHover && tooltip_->target() == "clock" && timer_.handle().isValid()) {
-          timer_.set(kSystemCallTimerRelative, 1000000);
+          timer_.setAfter(std::chrono::microseconds(1000000));
           invalidate();
         }
         bool changed = popup_.accept(event);
@@ -369,7 +369,7 @@ private:
     timer_ = base::Timer::create();
     while (running_) {
       auto seconds = tooltip_->target() == "clock" ? 1 : 60 - std::time(nullptr) % 60;
-      timer_.set(kSystemCallTimerRelative, seconds * 1000000);
+      timer_.setAfter(std::chrono::microseconds(seconds * 1000000));
       auto outcome = co_await base::Awaitable(executor_, timer_.handle());
       if (!running_ || outcome != SystemCallError::kSuccess) {
         co_return;
@@ -1291,7 +1291,7 @@ private:
       if (surfaceTree_.repeat()) {
         invalidateSurface();
       }
-      timer->set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatInterval);
+      timer->setAfter(std::chrono::microseconds(ui::ScrollBar::kRepeatInterval));
     }
     if (revision == surfaceRevision_) {
       surfaceRepeatWaiting_ = false;
@@ -1357,7 +1357,7 @@ private:
         (void)co_await surface->setCursor(wanted);
       }
       if (surfaceTree_.repeating() && !surfaceRepeatHeld_) {
-        surfaceTimer_->set(kSystemCallTimerRelative, ui::ScrollBar::kRepeatDelay);
+        surfaceTimer_->setAfter(std::chrono::microseconds(ui::ScrollBar::kRepeatDelay));
         if (!surfaceRepeatWaiting_) {
           surfaceRepeatWaiting_ = true;
           executor_.spawn(surfaceRepeat(surfaceRevision_, surfaceTimer_));

@@ -360,7 +360,7 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Paylo
   // where only a driver can seed the generator, waiting would never end; those programs get zeroes
   // instead.
   uint8_t seed[kRandomSize] = {};
-  desktop::base::randomRead(seed, sizeof(seed), 0);
+  (void)desktop::base::randomRead(seed, sizeof(seed), 0);
   auto randomAddress = pushBytes(seed, sizeof(seed));
   auto nameAddress = pushBytes(name, strlen(name) + 1);
 

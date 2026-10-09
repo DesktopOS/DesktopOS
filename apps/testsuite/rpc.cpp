@@ -402,7 +402,7 @@ public:
 
 // Ends a run after a while, for a check that something does not happen.
 base::Task stopAfter(base::Executor &executor, base::Timer &timer, uint64_t microseconds) {
-  timer.set(kSystemCallTimerRelative, microseconds);
+  timer.setAfter(std::chrono::microseconds(microseconds));
   (void)co_await base::Awaitable(executor, timer.handle());
   executor.stop();
 }

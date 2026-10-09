@@ -265,13 +265,14 @@ int SocketData::wait(uint32_t bit, int64_t started, int64_t timeout) {
     return ENOMEM;
   }
 
-  int64_t left = -1;
+  // `started` is a monotonic reading in microseconds, as deadlines are in nanoseconds.
+  auto deadline = kDeadlineNever;
   if (timeout > 0) {
-    left = std::max<int64_t>(0, started + timeout - now());
+    deadline = static_cast<uint64_t>(std::max<int64_t>(0, started + timeout)) * 1000;
   }
   PortPacket packets[4];
   size_t taken = 1;
-  auto waited = base::portWait(port, packets, &taken, left);
+  auto waited = base::portWait(port, packets, &taken, deadline);
 
   (void)base::objectWaitCancel(event_.handle(), port, 0);
   for (;;) {
@@ -282,7 +283,7 @@ int SocketData::wait(uint32_t bit, int64_t started, int64_t timeout) {
   }
   (void)base::handleClose(port);
 
-  if (waited == SystemCallError::kNotReady) {
+  if (waited == SystemCallError::kTimedOut) {
     return ETIMEDOUT;
   }
   if (base::objectSignals(event_.handle(), &bits) != SystemCallError::kSuccess ||

@@ -59,13 +59,12 @@ constexpr uint64_t kOutputQuiet = 5000;
 constexpr uint64_t kOutputHeld = 25000;
 
 uint64_t monotonicMicroseconds() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }
-  return seconds * 1000000 + nanoseconds / 1000;
+  return nanoseconds / 1000;
 }
 
 // One caller's stream. All callers write to the same screen; each has its own channel, which is
@@ -240,7 +239,7 @@ public:
       if (event.kind == desktop::window::Input::kButton && event.button == 1) {
         ++repeatGeneration_;
         if (screen_.repeating()) {
-          repeatTimer_.set(desktop::kSystemCallTimerRelative, desktop::ui::ScrollBar::kRepeatDelay);
+          repeatTimer_.setAfter(std::chrono::microseconds(desktop::ui::ScrollBar::kRepeatDelay));
           if (!repeat_ || repeat_->await_ready()) {
             repeat_.reset(new desktop::base::Async<bool>(repeatBar()));
           }
@@ -318,7 +317,7 @@ private:
       if (screen_.repeat()) {
         present();
       }
-      repeatTimer_.set(desktop::kSystemCallTimerRelative, desktop::ui::ScrollBar::kRepeatInterval);
+      repeatTimer_.setAfter(std::chrono::microseconds(desktop::ui::ScrollBar::kRepeatInterval));
     }
     co_return true;
   }
@@ -352,7 +351,8 @@ private:
     }
     pacing_ = true;
     firstOutput_ = lastOutput_;
-    paceTimer_.set(desktop::kSystemCallTimerAbsolute, lastOutput_ + kOutputQuiet, kPaceSlack);
+    paceTimer_.set(desktop::base::Deadline(std::chrono::microseconds(lastOutput_ + kOutputQuiet)),
+                   std::chrono::microseconds(kPaceSlack));
     if (!pacer_ || pacer_->await_ready()) {
       pacer_.reset(new desktop::base::Async<bool>(paced()));
     }
@@ -381,14 +381,16 @@ private:
         continue;
       }
       if (now < held) {
-        paceTimer_.set(desktop::kSystemCallTimerAbsolute, std::min(quiet, held), kPaceSlack);
+        paceTimer_.set(desktop::base::Deadline(std::chrono::microseconds(std::min(quiet, held))),
+                       std::chrono::microseconds(kPaceSlack));
         continue;
       }
 
       // Still arriving: show what there is, and wait for the pause that shows the cursor.
       firstOutput_ = now;
-      paceTimer_.set(desktop::kSystemCallTimerAbsolute, std::min(quiet, now + kOutputHeld),
-                     kPaceSlack);
+      paceTimer_.set(
+          desktop::base::Deadline(std::chrono::microseconds(std::min(quiet, now + kOutputHeld))),
+          std::chrono::microseconds(kPaceSlack));
       (void)co_await screen_.show(false);
     }
     co_return true;

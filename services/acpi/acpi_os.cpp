@@ -113,13 +113,12 @@ struct Semaphore {
 uint64_t PausesInOneMicrosecond;
 
 uint64_t monotonicMicroseconds() {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (clockGet(Clock::kMonotonic, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
-  return (seconds * 1000000) + (nanoseconds / 1000);
+  return nanoseconds / 1000;
 }
 
 void calibrateStall() {
@@ -524,13 +523,12 @@ void AcpiOsStall(UINT32 Microseconds) {
 // off by a factor of ten or ten thousand.
 UINT64
 AcpiOsGetTimer(void) {
-  uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (clockGet(Clock::kMonotonic, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
-  return (seconds * 10000000) + (nanoseconds / 100);
+  return nanoseconds / 100;
 }
 
 ACPI_STATUS

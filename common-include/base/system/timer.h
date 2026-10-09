@@ -8,19 +8,8 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <base/system/time.h>
 #include <stdint.h>
-
-namespace desktop {
-
-// How a deadline handed to timerSet is read.
-enum SystemCallTimerType {
-  // Microseconds from now.
-  kSystemCallTimerRelative = 0,
-
-  // A monotonic clock reading, of the kind clockGet hands back.
-  kSystemCallTimerAbsolute = 1,
-};
-} // namespace desktop
 
 namespace desktop::base {
 
@@ -31,18 +20,17 @@ namespace desktop::base {
 // waits for time to pass.
 SystemCall SystemCallError timerCreate(TimerHandle *timer);
 
-// Arms the timer. Requires kSet. Deadlines are microseconds on the monotonic clock, interpreted
-// according to `type`.
+// Arms the timer to fire at `deadline` (see time.h); one already passed fires at once, and
+// kDeadlineNever never fires. Requires kSet.
 //
-// `slack` is how late the timer may fire; zero asks for none. Slack lets several timers expire in
-// one interrupt, so callers that do not need precise wakeups should allow some.
+// `slack` is how many nanoseconds late the timer may fire; zero asks for none. Slack lets several
+// timers expire in one interrupt, so callers that do not need precise wakeups should allow some.
 //
 // Arming replaces any previous setting and clears kSignalReady even if it had fired, so a binding
 // made before arming hears about this deadline, not the previous one. Arm after binding. A
 // kWaitEdge binding hears about every deadline it was bound for; a kWaitOnce binding only the
 // first.
-SystemCall SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadline,
-                                    uint64_t slack);
+SystemCall SystemCallError timerSet(TimerHandle timer, uint64_t deadline, uint64_t slack);
 
 // Disarms the timer. Requires kSet. Returns kNotReady if it was not armed, which is not a failure:
 // a timer that already fired has nothing to cancel.

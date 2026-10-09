@@ -126,7 +126,7 @@ void received(void *state, udp_pcb *, pbuf *packet, const ip_addr_t *source, u16
       exchange.reply = reply;
       exchange.arrived = arrived;
       exchange.answered = true;
-      exchange.timer.set(kSystemCallTimerRelative, 0);
+      exchange.timer.setAfter(std::chrono::microseconds(0));
     }
   }
   pbuf_free(packet);
@@ -214,7 +214,7 @@ void Clock::networkChanged() {
   }
 }
 
-void Clock::wake() { timer_.set(kSystemCallTimerRelative, 0); }
+void Clock::wake() { timer_.setAfter(std::chrono::microseconds(0)); }
 
 base::Async<SystemCallError> Clock::synchronize() {
   auto ticket = ++requested_;
@@ -256,7 +256,7 @@ base::Task Clock::run() {
     if (enabled_ && !servers_.empty() && reachable()) {
       wait = due_ - now;
     }
-    timer_.set(kSystemCallTimerRelative, wait);
+    timer_.setAfter(std::chrono::microseconds(wait));
     (void)co_await base::Awaitable(stack_.executor(), timer_.handle());
   }
 }
@@ -343,7 +343,7 @@ base::Async<SystemCallError> Clock::ask(const TimeServer &server, const ip_addr_
     co_return SystemCallError::kNotFound;
   }
 
-  sent->timer.set(kSystemCallTimerRelative, kAttemptMicroseconds);
+  sent->timer.setAfter(std::chrono::microseconds(kAttemptMicroseconds));
   (void)co_await base::Awaitable(stack_.executor(), sent->timer.handle());
   udp_remove(std::exchange(sent->pcb, nullptr));
   if (!sent->answered) {
@@ -377,9 +377,8 @@ base::Async<SystemCallError> Clock::ask(const TimeServer &server, const ip_addr_
   if (std::abs(offset) >= kStepMicroseconds) {
     auto target = realtime() + offset;
     auto system = base::systemHandle();
-    auto status = target < 0 ? SystemCallError::kInvalid
-                             : base::clockSet(system, uint64_t(target) / 1'000'000,
-                                              uint64_t(target) % 1'000'000 * 1000);
+    auto status =
+        target < 0 ? SystemCallError::kInvalid : base::clockSet(system, uint64_t(target) * 1000);
     if (status != SystemCallError::kSuccess) {
       base::logWarning("The clock could not be set (%ld).", static_cast<long>(status));
       co_return (status == SystemCallError::kBadFile) ? SystemCallError::kAccess : status;

@@ -131,7 +131,7 @@ base::Task TooltipPopup::open() {
   if (!session.running) {
     co_return;
   }
-  session.timer.set(kSystemCallTimerRelative, kDelay);
+  session.timer.setAfter(std::chrono::microseconds(kDelay));
   auto elapsed = co_await base::Awaitable(executor_, session.timer.handle());
   if (!session.running || elapsed != SystemCallError::kSuccess) {
     co_return;
@@ -481,7 +481,7 @@ base::Task ControlPopup::input() {
       }
     }
     if (session.running && tree_.repeating() && !session.repeatHeld) {
-      session.timer.set(kSystemCallTimerRelative, ScrollBar::kRepeatDelay);
+      session.timer.setAfter(std::chrono::microseconds(ScrollBar::kRepeatDelay));
       if (!session.repeatWaiting) {
         session.repeatWaiting = true;
         ++session.work;
@@ -525,7 +525,7 @@ base::Task ControlPopup::repeat() {
     if (tree_.repeat()) {
       notify();
     }
-    session.timer.set(kSystemCallTimerRelative, ScrollBar::kRepeatInterval);
+    session.timer.setAfter(std::chrono::microseconds(ScrollBar::kRepeatInterval));
   }
   session.repeatWaiting = false;
 }

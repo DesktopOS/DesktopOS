@@ -132,7 +132,8 @@ void WorkspaceFile::changed() {
       timer_ = base::Timer::create();
     }
     // Arming again moves the deadline a waiting save is bound to.
-    timer_.set(kSystemCallTimerRelative, kSaveDelay, kSaveDelay / 10);
+    timer_.setAfter(std::chrono::microseconds(kSaveDelay),
+                    std::chrono::microseconds(kSaveDelay / 10));
   } catch (const std::exception &thrown) {
     base::logWarning("Could not make the workspace timer (%s); saving now.", thrown.what());
     save();

@@ -148,7 +148,7 @@ bool withNetwork(std::function<base::Async<bool>(rpc::Network::Client &)> body) 
   };
   auto watchdog = [&]() -> base::Task {
     auto timer = base::Timer::create();
-    timer.set(kSystemCallTimerRelative, 15'000'000);
+    timer.setAfter(std::chrono::microseconds(15'000'000));
     (void)co_await base::Awaitable(executor, timer.handle());
     executor.stop();
   };

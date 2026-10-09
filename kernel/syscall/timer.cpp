@@ -32,29 +32,10 @@ SystemCallError timerCreate(TimerHandle *timer) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadline, uint64_t slack) {
+SystemCallError timerSet(TimerHandle timer, uint64_t deadline, uint64_t slack) {
   auto slot = slotOf(timer);
   if (!slot) {
     return SystemCallError::kBadFile;
-  }
-
-  Timer::Type kind;
-  switch (type) {
-  case kSystemCallTimerRelative:
-    kind = Timer::Type::kRelative;
-    break;
-
-  case kSystemCallTimerAbsolute:
-    kind = Timer::Type::kAbsolute;
-    break;
-
-  default:
-    return SystemCallError::kInvalid;
-  }
-
-  // Reject slack that would overflow the deadline rather than arm a timer in the past.
-  if (slack > (UINT64_MAX - deadline)) {
-    return SystemCallError::kInvalid;
   }
 
   TimerRights rights;
@@ -67,7 +48,10 @@ SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadline, uint64
     return SystemCallError::kAccess;
   }
 
-  target->set(kind, deadline, deadline + slack);
+  // Both are under 2^64 / 1000 microseconds, so the sum cannot wrap. Slack rounds down, so the
+  // timer is never later than it allowed; kDeadlineNever arms a timer that never fires.
+  auto earliest = microsecondsFor(deadline);
+  target->set(Timer::Type::kAbsolute, earliest, earliest + slack / 1000);
   return SystemCallError::kSuccess;
 }
 

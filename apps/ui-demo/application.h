@@ -18,9 +18,9 @@ class Application {
   static constexpr uint64_t kShortestFrame = 16'000;
 
   static uint64_t micros() {
-    uint64_t seconds = 0, nanos = 0;
-    base::check(base::clockGet(Clock::kMonotonic, &seconds, &nanos));
-    return seconds * 1000000 + nanos / 1000;
+    uint64_t nanoseconds = 0;
+    base::check(base::clockGet(Clock::kMonotonic, &nanoseconds));
+    return nanoseconds / 1000;
   }
 
   struct Wake {
@@ -222,7 +222,7 @@ private:
         auto status = SystemCallError::kSuccess;
         if (micros() < start + kShortestFrame) {
           timer_ = base::Timer::create();
-          timer_.set(kSystemCallTimerAbsolute, start + kShortestFrame);
+          timer_.set(desktop::base::Deadline(std::chrono::microseconds(start + kShortestFrame)));
           status = co_await base::Awaitable(executor, timer_.handle());
           timer_.close();
         }
