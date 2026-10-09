@@ -49,7 +49,7 @@ SystemCall SystemCallError clockGet(Clock clock, uint64_t *nanoseconds);
 // monotonic clock and every timer are unaffected. The machine's battery-backed clock is not
 // written, so the next boot starts from it again.
 //
-// Returns kAccess without SystemRights::kSetClock.
+// Returns kAccessDenied without SystemRights::kSetClock.
 SystemCall SystemCallError clockSet(SystemHandle system, uint64_t nanoseconds);
 } // namespace desktop::base
 

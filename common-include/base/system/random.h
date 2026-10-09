@@ -20,7 +20,7 @@ namespace desktop::base {
 // The deadline (see time.h) applies only to waiting for the seed: an unseeded generator answers
 // kTimedOut once it passes, at once for a deadline already passed, and kInterrupted when a wait
 // with no deadline is abandoned because the thread is ending. Once seeded the call never fails for
-// want of randomness, and a buffer that cannot be written is kAccess, possibly after part of it was
+// want of randomness, and a buffer that cannot be written is kFault, possibly after part of it was
 // filled.
 SystemCall SystemCallError randomRead(void *buffer, size_t length, uint64_t deadline);
 

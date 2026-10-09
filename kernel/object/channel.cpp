@@ -87,7 +87,8 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   Spinlock::Region lock(core_->lock);
   auto &side = core_->sides[index_];
 
-  // Nothing to read. Whether that is kNotReady or kNotFound depends on whether the far end is gone.
+  // Nothing to read. Whether that is kNotReady or kPeerClosed depends on whether the far end is
+  // gone.
   if (side.messages.empty()) {
     return core_->sides[index_ ^ 1].endpoint ? ReceiveResult::kEmpty : ReceiveResult::kPeerClosed;
   }

@@ -30,7 +30,7 @@ SystemCall SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, 
 // every faulter waiting on it, and supplying more than was requested is allowed for readahead.
 //
 // The source handle must carry kRead and kWrite, since emptying the range changes what every holder
-// of the source reads; kAccess otherwise. A source that is the target or is not anonymous is
+// of the source reads; kAccessDenied otherwise. A source that is the target or is not anonymous is
 // kInvalid, and a target page already present or failed is kExists.
 SystemCall SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target,
                                             size_t targetOffset, PagesetHandle source,
@@ -84,7 +84,8 @@ SystemCall SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle ta
                                              size_t size);
 
 // Stops requests for one pageset. Supplied pages remain readable, missing pages fail, blocked
-// faulters wake, and one final kComplete packet is queued for its key.
+// faulters wake, and one final kComplete packet is queued for its key. kAlready if the pageset was
+// already detached.
 SystemCall SystemCallError pagerDetachPageset(PagerHandle pager, PagesetHandle target);
 } // namespace desktop::base
 

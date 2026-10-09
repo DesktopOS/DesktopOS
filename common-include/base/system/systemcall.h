@@ -58,20 +58,33 @@ enum class SystemCallError : long {
   // EBADF: invalid handle/descriptor or wrong object kind.
   kBadFile = 9,
 
-  // EAGAIN: operation cannot complete now; retry may succeed.
+  // EAGAIN: the call would have to wait, and does not: a channel with nothing queued or no room, a
+  // full port, a futex word that no longer holds the value, a process still running. Retrying
+  // later may succeed. A wait whose deadline passes is kTimedOut instead.
   kNotReady = 11,
 
   // ENOMEM: insufficient memory or address space.
   kNoMemory = 12,
 
-  // EFAULT: invalid memory access or insufficient handle rights.
-  kAccess = 14,
+  // EACCES: the handle lacks a right the call needs, or the caller lacks a privilege, such as a
+  // System right or a range of memory it may not wrap.
+  kAccessDenied = 13,
+
+  // EFAULT: a pointer argument names memory the caller cannot read or write.
+  kFault = 14,
+
+  // EBUSY: the operation is already under way and cannot be started again until it finishes.
+  kBusy = 16,
 
   // EEXIST: object already exists.
   kExists = 17,
 
   // EINVAL: invalid argument or operation.
   kInvalid = 22,
+
+  // EPIPE: the other end of a channel or event pair is gone. A channel's queued messages can still
+  // be read; this is the answer once they have been.
+  kPeerClosed = 32,
 
   // ERANGE: request exceeds object bounds.
   kOutOfBounds = 34,
@@ -84,6 +97,14 @@ enum class SystemCallError : long {
 
   // ELOOP: symlink traversal limit reached.
   kTooManyLinks = 40,
+
+  // EOVERFLOW: the result does not fit the buffer the caller gave, and nothing was taken. The
+  // count the caller passed now holds the size needed.
+  kBufferTooSmall = 75,
+
+  // EALREADY: what the call would undo has already happened: a binding's packet is already on its
+  // way, a timer has no deadline left to cancel, a pageset was already detached.
+  kAlready = 114,
 
   // ETIMEDOUT: wait deadline expired.
   kTimedOut = 110,

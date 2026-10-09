@@ -237,8 +237,8 @@ static int protectRelocations() {
   auto result = desktop::base::debugWrite(output, sizeof(output) - 1, destination);
 
   debugf("Writing through RELRO: %ld (expected %ld).\n", static_cast<long>(result),
-         desktop::SystemCallError::kAccess);
-  return result == desktop::SystemCallError::kAccess ? 0 : 1;
+         desktop::SystemCallError::kFault);
+  return result == desktop::SystemCallError::kFault ? 0 : 1;
 }
 
 // Exercises reservations and the memory allocated from them.
@@ -332,11 +332,11 @@ static int useMemory() {
       desktop::base::vmarProtect(vmar, inaccessible, kPageSize, desktop::MemoryPermissions::kRead);
 
   if ((error != desktop::SystemCallError::kSuccess) ||
-      (readOnlyWrite != desktop::SystemCallError::kAccess) ||
-      (readOnlyRaise != desktop::SystemCallError::kAccess) ||
+      (readOnlyWrite != desktop::SystemCallError::kFault) ||
+      (readOnlyRaise != desktop::SystemCallError::kAccessDenied) ||
       (noAccess != desktop::SystemCallError::kSuccess) ||
-      (refusedRead != desktop::SystemCallError::kAccess) ||
-      (noAccessRaise != desktop::SystemCallError::kAccess) ||
+      (refusedRead != desktop::SystemCallError::kFault) ||
+      (noAccessRaise != desktop::SystemCallError::kAccessDenied) ||
       (desktop::base::vmarAlloc(vmar, reserved + 34 * kPageSize, kPageSize,
                                 static_cast<desktop::MemoryPermissions>(-1),
                                 &rejected) != desktop::SystemCallError::kInvalid)) {
@@ -359,7 +359,7 @@ static int useMemory() {
   auto readableResult = desktop::base::vmarAlloc(allocator, reserved + 36 * kPageSize, kPageSize,
                                                  desktop::MemoryPermissions::kRead, &rejected);
   if ((guardResult != desktop::SystemCallError::kSuccess) ||
-      (readableResult != desktop::SystemCallError::kAccess)) {
+      (readableResult != desktop::SystemCallError::kAccessDenied)) {
     debugf("Allocating through an alloc-only VMAR failed: %ld, %ld.\n",
            static_cast<long>(guardResult), static_cast<long>(readableResult));
     return 1;
@@ -439,7 +439,7 @@ static int useMemoryInfo() {
 
   // The out pointer is checked for writability before anything is written through it, so a bad one
   // is rejected rather than partially written.
-  failures += desktop::base::systemMemoryInfo(nullptr) != desktop::SystemCallError::kAccess;
+  failures += desktop::base::systemMemoryInfo(nullptr) != desktop::SystemCallError::kFault;
 
   return failures;
 }
@@ -486,7 +486,7 @@ static int useCommandLine() {
   // The out pointer is checked for writability before anything is written through it, so a bad one
   // is rejected rather than partially written.
   failures +=
-      desktop::base::systemCommandLine(nullptr, 0, nullptr) != desktop::SystemCallError::kAccess;
+      desktop::base::systemCommandLine(nullptr, 0, nullptr) != desktop::SystemCallError::kFault;
 
   return failures;
 }
@@ -674,7 +674,8 @@ static int discardsPagesetPages() {
   desktop::PagesetHandle reader;
   failures += desktop::base::handleDuplicate(pages, desktop::PagesetRights::kRead, &reader) !=
               desktop::SystemCallError::kSuccess;
-  if (desktop::base::pagesetDiscard(reader, 0, kPageSize) != desktop::SystemCallError::kAccess) {
+  if (desktop::base::pagesetDiscard(reader, 0, kPageSize) !=
+      desktop::SystemCallError::kAccessDenied) {
     debugf("  a handle without kWrite discarded pages.\n");
     ++failures;
   }
@@ -1310,7 +1311,7 @@ static int useProcessMemoryInfo() {
   // A handle must carry kObserve to be queried, and a bad out pointer is rejected before anything
   // is resolved through it.
   failures += desktop::base::processMemoryInfo(desktop::kCurrentProcess, nullptr) !=
-              desktop::SystemCallError::kAccess;
+              desktop::SystemCallError::kFault;
 
   return failures;
 }
@@ -1514,7 +1515,7 @@ static int useProcessList() {
   }
 
   // What the call rejects: a zero-sized batch and one past the limit are kInvalid, and a buffer the
-  // caller does not own is kAccess, checked before walking, so a rejected call writes nothing.
+  // caller does not own is kFault, checked before walking, so a rejected call writes nothing.
   desktop::ProcessListEntry scratch[kBatch];
   size_t reported = 1;
   failures +=
@@ -1522,9 +1523,9 @@ static int useProcessList() {
   failures += desktop::base::processList(0, scratch, kBatch + 1, &reported) !=
               desktop::SystemCallError::kInvalid;
   failures +=
-      desktop::base::processList(0, nullptr, 1, &reported) != desktop::SystemCallError::kAccess;
+      desktop::base::processList(0, nullptr, 1, &reported) != desktop::SystemCallError::kFault;
   failures +=
-      desktop::base::processList(0, scratch, 1, nullptr) != desktop::SystemCallError::kAccess;
+      desktop::base::processList(0, scratch, 1, nullptr) != desktop::SystemCallError::kFault;
 
   // An identity past every process returns an empty result rather than failing, which is what a
   // caller resuming from the end of the list sees.
@@ -1719,10 +1720,10 @@ static int useProcessorTime() {
         "asking about more processors than the limit was not refused",
         desktop::kMaxProcessorInfoCount + 1, desktop::kMaxProcessorInfoCount);
   check(desktop::base::systemProcessorInfo(nullptr, 1, &uptime, &reported) ==
-            desktop::SystemCallError::kAccess,
+            desktop::SystemCallError::kFault,
         "a null entry buffer was not refused", 0, 0);
   check(desktop::base::systemProcessorInfo(processors, 1, nullptr, &reported) ==
-            desktop::SystemCallError::kAccess,
+            desktop::SystemCallError::kFault,
         "a null uptime was not refused", 0, 0);
 
   return failures;
@@ -1830,8 +1831,8 @@ static int useAllocatorInfo() {
   failures += desktop::base::systemRegionInfo(regions, desktop::kMaxRegionInfoCount + 1,
                                               &reported) != desktop::SystemCallError::kInvalid;
   failures +=
-      desktop::base::systemRegionInfo(nullptr, 1, &reported) != desktop::SystemCallError::kAccess;
-  failures += desktop::base::systemPoolInfo(nullptr) != desktop::SystemCallError::kAccess;
+      desktop::base::systemRegionInfo(nullptr, 1, &reported) != desktop::SystemCallError::kFault;
+  failures += desktop::base::systemPoolInfo(nullptr) != desktop::SystemCallError::kFault;
 
   return failures;
 }
@@ -1857,8 +1858,8 @@ static int mapAnonymousMemory() {
   auto refusedRead = desktop::base::debugWrite(writable, 1, &accessed);
   auto refusedProtectedWrite = desktop::base::debugWrite(
       protectedOutput, sizeof(protectedOutput) - 1, reinterpret_cast<size_t *>(writable));
-  failures += refusedRead != desktop::SystemCallError::kAccess;
-  failures += refusedProtectedWrite != desktop::SystemCallError::kAccess;
+  failures += refusedRead != desktop::SystemCallError::kFault;
+  failures += refusedProtectedWrite != desktop::SystemCallError::kFault;
   failures += mprotect(writable, kPageSize, PROT_READ | PROT_WRITE) != 0;
   failures += strcmp(writable, "Written through anonymous mmap.") != 0;
 
@@ -1876,7 +1877,7 @@ static int mapAnonymousMemory() {
   const char output[] = "A write into read-only mmap memory must fail.\n";
   auto refusedWrite =
       desktop::base::debugWrite(output, sizeof(output) - 1, static_cast<size_t *>(readOnly));
-  failures += refusedWrite != desktop::SystemCallError::kAccess;
+  failures += refusedWrite != desktop::SystemCallError::kFault;
   failures += munmap(readOnly, kPageSize) != 0;
 
   // Reserve three inaccessible pages and replace only the middle one. The two guard pages stay
@@ -1900,8 +1901,8 @@ static int mapAnonymousMemory() {
   size_t read = 0;
   auto firstGuard = desktop::base::debugWrite(guarded, 1, &read);
   auto lastGuard = desktop::base::debugWrite(guarded + 2 * kPageSize, 1, &read);
-  failures += firstGuard != desktop::SystemCallError::kAccess;
-  failures += lastGuard != desktop::SystemCallError::kAccess;
+  failures += firstGuard != desktop::SystemCallError::kFault;
+  failures += lastGuard != desktop::SystemCallError::kFault;
   failures += strcmp(middle, "Accessible between two guards.") != 0;
   failures += munmap(guarded, 3 * kPageSize) != 0;
 
@@ -1992,7 +1993,7 @@ static int protectMemory() {
   const char output[] = "A kernel write after restoring protection.\n";
   error = desktop::base::debugWrite(output, sizeof(output) - 1, second);
   if (!expect("Writing through a read-only out parameter", error,
-              desktop::SystemCallError::kAccess) ||
+              desktop::SystemCallError::kFault) ||
       *second != 0x12345678) {
     return 1;
   }
@@ -2018,13 +2019,13 @@ static int protectMemory() {
 
   size_t written = 0;
   error = desktop::base::debugWrite(first, strlen("Protection keeps this string.\n"), &written);
-  if (!expect("Reading no-access memory", error, desktop::SystemCallError::kAccess)) {
+  if (!expect("Reading no-access memory", error, desktop::SystemCallError::kFault)) {
     return 1;
   }
 
   error =
       desktop::base::debugWrite(output, sizeof(output) - 1, reinterpret_cast<size_t *>(allocated));
-  if (!expect("Writing no-access memory", error, desktop::SystemCallError::kAccess)) {
+  if (!expect("Writing no-access memory", error, desktop::SystemCallError::kFault)) {
     return 1;
   }
 
@@ -2110,7 +2111,7 @@ static int protectMemory() {
   error =
       desktop::base::vmarProtect(vmar, readOnly, kPageSize, desktop::MemoryPermissions::kReadWrite);
   if (!expect("Exceeding the original mapping protection", error,
-              desktop::SystemCallError::kAccess)) {
+              desktop::SystemCallError::kAccessDenied)) {
     return 1;
   }
 
@@ -2135,7 +2136,7 @@ static int protectMemory() {
 
   error = desktop::base::vmarProtect(reader, allocated, kPageSize,
                                      desktop::MemoryPermissions::kReadWrite);
-  if (!expect("Exceeding the VMAR handle rights", error, desktop::SystemCallError::kAccess)) {
+  if (!expect("Exceeding the VMAR handle rights", error, desktop::SystemCallError::kAccessDenied)) {
     return 1;
   }
 
@@ -2292,8 +2293,8 @@ static int mapPageset() {
   debugf("Mapping protection nothing may touch: %ld, then reading and raising it: %ld, %ld.\n",
          static_cast<long>(error), static_cast<long>(refusedRead), static_cast<long>(refusedRaise));
   if ((error != desktop::SystemCallError::kSuccess) ||
-      (refusedRead != desktop::SystemCallError::kAccess) ||
-      (refusedRaise != desktop::SystemCallError::kAccess)) {
+      (refusedRead != desktop::SystemCallError::kFault) ||
+      (refusedRaise != desktop::SystemCallError::kAccessDenied)) {
     return 1;
   }
 
@@ -2351,7 +2352,7 @@ static int mapPageset() {
   if ((firstRandom != desktop::SystemCallError::kSuccess) ||
       (secondRandom != desktop::SystemCallError::kSuccess) ||
       !memcmp(randomBytes[0], randomBytes[1], sizeof(randomBytes[0])) ||
-      (unwritableRandom != desktop::SystemCallError::kAccess) ||
+      (unwritableRandom != desktop::SystemCallError::kFault) ||
       (refusedSeed != desktop::SystemCallError::kBadFile)) {
     return 1;
   }
@@ -2585,7 +2586,7 @@ static int copyPageset() {
   auto refused = desktop::base::debugWrite(copy, 1, &protectedWrite);
   auto restored =
       desktop::base::vmarProtect(vmar, view, kExtent, desktop::MemoryPermissions::kReadWrite);
-  if (error != desktop::SystemCallError::kSuccess || refused != desktop::SystemCallError::kAccess ||
+  if (error != desktop::SystemCallError::kSuccess || refused != desktop::SystemCallError::kFault ||
       restored != desktop::SystemCallError::kSuccess ||
       strcmp(copy, "Written through the copy.") != 0 ||
       strcmp(copy + kPageSize, "Written through the copy's second page.") != 0 ||
@@ -2680,7 +2681,7 @@ static int usePagesets() {
          static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, 0, &rejected)),
          static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, 0, &rejected)));
 
-  // Nowhere to store the handle, which is rejected before anything is created. kAccess is EFAULT
+  // Nowhere to store the handle, which is rejected before anything is created. kFault is EFAULT
   // (14).
   debugf("With nowhere to put the handle: %ld.\n",
          static_cast<long>(desktop::base::pagesetCreate(kPageSize, 0, nullptr)));
@@ -2807,7 +2808,7 @@ void *answerPageRequest(void *context) {
   if (answer.refused) {
     auto refused = desktop::base::portSend(
         answer.port, static_cast<const desktop::PortPacket *>(answer.refused));
-    if (refused != desktop::SystemCallError::kAccess) {
+    if (refused != desktop::SystemCallError::kFault) {
       ++answer.failures;
     }
   }
@@ -3009,7 +3010,7 @@ static int usePager() {
   auto readOnlySupply =
       desktop::base::pagerSupplyPages(pager, refused, 0, readOnly, 0, kPagerPageSize);
   debugf("Supplying from a read-only source handle: %ld.\n", static_cast<long>(readOnlySupply));
-  failures += readOnlySupply != desktop::SystemCallError::kAccess;
+  failures += readOnlySupply != desktop::SystemCallError::kAccessDenied;
   failures += sourceBytes[0] != 0x31;
   failures += desktop::base::pagerSupplyPages(pager, refused, 0, target, 0, kPagerPageSize) !=
               desktop::SystemCallError::kInvalid;
@@ -3881,7 +3882,8 @@ static int usePort() {
   packet.type = desktop::PortPacket::Type::kUser;
 
   // Sending through the send handle works and waiting on it does not, and the reverse for the wait
-  // handle. All three refer to the same port, so only their rights differ. kAccess (EFAULT, 14).
+  // handle. All three refer to the same port, so only their rights differ. kAccessDenied (EACCES,
+  // 13).
   debugf("Through the send handle -- send: %ld, wait: %ld.\n",
          static_cast<long>(desktop::base::portSend(sender, &packet)),
          static_cast<long>(waitOne(sender, nothing, 0)));
@@ -4065,7 +4067,7 @@ static int useChannel() {
          static_cast<long>(desktop::base::channelRead(second, buffer, &size, nullptr, &handles)));
 
   // Partial reads are not allowed: a too-small buffer leaves the message queued and reports the
-  // size needed. kOutOfBounds (ERANGE, 34).
+  // size needed. kBufferTooSmall (EOVERFLOW, 75).
   const char large[] = "This one does not fit in four bytes.";
   error = desktop::base::channelWrite(first, large, sizeof(large), nullptr, 0);
   if (error != desktop::SystemCallError::kSuccess) {
@@ -4149,7 +4151,7 @@ static int useChannel() {
          static_cast<long>(desktop::base::handleClose(delivered[0].handle)));
 
   // A handle without the transfer right cannot be sent, and the refusal costs the sender nothing:
-  // the handle is still here to close afterward. kAccess (EFAULT, 14).
+  // the handle is still here to close afterward. kAccessDenied (EACCES, 13).
   desktop::PagesetHandle untransferable;
   error = desktop::base::handleDuplicate(
       arrived,
@@ -4257,7 +4259,7 @@ static int useChannel() {
          static_cast<long>(desktop::base::handleClose(doomed)));
 
   // Already-written messages can still be read. Only once all are taken does the channel report the
-  // peer gone: kNotFound (ENOENT, 2).
+  // peer gone: kPeerClosed (EPIPE, 32).
   size = sizeof(buffer);
   handles = 0;
   received = desktop::base::channelRead(survivor, buffer, &size, nullptr, &handles);
@@ -5053,7 +5055,7 @@ static desktop::base::Task endProgramsCaller(desktop::base::Executor &executor,
   debugf("  asking to end every app: %ld.\n",
          static_cast<long>(answer.ok() ? desktop::SystemCallError::kSuccess : answer.status()));
 
-  if (answer.ok() || (answer.status() != desktop::SystemCallError::kAccess)) {
+  if (answer.ok() || (answer.status() != desktop::SystemCallError::kAccessDenied)) {
     debugf("  a program that does not declare loader:end was not refused.\n");
     ++failures;
   }
@@ -9391,9 +9393,9 @@ static desktop::base::Task testServiceCaller(desktop::base::Executor &executor,
   expect("contiguous pages", authorityResults.getContiguous(),
          static_cast<int64_t>(desktop::SystemCallError::kSuccess));
   expect("physical pages without permission", authorityResults.getPhysical(),
-         static_cast<int64_t>(desktop::SystemCallError::kAccess));
+         static_cast<int64_t>(desktop::SystemCallError::kAccessDenied));
   expect("duplicate without permission", authorityResults.getDuplicate(),
-         static_cast<int64_t>(desktop::SystemCallError::kAccess));
+         static_cast<int64_t>(desktop::SystemCallError::kAccessDenied));
   expect("interrupt with invalid flags", authorityResults.getInterruptInvalid(),
          static_cast<int64_t>(desktop::SystemCallError::kInvalid));
   expect("I/O port grant", authorityResults.getIoPorts(), static_cast<int64_t>(kExpectedIoPorts));
@@ -10409,8 +10411,8 @@ static int useRegistryChannels() {
     executor.drain();
 
     debugf("  opening on the bootstrap channel answered %ld.\n", static_cast<long>(status));
-    if (status != desktop::SystemCallError::kAccess) {
-      desktop::base::logError("The bootstrap channel answered an open with %ld, not kAccess.",
+    if (status != desktop::SystemCallError::kAccessDenied) {
+      desktop::base::logError("The bootstrap channel answered an open with %ld, not kAccessDenied.",
                               static_cast<long>(status));
       ++failures;
     }
@@ -13768,7 +13770,8 @@ static desktop::base::Task volumeRegistryCaller(desktop::base::Executor &executo
   refusedWith((co_await past.send()).status(), desktop::SystemCallError::kOutOfBounds,
               "reading past the end of a lent buffer");
 
-  if (desktop::base::pagesetRevoke(buffer.pages.handle()) != desktop::SystemCallError::kAccess) {
+  if (desktop::base::pagesetRevoke(buffer.pages.handle()) !=
+      desktop::SystemCallError::kAccessDenied) {
     debugf("  a lent buffer's handle could revoke the driver's pages.\n");
     ++failures;
   }
@@ -15014,7 +15017,7 @@ static desktop::base::Task writableCaller(desktop::base::Executor &executor,
     auto answer = co_await refusedCreate.send();
     debugf("  creating a file on the system volume said %ld.\n",
            static_cast<long>(answer.status()));
-    failures += answer.ok() || (answer.status() != desktop::SystemCallError::kAccess);
+    failures += answer.ok() || (answer.status() != desktop::SystemCallError::kAccessDenied);
 
     auto refusedRemove = protectedDirectory.removeRequest();
     refusedRemove.setName("Sectors.txt");
@@ -18423,7 +18426,7 @@ static int useFutexes() {
   debugf("Waking a word nobody is on: %ld.\n",
          static_cast<long>(desktop::base::futexWake(&word, 1)));
 
-  // A word straddling two pages has two physical addresses, so the address must be aligned. kAccess
+  // A word straddling two pages has two physical addresses, so the address must be aligned. kFault
   // is EFAULT, 14.
   auto *misaligned = reinterpret_cast<int *>(reinterpret_cast<char *>(&word) + 1);
   debugf("Parking on an unaligned word: %ld.\n",
@@ -18768,8 +18771,8 @@ static int useTimers() {
                                      5000000)));
 
   // Cancelling, then finding nothing left to cancel. A deadline can be withdrawn until it passes,
-  // which lets a timer serve as the timeout on something that finished in time. kNotReady is
-  // EAGAIN, 11.
+  // which lets a timer serve as the timeout on something that finished in time. kAlready is
+  // EALREADY, 114.
   debugf("Cancelling it: %ld. Again: %ld.\n", static_cast<long>(desktop::base::timerCancel(timer)),
          static_cast<long>(desktop::base::timerCancel(timer)));
 
@@ -19317,7 +19320,7 @@ static int terminateChildProcess() {
   }
 
   // A handle that names the process but cannot stop it. Ending a process and adding a thread to it
-  // are separate rights. kAccess is 14.
+  // are separate rights. kAccessDenied is 13.
   desktop::ProcessHandle inert;
   if (desktop::base::handleDuplicate(process, desktop::ProcessRights::kCreateThread, &inert) ==
       desktop::SystemCallError::kSuccess) {

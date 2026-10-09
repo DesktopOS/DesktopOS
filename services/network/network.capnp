@@ -160,7 +160,7 @@ interface Network {
 
   # Asks the time servers in order now, once any round already asking has finished, and returns
   # the exchange that set the clock. kNotReady when synchronization is off or no servers are named,
-  # kAccess when the service may not set the clock; otherwise a round that sets nothing fails as
+  # kAccessDenied when the service may not set the clock; otherwise a round that sets nothing fails as
   # its last attempt did: kNotFound for a name that did not resolve or an address with no route,
   # kTimedOut for a server that did not answer, kUnexpected for an unusable answer.
   synchronize @7 () -> (last :TimeSample);

@@ -21,7 +21,7 @@ SystemCallError ioPortsGrant(SystemHandle system, uint32_t base, uint32_t count)
   }
 
   if (!hasRights(rights, SystemRights::kGrantIoPorts)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // I/O addresses are 16 bits, so a range that does not fit is refused rather than clamped.

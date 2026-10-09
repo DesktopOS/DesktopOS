@@ -228,7 +228,8 @@ base::Async<Outcome> follow(PathWatch::State &state, rpc::Directory::Client &dir
 
       // The directory or its volume was removed, and the path's target with it. Walking again finds
       // where to wait for it to return.
-      if ((status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled)) {
+      if ((status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled) ||
+          (status == SystemCallError::kPeerClosed)) {
         co_return (last && !state.notify()) ? Outcome::kStop : Outcome::kWalk;
       }
 

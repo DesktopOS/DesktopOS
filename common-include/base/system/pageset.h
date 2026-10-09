@@ -122,10 +122,10 @@ SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVola
                                               bool *retained);
 
 // Wraps a page-aligned physical range without owning its backing memory. Size rounds up.
-// Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccess. A range
-// containing memory the kernel's allocator manages also returns kAccess: the right covers device
-// memory, memory firmware keeps, and pages reserved at boot, not RAM the kernel hands out.
-// `options` is as for pagesetCreate.
+// Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccessDenied. A
+// range containing memory the kernel's allocator manages also returns kAccessDenied: the right
+// covers device memory, memory firmware keeps, and pages reserved at boot, not RAM the kernel hands
+// out. `options` is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
                                                  size_t size, uint32_t options,
                                                  PagesetHandle *pageset);
@@ -148,7 +148,7 @@ SystemCall SystemCallError pagesetRevoke(PagesetHandle pageset);
 // Size rounds to an allocator block aligned to its extent; oversized requests return
 // kOutOfBounds. addressLimit restricts physical addresses, with zero meaning unbounded.
 // Requires kCreateContiguousPageset on system. Invalid/wrong-kind handles return kBadFile;
-// missing rights return kAccess. `options` is as for pagesetCreate.
+// missing rights return kAccessDenied. `options` is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size,
                                                    uintptr_t addressLimit, uint32_t options,
                                                    PagesetHandle *pageset, uintptr_t *address);

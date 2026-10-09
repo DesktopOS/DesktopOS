@@ -55,7 +55,7 @@ interface Loader {
   # `remaining` those still running afterward. A nonzero `remaining` does not fail this RPC; Power
   # logs it and continues. See services/power.md for the shutdown limitation.
   #
-  # kAccess if the caller is not the program declaring the `power` service. The Loader identifies
+  # kAccessDenied if the caller is not the program declaring the `power` service. The Loader identifies
   # the caller by the session it created; nothing in the message identifies it.
   endPrograms @3 (scope :ProgramScope, graceMilliseconds :UInt32, keep :List(Text),
                   initiator :UInt64)

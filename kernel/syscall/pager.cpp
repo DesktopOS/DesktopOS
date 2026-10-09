@@ -20,7 +20,7 @@ SystemCallError pagerCreate(PortHandle port, PagerHandle *pager) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
   if (!isWritable(space, pager)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   PortRights portRights;
@@ -29,7 +29,7 @@ SystemCallError pagerCreate(PortHandle port, PagerHandle *pager) {
     return SystemCallError::kBadFile;
   }
   if (!hasRights(portRights, PortRights::kSend)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto created = Pager::create(std::move(target));
@@ -51,7 +51,7 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
   if (!isWritable(space, pageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   PagerRights rights;
@@ -60,7 +60,7 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
     return SystemCallError::kBadFile;
   }
   if (!hasRights(rights, PagerRights::kCreatePageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto created = Pageset::createPaged(owner->state(), key, size);
@@ -110,7 +110,7 @@ SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target, size_t
     return SystemCallError::kBadFile;
   }
   if (!hasRights(pagerRights, PagerRights::kManagePageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto destination = managedPageset(caller, *owner, target);
@@ -125,7 +125,7 @@ SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target, size_t
   }
   // Supplying moves the frames out of the source, which changes what it holds for every holder.
   if (!hasRights(sourceRights, PagesetRights::kRead | PagesetRights::kWrite)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   destination->supply(targetOffset, *sourcePageset, sourceOffset, size);
@@ -141,7 +141,12 @@ static bool isFailure(SystemCallError value) {
   case SystemCallError::kBadFile:
   case SystemCallError::kNotReady:
   case SystemCallError::kNoMemory:
-  case SystemCallError::kAccess:
+  case SystemCallError::kAccessDenied:
+  case SystemCallError::kFault:
+  case SystemCallError::kBusy:
+  case SystemCallError::kPeerClosed:
+  case SystemCallError::kBufferTooSmall:
+  case SystemCallError::kAlready:
   case SystemCallError::kExists:
   case SystemCallError::kInvalid:
   case SystemCallError::kOutOfBounds:
@@ -174,7 +179,7 @@ SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t o
     return SystemCallError::kBadFile;
   }
   if (!hasRights(rights, PagerRights::kManagePageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto destination = managedPageset(caller, *owner, target);
@@ -199,7 +204,7 @@ static SystemCallError managing(PagerHandle pager, PagesetHandle target, Pageset
     return SystemCallError::kBadFile;
   }
   if (!hasRights(rights, PagerRights::kManagePageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   into = managedPageset(caller, *owner, target);
@@ -283,7 +288,7 @@ SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source, size_
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
   if (!isWritable(space, dirty)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   PagesetRef collected;
@@ -299,7 +304,7 @@ SystemCallError pagerCollectPages(PagerHandle pager, PagesetHandle source, size_
 
   // Requires kWrite and kAlloc, since an untouched buffer has no pages and the copy creates them.
   if (!hasRights(intoRights, PagesetRights::kWrite | PagesetRights::kAlloc)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto answer = collected->collect(sourceOffset, *buffer, 0, size);
@@ -320,13 +325,13 @@ SystemCallError pagerDetachPageset(PagerHandle pager, PagesetHandle target) {
     return SystemCallError::kBadFile;
   }
   if (!hasRights(rights, PagerRights::kManagePageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto destination = managedPageset(caller, *owner, target);
   if (!destination) {
     return SystemCallError::kBadFile;
   }
-  return destination->detach(true) ? SystemCallError::kSuccess : SystemCallError::kNotReady;
+  return destination->detach(true) ? SystemCallError::kSuccess : SystemCallError::kAlready;
 }
 } // namespace desktop::kernel::syscall

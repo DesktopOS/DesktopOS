@@ -21,7 +21,7 @@ SystemCallError randomRead(void *buffer, size_t length, uint64_t deadline) {
   auto timeout = timeoutFor(deadline);
 
   if (!isUserRange(buffer, length)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Only a wait abandoned because the thread is ending returns unseeded with no deadline.
@@ -39,7 +39,7 @@ SystemCallError randomRead(void *buffer, size_t length, uint64_t deadline) {
     auto *target = addPtr(buffer, done);
     if (!isWritable(space, target, chunk)) {
       kernel::randomRead(local, sizeof(local));
-      return SystemCallError::kAccess;
+      return SystemCallError::kFault;
     }
 
     space.copyIn(target, local, chunk);
@@ -62,7 +62,7 @@ SystemCallError randomAdd(SystemHandle system, const void *buffer, size_t length
   }
 
   if (!hasRights(rights, SystemRights::kSeedRandom)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto &space = caller.addressSpace();
@@ -72,7 +72,7 @@ SystemCallError randomAdd(SystemHandle system, const void *buffer, size_t length
     auto chunk = std::min(length - done, sizeof(local));
     auto *source = addPtr(buffer, done);
     if (!isReadable(space, source, chunk) || !space.copyOut(local, source, chunk)) {
-      return SystemCallError::kAccess;
+      return SystemCallError::kFault;
     }
 
     kernel::randomAdd(local, chunk, 8 * chunk);

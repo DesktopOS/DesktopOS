@@ -168,7 +168,7 @@ public:
       co_return;
     }
     if (!(flags_ & VIRTGPU_BLOB_FLAG_USE_MAPPABLE)) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 

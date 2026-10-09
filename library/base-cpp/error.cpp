@@ -37,8 +37,23 @@ void raise(SystemCallError error) {
     // new failed, and a catch site may want to distinguish them.
     throw OutOfMemoryException();
 
-  case SystemCallError::kAccess:
+  case SystemCallError::kFault:
     throw AccessViolationException();
+
+  case SystemCallError::kAccessDenied:
+    throw AccessDeniedException();
+
+  case SystemCallError::kAlready:
+    throw AlreadyException();
+
+  case SystemCallError::kBufferTooSmall:
+    throw BufferTooSmallException();
+
+  case SystemCallError::kBusy:
+    throw BusyException();
+
+  case SystemCallError::kPeerClosed:
+    throw PeerClosedException();
 
   case SystemCallError::kExists:
     throw AlreadyExistsException();
@@ -96,7 +111,22 @@ SystemCallError errorOf(const std::exception &thrown) {
     return SystemCallError::kNoMemory;
   }
   if (dynamic_cast<const AccessViolationException *>(exception)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
+  }
+  if (dynamic_cast<const AccessDeniedException *>(exception)) {
+    return SystemCallError::kAccessDenied;
+  }
+  if (dynamic_cast<const AlreadyException *>(exception)) {
+    return SystemCallError::kAlready;
+  }
+  if (dynamic_cast<const BufferTooSmallException *>(exception)) {
+    return SystemCallError::kBufferTooSmall;
+  }
+  if (dynamic_cast<const BusyException *>(exception)) {
+    return SystemCallError::kBusy;
+  }
+  if (dynamic_cast<const PeerClosedException *>(exception)) {
+    return SystemCallError::kPeerClosed;
   }
   if (dynamic_cast<const AlreadyExistsException *>(exception)) {
     return SystemCallError::kExists;

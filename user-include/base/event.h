@@ -32,7 +32,7 @@ public:
   // an ordinary outcome for whoever outlives the other side.
   bool signalPeer(uint32_t clear, uint32_t set) const {
     auto error = eventSignalPeer(handle_, clear, set);
-    if (error == SystemCallError::kNotFound) {
+    if (error == SystemCallError::kPeerClosed) {
       return false;
     }
 

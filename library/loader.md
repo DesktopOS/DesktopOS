@@ -18,7 +18,7 @@ image-placement code.
 
 A program opens only the services its manifest says it uses, plus a baseline every
 program has. The Loader checks each `ServiceRegistry.open` against the session the
-registry channel belongs to, and refuses anything else with `kAccess`, logging a
+registry channel belongs to, and refuses anything else with `kAccessDenied`, logging a
 warning that names the program and the service, so a missing grant shows in the
 log rather than only as a failed call.
 

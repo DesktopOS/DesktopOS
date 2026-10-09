@@ -20,7 +20,7 @@ namespace desktop::kernel::syscall {
 SystemCallError cacheWriteback(const void *address, size_t size) {
   auto &space = currentProcess()->addressSpace();
   if (size && !isReadable(space, address, size)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
   writebackDataCache(address, size);
   return SystemCallError::kSuccess;
@@ -29,7 +29,7 @@ SystemCallError cacheWriteback(const void *address, size_t size) {
 SystemCallError cacheInvalidate(void *address, size_t size) {
   auto &space = currentProcess()->addressSpace();
   if (size && !isReadable(space, address, size)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
   invalidateDataCache(address, size);
   return SystemCallError::kSuccess;
@@ -48,7 +48,7 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   // reference to the reservation, so failing to report it would leak it; and validating a pointer
   // can fault in a page, which takes the lock the reservation needs.
   if (!isWritable(callerSpace, start) || !isWritable(callerSpace, vmar)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // start is both the requested address (in) and the reserved address (out). Copied into kernel
@@ -56,7 +56,7 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   // can modify it.
   uintptr_t requestedStart;
   if (!callerSpace.copyOut(&requestedStart, start, sizeof(requestedStart))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // kCurrentAddressSpace for a program reserving in its own memory (the common case); a handle for
@@ -70,7 +70,7 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   // Reserving addresses adds to the address space's layout, which requires kAlloc; a handle meant
   // only for reaching existing mappings cannot.
   if (!hasRights(spaceRights, AddressSpaceRights::kAlloc)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // The kernel's address space has no arena and would fail below anyway, but refusing here gives
@@ -142,7 +142,7 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
   // Validated against the caller's address space, while the allocation happens in the
   // reservation's. They are the same only when a process allocates for itself.
   if (!isWritable(callerSpace, start)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   VmarRights rights;
@@ -154,7 +154,7 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
   // Requires kAlloc to add to the reservation, plus the rights for the requested access. An
   // inaccessible allocation only needs kAlloc.
   if (!hasRights(rights, VmarRights::kAlloc | rightsFor<VmarRights>(protection))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // A range outside the reservation, an unaligned start, an overlap that is not already local
@@ -176,13 +176,13 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // Validate the out parameter, and copy the request into kernel memory before reading it: another
   // thread of the caller can modify it, so what is checked must be the same bytes that are used.
   if (!isWritable(callerSpace, start)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   VmarMapRequest local;
   if (!isReadable(callerSpace, request, sizeof(*request)) ||
       !callerSpace.copyOut(&local, request, sizeof(local))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto vmarSlot = slotOf(local.vmar);
@@ -209,7 +209,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   auto protection = local.protection;
   if (!hasRights(vmarRights, rightsFor<VmarRights>(protection) | VmarRights::kAlloc) ||
       !hasRights(pagesetRights, rightsFor<PagesetRights>(protection))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Only write-back is allowed for pages the kernel's direct map also covers. The direct map is
@@ -265,7 +265,7 @@ SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
   // this changes existing mappings. A holder with no rights can make the range inaccessible, just
   // as it can release it.
   if (!hasRights(rights, rightsFor<VmarRights>(protection))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // The reservation validates every span and prepares the full replacement before changing
@@ -297,7 +297,7 @@ SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength, 
   char local[kVmarLabelLength];
   if (nameLength && (!isReadable(callerSpace, name, nameLength) ||
                      !callerSpace.copyOut(local, name, nameLength))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   VmarRights rights;
@@ -307,7 +307,7 @@ SystemCallError vmarLabel(VmarHandle vmar, const char *name, size_t nameLength, 
   }
 
   if (!hasRights(rights, VmarRights::kAlloc)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   reservation->space().labelIn(*reservation, local, nameLength, base);

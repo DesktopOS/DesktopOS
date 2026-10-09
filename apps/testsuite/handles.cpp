@@ -75,7 +75,7 @@ int checkPageset() {
   }
 
   // Nothing holds kRevoke, so not even the creator can revoke it.
-  failures += expect(base::pagesetRevoke(pages), SystemCallError::kAccess,
+  failures += expect(base::pagesetRevoke(pages), SystemCallError::kAccessDenied,
                      "revoking a pageset created without kPagesetRevocable");
 
   failures += expect(base::pagesetResize(pages, 4 * kPageSize), SystemCallError::kSuccess,
@@ -239,7 +239,7 @@ int checkIdentity() {
 
   failures += expect(base::objectInfo(sent, &info), SystemCallError::kBadFile,
                      "describing a handle that was sent away");
-  failures += expect(base::objectInfo(kCurrentProcess, nullptr), SystemCallError::kAccess,
+  failures += expect(base::objectInfo(kCurrentProcess, nullptr), SystemCallError::kFault,
                      "describing into a null pointer");
   return failures;
 }
@@ -271,7 +271,7 @@ int checkReplace() {
 
   PagesetHandle widened;
   failures += expect(base::handleReplace(narrowed, PagesetRights::kAll, &widened),
-                     SystemCallError::kAccess, "asking for rights the handle lacks");
+                     SystemCallError::kAccessDenied, "asking for rights the handle lacks");
   failures += expect(base::handleReplace(pages, PagesetRights::kRead, &widened),
                      SystemCallError::kBadFile, "replacing a replaced handle");
 

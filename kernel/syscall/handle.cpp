@@ -41,7 +41,7 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
   // Validate before installing the handle, as processCreate does: a handle that cannot be reported
   // leaks.
   if (!isWritable(space, duplicate)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Reserved handles resolve like any other, so this is how a caller turns one into a handle it can
@@ -64,7 +64,7 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
   }
 
   if (!hasRights(held, CommonRights::kDuplicate) || !hasRights(held, rights)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto value = Handle(caller.handles().add(std::move(object), rights));
@@ -84,7 +84,7 @@ SystemCallError handleReplace(Handle original, HandleRights rights, Handle *repl
   // Validated first: once replaced, the old value names nothing, and a new one that could not be
   // reported would be a handle the process can never close.
   if (!isWritable(space, replaced)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto slot = slotOf(original);
@@ -101,7 +101,7 @@ SystemCallError handleReplace(Handle original, HandleRights rights, Handle *repl
   case HandleTable::ReplaceResult::kNoHandle:
     return SystemCallError::kBadFile;
   case HandleTable::ReplaceResult::kNotSubset:
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto result = Handle(value);

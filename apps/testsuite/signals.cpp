@@ -202,7 +202,7 @@ int checkPeerClosed(PortHandle port) {
     failures += report("a drained end of a closed channel did not show only the closure");
   }
   failures +=
-      expect(readByte(reading), SystemCallError::kNotFound, "reading a drained, closed end");
+      expect(readByte(reading), SystemCallError::kPeerClosed, "reading a drained, closed end");
 
   base::handleClose(reading);
   drain(port);
@@ -273,7 +273,7 @@ int checkWritable(PortHandle port) {
     failures += report("a channel whose reader closed was writable or not closed");
   }
   failures += expect(base::channelWrite(writing, nullptr, 0, nullptr, 0),
-                     SystemCallError::kNotFound, "writing to a closed peer");
+                     SystemCallError::kPeerClosed, "writing to a closed peer");
 
   base::handleClose(writing);
   return failures;
@@ -338,7 +338,7 @@ int checkTimerModes() {
   if (drain(level) < 2) {
     failures += report("a level binding on a signalled timer did not keep reporting");
   }
-  failures += expect(base::objectWaitCancel(timer, level, 6), SystemCallError::kNotReady,
+  failures += expect(base::objectWaitCancel(timer, level, 6), SystemCallError::kAlready,
                      "cancelling a level binding with a packet queued");
   drain(level);
 

@@ -26,7 +26,7 @@ SystemCallError lookupEnd(EventHandle event, EventRights required, EventRef &end
     return SystemCallError::kBadFile;
   }
 
-  return hasRights(rights, required) ? SystemCallError::kSuccess : SystemCallError::kAccess;
+  return hasRights(rights, required) ? SystemCallError::kSuccess : SystemCallError::kAccessDenied;
 }
 
 // Programs change only the bits whose meaning they agree on; the kernel owns kSignalPeerClosed.
@@ -40,7 +40,7 @@ SystemCallError eventCreate(EventHandle *end0, EventHandle *end1) {
   // Validate both out parameters before creating anything, as channelCreate does: an end whose
   // handle could not be reported would leak.
   if (!isWritable(space, end0) || !isWritable(space, end1)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   EventRef first;
@@ -92,6 +92,6 @@ SystemCallError eventSignalPeer(EventHandle event, uint32_t clear, uint32_t set)
     return error;
   }
 
-  return end->changePeer(clear, set) ? SystemCallError::kSuccess : SystemCallError::kNotFound;
+  return end->changePeer(clear, set) ? SystemCallError::kSuccess : SystemCallError::kPeerClosed;
 }
 } // namespace desktop::kernel::syscall

@@ -65,7 +65,7 @@ interface GpuResource {
   # Maps only this resource's part of the device aperture, at least `size` from info rounded up to
   # whole pages. `cache` is a desktop::MemoryCache value; the pageset enforces it and can be revoked
   # by the driver before the range is returned to the device. A resource without the mappable flag
-  # returns kAccess.
+  # returns kAccessDenied.
   map @1 () -> (pages :UInt32 $Rpc.handle(pageset), cache :UInt32);
 
   # Revokes every mapping before the device is allowed to reuse the aperture range.

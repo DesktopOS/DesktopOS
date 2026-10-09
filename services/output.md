@@ -167,7 +167,7 @@ its terminal input ends, or on a failed write if the hangup arrives while it is
 drawing.
 
 The status distinguishes a hangup from other failures: writing to a closed
-channel returns `kNotFound`, and a call pending when the far end closes fails
+channel returns `kPeerClosed`, and a call pending when the far end closes fails
 with `kCanceled`.
 
 Whether a descriptor is a terminal is answered without opening anything: a

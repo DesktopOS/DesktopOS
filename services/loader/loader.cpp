@@ -1090,7 +1090,7 @@ public:
       const auto *asking = sessionById(session);
       std::vector<std::string> scopes;
       if (!asking || !loader::grants(asking->uses, name, scopes)) {
-        context.fail(SystemCallError::kAccess);
+        context.fail(SystemCallError::kAccessDenied);
         co_return;
       }
       auto mayEnd = std::find(scopes.begin(), scopes.end(), kEndScope) != scopes.end();
@@ -1146,14 +1146,14 @@ public:
     if (requester) {
       const auto *asking = sessionById(requester);
       if (!asking) {
-        status = SystemCallError::kAccess;
+        status = SystemCallError::kAccessDenied;
         co_return desktop::base::Channel();
       }
 
       if (!loader::grants(asking->uses, name, scopes)) {
         desktop::base::logWarning("%s asked for %s, which its manifest does not declare.",
                                   asking->application.c_str(), name.c_str());
-        status = SystemCallError::kAccess;
+        status = SystemCallError::kAccessDenied;
         co_return desktop::base::Channel();
       }
     }
@@ -1444,7 +1444,7 @@ public:
     if (!caller || caller->ended || !mayEnd) {
       desktop::base::logWarning("%s asked to end programs without declaring loader:end.",
                                 caller ? caller->application.c_str() : "A collected session");
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -2313,7 +2313,7 @@ private:
 // coroutine; the functions they hand the context to are.
 desktop::base::rpc::Handled SessionRegistry::open(OpenContext context) {
   if (bootstrap_) {
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
     return {};
   }
 

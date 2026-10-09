@@ -15,7 +15,7 @@ namespace desktop::base {
 class ChannelRef;
 
 // An owned channel end. Closing it tells the far end nobody is left: reads there throw
-// NotFoundException instead of NotReadyException.
+// PeerClosedException instead of NotReadyException.
 using Channel = Owned<ChannelRef>;
 
 // Declared here and defined after the class, since holding two Channels by value needs a complete
@@ -32,7 +32,7 @@ public:
   // duplicate to keep one. A message that cannot be delivered in full transfers nothing.
   //
   // At most 65536 bytes and 64 handles. Throws NotReadyException if the far end is full and
-  // NotFoundException if it has closed.
+  // PeerClosedException if it has closed.
   void write(const void *buffer, size_t bufferSize, const Handle *handles = nullptr,
              size_t numHandles = 0) const {
     check(channelWrite(handle_, buffer, bufferSize, handles, numHandles));
@@ -40,11 +40,11 @@ public:
 
   // Reads one message. Both counts are required: capacity on input, amount used on output.
   //
-  // No partial reads: a message too large throws OutOfBoundsException and stays queued, with the
-  // counts set to what it needs, so callers can query, allocate and read again.
+  // No partial reads: a message too large throws BufferTooSmallException and stays queued, with
+  // the counts set to what it needs, so callers can query, allocate and read again.
   //
-  // With nothing to read, throws NotReadyException while the far end is open and NotFoundException
-  // once it has closed.
+  // With nothing to read, throws NotReadyException while the far end is open and
+  // PeerClosedException once it has closed.
   void read(void *buffer, size_t *bufferSize, HandleInfo *handles, size_t *numHandles) const {
     check(channelRead(handle_, buffer, bufferSize, handles, numHandles));
   }

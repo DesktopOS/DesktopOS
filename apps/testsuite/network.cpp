@@ -149,7 +149,7 @@ base::Async<bool> exchange(Test &test, rpc::Ethernet::Client &device, const uint
 
   auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
   auto *pool = reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
-  test.check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
+  test.check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccessDenied,
              "client received revocation authority");
 
   auto unheld = device.releaseRequest();

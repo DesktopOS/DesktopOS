@@ -500,7 +500,7 @@ private:
       co_return;
     }
     if (writing && device_.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     if ((block >= device_.blockCount) || (count > device_.blockCount - block)) {

@@ -359,7 +359,7 @@ void sleepOnBootProcessor(void *) {
     SleepPhase = Phase::kIdle;
     Thawed = true;
     DbgPrintf("Suspend abandoned: %u of %u processors stopped", Gathered.load(), others);
-    request.status = SystemCallError::kNotReady;
+    request.status = SystemCallError::kTimedOut;
     request.done->release();
     return;
   }
@@ -445,7 +445,7 @@ SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
   }
 
   if (Suspending.exchange(true)) {
-    return SystemCallError::kNotReady;
+    return SystemCallError::kBusy;
   }
 
   SleepRequest request = {.enter = enter,

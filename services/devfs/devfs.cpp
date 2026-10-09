@@ -100,7 +100,7 @@ public:
 
   base::rpc::Handled write(WriteContext context) override {
     if (readOnly_) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -284,17 +284,17 @@ public:
   }
 
   base::rpc::Handled create(CreateContext context) override {
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
 
   base::rpc::Handled remove(RemoveContext context) override {
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
 
   base::rpc::Handled rename(RenameContext context) override {
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
 
@@ -308,7 +308,7 @@ public:
     }
 
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 

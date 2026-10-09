@@ -288,7 +288,7 @@ base::Async<SystemCallError> Clock::round() {
 
     for (size_t index = 0; index < addresses.size() && index < kAddressesPerServer; ++index) {
       auto status = co_await ask(server, addresses[index]);
-      if (status == SystemCallError::kSuccess || status == SystemCallError::kAccess) {
+      if (status == SystemCallError::kSuccess || status == SystemCallError::kAccessDenied) {
         co_return status;
       }
       failure = status;
@@ -381,7 +381,7 @@ base::Async<SystemCallError> Clock::ask(const TimeServer &server, const ip_addr_
         target < 0 ? SystemCallError::kInvalid : base::clockSet(system, uint64_t(target) * 1000);
     if (status != SystemCallError::kSuccess) {
       base::logWarning("The clock could not be set (%ld).", static_cast<long>(status));
-      co_return (status == SystemCallError::kBadFile) ? SystemCallError::kAccess : status;
+      co_return (status == SystemCallError::kBadFile) ? SystemCallError::kAccessDenied : status;
     }
   }
 

@@ -42,7 +42,7 @@ public:
   // nothing to cancel). Does not unsignal it.
   bool cancel() const {
     auto error = timerCancel(handle_);
-    if (error == SystemCallError::kNotReady) {
+    if (error == SystemCallError::kAlready) {
       return false;
     }
 

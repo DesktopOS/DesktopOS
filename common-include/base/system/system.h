@@ -237,8 +237,8 @@ SystemCall SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *prev
 // state's exit latency away and its recent idle periods were mostly that long; see
 // kernel/idle.md. A count of zero returns the processor to halting.
 //
-// Returns kAccess without SystemRights::kProcessorPower, kNotFound for a processor the kernel is
-// not running, kInvalid for a malformed table or an entry kind this processor cannot use (MWAIT
+// Returns kAccessDenied without SystemRights::kProcessorPower, kNotFound for a processor the kernel
+// is not running, kInvalid for a malformed table or an entry kind this processor cannot use (MWAIT
 // without interrupt break events, or a state past the first without a local timer that keeps
 // running in it), and kNoCall on a machine with no firmware processor IDs.
 SystemCall SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
@@ -251,8 +251,8 @@ SystemCall SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwa
 // with the same states and a new limit applies the limit. A count of zero leaves the processor at
 // whatever it last asked for and stops choosing.
 //
-// Returns kAccess without SystemRights::kProcessorPower, kNotFound for a processor the kernel is
-// not running, kInvalid for a register the kernel does not write for this processor (only the
+// Returns kAccessDenied without SystemRights::kProcessorPower, kNotFound for a processor the kernel
+// is not running, kInvalid for a register the kernel does not write for this processor (only the
 // vendor's performance control register: AMD's P-state control MSR, Intel's IA32_PERF_CTL), a
 // control value it would not accept, states out of order or a limit past the last, and kNoCall on
 // a machine with no firmware processor IDs.
@@ -266,9 +266,9 @@ SystemCall SystemCallError systemPerformanceStates(SystemHandle system, uint32_t
 // Covers only what the kernel can do itself: register writes and firmware calls that need no AML
 // interpreter. Does not return on success.
 //
-// Returns kAccess without SystemRights::kPowerOff, kInvalid for an unknown action, and kNoCall if
-// the kernel has no way to do it: powering off a PC needs \_S5_ from the DSDT, which needs the AML
-// interpreter in the Acpi service. See services/acpi/acpi.md.
+// Returns kAccessDenied without SystemRights::kPowerOff, kInvalid for an unknown action, and
+// kNoCall if the kernel has no way to do it: powering off a PC needs \_S5_ from the DSDT, which
+// needs the AML interpreter in the Acpi service. See services/acpi/acpi.md.
 //
 // Does not end programs, flush volumes or notify anyone; this is the last step of the Power
 // service's sequence. See services/power.md.
@@ -284,9 +284,9 @@ SystemCall SystemCallError systemPower(SystemHandle system, desktop::SystemPower
 // so no timer fires early for it; the realtime clock does, at the CMOS clock's one-second
 // resolution.
 //
-// Returns kAccess without SystemRights::kPowerOff, kNoCall on a machine without ACPI sleep
-// registers (every aarch64 board), kNotReady if a suspend is already in progress or a processor
-// would not stop, and kUnexpected if the write did not put the machine to sleep.
+// Returns kAccessDenied without SystemRights::kPowerOff, kNoCall on a machine without ACPI sleep
+// registers (every aarch64 board), kBusy if a suspend is already in progress, kTimedOut if a
+// processor would not stop, and kUnexpected if the write did not put the machine to sleep.
 //
 // Devices are not prepared here and nothing is notified; this is the middle of the Power service's
 // suspend. See services/power.md.

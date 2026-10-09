@@ -622,10 +622,9 @@ namespace desktop::base {
 SystemCall SystemCallError handleClose(Handle value);
 
 // Duplicates original with a subset of its rights, or with all of them for kSameRights. Requires
-// kDuplicate; requesting a right not present on original returns kAccess. The typed wrapper is in
-// base/handle.h.
-// The handles are independent references to the same object. Reserved handles may also
-// be duplicated into ordinary table entries that can be closed, transferred or watched.
+// kDuplicate; requesting a right not present on original returns kAccessDenied. The typed wrapper
+// is in base/handle.h. The handles are independent references to the same object. Reserved handles
+// may also be duplicated into ordinary table entries that can be closed, transferred or watched.
 SystemCall SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *duplicate);
 
 // Replaces a handle with one to the same object with a subset of its rights, as duplicating and
@@ -633,9 +632,9 @@ SystemCall SystemCallError handleDuplicate(Handle original, HandleRights rights,
 // sending a handle, such as kRevoke from a pageset or kWrite from a channel end.
 //
 // `original` stops referring to anything once this succeeds, and bindings made through it are
-// cancelled as closing it would. Requesting a right `original` lacks returns kAccess, and a handle
-// that refers to nothing kBadFile; either leaves `original` as it was. A reserved handle returns
-// kInvalid, since it is not a table entry; duplicate it first. The typed wrapper is in
+// cancelled as closing it would. Requesting a right `original` lacks returns kAccessDenied, and a
+// handle that refers to nothing kBadFile; either leaves `original` as it was. A reserved handle
+// returns kInvalid, since it is not a table entry; duplicate it first. The typed wrapper is in
 // base/handle.h.
 SystemCall SystemCallError handleReplace(Handle original, HandleRights rights, Handle *replaced);
 } // namespace desktop::base

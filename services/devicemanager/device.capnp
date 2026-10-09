@@ -250,13 +250,13 @@ interface DeviceProvider {
 # connection is limited by the `devices` scopes its program declared, which the Loader passes with
 # it: listing, describing and watching need none, since they report facts rather than grant access,
 # while `open`, `rescan`, `prepareToStop` and `suspend` each need the scope named below and fail with
-# kAccess without it. See library/loader.md#declared-use.
+# kAccessDenied without it. See library/loader.md#declared-use.
 interface DeviceRegistry {
   # The devices of a class, by name. An empty class names all of them.
   list @0 (class :Text) -> (devices :List(Text));
 
   # A channel to the named device, speaking its class's interface. kNotFound if no bound device has
-  # the name, and kAccess if the caller did not declare the device's class as a scope, such as
+  # the name, and kAccessDenied if the caller did not declare the device's class as a scope, such as
   # `devices:block` for "block/0".
   open @1 (name :Text) -> (device :UInt32 $Rpc.handle(channel));
 

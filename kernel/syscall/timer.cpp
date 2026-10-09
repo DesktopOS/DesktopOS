@@ -19,7 +19,7 @@ SystemCallError timerCreate(TimerHandle *timer) {
   // Validate the out parameter before creating anything, as portCreate does: the handle would leak
   // if it could not be reported.
   if (!isWritable(space, timer)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto created = Timer::create();
@@ -45,7 +45,7 @@ SystemCallError timerSet(TimerHandle timer, uint64_t deadline, uint64_t slack) {
   }
 
   if (!hasRights(rights, TimerRights::kSet)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Both are under 2^64 / 1000 microseconds, so the sum cannot wrap. Slack rounds down, so the
@@ -68,11 +68,11 @@ SystemCallError timerCancel(TimerHandle timer) {
   }
 
   if (!hasRights(rights, TimerRights::kSet)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Nothing to cancel is a result, not a failure: the timer has already fired, and the caller
   // learns that from this call.
-  return target->cancel() ? SystemCallError::kSuccess : SystemCallError::kNotReady;
+  return target->cancel() ? SystemCallError::kSuccess : SystemCallError::kAlready;
 }
 } // namespace desktop::kernel::syscall

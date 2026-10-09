@@ -838,7 +838,7 @@ public:
           "%s's window %u at %llx+%llu could not be minted: %s.", device.name.c_str(), index,
           static_cast<unsigned long long>(device.registers[index].address),
           static_cast<unsigned long long>(device.registers[index].size), thrown.what());
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -914,7 +914,7 @@ public:
     }
 
     if (!publisher || (queue_[pendingIndex].publisher != publisher)) {
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -1445,7 +1445,7 @@ private:
 desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
   if (!bus_) {
     desktop::base::logError("%s is not a bus and may not publish.", device_.name.c_str());
-    context.fail(desktop::SystemCallError::kAccess);
+    context.fail(desktop::SystemCallError::kAccessDenied);
     co_return;
   }
 
@@ -1489,7 +1489,7 @@ desktop::base::rpc::Handled DeviceChannel::publish(PublishContext context) {
 desktop::base::rpc::Handled DeviceChannel::enumerated(EnumeratedContext context) {
   if (!bus_) {
     desktop::base::logError("%s is not a bus and cannot report enumeration.", device_.name.c_str());
-    context.fail(desktop::SystemCallError::kAccess);
+    context.fail(desktop::SystemCallError::kAccessDenied);
     co_return;
   }
 
@@ -1564,7 +1564,7 @@ public:
     // An unknown name is left to the Manager to refuse, as it would be for any caller.
     if (const auto *deviceClass = manager_.classOf(wanted)) {
       if (!allowed(*deviceClass, wanted.c_str())) {
-        context.fail(desktop::SystemCallError::kAccess);
+        context.fail(desktop::SystemCallError::kAccessDenied);
         return {};
       }
     }
@@ -1573,7 +1573,7 @@ public:
 
   desktop::base::rpc::Handled rescan(RescanContext context) override {
     if (!allowed(kRescanScope, "rescan")) {
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       return {};
     }
     return manager_.rescan(std::move(context));
@@ -1581,7 +1581,7 @@ public:
 
   desktop::base::rpc::Handled prepareToStop(PrepareToStopContext context) override {
     if (!allowed(kSuspendScope, "prepareToStop")) {
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       return {};
     }
     return manager_.prepareToStop(std::move(context));
@@ -1589,7 +1589,7 @@ public:
 
   desktop::base::rpc::Handled suspend(SuspendContext context) override {
     if (!allowed(kSuspendScope, "suspend")) {
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       return {};
     }
     return manager_.suspend(std::move(context));
@@ -1597,7 +1597,7 @@ public:
 
 private:
   // Whether the caller declared `scope`. A refusal is logged with what was asked for, since the
-  // caller sees only kAccess and the fix is a line in its manifest.
+  // caller sees only kAccessDenied and the fix is a line in its manifest.
   bool allowed(std::string_view scope, const char *asked) const {
     if (std::find(scopes_.begin(), scopes_.end(), scope) != scopes_.end()) {
       return true;

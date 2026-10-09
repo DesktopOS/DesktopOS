@@ -25,8 +25,8 @@ namespace desktop::base {
 // pagesets over one physical page both reach it.
 //
 // The handle, right and range are checked on every architecture: a bad handle returns kBadFile, a
-// missing right kAccess, and a zero count or a range past the 16-bit I/O space kInvalid. Only the
-// grant needs an I/O space; on architectures without one (every one here but x86-64) a valid
+// missing right kAccessDenied, and a zero count or a range past the 16-bit I/O space kInvalid. Only
+// the grant needs an I/O space; on architectures without one (every one here but x86-64) a valid
 // request returns kNoCall. kOutOfBounds means the process already holds the maximum number of
 // ranges.
 SystemCall SystemCallError ioPortsGrant(SystemHandle system, uint32_t base, uint32_t count);

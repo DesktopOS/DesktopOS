@@ -459,7 +459,7 @@ public:
 
       auto launched = co_await request.send();
       if (!launched.ok()) {
-        statuses_[index] = (launched.status() == SystemCallError::kAccess) ? 126 : 127;
+        statuses_[index] = (launched.status() == SystemCallError::kAccessDenied) ? 126 : 127;
         abortLaunch(index + 1, 127);
         break;
       }

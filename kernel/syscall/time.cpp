@@ -31,7 +31,7 @@ SystemCallError clockGet(Clock clock, uint64_t *nanoseconds) {
 
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, nanoseconds)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // 2^64 nanoseconds is over five centuries, from the epoch or from boot.
@@ -62,7 +62,7 @@ SystemCallError clockSet(SystemHandle system, uint64_t nanoseconds) {
   }
 
   if (!hasRights(rights, SystemRights::kSetClock)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   setRealtimeClock(nanoseconds / 1000);

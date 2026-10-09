@@ -153,9 +153,9 @@ int checkRefusals(EventHandle mine, PortHandle port) {
   EventHandle watchOnly;
   failures += expect(base::handleDuplicate(mine, EventRights::kObserve, &watchOnly),
                      SystemCallError::kSuccess, "duplicating with kObserve alone");
-  failures += expect(base::eventSignal(watchOnly, 0, kReadable), SystemCallError::kAccess,
+  failures += expect(base::eventSignal(watchOnly, 0, kReadable), SystemCallError::kAccessDenied,
                      "signalling without kSignal");
-  failures += expect(base::eventSignalPeer(watchOnly, 0, kReadable), SystemCallError::kAccess,
+  failures += expect(base::eventSignalPeer(watchOnly, 0, kReadable), SystemCallError::kAccessDenied,
                      "signalling the peer without kSignalPeer");
   uint32_t bits = 0;
   failures += expect(base::objectSignals(watchOnly, &bits), SystemCallError::kSuccess,
@@ -228,7 +228,7 @@ int checkPeerClosed(EventHandle mine, EventHandle theirs, PortHandle port) {
     failures += report("the peer-closed packet did not carry the bit");
   }
 
-  failures += expect(base::eventSignalPeer(mine, 0, kReadable), SystemCallError::kNotFound,
+  failures += expect(base::eventSignalPeer(mine, 0, kReadable), SystemCallError::kPeerClosed,
                      "signalling a closed peer");
 
   // A new binding after the fact still hears it.

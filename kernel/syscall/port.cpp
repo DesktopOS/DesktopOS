@@ -18,7 +18,7 @@ SystemCallError portCreate(PortHandle *port) {
   // Validate the out parameter before creating anything, as pagesetCreate does: the handle would
   // leak if it could not be reported.
   if (!isWritable(space, port)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto created = Port::create();
@@ -48,7 +48,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   PortPacket local = {};
   if (!isReadable(space, packet, sizeof(*packet)) ||
       !space.copyOut(&local, packet, sizeof(*packet))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // The only check that reserves the other types for the kernel. Kernel senders call Port::send
@@ -64,7 +64,7 @@ SystemCallError portSend(PortHandle port, const PortPacket *packet) {
   }
 
   if (!hasRights(rights, PortRights::kSend)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // A full port means the reader has fallen behind, which the sender can act on.
@@ -87,14 +87,14 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, count)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Copied out of user memory, as portSend copies its packet, so the length cannot change after it
   // is checked.
   size_t requested = 0;
   if (!space.copyOut(&requested, count, sizeof(requested))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // A zero-length array could never receive anything, so it is refused rather than waited on.
@@ -108,7 +108,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
   // anything, and any pages the reservation promised are produced now rather than after a possibly
   // long wait.
   if (!isWritable(space, packets, requested * sizeof(*packets))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   PortRights rights;
@@ -118,7 +118,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
   }
 
   if (!hasRights(rights, PortRights::kWait)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // The thread is asking for its next packet, so it is no longer servicing a pager request. Cleared
@@ -136,7 +136,7 @@ SystemCallError portWait(PortHandle port, PortPacket *packets, size_t *count, ui
   // packets in flight.
   if (!isWritable(space, packets, taken * sizeof(*packets))) {
     target->giveBack(taken);
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   Port::Delivery deliveries[Port::kMaxBatch];

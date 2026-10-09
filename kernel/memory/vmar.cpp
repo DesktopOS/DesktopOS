@@ -604,7 +604,7 @@ bool Vmar::protect(uintptr_t start, size_t size, MemoryPermissions permissions) 
     auto from = cursor;
     auto to = std::min(span.limit, limit);
     if (requested & ~permissionBits(span.payload.maximumPermissions)) {
-      throw AccessViolationException();
+      throw AccessDeniedException();
     }
 
     auto replacement = span.payload;

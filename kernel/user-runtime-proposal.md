@@ -146,7 +146,7 @@ Keep the generator responsible for actual traps and update the system-interface
 documentation. The kernel runtime continues using kernel clock helpers.
 
 The library call requires valid writable output storage. Unsupported clocks can
-return kInvalid, but cheaply preserving the syscall's kAccess behavior for
+return kInvalid, but cheaply preserving the syscall's kFault behavior for
 arbitrary bad pointers is not feasible: a bad library pointer can fault. Document
 this boundary and keep bad-pointer tests on clockGetSlow. libc already supplies
 local output storage. Missing startup data, disabled modes and exhausted snapshot

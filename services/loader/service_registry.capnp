@@ -15,7 +15,7 @@ interface ServiceRegistry {
   # above. It also lets a service tell callers apart: the kernel attests only which channel a
   # message arrived on, so the channel is the caller's identity.
   #
-  # Refused on the bootstrap channel with kAccess.
+  # Refused on the bootstrap channel with kAccessDenied.
   open @0 (name :Text) -> (service :UInt32 $Rpc.handle(channel));
 
   # Serves this interface on `registry` too, for the same program. The caller keeps the other end

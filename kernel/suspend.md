@@ -29,7 +29,8 @@ vector shares the IPI vector's level, which holds that vector back, and a
 processor not yet stopped may be waiting on a TLB shootdown from one that has.
 The boot processor waits at dispatch level with interrupts on for the same
 reason. A processor that has not stopped within two seconds abandons the
-suspend, which returns `kNotReady`.
+suspend, which returns `kTimedOut`; a suspend asked for while one is under way
+returns `kBusy`.
 
 Once every processor has stopped, the boot processor disables interrupts and
 moves to the freezing phase, in which nothing can ask anything of anyone. Each

@@ -69,7 +69,7 @@ public:
     // A handle referred to nothing: kBadFile.
     kNoHandle,
 
-    // A handle lacks the right to be transferred: kAccess.
+    // A handle lacks the right to be transferred: kAccessDenied.
     kNoTransferRight,
 
     // The list named one handle twice, or named an object the caller forbids: kInvalid.
@@ -131,7 +131,7 @@ public:
     // The handle referred to nothing: kBadFile.
     kNoHandle,
 
-    // The rights asked for are not a subset of the handle's: kAccess.
+    // The rights asked for are not a subset of the handle's: kAccessDenied.
     kNotSubset
   };
 

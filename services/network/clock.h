@@ -68,8 +68,8 @@ public:
   const Sample &last() const { return last_; }
 
   // Starts a round of asking the servers in order once any round already asking has finished, and
-  // waits for it. kNotReady when synchronization is off or there are no servers, and kAccess when
-  // the service may not set the clock. Otherwise a round that sets nothing fails as its last
+  // waits for it. kNotReady when synchronization is off or there are no servers, and kAccessDenied
+  // when the service may not set the clock. Otherwise a round that sets nothing fails as its last
   // attempt did: kNotFound for a name that did not resolve or an address with no route, kTimedOut
   // for a server that did not answer, kUnexpected for one whose answer was unusable.
   base::Async<SystemCallError> synchronize();

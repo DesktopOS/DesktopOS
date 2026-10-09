@@ -21,7 +21,7 @@ SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle *channel1) 
   // Validate both out parameters before creating anything, as processCreate does: an end whose
   // handle could not be reported would leak.
   if (!isWritable(space, channel0) || !isWritable(space, channel1)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   ChannelRef end0;
@@ -60,14 +60,14 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
 
   // Both counts are read and written, so validate both before reading either.
   if (!isWritable(space, bufferSize) || !isWritable(space, numHandles)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   size_t maxSize;
   size_t maxHandles;
   if (!space.copyOut(&maxSize, bufferSize, sizeof(maxSize)) ||
       !space.copyOut(&maxHandles, numHandles, sizeof(maxHandles))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Only validate as much as a message could fill. Faulting in the rest of a larger buffer would be
@@ -77,7 +77,7 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
 
   if ((provedSize && !isWritable(space, buffer, provedSize)) ||
       (provedHandles && !isWritable(space, handles, provedHandles * sizeof(HandleInfo)))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   ChannelRights rights;
@@ -87,7 +87,7 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
   }
 
   if (!hasRights(rights, ChannelRights::kRead)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   ChannelMessage message;
@@ -102,14 +102,14 @@ SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferS
     return SystemCallError::kNotReady;
 
   case Channel::ReceiveResult::kPeerClosed:
-    return SystemCallError::kNotFound;
+    return SystemCallError::kPeerClosed;
 
   case Channel::ReceiveResult::kTooLarge:
     // Partial reads are not allowed, so the message stays queued. The caller receives the sizes
     // needed to read it, which is how a caller sizes its buffer.
     space.copyIn(bufferSize, &size, sizeof(size));
     space.copyIn(numHandles, &count, sizeof(count));
-    return SystemCallError::kOutOfBounds;
+    return SystemCallError::kBufferTooSmall;
   }
 
   // Read each handle's object and rights before the install below, since addAll moves the
@@ -174,7 +174,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   // pass null for the one it lacks.
   if ((bufferSize && !isReadable(space, buffer, bufferSize)) ||
       (numHandles && !isReadable(space, handles, numHandles * sizeof(Handle)))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   ChannelRights rights;
@@ -184,13 +184,13 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   }
 
   if (!hasRights(rights, ChannelRights::kWrite)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Copied out of user memory, as portSend does, so a handle cannot change after it is checked.
   Handle named[Channel::kMaxMessageHandles];
   if (numHandles && !space.copyOut(named, handles, numHandles * sizeof(Handle))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   handle slots[Channel::kMaxMessageHandles];
@@ -222,7 +222,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
     // The payload's only copy. It lands in the storage it waits in, so it is not copied again
     // before the reader's buffer.
     if (!space.copyOut(message.data.get(), buffer, bufferSize)) {
-      return SystemCallError::kAccess;
+      return SystemCallError::kFault;
     }
   }
 
@@ -231,7 +231,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
     return SystemCallError::kSuccess;
 
   case Channel::SendResult::kPeerClosed:
-    return SystemCallError::kNotFound;
+    return SystemCallError::kPeerClosed;
 
   // The reader has fallen behind, which the writer can act on; not a failure.
   case Channel::SendResult::kFull:
@@ -241,7 +241,7 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
     return SystemCallError::kBadFile;
 
   case Channel::SendResult::kNoTransferRight:
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
 
   // A handle listed twice, or one of this channel's own ends.
   case Channel::SendResult::kRefusedHandle:

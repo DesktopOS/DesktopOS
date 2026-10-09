@@ -187,7 +187,7 @@ public:
   // refused as read-only.
   base::rpc::Handled setModified(SetModifiedContext context) override {
     (void)context.params();
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
     co_return;
   }
 

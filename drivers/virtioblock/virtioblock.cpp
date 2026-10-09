@@ -547,7 +547,7 @@ private:
     }
 
     if (writing && device_.readOnly) {
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
 

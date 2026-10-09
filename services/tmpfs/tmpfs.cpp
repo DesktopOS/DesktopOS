@@ -362,7 +362,7 @@ public:
     auto isDirectory = context.params().getDirectory();
 
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -409,7 +409,7 @@ public:
   // Storage is let go once nothing holds the file open, rather than now, as POSIX asks of unlink().
   base::rpc::Handled remove(RemoveContext context) override {
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -436,7 +436,7 @@ public:
     std::string to = context.params().getTo().cStr();
 
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -492,7 +492,7 @@ public:
 
   base::rpc::Handled setModified(SetModifiedContext context) override {
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -605,7 +605,7 @@ public:
 
   base::rpc::Handled setSize(SetSizeContext context) override {
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -625,7 +625,7 @@ public:
   // stored to, and a full machine is found then, as for any other memory.
   base::rpc::Handled allocate(AllocateContext context) override {
     if (volume_.readOnly()) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 

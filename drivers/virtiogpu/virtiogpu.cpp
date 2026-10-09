@@ -1105,7 +1105,7 @@ public:
       co_return;
     }
     if (!(flags_ & desktop::virtiogpu::kBlobFlagMappable)) {
-      context.fail(desktop::SystemCallError::kAccess);
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
 

@@ -180,7 +180,20 @@ struct PerformanceState {
   uint64_t control;
 };
 
+// A pointer that names memory the caller cannot read or write.
 class Export AccessViolationException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// The handle lacks a right the operation needs, or the caller a privilege.
+class Export AccessDeniedException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// What the operation would undo has already happened, as when cancelling a deadline that passed.
+class Export AlreadyException : public std::exception {
 public:
   const char *what() const throw() override;
 };
@@ -192,6 +205,18 @@ public:
 
 // A handle that refers to nothing: never opened, already closed, or of another kind.
 class Export BadHandleException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// The result did not fit the buffer given, and nothing was taken.
+class Export BufferTooSmallException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// The operation is already under way and cannot be started again until it finishes.
+class Export BusyException : public std::exception {
 public:
   const char *what() const throw() override;
 };
@@ -224,13 +249,19 @@ public:
 };
 
 // The named object does not exist. Unlike BadHandleException, the name was valid but refers to
-// nothing, as with a channel whose far end has closed.
+// nothing.
 class Export NotFoundException : public std::exception {
 public:
   const char *what() const throw() override;
 };
 
 class Export NotImplementedException : public std::exception {
+public:
+  const char *what() const throw() override;
+};
+
+// The other end of a channel or event pair is gone.
+class Export PeerClosedException : public std::exception {
 public:
   const char *what() const throw() override;
 };

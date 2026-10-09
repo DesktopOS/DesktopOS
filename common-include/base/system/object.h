@@ -122,7 +122,7 @@ SystemCall SystemCallError objectWaitAsync(Handle object, PortHandle port, uintp
 
 // Cancels a binding made by objectWaitAsync, identified by object, port and key.
 //
-// kSuccess if the binding was removed before producing anything. kNotReady if a packet is already
+// kSuccess if the binding was removed before producing anything. kAlready if a packet is already
 // on its way, which cannot be recalled (it may already be in a waiter's buffer), so a caller
 // tearing down must expect one more packet with that key. kNotFound if there was no such binding.
 SystemCall SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key);

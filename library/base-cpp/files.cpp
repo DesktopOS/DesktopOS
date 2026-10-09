@@ -936,11 +936,11 @@ base::Task reachTerminalService(base::Executor &executor, base::Channel &found) 
 
 // Whether a failed call means the far end is gone rather than one call failing.
 //
-// kNotFound is what writing to a closed channel returns, kCanceled is how pending calls fail when
+// kPeerClosed is what writing to a closed channel returns, kCanceled is how pending calls fail when
 // the reader ends, and a finished transport has seen the close. The first two cover the first call
 // after a hangup, before the reader has run, when finished() alone would be wrong.
 bool streamGone(SystemCallError status, const base::rpc::Client &transport) {
-  return (status == SystemCallError::kNotFound) || (status == SystemCallError::kCanceled) ||
+  return (status == SystemCallError::kPeerClosed) || (status == SystemCallError::kCanceled) ||
          transport.finished();
 }
 
@@ -1294,7 +1294,7 @@ base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, ui
   case SystemCallError::kExists:
     error = EEXIST;
     break;
-  case SystemCallError::kAccess:
+  case SystemCallError::kAccessDenied:
     error = EROFS;
     break;
   case SystemCallError::kNotFound:
@@ -1352,11 +1352,11 @@ base::Task changeModified(base::Executor &executor, rpc::Directory::Client &root
   request.setModified(modified);
   auto answer = (co_await request.send()).status();
 
-  error = (answer == SystemCallError::kSuccess)    ? 0
-          : (answer == SystemCallError::kAccess)   ? EROFS
-          : (answer == SystemCallError::kNotFound) ? ENOENT
-          : (answer == SystemCallError::kNoCall)   ? ENOSYS
-                                                   : EIO;
+  error = (answer == SystemCallError::kSuccess)        ? 0
+          : (answer == SystemCallError::kAccessDenied) ? EROFS
+          : (answer == SystemCallError::kNotFound)     ? ENOENT
+          : (answer == SystemCallError::kNoCall)       ? ENOSYS
+                                                       : EIO;
 
   if (transport) {
     transport->close();
@@ -1392,7 +1392,7 @@ base::Task changeFile(base::Executor &executor, base::Channel &channel, bool flu
       size = sized.results().getSize();
       error = 0;
     } else {
-      error = (sized.status() == SystemCallError::kAccess) ? EROFS : ENOSPC;
+      error = (sized.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
     }
   }
 
@@ -1424,7 +1424,7 @@ base::Task allocateFile(base::Executor &executor, base::Channel &channel, uint64
     size = allocated.results().getSize();
     error = 0;
   } else {
-    error = (allocated.status() == SystemCallError::kAccess) ? EROFS : ENOSPC;
+    error = (allocated.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
   }
 
   channel = transport.take();

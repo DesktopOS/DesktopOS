@@ -46,10 +46,10 @@ void failedWrite(Checks &checks, FailedWrite failure) {
   rpc::TestService::Client service(transport);
   transport.start();
 
-  auto expected = SystemCallError::kAccess;
+  auto expected = SystemCallError::kAccessDenied;
   if (failure == FailedWrite::kClosed) {
     pair.second.close();
-    expected = SystemCallError::kNotFound;
+    expected = SystemCallError::kPeerClosed;
   }
 
   PagesetHandle supplied;
@@ -276,7 +276,7 @@ void ownedChannel(Checks &checks) {
     }
 
     base::rpc::Message message;
-    checks.check(message.receive(pair.first.handle()) == SystemCallError::kNotFound,
+    checks.check(message.receive(pair.first.handle()) == SystemCallError::kPeerClosed,
                  "a destroyed server left its channel open");
   }
 
@@ -295,7 +295,7 @@ void ownedChannel(Checks &checks) {
   checks.check(server.finished(), "closing a server did not end its loop");
 
   base::rpc::Message message;
-  checks.check(message.receive(pair.first.handle()) == SystemCallError::kNotFound,
+  checks.check(message.receive(pair.first.handle()) == SystemCallError::kPeerClosed,
                "closing a server left its channel open");
 }
 

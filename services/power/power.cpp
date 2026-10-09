@@ -744,7 +744,7 @@ private:
     if (!system.isValid()) {
       // The manifest grants the power authority, so this means a broken install.
       base::logError("No power authority handle; cannot shut down.");
-      co_return SystemCallError::kAccess;
+      co_return SystemCallError::kAccessDenied;
     }
 
     co_await prepareDevices(false);

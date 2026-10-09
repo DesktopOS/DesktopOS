@@ -113,7 +113,7 @@ const char *timeFailure(SystemCallError status) {
   switch (status) {
   case SystemCallError::kNotReady:
     return "setting the clock is off, or no time servers are configured";
-  case SystemCallError::kAccess:
+  case SystemCallError::kAccessDenied:
     return "the network service may not set the clock";
   case SystemCallError::kNotFound:
     return "no time server could be reached";

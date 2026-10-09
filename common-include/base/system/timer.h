@@ -32,7 +32,7 @@ SystemCall SystemCallError timerCreate(TimerHandle *timer);
 // first.
 SystemCall SystemCallError timerSet(TimerHandle timer, uint64_t deadline, uint64_t slack);
 
-// Disarms the timer. Requires kSet. Returns kNotReady if it was not armed, which is not a failure:
+// Disarms the timer. Requires kSet. Returns kAlready if it was not armed, which is not a failure:
 // a timer that already fired has nothing to cancel.
 //
 // Does not unsignal it: cancelling withdraws the deadline, not the notification that it passed.

@@ -32,7 +32,7 @@ static SystemCallError errorOfTake(HandleTable::TakeResult result) {
     return SystemCallError::kBadFile;
 
   case HandleTable::TakeResult::kNoTransferRight:
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
 
   case HandleTable::TakeResult::kRefused:
     return SystemCallError::kInvalid;
@@ -57,19 +57,19 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
   // tells the new process what its handles are.
   if (!isWritable(space, process) || !isWritable(space, addressSpace) ||
       (count && !isWritable(space, handles, count * sizeof(Handle)))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   char local[kMaxNameLength];
   if (!isReadable(space, name, nameLength) || !space.copyOut(local, name, nameLength)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Copied out of user memory rather than read through the pointer, as in channelWrite: another
   // thread of the caller could change it after it was checked.
   Handle named[kMaxHandles];
   if (count && !space.copyOut(named, handles, count * sizeof(Handle))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   handle slots[kMaxHandles];
@@ -166,7 +166,7 @@ SystemCallError processTerminate(ProcessHandle process, long code) {
   }
 
   if (!hasRights(rights, ProcessRights::kTerminate)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // The system process refuses with InvalidOperationException, which the dispatcher reports as
@@ -187,7 +187,7 @@ SystemCallError processGetExitCode(ProcessHandle process, long *exitCode) {
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, exitCode)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   ProcessRights rights;
@@ -216,7 +216,7 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, info)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   ProcessRights rights;
@@ -228,7 +228,7 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
   // Memory usage is observation, so it requires kObserve. A process's reserved self-handle carries
   // every right, so a process can always read its own numbers.
   if (!hasRights(rights, ProcessRights::kObserve)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Read together so both numbers describe the same moment.
@@ -249,7 +249,7 @@ SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint6
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, previous)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   ProcessRights rights;
@@ -261,7 +261,7 @@ SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint6
   // This can cause the process to be ended, so it requires the right to terminate rather than the
   // right to observe.
   if (!hasRights(rights, ProcessRights::kTerminate)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto &targetSpace = target->addressSpace();
@@ -284,7 +284,7 @@ SystemCallError processList(uint64_t after, desktop::ProcessListEntry *entries, 
   // a page, neither of which is allowed while holding the live list. A caller whose buffer is too
   // short is refused here with nothing written.
   if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Staged on the kernel stack and copied out afterwards, so the copy does not happen under the
@@ -305,7 +305,7 @@ SystemCallError threadList(uint64_t process, uint64_t after, desktop::ThreadList
 
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   desktop::ThreadListEntry staged[desktop::kMaxProcessListBatch];

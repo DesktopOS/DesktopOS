@@ -303,7 +303,7 @@ public:
     auto directory = context.params().getDirectory();
 
     if (volume_.readOnly || directory_.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -346,7 +346,7 @@ public:
     std::string to = context.params().getTo().cStr();
 
     if (volume_.readOnly || directory_.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -428,7 +428,7 @@ public:
     std::string name = context.params().getName().cStr();
 
     if (volume_.readOnly || directory_.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -441,7 +441,7 @@ public:
       co_return;
     }
     if (found->readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     auto stored = found->name;
@@ -489,7 +489,7 @@ public:
     std::string name = context.params().getName().cStr();
 
     if (volume_.readOnly || directory_.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -750,7 +750,7 @@ public:
     }
     auto &file = *volume_.files[index_];
     if (volume_.readOnly || file.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -774,7 +774,7 @@ public:
     }
     auto &file = *volume_.files[index_];
     if (volume_.readOnly || file.readOnly) {
-      context.fail(SystemCallError::kAccess);
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -1189,7 +1189,7 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
                               static_cast<unsigned long long>(offset));
     base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset, length,
                             !active                     ? SystemCallError::kCanceled
-                            : readOnly || file.readOnly ? SystemCallError::kAccess
+                            : readOnly || file.readOnly ? SystemCallError::kAccessDenied
                             : !granted                  ? SystemCallError::kOutOfBounds
                                                         : SystemCallError::kNoMemory);
     co_return;

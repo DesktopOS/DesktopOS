@@ -88,7 +88,7 @@ private:
   struct FaultAnswer {
     enum class Kind { kResolved, kRejected, kWait } kind;
     PagerRequestRef request;
-    SystemCallError error = SystemCallError::kAccess;
+    SystemCallError error = SystemCallError::kFault;
   };
 
   // One span of a range being made local, and its new record. Computed before anything is written,

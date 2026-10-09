@@ -144,7 +144,7 @@ interface Directory {
 
   # Creates a file or directory. Returns a File channel only for a file; use
   # openDirectory after directory creation. kExists means a duplicate name,
-  # kAccess read-only access, and kBadFormat a name the format cannot store.
+  # kAccessDenied read-only access, and kBadFormat a name the format cannot store.
   create @4 (name :Text, directory :Bool) -> (file :UInt32 $Rpc.handle(channel));
 
   # Removes a name. Returns kNotFound if absent or kNotReady for a nonempty directory.
@@ -218,14 +218,14 @@ interface File {
   # See services/files.md for durability limits.
   flush @2 () -> ();
 
-  # Sets and returns file length. kAccess means read-only; kNoMemory means no space.
+  # Sets and returns file length. kAccessDenied means read-only; kNoMemory means no space.
   # After growth, remap to reach pages beyond the existing mapping's bounds.
   setSize @3 (size :UInt64) -> (size :UInt64);
 
   # Prepares bytes [offset, offset + length) for a store through the mapping: grows the file to
   # reach them, allocates their space, supplies the whole pages past the old end as zeroes, and
   # grants writes to their cached pages. Returns the
-  # length, which may be more than offset + length but never less. kAccess means read-only;
+  # length, which may be more than offset + length but never less. kAccessDenied means read-only;
   # kNoMemory means no space, and leaves the length as it was. This is how write() reports a full
   # volume before storing; a store the pager refuses faults instead.
   allocate @4 (offset :UInt64, length :UInt64) -> (size :UInt64);

@@ -49,7 +49,7 @@ SystemCallError threadSetPointer(void *address) {
   // A zero-length range is still checked, so a thread pointer at the very top of user space is
   // refused rather than faulting on first use.
   if (!isUserRange(address, 1)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   Thread::current()->setThreadPointer(address);
@@ -65,7 +65,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   auto &creator = *currentProcess();
   auto &space = creator.addressSpace();
   if (!isWritable(space, handle)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // kCurrentProcess for a program creating a thread in itself, which is how the C library calls
@@ -80,7 +80,7 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   // right: a thread in a process can reach everything the process has, so creating one is
   // equivalent to acting as the process.
   if (!hasRights(rights, ProcessRights::kCreateThread)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Thread::create rejects an entry point or stack outside user space, and the system process, with
@@ -101,7 +101,7 @@ SystemCallError threadStart(ThreadHandle value) {
   // A separate right, so a caller can prepare a thread and hand out a handle that names it but
   // cannot start it.
   if (!hasRights(rights, ThreadRights::kStart)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // Starting a thread that is not suspended throws InvalidOperationException, reported as kInvalid.

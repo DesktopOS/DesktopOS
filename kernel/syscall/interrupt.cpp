@@ -24,7 +24,7 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
   }
 
   if (!hasRights(rights, SystemRights::kCreateInterrupt)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // No other flags are defined; an unknown flag describes signalling this does not implement, so it
@@ -35,7 +35,7 @@ SystemCallError interruptCreate(SystemHandle system, uint32_t number, uint32_t f
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, interrupt)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // A line the machine does not have, or one already held, throws and reaches user mode as an errno
@@ -59,12 +59,12 @@ SystemCallError interruptCreateMessage(SystemHandle system, uint32_t requester,
   }
 
   if (!hasRights(rights, SystemRights::kCreateInterrupt)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, interrupt) || !isWritable(space, address) || !isWritable(space, data)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   uint64_t target = 0;
@@ -96,7 +96,7 @@ SystemCallError interruptAck(InterruptHandle interrupt) {
   }
 
   if (!hasRights(rights, InterruptRights::kAck)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   object->acknowledge();

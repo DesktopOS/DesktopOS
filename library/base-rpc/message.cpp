@@ -134,7 +134,7 @@ SystemCallError Message::receive(ChannelHandle channel) {
 
   // When the buffer is too small, the message stays queued and the required size is reported, so
   // growing the buffer and retrying reads the same message.
-  if (status == SystemCallError::kOutOfBounds) {
+  if (status == SystemCallError::kBufferTooSmall) {
     if (size > kMaxMessageSize) {
       return SystemCallError::kOutOfBounds;
     }
@@ -327,7 +327,7 @@ Task writeKept(std::shared_ptr<Outbox::State> state) {
 
     // A closed peer refuses everything after it too, and the reader learns the connection is over
     // on its own, so only other refusals are reported.
-    if (status == SystemCallError::kNotFound) {
+    if (status == SystemCallError::kPeerClosed) {
       state->discard();
     } else if ((status != SystemCallError::kSuccess) && state->failed) {
       state->failed(state->failedState, message.header(), status);

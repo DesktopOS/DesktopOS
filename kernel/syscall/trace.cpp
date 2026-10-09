@@ -26,7 +26,7 @@ SystemCallError traceControl(uint64_t categories, uint64_t *previous) {
 
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, previous)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   space.copyIn(previous, &was, sizeof(was));

@@ -19,13 +19,13 @@ constexpr size_t kMaxWriteLength = 256;
 
 SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
   if (!isUserRange(buffer, length)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto &space = currentProcess()->addressSpace();
 
   if (!isWritable(space, written)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   size_t count = 0;
@@ -42,7 +42,7 @@ SystemCallError debugWrite(const void *buffer, size_t length, size_t *written) {
       // A short write if some of the buffer was written before the unmapped page, as a caller with
       // a partially valid buffer should see; an error only if nothing was.
       if (!count) {
-        return SystemCallError::kAccess;
+        return SystemCallError::kFault;
       }
 
       break;
@@ -71,12 +71,12 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
   }
 
   if (!hasRights(rights, SystemRights::kReadLog)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, start) || !isWritable(space, copied) || !isUserRange(buffer, capacity)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // In chunks through the kernel stack, as debugWrite does. Each chunk is copied under the port's
@@ -100,7 +100,7 @@ SystemCallError debugLogRead(SystemHandle system, uint64_t position, void *buffe
     }
 
     if (!isWritable(space, addPtr(buffer, count), chunk)) {
-      return SystemCallError::kAccess;
+      return SystemCallError::kFault;
     }
 
     space.copyIn(addPtr(buffer, count), local, chunk);

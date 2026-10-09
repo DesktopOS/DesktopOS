@@ -176,7 +176,7 @@ template <typename Call> void complete(base::Executor &executor, Call call) {
 // A failed call's errno. The service fails calls with errno values; a channel that has gone means
 // the service has.
 int errnoOf(SystemCallError status, const base::rpc::Client &transport) {
-  if (status == SystemCallError::kNotFound || status == SystemCallError::kCanceled ||
+  if (status == SystemCallError::kPeerClosed || status == SystemCallError::kCanceled ||
       transport.finished()) {
     return ENETDOWN;
   }

@@ -22,7 +22,25 @@ SystemCallError errorOf(const std::exception &e) {
   // types, while the errno mapping belongs to the system call boundary alone, and a virtual would
   // put it in common-include.
   if (dynamic_cast<const AccessViolationException *>(exception)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
+  }
+  if (dynamic_cast<const AccessDeniedException *>(exception)) {
+    return SystemCallError::kAccessDenied;
+  }
+  if (dynamic_cast<const AlreadyException *>(exception)) {
+    return SystemCallError::kAlready;
+  }
+  if (dynamic_cast<const BadHandleException *>(exception)) {
+    return SystemCallError::kBadFile;
+  }
+  if (dynamic_cast<const BufferTooSmallException *>(exception)) {
+    return SystemCallError::kBufferTooSmall;
+  }
+  if (dynamic_cast<const BusyException *>(exception)) {
+    return SystemCallError::kBusy;
+  }
+  if (dynamic_cast<const CanceledException *>(exception)) {
+    return SystemCallError::kCanceled;
   }
   if (dynamic_cast<const AlreadyExistsException *>(exception)) {
     return SystemCallError::kExists;
@@ -49,6 +67,9 @@ SystemCallError errorOf(const std::exception &e) {
     return SystemCallError::kInvalid;
   }
 
+  if (dynamic_cast<const NotFoundException *>(exception)) {
+    return SystemCallError::kNotFound;
+  }
   if (dynamic_cast<const NotImplementedException *>(exception)) {
     return SystemCallError::kNoCall;
   }
@@ -63,6 +84,12 @@ SystemCallError errorOf(const std::exception &e) {
   }
   if (dynamic_cast<const OutOfMemoryException *>(exception)) {
     return SystemCallError::kNoMemory;
+  }
+  if (dynamic_cast<const PeerClosedException *>(exception)) {
+    return SystemCallError::kPeerClosed;
+  }
+  if (dynamic_cast<const TimedOutException *>(exception)) {
+    return SystemCallError::kTimedOut;
   }
 
   // std::bad_alloc is not a desktop:: exception but can come from anywhere: operator new throws it,

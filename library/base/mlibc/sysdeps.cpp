@@ -1027,7 +1027,7 @@ int Sysdeps<ClockSet>::operator()(int clock, time_t secs, long nanos) {
   auto result = desktop::base::clockSet(desktop::base::systemHandle(),
                                         static_cast<uint64_t>(secs) * 1000000000 +
                                             static_cast<uint64_t>(nanos));
-  if (result == SystemCallError::kAccess || result == SystemCallError::kBadFile) {
+  if (result == SystemCallError::kAccessDenied || result == SystemCallError::kBadFile) {
     return EPERM;
   }
   return failed(result) ? errorOf(result) : 0;
@@ -1157,7 +1157,7 @@ int Sysdeps<GetEntropy>::operator()(void *buffer, size_t length) {
   switch (desktop::base::randomRead(buffer, length, desktop::kDeadlineNever)) {
   case desktop::SystemCallError::kSuccess:
     return 0;
-  case desktop::SystemCallError::kAccess:
+  case desktop::SystemCallError::kFault:
     return EFAULT;
   case desktop::SystemCallError::kInterrupted:
     return EINTR;

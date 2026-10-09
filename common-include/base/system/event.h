@@ -36,7 +36,7 @@ SystemCall SystemCallError eventCreate(EventHandle *end0, EventHandle *end1);
 // waits. kInvalid if either names a bit outside kSignalUser.
 SystemCall SystemCallError eventSignal(EventHandle event, uint32_t clear, uint32_t set);
 
-// The same on the peer end. Requires kSignalPeer. kNotFound if the peer is gone, which this end's
+// The same on the peer end. Requires kSignalPeer. kPeerClosed if the peer is gone, which this end's
 // kSignalPeerClosed also reports.
 SystemCall SystemCallError eventSignalPeer(EventHandle event, uint32_t clear, uint32_t set);
 } // namespace desktop::base

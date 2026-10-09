@@ -31,7 +31,7 @@ SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
     // Outside the lock the word is read under, since producing the page takes the same lock. This
     // also produces a page the reservation promised but had not yet provided.
     if (!isWritable(space, address)) {
-      return SystemCallError::kAccess;
+      return SystemCallError::kFault;
     }
 
     AddressSpace::FutexWord word(space, address);
@@ -48,7 +48,7 @@ SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
   }
 
   if (!queued) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Parked with the region lock released: the page only matters until the word is read, and the key
@@ -59,7 +59,7 @@ SystemCallError futexWait(int *address, int expected, uint64_t deadline) {
 SystemCallError futexWake(int *address, size_t count) {
   FutexKey key;
   if (!currentProcess()->addressSpace().futexKey(address, key)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   kernel::futexWake(key, count);

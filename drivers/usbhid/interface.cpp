@@ -76,9 +76,10 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
   auto response = co_await message.send();
   if (!response.ok()) {
     // A canceled transfer means the device is gone: the controller ends pending transfers for a
-    // detached device.
+    // detached device. A closed channel means the controller is.
     auto status = response.status();
-    if ((status == SystemCallError::kCanceled) || (status == SystemCallError::kNotFound)) {
+    if ((status == SystemCallError::kCanceled) || (status == SystemCallError::kNotFound) ||
+        (status == SystemCallError::kPeerClosed)) {
       online_ = false;
     }
     co_return Io{status, 0};

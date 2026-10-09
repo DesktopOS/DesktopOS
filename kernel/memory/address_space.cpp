@@ -202,7 +202,7 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
   // findUserPte asserts on addresses outside the lower half, and reservations never are, so reject
   // rather than check.
   if (page >= kUserAddressLimit) {
-    return {false, SystemCallError::kAccess};
+    return {false, SystemCallError::kFault};
   }
 
   // A process at its limit is ended rather than having the fault refused: a refused fault would be
@@ -256,7 +256,7 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
       Spinlock::Region lock(regionLock_);
       auto region = regions_.find(page);
       if (!region) {
-        return {false, SystemCallError::kAccess};
+        return {false, SystemCallError::kFault};
       }
 
       answer = region->payload->fault(page, write, fetch, allowPager);
@@ -288,7 +288,7 @@ AddressSpace::FaultResult AddressSpace::fault(void *address, bool write, bool fe
     // A nonblocking lookup reports state without creating a request. Only hardware faults may reach
     // the wait below.
     if (!allowPager || !answer.request) {
-      return {false, SystemCallError::kAccess};
+      return {false, SystemCallError::kFault};
     }
 
     answer.request->announce();

@@ -41,7 +41,7 @@ SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *page
   // Validate the out parameter before creating anything, as vmarReserve does: the handle would leak
   // if it could not be reported.
   if (!isWritable(space, pageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // A size that overflows when rounded, or exceeds the pageset limit, throws and reaches user mode
@@ -69,7 +69,7 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   // This right is what stands between a program and physical memory outside the allocator, so it is
   // checked before any parameter is used: naming an address would otherwise reveal what is there.
   if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   if (!size || !validOptions(options)) {
@@ -79,12 +79,12 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   // Nor does the right reach memory the allocator hands out, which would let a program read or
   // write whatever the kernel or another process later receives there.
   if (containsAllocatableMemory(address, size)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, pageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto created = Pageset::createPhysical(address, size);
@@ -105,18 +105,18 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
     return SystemCallError::kBadFile;
   }
   if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
   if (!size || !validOptions(options) || !isCache(cache)) {
     return SystemCallError::kInvalid;
   }
   if (containsAllocatableMemory(address, size)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, pageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto created = Pageset::createPhysicalView(address, size, cache);
@@ -133,7 +133,7 @@ SystemCallError pagesetRevoke(PagesetHandle pageset) {
   }
   // Only a revocable pageset's creator was given kRevoke, so the right alone decides.
   if (!hasRights(rights, PagesetRights::kRevoke)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   target->revokeAll();
@@ -154,7 +154,7 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
   // The same kind of authority as pagesetCreatePhysical: this call tells a program where memory is,
   // which is the other half of pointing a device at a buffer.
   if (!hasRights(rights, SystemRights::kCreateContiguousPageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   if (!size || !validOptions(options)) {
@@ -163,7 +163,7 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, pageset) || !isWritable(space, address)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Zero means no limit, not a limit of zero.
@@ -192,7 +192,7 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
   }
 
   if (!hasRights(rights, SystemRights::kCreateScatterPageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   if (!size || !validOptions(options)) {
@@ -208,7 +208,7 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
 
   auto &space = caller.addressSpace();
   if (!isWritable(space, pageset) || !isWritable(space, addresses, pages * sizeof(*addresses))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
@@ -227,7 +227,7 @@ SystemCallError pagesetBootArchive(PagesetHandle *pageset) {
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, pageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // A machine whose startup did not keep the archive has none to give out; the archive is missing,
@@ -253,7 +253,7 @@ SystemCallError pagesetDeviceTable(PagesetHandle *pageset) {
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, pageset)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // A machine whose startup built no table has none to give out. Different from a table with no
@@ -280,7 +280,7 @@ SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVolatile, bool 
   // Validate first: a caller that withdrew the offer but could not be told whether its memory
   // survived would get an answer it cannot read.
   if (!isWritable(space, retained)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   PagesetRights rights;
@@ -292,7 +292,7 @@ SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVolatile, bool 
   // kAlloc, because this governs whether the pages exist at all, the same question it answers for
   // pagesetAlloc.
   if (!hasRights(rights, PagesetRights::kAlloc)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   bool answer = target->setVolatile(isVolatile);
@@ -319,7 +319,7 @@ SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, size_t size
   // kWrite rather than kAlloc: the pages stay allocated, and what changes is their contents, which
   // become zeroes as if written.
   if (!hasRights(rights, PagesetRights::kWrite)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // A pager's pages are its to discard, through pagerDiscardPages: a holder of a file's pageset may
@@ -352,7 +352,7 @@ SystemCallError pagesetResize(PagesetHandle pageset, size_t size) {
 
   // kAlloc, as for pagesetAlloc: adding pages is separate from what may be done to existing ones.
   if (!hasRights(rights, PagesetRights::kAlloc)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // A size smaller than the current one, larger than a page table can describe, or a fixed pageset
@@ -381,7 +381,7 @@ SystemCallError pagesetAlloc(PagesetHandle pageset, size_t offset, size_t size) 
   // whether new pages may appear are separate, and a holder allowed to fill a pageset may not be
   // allowed to write through it.
   if (!hasRights(rights, PagesetRights::kAlloc)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // An unaligned offset or a range past the end throws, and reaches user mode as an errno through

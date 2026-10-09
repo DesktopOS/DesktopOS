@@ -2172,7 +2172,7 @@ base::rpc::Handled UsbService::control(ControlContext context) {
     context.results().setTransferred(result.transferred);
     context.reply();
   } catch (...) {
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
   }
   co_return;
 }
@@ -2210,7 +2210,7 @@ base::rpc::Handled UsbService::transfer(TransferContext context) {
     context.results().setTransferred(result.transferred);
     context.reply();
   } catch (...) {
-    context.fail(SystemCallError::kAccess);
+    context.fail(SystemCallError::kAccessDenied);
   }
   co_return;
 }

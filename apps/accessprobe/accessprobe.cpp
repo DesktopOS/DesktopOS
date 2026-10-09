@@ -27,8 +27,8 @@
 //   AccessProbe list             opens `devices` and lists every device
 //   AccessProbe rescan           opens `devices` and asks it to rescan
 //
-// The exit code is kAllowed, kRefused for kAccess, or kFailed for anything else, so the suite can
-// tell a refusal from a failure.
+// The exit code is kAllowed, kRefused for kAccessDenied, or kFailed for anything else, so the suite
+// can tell a refusal from a failure.
 namespace {
 
 using desktop::SystemCallError;
@@ -41,7 +41,7 @@ int exitFor(SystemCallError status) {
   if (status == SystemCallError::kSuccess) {
     return kAllowed;
   }
-  return status == SystemCallError::kAccess ? kRefused : kFailed;
+  return status == SystemCallError::kAccessDenied ? kRefused : kFailed;
 }
 
 desktop::base::Task probe(desktop::base::Executor &executor, std::string action, std::string name,

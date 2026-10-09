@@ -102,7 +102,7 @@ base::Async<bool> exerciseOutput(base::Executor &executor, int &failures) {
   auto mapping = base::Vmar::reserve(kCurrentAddressSpace, size);
   auto *pcm = reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
   memset(pcm, 0, size);
-  check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
+  check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccessDenied,
         "output client received revocation authority");
   check((co_await configure(frames)).status() == SystemCallError::kNotReady,
         "second output configuration accepted");
@@ -403,7 +403,7 @@ base::Task exercise(base::Executor &executor, int &failures) {
     auto *pcm =
         reinterpret_cast<uint8_t *>(mapping.map(pages, size, MemoryPermissions::kReadWrite));
     memset(pcm, 0, size);
-    check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccess,
+    check(base::pagesetRevoke(pages.handle()) == SystemCallError::kAccessDenied,
           "client received pool revocation authority");
     auto invalidLease = co_await audio.acquireRequest().send();
     if (!invalidLease.ok()) {

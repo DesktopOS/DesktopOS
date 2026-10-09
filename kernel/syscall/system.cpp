@@ -25,7 +25,7 @@ namespace desktop::kernel::syscall {
 SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, info)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Built here and copied out in one piece, so every number describes the same instant.
@@ -55,7 +55,7 @@ SystemCallError systemProcessorInfo(desktop::SystemProcessorInfo *entries, size_
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, upMicroseconds) || !isWritable(space, reported) ||
       !isWritable(space, entries, count * sizeof(*entries))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // The fields the uptime bounds, staged so it can be read after them. The per-state figures are
@@ -132,7 +132,7 @@ SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t coun
 
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, reported) || !isWritable(space, entries, count * sizeof(*entries))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Staged on the kernel stack, which bounds the count. The region table needs no lock (it is
@@ -149,7 +149,7 @@ SystemCallError systemRegionInfo(desktop::SystemRegionInfo *entries, size_t coun
 SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info) {
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, info)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   desktop::SystemPoolInfo answer;
@@ -162,7 +162,7 @@ SystemCallError systemPoolInfo(desktop::SystemPoolInfo *info) {
 SystemCallError systemCommandLine(char *buffer, size_t capacity, size_t *length) {
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, length) || (capacity && !isWritable(space, buffer, capacity))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto line = commandLine();
@@ -188,7 +188,7 @@ SystemCallError systemPressureObject(desktop::PressureHandle *pressure) {
 
   // Validated before creating the handle, since the handle would leak if it could not be reported.
   if (!isWritable(space, pressure)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   auto handle = caller.handles().add(Pressure::instance(), PressureRights::kAll);
@@ -200,7 +200,7 @@ SystemCallError systemSimulateShortage(uint64_t pages, uint64_t *previous) {
 #ifdef DBG
   auto &space = currentProcess()->addressSpace();
   if (!isWritable(space, previous)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Refused rather than clamped: a shortage larger than the machine is a caller bug, and clamping
@@ -231,7 +231,7 @@ SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
   }
 
   if (!hasRights(rights, SystemRights::kProcessorPower)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   if (count > desktop::kMaxIdleStates) {
@@ -242,7 +242,7 @@ SystemCallError systemIdleStates(SystemHandle system, uint32_t firmwareId,
   desktop::IdleState copied[desktop::kMaxIdleStates] = {};
   if (count && (!isReadable(space, states, count * sizeof(*states)) ||
                 !space.copyOut(copied, states, count * sizeof(*states)))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   unsigned number = 0;
@@ -265,7 +265,7 @@ SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId
   }
 
   if (!hasRights(rights, SystemRights::kProcessorPower)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   if (count > desktop::kMaxPerformanceStates) {
@@ -276,7 +276,7 @@ SystemCallError systemPerformanceStates(SystemHandle system, uint32_t firmwareId
   desktop::PerformanceState copied[desktop::kMaxPerformanceStates] = {};
   if (count && (!isReadable(space, states, count * sizeof(*states)) ||
                 !space.copyOut(copied, states, count * sizeof(*states)))) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   unsigned number = 0;
@@ -296,7 +296,7 @@ SystemCallError systemPower(SystemHandle system, desktop::SystemPowerAction acti
   }
 
   if (!hasRights(rights, SystemRights::kPowerOff)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   switch (action) {
@@ -324,7 +324,7 @@ SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aControl, uint32_
   }
 
   if (!hasRights(rights, SystemRights::kPowerOff)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   return machineSuspend(pm1aControl, pm1bControl);

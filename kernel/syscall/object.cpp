@@ -40,7 +40,7 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, u
   }
 
   if (!hasRights(rights, CommonRights::kObserve)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // A binding watching nothing the object can raise would never fire, so it is refused rather than
@@ -57,7 +57,7 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, u
   }
 
   if (!hasRights(portRights, PortRights::kSend)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   // The last step that can fail. Everything after is a splice, so an existing binding can always
@@ -112,7 +112,7 @@ SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key) 
   //
   // A packet already queued cannot be recalled (that would mean taking the port's queue lock in the
   // opposite order to receive), so the caller is told to expect it.
-  return observer->detach() ? SystemCallError::kSuccess : SystemCallError::kNotReady;
+  return observer->detach() ? SystemCallError::kSuccess : SystemCallError::kAlready;
 }
 
 SystemCallError objectSignals(Handle object, uint32_t *signals) {
@@ -129,7 +129,7 @@ SystemCallError objectSignals(Handle object, uint32_t *signals) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
   if (!isWritable(space, signals)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   HandleRights rights;
@@ -139,7 +139,7 @@ SystemCallError objectSignals(Handle object, uint32_t *signals) {
   }
 
   if (!hasRights(rights, CommonRights::kObserve)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kAccessDenied;
   }
 
   auto value = source->signals();
@@ -151,7 +151,7 @@ SystemCallError objectInfo(Handle object, ObjectInfo *info) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
   if (!isWritable(space, info)) {
-    return SystemCallError::kAccess;
+    return SystemCallError::kFault;
   }
 
   // Reserved handles resolve like any other, so a process can ask its own ID.
