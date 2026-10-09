@@ -66,12 +66,20 @@ public:
   }
 
   base::rpc::Handled flush(FlushContext context) override {
+    auto rectangles = context.params().getRectangles();
+    if (rectangles.size() == 0) {
+      context.reply();
+      co_return;
+    }
+
     // Blanked, the scanout keeps its black; unblanking copies everything.
     if (!blanked_) {
-      auto rectangle = context.params();
-      copy(layout_, scanout_, pixels_, rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
-           rectangle.getHeight());
-      // Completion releases the source to callers; it does not promise a vertical blank.
+      for (auto rectangle : rectangles) {
+        copy(layout_, scanout_, pixels_, rectangle.getX(), rectangle.getY(), rectangle.getWidth(),
+             rectangle.getHeight());
+      }
+      // One fence for every rectangle. Completion releases the source to callers; it does not
+      // promise a vertical blank.
       completeWrites();
     }
     showing_.flushed(context.replyTarget().server);

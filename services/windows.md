@@ -34,8 +34,9 @@ command line, the compositor stays on the CPU. The log says which it chose, and 
 is the CPU.
 
 On the CPU, each window buffer is an ordinary pageset the compositor maps. The Scene draws
-into a raster surface over the display's framebuffer, and each damaged rectangle is sent
-with `Display.flush`.
+into a raster surface over the display's framebuffer, and a pass sends all of its damaged
+rectangles in one `Display.flush`, which the driver shows together. A failed flush marks
+every rectangle damaged again, since it does not say which reached the screen.
 
 On the GPU, each window buffer is a
 [shared image](../library/drawing/README.md#shared-images). The client maps its pages and
@@ -935,8 +936,8 @@ See the [demo validation and measurements](../apps/ui-demo/README.md#tests).
 ### Measuring composition
 
 The Compositor records its last 1024 composition passes that drew something: how long
-drawing the damage took (recording it, on the GPU), how long presenting it took (every
-rectangle's `Display.flush` in turn on the CPU, and until the image was on the screen on
+drawing the damage took (recording it, on the GPU), how long presenting it took (the
+pass's one `Display.flush` round trip on the CPU, and until the image was on the screen on
 the GPU), how many rectangles and pixels it covered, and on the GPU how long the GPU took
 to draw it. `Compositor.passes(since)`
 returns those after a sequence number. `Compositor.redraw` damages the whole screen and
@@ -950,14 +951,38 @@ of the window. Finally it draws an overlay once, lets its entrance settle, and m
 its retained buffer 60 times, with a 16,667 us pause after each geometry reply. This
 exercises shadows and movement damage without repainting client content. The requested
 size is 400 by 300 logical units, clamped to the display; CPU composition runs the same
-workload with effects disabled. For each workload it logs pass recording, presentation,
-GPU drawing where available, and call response times. Geometry replies acknowledge
+workload with effects disabled. For each workload it logs pass recording, presentation, the
+rectangles and pixels presented, GPU drawing where available, and call response times. Geometry replies acknowledge
 placement rather than presentation, so their count need not equal the number of passes.
 The workload fails if moving the shown overlay produces no composition passes.
 While `ui-demo` animates, it also times `Compositor.passes` calls that ask for nothing,
 one after another. That is how late the compositor answers input or a commit while
 something animates.
 Anything else drawn meanwhile, such as the cursor, is counted with them.
+
+### Presentation under QEMU
+
+Presenting on the CPU path, from `tools/run.py test aarch64 --headless --command-line
+measure=composition` (virtio-gpu, 2560x1920, TCG on QEMU 11.1.1) and the same on x86_64
+with `--hardware` (the firmware framebuffer over QEMU's standard VGA, 3840x2160), on an
+M1 Pro MacBook Pro, 2026-10-09. Medians of `presentMicroseconds` from two runs on
+aarch64 and one on x86_64, before and after `Display.flush` took a list of rectangles.
+The moving overlay is the only workload whose passes present two rectangles; every
+other pass presents one.
+
+| Workload | aarch64 before | aarch64 after | x86_64 firmware before | x86_64 firmware after |
+| --- | ---: | ---: | ---: | ---: |
+| A line of text | 695, 1,008 us | 569, 551 us | 1,209 us | 1,195 us |
+| A 32-pixel square | 656, 862 us | 604, 519 us | 415 us | 385 us |
+| The whole screen | 1,366, 1,839 us | 1,279, 1,232 us | 47,233 us | 47,457 us |
+| A moving overlay, 2 rectangles | 1,971, 1,916 us | 1,309, 1,300 us | 6,772 us | 6,333 us |
+
+On virtio-gpu, a flush queues every rectangle's transfer and then its flush, three
+commands outstanding at once, so a one-rectangle pass waits for the device once rather
+than twice, and a two-rectangle pass saves a compositor round trip as well. On the
+firmware framebuffer, the copy into write-combining memory dominates, and the list
+saves only the second round trip. The host was busy during some runs, which is why
+before and after are both given twice on aarch64.
 
 ### Composition on the laptop
 

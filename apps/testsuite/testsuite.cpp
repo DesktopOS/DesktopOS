@@ -52,6 +52,7 @@
 #include "../../services/terminal/input.h"
 
 #include <algorithm>
+#include <array>
 #include <atomic>
 #include <block.capnp.h>
 #include <block.rpc.h>
@@ -11088,14 +11089,22 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     }
   }
 
-  auto shown = co_await [&] {
+  // Flushes `rectangles`, each {x, y, width, height}, in one call.
+  auto flush = [&](std::initializer_list<std::array<uint32_t, 4>> rectangles) {
     auto request = display.flushRequest();
-    request.setX(0);
-    request.setY(0);
-    request.setWidth(width);
-    request.setHeight(height);
+    auto list = request.initRectangles(static_cast<unsigned>(rectangles.size()));
+    unsigned index = 0;
+    for (const auto &rectangle : rectangles) {
+      list[index].setX(rectangle[0]);
+      list[index].setY(rectangle[1]);
+      list[index].setWidth(rectangle[2]);
+      list[index].setHeight(rectangle[3]);
+      ++index;
+    }
     return request.send();
-  }();
+  };
+
+  auto shown = co_await flush({{0, 0, width, height}});
 
   if (!shown.ok()) {
     debugf("  flushing the whole screen failed with %ld.\n", static_cast<long>(shown.status()));
@@ -11125,20 +11134,22 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     ++failures;
   }
 
-  // A rectangle outside the mode is clipped rather than rejected, so a caller that rounded outward
-  // need not be exact.
-  auto clipped = co_await [&] {
-    auto request = display.flushRequest();
-    request.setX(width - 8);
-    request.setY(height - 8);
-    request.setWidth(4096);
-    request.setHeight(4096);
-    return request.send();
-  }();
+  // A rectangle past the edge is clipped rather than rejected, so a caller that rounded outward
+  // need not be exact, and one wholly outside the mode is skipped without failing the others.
+  auto clipped = co_await flush({{0, 0, 16, 16},
+                                 {width - 8, height - 8, 4096, 4096},
+                                 {width, height, 16, 16},
+                                 {width / 2, height / 2, 16, 16}});
 
   if (!clipped.ok()) {
-    debugf("  a rectangle past the edge was refused with %ld, and should have been clipped.\n",
+    debugf("  rectangles past the edge were refused with %ld, and should have been clipped.\n",
            static_cast<long>(clipped.status()));
+    ++failures;
+  }
+
+  auto empty = co_await flush({});
+  if (!empty.ok()) {
+    debugf("  flushing no rectangles failed with %ld.\n", static_cast<long>(empty.status()));
     ++failures;
   }
 
@@ -11156,12 +11167,7 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     }
 
     if (blanked) {
-      auto request = display.flushRequest();
-      request.setX(0);
-      request.setY(0);
-      request.setWidth(width);
-      request.setHeight(height);
-      auto hidden = co_await request.send();
+      auto hidden = co_await flush({{0, 0, width, height}});
       if (!hidden.ok()) {
         debugf("  flushing a blank display failed with %ld.\n", static_cast<long>(hidden.status()));
         ++failures;
@@ -12075,6 +12081,7 @@ struct RecordedPass {
   uint64_t sequence = 0;
   uint64_t composite = 0;
   uint64_t present = 0;
+  uint64_t rectangles = 0;
   uint64_t pixels = 0;
   uint64_t gpu = 0;
 };
@@ -12091,7 +12098,7 @@ static desktop::base::Task readPasses(desktop::base::Executor &executor,
   if (read) {
     for (auto pass : answer.results().getPasses()) {
       passes.push_back({pass.getSequence(), pass.getCompositeMicroseconds(),
-                        pass.getPresentMicroseconds(), pass.getPixels(),
+                        pass.getPresentMicroseconds(), pass.getRectangles(), pass.getPixels(),
                         pass.getGpuMicroseconds()});
     }
   }
@@ -13022,19 +13029,20 @@ static int measureComposition() {
       ++failures;
       return;
     }
-    std::vector<uint64_t> composite, present, pixels, gpu;
+    std::vector<uint64_t> composite, present, rectangles, pixels, gpu;
     for (const auto &pass : passes) {
       composite.push_back(pass.composite);
       present.push_back(pass.present);
+      rectangles.push_back(pass.rectangles);
       pixels.push_back(pass.pixels);
       if (pass.gpu) {
         gpu.push_back(pass.gpu);
       }
     }
     desktop::base::logInfo("Composition, %s, %zu passes, min / median / max:", name, passes.size());
-    desktop::base::logInfo("  drawing: %s us; presenting: %s us; pixels: %s",
+    desktop::base::logInfo("  drawing: %s us; presenting: %s us; rectangles: %s; pixels: %s",
                            spread(composite).c_str(), spread(present).c_str(),
-                           spread(pixels).c_str());
+                           spread(rectangles).c_str(), spread(pixels).c_str());
     if (!gpu.empty()) {
       desktop::base::logInfo("  on the GPU, of %zu timed: %s us", gpu.size(), spread(gpu).c_str());
     }

@@ -2659,8 +2659,7 @@ void Screen::forget(const desktop::base::rpc::Server &caller) {
 }
 
 desktop::base::Task Screen::present() {
-  // Repeat for anything committed while a rectangle was in flight, until a pass finds nothing
-  // marked.
+  // Repeat for anything committed while a flush was in flight, until a pass finds nothing marked.
   for (auto again = true; again;) {
     again = false;
 
@@ -2743,21 +2742,27 @@ desktop::base::Task Screen::present() {
       rectangles.clear();
     }
 
-    for (const auto &rectangle : rectangles) {
+    // One round trip for the pass, so the driver shows its rectangles together.
+    if (!rectangles.empty()) {
       auto request = display_->flushRequest();
-      request.setX(rectangle.x);
-      request.setY(rectangle.y);
-      request.setWidth(rectangle.width);
-      request.setHeight(rectangle.height);
+      auto list = request.initRectangles(static_cast<unsigned>(rectangles.size()));
+      for (size_t index = 0; index < rectangles.size(); ++index) {
+        list[index].setX(rectangles[index].x);
+        list[index].setY(rectangles[index].y);
+        list[index].setWidth(rectangles[index].width);
+        list[index].setHeight(rectangles[index].height);
+      }
 
       auto shown = co_await request.send();
       if (!shown.ok()) {
         // Marked again rather than dropped, so a later pass presents what this one could not. The
-        // composited pixels are in the framebuffer either way.
-        desktop::base::logWarning("Presenting %ux%u at %u,%u failed with %ld.", rectangle.width,
-                                  rectangle.height, rectangle.x, rectangle.y,
+        // composited pixels are in the framebuffer either way. A failure does not say which
+        // rectangles reached the screen, so all of them are presented again.
+        desktop::base::logWarning("Presenting %zu rectangles failed with %ld.", rectangles.size(),
                                   static_cast<long>(shown.status()));
-        scene_.damage(rectangle);
+        for (const auto &rectangle : rectangles) {
+          scene_.damage(rectangle);
+        }
       }
     }
 

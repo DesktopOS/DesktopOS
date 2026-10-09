@@ -38,6 +38,7 @@
 #include <memory>
 #include <service_registry.capnp.h>
 #include <service_registry.rpc.h>
+#include <span>
 #include <string>
 #include <string_view>
 #include <utility>
@@ -102,6 +103,9 @@ constexpr size_t kMaximumSmallSlots = kQueueSize / 2 - 1;
 
 // Small slots fenced commands may not take, kept for commands the host answers at once.
 constexpr size_t kUnfencedSlots = 4;
+
+// Commands a flush keeps outstanding at once, leaving at least one unfenced slot to others.
+constexpr size_t kFlushPipeline = kUnfencedSlots - 1;
 
 static_assert(kFrameSize % kPageSize == 0);
 
@@ -403,14 +407,18 @@ public:
 
   // The first half of send: queues the command, so a command queued after this returns reaches the
   // device after it. end() must follow, and nothing else may be built here in between.
-  desktop::base::Async<bool> begin(size_t length, size_t expected) {
+  //
+  // `following` says the caller still holds a slot for an earlier command it began, as a pipeline
+  // does. Such a command does not wait for a resume: suspend waits for that slot, so the device
+  // has not been reset, and waiting would leave each waiting for the other.
+  desktop::base::Async<bool> begin(size_t length, size_t expected, bool following = false) {
     if ((length > request_.size()) || (length > kRequestExtent) || (expected > kResponseExtent)) {
       desktop::base::logError("%s's command buffers are too small for the request.",
                               device_.name.c_str());
       co_return false;
     }
 
-    while (device_.suspended && !restoring_) {
+    while (device_.suspended && !restoring_ && !following) {
       co_await device_.resumed;
     }
 
@@ -725,31 +733,68 @@ desktop::base::Async<bool> attachBacking(Commands &commands, BoundDevice &device
                                    sizeof(desktop::virtiogpu::Header));
 }
 
-// Copies a rectangle of the framebuffer to the device and shows it. The caller holds the display
-// lock and has clipped the rectangle to the mode.
+// Copies rectangles of the framebuffer to the device and shows them. The caller holds the display
+// lock and has clipped the rectangles to the mode.
 //
-// Two commands: the pixels are in this process's memory while the device's copy of the resource is
-// elsewhere, so transfer copies the rectangle and flush displays the resource. Skipping the
-// transfer would show the previous frame.
-desktop::base::Async<bool> show(Commands &commands, BoundDevice &device, uint32_t x, uint32_t y,
-                                uint32_t width, uint32_t height) {
-  auto &transfer =
-      commands.as<desktop::virtiogpu::TransferToHost2d>(desktop::virtiogpu::kCmdTransferToHost2d);
-  transfer.rect = {x, y, width, height};
-  transfer.offset =
-      static_cast<uint64_t>(y) * device.stride + static_cast<uint64_t>(x) * kBytesPerPixel;
-  transfer.resourceId = device.resourceId;
+// Two commands each: the pixels are in this process's memory while the device's copy of the
+// resource is elsewhere, so transfer copies a rectangle and flush displays it. Skipping the
+// transfer would show the previous frame. Every transfer is queued before any flush, so the
+// rectangles reach the screen together.
+//
+// Up to one command per element of `pipeline` is outstanding at once: the device answers commands
+// in the order they were queued, so each is sent without waiting for the one before. Each holds a
+// slot until answered, so a pipeline must leave slots for other commands. One element sends a
+// command at a time. False if any command failed, though every one is still answered first.
+desktop::base::Async<bool> show(std::span<Commands> pipeline, BoundDevice &device,
+                                std::span<const desktop::virtiogpu::Rect> rectangles) {
+  auto okay = true;
+  auto total = 2 * rectangles.size();
+  size_t sent = 0;
+  size_t answered = 0;
 
-  if (!co_await commands.send(sizeof(transfer), sizeof(desktop::virtiogpu::Header))) {
-    co_return false;
+  for (; sent < total; ++sent) {
+    if (sent - answered == pipeline.size()) {
+      okay = co_await pipeline[answered++ % pipeline.size()].end() && okay;
+    }
+
+    auto &commands = pipeline[sent % pipeline.size()];
+    auto &rectangle = rectangles[(sent < rectangles.size()) ? sent : sent - rectangles.size()];
+    auto began = false;
+    if (sent < rectangles.size()) {
+      auto &transfer = commands.as<desktop::virtiogpu::TransferToHost2d>(
+          desktop::virtiogpu::kCmdTransferToHost2d);
+      transfer.rect = rectangle;
+      transfer.offset = static_cast<uint64_t>(rectangle.y) * device.stride +
+                        static_cast<uint64_t>(rectangle.x) * kBytesPerPixel;
+      transfer.resourceId = device.resourceId;
+      began = co_await commands.begin(sizeof(transfer), sizeof(desktop::virtiogpu::Header),
+                                      sent > answered);
+    } else {
+      auto &shown =
+          commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
+      shown.rect = rectangle;
+      shown.resourceId = device.resourceId;
+      began = co_await commands.begin(sizeof(shown), sizeof(desktop::virtiogpu::Header),
+                                      sent > answered);
+    }
+
+    // Nothing more is sent: a flush whose transfer was never queued would show the previous frame.
+    if (!began) {
+      okay = false;
+      break;
+    }
   }
 
-  auto &shown =
-      commands.as<desktop::virtiogpu::ResourceFlush>(desktop::virtiogpu::kCmdResourceFlush);
-  shown.rect = {x, y, width, height};
-  shown.resourceId = device.resourceId;
+  while (answered < sent) {
+    okay = co_await pipeline[answered++ % pipeline.size()].end() && okay;
+  }
+  co_return okay;
+}
 
-  co_return co_await commands.send(sizeof(shown), sizeof(desktop::virtiogpu::Header));
+// The whole of the current mode, one command at a time.
+desktop::base::Async<bool> showAll(Commands &commands, BoundDevice &device) {
+  desktop::virtiogpu::Rect everything{0, 0, device.width, device.height};
+  co_return co_await show(std::span(&commands, 1), device, std::span(&everything, 1));
 }
 
 // Points the scanout at a new resource of the given size over the existing framebuffer.
@@ -889,7 +934,7 @@ desktop::base::Async<bool> restore(BoundDevice &device) {
     co_return false;
   }
 
-  co_return co_await show(commands, device, 0, 0, device.width, device.height);
+  co_return co_await showAll(commands, device);
 }
 
 desktop::base::Async<bool> discoverVenus(desktop::base::Executor &executor, BoundDevice &device) {
@@ -1658,7 +1703,12 @@ private:
 class DisplayService : public desktop::rpc::Display::Service {
 public:
   DisplayService(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device), commands_(device) {}
+      : executor_(executor), device_(device) {
+    pipeline_.reserve(kFlushPipeline);
+    for (size_t index = 0; index < kFlushPipeline; ++index) {
+      pipeline_.emplace_back(device);
+    }
+  }
 
   desktop::base::rpc::Handled mode(ModeContext context) override {
     context.results().setWidth(device_.width);
@@ -1722,26 +1772,28 @@ public:
     auto held = co_await device_.display.lock();
 
     // Clipped rather than rejected, so a caller that rounded outward need not be exact.
-    auto x = context.params().getX();
-    auto y = context.params().getY();
+    std::vector<desktop::virtiogpu::Rect> rectangles;
+    for (auto rectangle : context.params().getRectangles()) {
+      auto x = rectangle.getX();
+      auto y = rectangle.getY();
+      if ((x >= device_.width) || (y >= device_.height)) {
+        continue;
+      }
 
-    if ((x >= device_.width) || (y >= device_.height)) {
-      context.reply();
-      co_return;
+      auto width = std::min(rectangle.getWidth(), device_.width - x);
+      auto height = std::min(rectangle.getHeight(), device_.height - y);
+      if (width && height) {
+        rectangles.push_back({x, y, width, height});
+      }
     }
-
-    auto width = context.params().getWidth();
-    auto height = context.params().getHeight();
-    width = (width > device_.width - x) ? device_.width - x : width;
-    height = (height > device_.height - y) ? device_.height - y : height;
 
     // Blanked, the scanout names no resource; unblanking transfers everything.
-    if (!width || !height || device_.blanked) {
+    if (rectangles.empty() || device_.blanked) {
       context.reply();
       co_return;
     }
 
-    if (!co_await show(commands_, device_, x, y, width, height)) {
+    if (!co_await show(pipeline_, device_, rectangles)) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
@@ -1767,14 +1819,14 @@ public:
     }
 
     auto &scanout =
-        commands_.as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
+        pipeline_.front().as<desktop::virtiogpu::SetScanout>(desktop::virtiogpu::kCmdSetScanout);
     scanout.rect = blanked ? desktop::virtiogpu::Rect{}
                            : desktop::virtiogpu::Rect{0, 0, device_.width, device_.height};
     scanout.scanoutId = kScanoutId;
     scanout.resourceId = blanked ? kNoResource : device_.resourceId;
 
-    if (!co_await commands_.send(sizeof(scanout), sizeof(desktop::virtiogpu::Header)) ||
-        (!blanked && !co_await show(commands_, device_, 0, 0, device_.width, device_.height))) {
+    if (!co_await pipeline_.front().send(sizeof(scanout), sizeof(desktop::virtiogpu::Header)) ||
+        (!blanked && !co_await showAll(pipeline_.front(), device_))) {
       context.fail(desktop::SystemCallError::kUnexpected);
       co_return;
     }
@@ -1826,7 +1878,10 @@ private:
 
   desktop::base::Executor &executor_;
   BoundDevice &device_;
-  Commands commands_;
+
+  // Where a flush builds its commands, and blanking its own one at a time. Both hold the display
+  // lock, so they never use these at once.
+  std::vector<Commands> pipeline_;
   std::vector<WatchContext> watchers_;
 
   struct GpuCaller {

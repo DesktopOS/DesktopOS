@@ -195,7 +195,7 @@ and combines window buffers, decorations and the cursor into it. The VirtioGpu
 driver exposes [Display](../drivers/display.capnp): mode information, a shared
 framebuffer pageset, damage flushes and a mode-generation watch.
 
-Pixel data stays in shared memory. `flush` sends the changed rectangle and is
+Pixel data stays in shared memory. `flush` sends the changed rectangles and is
 required to update scanout. VirtioGpu supports modern MMIO and PCI transports and
 uses scatter-allocated backing for its framebuffer, separate from its command pool.
 

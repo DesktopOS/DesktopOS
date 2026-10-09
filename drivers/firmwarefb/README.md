@@ -46,13 +46,13 @@ than associating individual firmware scanouts with PCI functions.
 The driver implements [Display](../display.capnp) without changes to scene drawing.
 Clients map a separate, packed XRGB8888 RAM pageset with ordinary write-back caching.
 The driver privately maps scanout memory with write combining. It copies only the
-clipped damage rectangle on `flush`, respecting firmware row padding and converting
+clipped damage rectangles on `flush`, respecting firmware row padding and converting
 RGBX, BGRX and supported contiguous bitmask formats of one to four bytes per pixel.
-Reserved channel bits are written as zero. Padding and pixels outside the rectangle
+Reserved channel bits are written as zero. Padding and pixels outside the rectangles
 are untouched.
 
-A store-completion barrier runs before the flush reply. Completion means the CPU
-copy is complete and the caller may reuse the source. It does not promise vblank,
+One store-completion barrier runs after every rectangle of a flush is copied, before
+the reply. Completion means the CPU copy is complete and the caller may reuse the source. It does not promise vblank,
 atomic presentation or freedom from tearing. The mode and buffer allocation stay
 fixed; `watch` answers an old generation immediately and otherwise remains pending.
 

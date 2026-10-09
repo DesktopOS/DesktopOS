@@ -139,8 +139,8 @@ struct CompositionPass {
   # Counts passes from 1, so a caller asks for those after the last it saw.
   sequence @0 :UInt64;
 
-  # Drawing the damage, and presenting it: every rectangle's Display.flush round trip in turn.
-  # Nothing is presented while the display is blanked.
+  # Drawing the damage, and presenting it: on the CPU, the pass's one Display.flush round trip
+  # with every rectangle. Nothing is presented while the display is blanked.
   compositeMicroseconds @1 :UInt32;
   presentMicroseconds @2 :UInt32;
 

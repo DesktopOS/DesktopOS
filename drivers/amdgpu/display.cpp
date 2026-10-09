@@ -450,7 +450,8 @@ base::rpc::Handled DisplayService::frame(FrameContext context) {
 }
 
 // Copies the clipped rectangle into the scanout. The top byte is written as zero, as FirmwareFb
-// writes it, so the pipe's alpha never depends on what a caller left there.
+// writes it, so the pipe's alpha never depends on what a caller left there. The caller completes
+// the writes, once for however many rectangles it copies.
 void DisplayService::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t height) {
   if ((x >= mode_.width) || (y >= mode_.height)) {
     return;
@@ -464,15 +465,21 @@ void DisplayService::copy(uint32_t x, uint32_t y, uint32_t width, uint32_t heigh
       to[column] = from[column] & 0xffffff;
     }
   }
-  completeWrites();
 }
 
 // The copy is made even while blanked: the pipe is not reading the scanout then, and unblanking
 // shows it as it is. A client's presented buffer gives way to the CPU surface at the next vertical
 // sync; the reply does not wait for it.
 base::rpc::Handled DisplayService::flush(FlushContext context) {
-  auto rectangle = context.params();
-  copy(rectangle.getX(), rectangle.getY(), rectangle.getWidth(), rectangle.getHeight());
+  auto rectangles = context.params().getRectangles();
+  if (rectangles.size() == 0) {
+    context.reply();
+    co_return;
+  }
+  for (auto rectangle : rectangles) {
+    copy(rectangle.getX(), rectangle.getY(), rectangle.getWidth(), rectangle.getHeight());
+  }
+  completeWrites();
   co_await presenter_.showSurface();
   showing_.flushed(context.replyTarget().server);
   context.reply();
@@ -522,6 +529,7 @@ base::rpc::Handled DisplayService::blank(BlankContext context) {
   // changed meanwhile stayed stale on the laptop until drawn over.
   if (!blanked) {
     copy(0, 0, mode_.width, mode_.height);
+    completeWrites();
   }
   co_await presenter_.blank(blanked);
   if (backlight_) {

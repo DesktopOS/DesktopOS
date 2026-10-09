@@ -260,7 +260,7 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     At bind the driver logs the pipe's registers as firmware left them. It answers once the flip is
     written; its completion is on timeline 3 and is reached when the flip interrupt says the
     blob is on the screen. One flip is in flight at a time, so a present made while another
-    is waiting waits for it. `Display.flush` copies the rectangle from the framebuffer
+    is waiting waits for it. `Display.flush` copies its rectangles from the framebuffer
     callers draw into to the surface the pipe scans out, and unblanking copies all of it,
     since a caller need not flush while the screen is dark. `Display.flush` flips back to
     the CPU surface, and a blob, or

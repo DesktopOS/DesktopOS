@@ -2,6 +2,16 @@
 
 using Rpc = import "/base/rpc/desktop.capnp";
 
+# A rectangle of the framebuffer, in pixels.
+#
+# Clipped to the mode rather than rejected, so a caller that rounded outward need not be exact.
+struct DisplayRectangle {
+  x @0 :UInt32;
+  y @1 :UInt32;
+  width @2 :UInt32;
+  height @3 :UInt32;
+}
+
 # The display device class.
 #
 # CPU presentation through a shared RAM pageset and damaged rectangles. Pixel data does not
@@ -29,14 +39,17 @@ interface Display {
   # breaking a mapping.
   frame @1 () -> (pages :UInt32 $Rpc.handle(pageset));
 
-  # Reports that a rectangle of the framebuffer changed and should be shown.
+  # Reports that rectangles of the framebuffer changed and should be shown.
   #
   # Required, not advisory: the mapping is the driver's memory, not the device's scanout, so an
-  # unflushed write is never seen. A rectangle rather than the whole picture, so scrolling one line
+  # unflushed write is never seen. Rectangles rather than the whole picture, so scrolling one line
   # costs one line.
   #
-  # Clipped to the mode rather than rejected, so a caller that rounded outward need not be exact.
-  flush @2 (x :UInt32, y :UInt32, width :UInt32, height :UInt32) -> ();
+  # A list, so a caller presents a frame's rectangles in one round trip, and the driver can show
+  # them as one update where its device allows: copied or transferred first, then shown. Answered
+  # once all of them are; a failure reports nothing about which reached the screen, so the caller
+  # treats every rectangle as not shown. An empty list shows nothing.
+  flush @2 (rectangles :List(DisplayRectangle)) -> ();
 
   # The next mode. Replies immediately when `since` differs from the current generation, otherwise
   # waits until it changes, so a caller passing back what it last saw cannot miss a change made
