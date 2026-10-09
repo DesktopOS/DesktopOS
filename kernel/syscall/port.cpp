@@ -22,6 +22,9 @@ SystemCallError portCreate(PortHandle *port) {
   }
 
   auto created = Port::create();
+  if (!chargeCreated(caller, *created, sizeof(Port) + Port::kMaxPackets * sizeof(PortPacket))) {
+    return SystemCallError::kNoMemory;
+  }
 
   // No unwinding needed if this throws: the local reference is the only one, so dropping it
   // destroys the port.

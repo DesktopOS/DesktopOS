@@ -161,6 +161,7 @@ base::Task readProcessesFrom(base::Executor &executor, rpc::Stats::Client &stats
           .pagesetPages = entry.getPagesetPages(),
           .pagesetCompressedPages = entry.getPagesetCompressedPages(),
           .ownedPages = entry.getOwnedPages(),
+          .kernelBytes = entry.getKernelBytes(),
       });
     }
 

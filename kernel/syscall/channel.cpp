@@ -28,6 +28,11 @@ SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle *channel1) 
   ChannelRef end1;
   Channel::create(end0, end1);
 
+  // Both ends and the state they share, charged once, to the first end.
+  if (!chargeCreated(caller, *end0, 2 * sizeof(Channel) + sizeof(ChannelCore))) {
+    return SystemCallError::kNoMemory;
+  }
+
   auto first = caller.handles().add(end0, ChannelRights::kAll);
 
   // Both handles or neither, as in processCreate: a caller given one end and an error could not
@@ -209,6 +214,15 @@ SystemCallError channelWrite(ChannelHandle channel, const void *buffer, size_t b
   }
 
   ChannelMessage message;
+
+  // Charged to the writer until the message is read, before anything is allocated for it. Refused
+  // rather than queued past the writer's limit: kNoMemory says the writer holds too much, where
+  // kNotReady would say the reader has fallen behind.
+  if (!message.charge.take(caller.addressSpace().account(),
+                           sizeof(ChannelMessage) + bufferSize +
+                               numHandles * sizeof(TransferredHandle))) {
+    return SystemCallError::kNoMemory;
+  }
 
   // Make room for the handles before queuing, since they are taken under the channel's lock, where
   // nothing may allocate.

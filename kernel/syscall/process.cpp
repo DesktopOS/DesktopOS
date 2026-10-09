@@ -90,6 +90,12 @@ SystemCallError processCreate(const char *name, size_t nameLength, Handle *handl
   // Length-delimited rather than NUL-terminated, so an embedded zero stays part of the name.
   auto created = Process::create(std::string(local, nameLength), creator.getId());
 
+  // The process, its address space and top-level table, charged to the creator: an empty process
+  // costs this whether or not it ever runs.
+  if (!chargeCreated(creator, *created, sizeof(Process) + sizeof(AddressSpace) + kPageSize)) {
+    return SystemCallError::kNoMemory;
+  }
+
   // The whole lower half above the guard. The kernel's own loader narrows this for the one process
   // it starts, since it places that image outside the arena; a user-mode loader places everything
   // as reservations, so the arena needs no adjustment.
@@ -239,23 +245,31 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
       .tablePages = targetSpace.tablePages(),
       .compressedPages = targetSpace.compressedPages(),
       .ownedPages = targetSpace.ownedPages(),
+      .pageLimit = targetSpace.pageLimit(),
   };
 
   if (auto *account = targetSpace.account()) {
     answer.pagesetPages = account->pagesetPages();
     answer.pagesetCompressedPages = account->pagesetCompressedPages();
+    answer.kernelBytes = account->kernelBytes();
+    answer.kernelLimit = account->kernelLimit();
   }
 
   space.copyIn(info, &answer, sizeof(answer));
   return SystemCallError::kSuccess;
 }
 
-SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint64_t *previous) {
+SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit, uint64_t value,
+                                uint64_t *previous) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
   if (!isWritable(space, previous)) {
     return SystemCallError::kFault;
+  }
+
+  if ((limit != ProcessLimit::kPages) && (limit != ProcessLimit::kKernelBytes)) {
+    return SystemCallError::kInvalid;
   }
 
   ProcessRights rights;
@@ -264,15 +278,32 @@ SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages, uint6
     return SystemCallError::kBadFile;
   }
 
-  // This can cause the process to be ended, so it requires the right to terminate rather than the
-  // right to observe.
+  // A limit can end the process or fail its calls, so this requires the right to terminate rather
+  // than the right to observe.
   if (!hasRights(rights, ProcessRights::kTerminate)) {
     return SystemCallError::kAccessDenied;
   }
 
+  auto account = target->account();
+  if (!account) {
+    return SystemCallError::kPeerClosed;
+  }
+
   auto &targetSpace = target->addressSpace();
-  auto was = targetSpace.pageLimit();
-  targetSpace.setPageLimit(pages);
+  auto was = (limit == ProcessLimit::kPages) ? targetSpace.pageLimit() : account->kernelLimit();
+
+  // Zero is no limit, so it is the highest of all. Every process holds a handle to itself with
+  // every right, so without this rule a program could lift whatever limit it was given.
+  auto raises = was && (!value || (value > was));
+  if (raises && (target.get() == &caller)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  if (limit == ProcessLimit::kPages) {
+    targetSpace.setPageLimit(value);
+  } else {
+    account->setKernelLimit(value);
+  }
 
   space.copyIn(previous, &was, sizeof(was));
   return SystemCallError::kSuccess;

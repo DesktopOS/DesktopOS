@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <algorithm>
 #include <kernel/account.h>
 #include <kernel/pageset.h>
 
@@ -23,7 +24,89 @@ namespace {
 std::atomic<uint64_t> UnattributedPages;
 } // namespace
 
-MemoryAccountRef MemoryAccount::create() { return MemoryAccountRef(new MemoryAccount()); }
+MemoryAccountRef MemoryAccount::create() {
+  MemoryAccountRef account(new MemoryAccount());
+  account->kernelLimit_.store(defaultKernelLimit(), std::memory_order_relaxed);
+  return account;
+}
+
+uint64_t defaultKernelLimit() {
+  constexpr uint64_t kFloor = uint64_t{16} << 20;
+  return std::max(kFloor, totalPageCount() * kPageSize / 16);
+}
+
+bool MemoryAccount::chargeKernel(uint64_t bytes) {
+  auto limit = kernelLimit();
+  auto held = kernelBytes_.load(std::memory_order_relaxed);
+  do {
+    if (limit && ((held + bytes) > limit)) {
+      return false;
+    }
+  } while (!kernelBytes_.compare_exchange_weak(held, held + bytes, std::memory_order_relaxed));
+
+  return true;
+}
+
+void MemoryAccount::countKernel(MemoryAccount *account, int64_t bytes) {
+  if (account) {
+    account->kernelBytes_.fetch_add(static_cast<uint64_t>(bytes), std::memory_order_relaxed);
+  }
+}
+
+KernelCharge::KernelCharge(KernelCharge &&other) noexcept
+    : account_(std::move(other.account_)), bytes_(other.bytes_) {
+  other.bytes_ = 0;
+}
+
+KernelCharge &KernelCharge::operator=(KernelCharge &&other) noexcept {
+  if (this != &other) {
+    release();
+    account_ = std::move(other.account_);
+    bytes_ = other.bytes_;
+    other.bytes_ = 0;
+  }
+
+  return *this;
+}
+
+bool KernelCharge::take(MemoryAccount *account, uint64_t bytes) {
+  if (!account) {
+    return true;
+  }
+
+  if (!account->chargeKernel(bytes)) {
+    return false;
+  }
+
+  account_ = account;
+  bytes_ += bytes;
+  return true;
+}
+
+void KernelCharge::moveTo(MemoryAccount *to) {
+  MemoryAccount::countKernel(account_.get(), -static_cast<int64_t>(bytes_));
+  if (!to) {
+    account_ = nullptr;
+    bytes_ = 0;
+    return;
+  }
+
+  MemoryAccount::countKernel(to, static_cast<int64_t>(bytes_));
+  account_ = to;
+}
+
+void KernelCharge::grow(uint64_t bytes) {
+  if (account_) {
+    MemoryAccount::countKernel(account_.get(), static_cast<int64_t>(bytes));
+    bytes_ += bytes;
+  }
+}
+
+void KernelCharge::release() {
+  MemoryAccount::countKernel(account_.get(), -static_cast<int64_t>(bytes_));
+  account_ = nullptr;
+  bytes_ = 0;
+}
 
 void intrusive_ptr_add_ref(MemoryAccount *account) {
   account->references_.fetch_add(1, std::memory_order_relaxed);

@@ -86,14 +86,14 @@ public:
   // rearmed. No lock may be held, since this takes the sources' locks.
   void rearm(Delivery *deliveries, size_t number);
 
-private:
   // How many packets senders may leave queued. The ring is allocated at creation, so this is memory
-  // every port costs rather than a limit it grows to.
+  // every port costs rather than a limit it grows to, and what portCreate charges for.
   //
   // Binding packets are not in the ring (each lives in its binding), so this only limits one
   // process flooding another.
   static constexpr size_t kMaxPackets = 64;
 
+private:
   explicit Port(std::vector<PortPacket> packets);
 
   // Wakes one waiter for a newly available packet. The lock must not be held.

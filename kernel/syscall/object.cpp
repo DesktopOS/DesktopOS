@@ -64,6 +64,11 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, u
   // report.
   ObserverRef observer(new Observer(source, target, key, signals, options));
 
+  // Charged to the process making the binding, which otherwise could make them without bound.
+  if (!observer->kernelCharge().take(caller.addressSpace().account(), sizeof(Observer))) {
+    return SystemCallError::kNoMemory;
+  }
+
   // Registered with the source before the handle, so a binding is never on a handle without being
   // on its source. The opposite order would leave a window where closing the handle found nothing
   // to cancel and the source kept the binding.

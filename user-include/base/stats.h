@@ -92,6 +92,7 @@ struct Process {
 
   // What a page limit counts; see ProcessMemoryInfo in <base/system/process.h>.
   uint64_t ownedPages = 0;
+  uint64_t kernelBytes = 0;
 };
 
 // One mount, as the namespace made it.

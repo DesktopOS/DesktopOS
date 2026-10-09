@@ -13,6 +13,7 @@
 #include <boost/intrusive/list.hpp>
 #include <boost/intrusive/slist.hpp>
 #include <boost/intrusive_ptr.hpp>
+#include <kernel/account.h>
 #include <kernel/spinlock.h>
 
 namespace desktop::kernel {
@@ -68,6 +69,10 @@ public:
 
   void reference();
   void close();
+
+  // The kernel memory this binding holds, charged to the process that made it. Set before the
+  // binding is registered anywhere.
+  KernelCharge &kernelCharge() { return charge_; }
 
   // Claims the right to deliver, or fails if a packet is already on its way. The exchange makes a
   // second signal while a packet is queued a no-op, rather than linking one hook into two lists.
@@ -155,6 +160,7 @@ private:
   mutable Spinlock sourceLock_;
 
   std::atomic<int> refCount_;
+  KernelCharge charge_;
   std::atomic<bool> queued_;
 };
 

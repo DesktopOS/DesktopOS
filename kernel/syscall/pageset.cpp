@@ -21,7 +21,15 @@ bool validOptions(uint32_t options) { return !(options & ~kPagesetRevocable); }
 
 // Applies the options to a pageset no handle refers to yet, charges its memory to the creator, and
 // installs the creator's handle, whose rights follow from the options.
+//
+// Throws OutOfMemoryException, which the caller sees as kNoMemory, if the object and its page
+// table would pass the creator's kernel memory limit: a large pageset costs its table before any
+// page is touched.
 PagesetHandle install(Process &caller, const PagesetRef &created, uint32_t options) {
+  if (!chargeCreated(caller, *created, sizeof(Pageset) + created->tableBytes())) {
+    throw OutOfMemoryException();
+  }
+
   if (options & kPagesetRevocable) {
     created->makeRevocable();
   }

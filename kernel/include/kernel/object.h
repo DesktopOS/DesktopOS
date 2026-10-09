@@ -13,6 +13,7 @@
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
 #include <desktop/types.h>
+#include <kernel/account.h>
 #include <kernel/observer.h>
 #include <kernel/spinlock.h>
 #include <memory>
@@ -145,6 +146,12 @@ public:
   // The signals now. Stale as soon as it returns, as any read of shared state is.
   uint32_t signals();
 
+  // The kernel memory this object holds, charged to the process whose system call created it; empty
+  // for objects the kernel makes for itself. Set by the creating call before any handle names the
+  // object, so it needs no lock then; a pageset's moves with its pages, under ChargeLock. See
+  // "Kernel memory charges" in kernel/memory/memory.md.
+  KernelCharge &kernelCharge() { return charge_; }
+
   friend class Thread;
 
 protected:
@@ -254,6 +261,8 @@ private:
   //
   // The object lock must already be held.
   void wake(int count);
+
+  KernelCharge charge_;
 
   // id()'s first call on an object that took no ID at creation. Two racing callers both draw a
   // number, and the one that loses the exchange returns the winner's, so every caller agrees.

@@ -246,6 +246,7 @@ public:
       listed[index].setPagesetPages(entry.pagesetPages);
       listed[index].setPagesetCompressedPages(entry.pagesetCompressedPages);
       listed[index].setOwnedPages(entry.ownedPages);
+      listed[index].setKernelBytes(entry.kernelBytes);
     }
 
     // One past the last identity reported, since zero is a real identity (the kernel), so a cursor

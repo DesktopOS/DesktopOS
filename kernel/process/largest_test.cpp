@@ -65,10 +65,18 @@ void processLargestSelfTest() {
     panic("Victim selection ignored the pagesets charged to a process");
   }
 
+  smallSpace.account()->pagesetPages_ = 0;
+
+  // So does the kernel memory held on its behalf, which ending it also returns.
+  smallSpace.account()->kernelBytes_ = (kLarge - kSmall + 1) * kPageSize;
+  if (Process::largest().get() != small.get()) {
+    panic("Victim selection ignored the kernel memory charged to a process");
+  }
+
   // Reset before the processes are dropped, so nothing reads counters that never described memory,
   // and a real kill in this window does not rank these.
   smallSpace.private_ = 0;
-  smallSpace.account()->pagesetPages_ = 0;
+  smallSpace.account()->kernelBytes_ = 0;
   largeSpace.private_ = 0;
 
   DbgPrintf("Victim selection ranks by what ending a process returns and passes over one exiting");

@@ -20058,8 +20058,8 @@ static int exhaustMemoryChild(bool pagesets) {
   constexpr uint64_t kLimitPages = 8192;
 
   uint64_t previous = 0;
-  if (auto bounded =
-          desktop::base::processSetPageLimit(desktop::kCurrentProcess, kLimitPages, &previous);
+  if (auto bounded = desktop::base::processSetLimit(
+          desktop::kCurrentProcess, desktop::ProcessLimit::kPages, kLimitPages, &previous);
       bounded != desktop::SystemCallError::kSuccess) {
     return 4;
   }
@@ -20117,6 +20117,84 @@ static int exhaustMemoryChild(bool pagesets) {
       bytes[page * kPageSize] = 1;
     }
   }
+}
+
+// A program over its kernel memory limit, which it lowers itself: its calls that would hold more
+// are refused, and it can lower but not raise the limit. Returns zero if every check held, and the
+// number of the first that did not otherwise.
+static int kernelLimitChild() {
+  desktop::ProcessMemoryInfo info = {};
+  if (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &info) !=
+      desktop::SystemCallError::kSuccess) {
+    return 2;
+  }
+
+  // Every process starts with a limit.
+  if (!info.kernelLimit || (info.kernelBytes > info.kernelLimit)) {
+    return 3;
+  }
+
+  // Room for a few full-sized messages beyond what it holds now. Its other threads may take some of
+  // it, which only makes the first refusal come sooner.
+  constexpr uint64_t kRoom = 256 * 1024;
+  uint64_t previous = 0;
+  if (desktop::base::processSetLimit(desktop::kCurrentProcess, desktop::ProcessLimit::kKernelBytes,
+                                     info.kernelBytes + kRoom,
+                                     &previous) != desktop::SystemCallError::kSuccess) {
+    return 4;
+  }
+
+  // Only another process may raise it again, or lift it.
+  uint64_t ignored = 0;
+  if ((desktop::base::processSetLimit(desktop::kCurrentProcess, desktop::ProcessLimit::kKernelBytes,
+                                      previous,
+                                      &ignored) != desktop::SystemCallError::kAccessDenied) ||
+      (desktop::base::processSetLimit(desktop::kCurrentProcess, desktop::ProcessLimit::kKernelBytes,
+                                      0, &ignored) != desktop::SystemCallError::kAccessDenied)) {
+    return 5;
+  }
+
+  desktop::ChannelHandle writer;
+  desktop::ChannelHandle reader;
+  if (desktop::base::channelCreate(&writer, &reader) != desktop::SystemCallError::kSuccess) {
+    return 6;
+  }
+
+  // Messages nobody reads are the writer's to pay for, until the limit refuses the next. The
+  // channel itself would hold a megabyte, so kNoMemory is the limit and not a full queue.
+  static char buffer[65536];
+  auto status = desktop::SystemCallError::kSuccess;
+  int written = 0;
+  while ((written < 64) &&
+         ((status = desktop::base::channelWrite(writer, buffer, sizeof(buffer), nullptr, 0)) ==
+          desktop::SystemCallError::kSuccess)) {
+    ++written;
+  }
+
+  if (status != desktop::SystemCallError::kNoMemory) {
+    return 7;
+  }
+
+  // Reading a message gives its charge back, so the next write fits again.
+  size_t size = sizeof(buffer);
+  size_t handles = 0;
+  if ((written < 1) ||
+      (desktop::base::channelRead(reader, buffer, &size, nullptr, &handles) !=
+       desktop::SystemCallError::kSuccess) ||
+      (desktop::base::channelWrite(writer, buffer, sizeof(buffer), nullptr, 0) !=
+       desktop::SystemCallError::kSuccess)) {
+    return 8;
+  }
+
+  // A pageset's page table is kernel memory from the moment it is created, before any page exists:
+  // a gigabyte's is two megabytes.
+  desktop::PagesetHandle large;
+  if (desktop::base::pagesetCreate(size_t{1} << 30, 0, &large) !=
+      desktop::SystemCallError::kNoMemory) {
+    return 9;
+  }
+
+  return 0;
 }
 
 // What happens when a process asks for more than it may have.
@@ -20200,6 +20278,67 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
   }
 
   executor.stop();
+}
+
+// Runs kernelLimitChild, which reports through its exit code.
+static desktop::base::Task kernelLimitClient(desktop::base::Executor &executor,
+                                             desktop::rpc::Loader::Client &loader, int &failures) {
+  auto request = loader.launchRequest();
+  request.setName("TestSuite");
+  auto arguments = request.initArguments(2);
+  arguments.set(0, "TestSuite");
+  arguments.set(1, "--kernel-limit");
+
+  auto response = co_await request.send();
+  if (!response.ok()) {
+    desktop::base::logError("Launching the kernel-limited child failed with %ld.",
+                            static_cast<long>(response.status()));
+    ++failures;
+    executor.stop();
+    co_return;
+  }
+
+  auto started = response.handles.process.release();
+  if (auto status = co_await desktop::base::Awaitable(executor, started);
+      status != desktop::SystemCallError::kSuccess) {
+    ++failures;
+  }
+
+  long code = -1;
+  desktop::base::processGetExitCode(started, &code);
+  if (code) {
+    desktop::base::logError("The kernel-limited child failed check %ld.", code);
+    ++failures;
+  }
+
+  desktop::base::handleClose(started);
+  executor.stop();
+}
+
+// Kernel memory charges and their limit, in a child, since a process cannot raise its own limit
+// back once lowered. See kernelLimitChild and "Kernel memory charges" in kernel/memory/memory.md.
+static int limitsKernelMemory() {
+  desktop::base::Channel channel;
+  if (auto status = openService("loader", channel); status != desktop::SystemCallError::kSuccess) {
+    debugf("Opening \"loader\" failed with %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::Loader::kInterfaceId);
+  desktop::rpc::Loader::Client loader(transport);
+
+  transport.start();
+  executor.spawn(kernelLimitClient(executor, loader, failures));
+  executor.run();
+  transport.close();
+  return failures;
 }
 
 static int endsAProcessOverItsLimit() {
@@ -21687,6 +21826,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--exhaust-pageset")) {
     return exhaustMemoryChild(true);
   }
+  if ((argc == 2) && !strcmp(argv[1], "--kernel-limit")) {
+    return kernelLimitChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--hung-up-streams")) {
     return hungUpStreamsChild();
   }
@@ -22352,6 +22494,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("chargesPagesetsToAnotherProcess", chargesPagesetsToAnotherProcess)) {
+    return result;
+  }
+
+  if (auto result = runTest("limitsKernelMemory", limitsKernelMemory)) {
     return result;
   }
 

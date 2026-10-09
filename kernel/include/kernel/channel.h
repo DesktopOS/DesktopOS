@@ -33,6 +33,10 @@ struct ChannelMessage {
   std::unique_ptr<uint8_t[]> data;
   size_t size = 0;
   std::vector<TransferredHandle> handles;
+
+  // The kernel memory the message holds, charged to the process that wrote it until it is read or
+  // destroyed: a reader that never reads is the writer's cost, bounded by the writer's limit.
+  KernelCharge charge;
 };
 
 // State shared by a channel's two ends. The ends are separate objects so each can be named and

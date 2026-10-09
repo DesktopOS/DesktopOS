@@ -122,6 +122,9 @@ struct ProcessInfo {
   # What a page limit counts, and what the out-of-memory killer ranks by; see ProcessMemoryInfo.
   ownedPages @14 :UInt64;
 
+  # Kernel memory held on its behalf, in bytes; see ProcessMemoryInfo.kernelBytes.
+  kernelBytes @15 :UInt64;
+
   enum Lifecycle {
     running @0;
     exiting @1;

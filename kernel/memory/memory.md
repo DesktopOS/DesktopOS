@@ -31,7 +31,8 @@ the region lock because it can acquire locks in other address spaces.
 
 `Process::largest()` selects a running user process by what ending it would free: its
 private, page-table and [charged pageset](#pageset-charges) pages, plus the storage
-its compressed pages occupy (its own and its pagesets'). The faulting thread waits for victim
+its compressed pages occupy (its own and its pagesets') and its
+[kernel memory charge](#kernel-memory-charges). The faulting thread waits for victim
 teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. There is no importance-based victim
 policy. The ranking is tested by
@@ -61,8 +62,11 @@ current usage frees nothing; the process is ended at its next fault. Ending the
 process rather than refusing the allocation means the limit does not depend on the
 program handling allocation failure.
 
-`processSetPageLimit` is the system call, requiring `ProcessRights::kTerminate`,
-since it can end the process. The test suite's `endsAProcessOverItsLimit` uses it:
+`processSetLimit` with `ProcessLimit::kPages` is the system call, requiring
+`ProcessRights::kTerminate`, since it can end the process. A process may lower its own
+limits but not raise or remove them; only another process holding `kTerminate` can.
+Every process holds a handle to itself with every right, so without that rule a limit
+would only be advice. The test suite's `endsAProcessOverItsLimit` uses it:
 the child limits itself and exceeds the limit, exercising the same teardown as an
 out-of-memory kill without exhausting the machine's memory. It runs the child twice,
 once growing private memory and once growing a pageset it created.
@@ -124,6 +128,55 @@ adoption; `chargesPagesetsToTheirCreator` in the suite covers a process's own fi
 `chargesPagesetsToAnotherProcess` covers `pagesetCharge` and the charge returning to the
 oldest surviving mapper.
 
+## Kernel memory charges
+
+Kernel memory a process causes is charged to its `MemoryAccount` as a byte count,
+`kernelBytes`, held in a `KernelCharge` ([account.h](../include/kernel/account.h)) inside
+whatever it pays for and released with it:
+
+| Charged | To | For |
+|---|---|---|
+| A queued channel message | The writer, until it is read or destroyed | The record, its payload and its handles |
+| A binding (`objectWaitAsync`) | The process making it | The `Observer` |
+| A pageset | Its payer, moving with its pages | The object and its page table, eight bytes per page of its size |
+| A pager's pageset | The pager | The object and its page table; its pages are the file cache |
+| A thread | The process it runs in | The object and its kernel stack |
+| A reservation | The address space reserved in | The `Vmar` |
+| A channel, event pair, timer or port | The creator | The objects, and a port's packet ring |
+| An empty process (`processCreate`) | The creator | The process, its address space and top-level table |
+
+The sizes are estimates: the object and what it allocates up front, not a count of
+heap bytes. Page tables are counted as table pages, not here. A pageset's growth
+(`pagesetResize`, or a file growing) is charged without checking the limit, since a
+pager cannot refuse a write for it. What a process created stays charged to it while
+others hold it; after it exits the account is closed and the charge counts against
+nothing.
+
+Each account starts with a kernel limit of a sixteenth of the machine's memory, and
+no less than 16 MB (`defaultKernelLimit`). A call that would pass it fails with
+`kNoMemory` and creates, queues or binds nothing. A system call can report failure,
+unlike a page fault, so the kernel limit refuses rather than ends the process. A
+channel write over the writer's limit is `kNoMemory`, distinct from `kNotReady`, which
+says the reader has fallen behind. `processSetLimit` with `ProcessLimit::kKernelBytes`
+changes the limit under the same rules as the page limit. The limit holds exactly
+against concurrent charges (a compare-and-swap), except for growth and moves, which
+are not checked.
+
+This bounds what one process can make the kernel hold through the paths above. The
+handle table (at most 65,536 entries) is not charged, and neither are objects a
+process receives: their creators pay. `limitsKernelMemory` in the suite has a child
+lower its limit and checks that unread messages are refused at it, that reading one
+lets the next write through, that a pageset whose table alone passes the limit is
+refused, and that the child cannot raise the limit again.
+
+At the end of an aarch64 test suite run (`tools/run.py test aarch64 --headless`, 1 GB
+guest, so a 64 MB default limit; 2026-10-09) the largest charges were the TestSuite
+itself at 2.9 MB and DesktopFs at 0.5 MB, with every other process under 0.25 MB. The
+RPC benchmark's 64-byte round trip went from a median of 210 to 214 us, within the
+spread of one run's batches (200-227 and 201-216 us). Its 16 KB round trip went from
+299 to 309 us, and those batches did not overlap (297-304 and 304-314 us), so a cost
+of about 3% is possible there. One run of each, in the same configuration.
+
 ## Simulating a shortage
 
 Shortage decisions read one number: free pages for the sweep, and free pages plus
@@ -173,6 +226,7 @@ crossed.
 | Compressed pages/bytes | Logical pages held compressed and their charged store occupancy |
 | Pageset pages | Resident and compressed pages of the pagesets charged to a process's account |
 | Owned pages | Private, compressed, table and pageset pages: what a page limit counts |
+| Kernel bytes | An estimate of the kernel memory held on a process's behalf; see above |
 | Kernel pages | Pages committed for kernel allocations |
 | Cached pages | Resident pager-backed pages, including dirty pages |
 | Store pages | Physical pages allocated to compressed storage |

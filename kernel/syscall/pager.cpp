@@ -65,6 +65,12 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
 
   auto created = Pageset::createPaged(owner->state(), key, size);
 
+  // The pages are the file cache and charged to nobody, but the table describing them is the
+  // pager's kernel memory.
+  if (!chargeCreated(caller, *created, sizeof(Pageset) + created->tableBytes())) {
+    return SystemCallError::kNoMemory;
+  }
+
   // Every right but kRevoke, since the pager owns what it created. Readers get a duplicate the
   // pager narrows; a file system serving a read-only volume leaves out kWrite (see
   // services/files.md). Never revocable: a pager already decides what every access sees, and can

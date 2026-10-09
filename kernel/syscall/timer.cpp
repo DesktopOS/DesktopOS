@@ -23,6 +23,9 @@ SystemCallError timerCreate(TimerHandle *timer) {
   }
 
   auto created = Timer::create();
+  if (!chargeCreated(caller, *created, sizeof(Timer))) {
+    return SystemCallError::kNoMemory;
+  }
 
   // No unwinding needed if this throws: the local reference is the only one, so dropping it
   // destroys the timer.

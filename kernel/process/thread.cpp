@@ -956,4 +956,6 @@ void Thread::terminateSelf() {
   // how the trap return and exception handlers get here. This thread is never selected again.
   idleForever();
 }
+size_t Thread::kernelStackBytes() { return size_t{kMKernelStackPages} * kPageSize; }
+
 } // namespace desktop::kernel

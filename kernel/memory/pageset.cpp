@@ -1076,6 +1076,10 @@ MemoryAccountRef Pageset::moveChargeLocked(MemoryAccount *to) {
     payer_ = to;
   }
 
+  // The object and its table move with the pages, so a process paying for a pageset also pays for
+  // what describes it. An unattributed pageset's are charged to nobody.
+  kernelCharge().moveTo(to);
+
   // Not on a list if unattributed, or if a closing account has already taken it off.
   if (ChargeHook::is_linked()) {
     previous->pagesets_.erase(previous->pagesets_.iterator_to(*this));
@@ -1459,21 +1463,30 @@ void Pageset::resize(size_t size) {
   std::vector<physaddr_t> grown(rounded / kPageSize,
                                 (source_ == Source::kPager) ? kAllocated : kUnallocated);
 
-  Spinlock::Region lock(pagesLock_);
-  if (detached_) {
-    throw InvalidOperationException();
+  size_t added = 0;
+  {
+    Spinlock::Region lock(pagesLock_);
+    if (detached_) {
+      throw InvalidOperationException();
+    }
+
+    if (rounded < size_) {
+      throw InvalidParameterException();
+    }
+
+    for (size_t i = 0; i < slots_.size(); ++i) {
+      grown[i] = slots_[i];
+    }
+
+    added = (grown.size() - slots_.size()) * sizeof(physaddr_t);
+    slots_ = std::move(grown);
+    size_ = rounded;
   }
 
-  if (rounded < size_) {
-    throw InvalidParameterException();
-  }
-
-  for (size_t i = 0; i < slots_.size(); ++i) {
-    grown[i] = slots_[i];
-  }
-
-  slots_ = std::move(grown);
-  size_ = rounded;
+  // The larger table is charged to whoever pays for the pageset, without checking the limit: a
+  // file that grew is not refused for it. Outside the page lock, which is inside ChargeLock.
+  Spinlock::Region lock(ChargeLock);
+  kernelCharge().grow(added);
 }
 
 PagerRequestRef Pageset::settle(size_t index, physaddr_t slot, PagerCommand command) {

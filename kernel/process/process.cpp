@@ -99,7 +99,7 @@ ProcessRef Process::largest() {
 
     // What ending it would free: the frames it owns (its own, its page tables', and those of the
     // pagesets charged to it), plus the bytes its compressed pages occupy (not what they would
-    // occupy uncompressed).
+    // occupy uncompressed) and the kernel memory charged to it.
     //
     // Compressed pages matter both ways. Ignoring them would let compression hide a process from
     // the killer. Counting each as a whole frame goes wrong the other way: a process whose memory
@@ -109,12 +109,12 @@ ProcessRef Process::largest() {
     // A pageset someone else also maps is not freed by ending this process; its charge moves to
     // that mapper, which a later kill then finds.
     auto held = space->privatePages() + space->tablePages();
-    auto compressedBytes = space->compressedBytes();
+    auto bytes = space->compressedBytes();
     if (auto *account = space->account()) {
       held += account->pagesetPages();
-      compressedBytes += account->pagesetCompressedBytes();
+      bytes += account->pagesetCompressedBytes() + account->kernelBytes();
     }
-    held += compressedBytes / kPageSize;
+    held += bytes / kPageSize;
     if (held > most) {
       most = held;
       victim = &process;
@@ -155,6 +155,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
     if (auto *account = space->account()) {
       into.pagesetPages = account->pagesetPages();
       into.pagesetCompressedPages = account->pagesetCompressedPages();
+      into.kernelBytes = account->kernelBytes();
     }
   }
 

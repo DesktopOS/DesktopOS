@@ -40,8 +40,34 @@ struct ProcessMemoryInfo {
   uint64_t pagesetPages;
   uint64_t pagesetCompressedPages;
 
-  // What processSetPageLimit limits: private, compressed and table pages plus the two above.
+  // What a ProcessLimit::kPages limit counts: private, compressed and table pages plus the two
+  // above.
   uint64_t ownedPages;
+
+  // Kernel memory held on the process's behalf, in bytes: messages it wrote that are still queued,
+  // its bindings, and the objects it created (with what they allocate up front, such as a thread's
+  // kernel stack or a pageset's page table). An estimate rather than an exact heap count. See
+  // "Kernel memory charges" in kernel/memory/memory.md.
+  uint64_t kernelBytes;
+
+  // The two limits processSetLimit sets, zero for none.
+  uint64_t pageLimit;
+  uint64_t kernelLimit;
+};
+
+// What processSetLimit bounds.
+enum class ProcessLimit : uint32_t {
+  // ProcessMemoryInfo::ownedPages, in pages. No limit by default. A process reaching it is ended at
+  // its next page fault rather than having an allocation refused, so enforcement does not depend on
+  // the program handling allocation failure. Nothing is reclaimed to bring a process under it, and
+  // a limit below current usage frees nothing; the process is ended at its next fault.
+  kPages,
+
+  // ProcessMemoryInfo::kernelBytes, in bytes. Every process starts with one: a sixteenth of the
+  // machine's memory, and no less than 16 MB. A call that would pass it fails with kNoMemory
+  // instead of creating, queuing or binding anything, since a system call can report failure
+  // where a page fault cannot. Memory already held is kept.
+  kKernelBytes,
 };
 
 // Lifecycle stage, as recorded by Process::State.
@@ -123,6 +149,7 @@ struct ProcessListEntry {
   uint64_t pagesetPages;
   uint64_t pagesetCompressedPages;
   uint64_t ownedPages;
+  uint64_t kernelBytes;
 
   // Microseconds this process's threads have run, including exited threads. Includes interrupt and
   // DPC work that ran while one of them held the processor, since that is charged where it runs.
@@ -197,21 +224,15 @@ SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitC
 SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
                                              desktop::ProcessMemoryInfo *info);
 
-// Limits the memory a process may own, returning the previous limit through `previous`. Zero means
-// no limit, which is the default.
+// Sets one of a process's memory limits (see ProcessLimit for what each counts and how it is
+// enforced), returning the previous one through `previous`. Zero means no limit.
 //
-// Counted as ProcessMemoryInfo::ownedPages, so neither compression nor keeping memory in a pageset
-// gets a process under its limit. A process reaching the limit is ended at its next page
-// fault rather than having an allocation refused, so enforcement does not depend on the program
-// handling allocation failure.
-//
-// Nothing is reclaimed to bring a process under the limit, and a limit below current usage frees
-// nothing; the process is ended at its next fault.
-//
-// Requires kTerminate, since this can end the process. A process's reserved self-handle has every
-// right, so a program can limit itself.
-SystemCall SystemCallError processSetPageLimit(ProcessHandle process, uint64_t pages,
-                                               uint64_t *previous);
+// Requires kTerminate, since a limit can end the process or fail its calls. A process may lower its
+// own limits but not raise them, so a limit is more than advice to the program it bounds: raising
+// one, including removing it, is kAccessDenied unless the caller is another process. kInvalid for
+// an unknown limit.
+SystemCall SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit,
+                                           uint64_t value, uint64_t *previous);
 
 // Lists processes in ascending identity order, including kernel identity zero. Unprivileged;
 // returned identities do not grant handles or control over processes.

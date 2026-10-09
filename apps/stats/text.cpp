@@ -224,6 +224,7 @@ constexpr NamedProcess kProcessNames[] = {
     {"pagesets.compressed",
      [](const Process &of, uint64_t page) { return decimal(of.pagesetCompressedPages * page); }},
     {"owned", [](const Process &of, uint64_t page) { return decimal(of.ownedPages * page); }},
+    {"kernel", [](const Process &of, uint64_t) { return decimal(of.kernelBytes); }},
 };
 
 struct NamedInterface {

@@ -47,6 +47,11 @@ SystemCallError eventCreate(EventHandle *end0, EventHandle *end1) {
   EventRef second;
   Event::create(first, second);
 
+  // Both ends, charged to the first.
+  if (!chargeCreated(caller, *first, 2 * sizeof(Event))) {
+    return SystemCallError::kNoMemory;
+  }
+
   auto value0 = caller.handles().add(first, EventRights::kAll);
 
   // Both handles or neither, as in channelCreate.

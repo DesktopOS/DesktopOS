@@ -86,6 +86,13 @@ SystemCallError threadCreate(ProcessHandle process, void *entryPoint, void *stac
   // Thread::create rejects an entry point or stack outside user space, and the system process, with
   // InvalidParameterException, which the dispatcher reports as kInvalid.
   auto thread = Thread::create(target, entryPoint, stackTop, argument);
+
+  // Charged to the process it runs in, which is not the caller's when a loader starts another
+  // process. That process has exited if it has no account; the thread will not run either way.
+  if (!thread->kernelCharge().take(target->account().get(),
+                                   sizeof(Thread) + Thread::kernelStackBytes())) {
+    return SystemCallError::kNoMemory;
+  }
   auto value = ThreadHandle(creator.handles().add(thread, ThreadRights::kAll));
   space.copyIn(handle, &value, sizeof(value));
   return SystemCallError::kSuccess;

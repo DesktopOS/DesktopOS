@@ -87,6 +87,12 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
     return SystemCallError::kNoMemory;
   }
 
+  // Charged to the address space reserved in. Page tables it comes to need are counted as that
+  // address space's table pages instead.
+  if (!reservation->kernelCharge().take(target->account(), sizeof(Vmar))) {
+    return SystemCallError::kNoMemory;
+  }
+
   // The reservation handle carries at most the address space handle's rights, so a restricted
   // address space handle restricts everything built under it: without kExecute, no reservation made
   // through it and no mapping in one can ever be executable.

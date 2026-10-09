@@ -242,6 +242,10 @@ public:
   // Size in bytes, rounded up to whole pages.
   uint64_t getSize() const { return size_; }
 
+  // Kernel memory its page table occupies: one slot per page of its size, whether or not the page
+  // exists. Zero for a fixed pageset, which has none.
+  size_t tableBytes() const { return slots_.size() * sizeof(physaddr_t); }
+
   // Whether the kernel's direct map also covers these pages. If so, mappings must use write-back
   // (the direct map's attribute), since the kernel reads user memory through the direct map and two
   // mappings of one page with different cache types is architecturally undefined on both ports.

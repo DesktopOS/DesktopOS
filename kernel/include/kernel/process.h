@@ -327,6 +327,9 @@ public:
   // argument.
   static ThreadRef create(ThreadFunction address, void *context = nullptr);
 
+  // The kernel stack every thread has, committed at creation, which threadCreate charges for.
+  static size_t kernelStackBytes();
+
   // Creates a thread of `process` that starts in ring three at `entryPoint`, with `stackTop` as its
   // stack pointer and `argument` in the first argument register.
   //
