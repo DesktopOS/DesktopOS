@@ -7,6 +7,7 @@
  **********************************************************/
 #include "process_int.h"
 #include <arch/context.h>
+#include <base/system/system.h>
 #include <cstdio>
 #include <kernel/trace.h>
 

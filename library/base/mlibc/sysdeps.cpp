@@ -832,7 +832,7 @@ int Sysdeps<TcbSet>::operator()(void *pointer) {
   // the architecture (the same address for TLS variant II; sizeof(Tcb) past it minus the reserved
   // header for variant I), decided in arch/<cpu_family>/tcb.h.
   auto result =
-      desktop::base::setThreadPointer(desktop::base::threadPointerFor(static_cast<Tcb *>(pointer)));
+      desktop::base::threadSetPointer(desktop::base::threadPointerFor(static_cast<Tcb *>(pointer)));
 
   if (failed(result)) {
     return errorOf(result);
@@ -910,9 +910,8 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
   // Shared mappings get what was requested. A writable shared mapping writes the file directly,
   // since the pages are the cache; the file system is consulted at the first store to each page.
   auto isPrivate = (flags & MAP_PRIVATE) != 0;
-  request.protection =
-      static_cast<long>(isPrivate ? desktop::MemoryPermissions::kRead : permissions);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = (isPrivate ? desktop::MemoryPermissions::kRead : permissions);
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = pages;
   request.pagesetOffset = static_cast<size_t>(start);
 
@@ -923,8 +922,7 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
 
   if (isPrivate) {
     uintptr_t made = 0;
-    if (auto error =
-            desktop::base::vmarAlloc(vmar, placed, rounded, static_cast<long>(permissions), &made);
+    if (auto error = desktop::base::vmarAlloc(vmar, placed, rounded, permissions, &made);
         failed(error)) {
       desktop::base::vmarFree(vmar, placed, rounded);
       return errorOf(error);
@@ -1008,7 +1006,7 @@ int Sysdeps<ClockGet>::operator()(int clock, time_t *secs, long *nanos) {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
 
-  auto result = desktop::base::clockGet(clock, &seconds, &nanoseconds);
+  auto result = desktop::base::clockGet(static_cast<desktop::Clock>(clock), &seconds, &nanoseconds);
 
   if (failed(result)) {
     return errorOf(result);

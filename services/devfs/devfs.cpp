@@ -53,8 +53,7 @@ constexpr uint64_t kRootInode = 1;
 uint64_t now() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(kSystemCallClockRealtime, &seconds, &nanoseconds) !=
-      SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kRealtime, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 

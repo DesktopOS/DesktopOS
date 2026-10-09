@@ -33,4 +33,4 @@ SystemCall SystemCallError ioPortsGrant(SystemHandle system, uint32_t base, uint
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/ioport.calls.h>

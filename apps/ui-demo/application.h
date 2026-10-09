@@ -19,7 +19,7 @@ class Application {
 
   static uint64_t micros() {
     uint64_t seconds = 0, nanos = 0;
-    base::check(base::clockGet(kSystemCallClockMonotonic, &seconds, &nanos));
+    base::check(base::clockGet(Clock::kMonotonic, &seconds, &nanos));
     return seconds * 1000000 + nanos / 1000;
   }
 

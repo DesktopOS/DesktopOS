@@ -35,4 +35,4 @@ SystemCall SystemCallError interruptAck(InterruptHandle interrupt);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/interrupt.calls.h>

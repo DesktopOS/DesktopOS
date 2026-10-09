@@ -43,7 +43,7 @@ public:
   }
 
   void refuseWrites(PagesetRef target, size_t offset, size_t size, SystemCallError error) const {
-    check(pagerRefuseWrites(handle_, target.handle(), offset, size, static_cast<long>(error)));
+    check(pagerRefuseWrites(handle_, target.handle(), offset, size, error));
   }
 
   void revokeWrites(PagesetRef target, size_t offset, size_t size) const {
@@ -61,7 +61,7 @@ public:
   }
 
   void fail(PagesetRef target, size_t offset, size_t size, SystemCallError error) const {
-    check(pagerFailPages(handle_, target.handle(), offset, size, static_cast<long>(error)));
+    check(pagerFailPages(handle_, target.handle(), offset, size, error));
   }
 
   void detach(PagesetRef target) const { check(pagerDetachPageset(handle_, target.handle())); }

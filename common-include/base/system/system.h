@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/handle.h>
 #include <base/system/systemcall.h>
 #include <desktop/types.h>
 #include <stdint.h>
@@ -294,4 +295,4 @@ SystemCall SystemCallError systemSuspend(SystemHandle system, uint32_t pm1aContr
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/system.calls.h>

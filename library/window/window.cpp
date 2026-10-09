@@ -193,7 +193,7 @@ base::Async<Frame> Window::acquire() {
   // services/windows.md, Client frames.
   static thread_local bool interactive = false;
   if (!std::exchange(interactive, true)) {
-    (void)base::threadSetLatency(base::kThreadLatencyInteractive);
+    (void)base::threadSetLatency(ThreadLatency::kInteractive);
   }
   for (const auto &buffer : buffers_) {
     if (buffer->ownership.busy()) {

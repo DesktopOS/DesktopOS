@@ -23,6 +23,18 @@ struct ThreadInfo {
   // The ID of the process the thread belongs to, which never changes.
   uint64_t processId;
 };
+
+// How soon a thread wants a processor once it is ready, and how fast it runs there. See
+// kernel/scheduling.md and kernel/performance.md.
+enum class ThreadLatency : uint32_t {
+  // Short slices, and the fastest performance state allowed while it runs: for a thread whose
+  // work has a deadline a person sees, such as drawing the next frame.
+  kInteractive = 0,
+  // What every thread starts with.
+  kNormal = 1,
+  // Long slices, for throughput work nobody is waiting on.
+  kBackground = 2,
+};
 } // namespace desktop
 
 namespace desktop::base {
@@ -46,29 +58,21 @@ SystemCall SystemCallError threadStart(ThreadHandle thread);
 // once the wait ends and the caller is scheduled again.
 SystemCall SystemCallError threadYield();
 
-// How soon a thread wants a processor once it is ready, and how fast it runs there. See
-// kernel/scheduling.md and kernel/performance.md.
-enum ThreadLatency {
-  // Short slices, and the fastest performance state allowed while it runs: for a thread whose
-  // work has a deadline a person sees, such as drawing the next frame.
-  kThreadLatencyInteractive = 0,
-  // What every thread starts with.
-  kThreadLatencyNormal = 1,
-  // Long slices, for throughput work nobody is waiting on.
-  kThreadLatencyBackground = 2,
-};
+// Sets the calling thread's latency class. A value that names no ThreadLatency returns kInvalid. A
+// shorter slice takes effect at its next slice; the performance state at once.
+//
+// Only the calling thread's: the performance state is switched on the processor running the call.
+SystemCall SystemCallError threadSetLatency(ThreadLatency latency);
 
-// Sets the calling thread's latency class. Anything but a ThreadLatency returns kInvalid. A shorter
-// slice takes effect at its next slice; the performance state at once.
-SystemCall SystemCallError threadSetLatency(long latency);
-
-// Ends the calling thread with an exit code; does not return.
-[[noreturn]] SystemCall void exitThread(long code);
+// Ends the calling thread; does not return. A thread has no exit code: if it was the process's last
+// thread, the process ends with code zero, so a program that wants its code reported ends with
+// processExit, as the C library's exit does.
+[[noreturn]] SystemCall void threadExit();
 
 // Sets the calling thread's thread pointer (the fs base on x86_64) to the address of its thread
 // control block, which the C library's thread-local accesses read through.
-SystemCall SystemCallError setThreadPointer(void *address);
+SystemCall SystemCallError threadSetPointer(void *address);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/thread.calls.h>

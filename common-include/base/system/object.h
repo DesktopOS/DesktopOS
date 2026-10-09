@@ -144,4 +144,4 @@ SystemCall SystemCallError objectInfo(Handle object, desktop::ObjectInfo *info);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/object.calls.h>

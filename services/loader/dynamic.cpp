@@ -20,7 +20,7 @@
 #include <string_view>
 #include <utility>
 
-namespace loader {
+namespace desktop::loader {
 namespace {
 
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
@@ -1320,4 +1320,4 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
 
   return vmar;
 }
-} // namespace loader
+} // namespace desktop::loader

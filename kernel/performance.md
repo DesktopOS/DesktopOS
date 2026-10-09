@@ -63,7 +63,7 @@ the HP laptop that made `ui-demo`'s frame take 9.5 ms against the compositor's 1
 and any extra load dropped it to every other refresh.
 
 So a thread can say its work has a deadline: `threadSetLatency` with
-`kThreadLatencyInteractive` ([thread.h](../common-include/base/system/thread.h)), the
+`ThreadLatency::kInteractive` ([thread.h](../common-include/base/system/thread.h)), the
 class that also gives it [short slices](scheduling-design.md#separate-concepts).
 While an interactive thread runs, its processor is at the fastest allowed state;
 when it blocks or another thread takes over, the governor's choice applies again. The

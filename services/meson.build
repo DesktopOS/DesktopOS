@@ -312,7 +312,7 @@ manifest_test = executable(
   'manifest-test',
   files('loader/manifest_test.cpp', 'loader/manifest.cpp', 'loader/json.cpp'),
   native: true,
-  # Manifests use the rights in <base/system/handle.h>, which includes the generated calls.h, so the
+  # Manifests use the rights in <base/system/handle.h>, which includes the generated handle.calls.h, so the
   # generator must run first even though nothing here makes a system call. The two tests below
   # include no generated header and need no dependency.
   sources: system_call_generated_headers,

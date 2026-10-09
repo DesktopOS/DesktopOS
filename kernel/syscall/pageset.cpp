@@ -95,7 +95,7 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
 }
 
 SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address, size_t size,
-                                          long cacheAttributes, uint32_t options,
+                                          MemoryCache cache, uint32_t options,
                                           PagesetHandle *pageset) {
   auto &caller = *currentProcess();
 
@@ -107,9 +107,7 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
   if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
     return SystemCallError::kAccess;
   }
-  if (!size || !validOptions(options) ||
-      (cacheAttributes < static_cast<long>(MemoryCache::kStrongUncacheable)) ||
-      (cacheAttributes > static_cast<long>(MemoryCache::kWriteBack))) {
+  if (!size || !validOptions(options) || !isCache(cache)) {
     return SystemCallError::kInvalid;
   }
   if (containsAllocatableMemory(address, size)) {
@@ -121,8 +119,7 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
     return SystemCallError::kAccess;
   }
 
-  auto created =
-      Pageset::createPhysicalView(address, size, static_cast<MemoryCache>(cacheAttributes));
+  auto created = Pageset::createPhysicalView(address, size, cache);
   auto value = install(caller, created, options);
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
@@ -276,7 +273,7 @@ SystemCallError pagesetDeviceTable(PagesetHandle *pageset) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile, long *retained) {
+SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVolatile, bool *retained) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
@@ -298,7 +295,7 @@ SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile, long 
     return SystemCallError::kAccess;
   }
 
-  long answer = target->setVolatile(isVolatile != 0) ? 1 : 0;
+  bool answer = target->setVolatile(isVolatile);
   space.copyIn(retained, &answer, sizeof(answer));
   return SystemCallError::kSuccess;
 }

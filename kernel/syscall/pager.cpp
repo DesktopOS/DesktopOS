@@ -132,8 +132,8 @@ SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle target, size_t
   return SystemCallError::kSuccess;
 }
 
-static bool isFailure(long value) {
-  switch (static_cast<SystemCallError>(value)) {
+static bool isFailure(SystemCallError value) {
+  switch (value) {
   case SystemCallError::kNotFound:
   case SystemCallError::kUnexpected:
   case SystemCallError::kInterrupted:
@@ -158,7 +158,7 @@ static bool isFailure(long value) {
 }
 
 SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t offset, size_t size,
-                               long error) {
+                               SystemCallError error) {
   auto pagerSlot = slotOf(pager);
   if (!pagerSlot || !slotOf(target)) {
     return SystemCallError::kBadFile;
@@ -181,7 +181,7 @@ SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t o
   if (!destination) {
     return SystemCallError::kBadFile;
   }
-  destination->fail(offset, size, static_cast<SystemCallError>(error));
+  destination->fail(offset, size, error);
   return SystemCallError::kSuccess;
 }
 
@@ -226,7 +226,7 @@ SystemCallError pagerAllowWrites(PagerHandle pager, PagesetHandle target, size_t
 }
 
 SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_t offset,
-                                  size_t size, long error) {
+                                  size_t size, SystemCallError error) {
   if (!size || !isFailure(error)) {
     return SystemCallError::kInvalid;
   }
@@ -236,7 +236,7 @@ SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_
     return failure;
   }
 
-  destination->refuseWrites(offset, size, static_cast<SystemCallError>(error));
+  destination->refuseWrites(offset, size, error);
   return SystemCallError::kSuccess;
 }
 

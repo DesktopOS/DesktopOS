@@ -22,7 +22,7 @@ namespace {
 uint64_t monotonicNow() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }

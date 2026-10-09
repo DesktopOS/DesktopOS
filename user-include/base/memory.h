@@ -64,7 +64,7 @@ inline SystemCallError allocate(uintptr_t requestedStart, size_t size, MemoryPer
 
   return result != SystemCallError::kSuccess
              ? result
-             : vmarAlloc(vmar, requestedStart, size, static_cast<long>(protection), start);
+             : vmarAlloc(vmar, requestedStart, size, protection, start);
 }
 
 // Releases a range from allocate. Already free parts are not an error.
@@ -80,8 +80,6 @@ inline SystemCallError protect(uintptr_t start, size_t size, MemoryPermissions p
   VmarHandle vmar;
   auto result = processVmar(&vmar);
 
-  return result != SystemCallError::kSuccess
-             ? result
-             : vmarProtect(vmar, start, size, static_cast<long>(protection));
+  return result != SystemCallError::kSuccess ? result : vmarProtect(vmar, start, size, protection);
 }
 } // namespace desktop::base

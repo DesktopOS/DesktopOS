@@ -17,7 +17,7 @@
 #include <string>
 #include <vector>
 
-namespace loader {
+namespace desktop::loader {
 
 // The page size everything here is aligned to. Not queried from the system, since it is also the
 // maximum page size the images were linked with (see program_load_address in the top-level
@@ -113,4 +113,4 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Paylo
                                const std::vector<std::string> &arguments,
                                const std::vector<std::string> &environment,
                                const Bootstrap &handles, uintptr_t &stackTop);
-} // namespace loader
+} // namespace desktop::loader

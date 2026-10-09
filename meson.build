@@ -1218,7 +1218,7 @@ foreach name, sources : program_sources
     endif
   endforeach
 
-  # The interface headers include the generated calls.h, so it must be generated before a program
+  # The interface headers include their generated .calls.h, so it must be generated before a program
   # making calls compiles. The schema headers are listed for the same reason. Both archives of a
   # port wait on the same set.
   program_edges = system_call_generated_headers + schema_headers + program_generated_headers.get(name, [])

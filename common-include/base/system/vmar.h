@@ -8,6 +8,7 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <desktop/types.h>
 #include <stddef.h>
 #include <stdint.h>
 
@@ -15,15 +16,12 @@ namespace desktop {
 
 // The arguments to vmarMap. A struct in memory because the call needs seven arguments and there are
 // six argument registers, and so fields can be added later.
-//
-// The protection and cache fields are desktop/types.h's MemoryPermissions and MemoryCache, widened.
-// They use plain integer types so this header only depends on stddef and stdint.
 struct VmarMapRequest {
   VmarHandle vmar;
   uintptr_t requestedStart;
   size_t size;
-  long protection;
-  long cacheAttributes;
+  MemoryPermissions protection;
+  MemoryCache cache;
   PagesetHandle pageset;
   size_t pagesetOffset;
 };
@@ -58,7 +56,7 @@ SystemCall SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t s
 // cannot make them accessible. On success, start receives the selected address. Failure
 // leaves the memory region unchanged.
 SystemCall SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
-                                     long protection, uintptr_t *start);
+                                     MemoryPermissions protection, uintptr_t *start);
 
 // Releases a range within a VMAR.
 //
@@ -84,7 +82,7 @@ SystemCall SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *sta
 // protection ceiling. Corresponding read/write/execute handle rights are required, not
 // kAlloc. Adjacent mappings may be covered; any validation failure leaves all unchanged.
 SystemCall SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
-                                       long protection);
+                                       MemoryPermissions protection);
 
 // Labels a reservation for the kernel's fault reports. `name` says what the reservation holds and
 // `base` is the address its own addresses count from: a fault whose program counter is in the
@@ -107,4 +105,4 @@ SystemCall SystemCallError cacheInvalidate(void *address, size_t size);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/vmar.calls.h>

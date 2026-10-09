@@ -42,4 +42,4 @@ SystemCall SystemCallError eventSignalPeer(EventHandle event, uint32_t clear, ui
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/event.calls.h>

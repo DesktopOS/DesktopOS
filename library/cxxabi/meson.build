@@ -35,7 +35,7 @@ cxxabi_library = static_library(
   'c++abi',
   libcxxabi_sources + libcxxabi_user_sources + libunwind_cpp_sources + libunwind_c_sources + libunwind_asm_sources,
   link_whole: [cxxabi_port_library],
-  # The interface headers include the generated calls.h, reachable through mlibc's headers, so the
+  # The interface headers include their generated .calls.h, reachable through mlibc's headers, so the
   # generator must run first.
   sources: system_call_generated_headers,
   c_args: cxxabi_library_flags,

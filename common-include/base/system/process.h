@@ -224,4 +224,4 @@ SystemCall SystemCallError threadList(uint64_t process, uint64_t after,
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/process.calls.h>

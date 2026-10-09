@@ -194,7 +194,7 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
     fail("There is no memory for a thread control block.\n");
   }
 
-  if (desktop::base::setThreadPointer(desktop::base::threadPointerFor(tcb)) !=
+  if (desktop::base::threadSetPointer(desktop::base::threadPointerFor(tcb)) !=
       desktop::SystemCallError::kSuccess) {
     fail("The thread pointer was refused.\n");
   }

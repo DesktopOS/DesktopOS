@@ -105,13 +105,6 @@ SystemCallError vmarReserve(AddressSpaceHandle addressSpace, size_t size, uintpt
   return SystemCallError::kSuccess;
 }
 
-// Whether a value is a valid protection. Checked as a number before casting, since it comes from
-// user memory and may not be a valid enumerator.
-static bool isProtection(long value) {
-  return (value >= static_cast<long>(MemoryPermissions::kNoAccess)) &&
-         (value <= static_cast<long>(MemoryPermissions::kReadWriteExecute));
-}
-
 // The rights a handle needs for a mapping with this protection. MemoryPermissions lists
 // combinations rather than bits, so the two are related by this function rather than a cast.
 // kNoAccess maps to kNone.
@@ -132,8 +125,8 @@ template <RightsSet T> static T rightsFor(MemoryPermissions protection) {
   }
 }
 
-SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size, long protection,
-                          uintptr_t *start) {
+SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size,
+                          MemoryPermissions protection, uintptr_t *start) {
   auto slot = slotOf(vmar);
   if (!slot) {
     return SystemCallError::kBadFile;
@@ -160,36 +153,20 @@ SystemCallError vmarAlloc(VmarHandle vmar, uintptr_t requestedStart, size_t size
 
   // Requires kAlloc to add to the reservation, plus the rights for the requested access. An
   // inaccessible allocation only needs kAlloc.
-  auto permissions = static_cast<MemoryPermissions>(protection);
-  if (!hasRights(rights, VmarRights::kAlloc | rightsFor<VmarRights>(permissions))) {
+  if (!hasRights(rights, VmarRights::kAlloc | rightsFor<VmarRights>(protection))) {
     return SystemCallError::kAccess;
   }
 
   // A range outside the reservation, an unaligned start, an overlap that is not already local
   // memory, and a writable pageset mapping in the way all throw, and reach user mode as an errno
   // through the dispatcher.
-  auto address = reservation->space().allocateIn(*reservation, requestedStart, size, permissions);
+  auto address = reservation->space().allocateIn(*reservation, requestedStart, size, protection);
   if (!address) {
     return SystemCallError::kNoMemory;
   }
 
   callerSpace.copyIn(start, &address, sizeof(address));
   return SystemCallError::kSuccess;
-}
-
-// Whether the value is a valid cache attribute. Whether a given pageset allows it is checked after
-// the lookup in vmarMap.
-static bool isCache(long value) {
-  switch (static_cast<MemoryCache>(value)) {
-  case MemoryCache::kStrongUncacheable:
-  case MemoryCache::kUncacheable:
-  case MemoryCache::kWriteCombining:
-  case MemoryCache::kWriteThrough:
-  case MemoryCache::kWriteBack:
-    return true;
-  }
-
-  return false;
 }
 
 SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
@@ -214,7 +191,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
     return SystemCallError::kBadFile;
   }
 
-  if (!local.size || !isProtection(local.protection) || !isCache(local.cacheAttributes)) {
+  if (!local.size || !isProtection(local.protection) || !isCache(local.cache)) {
     return SystemCallError::kInvalid;
   }
 
@@ -229,7 +206,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // Both handles must allow the access: a mapping is a pageset's pages at a VMAR's addresses, and
   // either can forbid it. A read-only pageset stays read-only wherever it is mapped, and a VMAR
   // that may not hold executable memory cannot gain it from an executable pageset.
-  auto protection = static_cast<MemoryPermissions>(local.protection);
+  auto protection = local.protection;
   if (!hasRights(vmarRights, rightsFor<VmarRights>(protection) | VmarRights::kAlloc) ||
       !hasRights(pagesetRights, rightsFor<PagesetRights>(protection))) {
     return SystemCallError::kAccess;
@@ -241,7 +218,7 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   //
   // A pageset over non-RAM memory has no second mapping, so other attributes are allowed there;
   // this is how device registers are mapped.
-  auto cache = static_cast<MemoryCache>(local.cacheAttributes);
+  auto cache = local.cache;
   if (!pageset->allowsCache(cache)) {
     return SystemCallError::kInvalid;
   }
@@ -255,9 +232,9 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // An unaligned start or pageset offset, a mapping past the end of the pageset, a range outside
   // the reservation, and an overlap that is not the same mapping all throw, and reach user mode as
   // an errno through the dispatcher.
-  auto address = reservation->space().mapIn(*reservation, local.requestedStart, local.size,
-                                            static_cast<MemoryPermissions>(local.protection), cache,
-                                            std::move(pageset), local.pagesetOffset);
+  auto address =
+      reservation->space().mapIn(*reservation, local.requestedStart, local.size, local.protection,
+                                 cache, std::move(pageset), local.pagesetOffset);
 
   if (!address) {
     return SystemCallError::kNoMemory;
@@ -267,7 +244,8 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size, long protection) {
+SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size,
+                            MemoryPermissions protection) {
   auto slot = slotOf(vmar);
   if (!slot) {
     return SystemCallError::kBadFile;
@@ -286,14 +264,13 @@ SystemCallError vmarProtect(VmarHandle vmar, uintptr_t start, size_t size, long 
   // Limited by both the handle's rights and each mapping's ceiling. kAlloc is not required, since
   // this changes existing mappings. A holder with no rights can make the range inaccessible, just
   // as it can release it.
-  auto permissions = static_cast<MemoryPermissions>(protection);
-  if (!hasRights(rights, rightsFor<VmarRights>(permissions))) {
+  if (!hasRights(rights, rightsFor<VmarRights>(protection))) {
     return SystemCallError::kAccess;
   }
 
   // The reservation validates every span and prepares the full replacement before changing
   // anything. False is the only non-exceptional failure: some page in the range is not mapped.
-  if (!reservation->space().protectIn(*reservation, start, size, permissions)) {
+  if (!reservation->space().protectIn(*reservation, start, size, protection)) {
     return SystemCallError::kNotFound;
   }
 

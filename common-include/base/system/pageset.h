@@ -116,10 +116,10 @@ SystemCall SystemCallError pagesetDiscard(PagesetHandle pageset, size_t offset, 
 
 // Marks anonymous pages volatile, allowing the kernel to reclaim reconstructible contents.
 // Dropped pages read as zeroes on subsequent access. When restoring nonvolatile state,
-// retained is nonzero only if no pages were dropped; otherwise rebuild the cached contents.
+// retained is true only if no pages were dropped; otherwise rebuild the cached contents.
 // Applies to the whole pageset. Pager-backed and fixed pagesets return kInvalid.
-SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVolatile,
-                                              long *retained);
+SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, bool isVolatile,
+                                              bool *retained);
 
 // Wraps a page-aligned physical range without owning its backing memory. Size rounds up.
 // Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccess. A range
@@ -130,13 +130,13 @@ SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t 
                                                  size_t size, uint32_t options,
                                                  PagesetHandle *pageset);
 
-// Wraps a physical range whose mappings must use exactly `cacheAttributes`. This is the bounded
+// Wraps a physical range whose mappings must use exactly `cache`. This is the bounded
 // view a driver lends for a device aperture: callers cannot create an alias with another cache
 // mode. Requires kCreatePhysicalPageset, and refuses allocatable memory as pagesetCreatePhysical
 // does. `options` is as for pagesetCreate; a view lent to another process is usually revocable, so
 // the range can be reassigned.
 SystemCall SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address,
-                                                     size_t size, long cacheAttributes,
+                                                     size_t size, MemoryCache cache,
                                                      uint32_t options, PagesetHandle *pageset);
 
 // Permanently removes a pageset from every address space. Existing and future accesses fail, even
@@ -184,4 +184,4 @@ SystemCall SystemCallError pagesetDeviceTable(PagesetHandle *pageset);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/pageset.calls.h>

@@ -641,4 +641,4 @@ SystemCall SystemCallError handleReplace(Handle original, HandleRights rights, H
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/handle.calls.h>

@@ -913,8 +913,7 @@ void Volume::State::forget(Inode parent, const std::string &name, Inode removed)
 uint64_t Volume::State::now() const {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(kSystemCallClockRealtime, &seconds, &nanoseconds) !=
-      SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kRealtime, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
@@ -1141,9 +1140,8 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
     desktop::base::logError("Reading %llu bytes at %llu of a file failed.",
                             static_cast<unsigned long long>(length),
                             static_cast<unsigned long long>(offset));
-    base::pagerFailPages(
-        pager.handle(), file.pages.handle(), offset, length,
-        static_cast<long>(active ? SystemCallError::kUnexpected : SystemCallError::kCanceled));
+    base::pagerFailPages(pager.handle(), file.pages.handle(), offset, length,
+                         active ? SystemCallError::kUnexpected : SystemCallError::kCanceled);
   }
 
   co_return;
@@ -1191,10 +1189,10 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
                               static_cast<unsigned long long>(length),
                               static_cast<unsigned long long>(offset));
     base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset, length,
-                            static_cast<long>(!active ? SystemCallError::kCanceled
-                                              : readOnly || file.readOnly ? SystemCallError::kAccess
-                                              : !granted ? SystemCallError::kOutOfBounds
-                                                         : SystemCallError::kNoMemory));
+                            !active                     ? SystemCallError::kCanceled
+                            : readOnly || file.readOnly ? SystemCallError::kAccess
+                            : !granted                  ? SystemCallError::kOutOfBounds
+                                                        : SystemCallError::kNoMemory);
     co_return;
   }
 
@@ -1202,7 +1200,7 @@ base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length)
   // has a writer waiting, and it is inside the file.
   if (granted < length) {
     base::pagerRefuseWrites(pager.handle(), file.pages.handle(), offset + granted, length - granted,
-                            static_cast<long>(SystemCallError::kOutOfBounds));
+                            SystemCallError::kOutOfBounds);
     length = granted;
   }
 

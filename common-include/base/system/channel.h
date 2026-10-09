@@ -40,4 +40,4 @@ SystemCall SystemCallError channelWrite(ChannelHandle channel, const void *buffe
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/channel.calls.h>

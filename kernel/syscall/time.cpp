@@ -13,15 +13,15 @@
 // The kernel side of common-include/base/system/time.h.
 namespace desktop::kernel::syscall {
 
-SystemCallError clockGet(long clock, uint64_t *seconds, uint64_t *nanoseconds) {
+SystemCallError clockGet(Clock clock, uint64_t *seconds, uint64_t *nanoseconds) {
   uint64_t microseconds;
 
   switch (clock) {
-  case kSystemCallClockRealtime:
+  case Clock::kRealtime:
     microseconds = getRealtimeClock();
     break;
 
-  case kSystemCallClockMonotonic:
+  case Clock::kMonotonic:
     microseconds = getMonotonicTicks();
     break;
 

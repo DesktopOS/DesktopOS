@@ -13,7 +13,7 @@
 #include <iterator>
 #include <utility>
 
-namespace loader {
+namespace desktop::loader {
 namespace {
 
 // The keys a manifest may use. Anything else is rejected by name, so the error identifies the key
@@ -527,4 +527,4 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
 
   return true;
 }
-} // namespace loader
+} // namespace desktop::loader

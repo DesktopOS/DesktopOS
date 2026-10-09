@@ -52,4 +52,4 @@ SystemCall SystemCallError timerCancel(TimerHandle timer);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/timer.calls.h>

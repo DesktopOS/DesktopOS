@@ -39,7 +39,7 @@ SystemCall SystemCallError pagerSupplyPages(PagerHandle pager, PagesetHandle tar
 // Permanently fails missing pages in a pager-backed pageset and wakes their faulters. `error` must
 // name a non-success SystemCallError and is retained for diagnostics and later accesses.
 SystemCall SystemCallError pagerFailPages(PagerHandle pager, PagesetHandle target, size_t offset,
-                                          size_t size, long error);
+                                          size_t size, SystemCallError error);
 
 // Grants write permission for a page-aligned range once the pager has allocated space for it.
 // Writers waiting on the range wake, and the pages become writable in mappings that fault on them
@@ -56,7 +56,7 @@ SystemCall SystemCallError pagerAllowWrites(PagerHandle pager, PagesetHandle tar
 // Nothing is recorded on the pages: the refusal answers one request, and a full volume may have
 // space later.
 SystemCall SystemCallError pagerRefuseWrites(PagerHandle pager, PagesetHandle target, size_t offset,
-                                             size_t size, long error);
+                                             size_t size, SystemCallError error);
 
 // Withdraws write permission from a page-aligned range's clean pages, so their next write sends a
 // kPager/kWrite packet again. Dirty pages keep it until collected, and pages with a write request
@@ -88,4 +88,4 @@ SystemCall SystemCallError pagerDiscardPages(PagerHandle pager, PagesetHandle ta
 SystemCall SystemCallError pagerDetachPageset(PagerHandle pager, PagesetHandle target);
 } // namespace desktop::base
 
-#include <base/system/calls.h>
+#include <base/system/pager.calls.h>

@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
 """Generate syscall numbers, dispatch and stubs from SystemCall declarations in
-common-include/base/system. Outputs: numbers.h, kernel.h, dispatch.cpp, calls.h
-and stubs.cpp. C entry points use __desktop_<call> names and register-width
-arguments; inline C++ wrappers retain typed interfaces.
+common-include/base/system. Outputs: numbers.h, kernel.h, dispatch.cpp, stubs.cpp,
+and a <header>.calls.h beside each interface header. C entry points use
+__desktop_<call> names and register-width arguments; inline C++ wrappers retain
+typed interfaces.
 Numbers follow declaration order and are not a stable binary ABI.
 Reject unsupported declarations with their source location."""
 
@@ -88,10 +89,11 @@ class Argument:
 
 
 class Call:
-    def __init__(self, name: str, arguments: list[Argument], no_return: bool):
+    def __init__(self, name: str, arguments: list[Argument], no_return: bool, header: str):
         self.name = name
         self.arguments = arguments
         self.no_return = no_return
+        self.header = header
         self.number = 0
 
     @property
@@ -223,7 +225,9 @@ def parse(path: str) -> list[Call]:
                 "else through an out parameter",
             )
 
-        calls.append(Call(name, parse_parameters(path, line, signature.group("parameters")), no_return))
+        calls.append(
+            Call(name, parse_parameters(path, line, signature.group("parameters")), no_return, os.path.basename(path))
+        )
 
     return calls
 
@@ -402,10 +406,19 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
     write(path, "".join(body))
 
 
-def generate_calls(path: str, headers: list[str], calls: list[Call]) -> None:
+def calls_name(header: str) -> str:
+    """The wrappers for one interface header, which that header includes at its end."""
+    return os.path.splitext(header)[0] + ".calls.h"
+
+
+def generate_calls(path: str, header: str, calls: list[Call]) -> None:
+    """One file per interface header rather than one for all of them. The header includes it at its end, after its own
+    types, and it includes nothing from the other interface headers: a file covering every call would need every
+    header's types, and whichever header a program included first would reach it before declaring its own.
+    """
     body = [
         "#pragma once\n",
-        includes(headers),
+        f"#include <base/system/{header}>\n",
         "#include <desktop/export.h>\n",
         "\n",
         "// What the base library exports. One function per call, with C linkage and register-width\n",
@@ -428,8 +441,8 @@ def generate_calls(path: str, headers: list[str], calls: list[Call]) -> None:
             "// What a program writes. Inline, so the types stay on the caller's side of the boundary and\n",
             "// nothing is exported for them: each is the cast into the call above and nothing else.\n",
             "//\n",
-            "// These are the definitions of the declarations carrying the SystemCall marker in the headers\n",
-            "// beside this one, which is why every one of those headers includes this file at its end.\n",
+            f"// These are the definitions of the declarations carrying the SystemCall marker in {header},\n",
+            "// which is why that header includes this file at its end.\n",
             "namespace desktop::base {\n",
         ]
     )
@@ -457,7 +470,7 @@ def generate_calls(path: str, headers: list[str], calls: list[Call]) -> None:
 
 def generate_stubs(path: str, headers: list[str], calls: list[Call]) -> None:
     body = [
-        includes(headers, "calls.h", "numbers.h"),
+        includes(headers, *(calls_name(os.path.basename(header)) for header in headers), "numbers.h"),
         "#include <syscall.h>\n",
         "\n",
         "// The trap itself is desktop::base::systemCall, in library/base/arch/<architecture>/syscall.h.\n",
@@ -495,7 +508,11 @@ def main() -> int:
     parser.add_argument("--numbers", required=True, help="where to write the call numbers")
     parser.add_argument("--kernel", required=True, help="where to write the kernel handler declarations")
     parser.add_argument("--dispatch", required=True, help="where to write the kernel dispatch table")
-    parser.add_argument("--calls", required=True, help="where to write the C entry points and their C++ wrappers")
+    parser.add_argument(
+        "--calls",
+        required=True,
+        help="the directory to write each header's C entry points and C++ wrappers into, as <header>.calls.h",
+    )
     parser.add_argument("--stubs", required=True, help="where to write the user mode stubs")
     parser.add_argument("headers", nargs="+", help="the interface headers, in the order that numbers follow")
     args = parser.parse_args()
@@ -524,7 +541,11 @@ def main() -> int:
     generate_numbers(args.numbers, calls)
     generate_kernel(args.kernel, args.headers, calls)
     generate_dispatch(args.dispatch, calls)
-    generate_calls(args.calls, args.headers, calls)
+    for header in args.headers:
+        name = os.path.basename(header)
+        generate_calls(
+            os.path.join(args.calls, calls_name(name)), name, [call for call in calls if call.header == name]
+        )
     generate_stubs(args.stubs, args.headers, calls)
     return 0
 

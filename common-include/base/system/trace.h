@@ -26,4 +26,4 @@ SystemCall SystemCallError traceFlushKernel();
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/trace.calls.h>

@@ -16,16 +16,16 @@ SystemCallError threadYield() {
   return SystemCallError::kSuccess;
 }
 
-SystemCallError threadSetLatency(long latency) {
+SystemCallError threadSetLatency(ThreadLatency latency) {
   Thread::Latency chosen;
   switch (latency) {
-  case base::kThreadLatencyInteractive:
+  case ThreadLatency::kInteractive:
     chosen = Thread::Latency::kInteractive;
     break;
-  case base::kThreadLatencyNormal:
+  case ThreadLatency::kNormal:
     chosen = Thread::Latency::kNormal;
     break;
-  case base::kThreadLatencyBackground:
+  case ThreadLatency::kBackground:
     chosen = Thread::Latency::kBackground;
     break;
   default:
@@ -39,14 +39,13 @@ SystemCallError threadSetLatency(long latency) {
   return SystemCallError::kSuccess;
 }
 
-void exitThread(long) {
+void threadExit() {
   // Ends this thread only. If it is the process's last thread, the reaper still tears the process
-  // down, but with exit code zero: there is no way to read a thread's code. Programs that want
-  // their exit code reported use processExit, as the C library's exit does.
+  // down, with exit code zero.
   terminateCurrentThread();
 }
 
-SystemCallError setThreadPointer(void *address) {
+SystemCallError threadSetPointer(void *address) {
   // A zero-length range is still checked, so a thread pointer at the very top of user space is
   // refused rather than faulting on first use.
   if (!isUserRange(address, 1)) {

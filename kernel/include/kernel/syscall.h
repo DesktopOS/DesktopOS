@@ -55,6 +55,34 @@ AddressSpaceRef resolve(Process &caller, AddressSpaceHandle value, AddressSpaceR
 // returned untyped, as stored in the table.
 ObjectRef resolveAny(Process &caller, Handle value, HandleRights &rights);
 
+// Whether an enumeration argument names one of its values. The thunks cast whatever the register
+// held to the declared type, so a handler cannot assume an enumeration parameter is one.
+inline bool isCache(MemoryCache value) {
+  switch (value) {
+  case MemoryCache::kStrongUncacheable:
+  case MemoryCache::kUncacheable:
+  case MemoryCache::kWriteCombining:
+  case MemoryCache::kWriteThrough:
+  case MemoryCache::kWriteBack:
+    return true;
+  }
+
+  return false;
+}
+
+inline bool isProtection(MemoryPermissions value) {
+  switch (value) {
+  case MemoryPermissions::kNoAccess:
+  case MemoryPermissions::kRead:
+  case MemoryPermissions::kReadWrite:
+  case MemoryPermissions::kReadExecute:
+  case MemoryPermissions::kReadWriteExecute:
+    return true;
+  }
+
+  return false;
+}
+
 // Touches every page of an output parameter before the syscall has side effects,
 // resolving demand faults as needed. Call before taking handler locks.
 // The mapping may change afterward; AddressSpace::copyIn must still validate the copy.

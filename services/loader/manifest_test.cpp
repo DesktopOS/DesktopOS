@@ -12,6 +12,7 @@
 #include <utility>
 #include <vector>
 
+namespace desktop::loader {
 namespace {
 
 int expectManifest(std::string_view text, desktop::SystemRights rights) {
@@ -87,9 +88,8 @@ loader::Declaration declaration(const char *program, const char *service) {
   result.services.emplace_back(service);
   return result;
 }
-} // namespace
 
-int main() {
+int run() {
   int failures = 0;
   failures += expectManifest(R"({"program":"Program","services":["service"]})",
                              desktop::SystemRights::kNone);
@@ -358,3 +358,7 @@ int main() {
 
   return failures;
 }
+} // namespace
+} // namespace desktop::loader
+
+int main() { return desktop::loader::run(); }

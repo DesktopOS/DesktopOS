@@ -100,8 +100,7 @@ inline Pageset PagesetRef::createPhysical(SystemHandle system, uintptr_t address
 inline Pageset PagesetRef::createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
                                               MemoryCache cache, uint32_t options) {
   PagesetHandle pageset;
-  check(pagesetCreatePhysicalView(system, address, size, static_cast<long>(cache), options,
-                                  &pageset));
+  check(pagesetCreatePhysicalView(system, address, size, cache, options, &pageset));
 
   return Pageset(pageset);
 }

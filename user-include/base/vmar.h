@@ -58,7 +58,7 @@ public:
   // Pages are produced as touched, so an oversized region only costs addresses until used.
   uintptr_t alloc(size_t size, MemoryPermissions protection, uintptr_t requestedStart = 0) const {
     uintptr_t start = 0;
-    check(vmarAlloc(handle_, requestedStart, size, static_cast<long>(protection), &start));
+    check(vmarAlloc(handle_, requestedStart, size, protection, &start));
 
     return start;
   }
@@ -78,8 +78,8 @@ public:
     request.vmar = handle_;
     request.requestedStart = requestedStart;
     request.size = size;
-    request.protection = static_cast<long>(protection);
-    request.cacheAttributes = static_cast<long>(cache);
+    request.protection = protection;
+    request.cache = cache;
     request.pageset = pageset.handle();
     request.pagesetOffset = pagesetOffset;
 
@@ -92,7 +92,7 @@ public:
   // Changes the protection of a fully mapped range. The original mapping's protection is the
   // ceiling, so a downgrade can be undone but nothing new can be granted.
   void protect(uintptr_t start, size_t size, MemoryPermissions protection) const {
-    check(vmarProtect(handle_, start, size, static_cast<long>(protection)));
+    check(vmarProtect(handle_, start, size, protection));
   }
 
   // Names the reservation in the kernel's fault reports: a fault here is reported as `name` plus

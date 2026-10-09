@@ -24,7 +24,7 @@ cxx_library_flags = user_flags + user_visibility_flags + user_include + [
 cxx_library = static_library(
   'c++',
   libcxx_sources + libcxx_user_sources,
-  # The interface headers include the generated calls.h, reachable through mlibc's headers, so the
+  # The interface headers include their generated .calls.h, reachable through mlibc's headers, so the
   # generator must run first.
   sources: system_call_generated_headers,
   c_args: cxx_library_flags,

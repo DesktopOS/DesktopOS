@@ -35,7 +35,7 @@ base_cpp_library = static_library(
     'sockets.cpp',
     'vfs.cpp',
   ),
-  # The interface headers include the generated calls.h, so it must be generated first.
+  # The interface headers include their generated .calls.h, so it must be generated first.
   sources: system_call_generated_headers + base_cpp_schema_headers,
   c_args: base_cpp_library_flags + first_party_warning_flags,
   cpp_args: base_cpp_library_flags + user_cxx_flags + first_party_warning_flags,

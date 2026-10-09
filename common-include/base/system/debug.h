@@ -41,4 +41,4 @@ SystemCall SystemCallError debugLogRead(SystemHandle system, uint64_t position, 
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/debug.calls.h>

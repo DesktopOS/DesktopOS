@@ -115,7 +115,7 @@ uint64_t PausesInOneMicrosecond;
 uint64_t monotonicMicroseconds() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 
@@ -526,7 +526,7 @@ UINT64
 AcpiOsGetTimer(void) {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
+  if (clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
 

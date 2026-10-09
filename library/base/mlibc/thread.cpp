@@ -109,17 +109,15 @@ int Sysdeps<PrepareStack>::operator()(void **stack, void *entry, void *user_arg,
     uintptr_t allocated = 0;
     if (failed(desktop::base::stackVmar(&stacks)) ||
         failed(desktop::base::vmarAlloc(stacks, 0, allocationSize,
-                                        static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-                                        &allocated))) {
+                                        desktop::MemoryPermissions::kReadWrite, &allocated))) {
       return EAGAIN;
     }
 
     // Allocated read/write because that is its permanent protection ceiling. Removing access from
     // the guard pages can then be done with the same mapping calls, whereas an allocation starting
     // inaccessible could never be made writable for the usable stack.
-    if (*guard_size && failed(desktop::base::vmarProtect(
-                           stacks, allocated, *guard_size,
-                           static_cast<long>(desktop::MemoryPermissions::kNoAccess)))) {
+    if (*guard_size && failed(desktop::base::vmarProtect(stacks, allocated, *guard_size,
+                                                         desktop::MemoryPermissions::kNoAccess))) {
       desktop::base::vmarFree(stacks, allocated, allocationSize);
       return EAGAIN;
     }
@@ -199,7 +197,7 @@ void Sysdeps<ThreadExit>::operator()() {
   // it from the control block.
   allocatorThreadDone();
   __desktop_releaseTls();
-  desktop::base::exitThread(0);
+  desktop::base::threadExit();
 }
 
 // The calling thread's ID, from the kernel rather than the control block. mlibc only asks before a

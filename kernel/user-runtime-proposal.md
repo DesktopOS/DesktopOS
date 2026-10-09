@@ -33,7 +33,7 @@ identity is stored in Process and is not updated when the creator exits.
 | objectInfo(kCurrentThread), gettid | Thread-local identity supplied at startup | No: objectInfo describes every other handle |
 | systemCommandLine | Optional immutable boot-data extent and library copy helper | Yes, after migrating callers; lower priority |
 | Uptime from systemProcessorInfo | Monotonic reader where only current time is wanted | Keep the syscall for processor accounting and sampling semantics |
-| setThreadPointer | Could be folded into thread creation for prepared threads | Complete removal needs a separate architecture/context-switch contract |
+| threadSetPointer | Could be folded into thread creation for prepared threads | Complete removal needs a separate architecture/context-switch contract |
 
 These are reductions in traps, not promises to delete every entry above.
 Credentials already return constants in libc; they are not extra syscalls to

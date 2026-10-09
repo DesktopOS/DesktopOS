@@ -26,4 +26,4 @@ SystemCall SystemCallError futexWake(int *address, size_t count);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/futex.calls.h>

@@ -10,6 +10,7 @@
 #include <arch/exception.h>
 #include <arch/msr.h>
 #include <arch/time.h>
+#include <base/system/system.h>
 #include <cstdio>
 #include <emmintrin.h>
 #include <kernel/debug.h>

@@ -100,7 +100,7 @@ constexpr uint64_t kFallbackBlankOnAC = 10 * 60'000'000ull;
 uint64_t monotonicNow() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &seconds, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }
@@ -3845,7 +3845,7 @@ int main(int, char *argv[], char *[]) {
   }
 
   // Every pass this thread runs has a refresh to make. See services/windows.md, Backends.
-  (void)desktop::base::threadSetLatency(desktop::base::kThreadLatencyInteractive);
+  (void)desktop::base::threadSetLatency(desktop::ThreadLatency::kInteractive);
 
   desktop::base::Executor executor;
   if (!executor.valid()) {

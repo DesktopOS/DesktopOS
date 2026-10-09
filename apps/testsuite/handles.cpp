@@ -79,14 +79,14 @@ int checkPageset() {
 
   failures += expect(base::pagesetResize(pages, 4 * kPageSize), SystemCallError::kSuccess,
                      "growing a pageset");
-  long retained = 0;
-  failures += expect(base::pagesetSetVolatile(pages, 1, &retained), SystemCallError::kSuccess,
+  bool retained = false;
+  failures += expect(base::pagesetSetVolatile(pages, true, &retained), SystemCallError::kSuccess,
                      "offering a pageset");
   if (!describe(pages, info) || (info.pageset.size != 4 * kPageSize) ||
       !(info.pageset.flags & kPagesetVolatile)) {
     failures += report("a grown, offered pageset was described wrongly");
   }
-  base::pagesetSetVolatile(pages, 0, &retained);
+  base::pagesetSetVolatile(pages, false, &retained);
   base::handleClose(pages);
 
   failures += expect(base::pagesetCreate(kPageSize, 2, &pages), SystemCallError::kInvalid,

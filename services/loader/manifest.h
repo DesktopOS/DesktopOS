@@ -12,7 +12,7 @@
 #include <string_view>
 #include <vector>
 
-namespace loader {
+namespace desktop::loader {
 
 // The services every program may open without declaring them: what the C and C++ base libraries
 // reach on a program's behalf for logging, files, standard streams, starting programs and dlopen.
@@ -112,4 +112,4 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
 // if it breaks any of those rules. See library/loader.md#bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error);
-} // namespace loader
+} // namespace desktop::loader

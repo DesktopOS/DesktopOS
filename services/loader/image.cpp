@@ -18,7 +18,7 @@
 #include <elf.h>
 #include <string.h>
 
-namespace loader {
+namespace desktop::loader {
 namespace {
 uintptr_t alignDown(uintptr_t value) { return value & ~(kPageSize - 1); }
 uintptr_t alignUp(uintptr_t value) { return alignDown(value + kPageSize - 1); }
@@ -446,4 +446,4 @@ desktop::base::Vmar buildStack(desktop::base::AddressSpaceRef space, const Paylo
   // the stack; otherwise the loader could write to the stack of every process it started.
   return vmar;
 }
-} // namespace loader
+} // namespace desktop::loader

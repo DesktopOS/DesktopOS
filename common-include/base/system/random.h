@@ -30,4 +30,4 @@ SystemCall SystemCallError randomAdd(SystemHandle system, const void *buffer, si
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.
-#include <base/system/calls.h>
+#include <base/system/random.calls.h>

@@ -24,6 +24,13 @@
 // The generator accepts a deliberately narrow form and rejects, rather than skips, anything else: a
 // return type of SystemCallError (or void for a [[noreturn]] call), at most six parameters, and
 // scalar or pointer parameter types, since the emitted cast depends on the type's spelling.
+//
+// An enumeration is a scalar, and a parameter takes the enumeration's type rather than a long. It
+// crosses as its value in a register, and the kernel's thunk casts whatever the register held back
+// to the type, so a handler checks that the value names an enumerator.
+//
+// Each header's wrappers are generated into <header>.calls.h, which the header includes at its end,
+// so every type a header's calls name must be declared in it or in a header it includes.
 #define SystemCall
 
 // In desktop rather than desktop::base, like Handle: both sides of a call use it, and the generated

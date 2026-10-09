@@ -16,7 +16,7 @@
 //
 // Named machine.h rather than elf.h because this directory is on the include path, where an elf.h
 // would shadow the C library's.
-namespace loader {
+namespace desktop::loader {
 
 constexpr Elf64_Half kElfMachine = EM_X86_64;
 constexpr const char *kElfMachineName = "x86";
@@ -42,4 +42,4 @@ constexpr bool kTlsAboveThreadPointer = false;
 // The space the architecture reserves at the thread pointer before the first block. Variant II
 // reserves none, since the control block is on the other side.
 constexpr uint64_t kTlsReserved = 0;
-} // namespace loader
+} // namespace desktop::loader

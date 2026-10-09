@@ -102,7 +102,7 @@ constexpr uint16_t kSectorSizeLarge = 1 << 12;
 uint64_t now() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  (void)base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds);
+  (void)base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds);
   return seconds * 1000000 + nanoseconds / 1000;
 }
 

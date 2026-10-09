@@ -9,7 +9,7 @@ base_rpc_library_flags = user_flags + user_visibility_flags + user_include + cap
 base_rpc_library = static_library(
   'base-rpc',
   files('message.cpp', 'client.cpp', 'server.cpp'),
-  # The interface headers end with the generated calls.h, so it has to be
+  # The interface headers end with their generated .calls.h, so it has to be
   # written before anything that reaches one of them compiles.
   sources: system_call_generated_headers,
   c_args: base_rpc_library_flags + first_party_warning_flags,

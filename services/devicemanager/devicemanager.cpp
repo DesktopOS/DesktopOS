@@ -106,7 +106,7 @@ struct Driver {
   // Whether this driver may publish devices on its bus. Declared like every other capability, since
   // publishing decides which physical addresses get mapped into pagesets for other programs.
   bool bus = false;
-  size_t dmaSize = loader::Declaration::kDefaultDmaSize;
+  size_t dmaSize = desktop::loader::Declaration::kDefaultDmaSize;
 
   // Created the first time a device is offered to this driver and kept: one channel serves every
   // device it takes, and reopening the name would start a second connection to a program already
@@ -384,9 +384,9 @@ public:
   // that fails to parse, which is reported and skipped so one bad file costs only the devices it
   // would have driven.
   static std::optional<Driver> parseDriver(std::string_view text, std::string_view path) {
-    loader::Declaration declaration;
+    desktop::loader::Declaration declaration;
     std::string error;
-    if (!loader::parseManifest(text, declaration, error)) {
+    if (!desktop::loader::parseManifest(text, declaration, error)) {
       desktop::base::logError("%.*s is not a manifest: %s.", static_cast<int>(path.size()),
                               path.data(), error.c_str());
       return std::nullopt;

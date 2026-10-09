@@ -69,8 +69,7 @@ constexpr uint64_t kFallbackSleepOnAC = 30 * 60'000'000ull;
 uint64_t monotonicNow() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
-      SystemCallError::kSuccess) {
+  if (base::clockGet(Clock::kMonotonic, &seconds, &nanoseconds) != SystemCallError::kSuccess) {
     return 0;
   }
   return seconds * 1'000'000 + nanoseconds / 1000;
@@ -259,7 +258,7 @@ public:
       // monotonic clock does not count it.
       uint64_t asleep = 0;
       uint64_t nanoseconds = 0;
-      (void)base::clockGet(kSystemCallClockRealtime, &asleep, &nanoseconds);
+      (void)base::clockGet(Clock::kRealtime, &asleep, &nanoseconds);
       auto request = devicesClient_->suspendRequest();
       request.setForce(force);
       auto answered = co_await request.send();
@@ -267,7 +266,7 @@ public:
 
       if (answered.ok()) {
         uint64_t awake = 0;
-        (void)base::clockGet(kSystemCallClockRealtime, &awake, &nanoseconds);
+        (void)base::clockGet(Clock::kRealtime, &awake, &nanoseconds);
         base::logInfo("Woke after %llu s; %u device(s) slept.",
                       static_cast<unsigned long long>(awake - asleep),
                       answered.results().getSuspended());

@@ -16,7 +16,7 @@
 //
 // Named machine.h rather than elf.h because this directory is on the include path, where an elf.h
 // would shadow the C library's.
-namespace loader {
+namespace desktop::loader {
 
 constexpr Elf64_Half kElfMachine = EM_AARCH64;
 constexpr const char *kElfMachineName = "AArch64";
@@ -45,4 +45,4 @@ constexpr bool kTlsAboveThreadPointer = true;
 // which mlibc calls TP_TCB_OFFSET, and why the control block is described as ending past the thread
 // pointer rather than at it.
 constexpr uint64_t kTlsReserved = 16;
-} // namespace loader
+} // namespace desktop::loader

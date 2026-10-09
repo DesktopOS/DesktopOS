@@ -40,6 +40,7 @@
 #include <base/spawn.h>
 #include <base/system/debug.h>
 #include <base/system/process.h>
+#include <base/system/random.h>
 #include <base/system/thread.h>
 #ifdef __x86_64__
 #include <base/system/numbers.h>
@@ -223,7 +224,7 @@ static int protectRelocations() {
   auto result = desktop::base::debugWrite(output, sizeof(output) - 1, destination);
 
   debugf("Writing through RELRO: %ld (expected %ld).\n", static_cast<long>(result),
-         static_cast<long>(desktop::SystemCallError::kAccess));
+         desktop::SystemCallError::kAccess);
   return result == desktop::SystemCallError::kAccess ? 0 : 1;
 }
 
@@ -261,8 +262,8 @@ static int useMemory() {
          static_cast<unsigned long long>(static_cast<uint64_t>(vmar)));
 
   uintptr_t start = 0;
-  error = desktop::base::vmarAlloc(
-      vmar, 0, kRegionSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &start);
+  error = desktop::base::vmarAlloc(vmar, 0, kRegionSize, desktop::MemoryPermissions::kReadWrite,
+                                   &start);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("vmarAlloc failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -280,9 +281,8 @@ static int useMemory() {
   // Allocating over already-allocated memory is not an error and does not disturb it: existing
   // pages are skipped rather than replaced, as the second page still holding its string shows.
   uintptr_t again = 0;
-  error =
-      desktop::base::vmarAlloc(vmar, start + kPageSize, kRegionSize,
-                               static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again);
+  error = desktop::base::vmarAlloc(vmar, start + kPageSize, kRegionSize,
+                                   desktop::MemoryPermissions::kReadWrite, &again);
   debugf("Allocating across what is already there: %ld, at %p, which still says \"%s\".\n",
          static_cast<long>(error), reinterpret_cast<void *>(again),
          reinterpret_cast<char *>(memory + kPageSize));
@@ -291,34 +291,32 @@ static int useMemory() {
   // (EINVAL, 22).
   uintptr_t rejected = 0;
   debugf("Allocating outside the reservation: %ld. Unaligned: %ld.\n",
+         static_cast<long>(desktop::base::vmarAlloc(vmar, reserved + (1 << 20), kPageSize,
+                                                    desktop::MemoryPermissions::kReadWrite,
+                                                    &rejected)),
          static_cast<long>(desktop::base::vmarAlloc(
-             vmar, reserved + (1 << 20), kPageSize,
-             static_cast<long>(desktop::MemoryPermissions::kReadWrite), &rejected)),
-         static_cast<long>(desktop::base::vmarAlloc(
-             vmar, start + 1, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-             &rejected)));
+             vmar, start + 1, kPageSize, desktop::MemoryPermissions::kReadWrite, &rejected)));
 
   // Protection belongs to the allocation from the start and is its permanent ceiling. A kernel
   // write through a read-only address is refused, and neither it nor an inaccessible allocation can
   // later be raised above its initial protection.
   uintptr_t readOnly = 0;
   error = desktop::base::vmarAlloc(vmar, reserved + 32 * kPageSize, kPageSize,
-                                   static_cast<long>(desktop::MemoryPermissions::kRead), &readOnly);
+                                   desktop::MemoryPermissions::kRead, &readOnly);
   const char protectedMessage[] = "This must not be written into read-only memory.\n";
   auto readOnlyWrite = desktop::base::debugWrite(protectedMessage, sizeof(protectedMessage) - 1,
                                                  reinterpret_cast<size_t *>(readOnly));
-  auto readOnlyRaise = desktop::base::vmarProtect(
-      vmar, readOnly, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  auto readOnlyRaise =
+      desktop::base::vmarProtect(vmar, readOnly, kPageSize, desktop::MemoryPermissions::kReadWrite);
 
   uintptr_t inaccessible = 0;
   auto noAccess = desktop::base::vmarAlloc(vmar, reserved + 33 * kPageSize, kPageSize,
-                                           static_cast<long>(desktop::MemoryPermissions::kNoAccess),
-                                           &inaccessible);
+                                           desktop::MemoryPermissions::kNoAccess, &inaccessible);
   size_t inaccessibleRead = 0;
   auto refusedRead =
       desktop::base::debugWrite(reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
-  auto noAccessRaise = desktop::base::vmarProtect(
-      vmar, inaccessible, kPageSize, static_cast<long>(desktop::MemoryPermissions::kRead));
+  auto noAccessRaise =
+      desktop::base::vmarProtect(vmar, inaccessible, kPageSize, desktop::MemoryPermissions::kRead);
 
   if ((error != desktop::SystemCallError::kSuccess) ||
       (readOnlyWrite != desktop::SystemCallError::kAccess) ||
@@ -326,8 +324,9 @@ static int useMemory() {
       (noAccess != desktop::SystemCallError::kSuccess) ||
       (refusedRead != desktop::SystemCallError::kAccess) ||
       (noAccessRaise != desktop::SystemCallError::kAccess) ||
-      (desktop::base::vmarAlloc(vmar, reserved + 34 * kPageSize, kPageSize, -1, &rejected) !=
-       desktop::SystemCallError::kInvalid)) {
+      (desktop::base::vmarAlloc(vmar, reserved + 34 * kPageSize, kPageSize,
+                                static_cast<desktop::MemoryPermissions>(-1),
+                                &rejected) != desktop::SystemCallError::kInvalid)) {
     debugf("Creating protected allocations failed: %ld, %ld, %ld, %ld, %ld, %ld.\n",
            static_cast<long>(error), static_cast<long>(readOnlyWrite),
            static_cast<long>(readOnlyRaise), static_cast<long>(noAccess),
@@ -341,13 +340,11 @@ static int useMemory() {
   error = desktop::base::handleDuplicate(vmar, desktop::VmarRights::kAlloc, &allocator);
   uintptr_t guard = 0;
   auto guardResult = error == desktop::SystemCallError::kSuccess
-                         ? desktop::base::vmarAlloc(
-                               allocator, reserved + 35 * kPageSize, kPageSize,
-                               static_cast<long>(desktop::MemoryPermissions::kNoAccess), &guard)
+                         ? desktop::base::vmarAlloc(allocator, reserved + 35 * kPageSize, kPageSize,
+                                                    desktop::MemoryPermissions::kNoAccess, &guard)
                          : error;
-  auto readableResult =
-      desktop::base::vmarAlloc(allocator, reserved + 36 * kPageSize, kPageSize,
-                               static_cast<long>(desktop::MemoryPermissions::kRead), &rejected);
+  auto readableResult = desktop::base::vmarAlloc(allocator, reserved + 36 * kPageSize, kPageSize,
+                                                 desktop::MemoryPermissions::kRead, &rejected);
   if ((guardResult != desktop::SystemCallError::kSuccess) ||
       (readableResult != desktop::SystemCallError::kAccess)) {
     debugf("Allocating through an alloc-only VMAR failed: %ld, %ld.\n",
@@ -372,8 +369,8 @@ static int useMemory() {
          static_cast<long>(desktop::base::vmarFree(vmar, start, 5 * kPageSize)));
 
   uintptr_t reused = 0;
-  error = desktop::base::vmarAlloc(
-      vmar, 0, kRegionSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &reused);
+  error = desktop::base::vmarAlloc(vmar, 0, kRegionSize, desktop::MemoryPermissions::kReadWrite,
+                                   &reused);
   debugf("Allocating again: %ld, at %p, which is %s the first address.\n", static_cast<long>(error),
          reinterpret_cast<void *>(reused), (reused == start) ? "the same as" : "different from");
 
@@ -387,8 +384,7 @@ static int useMemory() {
   // demonstrating here.
   debugf("Allocating from the closed reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
-             vmar, 0, kPageSize, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-             &rejected)));
+             vmar, 0, kPageSize, desktop::MemoryPermissions::kReadWrite, &rejected)));
 
   return 0;
 }
@@ -596,8 +592,8 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
   desktop::VmarMapRequest request{};
   request.vmar = reservation;
   request.size = extent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kReadWrite;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = *pageset;
 
   error = desktop::base::vmarMap(&request, at);
@@ -720,8 +716,8 @@ static int offersVolatileMemory() {
       return 1;
     }
 
-    long retained = 0;
-    failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+    bool retained = false;
+    failures += desktop::base::pagesetSetVolatile(offered, true, &retained) !=
                 desktop::SystemCallError::kSuccess;
     failures += !retained;
 
@@ -730,7 +726,7 @@ static int offersVolatileMemory() {
 
     // Withdrawn with nothing having needed it: the pages belong to the program again and still
     // hold what was written.
-    failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
+    failures += desktop::base::pagesetSetVolatile(offered, false, &retained) !=
                 desktop::SystemCallError::kSuccess;
     if (!retained) {
       debugf("  a volatile cache was taken while the machine had room to spare.\n");
@@ -828,8 +824,8 @@ static int purgesVolatileUnderPressure() {
     return 1;
   }
 
-  long retained = 0;
-  failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+  bool retained = false;
+  failures += desktop::base::pagesetSetVolatile(offered, true, &retained) !=
               desktop::SystemCallError::kSuccess;
   failures += !retained;
 
@@ -883,7 +879,7 @@ static int purgesVolatileUnderPressure() {
   for (; retained && (sweeps < kSweepAttempts); ++sweeps) {
     timespec pause = {0, kSweepPause};
     nanosleep(&pause, nullptr);
-    failures += desktop::base::pagesetSetVolatile(offered, 1, &retained) !=
+    failures += desktop::base::pagesetSetVolatile(offered, true, &retained) !=
                 desktop::SystemCallError::kSuccess;
   }
 
@@ -921,7 +917,7 @@ static int purgesVolatileUnderPressure() {
 
   // Withdrawing the offer. Under the pressure above the system will have taken these pages, which
   // only retained reports; the memory itself would not show it.
-  failures += desktop::base::pagesetSetVolatile(offered, 0, &retained) !=
+  failures += desktop::base::pagesetSetVolatile(offered, false, &retained) !=
               desktop::SystemCallError::kSuccess;
   if (retained) {
     debugf("  a volatile cache survived memory pressure.\n");
@@ -1149,14 +1145,14 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = kPages * kPageSize;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kRead;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = pageset;
 
   uintptr_t window = 0;
   failures += desktop::base::vmarMap(&request, &window) != desktop::SystemCallError::kSuccess;
   failures += desktop::base::vmarAlloc(vmar, window, kPages * kPageSize,
-                                       static_cast<long>(desktop::MemoryPermissions::kReadWrite),
+                                       desktop::MemoryPermissions::kReadWrite,
                                        &window) != desktop::SystemCallError::kSuccess;
 
   // Reading shows the pageset's own pages, one resident page each.
@@ -1959,8 +1955,7 @@ static int protectMemory() {
 
   uintptr_t allocated = 0;
   error = desktop::base::vmarAlloc(vmar, reserved, 4 * kPageSize,
-                                   static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-                                   &allocated);
+                                   desktop::MemoryPermissions::kReadWrite, &allocated);
   if (!expect("Allocating memory to protect", error, desktop::SystemCallError::kSuccess) ||
       allocated != reserved) {
     return 1;
@@ -1974,8 +1969,8 @@ static int protectMemory() {
   *second = 0x12345678;
   *fourth = 0x87654321;
 
-  error = desktop::base::vmarProtect(vmar, allocated + kPageSize, 1,
-                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  error =
+      desktop::base::vmarProtect(vmar, allocated + kPageSize, 1, desktop::MemoryPermissions::kRead);
   if (!expect("Making one page read-only", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
@@ -1989,7 +1984,7 @@ static int protectMemory() {
   }
 
   error = desktop::base::vmarProtect(vmar, allocated + kPageSize, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+                                     desktop::MemoryPermissions::kReadWrite);
   if (!expect("Restoring write access", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
@@ -2001,8 +1996,8 @@ static int protectMemory() {
     return 1;
   }
 
-  error = desktop::base::vmarProtect(vmar, allocated, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  error =
+      desktop::base::vmarProtect(vmar, allocated, kPageSize, desktop::MemoryPermissions::kNoAccess);
   if (!expect("Removing all access", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
@@ -2019,8 +2014,7 @@ static int protectMemory() {
     return 1;
   }
 
-  error = desktop::base::vmarProtect(vmar, allocated, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  error = desktop::base::vmarProtect(vmar, allocated, kPageSize, desktop::MemoryPermissions::kRead);
   if (!expect("Restoring read access", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
@@ -2034,13 +2028,13 @@ static int protectMemory() {
   // The preceding calls split one allocation into adjacent spans with different protections. One
   // request across both must still be one operation, including when it restores them together.
   error = desktop::base::vmarProtect(vmar, allocated, 2 * kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+                                     desktop::MemoryPermissions::kNoAccess);
   if (!expect("Protecting adjacent mapping spans", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
 
   error = desktop::base::vmarProtect(vmar, allocated, 2 * kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+                                     desktop::MemoryPermissions::kReadWrite);
   if (!expect("Restoring adjacent mapping spans", error, desktop::SystemCallError::kSuccess) ||
       strcmp(first, "Protection keeps this string.\n") != 0) {
     return 1;
@@ -2049,13 +2043,13 @@ static int protectMemory() {
   // A page with no PTE stays demand-paged while inaccessible. Restoring it must produce the same
   // fresh zero page its first access would have.
   error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+                                     desktop::MemoryPermissions::kNoAccess);
   if (!expect("Protecting an untouched page", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
 
   error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+                                     desktop::MemoryPermissions::kReadWrite);
   if (!expect("Restoring an untouched page", error, desktop::SystemCallError::kSuccess) || *third) {
     return 1;
   }
@@ -2063,7 +2057,7 @@ static int protectMemory() {
   // The fifth page is a hole. The fourth is mapped, and must remain writable when a request
   // covering both is rejected.
   error = desktop::base::vmarProtect(vmar, allocated + 3 * kPageSize, 2 * kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+                                     desktop::MemoryPermissions::kRead);
   if (!expect("Protecting across a hole", error, desktop::SystemCallError::kNotFound)) {
     return 1;
   }
@@ -2085,8 +2079,8 @@ static int protectMemory() {
   request.vmar = vmar;
   request.requestedStart = allocated + 5 * kPageSize;
   request.size = kPageSize;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kRead;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = pageset;
 
   uintptr_t readOnly = 0;
@@ -2099,22 +2093,21 @@ static int protectMemory() {
     return 1;
   }
 
-  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  error =
+      desktop::base::vmarProtect(vmar, readOnly, kPageSize, desktop::MemoryPermissions::kReadWrite);
   if (!expect("Exceeding the original mapping protection", error,
               desktop::SystemCallError::kAccess)) {
     return 1;
   }
 
-  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  error =
+      desktop::base::vmarProtect(vmar, readOnly, kPageSize, desktop::MemoryPermissions::kNoAccess);
   if (!expect("Removing access from a read-only mapping", error,
               desktop::SystemCallError::kSuccess)) {
     return 1;
   }
 
-  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  error = desktop::base::vmarProtect(vmar, readOnly, kPageSize, desktop::MemoryPermissions::kRead);
   if (!expect("Restoring the read-only mapping", error, desktop::SystemCallError::kSuccess) ||
       *reinterpret_cast<unsigned char *>(readOnly)) {
     return 1;
@@ -2127,43 +2120,43 @@ static int protectMemory() {
   }
 
   error = desktop::base::vmarProtect(reader, allocated, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+                                     desktop::MemoryPermissions::kReadWrite);
   if (!expect("Exceeding the VMAR handle rights", error, desktop::SystemCallError::kAccess)) {
     return 1;
   }
 
-  error = desktop::base::vmarProtect(reader, allocated, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kRead));
+  error =
+      desktop::base::vmarProtect(reader, allocated, kPageSize, desktop::MemoryPermissions::kRead);
   if (!expect("Protecting through a read-only VMAR handle", error,
               desktop::SystemCallError::kSuccess)) {
     return 1;
   }
 
   error = desktop::base::vmarProtect(vmar, allocated, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+                                     desktop::MemoryPermissions::kReadWrite);
   if (!expect("Restoring through the full-rights VMAR handle", error,
               desktop::SystemCallError::kSuccess)) {
     return 1;
   }
 
   if (!expect("Protecting zero bytes",
-              desktop::base::vmarProtect(vmar, allocated, 0,
-                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+              desktop::base::vmarProtect(vmar, allocated, 0, desktop::MemoryPermissions::kRead),
               desktop::SystemCallError::kInvalid) ||
       !expect("Protecting from an unaligned address",
               desktop::base::vmarProtect(vmar, allocated + 1, kPageSize,
-                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+                                         desktop::MemoryPermissions::kRead),
               desktop::SystemCallError::kInvalid) ||
       !expect("Protecting outside the VMAR",
               desktop::base::vmarProtect(vmar, reserved + kReservationSize, kPageSize,
-                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+                                         desktop::MemoryPermissions::kRead),
               desktop::SystemCallError::kOutOfBounds) ||
       !expect("Using an invalid protection",
-              desktop::base::vmarProtect(vmar, allocated, kPageSize, -1),
+              desktop::base::vmarProtect(vmar, allocated, kPageSize,
+                                         static_cast<desktop::MemoryPermissions>(-1)),
               desktop::SystemCallError::kInvalid) ||
       !expect("Using a VMAR handle named nothing",
               desktop::base::vmarProtect(desktop::VmarHandle(0), allocated, kPageSize,
-                                         static_cast<long>(desktop::MemoryPermissions::kRead)),
+                                         desktop::MemoryPermissions::kRead),
               desktop::SystemCallError::kBadFile)) {
     return 1;
   }
@@ -2171,7 +2164,7 @@ static int protectMemory() {
   // Leave one resident page protected while closing the VMAR, exercising the path that frees an
   // inaccessible page without making it present again.
   error = desktop::base::vmarProtect(vmar, allocated + 2 * kPageSize, kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+                                     desktop::MemoryPermissions::kNoAccess);
   if (!expect("Leaving a resident page inaccessible", error, desktop::SystemCallError::kSuccess)) {
     return 1;
   }
@@ -2219,8 +2212,8 @@ static int mapPageset() {
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = kExtent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kReadWrite;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = pageset;
 
   uintptr_t first = 0;
@@ -2274,14 +2267,14 @@ static int mapPageset() {
          static_cast<long>(desktop::base::vmarMap(&rejected, &nowhere)));
 
   rejected = request;
-  rejected.protection = static_cast<long>(desktop::MemoryPermissions::kNoAccess);
+  rejected.protection = desktop::MemoryPermissions::kNoAccess;
   uintptr_t inaccessible = 0;
   error = desktop::base::vmarMap(&rejected, &inaccessible);
   size_t inaccessibleRead = 0;
   auto refusedRead =
       desktop::base::debugWrite(reinterpret_cast<void *>(inaccessible), 1, &inaccessibleRead);
-  auto refusedRaise = desktop::base::vmarProtect(
-      vmar, inaccessible, kExtent, static_cast<long>(desktop::MemoryPermissions::kRead));
+  auto refusedRaise =
+      desktop::base::vmarProtect(vmar, inaccessible, kExtent, desktop::MemoryPermissions::kRead);
   debugf("Mapping protection nothing may touch: %ld, then reading and raising it: %ld, %ld.\n",
          static_cast<long>(error), static_cast<long>(refusedRead), static_cast<long>(refusedRaise));
   if ((error != desktop::SystemCallError::kSuccess) ||
@@ -2294,7 +2287,7 @@ static int mapPageset() {
   // cache type could disagree with it. The attribute is for memory that is not RAM, which this
   // pageset is not.
   rejected = request;
-  rejected.cacheAttributes = static_cast<long>(desktop::MemoryCache::kUncacheable);
+  rejected.cache = desktop::MemoryCache::kUncacheable;
   auto refusedCache = desktop::base::vmarMap(&rejected, &nowhere);
   debugf("An uncacheable mapping of ordinary memory: %ld.\n", static_cast<long>(refusedCache));
   if (refusedCache != desktop::SystemCallError::kInvalid) {
@@ -2495,8 +2488,8 @@ static int copyPageset() {
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = kExtent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kReadWrite;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = pageset;
 
   // The writable mapping, where the content is written and checked again after the copy.
@@ -2513,7 +2506,7 @@ static int copyPageset() {
   strcpy(source + 2 * kPageSize, "The pageset's third page.");
 
   auto readOnly = request;
-  readOnly.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
+  readOnly.protection = desktop::MemoryPermissions::kRead;
 
   uintptr_t view = 0;
   error = desktop::base::vmarMap(&readOnly, &view);
@@ -2528,8 +2521,8 @@ static int copyPageset() {
   debugf("A read-only mapping at %p begins \"%s\".\n", reinterpret_cast<void *>(view), copy);
 
   uintptr_t taken = 0;
-  error = desktop::base::vmarAlloc(
-      vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &taken);
+  error =
+      desktop::base::vmarAlloc(vmar, view, kExtent, desktop::MemoryPermissions::kReadWrite, &taken);
   debugf("Allocating over the whole of it: %ld, at %p.\n", static_cast<long>(error),
          reinterpret_cast<void *>(taken));
   if (error != desktop::SystemCallError::kSuccess) {
@@ -2557,8 +2550,8 @@ static int copyPageset() {
   // made before the out parameter is stored; otherwise the kernel would write the pageset's page
   // and every other mapping would see it.
   auto into = reinterpret_cast<uintptr_t *>(copy + 2 * kPageSize);
-  error = desktop::base::vmarAlloc(vmar, 0, kPageSize,
-                                   static_cast<long>(desktop::MemoryPermissions::kReadWrite), into);
+  error =
+      desktop::base::vmarAlloc(vmar, 0, kPageSize, desktop::MemoryPermissions::kReadWrite, into);
   debugf("An out parameter written into an uncopied page: %ld, and the pageset's third page still "
          "says \"%s\".\n",
          static_cast<long>(error), source + 2 * kPageSize);
@@ -2572,12 +2565,11 @@ static int copyPageset() {
   // Every kind of copy-on-write entry is now present: shared, copied by user mode, copied for a
   // kernel write, and private anonymous. Removing access must keep all four, and restoring it must
   // preserve which pages belong to this mapping rather than the pageset.
-  error = desktop::base::vmarProtect(vmar, view, kExtent,
-                                     static_cast<long>(desktop::MemoryPermissions::kNoAccess));
+  error = desktop::base::vmarProtect(vmar, view, kExtent, desktop::MemoryPermissions::kNoAccess);
   size_t protectedWrite = 0;
   auto refused = desktop::base::debugWrite(copy, 1, &protectedWrite);
-  auto restored = desktop::base::vmarProtect(
-      vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite));
+  auto restored =
+      desktop::base::vmarProtect(vmar, view, kExtent, desktop::MemoryPermissions::kReadWrite);
   if (error != desktop::SystemCallError::kSuccess || refused != desktop::SystemCallError::kAccess ||
       restored != desktop::SystemCallError::kSuccess ||
       strcmp(copy, "Written through the copy.") != 0 ||
@@ -2598,19 +2590,17 @@ static int copyPageset() {
   // The same addresses again, now ordinary local memory: nothing is left to copy, and existing
   // pages stay where they are.
   uintptr_t again = 0;
-  debugf(
-      "Allocating over it a second time: %ld, and it still says \"%s\".\n",
-      static_cast<long>(desktop::base::vmarAlloc(
-          vmar, view, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite), &again)),
-      copy);
+  debugf("Allocating over it a second time: %ld, and it still says \"%s\".\n",
+         static_cast<long>(desktop::base::vmarAlloc(
+             vmar, view, kExtent, desktop::MemoryPermissions::kReadWrite, &again)),
+         copy);
 
   // A writable mapping is refused, since a copy of it would stop reflecting writes other mappings
   // of those pages can still make. kInvalid (22).
   uintptr_t refusedAddress = 0;
   debugf("Allocating over the writable mapping: %ld.\n",
          static_cast<long>(desktop::base::vmarAlloc(
-             vmar, shared, kExtent, static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-             &refusedAddress)));
+             vmar, shared, kExtent, desktop::MemoryPermissions::kReadWrite, &refusedAddress)));
 
   // A range starting in empty space and ending inside a read-only mapping, showing the two are one
   // operation: zeros where there was nothing, the pageset's page where the mapping was.
@@ -2623,8 +2613,7 @@ static int copyPageset() {
   if (error == desktop::SystemCallError::kSuccess) {
     uintptr_t straddling = 0;
     error = desktop::base::vmarAlloc(vmar, mapped - 2 * kPageSize, 4 * kPageSize,
-                                     static_cast<long>(desktop::MemoryPermissions::kReadWrite),
-                                     &straddling);
+                                     desktop::MemoryPermissions::kReadWrite, &straddling);
 
     auto across = reinterpret_cast<char *>(mapped - 2 * kPageSize);
     debugf("Allocating across the edge of a read-only mapping: %ld. It reads as %u, then \"%s\".\n",
@@ -2795,8 +2784,7 @@ void *answerPageRequest(void *context) {
       (packet.pager.length != answer.expectedLength)) {
     ++answer.failures;
     desktop::base::pagerFailPages(answer.pager, answer.target, answer.expectedOffset,
-                                  answer.expectedLength,
-                                  static_cast<long>(desktop::SystemCallError::kUnexpected));
+                                  answer.expectedLength, desktop::SystemCallError::kUnexpected);
     return nullptr;
   }
 
@@ -2814,8 +2802,7 @@ void *answerPageRequest(void *context) {
   if (error != desktop::SystemCallError::kSuccess) {
     ++answer.failures;
     desktop::base::pagerFailPages(answer.pager, answer.target, answer.expectedOffset,
-                                  answer.expectedLength,
-                                  static_cast<long>(desktop::SystemCallError::kUnexpected));
+                                  answer.expectedLength, desktop::SystemCallError::kUnexpected);
   }
   return nullptr;
 }
@@ -3151,10 +3138,9 @@ static int usePager() {
   // A page nothing will ever produce, and the completion the pager is owed for the pageset it can
   // stop tracking.
   auto broken = pager.createPageset(kKey + 3, kPagerPageSize);
-  failures +=
-      desktop::base::pagerFailPages(pager, broken, 0, kPagerPageSize,
-                                    static_cast<long>(desktop::SystemCallError::kUnexpected)) !=
-      desktop::SystemCallError::kSuccess;
+  failures += desktop::base::pagerFailPages(pager, broken, 0, kPagerPageSize,
+                                            desktop::SystemCallError::kUnexpected) !=
+              desktop::SystemCallError::kSuccess;
   failures +=
       desktop::base::pagerDetachPageset(pager, target) != desktop::SystemCallError::kSuccess;
 
@@ -3206,8 +3192,8 @@ static int readBootArchive() {
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = extent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kRead;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = archive;
 
   uintptr_t start = 0;
@@ -3220,7 +3206,7 @@ static int readBootArchive() {
   // The handle has no kWrite, so no mapping could change what every other reader of the archive
   // sees; the rights system enforces what sharing the archive requires.
   desktop::VmarMapRequest writable = request;
-  writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  writable.protection = desktop::MemoryPermissions::kReadWrite;
   uintptr_t nowhere = 0;
   debugf("Mapping the boot archive writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
@@ -3230,7 +3216,7 @@ static int readBootArchive() {
   // program allocated. The attribute is for pagesets over non-memory, such as device registers,
   // which no program can create itself.
   desktop::VmarMapRequest uncached = request;
-  uncached.cacheAttributes = static_cast<long>(desktop::MemoryCache::kStrongUncacheable);
+  uncached.cache = desktop::MemoryCache::kStrongUncacheable;
   auto refusedUncached = desktop::base::vmarMap(&uncached, &nowhere);
   debugf("Mapping the boot archive uncached: %ld.\n", static_cast<long>(refusedUncached));
   if (refusedUncached != desktop::SystemCallError::kInvalid) {
@@ -3425,8 +3411,8 @@ static int readDeviceTable() {
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = extent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kRead;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = table;
 
   uintptr_t start = 0;
@@ -3439,7 +3425,7 @@ static int readDeviceTable() {
   // Refused, as for the boot archive's handle: every caller gets the same pageset, so a writable
   // mapping would change what every other reader sees.
   desktop::VmarMapRequest writable = request;
-  writable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  writable.protection = desktop::MemoryPermissions::kReadWrite;
   uintptr_t nowhere = 0;
   debugf("Mapping the device table writable: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&writable, &nowhere)));
@@ -3595,8 +3581,8 @@ static int useHandleRights() {
   desktop::VmarMapRequest request{};
   request.vmar = vmar;
   request.size = kExtent;
-  request.protection = static_cast<long>(desktop::MemoryPermissions::kRead);
-  request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  request.protection = desktop::MemoryPermissions::kRead;
+  request.cache = desktop::MemoryCache::kWriteBack;
   request.pageset = weak;
 
   // Read-only through the weak handle is allowed; read-write is not. The VMAR is the same, so only
@@ -3606,7 +3592,7 @@ static int useHandleRights() {
          static_cast<long>(desktop::base::vmarMap(&request, &mapped)));
 
   desktop::VmarMapRequest rejected = request;
-  rejected.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  rejected.protection = desktop::MemoryPermissions::kReadWrite;
   uintptr_t nowhere = 0;
   auto refused = desktop::base::vmarMap(&rejected, &nowhere);
 
@@ -3642,14 +3628,14 @@ static int useHandleRights() {
   desktop::VmarMapRequest executable{};
   executable.vmar = inherited;
   executable.size = kExtent;
-  executable.protection = static_cast<long>(desktop::MemoryPermissions::kReadExecute);
-  executable.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+  executable.protection = desktop::MemoryPermissions::kReadExecute;
+  executable.cache = desktop::MemoryCache::kWriteBack;
   executable.pageset = pageset;
 
   debugf("Mapping executable memory in a reservation that inherited no execute right: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
 
-  executable.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
+  executable.protection = desktop::MemoryPermissions::kReadWrite;
   debugf("And mapping it writable in the same reservation: %ld.\n",
          static_cast<long>(desktop::base::vmarMap(&executable, &nowhere)));
 
@@ -3727,9 +3713,8 @@ static int useReservedHandles() {
 // is not a class is refused. Which state the processor runs in is not visible here: QEMU describes
 // no performance states.
 static int setThreadLatency() {
-  for (auto latency :
-       {desktop::base::kThreadLatencyInteractive, desktop::base::kThreadLatencyBackground,
-        desktop::base::kThreadLatencyNormal}) {
+  for (auto latency : {desktop::ThreadLatency::kInteractive, desktop::ThreadLatency::kBackground,
+                       desktop::ThreadLatency::kNormal}) {
     auto error = desktop::base::threadSetLatency(latency);
     if (error != desktop::SystemCallError::kSuccess) {
       debugf("Setting latency class %d failed with %ld.\n", static_cast<int>(latency),
@@ -3738,7 +3723,8 @@ static int setThreadLatency() {
     }
   }
 
-  auto error = desktop::base::threadSetLatency(3);
+  // The register carries any value, so the kernel must refuse what the enumeration does not name.
+  auto error = desktop::base::threadSetLatency(static_cast<desktop::ThreadLatency>(3));
   if (error != desktop::SystemCallError::kInvalid) {
     debugf("Latency class 3 returned %ld rather than kInvalid.\n", static_cast<long>(error));
     return 1;
@@ -19417,8 +19403,8 @@ static int churnProcesses() {
     desktop::VmarMapRequest request{};
     request.vmar = region;
     request.size = kTurnPages * kPageSize;
-    request.protection = static_cast<long>(desktop::MemoryPermissions::kReadWrite);
-    request.cacheAttributes = static_cast<long>(desktop::MemoryCache::kWriteBack);
+    request.protection = desktop::MemoryPermissions::kReadWrite;
+    request.cache = desktop::MemoryCache::kWriteBack;
     request.pageset = each;
 
     uintptr_t mapped = 0;

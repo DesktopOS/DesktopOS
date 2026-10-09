@@ -9,7 +9,7 @@ filesystem_library_flags = user_flags + user_visibility_flags + user_type_visibi
 filesystem_library = static_library(
   'filesystem',
   files('reader.cpp', 'service.cpp', 'volume.cpp'),
-  # The interface headers end with the generated calls.h, and the four schemas
+  # The interface headers end with their generated .calls.h, and the four schemas
   # this speaks are written by targets of their own.
   sources: system_call_generated_headers + [
     capnp_generated['filesystem'][0],

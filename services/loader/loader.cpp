@@ -56,6 +56,7 @@
 // First user-mode process, started by the kernel's static ELF loader.
 // Builds subsequent processes through syscalls and serves launch requests over RPC.
 // See library/loader.md.
+namespace desktop::loader {
 namespace {
 
 using desktop::SystemCallError;
@@ -2338,9 +2339,8 @@ desktop::base::rpc::Handled ConnectionLoader::closeObject(CloseObjectContext con
 desktop::base::rpc::Handled ConnectionLoader::endPrograms(EndProgramsContext context) {
   return loader_.endPrograms(session_, mayEnd_, std::move(context));
 }
-} // namespace
 
-int main(int, char *argv[], char *[]) {
+int run() {
   // Before this program's first log line, so a run requesting more output also gets the archive
   // mapping lines.
   auto request = parseCommandLine(desktop::base::commandLine());
@@ -2398,3 +2398,7 @@ int main(int, char *argv[], char *[]) {
   desktop::base::logError("Executor returned unexpectedly.");
   return 1;
 }
+} // namespace
+} // namespace desktop::loader
+
+int main(int, char *[], char *[]) { return desktop::loader::run(); }

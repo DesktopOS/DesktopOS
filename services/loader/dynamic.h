@@ -12,7 +12,7 @@
 #include <string>
 #include <vector>
 
-namespace loader {
+namespace desktop::loader {
 
 // One object in a program's graph: the executable, or a shared object reached through DT_NEEDED.
 //
@@ -152,4 +152,4 @@ desktop::base::Vmar placeModules(desktop::base::AddressSpaceRef space,
 // what was placed is released, the added objects are unusable, and the caller drops them.
 void loadAdded(desktop::base::AddressSpaceRef space, std::vector<Object> &objects, size_t added,
                std::vector<desktop::base::Vmar> &reservations);
-} // namespace loader
+} // namespace desktop::loader

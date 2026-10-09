@@ -8,6 +8,7 @@
 #include <arch/context.h>
 #include <arch/exception.h>
 #include <arch/gic.h>
+#include <base/system/system.h>
 #include <cstdio>
 #include <kernel/debug.h>
 #include <kernel/idle.h>

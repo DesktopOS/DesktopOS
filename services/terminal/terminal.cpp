@@ -61,7 +61,7 @@ constexpr uint64_t kOutputHeld = 25000;
 uint64_t monotonicMicroseconds() {
   uint64_t seconds = 0;
   uint64_t nanoseconds = 0;
-  if (desktop::base::clockGet(kSystemCallClockMonotonic, &seconds, &nanoseconds) !=
+  if (desktop::base::clockGet(desktop::Clock::kMonotonic, &seconds, &nanoseconds) !=
       desktop::SystemCallError::kSuccess) {
     return 0;
   }
