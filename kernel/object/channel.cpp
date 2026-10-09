@@ -12,8 +12,19 @@
 
 namespace desktop::kernel {
 
+// Writable while a message of the largest size fits under both limits, rather than any message:
+// a writer refused for a full queue waits for this, and once woken a write of any size fits unless
+// another writer took the room first. Waking it for room that only a smaller message fits would
+// let it find the queue full again and wait on a signal that is already set.
+bool Channel::hasRoom(const ChannelSide &side) {
+  return (side.messages.size() < kMaxMessages) &&
+         ((side.queuedBytes + kMaxMessageSize) <= kMaxQueuedBytes);
+}
+
+// Writable from the start: the peer is created next, and nothing can name this end before it is.
 Channel::Channel(ChannelCoreRef core, unsigned index)
-    : Object(Wait::kNone, kSignalReady | kSignalPeerClosed), core_(std::move(core)), index_(index) {
+    : Object(Wait::kNone, kSignalReady | kSignalWritable | kSignalPeerClosed, kSignalWritable),
+      core_(std::move(core)), index_(index) {
   Spinlock::Region lock(core_->lock);
   core_->sides[index_].endpoint = this;
 }
@@ -46,8 +57,10 @@ Channel::~Channel() {
     // forever, and a process exiting closes exactly the ends services are reading.
     //
     // Reached through the raw pointer under the lock, as in send().
+    //
+    // Nothing the peer writes can be delivered any more, so it is no longer writable either.
     if (auto *peer = core_->sides[index_ ^ 1].endpoint) {
-      peer->changeSignals(0, kSignalPeerClosed, pending);
+      peer->changeSignals(kSignalWritable, kSignalPeerClosed, pending);
     }
   }
 
@@ -88,12 +101,18 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
     return ReceiveResult::kTooLarge;
   }
 
+  auto hadRoom = hasRoom(side);
   message = std::move(head);
   side.messages.pop_front();
   side.queuedBytes -= size;
 
   // The queue is this end's, and its signals follow it under the same lock.
   changeSignals(side.messages.empty() ? kSignalReady : 0, 0, side.messages.size(), pending);
+
+  // It is also the queue the peer writes into, so taking from it can make room for the peer.
+  if (auto *peer = core_->sides[index_ ^ 1].endpoint; peer && !hadRoom && hasRoom(side)) {
+    peer->changeSignals(0, kSignalWritable, pending);
+  }
 
   // Deliver after releasing the lock, as send() does.
   lock.release();
@@ -108,12 +127,18 @@ void Channel::returnMessage(ChannelMessage &&message) {
     Spinlock::Region lock(core_->lock);
     auto &side = core_->sides[index_];
 
+    auto hadRoom = hasRoom(side);
     side.queuedBytes += message.size;
     side.messages.push_front(std::move(message));
 
     // On this end rather than the far one. This end cannot be destroyed while its own reader is
     // inside a call on it, so no lifetime reasoning is needed.
     changeSignals(0, kSignalReady, side.messages.size(), pending);
+
+    // The peer may have filled the room the message left while it was out.
+    if (auto *peer = core_->sides[index_ ^ 1].endpoint; peer && hadRoom && !hasRoom(side)) {
+      peer->changeSignals(kSignalWritable, 0, pending);
+    }
   }
 
   pending.flush();
@@ -159,8 +184,14 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
     }
   }
 
+  auto hadRoom = hasRoom(side);
   side.queuedBytes += message.size;
   side.messages.push_back(std::move(message));
+
+  // This end is a writer of the far queue, so filling it ends this end's room.
+  if (hadRoom && !hasRoom(side)) {
+    changeSignals(kSignalWritable, 0, pending);
+  }
 
   // Signalled under the lock, unlike a port, because the far end is reached through a raw pointer
   // and the lock guarantees it still exists. See ChannelSide::endpoint for why that is safe and why

@@ -70,8 +70,10 @@ typedef std::shared_ptr<ChannelCore> ChannelCoreRef;
 // One end of a bidirectional transport for bytes and handles, reachable only through a handle.
 //
 // kSignalReady is set while messages wait to be read from this end, and packets count them.
-// kSignalPeerClosed is set when the far end is destroyed. Both change under the core lock, with the
-// queue they describe. No thread waits on a channel; programs watch it through ports.
+// kSignalWritable is set while the far end exists and its queue has room for a message of the
+// largest size (see hasRoom). kSignalPeerClosed is set when the far end is destroyed. All three
+// change under the core lock, with the queues they describe. No thread waits on a channel; programs
+// watch it through ports.
 class Channel : public Object {
 public:
   // Rights a handle to a channel can carry. HandleTable::lookup reads the type from here.
@@ -150,6 +152,10 @@ private:
   static constexpr size_t kMaxQueuedBytes = 1024ull * 1024;
 
   Channel(ChannelCoreRef core, unsigned index);
+
+  // Whether a message of the largest size fits in `side`'s queue, which is what kSignalWritable
+  // reports for the end that writes into it. The core lock must be held.
+  static bool hasRoom(const ChannelSide &side);
 
   ChannelCoreRef core_;
 

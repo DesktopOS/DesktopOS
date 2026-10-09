@@ -14,7 +14,7 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 
 | Object | Signals | Packet count | Kernel thread wait |
 |---|---|---|---|
-| Channel end | `kSignalReady` while messages are queued at it; `kSignalPeerClosed` once the far end is destroyed | messages queued | none |
+| Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed | messages queued | none |
 | Port | `kSignalReady` while packets are unclaimed | unclaimed packets | counting |
 | Interrupt | `kSignalReady` while arrivals are unacknowledged | arrivals | counting |
 | Process, thread | `kSignalReady` once ended | 0 | signalled |
@@ -80,8 +80,8 @@ signals a port, and ports can be watched by bindings of their own.
 
 ## Channels
 
-A channel's signals change under its core lock, with the queue they describe, and
-the end's object lock nests inside it: `send` raises the far end's
+A channel's signals change under its core lock, with the queues they describe,
+and either end's object lock nests inside it: `send` raises the far end's
 `kSignalReady`, `receive` clears its own when the queue empties, `returnMessage`
 raises it again, and `~Channel` raises the far end's `kSignalPeerClosed`. An end
 being destroyed is reached only through the raw pointer in `ChannelSide`, which
@@ -90,14 +90,21 @@ the core lock keeps valid; see [channel.h](../include/kernel/channel.h).
 A read takes the head message under the core lock and claims nothing, so an empty
 read cannot take a report from a racing write.
 
-### Proposal: writable
+### Writable
 
-Not implemented yet. A channel end would also raise `kSignalWritable` while the
-far end is open and its queue has room for a message of the largest size
-(`kMaxMessageSize` bytes, any handle count) under both the message and byte
-limits. The margin is what makes the signal useful: a writer refused with
-`kNotReady` waits for it, and once woken a write of any size fits unless another
-writer took the room. A small write can still succeed while it is clear.
+`kSignalWritable` is set on an end while the far end exists and its queue has
+room for a message of the largest size (`kMaxMessageSize` bytes, any handle
+count) under both the message and byte limits (`Channel::hasRoom`). The margin is
+what makes the signal useful: a writer refused with `kNotReady` waits for it, and
+once woken a write of any size fits unless another writer took the room. Waking
+it for room only a smaller message fits would let it find the queue full again
+while the signal stays set, and a level binding would spin. A small write can
+still succeed while the signal is clear.
+
+The far queue changes under the same core lock as the near one, so `send` clears
+the writer's bit when it fills the queue, `receive` sets the peer's when it frees
+room, `returnMessage` clears it again if the returned message takes the room
+back, and `~Channel` clears it with `kSignalPeerClosed`.
 
 ## Memory pressure
 

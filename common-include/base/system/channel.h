@@ -30,7 +30,10 @@ SystemCall SystemCallError channelRead(ChannelHandle channel, void *buffer, size
 // Writes one message: at most 65536 bytes and 64 handles. Zero-length arrays may be null.
 // Handles require transfer rights and move only if the complete write succeeds; duplicate
 // first to retain access. Sending either endpoint through its own channel returns kInvalid.
-// A full queue returns kNotReady; a closed peer returns kNotFound. This call never waits.
+// A full queue returns kNotReady; a closed peer returns kNotFound. This call never waits: to
+// wait for room, watch the end for kSignalWritable (object.h), which is set while a message of the
+// largest size would fit, so a writer it wakes is not refused again unless another writer took the
+// room first. A smaller message may fit while it is clear.
 SystemCall SystemCallError channelWrite(ChannelHandle channel, const void *buffer,
                                         size_t bufferSize, const Handle *handles,
                                         size_t numHandles);

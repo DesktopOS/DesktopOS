@@ -13,9 +13,9 @@
 #include <base/system/timer.h>
 #include <stdint.h>
 
-// What objectWaitAsync's masks and options mean across object types: a channel's readable and
-// peer-closed signals, level, edge and one-shot bindings, and what is refused. Event pairs have
-// their own suite in events.cpp. See common-include/base/system/object.h.
+// What objectWaitAsync's masks and options mean across object types: a channel's readable,
+// writable and peer-closed signals, level, edge and one-shot bindings, and what is refused. Event
+// pairs have their own suite in events.cpp. See common-include/base/system/object.h.
 namespace desktop {
 int testSignals();
 
@@ -197,6 +197,76 @@ int checkPeerClosed(PortHandle port) {
   return failures;
 }
 
+// A writer of a full channel waits for kSignalWritable, which comes back when the reader makes room
+// and goes for good when the reader closes.
+int checkWritable(PortHandle port) {
+  int failures = 0;
+
+  ChannelHandle reading;
+  ChannelHandle writing;
+  if (base::channelCreate(&reading, &writing) != SystemCallError::kSuccess) {
+    return report("a channel for the writable check could not be made");
+  }
+
+  if (!(signalsOf(writing) & kSignalWritable)) {
+    failures += report("a new channel end was not writable");
+  }
+
+  // Fill it with empty messages until the message limit refuses one.
+  int written = 0;
+  SystemCallError status;
+  while ((status = base::channelWrite(writing, nullptr, 0, nullptr, 0)) ==
+         SystemCallError::kSuccess) {
+    if (++written > 100000) {
+      break;
+    }
+  }
+  failures += expect(status, SystemCallError::kNotReady, "writing to a full channel");
+  if (signalsOf(writing) & kSignalWritable) {
+    failures += report("a full channel stayed writable");
+  }
+
+  failures += expect(base::objectWaitAsync(writing, port, 9, kSignalWritable, 0),
+                     SystemCallError::kSuccess, "binding for room");
+  if (drain(port)) {
+    failures += report("a full channel reported room");
+  }
+
+  // One read makes room for one message, and the writer hears of it.
+  char unused = 0;
+  size_t size = 0;
+  size_t handles = 0;
+  failures += expect(base::channelRead(reading, &unused, &size, nullptr, &handles),
+                     SystemCallError::kSuccess, "reading from the full channel");
+  PortPacket packet{};
+  if (take(port, packet, 0) != SystemCallError::kSuccess) {
+    failures += report("making room was not reported to the writer");
+  } else if ((packet.key != 9) || (packet.signal.trigger != kSignalWritable)) {
+    failures += report("the room packet named the wrong key or signal");
+  }
+  failures += expect(base::channelWrite(writing, nullptr, 0, nullptr, 0), SystemCallError::kSuccess,
+                     "writing into the room made");
+  if (signalsOf(writing) & kSignalWritable) {
+    failures += report("filling the room left the channel writable");
+  }
+
+  // The level binding was offered again as its packet was taken, while the room was still there,
+  // so one more packet may be queued.
+  (void)base::objectWaitCancel(writing, port, 9);
+  drain(port);
+
+  // The reader going away ends writing for good.
+  base::handleClose(reading);
+  if (signalsOf(writing) != kSignalPeerClosed) {
+    failures += report("a channel whose reader closed was writable or not closed");
+  }
+  failures += expect(base::channelWrite(writing, nullptr, 0, nullptr, 0),
+                     SystemCallError::kNotFound, "writing to a closed peer");
+
+  base::handleClose(writing);
+  return failures;
+}
+
 // A timer's kSignalReady under each kind of binding. One-shot reports one deadline. Edge reports
 // every deadline through one binding, since arming clears the signal and expiry raises it. Level
 // reports for as long as the timer stays signalled.
@@ -305,6 +375,7 @@ int testSignals() {
   int failures = checkChannelLevel(reading, writing, port);
   failures += checkChannelEdge(reading, writing, port);
   failures += checkPeerClosed(port);
+  failures += checkWritable(port);
   failures += checkTimerModes();
   failures += checkRefusals(reading, port);
 
