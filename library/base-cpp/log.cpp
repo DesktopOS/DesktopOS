@@ -87,8 +87,9 @@ public:
     request.setTag(tag ? tag : "?");
     request.setMessage(capnp::Text::Reader(message, length));
 
-    // One-way, so the result only says whether the message was written; if the channel is full,
-    // this line is dropped. That is the trade $oneWay makes.
+    // One-way, so the result only says whether the message was written or kept for a full channel;
+    // past the outbox's limits for kept messages this line is dropped. That is the trade $oneWay
+    // makes.
     request.send();
 
     sending_ = false;

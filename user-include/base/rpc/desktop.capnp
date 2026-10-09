@@ -33,4 +33,5 @@ annotation oneWay @0x8ac7a994bcf57158 (method) :Void;
 # Marks a method one-way: send() reports channel-write status without awaiting a reply.
 #   write @0 (message :Text) -> () $oneWay;
 # The method must have no results. Generated handler contexts have no reply/fail target.
-# A full channel returns a send failure; callers such as logging may choose to drop it.
+# A full channel keeps the message up to the outbox's limits (see Outbox in message.h) and
+# returns a send failure past them; callers such as logging may choose to drop it.
