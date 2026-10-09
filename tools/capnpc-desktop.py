@@ -470,7 +470,7 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     out.append(f"  class {name}Request : public {params}::Builder {{")
     out.append("  public:")
     out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")
-    out.append(f"        : {name}Request(client, std::make_unique<capnp::MallocMessageBuilder>()) {{}}")
+    out.append(f"        : {name}Request(client, std::make_unique<::desktop::base::rpc::Builder>()) {{}}")
 
     if method.params:
         out.append("")
@@ -508,12 +508,12 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    // The builder is a parameter so the base can be initialized from it before this takes")
     out.append("    // ownership; a member would not yet exist when the base needs it.")
     out.append(f"    {name}Request(::desktop::base::rpc::Client &client,")
-    out.append("                   std::unique_ptr<capnp::MallocMessageBuilder> builder)")
+    out.append("                   std::unique_ptr<::desktop::base::rpc::Builder> builder)")
     out.append(f"        : {params}::Builder(builder->initRoot<{params}>()), client_(&client),")
     out.append("          builder_(std::move(builder)) {}")
     out.append("")
     out.append("    ::desktop::base::rpc::Client *client_;")
-    out.append("    std::unique_ptr<capnp::MallocMessageBuilder> builder_;")
+    out.append("    std::unique_ptr<::desktop::base::rpc::Builder> builder_;")
     out.append("  };")
     out.append("")
 
@@ -529,7 +529,7 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
     out.append(f"  class {name}Request : public {params}::Builder {{")
     out.append("  public:")
     out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")
-    out.append(f"        : {name}Request(client, std::make_unique<capnp::MallocMessageBuilder>()) {{}}")
+    out.append(f"        : {name}Request(client, std::make_unique<::desktop::base::rpc::Builder>()) {{}}")
 
     if method.params:
         out.append("")
@@ -560,12 +560,12 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
     out.append("")
     out.append("  private:")
     out.append(f"    {name}Request(::desktop::base::rpc::Client &client,")
-    out.append("                   std::unique_ptr<capnp::MallocMessageBuilder> builder)")
+    out.append("                   std::unique_ptr<::desktop::base::rpc::Builder> builder)")
     out.append(f"        : {params}::Builder(builder->initRoot<{params}>()), client_(&client),")
     out.append("          builder_(std::move(builder)) {}")
     out.append("")
     out.append("    ::desktop::base::rpc::Client *client_;")
-    out.append("    std::unique_ptr<capnp::MallocMessageBuilder> builder_;")
+    out.append("    std::unique_ptr<::desktop::base::rpc::Builder> builder_;")
     out.append("  };")
     out.append("")
 
@@ -641,7 +641,7 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    // Created on first use, so a method that only fails never allocates one.")
     out.append(f"    {results}::Builder results() {{")
     out.append("      if (!response_) {")
-    out.append("        response_ = std::make_unique<capnp::MallocMessageBuilder>();")
+    out.append("        response_ = std::make_unique<::desktop::base::rpc::Builder>();")
     out.append(f"        response_->initRoot<{results}>();")
     out.append("      }")
     out.append("")
@@ -714,7 +714,7 @@ def emit_context(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    ::desktop::base::rpc::ServerReference server_;")
     out.append("    ::desktop::base::rpc::Message message_;")
     out.append("    std::unique_ptr<capnp::FlatArrayMessageReader> reader_;")
-    out.append("    std::unique_ptr<capnp::MallocMessageBuilder> response_;")
+    out.append("    std::unique_ptr<::desktop::base::rpc::Builder> response_;")
     out.append("  };")
     out.append("")
 

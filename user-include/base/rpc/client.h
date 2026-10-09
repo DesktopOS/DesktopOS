@@ -168,5 +168,8 @@ private:
 
   // A linear list: a client has a few calls in flight, and scanning a few is cheaper than a map.
   std::vector<std::unique_ptr<Pending>> pending_;
+
+  // Records of finished calls, kept for the next ones rather than allocated for each.
+  std::vector<std::unique_ptr<Pending>> spare_;
 };
 } // namespace desktop::base::rpc

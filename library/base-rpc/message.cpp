@@ -16,14 +16,69 @@ namespace {
 // Words needed to hold a byte count, rounded up. Messages are read into words so the payload after
 // the header is word-aligned.
 size_t wordsFor(size_t bytes) { return (bytes + sizeof(uint64_t) - 1) / sizeof(uint64_t); }
+
+// How many receive buffers a thread keeps, and the largest it keeps. A larger one is freed, so one
+// large message does not hold its memory after it is gone.
+constexpr size_t kSpareBuffers = 4;
+constexpr size_t kSpareWords = 4096;
+
+// Set as this thread's buffers are destroyed at its exit. Trivially destructible, so it can still
+// be read afterwards: a message destroyed or sent later, by a static destructor say, uses buffers
+// of its own instead.
+thread_local bool BuffersGone = false;
+
+// Buffers reused by every message sent and received on one thread. Per thread because a message can
+// be destroyed on any thread, and only a thread's own can be reached without a lock.
+struct Buffers {
+  ~Buffers() { BuffersGone = true; }
+
+  // Where send() assembles each message.
+  std::vector<uint64_t> outgoing;
+
+  // Receive buffers left by destroyed messages, for the next message read on this thread. A reader
+  // hands each message it reads to whoever answers or awaits it, so without these every message
+  // read would allocate.
+  std::vector<uint64_t> spare[kSpareBuffers];
+  size_t spares = 0;
+};
+
+thread_local Buffers PerThread;
+
+Buffers *buffers() { return BuffersGone ? nullptr : &PerThread; }
+
+// Keeps a buffer for a later receive on this thread, or frees it.
+void recycle(std::vector<uint64_t> &&words) {
+  auto *kept = buffers();
+  if (!kept || (kept->spares == kSpareBuffers) || (words.capacity() > kSpareWords) ||
+      words.empty()) {
+    return;
+  }
+
+  kept->spare[kept->spares++] = std::move(words);
+}
+
+// A buffer for a receive, empty if this thread has none to reuse.
+std::vector<uint64_t> reuse() {
+  auto *kept = buffers();
+  if (!kept || !kept->spares) {
+    return {};
+  }
+
+  return std::move(kept->spare[--kept->spares]);
+}
 } // namespace
 
-Message::~Message() { closeHandles(); }
+Message::~Message() {
+  closeHandles();
+  recycle(std::move(words_));
+}
 
 Message::Message(Message &&other) noexcept
     : words_(std::move(other.words_)), size_(other.size_), handleCount_(other.handleCount_),
       header_(other.header_) {
-  memcpy(handles_, other.handles_, sizeof(handles_));
+  // Only those in use: the array is sized for the most a message can carry, and messages are moved
+  // several times between the reader and whoever takes the reply.
+  memcpy(handles_, other.handles_, handleCount_ * sizeof(HandleInfo));
 
   // This object now owns the handles; leaving them in both would close them twice.
   other.size_ = 0;
@@ -33,12 +88,13 @@ Message::Message(Message &&other) noexcept
 Message &Message::operator=(Message &&other) noexcept {
   if (this != &other) {
     closeHandles();
+    recycle(std::move(words_));
 
     words_ = std::move(other.words_);
     size_ = other.size_;
     handleCount_ = other.handleCount_;
     header_ = other.header_;
-    memcpy(handles_, other.handles_, sizeof(handles_));
+    memcpy(handles_, other.handles_, handleCount_ * sizeof(HandleInfo));
 
     other.size_ = 0;
     other.handleCount_ = 0;
@@ -57,6 +113,10 @@ void Message::closeHandles() {
 
 SystemCallError Message::receive(ChannelHandle channel) {
   closeHandles();
+
+  if (words_.empty()) {
+    words_ = reuse();
+  }
 
   if (words_.size() < kInitialWords) {
     words_.resize(kInitialWords);
@@ -112,20 +172,57 @@ kj::ArrayPtr<const capnp::word> Message::payload() const {
 
 SystemCallError send(ChannelHandle channel, const MessageHeader &header,
                      capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount) {
-  auto flat = capnp::messageToFlatArray(payload);
-  auto payloadSize = flat.size() * sizeof(capnp::word);
+  auto segments = payload.getSegmentsForOutput();
 
-  if (sizeof(header) + payloadSize > kMaxMessageSize) {
+  // Cap'n Proto's stream framing, as messageToFlatArray writes it: the segment count less one and
+  // each segment's size in words, as 32-bit values padded to a whole word, then the segments.
+  auto tableWords = (segments.size() + 2) / 2;
+  auto payloadWords = tableWords;
+  for (auto segment : segments) {
+    payloadWords += segment.size();
+  }
+
+  auto bytes = sizeof(header) + (payloadWords * sizeof(capnp::word));
+  if (bytes > kMaxMessageSize) {
     return SystemCallError::kOutOfBounds;
   }
 
-  // One buffer, since a channel message is the unit of delivery. Words rather than bytes so the
-  // payload is copied in already aligned, as the receiver reads it.
-  std::vector<uint64_t> buffer(wordsFor(sizeof(header) + payloadSize));
-  memcpy(buffer.data(), &header, sizeof(header));
-  memcpy(reinterpret_cast<uint8_t *>(buffer.data()) + sizeof(header), flat.begin(), payloadSize);
+  // Words rather than bytes so the payload is copied in already aligned, as the receiver reads it.
+  // This thread's own buffer once its buffers are gone at exit.
+  std::vector<uint64_t> own;
+  auto *kept = buffers();
+  auto &buffer = kept ? kept->outgoing : own;
+  if (buffer.size() < (bytes / sizeof(uint64_t))) {
+    buffer.resize(bytes / sizeof(uint64_t));
+  }
 
-  return channelWrite(channel, buffer.data(), sizeof(header) + payloadSize, handles, handleCount);
+  auto *out = reinterpret_cast<uint8_t *>(buffer.data());
+  memcpy(out, &header, sizeof(header));
+
+  auto *table = reinterpret_cast<uint32_t *>(out + sizeof(header));
+  table[0] = static_cast<uint32_t>(segments.size() - 1);
+  for (size_t index = 0; index < segments.size(); ++index) {
+    table[index + 1] = static_cast<uint32_t>(segments[index].size());
+  }
+  if ((segments.size() % 2) == 0) {
+    table[segments.size() + 1] = 0;
+  }
+
+  auto *cursor = out + sizeof(header) + (tableWords * sizeof(capnp::word));
+  for (auto segment : segments) {
+    memcpy(cursor, segment.begin(), segment.size() * sizeof(capnp::word));
+    cursor += segment.size() * sizeof(capnp::word);
+  }
+
+  auto status = channelWrite(channel, buffer.data(), bytes, handles, handleCount);
+
+  // Kept for the next message unless it grew past what a receive buffer may keep, so one large
+  // message does not hold its memory for the thread's life.
+  if (buffer.capacity() > kSpareWords) {
+    std::vector<uint64_t>().swap(buffer);
+  }
+
+  return status;
 }
 
 SystemCallError send(ChannelHandle channel, const MessageHeader &header) {

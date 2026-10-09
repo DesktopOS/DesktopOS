@@ -104,18 +104,20 @@ service, a separate process, through the generated client. It logs the median
 round trip over nine batches of 50, and the system calls each side's thread makes
 per round trip, which `threadSystemCalls()` in
 [thread.h](../user-include/base/thread.h) reads from the kernel's per-thread
-count. Both appear in every headless test run, and the small echo's figures are
-also trace counters:
+count. Both appear in every headless test run, and are also `app` trace counters.
+With `rpc` too, each call is a span named for its method. Tracing every process's
+calls slows the suite past the default timeout:
 
 ```sh
 tools/run.py test aarch64 --headless
 grep "RPC benchmark" build-aarch64/run.log
-tools/run.py test aarch64 --headless --trace=rpc
+tools/run.py test aarch64 --headless --trace=app,rpc --timeout 900
 tools/trace-report.py build-aarch64/run.log
 ```
 
 The client's count is exact. The service's comes from a call made before and after
-the run, so it includes about one extra round trip spread over 200.
+the run, so it includes about one extra round trip spread over 200. With `rpc`
+tracing on, each call's span adds two clock reads to the client's count.
 
 Measured 2026-10-08 with QEMU 11.1.1 (TCG, no hardware acceleration) on an Apple
 M1 Pro, 4 processors and 1 GiB, test builds. Times are medians in microseconds;
@@ -130,16 +132,46 @@ times as rough.
 | Per-wait binding, flat-array copy | x86_64 | 262 | 612 | 7.00, 7.00 | 8.00, 8.00 |
 | `Watch` per reader | aarch64 | 358 | 525 | 11.01, 6.00 | 12.00, 7.00 |
 | `Watch` per reader | x86_64 | 229 | 530 | 6.00, 5.98 | 7.00, 7.00 |
+| `rpc::Builder`, one copy, reused buffers | aarch64 | 332 | 502 | 6.00, 5.99 | 6.00, 6.00 |
+| `rpc::Builder`, one copy, reused buffers | x86_64 | 241 | 538 | 6.00, 6.00 | 6.00, 6.00 |
 
-A service's six calls are: the wait that returns the request's packet; reading the
-request; writing the reply; reading the empty channel; the wait that returns the
-binding's second packet; and reading the empty channel again. The second packet is
-the level described under [waiting on objects](#waiting-on-objects). A client makes
-the same calls with the write first. The 16 KiB echo adds one read on each side,
-since the receive buffer starts at 1 KiB and a message that does not fit is read
-again. The aarch64 client's extra five calls are made inside `Client::call` but
-outside the channel write. mimalloc, whose clock reads and page releases are system
-calls, is the likely source; that is unconfirmed.
+Each side makes six calls per round trip: the wait that returns the message's
+packet; reading the message; writing the reply or the next call; reading the empty
+channel; the wait that returns the binding's second packet; and reading the empty
+channel again. The second packet is the level described under
+[waiting on objects](#waiting-on-objects).
+
+Allocation in this path is not free of system calls. On aarch64, the client's
+allocations of a call record, a flat copy of the message and a buffer to frame it
+in cost five more calls per round trip (the first aarch64 row); mimalloc's clock
+reads and page releases are the likely source. None of those remain. A call is
+built in an `rpc::Builder`, whose 1 KiB first segment is part of the object;
+`send()` copies the header, segment table and segments once into a buffer its
+thread reuses; and the client reuses its call records. A receive takes a buffer a
+message destroyed earlier on the same thread left behind, so a message no larger
+than one read before, up to 32 KiB, is read in one call. What each call still
+allocates is the request's builder and the reply's reader, and on the service the
+handler's coroutine frame and the reply's builder. See
+[message.h](../user-include/base/rpc/message.h).
+
+### Proposed system call changes
+
+These are proposals, not implemented.
+
+- An `objectWaitAsync` option for a counting source whose consumer drains it after
+  every packet: the binding is not offered again as its packet is delivered, and
+  reports only when the count rises afterwards. That removes the second packet,
+  and with it a wait and an empty read on each side: four calls per round trip
+  instead of six. Without the option, a consumer that reads only part of what is
+  queued keeps being told about the rest, which is why it would be opt-in.
+- With that option, `channelRead` reporting how many messages remain would let a
+  reader skip the read that finds the channel empty, since a message arriving
+  afterwards would raise the count and be reported: three calls per round trip.
+- A gathering `channelWrite`, taking the header and each segment as separate
+  ranges, would remove the one copy `send()` makes. That copy is one pass over the
+  message among about five per direction (zeroing a new segment, building into it,
+  this copy, and the kernel's copies in and out), and nothing for a small call, so
+  it is not proposed until a measurement shows large messages matter.
 
 ## Possible parallel execution
 

@@ -22,6 +22,23 @@ namespace desktop::base::rpc {
 inline constexpr size_t kMaxMessageSize = 65536;
 inline constexpr size_t kMaxMessageHandles = 64;
 
+// The storage a Builder's first segment lives in. A base rather than a member, so it is zeroed
+// before the builder is constructed over it, as Cap'n Proto requires of a first segment.
+struct BuilderSegment {
+  static constexpr size_t kWords = 128;
+  alignas(capnp::word) uint64_t first[kWords] = {};
+};
+
+// A message being built for sending, whose first segment is part of this object.
+//
+// capnp::MallocMessageBuilder allocates and zeroes an 8 KiB first segment for each message, where a
+// call or reply is typically a few dozen words. This holds 1 KiB, so building one allocates nothing
+// more unless it outgrows that, when later segments are allocated as usual and send() joins them.
+class Builder : private BuilderSegment, public capnp::MallocMessageBuilder {
+public:
+  Builder() : MallocMessageBuilder(kj::arrayPtr(reinterpret_cast<capnp::word *>(first), kWords)) {}
+};
+
 // A received message and its handles.
 //
 // Owns both, so a dispatch loop can hand it to a handler and keep reading: the handler's buffer
@@ -42,8 +59,9 @@ public:
   // Reads one message, growing the buffer to fit. Returns kNotReady if nothing is waiting, telling
   // the caller to wait on the channel; not an error.
   //
-  // The first read uses the current buffer; the second happens only if that was too small,
-  // following the query, allocate, retry pattern the channel interface describes.
+  // The first read uses the current buffer, or one a message destroyed earlier on this thread left
+  // behind; the second happens only if that was too small, following the query, allocate, retry
+  // pattern the channel interface describes.
   SystemCallError receive(ChannelHandle channel);
 
   // Reads and validates the header. After this the framing can be trusted; the dispatcher still
@@ -86,8 +104,9 @@ private:
 
 // Writes a header and payload as one channel message.
 //
-// Copied into one buffer rather than written separately: a channel message is the unit of delivery,
-// so two writes would be two messages.
+// The header, Cap'n Proto's segment table and the segments are copied once, into a buffer this
+// thread reuses, rather than written separately: a channel message is the unit of delivery, so two
+// writes would be two messages.
 Export SystemCallError send(ChannelHandle channel, const MessageHeader &header,
                             capnp::MessageBuilder &payload, const Handle *handles,
                             size_t handleCount);

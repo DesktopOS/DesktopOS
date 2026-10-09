@@ -52,8 +52,14 @@ void Client::release(Pending *pending) {
 
   for (size_t i = 0; i < pending_.size(); ++i) {
     if (pending_[i].get() == pending) {
+      auto finished = std::move(pending_[i]);
       pending_[i] = std::move(pending_.back());
       pending_.pop_back();
+
+      // Kept for the next call, as many as were ever in flight at once. Emptied first, so a reply
+      // nobody took closes its handles now rather than when the record is reused.
+      *finished = Pending();
+      spare_.push_back(std::move(finished));
       return;
     }
   }
@@ -91,7 +97,13 @@ Client::Result Client::Awaiter::await_resume() {
 
 Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
                              const Handle *handles, size_t handleCount, const char *name) {
-  pending_.push_back(std::make_unique<Pending>());
+  if (spare_.empty()) {
+    pending_.push_back(std::make_unique<Pending>());
+  } else {
+    pending_.push_back(std::move(spare_.back()));
+    spare_.pop_back();
+  }
+
   auto *pending = pending_.back().get();
   pending->txid = nextTxid();
 
