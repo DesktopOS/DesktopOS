@@ -672,9 +672,7 @@ public:
     // The mapping the manager created over the root pointer's page is closed unused. ACPICA maps
     // physical addresses through AcpiOsMapMemory and will map this page along with every other, so
     // only the register's address is needed. The handle is adopted so declining closes it.
-    desktop::base::Pageset rootPointerPage{
-        desktop::base::PagesetRef(context.paramHandles.registers.release(),
-                                  static_cast<size_t>(description.getRegisterSize()))};
+    desktop::base::Pageset rootPointerPage{context.paramHandles.registers.release()};
     desktop::base::Pageset dma = context.paramHandles.dma.take();
     desktop::base::Channel transport = context.paramHandles.transport.take();
 

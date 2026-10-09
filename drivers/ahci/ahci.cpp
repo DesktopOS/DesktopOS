@@ -262,11 +262,8 @@ public:
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     node_ = description.getNode();
-    registerPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
-                                          static_cast<size_t>(description.getDmaSize())));
+    registerPages_ = base::Pageset(context.paramHandles.registers.release());
+    dma_ = base::Pageset(context.paramHandles.dma.release());
     auto told = context.paramHandles.manager.take();
 
     if (!registerPages_.valid() || !dma_.valid() || !told.valid() ||
@@ -464,7 +461,7 @@ private:
       auto offset = static_cast<size_t>(response.results().getOffset());
       auto extent = offset + static_cast<size_t>(response.results().getSize());
       auto rounded = alignUp(extent, kPageSize);
-      barPages_.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
+      barPages_.emplace_back(response.handles.pages.release());
       barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
       auto mapped =
           barMappings_.back().map(barPages_.back(), rounded, MemoryPermissions::kReadWrite,

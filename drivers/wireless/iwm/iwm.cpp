@@ -183,8 +183,7 @@ public:
     auto function = std::make_unique<Function>();
     auto extent =
         static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize());
-    function->configurationPages =
-        base::Pageset(base::PagesetRef(context.paramHandles.registers.release(), extent));
+    function->configurationPages = base::Pageset(context.paramHandles.registers.release());
     if (!function->configurationPages.valid() || description.getRegisterSize() < 0x1000) {
       context.fail(SystemCallError::kNotFound);
       co_return;
@@ -229,7 +228,7 @@ public:
         auto offset = static_cast<size_t>(response.results().getOffset());
         auto size = static_cast<size_t>(response.results().getSize());
         auto rounded = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
-        function->regions.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
+        function->regions.emplace_back(response.handles.pages.release());
         function->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
         auto mapped = function->regionMappings.back().map(
             function->regions.back(), rounded, MemoryPermissions::kReadWrite,

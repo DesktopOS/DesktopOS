@@ -417,11 +417,9 @@ desktop::base::Async<bool> mapImage(desktop::base::Executor &executor,
   auto extent = (window + size + kPageSize - 1) & ~uint64_t{kPageSize - 1};
 
   try {
-    // A pageset received over a channel carries no size, so it is adopted at the size the window
-    // reports. The whole pageset is mapped, not just the file's pages, so a pageset offset is also
+    // Mapped from the start of the pageset, not just the file's pages, so a pageset offset is also
     // an offset into this mapping.
-    into.pages = desktop::base::Pageset(
-        desktop::base::PagesetRef(placed.handles.pages.release(), static_cast<size_t>(extent)));
+    into.pages = desktop::base::Pageset(placed.handles.pages.release());
     into.reservation =
         desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, static_cast<size_t>(extent));
 

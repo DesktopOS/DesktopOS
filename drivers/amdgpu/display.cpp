@@ -445,7 +445,6 @@ base::rpc::Handled DisplayService::frame(FrameContext context) {
       frame_.duplicate(PagesetRights::kTransfer | PagesetRights::kRead | PagesetRights::kWrite |
                        PagesetRights::kDuplicate | PagesetRights::kObserve);
   context.handles.pages = std::move(pages);
-  context.results().setSize(frameSize_);
   context.reply();
   co_return;
 }

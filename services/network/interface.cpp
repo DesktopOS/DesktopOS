@@ -113,7 +113,7 @@ base::Task Interface::run() {
   }
 
   try {
-    pages_ = base::Pageset(base::PagesetRef(opened.handles.pages.release(), size));
+    pages_ = base::Pageset(opened.handles.pages.release());
     mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
     pool_ = reinterpret_cast<uint8_t *>(mapping_.map(pages_, size, MemoryPermissions::kReadWrite,
                                                      MemoryCache::kWriteBack, 0, mapping_.start()));

@@ -233,16 +233,19 @@ bool Volume::resize(Node &file, uint64_t size) {
     // wanted if doubling would pass the largest pageset there is.
     auto capacity = file.pages.size();
     if (wants > capacity) {
+      auto grown = std::max(wants, capacity * 2);
       try {
-        file.pages.resize(std::max(wants, capacity * 2));
+        file.pages.resize(grown);
       } catch (const std::exception &) {
-        file.pages.resize(wants);
+        grown = wants;
+        file.pages.resize(grown);
       }
+      capacity = grown;
     }
 
-    if (file.claimed < file.pages.size()) {
-      file.pages.alloc(file.claimed, file.pages.size() - file.claimed);
-      file.claimed = file.pages.size();
+    if (file.claimed < capacity) {
+      file.pages.alloc(file.claimed, capacity - file.claimed);
+      file.claimed = capacity;
     }
 
     if (size < file.size) {
@@ -261,8 +264,8 @@ bool Volume::resize(Node &file, uint64_t size) {
       // Every page past the new end, not just the old length's: a mapping from when the file was
       // longer can still store past its end, and those pages must read as zeroes if it grows back
       // over them. A store through such a mapping after this is not caught, and would reappear.
-      if (wants < file.pages.size()) {
-        file.pages.discard(wants, file.pages.size() - wants);
+      if (wants < capacity) {
+        file.pages.discard(wants, capacity - wants);
       }
     }
   } catch (const std::exception &thrown) {

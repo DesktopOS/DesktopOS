@@ -356,9 +356,7 @@ public:
 
       auto offset = static_cast<size_t>(placed.results().getOffset());
       auto size = static_cast<size_t>(placed.results().getSize());
-      auto extent = (offset + size + kPageSize - 1) & ~(kPageSize - 1);
-      auto mapping = mapRead(desktop::base::Pageset(
-          desktop::base::PagesetRef(placed.handles.pages.release(), extent)));
+      auto mapping = mapRead(desktop::base::Pageset(placed.handles.pages.release()));
       auto driver = parseDriver({static_cast<const char *>(mapping.base) + offset, size}, path);
       if (driver) {
         found.push_back(std::move(*driver));

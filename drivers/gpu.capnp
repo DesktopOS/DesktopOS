@@ -62,10 +62,11 @@ interface GpuResource {
   # not a device address, a transferable handle, or an identity outside that context.
   info @0 () -> (size :UInt64, blobId :UInt64, flags :UInt32, commandId :UInt32);
 
-  # Maps only this resource's part of the device aperture. `cache` is a desktop::MemoryCache value;
-  # the pageset enforces it and can be revoked by the driver before the range is returned to the
-  # device. A resource without the mappable flag returns kAccess.
-  map @1 () -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64, cache :UInt32);
+  # Maps only this resource's part of the device aperture, at least `size` from info rounded up to
+  # whole pages. `cache` is a desktop::MemoryCache value; the pageset enforces it and can be revoked
+  # by the driver before the range is returned to the device. A resource without the mappable flag
+  # returns kAccess.
+  map @1 () -> (pages :UInt32 $Rpc.handle(pageset), cache :UInt32);
 
   # Revokes every mapping before the device is allowed to reuse the aperture range.
   unmap @2 () -> ();

@@ -442,11 +442,8 @@ public:
   base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
-    configurationPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
-                                          static_cast<size_t>(description.getDmaSize())));
+    configurationPages_ = base::Pageset(context.paramHandles.registers.release());
+    dma_ = base::Pageset(context.paramHandles.dma.release());
     base::Channel told = context.paramHandles.manager.take();
 
     if (!configurationPages_.valid() || !dma_.valid() || !told.valid() ||
@@ -590,7 +587,7 @@ private:
       auto offset = static_cast<size_t>(response.results().getOffset());
       auto extent = offset + static_cast<size_t>(response.results().getSize());
       auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-      barPages_.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
+      barPages_.emplace_back(response.handles.pages.release());
       barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
       auto mapped =
           barMappings_.back().map(barPages_.back(), rounded, MemoryPermissions::kReadWrite,

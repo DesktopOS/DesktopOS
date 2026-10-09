@@ -2355,7 +2355,7 @@ void Screen::redecorate() {
 desktop::base::Task readMode(desktop::base::Executor &executor,
                              desktop::rpc::Display::Client &display, uint32_t &width,
                              uint32_t &height, uint32_t &stride, uint32_t &generation,
-                             desktop::PagesetHandle &pages, uint64_t &size) {
+                             desktop::PagesetHandle &pages) {
   auto mode = co_await display.modeRequest().send();
   if (mode.ok()) {
     width = mode.results().getWidth();
@@ -2366,7 +2366,6 @@ desktop::base::Task readMode(desktop::base::Executor &executor,
     auto frame = co_await display.frameRequest().send();
     if (frame.ok()) {
       pages = frame.handles.pages.release();
-      size = frame.results().getSize();
     }
   }
 
@@ -2392,12 +2391,11 @@ bool Screen::attach(desktop::rpc::Display::Client &display) {
   }
 
   desktop::PagesetHandle pages;
-  uint64_t size = 0;
   uint32_t width = 0;
   uint32_t height = 0;
   uint32_t stride = 0;
 
-  executor_.spawn(readMode(executor_, display, width, height, stride, generation_, pages, size));
+  executor_.spawn(readMode(executor_, display, width, height, stride, generation_, pages));
   executor_.run();
 
   if (!pages.isValid()) {
@@ -2407,10 +2405,9 @@ bool Screen::attach(desktop::rpc::Display::Client &display) {
 
   // The display's framebuffer, sized for its largest mode rather than the current one. Mapped once;
   // a resize moves the mode within this memory, so the screen never moves.
-  extent_ = static_cast<size_t>(size);
-
   try {
-    frame_ = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent_));
+    frame_ = desktop::base::Pageset(pages);
+    extent_ = frame_.size();
     mapping_ = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent_);
     pixels_ = reinterpret_cast<uint32_t *>(
         mapping_.map(frame_, extent_, desktop::MemoryPermissions::kReadWrite,

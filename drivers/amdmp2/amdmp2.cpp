@@ -173,11 +173,8 @@ public:
   base::Async<bool> attach(rpc::DriverProvider::Service::BindContext &context,
                            base::rpc::Client &told, const char *&reason) {
     auto description = context.params().getDevice();
-    configurationPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
-                                          static_cast<size_t>(description.getDmaSize())));
+    configurationPages_ = base::Pageset(context.paramHandles.registers.release());
+    dma_ = base::Pageset(context.paramHandles.dma.release());
 
     if (!configurationPages_.valid() || !told.channel().isValid() || !dma_.valid() ||
         (description.getDmaSize() < kMaximumLength + 1)) {
@@ -214,7 +211,7 @@ public:
       auto offset = static_cast<size_t>(response.results().getOffset());
       auto size = static_cast<size_t>(response.results().getSize());
       auto span = ((offset + size) + kPageSize - 1) & ~(kPageSize - 1);
-      barPages_.emplace_back(base::PagesetRef(response.handles.pages.release(), span));
+      barPages_.emplace_back(response.handles.pages.release());
       barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, span));
       auto mapped =
           barMappings_.back().map(barPages_.back(), span, MemoryPermissions::kReadWrite,

@@ -57,8 +57,7 @@ base::Task play(base::Executor &executor, rpc::ServiceRegistry::Client &registry
   printf("Playing a 440 Hz stereo tone for %u second(s) at %u Hz.\n", seconds, rate);
   fflush(stdout);
   auto poolSize = configured.results().getSize();
-  base::Pageset pages{
-      base::PagesetRef(configured.handles.pages.release(), static_cast<size_t>(poolSize))};
+  base::Pageset pages{configured.handles.pages.release()};
   if (!poolSize || poolSize > SIZE_MAX) {
     finish("invalid PCM pool size");
     co_return;

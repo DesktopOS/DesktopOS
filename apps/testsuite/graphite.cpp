@@ -530,7 +530,7 @@ int testSharedImage() {
   }
 
   // What a client does: map the pages and write.
-  desktop::base::Pageset pages{desktop::base::PagesetRef(desktop::PagesetHandle(handle), size)};
+  desktop::base::Pageset pages{desktop::PagesetHandle(handle)};
   auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
   auto *base = reinterpret_cast<uint8_t *>(
       mapping.map(pages, size, desktop::MemoryPermissions::kReadWrite,

@@ -11063,7 +11063,8 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  auto extent = static_cast<size_t>(frame.results().getSize());
+  desktop::base::Pageset pixels(frame.handles.pages.release());
+  auto extent = pixels.size();
   if (extent < static_cast<size_t>(stride) * height) {
     debugf("  the framebuffer is %llu bytes, which is less than the mode needs.\n",
            static_cast<unsigned long long>(extent));
@@ -11072,7 +11073,6 @@ static desktop::base::Task displayCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Pageset pixels(desktop::base::PagesetRef(frame.handles.pages.release(), extent));
   auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *base = reinterpret_cast<uint8_t *>(
       reservation.map(pixels, extent, desktop::MemoryPermissions::kReadWrite,
@@ -11368,7 +11368,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
     co_return;
   }
 
-  desktop::base::Pageset pages(desktop::base::PagesetRef(first.handles.pages.release(), extent));
+  desktop::base::Pageset pages(first.handles.pages.release());
   auto reservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *base = reinterpret_cast<uint8_t *>(
       reservation.map(pages, extent, desktop::MemoryPermissions::kReadWrite,
@@ -11438,8 +11438,7 @@ static desktop::base::Task windowCaller(desktop::base::Executor &executor,
   }
 
   auto secondBuffer = second.results().getBuffer();
-  desktop::base::Pageset secondPages(
-      desktop::base::PagesetRef(second.handles.pages.release(), extent));
+  desktop::base::Pageset secondPages(second.handles.pages.release());
   auto secondReservation = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto *secondBase = reinterpret_cast<uint8_t *>(
       secondReservation.map(secondPages, extent, desktop::MemoryPermissions::kReadWrite,
@@ -14327,10 +14326,7 @@ static desktop::base::Async<MappedFile> mapFile(desktop::rpc::File::Client &file
     mapped.extent = kFilePage;
   }
 
-  // A pageset received over a channel carries no size, so it is adopted at the size the window
-  // needs.
-  mapped.pages = desktop::base::Pageset(desktop::base::PagesetRef(
-      placed.handles.pages.release(), static_cast<size_t>(window + mapped.extent)));
+  mapped.pages = desktop::base::Pageset(placed.handles.pages.release());
   mapped.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace,
                                              static_cast<size_t>(mapped.extent));
   // A writable window is refused when the handle lacks the write right, as a read-only mount's
@@ -21127,8 +21123,7 @@ static int evaluateAcpiObject() {
     } else {
       auto size = static_cast<size_t>(table.results().getSize());
       auto rounded = (size + 4095) & ~size_t{4095};
-      desktop::base::Pageset pages(
-          desktop::base::PagesetRef(table.handles.pages.release(), rounded));
+      desktop::base::Pageset pages(table.handles.pages.release());
       auto mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded);
       auto *bytes = reinterpret_cast<const uint8_t *>(
           mapping.map(pages, rounded, desktop::MemoryPermissions::kRead,

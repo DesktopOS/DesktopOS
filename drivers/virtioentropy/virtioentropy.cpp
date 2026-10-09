@@ -361,12 +361,9 @@ public:
     // closed.
     auto device = std::make_unique<BoundDevice>();
     device->name = name;
-    device->registers = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    device->registers = desktop::base::Pageset(context.paramHandles.registers.release());
     device->interrupt = context.paramHandles.interrupt.take();
-    device->dma = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.dma.release(), static_cast<size_t>(description.getDmaSize())));
+    device->dma = desktop::base::Pageset(context.paramHandles.dma.release());
     desktop::base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid()) {
@@ -449,8 +446,7 @@ public:
           auto extent = offset + static_cast<size_t>(response.results().getSize());
           auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
 
-          device->regions.emplace_back(
-              desktop::base::PagesetRef(response.handles.pages.release(), rounded));
+          device->regions.emplace_back(response.handles.pages.release());
           device->regionMappings.push_back(
               desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, rounded));
 

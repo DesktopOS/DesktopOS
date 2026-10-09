@@ -23,8 +23,8 @@ interface Block {
   # caller's mapping of it, and `size` is what was asked for rounded up to whole pages.
   #
   # The driver creates it rather than taking the caller's so that its copies cannot block or fault.
-  # A caller's own pageset could be one its pager never fills, or one the caller revokes, since
-  # whoever creates a pageset holds kRevoke; either would stop the driver mid-copy. `pages` carries
+  # A caller's own pageset could be one its pager never fills, or a revocable one the caller
+  # revokes; either would stop the driver mid-copy. `pages` carries
   # every right but kRevoke and kExecute. What the caller can still do with kAlloc and kWrite
   # (discard, offer as volatile, supply its pages to a pager) leaves only zeroes behind, in its own
   # data.

@@ -183,7 +183,6 @@ public:
           pages->duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                            PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);
       context.handles.pages = std::move(shared);
-      context.results().setSize(size_);
       context.results().setCache(static_cast<uint32_t>(cache));
       context.reply();
     } catch (const std::exception &) {

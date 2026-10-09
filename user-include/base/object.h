@@ -103,7 +103,7 @@ private:
     HandleType duplicated(static_cast<uint64_t>(value));
 
     // Built from a copy of this rather than the handle alone, so anything the derived reference
-    // holds besides the handle (a reservation's extent, a pageset's size) is kept.
+    // holds besides the handle (a reservation's extent) is kept.
     Owned<Self> result;
     static_cast<Self &>(result) = static_cast<const Self &>(*this);
     result.handle_ = duplicated;
@@ -125,7 +125,7 @@ public:
   explicit Owned(HandleType handle) : Ref(handle) {}
 
   // Takes ownership from a reference, including what it holds besides the handle (a reservation's
-  // extent, a pageset's size). Used by the factories below, the only callers that know both.
+  // extent). Used by the factories below, the only callers that know both.
   explicit Owned(const Ref &reference) : Ref(reference) {}
 
   Owned(Owned &&other) noexcept : Ref(other) { other.handle_ = HandleType(); }

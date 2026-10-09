@@ -187,7 +187,7 @@ private:
       auto size = static_cast<size_t>(results.getSize());
       if (answered.handles.pages.valid() && (results.getSlot() < size)) {
         try {
-          self.pages_ = base::Pageset(base::PagesetRef(answered.handles.pages.release(), size));
+          self.pages_ = base::Pageset(answered.handles.pages.release());
           self.vmar_ = base::Vmar::reserve(kCurrentAddressSpace, size);
           auto *mapped = reinterpret_cast<const uint8_t *>(
               self.vmar_.map(self.pages_, size, MemoryPermissions::kRead, MemoryCache::kWriteBack,

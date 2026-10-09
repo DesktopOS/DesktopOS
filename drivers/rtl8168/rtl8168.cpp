@@ -914,11 +914,8 @@ public:
     // Claimed first, so every exit path closes them; a decline leaves nothing behind.
     auto device = std::make_unique<Controller>(executor_, name);
     device->configurationSize = static_cast<size_t>(description.getRegisterSize());
-    device->configurationPages = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    device->dma = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
-                                                 static_cast<size_t>(description.getDmaSize())));
+    device->configurationPages = base::Pageset(context.paramHandles.registers.release());
+    device->dma = base::Pageset(context.paramHandles.dma.release());
 
     if (!device->configurationPages.valid() || !device->dma.valid() ||
         description.getDmaSize() < kDmaSize) {
@@ -973,7 +970,7 @@ public:
         auto offset = static_cast<size_t>(response.results().getOffset());
         auto extent = offset + static_cast<size_t>(response.results().getSize());
         auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
-        device->regions.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
+        device->regions.emplace_back(response.handles.pages.release());
         device->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
         auto mapped = device->regionMappings.back().map(
             device->regions.back(), rounded, MemoryPermissions::kReadWrite,

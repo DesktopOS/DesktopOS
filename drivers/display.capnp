@@ -23,10 +23,11 @@ interface Display {
   # one framebuffer, owned by the device), so two programs mapping it write to one screen;
   # arbitrating that is a job for a layer above.
   #
-  # Its size never changes and is the largest supported mode, not the current one. A handle given to
-  # a caller cannot be revoked and may already be mapped, so a resize moves the mode within this
-  # memory rather than replacing it, trading the unused memory for never breaking a mapping.
-  frame @1 () -> (pages :UInt32 $Rpc.handle(pageset), size :UInt64);
+  # Its size, which objectInfo reports, never changes and is the largest supported mode, not the
+  # current one. A handle given to a caller cannot be revoked and may already be mapped, so a resize
+  # moves the mode within this memory rather than replacing it, trading the unused memory for never
+  # breaking a mapping.
+  frame @1 () -> (pages :UInt32 $Rpc.handle(pageset));
 
   # Reports that a rectangle of the framebuffer changed and should be shown.
   #

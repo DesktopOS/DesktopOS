@@ -27,6 +27,7 @@
 #include <memory>
 #include <mutex>
 #include <new>
+#include <stdexcept>
 #include <string>
 #include <utility>
 #include <vector>
@@ -249,8 +250,7 @@ desktop::base::Task createContext(desktop_gpu &gpu, const char *name, uint32_t t
     context->gpu = &gpu;
     try {
       constexpr size_t kPage = 0x1000;
-      context->progressPages = desktop::base::Pageset{
-          desktop::base::PagesetRef(created.handles.progress.release(), kPage)};
+      context->progressPages = desktop::base::Pageset{created.handles.progress.release()};
       context->progressMapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, kPage);
       context->progress = reinterpret_cast<desktop_gpu_progress *>(context->progressMapping.map(
           context->progressPages, kPage, desktop::MemoryPermissions::kRead,
@@ -390,10 +390,12 @@ desktop::base::Task destroyResource(desktop_gpu_resource &resource, bool &okay, 
 desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested, bool &okay,
                                 Completion &done) {
   auto mapped = co_await resource.client->mapRequest().send();
-  if (mapped.ok() && mapped.results().getSize() == resource.size) {
+  if (mapped.ok()) {
     try {
-      resource.pages = desktop::base::Pageset{
-          desktop::base::PagesetRef(mapped.handles.pages.release(), resource.size)};
+      resource.pages = desktop::base::Pageset{mapped.handles.pages.release()};
+      if (resource.pages.size() < resource.size) {
+        throw std::length_error("the pages are smaller than the resource");
+      }
       resource.mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, resource.size,
                                                       reinterpret_cast<uintptr_t>(requested));
       resource.address = reinterpret_cast<void *>(resource.mapping.map(
@@ -407,11 +409,9 @@ desktop::base::Task mapResource(desktop_gpu_resource &resource, void *requested,
       resource.mapping = {};
       resource.pages = {};
     }
-  } else if (!mapped.ok()) {
+  } else {
     desktop::base::logWarning("Requesting a GPU blob mapping failed with %ld.",
                               static_cast<long>(mapped.status()));
-  } else {
-    desktop::base::logWarning("The GPU blob mapping has the wrong size.");
   }
   done.signal();
 }
@@ -422,7 +422,7 @@ desktop::base::Task resourcePages(desktop_gpu_resource &resource, uint64_t &page
   okay = mapped.ok();
   if (okay) {
     pages = static_cast<uint64_t>(mapped.handles.pages.release());
-    size = mapped.results().getSize();
+    size = resource.size;
     cache = mapped.results().getCache();
   } else {
     desktop::base::logWarning("Requesting a GPU blob's pages failed with %ld.",

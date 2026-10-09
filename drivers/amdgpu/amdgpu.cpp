@@ -501,9 +501,7 @@ public:
 
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
-    configurationPages_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    configurationPages_ = base::Pageset(context.paramHandles.registers.release());
     auto told = context.paramHandles.manager.take();
     if (!configurationPages_.valid() || !told.valid()) {
       context.fail(SystemCallError::kNotFound);
@@ -767,7 +765,7 @@ private:
       if (answer.ok()) {
         auto size = static_cast<size_t>(answer.results().getSize());
         auto rounded = alignUp(size, kPageSize);
-        base::Pageset pages(base::PagesetRef(answer.handles.pages.release(), rounded));
+        base::Pageset pages(answer.handles.pages.release());
         auto mapping = base::Vmar::reserve(kCurrentAddressSpace, rounded);
         auto *bytes = reinterpret_cast<const uint8_t *>(mapping.map(
             pages, rounded, MemoryPermissions::kRead, MemoryCache::kWriteBack, 0, mapping.start()));
@@ -962,7 +960,7 @@ private:
     auto offset = static_cast<size_t>(response.results().getOffset());
     registerSize_ = static_cast<size_t>(response.results().getSize());
     auto rounded = alignUp(offset + registerSize_, kPageSize);
-    registerPages_ = base::Pageset(base::PagesetRef(response.handles.pages.release(), rounded));
+    registerPages_ = base::Pageset(response.handles.pages.release());
     registerMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
     auto mapped =
         registerMapping_.map(registerPages_, rounded, MemoryPermissions::kReadWrite,
@@ -2029,7 +2027,7 @@ private:
     auto offset = static_cast<size_t>(response.results().getOffset());
     auto size = static_cast<size_t>(response.results().getSize());
     auto rounded = alignUp(offset + size, kPageSize);
-    doorbellPages_ = base::Pageset(base::PagesetRef(response.handles.pages.release(), rounded));
+    doorbellPages_ = base::Pageset(response.handles.pages.release());
     doorbellMapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
     doorbells_ = reinterpret_cast<volatile uint8_t *>(doorbellMapping_.map(
                      doorbellPages_, rounded, MemoryPermissions::kReadWrite,

@@ -25,11 +25,10 @@ class PagesetRef : public ObjectRef<PagesetTag, PagesetRef> {
 public:
   using ObjectRef::ObjectRef;
 
-  PagesetRef(PagesetHandle handle, size_t size) : ObjectRef(handle), size_(size) {}
-
-  // The size it was created with, rounded up to whole pages. Zero if adopted from a bare handle;
-  // info() reports a received pageset's size.
-  size_t size() const { return size_; }
+  // The size in bytes, a whole number of pages, as the kernel reports it now: a system call each
+  // time, so a caller asking often keeps its own count. A resizable pageset may have grown since
+  // it was created or received.
+  size_t size() const { return static_cast<size_t>(info().pageset.size); }
 
   // Allocates pages. The offset must be page aligned and the range within the pageset; pages
   // already allocated are left alone, so reallocating is free.
@@ -40,10 +39,7 @@ public:
 
   // Grows the pageset, as for a file that grew. Never shrinks, since mappings keep their windows.
   // Existing mappings do not grow, so new pages must be mapped again.
-  void resize(size_t size) {
-    check(pagesetResize(handle_, size));
-    size_ = size;
-  }
+  void resize(size_t size) const { check(pagesetResize(handle_, size)); }
 
   // Frees the pages in a page-aligned range of an anonymous pageset; they read as zeroes next time.
   // The range stays allocated.
@@ -84,16 +80,13 @@ public:
   // The kernel's device table, as <desktop/device_table.h> reads it. Throws NotFoundException if
   // the machine's startup builds none.
   static Pageset deviceTable();
-
-protected:
-  size_t size_ = 0;
 };
 
 inline Pageset PagesetRef::create(size_t size, uint32_t options) {
   PagesetHandle pageset;
   check(pagesetCreate(size, options, &pageset));
 
-  return Pageset(PagesetRef(pageset, size));
+  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::createPhysical(SystemHandle system, uintptr_t address, size_t size,
@@ -101,7 +94,7 @@ inline Pageset PagesetRef::createPhysical(SystemHandle system, uintptr_t address
   PagesetHandle pageset;
   check(pagesetCreatePhysical(system, address, size, options, &pageset));
 
-  return Pageset(PagesetRef(pageset, size));
+  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::createPhysicalView(SystemHandle system, uintptr_t address, size_t size,
@@ -110,7 +103,7 @@ inline Pageset PagesetRef::createPhysicalView(SystemHandle system, uintptr_t add
   check(pagesetCreatePhysicalView(system, address, size, static_cast<long>(cache), options,
                                   &pageset));
 
-  return Pageset(PagesetRef(pageset, size));
+  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::createContiguous(SystemHandle system, size_t size,
@@ -119,7 +112,7 @@ inline Pageset PagesetRef::createContiguous(SystemHandle system, size_t size,
   PagesetHandle pageset;
   check(pagesetCreateContiguous(system, size, addressLimit, options, &pageset, &address));
 
-  return Pageset(PagesetRef(pageset, size));
+  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::createScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
@@ -127,24 +120,20 @@ inline Pageset PagesetRef::createScatter(SystemHandle system, size_t size, uintp
   PagesetHandle pageset;
   check(pagesetCreateScatter(system, size, addressLimit, options, &pageset, addresses));
 
-  return Pageset(PagesetRef(pageset, size));
+  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::bootArchive() {
   PagesetHandle pageset;
   check(pagesetBootArchive(&pageset));
 
-  Pageset owned(pageset);
-  owned.size_ = owned.info().pageset.size;
-  return owned;
+  return Pageset(pageset);
 }
 
 inline Pageset PagesetRef::deviceTable() {
   PagesetHandle pageset;
   check(pagesetDeviceTable(&pageset));
 
-  Pageset owned(pageset);
-  owned.size_ = owned.info().pageset.size;
-  return owned;
+  return Pageset(pageset);
 }
 } // namespace desktop::base

@@ -342,12 +342,9 @@ public:
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     node_ = description.getNode();
-    registers_ = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    registers_ = base::Pageset(context.paramHandles.registers.release());
     interrupt_ = context.paramHandles.interrupt.take();
-    dma_ = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
-                                          static_cast<size_t>(description.getDmaSize())));
+    dma_ = base::Pageset(context.paramHandles.dma.release());
     auto told = context.paramHandles.manager.take();
 
     if (!registers_.valid() || !dma_.valid() || !told.valid() ||
@@ -609,7 +606,7 @@ private:
       auto offset = static_cast<size_t>(response.results().getOffset());
       auto extent = offset + static_cast<size_t>(response.results().getSize());
       auto rounded = alignUp(extent, kPageSize);
-      barPages_.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
+      barPages_.emplace_back(response.handles.pages.release());
       barMappings_.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
       auto mapped =
           barMappings_.back().map(barPages_.back(), rounded, MemoryPermissions::kReadWrite,
@@ -2080,7 +2077,7 @@ class BufferWindow {
 public:
   BufferWindow(PagesetHandle handle, size_t extent, bool writable) {
     auto rounded = alignUp(extent, kPageSize);
-    pages_ = base::Pageset(base::PagesetRef(handle, rounded));
+    pages_ = base::Pageset(handle);
     mapping_ = base::Vmar::reserve(kCurrentAddressSpace, rounded);
     auto mapped = mapping_.map(pages_, rounded,
                                writable ? MemoryPermissions::kReadWrite : MemoryPermissions::kRead,

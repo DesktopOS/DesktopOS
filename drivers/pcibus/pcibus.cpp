@@ -382,11 +382,8 @@ public:
     std::string name = description.getName().cStr();
     desktop::base::Channel transport = context.paramHandles.transport.take();
 
-    registers_ = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
-    dma_ = desktop::base::Pageset(desktop::base::PagesetRef(
-        context.paramHandles.dma.release(), static_cast<size_t>(description.getDmaSize())));
+    registers_ = desktop::base::Pageset(context.paramHandles.registers.release());
+    dma_ = desktop::base::Pageset(context.paramHandles.dma.release());
     desktop::base::Interrupt line = context.paramHandles.interrupt.take();
     desktop::base::Channel told = context.paramHandles.manager.take();
 

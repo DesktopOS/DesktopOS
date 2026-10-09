@@ -888,7 +888,7 @@ static int mapFile(int fd, void *hint, size_t size, off_t offset,
 
   // Closed on every path. The table provided a duplicate so the mapping and descriptor can outlive
   // each other.
-  desktop::base::Pageset owned(desktop::base::PagesetRef(pages, 0));
+  desktop::base::Pageset owned(pages);
 
   auto rounded = (size + kPageSize - 1) & ~(kPageSize - 1);
   auto start = at + static_cast<uint64_t>(offset);

@@ -29,7 +29,7 @@ public:
   Pageset createPageset(uintptr_t key, size_t size) const {
     PagesetHandle pageset;
     check(pagerCreatePageset(handle_, key, size, &pageset));
-    return Pageset(PagesetRef(pageset, size));
+    return Pageset(pageset);
   }
 
   void supply(PagesetRef target, size_t targetOffset, PagesetRef source, size_t sourceOffset,

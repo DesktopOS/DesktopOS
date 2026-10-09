@@ -1213,11 +1213,9 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
   }
 
   try {
-    // A received pageset does not say its size, so it is adopted at the window's size. The whole
-    // pageset is mapped, not just the file's pages, so an offset in the pageset is an offset in
-    // this mapping too, which reads rely on.
-    into.pages = base::Pageset(
-        base::PagesetRef(placed.handles.pages.release(), static_cast<size_t>(extent)));
+    // Mapped from the start of the pageset, not from the file's first page, so an offset in the
+    // pageset is an offset in this mapping too, which reads rely on.
+    into.pages = base::Pageset(placed.handles.pages.release());
     into.reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
 
     // A writable mapping for a writable descriptor. The kernel refuses one over a handle without
@@ -2626,21 +2624,17 @@ int Files::remap(FileDescription &file, uint64_t size) {
     extent = kPageSize;
   }
 
-  if (extent <= file.pages.size()) {
+  if (extent <= file.reservation.size()) {
     return 0;
   }
 
   try {
-    auto pages = base::Pageset(base::PagesetRef(file.pages.handle(), static_cast<size_t>(extent)));
     auto reservation = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(extent));
-    auto at = reinterpret_cast<const uint8_t *>(
-                  reservation.map(pages, static_cast<size_t>(extent), MemoryPermissions::kReadWrite,
-                                  MemoryCache::kWriteBack, 0, reservation.start())) +
+    auto at = reinterpret_cast<const uint8_t *>(reservation.map(
+                  file.pages, static_cast<size_t>(extent), MemoryPermissions::kReadWrite,
+                  MemoryCache::kWriteBack, 0, reservation.start())) +
               file.window;
 
-    // The same handle adopted twice, so the old wrapper must not close it.
-    file.pages.release();
-    file.pages = std::move(pages);
     file.reservation = std::move(reservation);
     file.at = at;
   } catch (...) {

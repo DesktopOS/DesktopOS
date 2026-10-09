@@ -194,8 +194,7 @@ public:
     std::string name = description.getName().cStr();
     auto offset = description.getRegisterOffset();
     auto size = description.getRegisterSize();
-    base::Pageset pages{base::PagesetRef(context.paramHandles.registers.release(),
-                                         static_cast<size_t>(offset + size))};
+    base::Pageset pages{context.paramHandles.registers.release()};
     // Unused, but transferred, so closed here.
     base::Pageset dma = context.paramHandles.dma.take();
     base::Channel manager = context.paramHandles.manager.take();

@@ -134,8 +134,7 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
   WindowMemory memory;
   auto stride = shared->image->rowBytes();
   try {
-    memory.pages = desktop::base::Pageset(
-        desktop::base::PagesetRef(desktop::PagesetHandle(handle), static_cast<size_t>(size)));
+    memory.pages = desktop::base::Pageset(desktop::PagesetHandle(handle));
     shared->mapping = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, size);
     auto *pixels = reinterpret_cast<uint32_t *>(
         shared->mapping.map(memory.pages, size, desktop::MemoryPermissions::kReadWrite,

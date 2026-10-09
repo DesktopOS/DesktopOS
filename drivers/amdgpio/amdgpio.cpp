@@ -88,7 +88,7 @@ public:
     auto offset = static_cast<size_t>(description.getRegisterOffset());
     auto size = static_cast<size_t>(description.getRegisterSize());
     auto extent = ((offset + size) + kPageSize - 1) & ~(kPageSize - 1);
-    pages_ = base::Pageset(base::PagesetRef(pages, extent));
+    pages_ = base::Pageset(pages);
     interrupt_ = base::Interrupt(base::InterruptRef(line));
     if (!pages_.valid() || !interrupt_.valid() || (size < kRegistersSize)) {
       return false;

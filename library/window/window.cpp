@@ -231,8 +231,7 @@ base::Async<Frame> Window::acquire() {
     buffer->identifier = acquired.results().getBuffer();
     auto extent = acquired.results().getSize();
     auto stride = acquired.results().getStride();
-    buffer->pages = base::Pageset(
-        base::PagesetRef(acquired.handles.pages.release(), static_cast<size_t>(extent)));
+    buffer->pages = base::Pageset(acquired.handles.pages.release());
     bool mapped = false;
     if (extent <= SIZE_MAX && stride >= uint64_t(configuration.pixelWidth()) * 4 &&
         extent >= uint64_t(stride) * configuration.pixelHeight()) {

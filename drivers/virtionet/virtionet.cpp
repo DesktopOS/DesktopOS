@@ -340,12 +340,9 @@ public:
 
     // Claimed first, so every exit path closes them; a decline leaves nothing behind.
     auto device = std::make_unique<BoundDevice>(executor_, name);
-    device->registers = base::Pageset(base::PagesetRef(
-        context.paramHandles.registers.release(),
-        static_cast<size_t>(description.getRegisterOffset() + description.getRegisterSize())));
+    device->registers = base::Pageset(context.paramHandles.registers.release());
     device->interrupt = context.paramHandles.interrupt.take();
-    device->dma = base::Pageset(base::PagesetRef(context.paramHandles.dma.release(),
-                                                 static_cast<size_t>(description.getDmaSize())));
+    device->dma = base::Pageset(context.paramHandles.dma.release());
     base::Channel told = context.paramHandles.manager.take();
 
     if (!device->registers.valid() || !device->dma.valid() ||
@@ -425,7 +422,7 @@ public:
           auto extent = offset + static_cast<size_t>(response.results().getSize());
           auto rounded = (extent + kPageSize - 1) & ~(kPageSize - 1);
 
-          device->regions.emplace_back(base::PagesetRef(response.handles.pages.release(), rounded));
+          device->regions.emplace_back(response.handles.pages.release());
           device->regionMappings.push_back(base::Vmar::reserve(kCurrentAddressSpace, rounded));
 
           auto mapped = device->regionMappings.back().map(
