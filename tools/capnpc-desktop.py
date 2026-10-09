@@ -525,7 +525,8 @@ def emit_one_way_request(out: list[str], interface: Interface, method: Method) -
     room = max(len(method.params), 1)
 
     out.append(f"  // A {method.name} call being built. It is $oneWay, so sending is synchronous with nothing to")
-    out.append("  // wait for: the result says whether the message was written, and a full channel drops it.")
+    out.append("  // wait for: the result says whether the message was written. A full channel keeps it up to")
+    out.append("  // the outbox's limits, past which it is dropped.")
     out.append(f"  class {name}Request : public {params}::Builder {{")
     out.append("  public:")
     out.append(f"    explicit {name}Request(::desktop::base::rpc::Client &client)")

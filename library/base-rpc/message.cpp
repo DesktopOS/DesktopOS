@@ -170,12 +170,16 @@ kj::ArrayPtr<const capnp::word> Message::payload() const {
   return kj::arrayPtr(begin, words);
 }
 
-SystemCallError send(ChannelHandle channel, const MessageHeader &header,
-                     capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount) {
+namespace {
+
+// Writes a header and payload into `buffer` as one channel message: Cap'n Proto's stream framing,
+// as messageToFlatArray writes it (the segment count less one and each segment's size in words, as
+// 32-bit values padded to a whole word), then the segments. Returns the message's size in bytes,
+// or zero if it is larger than a channel accepts.
+size_t assemble(const MessageHeader &header, capnp::MessageBuilder &payload,
+                std::vector<uint64_t> &buffer) {
   auto segments = payload.getSegmentsForOutput();
 
-  // Cap'n Proto's stream framing, as messageToFlatArray writes it: the segment count less one and
-  // each segment's size in words, as 32-bit values padded to a whole word, then the segments.
   auto tableWords = (segments.size() + 2) / 2;
   auto payloadWords = tableWords;
   for (auto segment : segments) {
@@ -184,14 +188,10 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
 
   auto bytes = sizeof(header) + (payloadWords * sizeof(capnp::word));
   if (bytes > kMaxMessageSize) {
-    return SystemCallError::kOutOfBounds;
+    return 0;
   }
 
   // Words rather than bytes so the payload is copied in already aligned, as the receiver reads it.
-  // This thread's own buffer once its buffers are gone at exit.
-  std::vector<uint64_t> own;
-  auto *kept = buffers();
-  auto &buffer = kept ? kept->outgoing : own;
   if (buffer.size() < (bytes / sizeof(uint64_t))) {
     buffer.resize(bytes / sizeof(uint64_t));
   }
@@ -214,6 +214,22 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
     cursor += segment.size() * sizeof(capnp::word);
   }
 
+  return bytes;
+}
+} // namespace
+
+SystemCallError send(ChannelHandle channel, const MessageHeader &header,
+                     capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount) {
+  // This thread's own buffer once its buffers are gone at exit.
+  std::vector<uint64_t> own;
+  auto *kept = buffers();
+  auto &buffer = kept ? kept->outgoing : own;
+
+  auto bytes = assemble(header, payload, buffer);
+  if (!bytes) {
+    return SystemCallError::kOutOfBounds;
+  }
+
   auto status = channelWrite(channel, buffer.data(), bytes, handles, handleCount);
 
   // Kept for the next message unless it grew past what a receive buffer may keep, so one large
@@ -227,5 +243,194 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
 
 SystemCallError send(ChannelHandle channel, const MessageHeader &header) {
   return channelWrite(channel, &header, sizeof(header), nullptr, 0);
+}
+
+// One message a full channel refused, as it will be written.
+struct KeptMessage {
+  std::vector<uint64_t> words;
+  size_t bytes = 0;
+  std::vector<Handle> handles;
+
+  const MessageHeader &header() const {
+    return *reinterpret_cast<const MessageHeader *>(words.data());
+  }
+
+  void closeHandles() {
+    for (auto handle : handles) {
+      (void)handleClose(handle);
+    }
+    handles.clear();
+  }
+};
+
+// Shared with the writer, which can be suspended when the outbox is destroyed, and checks `alive`
+// whenever it resumes.
+struct Outbox::State {
+  State(Executor &running, ChannelHandle writing)
+      : executor(running), channel(writing), drained(running) {}
+
+  Executor &executor;
+  ChannelHandle channel;
+  std::deque<KeptMessage> kept;
+  size_t bytes = 0;
+  bool writing = false;
+  bool alive = true;
+  Waiters drained;
+  Failed failed = nullptr;
+  void *failedState = nullptr;
+
+  void discard() {
+    for (auto &message : kept) {
+      message.closeHandles();
+    }
+    kept.clear();
+    bytes = 0;
+  }
+};
+
+namespace {
+
+// Writes what the outbox kept, in order, waiting for room whenever the channel is full. Ends when
+// nothing is left, when the outbox is gone, or when the channel closes.
+Task writeKept(std::shared_ptr<Outbox::State> state) {
+  while (state->alive && !state->kept.empty()) {
+    auto &next = state->kept.front();
+    auto status = channelWrite(state->channel, next.words.data(), next.bytes, next.handles.data(),
+                               next.handles.size());
+
+    if (status == SystemCallError::kNotReady) {
+      // Room for the largest message, so the head fits when this resumes unless something else
+      // wrote first. The peer closing ends the wait too, and the write after it says so.
+      auto woken =
+          co_await Awaitable(state->executor, state->channel, kSignalWritable | kSignalPeerClosed);
+      if (!state->alive) {
+        co_return;
+      }
+
+      // The handle was closed or cannot be watched, so nothing kept can be written.
+      if (woken != SystemCallError::kSuccess) {
+        state->discard();
+        break;
+      }
+
+      continue;
+    }
+
+    // Written, its handles with it; or refused for good, and its handles are still this process's.
+    if (status != SystemCallError::kSuccess) {
+      next.closeHandles();
+    }
+
+    auto message = std::move(next);
+    state->bytes -= message.bytes;
+    state->kept.pop_front();
+
+    // A closed peer refuses everything after it too, and the reader learns the connection is over
+    // on its own, so only other refusals are reported.
+    if (status == SystemCallError::kNotFound) {
+      state->discard();
+    } else if ((status != SystemCallError::kSuccess) && state->failed) {
+      state->failed(state->failedState, message.header(), status);
+    }
+  }
+
+  if (state->alive) {
+    state->writing = false;
+    state->drained.notify();
+  }
+}
+} // namespace
+
+Outbox::Outbox(Executor &executor, ChannelHandle channel)
+    : state_(std::make_shared<State>(executor, channel)) {}
+
+Outbox::~Outbox() { abandon(); }
+
+void Outbox::abandon() {
+  auto &state = *state_;
+  state.alive = false;
+  state.discard();
+
+  // A coroutine waiting for the outbox to empty would otherwise wait forever.
+  state.drained.notify();
+}
+
+bool Outbox::empty() const { return state_->kept.empty(); }
+
+Waiters &Outbox::drained() { return state_->drained; }
+
+void Outbox::onFailure(Failed failed, void *state) {
+  state_->failed = failed;
+  state_->failedState = state;
+}
+
+// Keeps a message the channel refused for room, behind any already kept, and starts the writer if
+// it is not already waiting.
+static SystemCallError keep(const std::shared_ptr<Outbox::State> &shared, KeptMessage &&message,
+                            Outbox::Limit limit) {
+  auto &state = *shared;
+  if ((limit == Outbox::Limit::kBounded) &&
+      ((state.kept.size() >= Outbox::kMaxKeptMessages) ||
+       ((state.bytes + message.bytes) > Outbox::kMaxKeptBytes))) {
+    message.handles.clear();
+    return SystemCallError::kNotReady;
+  }
+
+  state.bytes += message.bytes;
+  state.kept.push_back(std::move(message));
+
+  if (!state.writing) {
+    state.writing = true;
+    state.executor.spawn(writeKept(shared));
+  }
+
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError Outbox::send(const MessageHeader &header, capnp::MessageBuilder &payload,
+                             const Handle *handles, size_t handleCount, Limit limit) {
+  auto &state = *state_;
+  if (!state.alive) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Nothing ahead of it, so the channel decides.
+  if (state.kept.empty()) {
+    auto status = rpc::send(state.channel, header, payload, handles, handleCount);
+    if (status != SystemCallError::kNotReady) {
+      return status;
+    }
+  }
+
+  KeptMessage message;
+  message.bytes = assemble(header, payload, message.words);
+  if (!message.bytes) {
+    return SystemCallError::kOutOfBounds;
+  }
+
+  // Refused rather than kept leaves the caller holding its handles, so they are recorded only here,
+  // and forgotten again by keep() if it refuses.
+  message.handles.assign(handles, handles + handleCount);
+  return keep(state_, std::move(message), limit);
+}
+
+SystemCallError Outbox::send(const MessageHeader &header, Limit limit) {
+  auto &state = *state_;
+  if (!state.alive) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (state.kept.empty()) {
+    auto status = rpc::send(state.channel, header);
+    if (status != SystemCallError::kNotReady) {
+      return status;
+    }
+  }
+
+  KeptMessage message;
+  message.words.resize((sizeof(header) + sizeof(uint64_t) - 1) / sizeof(uint64_t));
+  memcpy(message.words.data(), &header, sizeof(header));
+  message.bytes = sizeof(header);
+  return keep(state_, std::move(message), limit);
 }
 } // namespace desktop::base::rpc

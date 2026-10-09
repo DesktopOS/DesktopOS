@@ -25,10 +25,16 @@ namespace desktop::base::rpc {
 //
 // The client owns its channel and closes it when destroyed, which tells the far end the connection
 // is over. The executor is not owned.
+//
+// Writes go through an Outbox, so a call made while the channel is full waits for room rather than
+// failing; see Outbox in <base/rpc/message.h>.
 class Export Client {
 public:
   Client(Executor &executor, Channel channel, uint64_t interfaceId)
-      : executor_(executor), channel_(std::move(channel)), interfaceId_(interfaceId) {}
+      : executor_(executor), channel_(std::move(channel)), outbox_(executor, channel_.handle()),
+        interfaceId_(interfaceId) {
+    outbox_.onFailure(&Client::failed, this);
+  }
 
   ~Client();
 
@@ -47,12 +53,14 @@ public:
   // waiting on the channel, so unlike stop() alone this needs nothing to arrive.
   void close() {
     stop();
+    outbox_.abandon();
     channel_.reset();
   }
 
   // Stops and gives up the channel without closing it, for a caller that keeps the connection past
   // this client, as when a client is made for one call over a channel something else holds. The
-  // reader, if it is waiting on the channel, ends when the channel next reports.
+  // reader, if it is waiting on the channel, ends when the channel next reports. Anything the
+  // outbox kept is still written while the channel stays open.
   Channel take() {
     stop();
     return std::move(channel_);
@@ -107,7 +115,7 @@ public:
   // Suspends until the reply to one call arrives.
   //
   // The write was already attempted when this is created, so a failed write is ready immediately
-  // with the write's error.
+  // with the write's error. A call the outbox kept for a full channel counts as written.
   class Awaiter {
   public:
     Awaiter(Client &client, Pending *pending, bool sent)
@@ -138,12 +146,17 @@ public:
                size_t handleCount = 0, const char *name = nullptr);
 
   // Sends a message expecting no reply. It has no transaction, so there is nothing to wait for;
-  // returns whether the write succeeded.
+  // returns whether the write succeeded. A full channel keeps it, up to the outbox's bounded
+  // limits, past which it returns kNotReady.
   SystemCallError notify(uint16_t ordinal, capnp::MessageBuilder &request,
                          const Handle *handles = nullptr, size_t handleCount = 0);
 
 private:
   Task reader(std::shared_ptr<bool> alive);
+
+  // The outbox's report of a kept call the channel refused, which completes that call with the
+  // refusal.
+  static void failed(void *client, const MessageHeader &header, SystemCallError status);
 
   // Never zero, which kOneWay and kEvent use.
   uint32_t nextTxid();
@@ -153,6 +166,10 @@ private:
 
   Executor &executor_;
   Channel channel_;
+
+  // After the channel, so it is destroyed first: it must not write to a closed handle.
+  Outbox outbox_;
+
   uint64_t interfaceId_;
   uint32_t txid_ = 0;
   bool running_ = false;

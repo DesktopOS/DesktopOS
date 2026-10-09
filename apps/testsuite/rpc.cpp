@@ -12,7 +12,10 @@
 #include <base/rpc/client.h>
 #include <base/rpc/message.h>
 #include <base/rpc/server.h>
+#include <base/timer.h>
+#include <base/waiters.h>
 #include <capnp/message.h>
+#include <functional>
 #include <memory>
 #include <optional>
 #include <string>
@@ -33,7 +36,7 @@ struct Checks {
   }
 };
 
-enum class FailedWrite { kClosed, kFull, kNoTransfer };
+enum class FailedWrite { kClosed, kNoTransfer };
 
 void failedWrite(Checks &checks, FailedWrite failure) {
   base::Executor executor;
@@ -47,13 +50,6 @@ void failedWrite(Checks &checks, FailedWrite failure) {
   if (failure == FailedWrite::kClosed) {
     pair.second.close();
     expected = SystemCallError::kNotFound;
-  } else if (failure == FailedWrite::kFull) {
-    SystemCallError status;
-    do {
-      status = base::channelWrite(transport.channel(), nullptr, 0, nullptr, 0);
-    } while (status == SystemCallError::kSuccess);
-    checks.check(status == SystemCallError::kNotReady, "could not fill the channel queue");
-    expected = SystemCallError::kNotReady;
   }
 
   PagesetHandle supplied;
@@ -368,12 +364,239 @@ void heldCalls(Checks &checks) {
   checks.check(base::handleClose(pages) == SystemCallError::kBadFile,
                "a reply through a destroyed server leaked its result handle");
 }
+// Writes empty messages until the channel refuses one for room, and returns how many fit. The
+// server drops them, since they have no header.
+int fill(ChannelHandle channel) {
+  int written = 0;
+  while ((base::channelWrite(channel, nullptr, 0, nullptr, 0) == SystemCallError::kSuccess) &&
+         (written < 100000)) {
+    ++written;
+  }
+  return written;
+}
+
+// Answers attach with a new pageset and keep by checking the pageset it was given, counting both.
+class Counter final : public rpc::TestService::Service {
+public:
+  base::rpc::Handled attach(AttachContext context) override {
+    context.handles.pages = base::Pageset::create(0x1000);
+    context.results().setSize(++attached);
+    (void)context.reply();
+    if (attachedHook) {
+      attachedHook();
+    }
+    co_return;
+  }
+
+  base::rpc::Handled keep(KeepContext context) override {
+    kept += context.paramHandles.pages.valid() ? 1 : 0;
+    (void)context.reply();
+    co_return;
+  }
+
+  uint64_t attached = 0;
+  int kept = 0;
+  std::function<void()> attachedHook;
+};
+
+// Ends a run after a while, for a check that something does not happen.
+base::Task stopAfter(base::Executor &executor, base::Timer &timer, uint64_t microseconds) {
+  timer.set(kSystemCallTimerRelative, microseconds);
+  (void)co_await base::Awaitable(executor, timer.handle());
+  executor.stop();
+}
+
+struct Progress {
+  explicit Progress(base::Executor &executor) : changed(executor) {}
+
+  int answered = 0;
+  int failed = 0;
+  base::Waiters changed;
+};
+
+base::Task attachOnce(rpc::TestService::Client &caller, Progress &progress) {
+  auto request = caller.attachRequest();
+  request.setName("waiting");
+  auto response = co_await request.send();
+  if (response.ok() && response.handles.pages.valid()) {
+    ++progress.answered;
+  } else {
+    ++progress.failed;
+  }
+  progress.changed.notify();
+}
+
+base::Task stopWhenAnswered(base::Executor &executor, Progress &progress, int calls) {
+  while ((progress.answered + progress.failed) < calls) {
+    co_await progress.changed;
+  }
+  executor.stop();
+}
+
+// Calls made while the channel to the service is full wait for room rather than failing: each
+// counts as written, a handle in one reaches the service, and every one is answered once the
+// service reads.
+void callsWaitForRoom(Checks &checks) {
+  constexpr int kCalls = 300;
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  Counter service;
+  rpc::TestService::Server server(executor, std::move(pair.second), service);
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client caller(transport);
+  transport.start();
+
+  checks.check(fill(transport.channel()) > 0, "the channel to the service could not be filled");
+
+  auto original = base::Pageset::create(0x1000);
+  auto keep = caller.keepRequest();
+  keep.handles.pages = original.duplicate(PagesetRights::kAll);
+  auto keeping = keep.send();
+  checks.check(keeping.sent() && !keep.handles.pages.valid(),
+               "a call kept for a full channel did not count as written");
+  checks.check(!keeping.await_ready(), "a call kept for a full channel was answered at once");
+
+  Progress progress(executor);
+  for (int call = 0; call < kCalls; ++call) {
+    executor.spawn(attachOnce(caller, progress));
+  }
+
+  executor.spawn(stopWhenAnswered(executor, progress, kCalls));
+  server.start();
+  executor.run();
+
+  checks.check(progress.answered == kCalls, "not every call made on a full channel was answered");
+  checks.check(progress.failed == 0, "a call made on a full channel failed");
+  checks.check(service.attached == kCalls, "the service did not see every call");
+  checks.check(service.kept == 1, "a kept call's handle did not reach the service");
+  checks.check(keeping.await_ready() && keeping.await_resume().ok(),
+               "the kept call was not answered");
+
+  transport.close();
+  server.close();
+  executor.drain();
+}
+
+// Sends one attach call directly, as a caller that never reads its replies would.
+SystemCallError rawAttach(ChannelHandle channel, uint32_t txid) {
+  base::rpc::Builder builder;
+  builder.initRoot<::TestService::AttachParams>().setName("stalled");
+
+  base::rpc::MessageHeader header = {};
+  header.magic = base::rpc::kMagic;
+  header.txid = txid;
+  header.interfaceId = rpc::TestService::kInterfaceId;
+  header.ordinal = static_cast<uint16_t>(rpc::TestService::Method::kAttach);
+  header.kind = base::rpc::MessageKind::kCall;
+  header.flags = base::rpc::MessageFlags::kNone;
+  return base::rpc::send(channel, header, builder, nullptr, 0);
+}
+
+// Reads every reply waiting, closing the pagesets they carry, and returns how many there were.
+int readReplies(ChannelHandle channel) {
+  int replies = 0;
+  base::rpc::Message message;
+  while (message.receive(channel) == SystemCallError::kSuccess) {
+    ++replies;
+    message.closeHandles();
+  }
+  return replies;
+}
+
+// A caller that does not read its replies stops being served once its channel is full, with one
+// reply kept, and is served again from where it stopped once it reads.
+void stalledCaller(Checks &checks) {
+  constexpr int kMore = 20;
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  Counter service;
+  rpc::TestService::Server server(executor, std::move(pair.second), service);
+
+  // As many calls as the channel holds, each answered while the replies still fit.
+  uint32_t sent = 0;
+  while (rawAttach(pair.first.handle(), sent + 1) == SystemCallError::kSuccess) {
+    ++sent;
+  }
+  service.attachedHook = [&] {
+    if (service.attached == sent) {
+      executor.stop();
+    }
+  };
+  server.start();
+  executor.run();
+  checks.check(service.attached == sent, "the service did not answer a full channel of calls");
+
+  // The replies now fill the caller's channel. More calls get one answer, which is kept, and the
+  // rest wait unread.
+  service.attachedHook = {};
+  for (int call = 0; call < kMore; ++call) {
+    checks.check(rawAttach(pair.first.handle(), ++sent) == SystemCallError::kSuccess,
+                 "a call after the replies filled the channel could not be sent");
+  }
+  auto timer = base::Timer::create();
+  executor.spawn(stopAfter(executor, timer, 200'000));
+  executor.run();
+  checks.check(service.attached == (sent - kMore + 1),
+               "the service kept reading calls from a caller that read none of its replies");
+
+  // Reading the replies lets the kept one through and the rest be served.
+  auto replies = readReplies(pair.first.handle());
+  service.attachedHook = [&] {
+    if (service.attached == sent) {
+      executor.stop();
+    }
+  };
+  executor.run();
+  replies += readReplies(pair.first.handle());
+  checks.check(service.attached == sent, "a caller that caught up was not served again");
+  checks.check(replies == static_cast<int>(sent), "a reply was lost while the caller stalled");
+
+  server.close();
+  executor.drain();
+}
+
+base::Task awaitKeep(base::Executor &executor, rpc::TestService::KeepSend sending,
+                     SystemCallError &status) {
+  auto response = co_await sending;
+  status = response.status();
+  executor.stop();
+}
+
+// A call kept for a full channel whose reader goes away is never written: its handle is closed,
+// and the call fails rather than waiting forever.
+void keptHandlesClosed(Checks &checks) {
+  base::Executor executor;
+  auto pair = base::Channel::create();
+  base::rpc::Client transport(executor, std::move(pair.first), rpc::TestService::kInterfaceId);
+  rpc::TestService::Client caller(transport);
+  transport.start();
+  checks.check(fill(transport.channel()) > 0, "the channel could not be filled");
+
+  auto original = base::Pageset::create(0x1000);
+  auto keep = caller.keepRequest();
+  keep.handles.pages = original.duplicate(PagesetRights::kAll);
+  auto supplied = keep.handles.pages.handle();
+  auto sending = keep.send();
+  checks.check(sending.sent(), "a call kept for a full channel did not count as written");
+
+  auto status = SystemCallError::kSuccess;
+  executor.spawn(awaitKeep(executor, sending, status));
+  pair.second.close();
+  executor.run();
+
+  // The outbox's writer may still be queued behind the call it failed.
+  executor.drain();
+
+  checks.check(status == SystemCallError::kCanceled,
+               "a kept call whose reader closed did not fail as canceled");
+  checks.check(base::handleClose(supplied) == SystemCallError::kBadFile,
+               "a kept call that was never written leaked its handle");
+}
 } // namespace
 
 int testRpcHandleCleanup() {
   Checks checks;
   failedWrite(checks, FailedWrite::kClosed);
-  failedWrite(checks, FailedWrite::kFull);
   failedWrite(checks, FailedWrite::kNoTransfer);
   oversizedWrite(checks);
   writtenCall(checks, false);
@@ -382,6 +605,9 @@ int testRpcHandleCleanup() {
   failedReply(checks);
   ownedChannel(checks);
   heldCalls(checks);
+  callsWaitForRoom(checks);
+  stalledCaller(checks);
+  keptHandlesClosed(checks);
   return checks.failures;
 }
 } // namespace desktop

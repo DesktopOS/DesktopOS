@@ -7,11 +7,15 @@
  **********************************************************/
 #pragma once
 #include <base/channel.h>
+#include <base/executor.h>
 #include <base/rpc/envelope.h>
 #include <base/system/handle.h>
+#include <base/waiters.h>
 #include <capnp/message.h>
 #include <capnp/serialize.h>
+#include <deque>
 #include <desktop/export.h>
+#include <memory>
 #include <stddef.h>
 #include <stdint.h>
 #include <vector>
@@ -113,4 +117,60 @@ Export SystemCallError send(ChannelHandle channel, const MessageHeader &header,
 
 // A header-only message, such as an error reply.
 Export SystemCallError send(ChannelHandle channel, const MessageHeader &header);
+
+// What a client or server writes through, so a sender whose reader has fallen behind waits rather
+// than fails. A message the channel refuses as full is kept, with its handles, and written once the
+// channel reports room (kSignalWritable); messages after it are kept behind it, so the order is the
+// order sent. Belongs to one executor, as the client or server holding it does.
+//
+// A kept message counts as written: send() returns kSuccess, and its handles belong to the outbox
+// from then on, which closes them if the message is never written. A kept message that later fails
+// for another reason is reported through onFailure, with its header, so whoever waits on it can be
+// answered.
+class Export Outbox {
+public:
+  // How much a full channel may leave kept. A call or a reply always is, since its caller already
+  // waits for something; a one-way message is refused with kNotReady past the limits below, so a
+  // sender that never waits cannot grow its memory without bound.
+  enum class Limit { kNone, kBounded };
+
+  // The bounded limits, the same as the channel's own queue.
+  static constexpr size_t kMaxKeptMessages = 256;
+  static constexpr size_t kMaxKeptBytes = 1024 * 1024;
+
+  // `channel` is not owned. It must stay open while anything is kept, or be given up with
+  // abandon() before it closes.
+  Outbox(Executor &executor, ChannelHandle channel);
+  ~Outbox();
+
+  Outbox(const Outbox &) = delete;
+  Outbox &operator=(const Outbox &) = delete;
+
+  // As rpc::send, keeping the message instead when the channel is full or something is already
+  // kept.
+  SystemCallError send(const MessageHeader &header, capnp::MessageBuilder &payload,
+                       const Handle *handles, size_t handleCount, Limit limit);
+  SystemCallError send(const MessageHeader &header, Limit limit);
+
+  // Whether nothing is kept.
+  bool empty() const;
+
+  // Resumed whenever the outbox becomes empty, including by abandon() or destruction. Await it as
+  // `while (!outbox.empty()) co_await outbox.drained();`.
+  Waiters &drained();
+
+  // Called for a kept message the channel refused for a reason other than room, after its handles
+  // were closed. Not called for messages discarded because the channel closed.
+  using Failed = void (*)(void *state, const MessageHeader &header, SystemCallError status);
+  void onFailure(Failed failed, void *state);
+
+  // Discards everything kept, closing its handles, and writes nothing more. For an owner about to
+  // close the channel.
+  void abandon();
+
+  struct State;
+
+private:
+  std::shared_ptr<State> state_;
+};
 } // namespace desktop::base::rpc

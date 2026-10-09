@@ -53,9 +53,10 @@ Server::~Server() {
   // The loop and every reference read this before touching the server. A call still being answered
   // owns its own message, and its reference now answers nothing.
   //
-  // Cleared before the channel closes as a member afterwards. A loop suspended on the channel is
-  // woken by that close, since closing a handle cancels its bindings with kCanceled, and finds this
-  // null before touching anything. That wake is also what lets a loop on a server destroyed before
+  // Cleared before the outbox and channel are destroyed as members afterwards. A loop suspended on
+  // the channel is woken by that close, since closing a handle cancels its bindings with kCanceled,
+  // and one waiting for the outbox to empty by the outbox's destruction; either finds this null
+  // before touching anything. That wake is also what lets a loop on a server destroyed before
   // its far end closed finish rather than wait forever.
   shared_->server = nullptr;
 }
@@ -81,7 +82,7 @@ SystemCallError Server::reply(const MessageHeader &to, capnp::MessageBuilder &re
   header.kind = MessageKind::kReply;
   header.flags = MessageFlags::kNone;
 
-  return send(channel_.handle(), header, results, handles, handleCount);
+  return outbox_.send(header, results, handles, handleCount, Outbox::Limit::kNone);
 }
 
 SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
@@ -100,7 +101,15 @@ SystemCallError Server::fail(const MessageHeader &to, SystemCallError status) {
   header.flags = MessageFlags::kError;
   header.status = static_cast<int32_t>(status);
 
-  return send(channel_.handle(), header);
+  return outbox_.send(header, Outbox::Limit::kNone);
+}
+
+void Server::failed(void *state, const MessageHeader &header, SystemCallError status) {
+  // An error reply that failed has nothing left to say, and a reply refused for its handles still
+  // owes the caller an answer.
+  if ((header.kind == MessageKind::kReply) && !has(header.flags, MessageFlags::kError)) {
+    static_cast<Server *>(state)->fail(header, status);
+  }
 }
 
 // `shared` is a parameter rather than read from the server here, since parameters are copied
@@ -112,19 +121,33 @@ Task Server::serve(std::shared_ptr<Shared> shared) {
   }
 
   // One binding for the loop's life, rather than one per wait, released with the frame as the
-  // client's reader releases its own.
-  Watch readable(executor_, channel_.handle());
+  // client's reader releases its own, and edge-triggered for the same reason. Edge matters more
+  // here: while the loop waits for its outbox it leaves calls unread, and a level binding would
+  // report them again after every packet, keeping the executor busy taking them.
+  Watch readable(executor_, channel_.handle(), kAwaitSignals, kWaitEdge);
 
   // Kept across reads, so a read that finds nothing reuses the buffer. A handler takes it with it.
   Message message;
 
   while (running_) {
+    // A caller that is not reading its replies is not read from either until it catches up, so its
+    // backlog waits in its own calls rather than in this service. Destroying the server empties the
+    // outbox, which resumes this to find it gone.
+    if (!outbox_.empty()) {
+      co_await outbox_.drained();
+      if (shared->server == nullptr) {
+        co_return;
+      }
+
+      continue;
+    }
+
     auto status = message.receive(channel_.handle());
 
     if (status == SystemCallError::kNotReady) {
       auto woken = co_await readable;
 
-      // Everything below touches the server, and this is the only point where it can have been
+      // Everything below touches the server, and this is one of the points where it can have been
       // destroyed while this frame was suspended. Destroying it closes the channel, which ends the
       // watch with kCanceled, so a destroyed server's loop reaches this check once its executor
       // next runs.

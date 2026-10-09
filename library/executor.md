@@ -43,7 +43,36 @@ the reader has read anything. A reader that drains the channel after one packet
 therefore usually finds it empty after the next. Treat a wake as a reason to read
 until empty, not as a message. A level `Watch` on a signal nothing clears, such as
 `kSignalPeerClosed`, reports after every await, so a reader stops awaiting once it
-sees one, as the RPC loops do when a read reports the peer gone.
+sees one.
+
+The RPC client's reader and server's loop use `kWaitEdge` instead. Each reads
+until the channel is empty before awaiting, so the next message raises
+`kSignalReady` again and is reported; nothing is reported for messages already
+queued, so there is no second packet per message. A server that stops reading
+while its outbox is full (see [full channels](#full-channels)) leaves calls
+queued, which a level binding would report after every packet.
+
+## Full channels
+
+An RPC client or server writes through an `Outbox` (see
+[message.h](../user-include/base/rpc/message.h)). A message the channel refuses
+for room is kept, with its handles, and later messages are kept behind it so they
+arrive in the order sent. A writer coroutine waits for the channel's
+`kSignalWritable` and writes what was kept. A kept message counts as written: the
+call's `sent()` is true, its handles belong to the outbox, and the caller waits
+for the reply as usual. A kept message the channel later refuses for another
+reason closes its handles and fails the call it carried; one discarded because the
+peer closed is reported by the reader finding the channel closed.
+
+Calls and replies are kept without limit, since each already has a caller waiting
+on it. A one-way message is kept only up to the channel's own limits (256 messages
+or 1 MiB), past which `notify` returns `kNotReady` as a full channel used to, so a
+sender that never waits cannot grow its memory without bound.
+
+A server reads no more calls while it has replies kept. A caller that does not
+read its replies therefore stops being served once its channel is full, and its
+later calls wait in its own outbox and channel rather than in the service. The
+server resumes reading when the caller catches up.
 
 ## Shutdown
 
@@ -128,7 +157,8 @@ M1 Pro, 4 processors and 1 GiB, test builds. Times are medians in microseconds;
 calls are per round trip, client and service. Under TCG, three aarch64 boots of
 builds that differed only outside this path measured 546, 411 and 359 microseconds
 for the small echo, so compare the call counts, which repeat exactly, and treat
-times as rough.
+times as rough. The edge-triggered rows were measured with the aarch64 and x86_64
+runs going at once, and with `--command-line "log=info,TestSuite=debug"`.
 
 | Build | Architecture | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
 |---|---|---|---|---|---|
@@ -138,12 +168,14 @@ times as rough.
 | `Watch` per reader | x86_64 | 229 | 530 | 6.00, 5.98 | 7.00, 7.00 |
 | `rpc::Builder`, one copy, reused buffers | aarch64 | 332 | 502 | 6.00, 5.99 | 6.00, 6.00 |
 | `rpc::Builder`, one copy, reused buffers | x86_64 | 241 | 538 | 6.00, 6.00 | 6.00, 6.00 |
+| Edge-triggered readers, outbox | aarch64 | 256 | 505 | 4.00, 4.00 | 4.00, 4.00 |
+| Edge-triggered readers, outbox | x86_64 | 198 | 430 | 4.00, 4.00 | 4.00, 4.00 |
 
-Each side makes six calls per round trip: the wait that returns the message's
-packet; reading the message; writing the reply or the next call; reading the empty
-channel; the wait that returns the binding's second packet; and reading the empty
-channel again. The second packet is the level described under
-[waiting on objects](#waiting-on-objects).
+Each side makes four calls per round trip: the wait that returns the message's
+packet; reading the message; writing the reply or the next call; and reading the
+empty channel. Before the readers' bindings were edge-triggered, a level binding
+was offered again as its packet was delivered, which cost a second wait and a
+second empty read on each side; see [waiting on objects](#waiting-on-objects).
 
 Allocation in this path is not free of system calls. On aarch64, the client's
 allocations of a call record, a flat copy of the message and a buffer to frame it
@@ -162,15 +194,10 @@ handler's coroutine frame and the reply's builder. See
 
 These are proposals, not implemented.
 
-- An `objectWaitAsync` option for a counting source whose consumer drains it after
-  every packet: the binding is not offered again as its packet is delivered, and
-  reports only when the count rises afterwards. That removes the second packet,
-  and with it a wait and an empty read on each side: four calls per round trip
-  instead of six. Without the option, a consumer that reads only part of what is
-  queued keeps being told about the rest, which is why it would be opt-in.
-- With that option, `channelRead` reporting how many messages remain would let a
+- `channelRead` reporting how many messages remain would let an edge-triggered
   reader skip the read that finds the channel empty, since a message arriving
-  afterwards would raise the count and be reported: three calls per round trip.
+  afterwards would raise `kSignalReady` and be reported: three calls per round
+  trip.
 - A gathering `channelWrite`, taking the header and each segment as separate
   ranges, would remove the one copy `send()` makes. That copy is one pass over the
   message among about five per direction (zeroing a new segment, building into it,

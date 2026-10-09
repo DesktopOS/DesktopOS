@@ -59,8 +59,10 @@ public:
 
   Server(Executor &executor, Channel channel, uint64_t interfaceId, Handler handler,
          void *state = nullptr)
-      : executor_(executor), channel_(std::move(channel)), interfaceId_(interfaceId),
-        handler_(handler), state_(state) {}
+      : executor_(executor), channel_(std::move(channel)), outbox_(executor, channel_.handle()),
+        interfaceId_(interfaceId), handler_(handler), state_(state) {
+    outbox_.onFailure(&Server::failed, this);
+  }
 
   ~Server();
 
@@ -76,6 +78,7 @@ public:
   // afterwards fail.
   void close() {
     running_ = false;
+    outbox_.abandon();
     channel_.reset();
   }
 
@@ -124,7 +127,10 @@ public:
   ChannelHandle channel() const { return channel_.handle(); }
   uint64_t interfaceId() const { return interfaceId_; }
 
-  // Replies to a call with results.
+  // Replies to a call with results. A reply the caller's full channel cannot take yet is kept and
+  // counts as written; see Outbox in <base/rpc/message.h>. While anything is kept the loop reads no
+  // more calls, so a caller that does not read its replies stalls its own calls rather than growing
+  // the service's memory.
   SystemCallError reply(const MessageHeader &to, capnp::MessageBuilder &results,
                         const Handle *handles = nullptr, size_t handleCount = 0);
 
@@ -145,8 +151,16 @@ private:
 
   Task serve(std::shared_ptr<Shared> shared);
 
+  // The outbox's report of a kept reply the channel refused, which answers the call with the
+  // refusal instead.
+  static void failed(void *server, const MessageHeader &header, SystemCallError status);
+
   Executor &executor_;
   Channel channel_;
+
+  // After the channel, so it is destroyed first: it must not write to a closed handle.
+  Outbox outbox_;
+
   uint64_t interfaceId_;
   Handler handler_;
   void *state_;

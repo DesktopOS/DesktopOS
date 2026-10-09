@@ -121,7 +121,7 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
 
   SystemCallError status;
   try {
-    status = send(channel_.handle(), header, request, handles, handleCount);
+    status = outbox_.send(header, request, handles, handleCount, Outbox::Limit::kNone);
   } catch (...) {
     release(pending);
     throw;
@@ -147,7 +147,21 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
   header.kind = MessageKind::kOneWay;
   header.flags = MessageFlags::kNone;
 
-  return send(channel_.handle(), header, request, handles, handleCount);
+  return outbox_.send(header, request, handles, handleCount, Outbox::Limit::kBounded);
+}
+
+void Client::failed(void *state, const MessageHeader &header, SystemCallError status) {
+  auto &client = *static_cast<Client *>(state);
+  auto *pending = header.txid ? client.find(header.txid) : nullptr;
+  if (!pending || pending->done) {
+    return;
+  }
+
+  pending->status = status;
+  pending->done = true;
+  if (pending->waiter) {
+    client.executor_.ready(std::exchange(pending->waiter, {}));
+  }
 }
 
 // `alive` is a parameter rather than read from the client here, since parameters are copied
@@ -160,7 +174,11 @@ Task Client::reader(std::shared_ptr<bool> alive) {
 
   // One binding for the reader's life, rather than one per wait. Released when the frame is, which
   // the checks of `alive` below allow for: a closed channel's binding has already ended.
-  Watch readable(executor_, channel_.handle());
+  //
+  // Edge-triggered, since the reader reads until the channel is empty before waiting: the next
+  // message then raises kSignalReady again. A level binding would also report again as each packet
+  // was delivered, costing a wait and an empty read per message.
+  Watch readable(executor_, channel_.handle(), kAwaitSignals, kWaitEdge);
 
   // Kept across reads, so a read that finds nothing reuses the buffer. A reply takes it with it.
   Message message;
