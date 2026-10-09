@@ -96,9 +96,18 @@ void AddressSpace::setPageLimit(uint64_t pages) {
 
 uint64_t AddressSpace::pageLimit() const { return pageLimit_.load(std::memory_order_relaxed); }
 
+uint64_t AddressSpace::ownedPages() const {
+  auto owned = privatePages() + compressedPages() + tablePages();
+  if (account_) {
+    owned += account_->pagesetPages() + account_->pagesetCompressedPages();
+  }
+
+  return owned;
+}
+
 bool AddressSpace::overPageLimit() const {
   auto limit = pageLimit_.load(std::memory_order_relaxed);
-  return limit && ((privatePages() + compressedPages()) >= limit);
+  return limit && (ownedPages() >= limit);
 }
 
 void AddressSpace::allocate(void *address, size_t size, MemoryPermissions permissions) {
@@ -173,7 +182,11 @@ bool AddressSpace::copyOut(void *destination, const void *address, size_t size) 
 }
 
 AddressSpaceRef AddressSpace::create() {
-  return (new AddressSpace(createUserAddressSpace(), true))->makeShared<AddressSpace>();
+  // Created first, so a failure leaves nothing to undo.
+  auto account = MemoryAccount::create();
+  auto space = (new AddressSpace(createUserAddressSpace(), true))->makeShared<AddressSpace>();
+  space->account_ = std::move(account);
+  return space;
 }
 
 AddressSpaceRef AddressSpace::createSystem() {

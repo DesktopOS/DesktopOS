@@ -8,6 +8,7 @@
 #include "memory_int.h"
 
 #include <cstring>
+#include <kernel/address_space.h>
 #include <kernel/compress.h>
 #include <kernel/pager.h>
 #include <kernel/pageset.h>
@@ -214,6 +215,20 @@ Pageset::~Pageset() {
   reclaimableRemove(*this);
   compressibleRemove(*this);
 
+  // Off its account's list before anything is freed. An account closing at the same moment may have
+  // taken it off already; it leaves the counts to this.
+  {
+    Spinlock::Region lock(ChargeLock);
+    if (ChargeHook::is_linked()) {
+      payer_->pagesets_.erase(payer_->pagesets_.iterator_to(*this));
+    }
+  }
+
+  // No lock: nothing else can reach this pageset, so nothing else can move its charge.
+  MemoryAccount::count(payer_.get(), -static_cast<int64_t>(chargedPages_),
+                       -static_cast<int64_t>(chargedCompressed_),
+                       -static_cast<int64_t>(chargedCompressedBytes_));
+
   if (pager_ && PagerPagesetHook::is_linked()) {
     detach(published_);
     pager_->remove(*this);
@@ -366,14 +381,19 @@ PagesetRef Pageset::createContiguous(size_t size, physaddr_t limit) {
   auto block = bytesInOrder(order);
   auto address = allocatePages(order, true, limit);
 
+  PagesetRef created;
   try {
-    return (new Pageset(Source::kFixed, Ownership::kBlock, block, true, address, {}, nullptr, 0,
-                        nullptr))
-        ->makeShared<Pageset>();
+    created = (new Pageset(Source::kFixed, Ownership::kBlock, block, true, address, {}, nullptr, 0,
+                           nullptr))
+                  ->makeShared<Pageset>();
   } catch (...) {
     freePage(address);
     throw;
   }
+
+  // The whole block is held from the start.
+  created->countCharge(static_cast<int64_t>(block / kPageSize), 0, 0);
+  return created;
 }
 
 PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
@@ -392,6 +412,9 @@ PagesetRef Pageset::createScatter(size_t size, physaddr_t limit,
 
   for (auto &slot : created->slots_) {
     slot = allocatePages(0, true, limit);
+
+    // Counted page by page, so a failure partway leaves the destructor exactly what to subtract.
+    created->countCharge(1, 0, 0);
   }
 
   // Sorting puts physically adjacent pages next to each other, so a driver can describe them as one
@@ -954,13 +977,17 @@ size_t Pageset::compressSome(size_t wanted) {
   return freed;
 }
 
-// All slot writes go through here, so the file cache size is counted in one place. Called with
-// pagesLock_ held.
+// All slot writes go through here, so the file cache size and the charge are counted in one place.
+// Called with pagesLock_ held.
 //
-// Only reclaimable pages are counted.
+// The cache counts reclaimable pages that are present. The charge counts frames, including one
+// being compressed (it still holds its frame), and compressed blocks. A slot leaving the compressed
+// state is written before its block is released, so the block's size can still be read here.
 void Pageset::writeSlot(size_t index, physaddr_t value) {
+  auto previous = slots_[index];
+
   if (reclaimable()) {
-    auto was = present(slots_[index]);
+    auto was = present(previous);
     if (was != present(value)) {
       if (was) {
         CachedPages.fetch_sub(1, std::memory_order_relaxed);
@@ -970,7 +997,91 @@ void Pageset::writeSlot(size_t index, physaddr_t value) {
     }
   }
 
+  if (chargeable()) {
+    auto frames = [](physaddr_t slot) -> int64_t {
+      return (present(slot) || (tagOf(slot) == kCompressing)) ? 1 : 0;
+    };
+
+    auto block = [](physaddr_t slot) -> int64_t {
+      return (tagOf(slot) == kCompressed)
+                 ? static_cast<int64_t>(compressedBlockBytes(slot >> kHandleShift))
+                 : 0;
+    };
+
+    auto compressed = static_cast<int64_t>(tagOf(value) == kCompressed) -
+                      static_cast<int64_t>(tagOf(previous) == kCompressed);
+    auto pages = frames(value) - frames(previous);
+    if (pages || compressed) {
+      countCharge(pages, compressed, block(value) - block(previous));
+    }
+  }
+
   slots_[index] = value;
+}
+
+void Pageset::countCharge(int64_t pages, int64_t compressed, int64_t bytes) {
+  chargedPages_ += static_cast<uint64_t>(pages);
+  chargedCompressed_ += static_cast<uint64_t>(compressed);
+  chargedCompressedBytes_ += static_cast<uint64_t>(bytes);
+  MemoryAccount::count(payer_.get(), pages, compressed, bytes);
+}
+
+bool Pageset::charge(MemoryAccount &account) {
+  if (!chargeable()) {
+    return false;
+  }
+
+  MemoryAccountRef previous;
+  Spinlock::Region lock(ChargeLock);
+  if (payer_ || !account.open_) {
+    return false;
+  }
+
+  previous = moveChargeLocked(&account);
+  return true;
+}
+
+MemoryAccountRef Pageset::moveChargeLocked(MemoryAccount *to) {
+  MemoryAccountRef previous;
+  {
+    // Under the page lock, so no slot changes between taking the totals from one account and giving
+    // them to the other.
+    Spinlock::Region lock(pagesLock_);
+    auto pages = static_cast<int64_t>(chargedPages_);
+    auto compressed = static_cast<int64_t>(chargedCompressed_);
+    auto bytes = static_cast<int64_t>(chargedCompressedBytes_);
+    MemoryAccount::count(payer_.get(), -pages, -compressed, -bytes);
+    MemoryAccount::count(to, pages, compressed, bytes);
+
+    previous = std::move(payer_);
+    payer_ = to;
+  }
+
+  // Not on a list if unattributed, or if a closing account has already taken it off.
+  if (ChargeHook::is_linked()) {
+    previous->pagesets_.erase(previous->pagesets_.iterator_to(*this));
+  }
+
+  if (to) {
+    to->pagesets_.push_back(*this);
+  }
+
+  return previous;
+}
+
+MemoryAccount *Pageset::oldestMapperLocked() {
+  // Mappings are appended as they are made, so the first open one is the oldest. A reservation
+  // keeps its mapping record until it is destroyed, so this can pick an address space that once
+  // mapped the pageset and still holds the reservation.
+  Spinlock::Region lock(mappingsLock_);
+  for (auto &mapping : mappings_) {
+    auto *account = mapping.vmar->space().account();
+    if (account && account->open_) {
+      return account;
+    }
+  }
+
+  return nullptr;
 }
 
 physaddr_t Pageset::takePage(size_t offset) {

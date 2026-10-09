@@ -235,10 +235,10 @@ bool endOverLimitProcess() {
   }
 
   auto &space = process->addressSpace();
-  DbgPrintf("Over its limit: ending process %llu (%s), which holds %llu page(s) of its own "
-            "against a limit of %llu",
+  DbgPrintf("Over its limit: ending process %llu (%s), which owns %llu page(s) against a limit "
+            "of %llu",
             static_cast<unsigned long long>(process->getId()), process->getImageName().c_str(),
-            static_cast<unsigned long long>(space.privatePages() + space.compressedPages()),
+            static_cast<unsigned long long>(space.ownedPages()),
             static_cast<unsigned long long>(space.pageLimit()));
 
   // Not waited for: it is the faulting process itself. The fault fails, the handler ends the
@@ -266,8 +266,8 @@ bool killLargestProcess() {
     return false;
   }
 
-  auto held = victim->addressSpace().privatePages();
-  DbgPrintf("Out of memory: ending process %llu (%s), which holds %llu page(s) of its own",
+  auto held = victim->addressSpace().ownedPages();
+  DbgPrintf("Out of memory: ending process %llu (%s), which owns %llu page(s)",
             static_cast<unsigned long long>(victim->getId()), victim->getImageName().c_str(),
             static_cast<unsigned long long>(held));
 

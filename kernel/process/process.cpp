@@ -49,6 +49,11 @@ Process::~Process() {
   // (processCreate makes an empty process, and the caller may drop it without adding a thread).
   // Leaving it listed would leave freed memory on the list.
   leaveLive(*this);
+
+  // Likewise: a loader may already have charged it pagesets that another process maps.
+  if (addressSpace_ && addressSpace_->account()) {
+    addressSpace_->account()->close();
+  }
 }
 
 AddressSpaceRef Process::nextRunningSpace(uint64_t after, uint64_t &id) {
@@ -92,13 +97,24 @@ ProcessRef Process::largest() {
       continue;
     }
 
-    // What ending it would free: the frames it owns, plus the bytes its compressed pages occupy
-    // (not what they would occupy uncompressed).
+    // What ending it would free: the frames it owns (its own, its page tables', and those of the
+    // pagesets charged to it), plus the bytes its compressed pages occupy (not what they would
+    // occupy uncompressed).
     //
-    // Both matter. Ignoring compressed pages would let compression hide a process from the killer.
-    // Counting each as a whole frame goes wrong the other way: a process whose memory compressed
-    // ten to one looked ten times larger, so being compressed to save memory got it killed.
-    auto held = space->privatePages() + space->compressedBytes() / kPageSize;
+    // Compressed pages matter both ways. Ignoring them would let compression hide a process from
+    // the killer. Counting each as a whole frame goes wrong the other way: a process whose memory
+    // compressed ten to one looked ten times larger, so being compressed to save memory got it
+    // killed. Pagesets matter because otherwise memory kept in one is invisible here.
+    //
+    // A pageset someone else also maps is not freed by ending this process; its charge moves to
+    // that mapper, which a later kill then finds.
+    auto held = space->privatePages() + space->tablePages();
+    auto compressedBytes = space->compressedBytes();
+    if (auto *account = space->account()) {
+      held += account->pagesetPages();
+      compressedBytes += account->pagesetCompressedBytes();
+    }
+    held += compressedBytes / kPageSize;
     if (held > most) {
       most = held;
       victim = &process;
@@ -134,6 +150,12 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
     into.residentPages = space->residentPages();
     into.privatePages = space->privatePages();
     into.tablePages = space->tablePages();
+    into.compressedPages = space->compressedPages();
+    into.ownedPages = space->ownedPages();
+    if (auto *account = space->account()) {
+      into.pagesetPages = account->pagesetPages();
+      into.pagesetCompressedPages = account->pagesetCompressedPages();
+    }
   }
 
   into.threadCount = process.getThreadCount();
@@ -408,10 +430,19 @@ void Process::teardown() {
   // cycles that reference counting alone would never free.
   handles_->clear();
 
+  // Kept past the address space, which may be destroyed below, to close it afterwards.
+  MemoryAccountRef account(released ? released->account() : nullptr);
+
   // Dropped outside the lock and after the handles, since a destructor can run arbitrary kernel
   // code. If this is the last reference, it moves every processor off the tables and frees every
   // page in the lower half.
   released = nullptr;
+
+  // Last, so the pagesets that this process's own mappings and handles kept alive are already gone,
+  // and what is left is mapped elsewhere: each moves to its oldest surviving mapper. See memory.md.
+  if (account) {
+    account->close();
+  }
 
   // A process is a broadcast object, so every waiter wakes and later waits are satisfied
   // immediately.

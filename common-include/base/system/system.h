@@ -58,6 +58,11 @@ struct SystemMemoryInfo {
   // Zero on a machine that never runs short; it rises steadily on a machine running out of its
   // cache.
   uint64_t faultReclaims;
+
+  // Resident pages of pagesets no process is charged for: ones whose process exited while nothing
+  // else mapped them, kept alive by a handle. No process's ownedPages includes them. See "Pageset
+  // charges" in kernel/memory/memory.md.
+  uint64_t unattributedPages;
 };
 
 // Number of page allocator orders, from one page at index zero, doubling, so the largest block is

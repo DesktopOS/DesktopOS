@@ -86,6 +86,7 @@ base::Task readMemoryFrom(base::Executor &executor, rpc::Stats::Client &stats, M
   into.compressedPages = memory.getCompressedPages();
   into.storePages = memory.getStorePages();
   into.decompressions = memory.getDecompressions();
+  into.unattributedPages = memory.getUnattributedPages();
   into.pressure = pressureOf(memory.getPressure());
 
   ok = true;
@@ -156,6 +157,10 @@ base::Task readProcessesFrom(base::Executor &executor, rpc::Stats::Client &stats
           .residentPages = entry.getResidentPages(),
           .privatePages = entry.getPrivatePages(),
           .tablePages = entry.getTablePages(),
+          .compressedPages = entry.getCompressedPages(),
+          .pagesetPages = entry.getPagesetPages(),
+          .pagesetCompressedPages = entry.getPagesetCompressedPages(),
+          .ownedPages = entry.getOwnedPages(),
       });
     }
 

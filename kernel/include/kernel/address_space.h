@@ -12,6 +12,7 @@
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
+#include <kernel/account.h>
 #include <kernel/futex.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
@@ -72,10 +73,20 @@ public:
   // what ending the process would free.
   uint64_t compressedBytes() const;
 
+  // What this address space's process pays for beyond its own pages: the pagesets charged to it.
+  // Null for the system address space, whose pagesets are the kernel's.
+  MemoryAccount *account() const { return account_.get(); }
+
+  // Pages this address space is answerable for: private, compressed and page-table pages, and the
+  // resident and compressed pages of pagesets charged to its account. Ending the process frees all
+  // of them, except pagesets someone else still maps, whose charge then moves to that mapper. This
+  // is what the limit below counts.
+  uint64_t ownedPages() const;
+
   // The maximum memory this address space may own, or zero for no limit.
   //
-  // Counted as private plus compressed pages, the same figure Process::largest() uses, so
-  // compression cannot be used to get under the limit.
+  // Counted as ownedPages(), so compression cannot be used to get under the limit, and neither can
+  // keeping memory in a pageset.
   //
   // Enforced at fault time, and only for threads running in this address space: faults are where
   // owned memory comes from, so a process over its limit is ended at its next fault. Nothing
@@ -260,5 +271,8 @@ private:
 
   // Whether the destructor frees the tables. The system address space only wraps boot's tables.
   bool owned_;
+
+  // Set once by create() and never changed, so readers need no lock.
+  MemoryAccountRef account_;
 };
 } // namespace desktop::kernel

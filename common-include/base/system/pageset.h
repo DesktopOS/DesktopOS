@@ -85,6 +85,10 @@ namespace desktop::base {
 //
 // A new pageset is empty: pages are allocated by pagesetAlloc and produced on first touch through a
 // mapping, so an oversized pageset only costs its description.
+//
+// Its pages are charged to the calling process, whichever process maps or touches them, as are
+// those of contiguous and scatter pagesets: they count in its ProcessMemoryInfo::pagesetPages and
+// against its page limit. See "Pageset charges" in kernel/memory/memory.md.
 SystemCall SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *pageset);
 
 // Allocates pages within a pageset.

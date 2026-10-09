@@ -14,6 +14,7 @@
 #include <boost/intrusive_ptr.hpp>
 #include <cstddef>
 #include <cstdint>
+#include <kernel/account.h>
 #include <kernel/memory.h>
 #include <kernel/object.h>
 #include <kernel/observer.h>
@@ -145,7 +146,14 @@ private:
 // Physical pages shared by mappings in one or more address spaces. Each mapping
 // holds a reference to the pageset. Missing pages are supplied by its source:
 // zero-filled memory, a fixed physical range, or a user-mode pager.
-class Pageset : public Object, public PagerPagesetHook, public ReclaimHook, public CompressHook {
+//
+// Memory the kernel allocates for it is charged to one MemoryAccount; see "Pageset charges" in
+// kernel/memory/memory.md.
+class Pageset : public Object,
+                public PagerPagesetHook,
+                public ReclaimHook,
+                public CompressHook,
+                public ChargedPageset {
 public:
   // Rights a handle to a pageset can carry. HandleTable::lookup reads the type from here.
   using Rights = PagesetRights;
@@ -398,6 +406,27 @@ public:
   // Whether a sweep may reclaim this: pager-backed memory, or memory a program offered as volatile.
   bool reclaimable() const { return (source_ == Source::kPager) || volatile_; }
 
+  // Whether the memory this holds is charged to an account: memory the kernel allocated for it and
+  // that a program controls. Physical pagesets hold no allocated memory, and pager-backed pages are
+  // the file cache, which the kernel reclaims on its own.
+  bool chargeable() const {
+    return (ownership_ != Ownership::kNothing) && (source_ != Source::kPager);
+  }
+
+  // Charges an unattributed pageset to `account`: the creator's, as a creating call returns, or the
+  // mapper's, as one that lost its account is mapped again. Returns false, changing nothing, if the
+  // pageset is already charged, cannot be, or the account is closed.
+  bool charge(MemoryAccount &account);
+
+  // Moves the charge to `to`, or to unattributed memory if null, and returns the account that paid
+  // until now. ChargeLock (account.cpp) must be held; the caller drops the returned reference after
+  // releasing it.
+  MemoryAccountRef moveChargeLocked(MemoryAccount *to);
+
+  // The account of the oldest mapping whose address space's account is still open, or null.
+  // ChargeLock must be held, since that is what keeps an account open.
+  MemoryAccount *oldestMapperLocked();
+
 private:
   // How an empty slot is filled when its page is requested.
   enum class Source : uint8_t { kZero, kFixed, kPager };
@@ -461,9 +490,14 @@ private:
   // The first and last page of a range, checked to be page-aligned and inside this pageset.
   std::pair<size_t, size_t> pageRange(size_t offset, size_t size) const;
 
-  // All slot writes go through here, so the file cache size is maintained in one place. Called with
-  // pagesLock_ held.
+  // All slot writes go through here, so the file cache size and the charge are maintained in one
+  // place. Called with pagesLock_ held.
   void writeSlot(size_t index, physaddr_t value);
+
+  // A change in the memory this pageset is charged for, applied to its own totals and its
+  // account's. Called with pagesLock_ held, except while the pageset is being created and nothing
+  // else can reach it.
+  void countCharge(int64_t pages, int64_t compressed, int64_t bytes);
 
   // Returns a slot's page, producing it on first use if this pageset can. Called with pagesLock_
   // held.
@@ -581,5 +615,16 @@ private:
   // Pages reclaimSome has emptied from their slots and not yet unmapped. Under pagesLock_; see
   // setVolatile.
   size_t revoking_ = 0;
+
+  // The account this is charged to, or null for unattributed memory. Changed under both ChargeLock
+  // and pagesLock_, so either lock is enough to read it.
+  MemoryAccountRef payer_;
+
+  // What this pageset holds that its account pays for: frames (including one being compressed),
+  // compressed pages, and the store bytes those occupy. Kept here so moving the charge moves exact
+  // totals. Under pagesLock_.
+  uint64_t chargedPages_ = 0;
+  uint64_t chargedCompressed_ = 0;
+  uint64_t chargedCompressedBytes_ = 0;
 };
 } // namespace desktop::kernel

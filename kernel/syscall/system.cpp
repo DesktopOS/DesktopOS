@@ -40,6 +40,7 @@ SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info) {
       .decompressions = decompressionCount(),
       .pressure = memoryPressure(),
       .faultReclaims = faultReclaimCount(),
+      .unattributedPages = unattributedPagesetPages(),
   };
 
   space.copyIn(info, &answer, sizeof(answer));

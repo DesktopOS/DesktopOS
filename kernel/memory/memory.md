@@ -29,8 +29,9 @@ failure it tries reclamation once, then process termination once, and retries wh
 those steps make progress. It does not compress. Reclamation runs after releasing
 the region lock because it can acquire locks in other address spaces.
 
-`Process::largest()` selects a running user process by private resident pages plus
-the storage occupied by its compressed pages. The faulting thread waits for victim
+`Process::largest()` selects a running user process by what ending it would free: its
+private, page-table and [charged pageset](#pageset-charges) pages, plus the storage
+its compressed pages occupy (its own and its pagesets'). The faulting thread waits for victim
 teardown with a bounded timeout unless it selected itself. A failure after these
 attempts propagates to the fault handler. There is no importance-based victim
 policy. The ranking is tested by
@@ -45,8 +46,10 @@ runaway process is already exiting).
 ## Per-process limits
 
 `AddressSpace::setPageLimit` bounds the memory an address space may own, counted as
-private plus compressed pages: what ending the process would free, the same figure
-`Process::largest()` ranks by. Zero, the default, means no limit.
+`ownedPages()`: private, compressed and page-table pages, and the resident and
+compressed pages of the [pagesets charged to it](#pageset-charges). That is what ending
+the process would free, nearly the figure `Process::largest()` ranks by (which counts
+compressed pages by the store they occupy). Zero, the default, means no limit.
 
 The limit is enforced at fault time, and only for threads running in that address
 space. A process at or over its limit is ended at its next fault by
@@ -61,7 +64,53 @@ program handling allocation failure.
 `processSetPageLimit` is the system call, requiring `ProcessRights::kTerminate`,
 since it can end the process. The test suite's `endsAProcessOverItsLimit` uses it:
 the child limits itself and exceeds the limit, exercising the same teardown as an
-out-of-memory kill without exhausting the machine's memory.
+out-of-memory kill without exhausting the machine's memory. It runs the child twice,
+once growing private memory and once growing a pageset it created.
+
+A process is only ended at its own faults, so pages another process produces in a
+pageset charged to it count at its next fault, not at theirs.
+
+## Pageset charges
+
+A pageset's memory is charged to one `MemoryAccount`
+([account.h](../include/kernel/account.h)), which each user address space owns.
+Anonymous, contiguous and scatter pagesets are charged, since their pages come from
+the allocator and a program decides how many there are. Physical pagesets hold no
+allocated memory, and pager-backed pages are the file cache, which reclamation takes
+back on its own; neither is charged. A pager's anonymous staging pageset is charged,
+and a page it supplies leaves the charge as its frame moves to the file.
+
+The charge is every frame the pageset holds, including one being compressed, plus its
+compressed pages and the store bytes they occupy. `Pageset::writeSlot` sees every
+change and applies it to the pageset's own totals and its account's; a contiguous
+block is counted whole at creation. Offered volatile pages stay charged until they are
+reclaimed. The slot table, eight bytes per page of the pageset's size, is kernel
+memory and not part of this charge.
+
+The process that creates a pageset pays for it, whoever maps or touches it.
+
+When that process exits, `Process::teardown` closes its account after releasing its
+handles and address space, so what remains charged there is mapped elsewhere or held
+by a handle. Each such pageset moves to the account of its oldest surviving mapping:
+the first reservation in its mapping list whose address space's account is still
+open. A reservation keeps its mapping record until it is destroyed, so this can be an
+address space that mapped the pageset and still holds the reservation. With no such
+mapping the pageset is unattributed: counted system-wide as `unattributedPages` and
+against nobody's limit. `vmarMap` charges an unattributed pageset to the address
+space it maps it into, so pages produced through a mapping are always charged to
+someone. Producing pages without a mapping (`pagerCollect` into an unattributed
+staging pageset) leaves them unattributed.
+
+Ending a process does not free a pageset another process maps, so ranking by charge
+can choose a process whose death only moves its charge; the next kill then finds the
+new payer. The usual holders let go once the payer ends.
+
+One `ChargeLock` (in [account.cpp](account.cpp)) guards every account's list and every
+pageset's choice of account. It is outside a pageset's `mappingsLock_` and `pagesLock_`
+and inside an address space's `regionLock_`, and is taken only when a pageset is
+created, destroyed, moved or mapped, never on a fault.
+`checkCharges` in [pageset_test.cpp](pageset_test.cpp) covers counting, closing and
+adoption; `chargesPagesetsToTheirCreator` in the suite covers a process's own figures.
 
 ## Simulating a shortage
 
@@ -110,6 +159,8 @@ crossed.
 | Resident pages | Pages mapped into an address space; shared pages count in each mapper |
 | Private pages | Resident pages owned by that address space, including copy-on-write copies |
 | Compressed pages/bytes | Logical pages held compressed and their charged store occupancy |
+| Pageset pages | Resident and compressed pages of the pagesets charged to a process's account |
+| Owned pages | Private, compressed, table and pageset pages: what a page limit counts |
 | Kernel pages | Pages committed for kernel allocations |
 | Cached pages | Resident pager-backed pages, including dirty pages |
 | Store pages | Physical pages allocated to compressed storage |
@@ -134,9 +185,8 @@ nonvolatile, check `retained` before reusing its contents.
 `pagesetDiscard` is the owner's version for contents it no longer wants at all: it
 frees a range's pages at once, compressed ones included, and the range reads as
 zeroes, for an in-memory file that shrinks; see
-[temporary files](../../services/files.md#temporary-files). Pages of a pageset are
-not charged to any process, so the out-of-memory killer cannot recover them; their
-owner has to give them back.
+[temporary files](../../services/files.md#temporary-files). The freed pages leave the
+pageset's [charge](#pageset-charges) at once.
 
 Pressure uses `free + cached` pages relative to total memory. It therefore also
 includes dirty cache pages that are not immediately reclaimable. Warning and

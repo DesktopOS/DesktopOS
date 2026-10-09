@@ -7,6 +7,7 @@
  **********************************************************/
 #include "memory_int.h"
 
+#include <kernel/account.h>
 #include <kernel/pageset.h>
 
 #ifdef DBG
@@ -99,6 +100,84 @@ void checkScatter(size_t size, physaddr_t limit) {
     *memory = 0xd7;
   }
 }
+
+// Checks that a pageset's account follows its pages: produced, compressed, restored, discarded and
+// destroyed, and that a closed account leaves the pageset unattributed until another adopts it.
+//
+// Run before any process exists, so nothing else changes the unattributed count meanwhile. Mapped
+// pagesets moving to a surviving mapper are left to the test suite, which has address spaces.
+void checkCharges() {
+  auto account = MemoryAccount::create();
+  auto pageset = Pageset::createAnonymous(size_t{4} * kPageSize);
+  if (!pageset->charge(*account) || pageset->charge(*account)) {
+    panic("An unattributed pageset was not charged exactly once");
+  }
+
+  pageset->allocate(0, size_t{4} * kPageSize);
+  for (size_t index = 0; index < 3; ++index) {
+    pageset->fault(index * kPageSize, true);
+  }
+
+  if (account->pagesetPages() != 3) {
+    panic("A pageset's produced pages were not charged to its account");
+  }
+
+  // Compression may decline a page, so only a page it took is checked. Either way the page is still
+  // charged, as a frame or as a compressed page.
+  if (pageset->compressSome(1)) {
+    if ((account->pagesetPages() != 2) || (account->pagesetCompressedPages() != 1)) {
+      panic("A compressed pageset page was not charged as compressed");
+    }
+
+    // Expanding it back is a frame again.
+    pageset->fault(0, true);
+  }
+
+  if ((account->pagesetPages() != 3) || account->pagesetCompressedPages() ||
+      account->pagesetCompressedBytes()) {
+    panic("A restored pageset page was not charged as a frame");
+  }
+
+  pageset->discard(0, kPageSize);
+  if (account->pagesetPages() != 2) {
+    panic("A discarded pageset page stayed charged");
+  }
+
+  auto unattributed = unattributedPagesetPages();
+  account->close();
+  if (account->pagesetPages() || (unattributedPagesetPages() != unattributed + 2)) {
+    panic("A closed account with nothing mapping its pageset did not leave it unattributed");
+  }
+
+  if (pageset->charge(*account)) {
+    panic("A closed account accepted a charge");
+  }
+
+  auto adopter = MemoryAccount::create();
+  if (!pageset->charge(*adopter) || (adopter->pagesetPages() != 2) ||
+      (unattributedPagesetPages() != unattributed)) {
+    panic("An unattributed pageset was not adopted with its pages");
+  }
+
+  pageset = nullptr;
+  if (adopter->pagesetPages()) {
+    panic("A destroyed pageset left its pages charged");
+  }
+
+  // The other kinds the kernel allocates for: a contiguous block is charged whole from creation,
+  // and a physical pageset not at all.
+  auto contiguous = Pageset::createContiguous(size_t{2} * kPageSize, kNoAddressLimit);
+  if (!contiguous->charge(*adopter) || (adopter->pagesetPages() != 2)) {
+    panic("A contiguous pageset's block was not charged");
+  }
+
+  contiguous = nullptr;
+  auto page = allocatePage(false);
+  if (Pageset::createPhysical(page, kPageSize)->charge(*adopter) || adopter->pagesetPages()) {
+    panic("A physical pageset was charged for memory it does not own");
+  }
+  freePage(page);
+}
 } // namespace
 
 // Checks what user mode cannot reach.
@@ -131,6 +210,8 @@ void pagesetSelfTest() {
   if (freePages() != before) {
     panic("A device pageset did not give its pages back");
   }
+
+  checkCharges();
 
   // A request larger than the allocator's largest block must be refused, not panic inside the
   // allocator.

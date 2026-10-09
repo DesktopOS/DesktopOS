@@ -66,6 +66,13 @@ Free memory is the allocator's current count, not a guarantee for future allocat
 The system overcommits. Cache pages are reported separately, but dirty cache is not
 immediately reclaimable. See [memory.md](../kernel/memory/memory.md).
 
+Each process reports its pageset pages and owned pages alongside its resident and
+private pages. Pageset pages are those of the pagesets charged to it, whoever maps
+them, so they are not a subset of its resident pages; owned pages are what its page
+limit counts. `ps` shows owned pages as OWNED, and `sysctl` names each figure, along
+with `memory.unattributed` for pageset pages no process pays for. The rules are in
+[memory.md](../kernel/memory/memory.md#pageset-charges).
+
 `regionInfo` and `poolInfo` supply both user-space statistics and kernel allocator
 dumps. Per-order free-block histograms can be checked against each region's free
 page count. `magazinePages` accounts for free pages held in processor magazines

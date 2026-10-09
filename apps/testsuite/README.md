@@ -91,7 +91,9 @@ Neither memory test exhausts the machine's memory. `purgesVolatileUnderPressure`
 simulates a shortage rather than causing one, and checks retention, page contents,
 notifications and recovery once the simulation ends. `endsAProcessOverItsLimit`
 launches a child that limits itself with `processSetPageLimit` and then exceeds the
-limit, and verifies that the parent can still allocate after the child is ended.
+limit, and verifies that the parent can still allocate after the child is ended. It
+does so twice: once with private memory, and once with a pageset the child created,
+whose pages count against the same limit.
 Both are described in [memory.md](../../kernel/memory/memory.md).
 
 Real exhaustion would make every other process's allocations fail at the same time,

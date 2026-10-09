@@ -19,11 +19,16 @@ namespace {
 // The options every creating call takes. kPagesetRevocable is the only one.
 bool validOptions(uint32_t options) { return !(options & ~kPagesetRevocable); }
 
-// Applies the options to a pageset no handle refers to yet and installs the creator's handle, whose
-// rights follow from them.
+// Applies the options to a pageset no handle refers to yet, charges its memory to the creator, and
+// installs the creator's handle, whose rights follow from the options.
 PagesetHandle install(Process &caller, const PagesetRef &created, uint32_t options) {
   if (options & kPagesetRevocable) {
     created->makeRevocable();
+  }
+
+  // Does nothing for a pageset that holds no allocated memory.
+  if (auto *account = caller.addressSpace().account()) {
+    created->charge(*account);
   }
 
   return PagesetHandle(caller.handles().add(created, created->creatorRights()));

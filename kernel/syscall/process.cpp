@@ -238,7 +238,13 @@ SystemCallError processMemoryInfo(ProcessHandle process, desktop::ProcessMemoryI
       .privatePages = targetSpace.privatePages(),
       .tablePages = targetSpace.tablePages(),
       .compressedPages = targetSpace.compressedPages(),
+      .ownedPages = targetSpace.ownedPages(),
   };
+
+  if (auto *account = targetSpace.account()) {
+    answer.pagesetPages = account->pagesetPages();
+    answer.pagesetCompressedPages = account->pagesetCompressedPages();
+  }
 
   space.copyIn(info, &answer, sizeof(answer));
   return SystemCallError::kSuccess;

@@ -80,6 +80,9 @@ struct MemoryInfo {
   # Pages decompressed since boot, the counterpart of faultReclaims: a machine decompressing as fast
   # as it compresses is paying for the same pages twice.
   decompressions @9 :UInt64;
+
+  # Pageset pages no process is charged for; see SystemMemoryInfo.unattributedPages.
+  unattributedPages @10 :UInt64;
 }
 
 enum PressureLevel {
@@ -112,6 +115,12 @@ struct ProcessInfo {
   residentPages @8 :UInt64;
   privatePages @9 :UInt64;
   tablePages @10 :UInt64;
+  compressedPages @11 :UInt64;
+  pagesetPages @12 :UInt64;
+  pagesetCompressedPages @13 :UInt64;
+
+  # What a page limit counts, and what the out-of-memory killer ranks by; see ProcessMemoryInfo.
+  ownedPages @14 :UInt64;
 
   enum Lifecycle {
     running @0;

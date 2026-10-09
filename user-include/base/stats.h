@@ -45,6 +45,7 @@ struct Memory {
   uint64_t compressedPages = 0;
   uint64_t storePages = 0;
   uint64_t decompressions = 0;
+  uint64_t unattributedPages = 0;
   Pressure pressure = Pressure::kNormal;
 };
 
@@ -85,6 +86,12 @@ struct Process {
   uint64_t residentPages = 0;
   uint64_t privatePages = 0;
   uint64_t tablePages = 0;
+  uint64_t compressedPages = 0;
+  uint64_t pagesetPages = 0;
+  uint64_t pagesetCompressedPages = 0;
+
+  // What a page limit counts; see ProcessMemoryInfo in <base/system/process.h>.
+  uint64_t ownedPages = 0;
 };
 
 // One mount, as the namespace made it.

@@ -232,12 +232,19 @@ SystemCallError vmarMap(const VmarMapRequest *request, uintptr_t *start) {
   // An unaligned start or pageset offset, a mapping past the end of the pageset, a range outside
   // the reservation, and an overlap that is not the same mapping all throw, and reach user mode as
   // an errno through the dispatcher.
-  auto address =
-      reservation->space().mapIn(*reservation, local.requestedStart, local.size, local.protection,
-                                 cache, std::move(pageset), local.pagesetOffset);
+  auto address = reservation->space().mapIn(*reservation, local.requestedStart, local.size,
+                                            local.protection, cache, pageset, local.pagesetOffset);
 
   if (!address) {
     return SystemCallError::kNoMemory;
+  }
+
+  // A pageset whose account closed with no other mapper to move to is charged to whoever maps it
+  // next, since pages are produced through mappings: otherwise it could grow charged to nobody.
+  // Charged to the address space mapped into, which is not the caller's when a loader builds
+  // another process. Does nothing for a pageset already charged.
+  if (auto *account = reservation->space().account()) {
+    pageset->charge(*account);
   }
 
   callerSpace.copyIn(start, &address, sizeof(address));

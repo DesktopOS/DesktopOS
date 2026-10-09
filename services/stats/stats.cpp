@@ -147,6 +147,7 @@ public:
     answer.setCompressedPages(info.compressedPages);
     answer.setStorePages(info.storePages);
     answer.setDecompressions(info.decompressions);
+    answer.setUnattributedPages(info.unattributedPages);
 
     context.reply();
     co_return;
@@ -241,6 +242,10 @@ public:
       listed[index].setResidentPages(entry.residentPages);
       listed[index].setPrivatePages(entry.privatePages);
       listed[index].setTablePages(entry.tablePages);
+      listed[index].setCompressedPages(entry.compressedPages);
+      listed[index].setPagesetPages(entry.pagesetPages);
+      listed[index].setPagesetCompressedPages(entry.pagesetCompressedPages);
+      listed[index].setOwnedPages(entry.ownedPages);
     }
 
     // One past the last identity reported, since zero is a real identity (the kernel), so a cursor

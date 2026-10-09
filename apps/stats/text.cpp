@@ -140,6 +140,10 @@ constexpr Named kNames[] = {
      [](const Snapshot &from) { return decimal(summarise(from.memory).storeBytes); }},
     {"memory.decompressions",
      [](const Snapshot &from) { return decimal(from.memory.decompressions); }},
+    {"memory.unattributed",
+     [](const Snapshot &from) {
+       return decimal(from.memory.unattributedPages * from.memory.pageSize);
+     }},
     {"process.count", [](const Snapshot &from) { return decimal(from.processes.size()); }},
     {"mount.count", [](const Snapshot &from) { return decimal(from.mounts.size()); }},
     {"device.count", [](const Snapshot &from) { return decimal(from.devices.size()); }},
@@ -214,6 +218,12 @@ constexpr NamedProcess kProcessNames[] = {
     {"resident", [](const Process &of, uint64_t page) { return decimal(of.residentPages * page); }},
     {"private", [](const Process &of, uint64_t page) { return decimal(of.privatePages * page); }},
     {"tables", [](const Process &of, uint64_t page) { return decimal(of.tablePages * page); }},
+    {"compressed",
+     [](const Process &of, uint64_t page) { return decimal(of.compressedPages * page); }},
+    {"pagesets", [](const Process &of, uint64_t page) { return decimal(of.pagesetPages * page); }},
+    {"pagesets.compressed",
+     [](const Process &of, uint64_t page) { return decimal(of.pagesetCompressedPages * page); }},
+    {"owned", [](const Process &of, uint64_t page) { return decimal(of.ownedPages * page); }},
 };
 
 struct NamedInterface {

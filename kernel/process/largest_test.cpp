@@ -57,10 +57,18 @@ void processLargestSelfTest() {
     panic("Victim selection ignored the store a process's compressed pages occupy");
   }
 
+  smallSpace.compressedBytes_ = 0;
+
+  // Pagesets charged to a process count too, or memory kept in a pageset would be invisible here.
+  smallSpace.account()->pagesetPages_ = kLarge - kSmall + 1;
+  if (Process::largest().get() != small.get()) {
+    panic("Victim selection ignored the pagesets charged to a process");
+  }
+
   // Reset before the processes are dropped, so nothing reads counters that never described memory,
   // and a real kill in this window does not rank these.
   smallSpace.private_ = 0;
-  smallSpace.compressedBytes_ = 0;
+  smallSpace.account()->pagesetPages_ = 0;
   largeSpace.private_ = 0;
 
   DbgPrintf("Victim selection ranks by what ending a process returns and passes over one exiting");

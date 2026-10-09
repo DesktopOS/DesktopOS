@@ -178,4 +178,8 @@ void dumpPoolMemory();
 // Fills in the pool description for the system call. Kept here for the same reason as regionInfo.
 void poolInfo(desktop::SystemPoolInfo &into);
 void freePool(void *address);
+
+// Held while a pageset's account changes, and while an account's list of pagesets does. Defined in
+// account.cpp, which explains its place in the lock order.
+extern Spinlock ChargeLock;
 } // namespace desktop::kernel

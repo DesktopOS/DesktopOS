@@ -692,6 +692,83 @@ static int discardsPagesetPages() {
   return failures;
 }
 
+// The pages charged to this process for its pagesets, resident and compressed. Summed, since the
+// background sweep may compress some between two readings, which moves pages between the two
+// counts without changing the total.
+static bool pagesetChargeOf(desktop::ProcessHandle process, uint64_t &pages) {
+  desktop::ProcessMemoryInfo info = {};
+  if (desktop::base::processMemoryInfo(process, &info) != desktop::SystemCallError::kSuccess) {
+    return false;
+  }
+
+  pages = info.pagesetPages + info.pagesetCompressedPages;
+  return true;
+}
+
+// A pageset's pages are charged to the process that created it, whoever touches them, and leave
+// the charge as they are discarded and as the pageset goes. See "Pageset charges" in
+// kernel/memory/memory.md.
+//
+// Other threads of this process may create pagesets meanwhile (a log buffer, a stream), so each
+// change is checked up to three times, and one attempt that sees exactly the pageset's pages is
+// enough: a stray pageset moves one reading, while a counting mistake shows in every attempt.
+static int chargesPagesetsToTheirCreator() {
+  constexpr size_t kPageSize = 0x1000;
+  constexpr size_t kPages = 64;
+  constexpr size_t kDiscarded = 16;
+  constexpr int kAttempts = 3;
+
+  debugf("Charging pagesets to their creator:\n");
+  int failures = 0;
+  auto counted = false;
+
+  for (int attempt = 0; (attempt < kAttempts) && !counted && !failures; ++attempt) {
+    uint64_t before = 0;
+    uint64_t filled = 0;
+    uint64_t discarded = 0;
+    uint64_t after = 0;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, before);
+
+    desktop::PagesetHandle pages;
+    desktop::VmarHandle vmar;
+    uintptr_t at = 0;
+    if (auto built = makeFilledPageset(kPages, 0x2b, &pages, &vmar, &at);
+        built != desktop::SystemCallError::kSuccess) {
+      debugf("  building the pageset failed with %ld.\n", static_cast<long>(built));
+      return failures + 1;
+    }
+
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, filled);
+    failures += desktop::base::pagesetDiscard(pages, 0, kDiscarded * kPageSize) !=
+                desktop::SystemCallError::kSuccess;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, discarded);
+
+    failures +=
+        desktop::base::vmarFree(vmar, at, kPages * kPageSize) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(vmar) != desktop::SystemCallError::kSuccess;
+    failures += desktop::base::handleClose(pages) != desktop::SystemCallError::kSuccess;
+    failures += !pagesetChargeOf(desktop::kCurrentProcess, after);
+
+    counted =
+        (filled == before + kPages) && (discarded == filled - kDiscarded) && (after == before);
+    if (!counted) {
+      debugf("  attempt %d: the charge went from %llu to %llu with %zu page(s) touched, to %llu "
+             "with %zu discarded, and to %llu once closed.\n",
+             attempt + 1, static_cast<unsigned long long>(before),
+             static_cast<unsigned long long>(filled), kPages,
+             static_cast<unsigned long long>(discarded), kDiscarded,
+             static_cast<unsigned long long>(after));
+    }
+  }
+
+  if (!counted) {
+    debugf("  no attempt counted the pageset's pages exactly.\n");
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Offering volatile memory while the system does not need it.
 //
 // Volatile memory is memory a program keeps only because keeping it is cheaper than rebuilding it.
@@ -19844,7 +19921,10 @@ static void startShell() {
 // keeps its memory, and the fault arrives after a known number of pages.
 //
 // It sets the limit itself because a limit set from outside would race this loop.
-static int exhaustMemoryChild() {
+//
+// With `pagesets`, it touches the pages of a pageset it created instead of private memory, which
+// are charged to it the same way, so a pageset is no way around the limit.
+static int exhaustMemoryChild(bool pagesets) {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kChunkPages = 512;
   constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
@@ -19863,6 +19943,40 @@ static int exhaustMemoryChild() {
   // Every process starts unlimited, so any other value means the limit was set by something else.
   if (previous) {
     return 5;
+  }
+
+  if (pagesets) {
+    // Twice the limit, so it is reached partway through.
+    constexpr size_t kPagesetPages = 2 * kLimitPages;
+    desktop::PagesetHandle pages;
+    desktop::VmarHandle vmar;
+    uintptr_t at = 0;
+    if (desktop::base::pagesetCreate(kPagesetPages * kPageSize, 0, &pages) !=
+            desktop::SystemCallError::kSuccess ||
+        desktop::base::pagesetAlloc(pages, 0, kPagesetPages * kPageSize) !=
+            desktop::SystemCallError::kSuccess ||
+        desktop::base::vmarReserve(desktop::kCurrentAddressSpace, kPagesetPages * kPageSize, &at,
+                                   &vmar) != desktop::SystemCallError::kSuccess) {
+      return 6;
+    }
+
+    desktop::VmarMapRequest request{};
+    request.vmar = vmar;
+    request.size = kPagesetPages * kPageSize;
+    request.protection = desktop::MemoryPermissions::kReadWrite;
+    request.cache = desktop::MemoryCache::kWriteBack;
+    request.pageset = pages;
+    if (desktop::base::vmarMap(&request, &at) != desktop::SystemCallError::kSuccess) {
+      return 7;
+    }
+
+    auto bytes = reinterpret_cast<volatile char *>(at);
+    for (size_t page = 0; page < kPagesetPages; ++page) {
+      bytes[page * kPageSize] = 1;
+    }
+
+    // Every page touched and still running: the pageset was not counted.
+    return 8;
   }
 
   for (;;) {
@@ -19889,21 +20003,24 @@ static int exhaustMemoryChild() {
 //
 // Process::largest(), which chooses between processes, needs an otherwise empty machine to reach,
 // so it is tested as a kernel function in kernel/process/largest_test.cpp.
-static desktop::base::Task killerClient(desktop::base::Executor &executor,
-                                        desktop::rpc::Loader::Client &loader, int &failures) {
+//
+// Run twice: once growing private memory, and once growing a pageset the child created. Returns the
+// number of failed checks.
+static desktop::base::Async<int> boundedChild(desktop::base::Executor &executor,
+                                              desktop::rpc::Loader::Client &loader,
+                                              const char *mode) {
+  int failures = 0;
   auto request = loader.launchRequest();
   request.setName("TestSuite");
   auto arguments = request.initArguments(2);
   arguments.set(0, "TestSuite");
-  arguments.set(1, "--exhaust-memory");
+  arguments.set(1, mode);
 
   auto response = co_await request.send();
   if (!response.ok()) {
     desktop::base::logError("Launching the bounded child failed with %ld.",
                             static_cast<long>(response.status()));
-    ++failures;
-    executor.stop();
-    co_return;
+    co_return 1;
   }
 
   auto started = response.handles.process.release();
@@ -19911,10 +20028,8 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
       status != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("Waiting for the bounded child failed with %ld.",
                             static_cast<long>(status));
-    ++failures;
     desktop::base::handleClose(started);
-    executor.stop();
-    co_return;
+    co_return 1;
   }
 
   // Ended by the limit. The small codes above are the child reporting that the limit could not be
@@ -19949,8 +20064,17 @@ static desktop::base::Task killerClient(desktop::base::Executor &executor,
 
   // Nothing else was ended to make room. Every service this suite has used is still reachable,
   // which the later tests would otherwise discover.
-  desktop::base::logInfo("The bounded child was ended with %ld; %llu page(s) free afterwards.",
-                         code, static_cast<unsigned long long>(after.freePages));
+  desktop::base::logInfo("The bounded child (%s) was ended with %ld; %llu page(s) free afterwards.",
+                         mode, code, static_cast<unsigned long long>(after.freePages));
+  co_return failures;
+}
+
+static desktop::base::Task killerClient(desktop::base::Executor &executor,
+                                        desktop::rpc::Loader::Client &loader, int &failures) {
+  for (auto *mode : {"--exhaust-memory", "--exhaust-pageset"}) {
+    failures += co_await boundedChild(executor, loader, mode);
+  }
+
   executor.stop();
 }
 
@@ -21434,7 +21558,10 @@ int main(int argc, char *argv[], char *[]) {
     return usbStaleMappingChild();
   }
   if ((argc == 2) && !strcmp(argv[1], "--exhaust-memory")) {
-    return exhaustMemoryChild();
+    return exhaustMemoryChild(false);
+  }
+  if ((argc == 2) && !strcmp(argv[1], "--exhaust-pageset")) {
+    return exhaustMemoryChild(true);
   }
   if ((argc == 2) && !strcmp(argv[1], "--hung-up-streams")) {
     return hungUpStreamsChild();
@@ -22093,6 +22220,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("discardsPagesetPages", discardsPagesetPages)) {
+    return result;
+  }
+
+  if (auto result = runTest("chargesPagesetsToTheirCreator", chargesPagesetsToTheirCreator)) {
     return result;
   }
 

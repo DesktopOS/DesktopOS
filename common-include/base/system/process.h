@@ -33,6 +33,15 @@ struct ProcessMemoryInfo {
   // not private, but ending the process would still free them, which is why the out-of-memory
   // killer ranks by both together. See kernel/memory/compression.md.
   uint64_t compressedPages;
+
+  // Resident and compressed pages of the pagesets charged to this process: the ones it created,
+  // unless their charge moved. Counted whoever maps them, and not in residentPages unless this
+  // process maps them too. See "Pageset charges" in kernel/memory/memory.md.
+  uint64_t pagesetPages;
+  uint64_t pagesetCompressedPages;
+
+  // What processSetPageLimit limits: private, compressed and table pages plus the two above.
+  uint64_t ownedPages;
 };
 
 // Lifecycle stage, as recorded by Process::State.
@@ -110,6 +119,10 @@ struct ProcessListEntry {
   uint64_t residentPages;
   uint64_t privatePages;
   uint64_t tablePages;
+  uint64_t compressedPages;
+  uint64_t pagesetPages;
+  uint64_t pagesetCompressedPages;
+  uint64_t ownedPages;
 
   // Microseconds this process's threads have run, including exited threads. Includes interrupt and
   // DPC work that ran while one of them held the processor, since that is charged where it runs.
@@ -187,8 +200,8 @@ SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
 // Limits the memory a process may own, returning the previous limit through `previous`. Zero means
 // no limit, which is the default.
 //
-// Counted as private plus compressed pages (what ending the process would free), so compression
-// does not get a process under its limit. A process reaching the limit is ended at its next page
+// Counted as ProcessMemoryInfo::ownedPages, so neither compression nor keeping memory in a pageset
+// gets a process under its limit. A process reaching the limit is ended at its next page
 // fault rather than having an allocation refused, so enforcement does not depend on the program
 // handling allocation failure.
 //
