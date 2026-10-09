@@ -15,6 +15,15 @@ to `kWaitAborted`. Neither transition queues the thread: it is still running or
 owned by the scheduler. If it is switching away, `completeSwitch` queues the
 aborted thread. Otherwise it can finish its wait on the current stack.
 
+A termination request that finds the thread running only interrupts its processor,
+and one that finds it ready leaves it queued. Either ends a thread in ring three
+at its next trap return, but not one partway through a system call. So
+the waiting thread reads `Thread::terminate_` after publishing `kWaitProcessing`
+and aborts its own wait if the flag is set; `requestTerminate` sets the flag
+before reading the state. Both sides are sequentially consistent, so at least one
+of them sees the other and the wait cannot block. Without this, a process exiting
+while one of its threads entered a system call that waits never finished exiting.
+
 For a committed wait, `completeSwitch` uses compare-and-exchange to publish
 `kWaiting`. If an abort wins, the switch queues the thread. If publication wins,
 the waker changes `kWaiting` to `kReady` and queues it. This prevents both missed

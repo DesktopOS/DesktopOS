@@ -460,7 +460,8 @@ private:
   unsigned memoryReserve_ = 0;
 
   // Set by requestTerminate from any processor, and checked by the trap return (in assembly) on the
-  // way back to ring three. Separate from state_ so the trap return can check it without a lock.
+  // way back to ring three, and by Object::waitMultiple, which refuses to block a thread that has
+  // it. Separate from state_ so the trap return can check it without a lock.
   std::atomic<bool> terminate_;
 
   // Fair scheduler state, protected by the scheduler lock.

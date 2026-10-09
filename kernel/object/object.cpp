@@ -314,6 +314,19 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
   // and placed on the ready queue, but its state will not change to Ready.
   thread->state_ = Thread::State::kWaitProcessing;
 
+  // A thread asked to terminate while it was on its way here, running or preempted in a system
+  // call, was at most interrupted (see Thread::requestTerminate), and nothing would ever wake it
+  // from this wait: it dies at its next return to ring three, which the wait would postpone
+  // forever. So it waits for nothing, and the wait returns unsatisfied as one abandoned by
+  // requestTerminate does.
+  //
+  // Read after publishing WaitProcessing, and requestTerminate sets the flag before reading the
+  // state, both sequentially consistent: either this sees the flag or requestTerminate sees
+  // WaitProcessing and aborts the wait itself.
+  if (thread->terminate_.load()) {
+    thread->state_ = Thread::State::kWaitAborted;
+  }
+
   int earlyAbort = -1;
   for (int i = 0; i < number; ++i) {
     // If the wait has been aborted (due to an object that the thread is attempting to wait on

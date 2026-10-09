@@ -43,7 +43,20 @@ void waitHandoffSelfTest() {
   }
 
   thread->waitCommitTestContext_ = nullptr;
-  DbgPrintf("Wait handoff handles a committed signal and delayed scheduler delivery");
+
+  // A termination request that found the thread running in the kernel, before it reached a wait.
+  // Nothing will signal the semaphore, so a wait that blocked here would never return. Only a
+  // return to ring three acts on the flag, and this thread never makes one, so clearing it after
+  // leaves the thread as it was.
+  thread->terminate_.store(true);
+  auto refused = !semaphore->wait();
+  thread->terminate_.store(false);
+  if (!refused || (thread->getState() != Thread::State::kRunning)) {
+    panic("A thread asked to terminate blocked in a wait");
+  }
+
+  DbgPrintf("Wait handoff handles a committed signal, delayed scheduler delivery and a pending "
+            "termination");
 }
 
 } // namespace desktop::kernel

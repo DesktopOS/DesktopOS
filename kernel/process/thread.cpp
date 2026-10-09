@@ -870,7 +870,10 @@ void Thread::start() {
 }
 
 void Thread::requestTerminate() {
-  terminate_.store(true, std::memory_order_release);
+  // Sequentially consistent, like the state accesses below, since Object::waitMultiple relies on
+  // the order: a thread entering a wait publishes WaitProcessing and then reads this flag, so
+  // whichever of the two goes second sees what the other did.
+  terminate_.store(true);
 
   // A process ending itself: the calling thread is one of those being terminated. It is running,
   // and its own trap return checks the flag. Callers that know they are ending their own process
@@ -916,7 +919,9 @@ retry:
     return;
   }
 
-  // Running on some processor. Interrupt it so the thread reaches a trap return promptly.
+  // Running on some processor. Interrupt it so the thread reaches a trap return promptly. That only
+  // ends a thread running in ring three: one in a system call continues it, and if that reaches a
+  // wait, Object::waitMultiple sees the flag and returns at once.
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     if (pcb(i)->currentThread == this) {
       invokeScheduler(i);
