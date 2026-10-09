@@ -65,9 +65,11 @@ SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size
 
   auto created = Pageset::createPaged(owner->state(), key, size);
 
-  // All rights, since the pager owns what it created. Readers get a duplicate the pager narrows; a
-  // file system serving a read-only volume leaves out kWrite (see services/files.md).
-  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  // Every right but kRevoke, since the pager owns what it created. Readers get a duplicate the
+  // pager narrows; a file system serving a read-only volume leaves out kWrite (see
+  // services/files.md). Never revocable: a pager already decides what every access sees, and can
+  // fail pages instead.
+  auto value = PagesetHandle(caller.handles().add(created, created->creatorRights()));
   created->publish();
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;

@@ -17,9 +17,9 @@ namespace desktop::base {
 // Destroying the last pager handle detaches every pageset it created and wakes their faulters.
 SystemCall SystemCallError pagerCreate(PortHandle port, PagerHandle *pager);
 
-// The handle has every right, since the pager owns the pageset and duplicates weaker handles for
-// whoever it gives the pages to; a file system for a read-only volume gives out handles without
-// kWrite.
+// The handle has every right but kRevoke, since the pager owns the pageset and duplicates weaker
+// handles for whoever it gives the pages to; a file system for a read-only volume gives out handles
+// without kWrite. A pager-backed pageset is never revocable: its pager can fail pages instead.
 SystemCall SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size,
                                               PagesetHandle *pageset);
 

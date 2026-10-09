@@ -150,6 +150,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testEvents();
+int testHandleInfo();
 int testSignals();
 int testRpcHandleCleanup();
 int testPoll();
@@ -199,6 +200,14 @@ static void debugf(const char *format, ...) {
   }
 
   desktop::base::logDebug("%.*s", static_cast<int>(length), message);
+}
+
+// The calling process's ID and its creator's, as getpid and getppid report them.
+static void processIds(uint64_t &id, uint64_t &parentId) {
+  desktop::ObjectInfo self;
+  desktop::base::check(desktop::base::objectInfo(desktop::kCurrentProcess, &self));
+  id = self.id;
+  parentId = self.process.parentId;
 }
 
 // Storage the linker places in PT_GNU_RELRO, which is writable while the loader applies relocations
@@ -559,7 +568,7 @@ static desktop::SystemCallError makeFilledPageset(size_t pages, char pattern,
   constexpr size_t kPageSize = 0x1000;
   auto extent = pages * kPageSize;
 
-  auto error = desktop::base::pagesetCreate(extent, pageset);
+  auto error = desktop::base::pagesetCreate(extent, 0, pageset);
   if (error != desktop::SystemCallError::kSuccess) {
     return error;
   }
@@ -1121,7 +1130,7 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
   desktop::VmarHandle vmar;
   uintptr_t reserved = 0;
 
-  auto prepared = desktop::base::pagesetCreate(kPages * kPageSize, &pageset);
+  auto prepared = desktop::base::pagesetCreate(kPages * kPageSize, 0, &pageset);
   if (prepared == desktop::SystemCallError::kSuccess) {
     prepared = desktop::base::pagesetAlloc(pageset, 0, kPages * kPageSize);
   }
@@ -1413,7 +1422,7 @@ static int useProcessList() {
 
   uint64_t id = 0;
   uint64_t parentId = 0;
-  desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
+  processIds(id, parentId);
 
   const desktop::ProcessListEntry *self = nullptr;
   size_t named = 0;
@@ -1645,7 +1654,7 @@ static int useProcessorTime() {
 
   uint64_t id = 0;
   uint64_t parentId = 0;
-  desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
+  processIds(id, parentId);
 
   // A compute-bound interval, measured both ways. This is the key assertion: with nothing else
   // runnable, this thread is never preempted and so never charged, and only the in-flight
@@ -2066,7 +2075,7 @@ static int protectMemory() {
   }
 
   desktop::PagesetHandle pageset;
-  error = desktop::base::pagesetCreate(kPageSize, &pageset);
+  error = desktop::base::pagesetCreate(kPageSize, 0, &pageset);
   if (error == desktop::SystemCallError::kSuccess) {
     error = desktop::base::pagesetAlloc(pageset, 0, kPageSize);
   }
@@ -2186,7 +2195,7 @@ static int mapPageset() {
   constexpr size_t kExtent = kPages * kPageSize;
 
   desktop::PagesetHandle pageset;
-  auto error = desktop::base::pagesetCreate(kExtent, &pageset);
+  auto error = desktop::base::pagesetCreate(kExtent, 0, &pageset);
   if (error == desktop::SystemCallError::kSuccess) {
     error = desktop::base::pagesetAlloc(pageset, 0, kExtent);
   }
@@ -2354,7 +2363,7 @@ static int mapPageset() {
   uintptr_t physical = 0;
   auto system = desktop::base::systemHandle();
   auto refusedContiguous =
-      desktop::base::pagesetCreateContiguous(system, 4 * kPageSize, 0, &contiguous, &physical);
+      desktop::base::pagesetCreateContiguous(system, 4 * kPageSize, 0, 0, &contiguous, &physical);
   debugf("Asking for contiguous memory: %ld.\n", static_cast<long>(refusedContiguous));
   if (system.isValid() || (refusedContiguous != desktop::SystemCallError::kBadFile)) {
     return 1;
@@ -2363,8 +2372,8 @@ static int mapPageset() {
   uintptr_t scatteredAddresses[4] = {};
   desktop::PagesetHandle scattered;
   auto refusedScatter = desktop::base::pagesetCreateScatter(
-      system, sizeof(scatteredAddresses) / sizeof(scatteredAddresses[0]) * kPageSize, 0, &scattered,
-      scatteredAddresses);
+      system, sizeof(scatteredAddresses) / sizeof(scatteredAddresses[0]) * kPageSize, 0, 0,
+      &scattered, scatteredAddresses);
   debugf("Asking for scattered device memory: %ld.\n", static_cast<long>(refusedScatter));
   if (refusedScatter != desktop::SystemCallError::kBadFile) {
     return 1;
@@ -2406,7 +2415,7 @@ static int mapPageset() {
     desktop::VmarHandle region;
     uintptr_t start = 0;
 
-    error = desktop::base::pagesetCreate(kTurnPages * kPageSize, &each);
+    error = desktop::base::pagesetCreate(kTurnPages * kPageSize, 0, &each);
     if (error == desktop::SystemCallError::kSuccess) {
       error = desktop::base::pagesetAlloc(each, 0, kTurnPages * kPageSize);
     }
@@ -2467,7 +2476,7 @@ static int copyPageset() {
   desktop::VmarHandle vmar;
   uintptr_t reserved = 0;
 
-  auto error = desktop::base::pagesetCreate(kExtent, &pageset);
+  auto error = desktop::base::pagesetCreate(kExtent, 0, &pageset);
   if (error == desktop::SystemCallError::kSuccess) {
     error = desktop::base::pagesetAlloc(pageset, 0, 3 * kPageSize);
   }
@@ -2643,7 +2652,7 @@ static int usePagesets() {
   constexpr size_t kMaxSize = 0x40000000;
 
   desktop::PagesetHandle pageset;
-  auto error = desktop::base::pagesetCreate(4 * kPageSize, &pageset);
+  auto error = desktop::base::pagesetCreate(4 * kPageSize, 0, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -2655,21 +2664,21 @@ static int usePagesets() {
   // The kernel rounds sizes up rather than rejecting them, so one byte becomes a page.
   desktop::PagesetHandle rounded;
   debugf("Creating one of a single byte: %ld.\n",
-         static_cast<long>(desktop::base::pagesetCreate(1, &rounded)));
+         static_cast<long>(desktop::base::pagesetCreate(1, 0, &rounded)));
 
   // A zero size, one that overflows when rounded to a page count, and one past the maximum are all
   // kInvalid (EINVAL, 22). The overflow case matters: a wrapped rounding would create a tiny
   // pageset for an enormous request instead of failing.
   desktop::PagesetHandle rejected;
   debugf("Zero: %ld. Overflowing the rounding: %ld. Past the limit: %ld.\n",
-         static_cast<long>(desktop::base::pagesetCreate(0, &rejected)),
-         static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, &rejected)),
-         static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, &rejected)));
+         static_cast<long>(desktop::base::pagesetCreate(0, 0, &rejected)),
+         static_cast<long>(desktop::base::pagesetCreate(SIZE_MAX, 0, &rejected)),
+         static_cast<long>(desktop::base::pagesetCreate(kMaxSize + kPageSize, 0, &rejected)));
 
   // Nowhere to store the handle, which is rejected before anything is created. kAccess is EFAULT
   // (14).
   debugf("With nowhere to put the handle: %ld.\n",
-         static_cast<long>(desktop::base::pagesetCreate(kPageSize, nullptr)));
+         static_cast<long>(desktop::base::pagesetCreate(kPageSize, 0, nullptr)));
 
   // Allocating pages within it: the whole pageset, then one page in the middle. An
   // already-allocated page is left as is, so the second call succeeds at no cost. Neither produces
@@ -2718,7 +2727,7 @@ static int usePagesets() {
   constexpr int kTurns = 32;
   for (int i = 0; i < kTurns; ++i) {
     desktop::PagesetHandle each;
-    error = desktop::base::pagesetCreate(kMaxSize, &each);
+    error = desktop::base::pagesetCreate(kMaxSize, 0, &each);
     if (error != desktop::SystemCallError::kSuccess) {
       debugf("pagesetCreate failed on iteration %d with %ld.\n", i, static_cast<long>(error));
       return 1;
@@ -3167,12 +3176,19 @@ static int readBootArchive() {
   constexpr size_t kPageSize = 0x1000;
 
   desktop::PagesetHandle archive;
-  size_t extent = 0;
-  auto error = desktop::base::pagesetBootArchive(&archive, &extent);
+  auto error = desktop::base::pagesetBootArchive(&archive);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("pagesetBootArchive failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
+
+  desktop::ObjectInfo described;
+  error = desktop::base::objectInfo(archive, &described);
+  if (error != desktop::SystemCallError::kSuccess) {
+    debugf("objectInfo failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+  auto extent = static_cast<size_t>(described.pageset.size);
 
   debugf("The boot archive is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
          static_cast<unsigned long long>(static_cast<uint64_t>(archive)));
@@ -3379,12 +3395,19 @@ static int readDeviceTable() {
   constexpr size_t kPageSize = 0x1000;
 
   desktop::PagesetHandle table;
-  size_t extent = 0;
-  auto error = desktop::base::pagesetDeviceTable(&table, &extent);
+  auto error = desktop::base::pagesetDeviceTable(&table);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("pagesetDeviceTable failed with %ld.\n", static_cast<long>(error));
     return 1;
   }
+
+  desktop::ObjectInfo described;
+  error = desktop::base::objectInfo(table, &described);
+  if (error != desktop::SystemCallError::kSuccess) {
+    debugf("objectInfo failed with %ld.\n", static_cast<long>(error));
+    return 1;
+  }
+  auto extent = static_cast<size_t>(described.pageset.size);
 
   debugf("The device table is %llu bytes, handle %llu.\n", static_cast<unsigned long long>(extent),
          static_cast<unsigned long long>(static_cast<uint64_t>(table)));
@@ -3504,7 +3527,7 @@ static int useHandleRights() {
   constexpr size_t kExtent = 4 * kPageSize;
 
   desktop::PagesetHandle pageset;
-  auto error = desktop::base::pagesetCreate(kExtent, &pageset);
+  auto error = desktop::base::pagesetCreate(kExtent, 0, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -3688,10 +3711,10 @@ static int useReservedHandles() {
 
   // The one reserved handle that differs per thread: every thread uses the same constant and gets a
   // different number.
-  uint64_t identifier = 0;
-  error = desktop::base::threadGetId(desktop::kCurrentThread, &identifier);
+  desktop::ObjectInfo described;
+  error = desktop::base::objectInfo(desktop::kCurrentThread, &described);
   debugf("This thread is %llu, read through the reserved handle: %ld.\n",
-         static_cast<unsigned long long>(identifier), static_cast<long>(error));
+         static_cast<unsigned long long>(described.id), static_cast<long>(error));
 
   desktop::base::handleClose(port);
   desktop::base::handleClose(first);
@@ -4069,7 +4092,7 @@ static int useChannel() {
   // A handle in a message. The pageset enters with the sender's message and leaves with the
   // receiver's read, and its value here no longer refers to anything afterward.
   desktop::PagesetHandle pageset;
-  error = desktop::base::pagesetCreate(0x1000, &pageset);
+  error = desktop::base::pagesetCreate(0x1000, 0, &pageset);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -4126,7 +4149,10 @@ static int useChannel() {
   // the handle is still here to close afterward. kAccess (EFAULT, 14).
   desktop::PagesetHandle untransferable;
   error = desktop::base::handleDuplicate(
-      arrived, desktop::PagesetRights::kAll & ~desktop::PagesetRights::kTransfer, &untransferable);
+      arrived,
+      desktop::PagesetRights::kAll &
+          ~(desktop::PagesetRights::kTransfer | desktop::PagesetRights::kRevoke),
+      &untransferable);
   if (error != desktop::SystemCallError::kSuccess) {
     debugf("handleDuplicate failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -4353,7 +4379,7 @@ static int useRpcEnvelope() {
   }
 
   desktop::PagesetHandle pageset;
-  if (auto error = desktop::base::pagesetCreate(0x1000, &pageset);
+  if (auto error = desktop::base::pagesetCreate(0x1000, 0, &pageset);
       error != desktop::SystemCallError::kSuccess) {
     debugf("pagesetCreate failed with %ld.\n", static_cast<long>(error));
     return 1;
@@ -4509,7 +4535,7 @@ public:
     // Two pages, so the caller can allocate the second after the reply is gone, showing the handle
     // it received is still its own.
     desktop::PagesetHandle pageset;
-    if (auto error = desktop::base::pagesetCreate(0x2000, &pageset);
+    if (auto error = desktop::base::pagesetCreate(0x2000, 0, &pageset);
         error != desktop::SystemCallError::kSuccess) {
       context.fail(error);
       co_return;
@@ -7675,7 +7701,7 @@ static int useStatsUtilities() {
   // The threads of this process, the one identity the suite knows for certain.
   uint64_t id = 0;
   uint64_t parentId = 0;
-  desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parentId);
+  processIds(id, parentId);
 
   auto self = std::to_string(id);
   // "waiting", not "running": the thread ps asks about is the one blocked on the answer.
@@ -14053,7 +14079,7 @@ static desktop::base::Task statsCaller(desktop::base::Executor &executor,
   // which is a valid answer rather than a failure.
   uint64_t ownId = 0;
   uint64_t ownParent = 0;
-  desktop::base::processGetIds(desktop::kCurrentProcess, &ownId, &ownParent);
+  processIds(ownId, ownParent);
 
   auto threadRequest = stats.threadsRequest();
   threadRequest.setProcess(ownId);
@@ -17036,12 +17062,12 @@ static int usePosixFiles() {
     ++failures;
   }
 
-  uint64_t processId = 0;
-  uint64_t parentId = 0;
-  if ((desktop::base::processGetIds(desktop::kCurrentProcess, &processId, &parentId) !=
+  desktop::ObjectInfo self;
+  if ((desktop::base::objectInfo(desktop::kCurrentProcess, &self) !=
        desktop::SystemCallError::kSuccess) ||
-      (static_cast<uint64_t>(getpid()) != processId) ||
-      (static_cast<uint64_t>(getppid()) != parentId) || !processId || !parentId) {
+      (static_cast<uint64_t>(getpid()) != self.id) ||
+      (static_cast<uint64_t>(getppid()) != self.process.parentId) || !self.id ||
+      !self.process.parentId) {
     debugf("  process identity does not agree between libc and the kernel.\n");
     ++failures;
   }
@@ -19363,7 +19389,7 @@ static int churnProcesses() {
     desktop::VmarHandle region;
     uintptr_t start = 0;
 
-    auto error = desktop::base::pagesetCreate(kTurnPages * kPageSize, &each);
+    auto error = desktop::base::pagesetCreate(kTurnPages * kPageSize, 0, &each);
     if (error == desktop::SystemCallError::kSuccess) {
       error = desktop::base::pagesetAlloc(each, 0, kTurnPages * kPageSize);
     }
@@ -21564,6 +21590,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("events", desktop::testEvents)) {
+    return result;
+  }
+
+  if (auto result = runTest("handle info", desktop::testHandleInfo)) {
     return result;
   }
 

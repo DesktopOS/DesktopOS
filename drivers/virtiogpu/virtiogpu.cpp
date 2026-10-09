@@ -1107,7 +1107,7 @@ public:
       try {
         mappedView_ = desktop::base::PagesetRef::createPhysicalView(
             desktop::base::systemHandle(), device_.apertureAddress + offset,
-            static_cast<size_t>(size_), cache_);
+            static_cast<size_t>(size_), cache_, desktop::kPagesetRevocable);
       } catch (const std::exception &thrown) {
         desktop::base::logError("Could not expose GPU resource %u: %s.", id_, thrown.what());
         scheduleClose();

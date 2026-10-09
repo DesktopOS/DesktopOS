@@ -83,7 +83,7 @@ public:
   // image, stack and thread are added afterwards through the address space and Thread::create, so
   // the kernel starts the first program with the same steps a user-mode loader uses for every
   // other.
-  static ProcessRef create(const std::string &name, unsigned parentId = 0);
+  static ProcessRef create(const std::string &name, uint64_t parentId = 0);
 
   // The system process (the kernel). Created once at boot and never destroyed, so a raw pointer is
   // safe. Processors fall back to it when the process they were running is destroyed.
@@ -139,8 +139,11 @@ public:
   long getExitCode() const;
   State getState() const;
 
-  unsigned getId();
-  unsigned getParentId();
+  // The process's object ID (see Object::id).
+  uint64_t getId() { return id(); }
+  uint64_t getParentId() const { return parentId_; }
+
+  void fillInfo(ObjectInfo &info) override;
 
   // Name of the image the process was built from, for diagnostics. Not unique; the ID identifies
   // the process.
@@ -194,7 +197,7 @@ private:
 
   // The address space and handle table are created by the caller and moved in, so a failure to
   // create either means the process was never created, rather than half-built.
-  Process(unsigned id, unsigned parentId, const std::string &name, AddressSpaceRef addressSpace,
+  Process(uint64_t id, uint64_t parentId, const std::string &name, AddressSpaceRef addressSpace,
           std::unique_ptr<HandleTable> handles);
 
   // Adds a thread to this process's list. Threads are added by the constructor and removed as they
@@ -221,8 +224,7 @@ private:
   AddressSpaceRef addressSpace_;
   long exitCode_;
   std::unique_ptr<HandleTable> handles_;
-  unsigned id_;
-  unsigned parentId_;
+  uint64_t parentId_;
   std::string imageName_;
   Priority priority_;
   State state_;
@@ -329,7 +331,10 @@ public:
 
   static ThreadRef current();
   uint_fast8_t getAbsolutePriority();
-  unsigned getId();
+  // The thread's object ID (see Object::id).
+  uint64_t getId() { return id(); }
+
+  void fillInfo(ObjectInfo &info) override;
   Priority getPriority();
   Latency getLatency();
   ProcessRef getProcess();
@@ -363,7 +368,7 @@ public:
 
 private:
   friend void waitHandoffSelfTest();
-  Thread(unsigned id, Process *process, ThreadFunction address, void *context, void *entryPoint,
+  Thread(uint64_t id, Process *process, ThreadFunction address, void *context, void *entryPoint,
          void *stackTop);
   void addToRunQueue();
   void *kernelStackTop() const;
@@ -412,7 +417,6 @@ private:
 
   ThreadFunction function_;
   SemaphoreRef futex_;
-  unsigned id_;
   uintptr_t *kernelStackBase_;
   uintptr_t *kernelStackPointer_;
   static constexpr unsigned kMKernelStackPages = 4;

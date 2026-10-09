@@ -41,4 +41,20 @@ inline SystemCallError handleDuplicate(TypedHandle<Tag> original,
 
   return error;
 }
+
+// handleReplace with typed handles and rights, as handleDuplicate above.
+template <typename Tag>
+inline SystemCallError handleReplace(TypedHandle<Tag> original, typename RightsOf<Tag>::Type rights,
+                                     TypedHandle<Tag> *replaced) {
+  Handle value;
+  auto error = handleReplace(original, HandleRights(rights), &value);
+
+  // Only written on success, so a failed call leaves the argument unchanged. `replaced` may be the
+  // handle being replaced.
+  if (error == SystemCallError::kSuccess) {
+    *replaced = TypedHandle<Tag>(static_cast<uint64_t>(value));
+  }
+
+  return error;
+}
 } // namespace desktop::base

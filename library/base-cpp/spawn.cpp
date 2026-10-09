@@ -285,12 +285,12 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
   }
 
   base::Process child{base::ProcessRef(process)};
-  uint64_t childId = 0;
-  uint64_t parentId = 0;
-  if (base::processGetIds(child.handle(), &childId, &parentId) != SystemCallError::kSuccess) {
+  ObjectInfo described;
+  if (base::objectInfo(child.handle(), &described) != SystemCallError::kSuccess) {
     child.terminate(127);
     return EIO;
   }
+  auto childId = described.id;
 
   // Started after the launch, since each waits on the child's handle to know when to stop and the
   // handle only exists once the launch replies. Anything the child sends first waits in the

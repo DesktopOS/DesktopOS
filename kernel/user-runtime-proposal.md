@@ -23,14 +23,14 @@ The [mlibc sysdeps](../library/base/mlibc/sysdeps.cpp) call clockGet. This also
 serves libc's clock_gettime, gettimeofday and time through mlibc's clock
 implementation. Native users include tracing, mimalloc, the compositor, ACPI
 and applications. Changing the base entry point reaches these callers too.
-getpid and getppid currently call processGetIds on every invocation. Creator
+getpid and getppid currently call objectInfo on every invocation. Creator
 identity is stored in Process and is not updated when the creator exits.
 
 | Interface | Proposed treatment | Can the kernel entry be deleted? |
 |---|---|---|
 | clockGet for supported clocks | Hardware counter plus shared conversion data | Keep a slow syscall for unavailable or disabled direct reads |
-| processGetIds(kCurrentProcess), getpid, getppid | Immutable process data | Keep processGetIds for another process handle |
-| threadGetId(kCurrentThread), gettid | Thread-local identity supplied at startup | Keep initially; removal requires the identity work below |
+| objectInfo(kCurrentProcess), getpid, getppid | Immutable process data | No: objectInfo describes every other handle |
+| objectInfo(kCurrentThread), gettid | Thread-local identity supplied at startup | No: objectInfo describes every other handle |
 | systemCommandLine | Optional immutable boot-data extent and library copy helper | Yes, after migrating callers; lower priority |
 | Uptime from systemProcessorInfo | Monotonic reader where only current time is wanted | Keep the syscall for processor accounting and sampling semantics |
 | setThreadPointer | Could be folded into thread creation for prepared threads | Complete removal needs a separate architecture/context-switch contract |
@@ -163,8 +163,8 @@ even if the public clock gains nanosecond resolution.
 ## Identity and further syscall removal
 
 Add process ID and creator ID to the process descriptor and route getpid/getppid
-and native self-identity users through a base accessor. Keep processGetIds for
-remote handles: reading one's own page cannot answer those queries.
+and native self-identity users through a base accessor. objectInfo still
+answers for other handles: reading one's own page cannot answer those queries.
 
 Supply thread identity at creation rather than through a second query: return
 the thread handle and ID in one result. For the initial thread, publish its ID in
@@ -190,11 +190,8 @@ thread creation can avoid a secondary-thread setup trap; complete removal also
 needs initial-thread setup and a save/restore contract for user-written registers,
 including x86 instruction eligibility. Keep this outside the first implementation.
 
-Retain threadGetId initially for arbitrary thread handles. If remaining callers
-only need IDs of threads they created, creation results and local wrappers can
-replace their queries and the syscall can be deleted. An arbitrary transferred
-thread handle still needs a query unless the transfer protocol carries identity;
-decide that contract explicitly before deletion.
+objectInfo still answers for arbitrary thread handles, including transferred
+ones, so returning IDs at creation only saves the creator a second call.
 
 An optional boot-information extent can publish the command-line string and
 length. systemCommandLine is unprivileged and the kernel retains a fixed 512-byte
@@ -223,7 +220,6 @@ sections with current contracts as implementation lands.
    and independent child identities. Keep remote queries and handle errors covered.
 4. **Thread identity.** Return IDs at creation, initialize first/later threads,
    migrate native callers and verify concurrent IDs and libc lock ownership.
-   Delete threadGetId only after deciding the transferred-handle contract.
 5. **Optional extensions.** Correct fractional conversion and consider command-line
    syscall removal independently. Add RX helpers only for a concrete requirement.
 

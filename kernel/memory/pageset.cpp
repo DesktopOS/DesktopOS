@@ -171,6 +171,45 @@ Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMap
 
 // No locking: this runs when the last reference is gone, and mappings hold references, so there is
 // no fault to race and no page table still using these pages.
+void Pageset::fillInfo(ObjectInfo &info) {
+  auto &into = info.pageset;
+  switch (source_) {
+  case Source::kZero:
+    into.source = PagesetSource::kAnonymous;
+    break;
+  case Source::kFixed:
+    into.source = PagesetSource::kPhysical;
+    break;
+  case Source::kPager:
+    into.source = PagesetSource::kPager;
+    break;
+  }
+
+  uint32_t flags = 0;
+  if (revocable_) {
+    flags |= kPagesetRevocable;
+  }
+  if (source_ != Source::kFixed) {
+    flags |= kPagesetResizable;
+  }
+  if (revoked()) {
+    flags |= kPagesetRevoked;
+  }
+  if (cacheFixed_) {
+    flags |= kPagesetCacheFixed;
+  }
+  into.cache = requiredCache_;
+
+  // The size grows and the volatile flag changes under this lock, so both are read as of one
+  // moment.
+  Spinlock::Region lock(pagesLock_);
+  into.size = size_;
+  if (volatile_) {
+    flags |= kPagesetVolatile;
+  }
+  into.flags = flags;
+}
+
 Pageset::~Pageset() {
   reclaimableRemove(*this);
   compressibleRemove(*this);

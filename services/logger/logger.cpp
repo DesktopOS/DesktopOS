@@ -289,14 +289,17 @@ private:
 // which logs, so the Logger would wait on a program waiting on it. The archive is mapped before any
 // program runs and costs no messages.
 void readConfiguration(desktop::logger::Filter &filter) {
-  size_t extent = 0;
   desktop::PagesetHandle pages;
-
-  if (desktop::base::pagesetBootArchive(&pages, &extent) != desktop::SystemCallError::kSuccess) {
+  if (desktop::base::pagesetBootArchive(&pages) != desktop::SystemCallError::kSuccess) {
     return;
   }
 
-  auto pageset = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent));
+  auto pageset = desktop::base::Pageset(pages);
+  desktop::ObjectInfo described;
+  if (desktop::base::objectInfo(pages, &described) != desktop::SystemCallError::kSuccess) {
+    return;
+  }
+  auto extent = static_cast<size_t>(described.pageset.size);
   auto vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   auto base =
       reinterpret_cast<const void *>(vmar.map(pageset, extent, desktop::MemoryPermissions::kRead,

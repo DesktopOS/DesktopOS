@@ -88,6 +88,26 @@ public:
   // virtual so a new kind must answer rather than silently reporting kNone.
   virtual ObjectType type() const = 0;
 
+  // Fills in the part of objectInfo's result particular to this type. The caller has already
+  // zeroed `info` and filled in what every object has, so a type with nothing more to say keeps
+  // this default.
+  virtual void fillInfo(ObjectInfo &info) { (void)info; }
+
+  // The number naming this object for as long as it exists, never given to another object. Two
+  // handles name the same object exactly when their objects' IDs are equal.
+  //
+  // Processes and threads take theirs at creation, and their process and thread IDs are this
+  // number. Any other object takes one the first time something asks, so objects nobody inspects (a
+  // pager request for every faulted run of pages) do not use up the numbers process IDs come from,
+  // which libc narrows to a 32-bit pid_t.
+  uint64_t id() {
+    auto value = id_.load(std::memory_order_relaxed);
+    return (value != kNoId) ? value : assignId();
+  }
+
+  // The next number from the counter id() draws from, for an object taking its ID at creation.
+  static uint64_t allocateId();
+
   // Found by boost::intrusive_ptr through ADL, so the snake_case names are required.
   friend void intrusive_ptr_add_ref(Object *p);
   friend void intrusive_ptr_release(Object *p);
@@ -145,9 +165,14 @@ protected:
     kCounting,
   };
 
+  // What id_ holds until an ID is assigned. Not zero, which is the kernel's own process ID.
+  static constexpr uint64_t kNoId = ~uint64_t{0};
+
   // `supported` is every signal the object can raise and `initial` those set at creation. `count`
-  // is a counting object's initial count.
-  Object(Wait wait = Wait::kNone, uint32_t supported = 0, uint32_t initial = 0, int count = 0);
+  // is a counting object's initial count. `id` is the object's ID for one that takes it at creation
+  // (from allocateId), or kNoId for one id() assigns when first asked.
+  Object(Wait wait = Wait::kNone, uint32_t supported = 0, uint32_t initial = 0, int count = 0,
+         uint64_t id = kNoId);
 
   template <typename T = Object> boost::intrusive_ptr<T> makeShared() {
     return boost::intrusive_ptr<T>(static_cast<T *>(this));
@@ -230,9 +255,14 @@ private:
   // The object lock must already be held.
   void wake(int count);
 
+  // id()'s first call on an object that took no ID at creation. Two racing callers both draw a
+  // number, and the one that loses the exchange returns the winner's, so every caller agrees.
+  uint64_t assignId();
+
   const Wait wait_;
   const uint32_t supported_;
   std::atomic<int> refCount_;
+  std::atomic<uint64_t> id_;
   uint32_t signals_;
 
   // A counting object's count, negative when it is the number of blocked waiters. For an object no

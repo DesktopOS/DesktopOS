@@ -28,14 +28,6 @@ public:
   // Starts a suspended thread. Starting one already started throws InvalidParameterException.
   void start() const { check(threadStart(handle_)); }
 
-  // The thread's ID, unique among existing threads; an exited thread's ID may be reused.
-  uint64_t id() const {
-    uint64_t value = 0;
-    check(threadGetId(handle_, &value));
-
-    return value;
-  }
-
   // Creates a suspended thread in `process`, starting in ring three at `entryPoint` with `stackTop`
   // as its stack pointer and `argument` in the first argument register once start() is called.
   // Starting suspended leaves time to prepare what it needs.
@@ -50,15 +42,15 @@ public:
 };
 
 // System calls the calling thread has made, as threadList counts them, or zero if they cannot be
-// read. The reading makes three calls of its own, which a caller comparing two readings includes.
+// read. The reading makes two calls of its own, which a caller comparing two readings includes.
 inline uint64_t threadSystemCalls() {
-  uint64_t thread = 0;
-  uint64_t process = 0;
-  uint64_t parent = 0;
-  if ((threadGetId(kCurrentThread, &thread) != SystemCallError::kSuccess) ||
-      (processGetIds(kCurrentProcess, &process, &parent) != SystemCallError::kSuccess)) {
+  ObjectInfo self;
+  if (objectInfo(kCurrentThread, &self) != SystemCallError::kSuccess) {
     return 0;
   }
+
+  auto thread = self.id;
+  auto process = self.thread.processId;
 
   // Listing starts at an ID, so asking for one entry from this thread's returns this thread.
   ThreadListEntry entry = {};

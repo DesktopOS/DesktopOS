@@ -166,7 +166,7 @@ const base::Pageset *NativeContext::createResponses(uint64_t size) {
     return nullptr;
   }
   try {
-    responsePages_ = base::PagesetRef::create(static_cast<size_t>(size));
+    responsePages_ = base::PagesetRef::create(static_cast<size_t>(size), kPagesetRevocable);
     responsePages_.alloc(0, static_cast<size_t>(size));
     responseMapping_ = base::Vmar::reserve(kCurrentAddressSpace, static_cast<size_t>(size));
     auto *memory = reinterpret_cast<uint8_t *>(responseMapping_.map(
@@ -418,7 +418,8 @@ const base::Pageset *NativeContext::view(Object &object, MemoryCache &cache) {
   if (!object.view.valid()) {
     try {
       object.view = base::PagesetRef::createPhysicalView(
-          base::systemHandle(), buffer.physical(0), buffer.size(), MemoryCache::kWriteCombining);
+          base::systemHandle(), buffer.physical(0), buffer.size(), MemoryCache::kWriteCombining,
+          kPagesetRevocable);
     } catch (const std::exception &) {
       return nullptr;
     }

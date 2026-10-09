@@ -327,9 +327,11 @@ connection.
 The driver creates the memory because it copies to and from it, on the one
 executor thread that serves every caller and sometimes under the device's command
 lock. A caller's own pageset could stall that copy indefinitely (a pager-backed
-pageset whose pager never answers) or end the driver (one the caller revokes, since
-its creator holds `kRevoke`), and a driver receiving a handle cannot ask which it
-has. A lent buffer also saves each transfer a handle duplicate and a map and unmap.
+pageset whose pager never answers) or end the driver (a revocable one the caller
+revokes). `objectInfo` would let a driver refuse both, since it reports a
+pageset's source and whether it is revocable (see
+[object.h](../common-include/base/system/object.h)), but a lent buffer also saves
+each transfer a handle duplicate, a check and a map and unmap.
 
 The Volumes service opens a disk connection of its own for each partition channel,
 so a partition's holder holds that connection's buffers alone and closing the

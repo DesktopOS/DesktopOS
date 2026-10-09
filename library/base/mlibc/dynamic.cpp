@@ -16,6 +16,7 @@
 #include <base/objects.h>
 #include <base/process.h>
 #include <base/system/debug.h>
+#include <base/system/object.h>
 #include <base/system/thread.h>
 #include <base/tls.h>
 #include <elf.h>
@@ -203,13 +204,13 @@ void __mlibc_entry(uintptr_t *entryStack, int (*mainFunction)(int, char **, char
   //
   // It must be correct: a mutex records its holder's ID and checks it on release, so a wrong ID
   // makes an unlock fail long after the lock.
-  uint64_t id = 0;
-  if (desktop::base::threadGetId(desktop::kCurrentThread, &id) !=
+  desktop::ObjectInfo self;
+  if (desktop::base::objectInfo(desktop::kCurrentThread, &self) !=
       desktop::SystemCallError::kSuccess) {
     fail("This thread has no identifier.\n");
   }
 
-  tcb->tid = static_cast<int>(id);
+  tcb->tid = static_cast<int>(self.id);
   mlibc::tcb_available_flag = true;
 
   // The arguments, from the same stack. mlibc reads them again itself in a constructor through

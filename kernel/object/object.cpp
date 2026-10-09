@@ -11,9 +11,16 @@
 #include <list>
 
 namespace desktop::kernel {
+namespace {
 
-Object::Object(Wait wait, uint32_t supported, uint32_t initial, int count)
-    : wait_(wait), supported_(supported), refCount_(0), signals_(initial), count_(count) {
+// Where every object ID comes from. Processes and threads draw at creation and other objects when
+// first asked, so the numbers are in creation order only among processes and threads, which
+// Process::list relies on. 64 bits, so it does not wrap.
+std::atomic<uint64_t> NextId(0);
+} // namespace
+
+Object::Object(Wait wait, uint32_t supported, uint32_t initial, int count, uint64_t id)
+    : wait_(wait), supported_(supported), refCount_(0), id_(id), signals_(initial), count_(count) {
   if ((count < 0) || (initial & ~supported)) {
     throw InvalidParameterException();
   }
@@ -46,6 +53,18 @@ void Object::close() noexcept {
   } catch (...) {
     panic("An object could not be destroyed");
   }
+}
+
+uint64_t Object::allocateId() { return NextId.fetch_add(1, std::memory_order_relaxed); }
+
+uint64_t Object::assignId() {
+  auto expected = kNoId;
+  auto drawn = allocateId();
+  if (id_.compare_exchange_strong(expected, drawn, std::memory_order_relaxed)) {
+    return drawn;
+  }
+
+  return expected;
 }
 
 void intrusive_ptr_add_ref(Object *object) { object->reference(); }

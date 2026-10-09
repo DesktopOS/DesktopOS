@@ -109,26 +109,4 @@ SystemCallError threadStart(ThreadHandle value) {
   thread->start();
   return SystemCallError::kSuccess;
 }
-
-SystemCallError threadGetId(ThreadHandle value, uint64_t *id) {
-  auto &caller = *currentProcess();
-  auto &space = caller.addressSpace();
-
-  if (!isWritable(space, id)) {
-    return SystemCallError::kAccess;
-  }
-
-  // Resolve either the calling thread or a real thread handle, including a suspended thread whose
-  // creator needs its ID before starting it.
-  ThreadRights rights;
-  auto thread = resolve(caller, value, rights);
-  if (!thread) {
-    return SystemCallError::kBadFile;
-  }
-
-  // Widened here: return values are register-width, and the kernel's counter is narrower.
-  uint64_t identifier = thread->getId();
-  space.copyIn(id, &identifier, sizeof(identifier));
-  return SystemCallError::kSuccess;
-}
 } // namespace desktop::kernel::syscall

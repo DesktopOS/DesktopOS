@@ -52,7 +52,7 @@ base::Async<Interface::Io> Interface::control(uint8_t requestType, uint8_t reque
   message.setLength(static_cast<uint32_t>(length));
 
   if (length) {
-    message.handles.buffer = buffer_.duplicate(PagesetRights::kAll);
+    message.handles.buffer = buffer_.duplicate();
   }
 
   auto response = co_await message.send();
@@ -71,7 +71,7 @@ base::Async<Interface::Io> Interface::transfer(uint8_t endpoint, size_t offset, 
   message.setEndpoint(endpoint);
   message.setOffset(offset);
   message.setLength(static_cast<uint32_t>(length));
-  message.handles.buffer = buffer_.duplicate(PagesetRights::kAll);
+  message.handles.buffer = buffer_.duplicate();
 
   auto response = co_await message.send();
   if (!response.ok()) {

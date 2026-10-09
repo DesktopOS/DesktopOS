@@ -49,17 +49,21 @@ public:
   constexpr bool valid() const { return handle_.isValid(); }
 
   // Another handle to the same object with `rights`, which must be a subset of this one's.
-  Owned<Self> duplicate(Rights rights) const {
-    HandleType duplicated;
-    check(handleDuplicate(handle_, rights, &duplicated));
+  Owned<Self> duplicate(Rights rights) const { return duplicateWith(HandleRights(rights)); }
 
-    // Built from a copy of this rather than the handle alone, so anything the derived reference
-    // holds besides the handle (a reservation's extent, a pageset's size) is kept.
-    Owned<Self> result;
-    static_cast<Self &>(result) = static_cast<const Self &>(*this);
-    result.handle_ = duplicated;
+  // Another handle to the same object with this one's rights.
+  Owned<Self> duplicate() const { return duplicateWith(kSameRights); }
 
-    return result;
+  // What the handle refers to: equal for two handles exactly when they refer to the same object.
+  // A process's or thread's is its process or thread ID.
+  uint64_t id() const { return info().id; }
+
+  // What the kernel reports about the object and this handle's rights; see objectInfo in
+  // <base/system/object.h>. The member of the union for this kind is the one filled in.
+  ObjectInfo info() const {
+    ObjectInfo value;
+    check(objectInfo(handle_, &value));
+    return value;
   }
 
   // Requests packets on `port` with `key` for `signals`, as `options` says. The packet's status
@@ -91,6 +95,21 @@ public:
 
 protected:
   HandleType handle_;
+
+private:
+  Owned<Self> duplicateWith(HandleRights rights) const {
+    Handle value;
+    check(handleDuplicate(handle_, rights, &value));
+    HandleType duplicated(static_cast<uint64_t>(value));
+
+    // Built from a copy of this rather than the handle alone, so anything the derived reference
+    // holds besides the handle (a reservation's extent, a pageset's size) is kept.
+    Owned<Self> result;
+    static_cast<Self &>(result) = static_cast<const Self &>(*this);
+    result.handle_ = duplicated;
+
+    return result;
+  }
 };
 
 // Adds ownership to a reference. Move-only: two owners of one handle would close it twice, and the
@@ -145,6 +164,13 @@ public:
       this->handle_ = HandleType();
       check(handleClose(handle));
     }
+  }
+
+  // Replaces the handle with one to the same object carrying only `rights`, which must be a subset
+  // of its own, as before sending it somewhere that should have less. Needs no kDuplicate, unlike
+  // duplicate(). See handleReplace.
+  void replace(typename Ref::Rights rights) {
+    check(handleReplace(this->handle_, rights, &this->handle_));
   }
 
   // Closes the current handle and takes ownership of `handle`.

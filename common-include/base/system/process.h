@@ -84,6 +84,14 @@ struct ThreadListEntry {
   uint64_t systemCalls;
 };
 
+// What objectInfo reports about a process beyond what every object has. The process's own ID is
+// the object ID; see objectInfo in object.h.
+struct ProcessInfo {
+  // The ID of the process that created it. Recorded at creation and not changed when that process
+  // ends, so it may name a process that no longer exists. Zero for one the kernel started.
+  uint64_t parentId;
+};
+
 // One process, as seen from outside.
 //
 // A struct rather than out parameters, like SystemMemoryInfo, so fields can be added without
@@ -170,10 +178,6 @@ SystemCall SystemCallError processTerminate(ProcessHandle process, long code);
 // Needs no right beyond the handle: how a process ended reveals nothing its holder could not learn
 // by waiting.
 SystemCall SystemCallError processGetExitCode(ProcessHandle process, long *exitCode);
-
-// A process's ID and its creator's ID. With the reserved current-process handle this implements
-// getpid() and getppid(); a real process handle allows the same for a child.
-SystemCall SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId);
 
 // Reports a process's memory usage. Requires kObserve; a process's reserved self-handle has every
 // right, so reading one's own usage always works.

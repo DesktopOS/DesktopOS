@@ -79,7 +79,7 @@ public:
     desktop::PagesetHandle contiguousPages;
     uintptr_t address = 0;
     auto contiguous =
-        desktop::base::pagesetCreateContiguous(system_, 4096, 0, &contiguousPages, &address);
+        desktop::base::pagesetCreateContiguous(system_, 4096, 0, 0, &contiguousPages, &address);
     if (contiguous == desktop::SystemCallError::kSuccess) {
       desktop::base::handleClose(contiguousPages);
     }
@@ -87,7 +87,7 @@ public:
     // Zero size ensures an accidentally overpowered handle stops at ordinary argument validation
     // rather than naming physical memory. The intended weaker handle is refused before that check.
     desktop::PagesetHandle physicalPages;
-    auto physical = desktop::base::pagesetCreatePhysical(system_, 0, 0, &physicalPages);
+    auto physical = desktop::base::pagesetCreatePhysical(system_, 0, 0, 0, &physicalPages);
 
     desktop::SystemHandle duplicateHandle;
     constexpr auto kGranted =

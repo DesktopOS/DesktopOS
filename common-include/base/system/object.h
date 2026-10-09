@@ -7,7 +7,10 @@
  **********************************************************/
 #pragma once
 #include <base/system/handle.h>
+#include <base/system/pageset.h>
+#include <base/system/process.h>
 #include <base/system/systemcall.h>
+#include <base/system/thread.h>
 #include <stdint.h>
 
 // In desktop rather than desktop::base, like Handle: both sides of a call use these, and the
@@ -67,6 +70,34 @@ inline constexpr uint32_t kWaitOnce = 1u << 0;
 // A reader that drains a source until it is empty before waiting needs only this: the source is
 // empty when it waits, so the next arrival rises.
 inline constexpr uint32_t kWaitEdge = 1u << 1;
+
+// What objectInfo reports: what every object has, then what is particular to its type.
+//
+// A struct rather than a topic and a buffer, like SystemMemoryInfo, so fields can be added without
+// changing the call. Information that costs more than a few loads to gather, or has no fixed size,
+// stays in a call of its own (processMemoryInfo, threadList).
+struct ObjectInfo {
+  // Names the object for as long as it exists, and is never given to another, so two handles refer
+  // to the same object exactly when their IDs are equal. A process's or thread's ID is its process
+  // or thread ID. Other objects are numbered from the same counter when first asked, so the IDs of
+  // objects other than processes and threads say nothing about their order of creation.
+  uint64_t id;
+
+  // The rights of the handle asked through, which may be fewer than another handle to the same
+  // object has.
+  HandleRights rights;
+
+  ObjectType type;
+  uint32_t reserved;
+
+  // The member `type` names. An object type with nothing more to report has none, and every byte
+  // of this is zero.
+  union {
+    PagesetInfo pageset;
+    ProcessInfo process;
+    ThreadInfo thread;
+  };
+};
 } // namespace desktop
 
 namespace desktop::base {
@@ -98,6 +129,18 @@ SystemCall SystemCallError objectWaitCancel(Handle object, PortHandle port, uint
 
 // Reads an object's signals now. Requires kObserve. An object with no signals reads as zero.
 SystemCall SystemCallError objectSignals(Handle object, uint32_t *signals);
+
+// Describes the object a handle refers to, and the handle's rights. Works on any handle, including
+// the reserved ones, and needs no right: it reports only what using the handle could find out,
+// such as how large a pageset is. Signals are not included; reading them needs kObserve, through
+// objectSignals.
+//
+// A receiver checks a handle another process sent before relying on it: a server mapping a client's
+// pageset needs it large enough, anonymous or physical rather than served by a pager the client may
+// control, and not revocable, or an access can fault.
+//
+// kBadFile for a handle that refers to nothing.
+SystemCall SystemCallError objectInfo(Handle object, desktop::ObjectInfo *info);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

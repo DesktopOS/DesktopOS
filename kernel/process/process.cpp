@@ -9,13 +9,12 @@
 
 namespace desktop::kernel {
 
-std::atomic<unsigned> NextId(0);
 static Process *SystemProcess;
 
-Process::Process(unsigned id, unsigned parentId, const std::string &name,
+Process::Process(uint64_t id, uint64_t parentId, const std::string &name,
                  AddressSpaceRef addressSpace, std::unique_ptr<HandleTable> handles)
-    : Object(Wait::kSignalled, kSignalReady), addressSpace_(std::move(addressSpace)), exitCode_(0),
-      handles_(std::move(handles)), id_(id), parentId_(parentId), imageName_(name),
+    : Object(Wait::kSignalled, kSignalReady, 0, 0, id), addressSpace_(std::move(addressSpace)),
+      exitCode_(0), handles_(std::move(handles)), parentId_(parentId), imageName_(name),
       priority_(Priority::kNormal), state_(State::kRunning) {
   if (!id) {
     // The system process is the kernel, which this processor is already running. It is created
@@ -57,7 +56,7 @@ AddressSpaceRef Process::nextRunningSpace(uint64_t after, uint64_t &id) {
 
   Spinlock::Region lock(LiveLock);
   for (auto &process : Live) {
-    if ((process.id_ <= after) || (process.state_ != State::kRunning)) {
+    if ((process.getId() <= after) || (process.state_ != State::kRunning)) {
       continue;
     }
 
@@ -66,8 +65,8 @@ AddressSpaceRef Process::nextRunningSpace(uint64_t after, uint64_t &id) {
       continue;
     }
 
-    if (!found || (process.id_ < id)) {
-      id = process.id_;
+    if (!found || (process.getId() < id)) {
+      id = process.getId();
       found = space;
     }
   }
@@ -125,7 +124,7 @@ static_assert(static_cast<uint32_t>(Process::State::kExited) ==
 
 void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   into = {};
-  into.id = process.id_;
+  into.id = process.getId();
   into.parentId = process.parentId_;
 
   // Read the member rather than calling addressSpace(), which throws after teardown. A process
@@ -141,7 +140,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   into.processorMicroseconds = process.getProcessorMicroseconds();
   into.state = static_cast<desktop::ProcessListState>(process.state_);
   into.priority = static_cast<uint8_t>(process.priority_);
-  into.system = !process.id_;
+  into.system = !process.getId();
 
   // Truncated rather than refused. The name is diagnostic and processCreate enforces the same
   // bound, so this only shortens names the kernel created.
@@ -167,7 +166,7 @@ size_t Process::list(uint64_t after, desktop::ProcessListEntry *into, size_t cou
 
     // Ascending, since creation appends and IDs come from one counter, so an ID works as a
     // position. A process that has exited since the last call is simply absent.
-    if (process.id_ < after) {
+    if (process.getId() < after) {
       continue;
     }
 
@@ -226,7 +225,7 @@ bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry 
     Spinlock::Region lock(LiveLock);
     for (auto &process : Live) {
       // A process whose last reference is gone is waiting in its destructor to leave the list.
-      if ((process.id_ == id) && process.tryReference()) {
+      if ((process.getId() == id) && process.tryReference()) {
         found = ProcessRef(&process, false);
         break;
       }
@@ -254,7 +253,7 @@ bool Process::listThreads(uint64_t id, uint64_t after, desktop::ThreadListEntry 
   return true;
 }
 
-ProcessRef Process::create(const std::string &name, unsigned parentId) {
+ProcessRef Process::create(const std::string &name, uint64_t parentId) {
   if (name.empty()) {
     throw InvalidParameterException();
   }
@@ -263,7 +262,7 @@ ProcessRef Process::create(const std::string &name, unsigned parentId) {
   auto space = AddressSpace::create();
   auto handles = std::make_unique<HandleTable>();
 
-  auto created = (new Process(NextId++, parentId, name, std::move(space), std::move(handles)))
+  auto created = (new Process(allocateId(), parentId, name, std::move(space), std::move(handles)))
                      ->makeShared<Process>();
 
   {
@@ -283,8 +282,8 @@ ProcessRef Process::createSystemProcess() {
   auto handles = std::make_unique<HandleTable>();
 
   // ID zero, which isSystem checks for. Taken from the shared counter rather than written as a
-  // literal, since processes and threads share it and skipping it would give out zero twice.
-  auto id = NextId++;
+  // literal, since every object shares it and skipping it would give out zero twice.
+  auto id = allocateId();
   assert(!id);
 
   return (new Process(id, 0, "Kernel", std::move(space), std::move(handles)))
@@ -419,9 +418,7 @@ void Process::teardown() {
   signal();
 }
 
-unsigned Process::getId() { return id_; }
-
-unsigned Process::getParentId() { return parentId_; }
+void Process::fillInfo(ObjectInfo &info) { info.process.parentId = parentId_; }
 
 const std::string &Process::getImageName() const { return imageName_; }
 
@@ -431,7 +428,7 @@ Process::Priority Process::getPriority() { return priority_; }
 
 HandleTable &Process::handles() { return *handles_; }
 
-bool Process::isSystem() { return !id_; }
+bool Process::isSystem() { return !getId(); }
 
 namespace {
 // Run on every processor, including this one: reload the I/O permission bitmap from the process

@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #include "syscall_int.h"
+#include <cstring>
 #include <kernel/observer.h>
 #include <kernel/port.h>
 
@@ -143,6 +144,33 @@ SystemCallError objectSignals(Handle object, uint32_t *signals) {
 
   auto value = source->signals();
   space.copyIn(signals, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError objectInfo(Handle object, ObjectInfo *info) {
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, info)) {
+    return SystemCallError::kAccess;
+  }
+
+  // Reserved handles resolve like any other, so a process can ask its own ID.
+  HandleRights rights;
+  auto target = resolveAny(caller, object, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Zeroed whole, union included, so nothing from the kernel stack reaches the caller through a
+  // member the type leaves unwritten or through padding.
+  ObjectInfo result;
+  memset(&result, 0, sizeof(result));
+  result.id = target->id();
+  result.rights = rights;
+  result.type = target->type();
+  target->fillInfo(result);
+
+  space.copyIn(info, &result, sizeof(result));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

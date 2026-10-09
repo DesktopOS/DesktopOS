@@ -372,10 +372,10 @@ size_t queuedThreadCount() {
   return queued;
 }
 
-Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
+Thread::Thread(uint64_t id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
-    : Object(Wait::kSignalled, kSignalReady), context_(context), entryPoint_(entryPoint),
-      function_(address), futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
+    : Object(Wait::kSignalled, kSignalReady, 0, 0, id), context_(context), entryPoint_(entryPoint),
+      function_(address), futex_(Semaphore::create(0, INT_MAX)), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
       process_(process), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
       state_(State::kCreating), terminate_(false), slice_(kNormalSlice),
@@ -406,7 +406,7 @@ Thread::~Thread() {
   if (ThreadQueueHook::is_linked()) {
     char message[96];
     snprintf(message, sizeof(message), "Thread %llu was destroyed while on a run queue",
-             static_cast<unsigned long long>(id_));
+             static_cast<unsigned long long>(getId()));
     panic(message);
   }
 
@@ -442,7 +442,7 @@ ThreadRef Thread::create(ThreadFunction address, void *context) {
     throw InvalidParameterException();
   }
 
-  auto thread = (new Thread(NextId++, currentProcess(), address, context, nullptr, nullptr))
+  auto thread = (new Thread(allocateId(), currentProcess(), address, context, nullptr, nullptr))
                     ->makeShared<Thread>();
 
   // Registered with the process here rather than in the constructor. If the process is already
@@ -464,7 +464,7 @@ ThreadRef Thread::create(const ProcessRef &process, void *entryPoint, void *stac
     throw InvalidParameterException();
   }
 
-  auto thread = (new Thread(NextId++, process.get(), nullptr, argument, entryPoint, stackTop))
+  auto thread = (new Thread(allocateId(), process.get(), nullptr, argument, entryPoint, stackTop))
                     ->makeShared<Thread>();
 
   thread->process_->addThread(thread.get());
@@ -482,7 +482,7 @@ uint_fast8_t Thread::getAbsolutePriority() {
   return priority;
 }
 
-handle Thread::getId() { return id_; }
+void Thread::fillInfo(ObjectInfo &info) { info.thread.processId = process_->getId(); }
 
 // The fixed top of the kernel stack, where traps from user mode land. Unlike kernelStackPointer_,
 // this does not move.

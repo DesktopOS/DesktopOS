@@ -299,4 +299,32 @@ bool HandleTable::remove(handle value) {
   return true;
 }
 
+HandleTable::ReplaceResult HandleTable::replace(handle value, HandleRights rights,
+                                                handle &replaced) {
+  Bindings detached;
+
+  {
+    Spinlock::Region lock(lock_);
+    auto entry = find(value);
+    if (!entry) {
+      return ReplaceResult::kNoHandle;
+    }
+
+    if (!hasRights(entry->rights, rights)) {
+      return ReplaceResult::kNotSubset;
+    }
+
+    // Zero is never a generation, as in installLocked, so a handle is never zero.
+    if (!++entry->generation) {
+      entry->generation = 1;
+    }
+
+    entry->rights = rights;
+    detached.splice_after(detached.before_begin(), entry->bindings);
+    replaced = (static_cast<handle>(entry->generation) << kGenerationShift) | (value & kSlotMask);
+  }
+
+  cancelBindings(detached, SystemCallError::kCanceled);
+  return ReplaceResult::kReplaced;
+}
 } // namespace desktop::kernel

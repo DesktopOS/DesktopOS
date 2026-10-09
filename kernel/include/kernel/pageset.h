@@ -151,6 +151,7 @@ public:
   using Rights = PagesetRights;
 
   ObjectType type() const override { return ObjectType::kPageset; }
+  void fillInfo(ObjectInfo &info) override;
 
   ~Pageset();
 
@@ -241,6 +242,17 @@ public:
 
   bool allowsCache(MemoryCache cache) const { return !cacheFixed_ || (cache == requiredCache_); }
   bool revoked() const { return revoked_.load(std::memory_order_acquire); }
+
+  // Whether a handle may carry kRevoke, which the creator decides: the rights a creating call gives
+  // its handle come from this. Set before the first handle is installed and never changed, so
+  // objectInfo's report that a pageset is not revocable holds for its whole life.
+  bool revocable() const { return revocable_; }
+  void makeRevocable() { revocable_ = true; }
+
+  // Every right, less kRevoke unless revocable(): what the handle a creating call returns carries.
+  PagesetRights creatorRights() const {
+    return revocable_ ? PagesetRights::kAll : (PagesetRights::kAll & ~PagesetRights::kRevoke);
+  }
 
   // Permanent. Existing page-table entries are removed before this returns; later faults and maps
   // fail. The pageset object and its handles may survive as revoked capabilities.
@@ -505,6 +517,7 @@ private:
   const Ownership ownership_;
   const bool directMapped_;
   bool cacheFixed_ = false;
+  bool revocable_ = false;
   MemoryCache requiredCache_ = MemoryCache::kWriteBack;
   std::atomic<bool> revoked_ = false;
 

@@ -318,26 +318,4 @@ SystemCallError threadList(uint64_t process, uint64_t after, desktop::ThreadList
   space.copyIn(reported, &written, sizeof(written));
   return SystemCallError::kSuccess;
 }
-
-SystemCallError processGetIds(ProcessHandle process, uint64_t *id, uint64_t *parentId) {
-  auto &caller = *currentProcess();
-  auto &space = caller.addressSpace();
-
-  if (!isWritable(space, id) || !isWritable(space, parentId)) {
-    return SystemCallError::kAccess;
-  }
-
-  ProcessRights rights;
-  auto target = resolve(caller, process, rights);
-  if (!target) {
-    return SystemCallError::kBadFile;
-  }
-
-  uint64_t processId = target->getId();
-  uint64_t processParentId = target->getParentId();
-  space.copyIn(id, &processId, sizeof(processId));
-  space.copyIn(parentId, &processParentId, sizeof(processParentId));
-  return SystemCallError::kSuccess;
-}
-
 } // namespace desktop::kernel::syscall

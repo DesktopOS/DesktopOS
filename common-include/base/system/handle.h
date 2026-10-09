@@ -139,6 +139,12 @@ private:
   uint64_t value_ = 0;
 };
 
+// What handleDuplicate is asked for to give the duplicate the original's own rights, whatever they
+// are. A caller passing a handle on unchanged would otherwise have to know exactly which rights it
+// holds: a pageset's creator, for instance, has kRevoke only if it asked for it. No kind defines
+// this bit.
+inline constexpr HandleRights kSameRights{1ull << 63};
+
 // The only two untyped checks. Subset testing means the same whatever the bits mean, and the common
 // rights are at positions every kind agrees on, so handleDuplicate can check both without knowing
 // the kind.
@@ -201,9 +207,8 @@ template <typename Tag> struct ObjectTypeOf;
 
 // A handle as received from another process, with its object type and rights.
 //
-// A receiver cannot query a handle (handleDuplicate and handleClose are the only calls taking one,
-// and neither reports anything), so the kernel reports both with the handle, at the point that
-// knows them.
+// Reported with the handle so that a receiver checking what it was sent needs no further call.
+// objectInfo (object.h) reports the same and more, such as a pageset's size.
 //
 // `reserved` is written as zero: this structure is copied from the kernel stack, and an unwritten
 // field would leak it.
@@ -616,11 +621,23 @@ namespace desktop::base {
 // A reserved handle returns kInvalid: it holds no reference, so there is nothing to release.
 SystemCall SystemCallError handleClose(Handle value);
 
-// Duplicates original with a subset of its rights. Requires kDuplicate; requesting a right
-// not present on original returns kAccess. The typed wrapper is in base/handle.h.
+// Duplicates original with a subset of its rights, or with all of them for kSameRights. Requires
+// kDuplicate; requesting a right not present on original returns kAccess. The typed wrapper is in
+// base/handle.h.
 // The handles are independent references to the same object. Reserved handles may also
 // be duplicated into ordinary table entries that can be closed, transferred or watched.
 SystemCall SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *duplicate);
+
+// Replaces a handle with one to the same object with a subset of its rights, as duplicating and
+// closing would, but in one step and without needing kDuplicate. For dropping rights before
+// sending a handle, such as kRevoke from a pageset or kWrite from a channel end.
+//
+// `original` stops referring to anything once this succeeds, and bindings made through it are
+// cancelled as closing it would. Requesting a right `original` lacks returns kAccess, and a handle
+// that refers to nothing kBadFile; either leaves `original` as it was. A reserved handle returns
+// kInvalid, since it is not a table entry; duplicate it first. The typed wrapper is in
+// base/handle.h.
+SystemCall SystemCallError handleReplace(Handle original, HandleRights rights, Handle *replaced);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

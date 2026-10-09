@@ -135,21 +135,19 @@ void Sysdeps<LibcLog>::operator()(const char *message) {
 void Sysdeps<Exit>::operator()(int status) { desktop::base::processExit(status); }
 
 pid_t Sysdeps<GetPid>::operator()() {
-  uint64_t id = 0;
-  uint64_t parent = 0;
-  if (failed(desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parent))) {
+  desktop::ObjectInfo self;
+  if (failed(desktop::base::objectInfo(desktop::kCurrentProcess, &self))) {
     sysdep<LibcPanic>();
   }
-  return static_cast<pid_t>(id);
+  return static_cast<pid_t>(self.id);
 }
 
 pid_t Sysdeps<GetPpid>::operator()() {
-  uint64_t id = 0;
-  uint64_t parent = 0;
-  if (failed(desktop::base::processGetIds(desktop::kCurrentProcess, &id, &parent))) {
+  desktop::ObjectInfo self;
+  if (failed(desktop::base::objectInfo(desktop::kCurrentProcess, &self))) {
     sysdep<LibcPanic>();
   }
-  return static_cast<pid_t>(parent);
+  return static_cast<pid_t>(self.process.parentId);
 }
 
 uid_t Sysdeps<GetUid>::operator()() { return 0; }

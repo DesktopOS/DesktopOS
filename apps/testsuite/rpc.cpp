@@ -54,7 +54,8 @@ void failedWrite(Checks &checks, FailedWrite failure) {
 
   PagesetHandle supplied;
   {
-    auto rights = PagesetRights::kAll;
+    // Every right a pageset created without kPagesetRevocable has.
+    auto rights = PagesetRights::kAll & ~PagesetRights::kRevoke;
     if (failure == FailedWrite::kNoTransfer) {
       rights = rights & ~PagesetRights::kTransfer;
     }
@@ -90,7 +91,7 @@ void oversizedWrite(Checks &checks) {
 
   PagesetHandle supplied;
   {
-    auto copy = original.duplicate(PagesetRights::kAll);
+    auto copy = original.duplicate();
     supplied = copy.handle();
     capnp::MallocMessageBuilder builder;
     builder.initRoot<::TestService::DescribeParams>().setDetail(
@@ -121,7 +122,7 @@ void writtenCall(Checks &checks, bool canceled) {
   transport.start();
 
   auto request = service.keepRequest();
-  request.handles.pages = original.duplicate(PagesetRights::kAll);
+  request.handles.pages = original.duplicate();
   auto supplied = request.handles.pages.handle();
   auto sending = request.send();
   checks.check(sending.sent() && !request.handles.pages.valid(),
@@ -450,7 +451,7 @@ void callsWaitForRoom(Checks &checks) {
 
   auto original = base::Pageset::create(0x1000);
   auto keep = caller.keepRequest();
-  keep.handles.pages = original.duplicate(PagesetRights::kAll);
+  keep.handles.pages = original.duplicate();
   auto keeping = keep.send();
   checks.check(keeping.sent() && !keep.handles.pages.valid(),
                "a call kept for a full channel did not count as written");
@@ -574,7 +575,7 @@ void keptHandlesClosed(Checks &checks) {
 
   auto original = base::Pageset::create(0x1000);
   auto keep = caller.keepRequest();
-  keep.handles.pages = original.duplicate(PagesetRights::kAll);
+  keep.handles.pages = original.duplicate();
   auto supplied = keep.handles.pages.handle();
   auto sending = keep.send();
   checks.check(sending.sent(), "a call kept for a full channel did not count as written");

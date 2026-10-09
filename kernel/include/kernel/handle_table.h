@@ -124,6 +124,25 @@ public:
   // Releases the handle, dropping the reference it holds. Returns false if it named nothing.
   bool remove(handle value);
 
+  // Why replace() refused, mapped to the errno the caller reports.
+  enum class ReplaceResult {
+    kReplaced,
+
+    // The handle referred to nothing: kBadFile.
+    kNoHandle,
+
+    // The rights asked for are not a subset of the handle's: kAccess.
+    kNotSubset
+  };
+
+  // Gives the entry `value` names the rights `rights` and a new generation, and stores its new
+  // value in `replaced`, so the old value refers to nothing. Bindings made through the old value
+  // are cancelled, since they were checked against rights the entry may no longer have.
+  //
+  // In place, so it allocates nothing and cannot run out of memory between giving up the old handle
+  // and installing the new.
+  ReplaceResult replace(handle value, HandleRights rights, handle &replaced);
+
   // Releases every handle without allocating, as when a process is torn down. The table remains
   // usable and empty, since the destructor is not the only caller.
   void clear();

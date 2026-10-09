@@ -162,7 +162,7 @@ public:
     request.setEndpoint(endpoint);
     request.setOffset(offset);
     request.setLength(static_cast<uint32_t>(length));
-    request.handles.buffer = device_.buffer.duplicate(PagesetRights::kAll);
+    request.handles.buffer = device_.buffer.duplicate();
     auto response = co_await request.send();
     if (!response.ok()) {
       auto status = response.status();
@@ -187,7 +187,7 @@ public:
     request.setOffset(offset);
     request.setLength(static_cast<uint32_t>(length));
     if (length) {
-      request.handles.buffer = device_.buffer.duplicate(PagesetRights::kAll);
+      request.handles.buffer = device_.buffer.duplicate();
     }
     auto response = co_await request.send();
     if (!response.ok()) {

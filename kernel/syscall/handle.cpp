@@ -59,6 +59,10 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
   // Neither check needs the object type: kDuplicate is one of the two rights every type has, at the
   // same bit, and the subset test is independent of what the bits mean. So this call does not need
   // to know what the handle refers to.
+  if (static_cast<uint64_t>(rights) == static_cast<uint64_t>(kSameRights)) {
+    rights = held;
+  }
+
   if (!hasRights(held, CommonRights::kDuplicate) || !hasRights(held, rights)) {
     return SystemCallError::kAccess;
   }
@@ -66,6 +70,42 @@ SystemCallError handleDuplicate(Handle original, HandleRights rights, Handle *du
   auto value = Handle(caller.handles().add(std::move(object), rights));
 
   space.copyIn(duplicate, &value, sizeof(value));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError handleReplace(Handle original, HandleRights rights, Handle *replaced) {
+  if (isReserved(original)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+
+  // Validated first: once replaced, the old value names nothing, and a new one that could not be
+  // reported would be a handle the process can never close.
+  if (!isWritable(space, replaced)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto slot = slotOf(original);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Only the subset test, not kDuplicate: the caller ends with one handle, as it began, so nothing
+  // is duplicated.
+  handle value = 0;
+  switch (caller.handles().replace(slot, rights, value)) {
+  case HandleTable::ReplaceResult::kReplaced:
+    break;
+  case HandleTable::ReplaceResult::kNoHandle:
+    return SystemCallError::kBadFile;
+  case HandleTable::ReplaceResult::kNotSubset:
+    return SystemCallError::kAccess;
+  }
+
+  auto result = Handle(value);
+  space.copyIn(replaced, &result, sizeof(result));
   return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

@@ -10,6 +10,21 @@
 #include <base/system/systemcall.h>
 #include <stdint.h>
 
+// In desktop rather than desktop::base, as the handle types are: the generated kernel handlers in
+// desktop::kernel::syscall would not find names in desktop::base.
+namespace desktop {
+
+// What objectInfo reports about a thread beyond what every object has. The thread's own ID is the
+// object ID; see objectInfo in object.h.
+//
+// The C library keeps its own thread's ID in the thread control block to identify lock owners, and
+// native tracing reads it to say which thread emitted a trace.
+struct ThreadInfo {
+  // The ID of the process the thread belongs to, which never changes.
+  uint64_t processId;
+};
+} // namespace desktop
+
 namespace desktop::base {
 
 // Creates a suspended thread in `process`. It will start in ring three at `entryPoint`, with
@@ -30,14 +45,6 @@ SystemCall SystemCallError threadStart(ThreadHandle thread);
 // Yields by waiting on the calling thread's timer for a one-microsecond relative deadline. Returns
 // once the wait ends and the caller is scheduled again.
 SystemCall SystemCallError threadYield();
-
-// The thread's ID. Unique among existing threads; an exited thread's ID may be reused.
-//
-// Needs no right beyond the handle, as with processGetExitCode.
-//
-// The C library stores this in each thread's control block to identify lock owners. Native tracing
-// also reads it to identify the thread emitting a trace.
-SystemCall SystemCallError threadGetId(ThreadHandle thread, uint64_t *id);
 
 // How soon a thread wants a processor once it is ready, and how fast it runs there. See
 // kernel/scheduling.md and kernel/performance.md.

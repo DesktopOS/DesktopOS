@@ -151,7 +151,8 @@ void terminateOrPanic(const char *what, TrapFrame *frame) {
     char where[kVmarLabelLength + 32];
     currentProcess()->addressSpace().describe(frame->elr, where, sizeof(where));
 
-    DbgPrintf("%s in process %u (%s) at pc %p%s (syndrome %lx)", what, currentProcess()->getId(),
+    DbgPrintf("%s in process %llu (%s) at pc %p%s (syndrome %lx)", what,
+              static_cast<unsigned long long>(currentProcess()->getId()),
               currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->elr), where,
               frame->errorCode);
 
@@ -207,8 +208,8 @@ void pageFaultHandler(TrapFrame *frame) {
         return;
       }
     } catch (const std::exception &e) {
-      DbgPrintf("Page fault in process %u at %p could not be resolved: %s",
-                currentProcess()->getId(), pointer, e.what());
+      DbgPrintf("Page fault in process %llu at %p could not be resolved: %s",
+                static_cast<unsigned long long>(currentProcess()->getId()), pointer, e.what());
     }
   }
 
@@ -224,8 +225,9 @@ void pageFaultHandler(TrapFrame *frame) {
     currentProcess()->addressSpace().describe(address, touched, sizeof(touched));
     currentProcess()->addressSpace().describe(frame->elr, where, sizeof(where));
 
-    DbgPrintf("Page fault in process %u (%s) at %p%s (pc %p%s, %s at level %u, %s)",
-              currentProcess()->getId(), currentProcess()->getImageName().c_str(), pointer, touched,
+    DbgPrintf("Page fault in process %llu (%s) at %p%s (pc %p%s, %s at level %u, %s)",
+              static_cast<unsigned long long>(currentProcess()->getId()),
+              currentProcess()->getImageName().c_str(), pointer, touched,
               reinterpret_cast<void *>(frame->elr), where, status, level,
               fetch ? "fetch" : (write ? "write" : "read"));
 

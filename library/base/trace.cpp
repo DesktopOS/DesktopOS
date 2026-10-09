@@ -9,6 +9,7 @@
 #include <base/log.h>
 #include <base/system/debug.h>
 #include <base/system/handle.h>
+#include <base/system/object.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/system/time.h>
@@ -83,8 +84,10 @@ void initialize() {
   // recurse and read the sentinel again.
   Categories.store(0, std::memory_order_relaxed);
 
-  uint64_t parentId = 0;
-  processGetIds(kCurrentProcess, &ProcessId, &parentId);
+  ObjectInfo self;
+  if (objectInfo(kCurrentProcess, &self) == SystemCallError::kSuccess) {
+    ProcessId = self.id;
+  }
 
   const char *requested = getenv("DESKTOP_TRACE");
   if (!requested) {
@@ -122,7 +125,10 @@ Buffer *buffer() {
 
   // Once per thread rather than per record, since it is a system call and a record costing a trap
   // would measure the trap.
-  threadGetId(kCurrentThread, &made->thread);
+  ObjectInfo self;
+  if (objectInfo(kCurrentThread, &self) == SystemCallError::kSuccess) {
+    made->thread = self.id;
+  }
 
   Current = made;
   return made;

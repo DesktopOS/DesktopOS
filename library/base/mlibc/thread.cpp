@@ -8,6 +8,7 @@
 #include <abi-bits/errno.h>
 #include <base/memory.h>
 #include <base/system/handle.h>
+#include <base/system/object.h>
 #include <base/system/process.h>
 #include <base/system/thread.h>
 #include <base/tls.h>
@@ -164,10 +165,11 @@ int Sysdeps<Clone>::operator()(void *tcb, pid_t *pid_out, void *stack) {
                                             reinterpret_cast<void *>(__mlibc_start_thread), stack,
                                             nullptr, &thread);
 
-  uint64_t identifier = 0;
+  desktop::ObjectInfo described{};
   if (!failed(result)) {
-    result = desktop::base::threadGetId(thread, &identifier);
+    result = desktop::base::objectInfo(thread, &described);
   }
+  auto identifier = described.id;
 
   if (!failed(result)) {
     result = desktop::base::threadStart(thread);
@@ -208,9 +210,9 @@ void Sysdeps<ThreadExit>::operator()() {
 namespace {
 
 pid_t currentThreadId() {
-  uint64_t identifier = 0;
-  auto result = desktop::base::threadGetId(desktop::kCurrentThread, &identifier);
-  return failed(result) ? 0 : static_cast<pid_t>(identifier);
+  desktop::ObjectInfo self;
+  auto result = desktop::base::objectInfo(desktop::kCurrentThread, &self);
+  return failed(result) ? 0 : static_cast<pid_t>(self.id);
 }
 } // namespace
 

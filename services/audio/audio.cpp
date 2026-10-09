@@ -157,7 +157,7 @@ public:
       co_return;
     }
     try {
-      auto pool = base::Pageset::create(kPoolSize);
+      auto pool = base::Pageset::create(kPoolSize, kPagesetRevocable);
       pool.alloc(0, kPoolSize);
       auto shared =
           pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |

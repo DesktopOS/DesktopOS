@@ -89,7 +89,8 @@ public:
     std::vector<uintptr_t> pages(size / kPageSize);
     uint8_t *frames = nullptr;
     try {
-      pool = base::Pageset::createScatter(base::systemHandle(), size, 0, pages.data());
+      pool = base::Pageset::createScatter(base::systemHandle(), size, 0, pages.data(),
+                                          kPagesetRevocable);
       shared =
           pool.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                          PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);

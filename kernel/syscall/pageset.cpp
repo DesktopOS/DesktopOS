@@ -14,9 +14,24 @@
 
 // The kernel side of common-include/base/system/pageset.h.
 namespace desktop::kernel::syscall {
+namespace {
 
-SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
-  if (!size) {
+// The options every creating call takes. kPagesetRevocable is the only one.
+bool validOptions(uint32_t options) { return !(options & ~kPagesetRevocable); }
+
+// Applies the options to a pageset no handle refers to yet and installs the creator's handle, whose
+// rights follow from them.
+PagesetHandle install(Process &caller, const PagesetRef &created, uint32_t options) {
+  if (options & kPagesetRevocable) {
+    created->makeRevocable();
+  }
+
+  return PagesetHandle(caller.handles().add(created, created->creatorRights()));
+}
+} // namespace
+
+SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *pageset) {
+  if (!size || !validOptions(options)) {
     return SystemCallError::kInvalid;
   }
 
@@ -35,14 +50,14 @@ SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset) {
 
   // No unwinding needed if this throws: the local reference is the only one, so dropping it
   // destroys the pageset.
-  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  auto value = install(caller, created, options);
 
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 
 SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, size_t size,
-                                      PagesetHandle *pageset) {
+                                      uint32_t options, PagesetHandle *pageset) {
   auto &caller = *currentProcess();
 
   SystemRights rights;
@@ -57,7 +72,7 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
     return SystemCallError::kAccess;
   }
 
-  if (!size) {
+  if (!size || !validOptions(options)) {
     return SystemCallError::kInvalid;
   }
 
@@ -73,14 +88,15 @@ SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address, si
   }
 
   auto created = Pageset::createPhysical(address, size);
-  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  auto value = install(caller, created, options);
 
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
 
 SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address, size_t size,
-                                          long cacheAttributes, PagesetHandle *pageset) {
+                                          long cacheAttributes, uint32_t options,
+                                          PagesetHandle *pageset) {
   auto &caller = *currentProcess();
 
   SystemRights rights;
@@ -91,7 +107,8 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
   if (!hasRights(rights, SystemRights::kCreatePhysicalPageset)) {
     return SystemCallError::kAccess;
   }
-  if (!size || (cacheAttributes < static_cast<long>(MemoryCache::kStrongUncacheable)) ||
+  if (!size || !validOptions(options) ||
+      (cacheAttributes < static_cast<long>(MemoryCache::kStrongUncacheable)) ||
       (cacheAttributes > static_cast<long>(MemoryCache::kWriteBack))) {
     return SystemCallError::kInvalid;
   }
@@ -106,7 +123,7 @@ SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address
 
   auto created =
       Pageset::createPhysicalView(address, size, static_cast<MemoryCache>(cacheAttributes));
-  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  auto value = install(caller, created, options);
   space.copyIn(pageset, &value, sizeof(value));
   return SystemCallError::kSuccess;
 }
@@ -117,6 +134,7 @@ SystemCallError pagesetRevoke(PagesetHandle pageset) {
   if (!target) {
     return SystemCallError::kBadFile;
   }
+  // Only a revocable pageset's creator was given kRevoke, so the right alone decides.
   if (!hasRights(rights, PagesetRights::kRevoke)) {
     return SystemCallError::kAccess;
   }
@@ -126,7 +144,8 @@ SystemCallError pagesetRevoke(PagesetHandle pageset) {
 }
 
 SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintptr_t addressLimit,
-                                        PagesetHandle *pageset, uintptr_t *address) {
+                                        uint32_t options, PagesetHandle *pageset,
+                                        uintptr_t *address) {
   auto &caller = *currentProcess();
 
   SystemRights rights;
@@ -141,7 +160,7 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
     return SystemCallError::kAccess;
   }
 
-  if (!size) {
+  if (!size || !validOptions(options)) {
     return SystemCallError::kInvalid;
   }
 
@@ -157,7 +176,7 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
   // reaches user mode as an errno through the dispatcher.
   auto created = Pageset::createContiguous(size, limit);
   auto base = created->address();
-  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  auto value = install(caller, created, options);
 
   space.copyIn(pageset, &value, sizeof(value));
   space.copyIn(address, &base, sizeof(base));
@@ -165,7 +184,8 @@ SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size, uintpt
 }
 
 SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t addressLimit,
-                                     PagesetHandle *pageset, uintptr_t *addresses) {
+                                     uint32_t options, PagesetHandle *pageset,
+                                     uintptr_t *addresses) {
   auto &caller = *currentProcess();
 
   SystemRights rights;
@@ -178,7 +198,7 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
     return SystemCallError::kAccess;
   }
 
-  if (!size) {
+  if (!size || !validOptions(options)) {
     return SystemCallError::kInvalid;
   }
 
@@ -197,7 +217,7 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
   auto limit = addressLimit ? static_cast<physaddr_t>(addressLimit) : kNoAddressLimit;
   std::vector<physaddr_t> frames;
   auto created = Pageset::createScatter(size, limit, frames);
-  auto value = PagesetHandle(caller.handles().add(created, PagesetRights::kAll));
+  auto value = install(caller, created, options);
 
   static_assert(sizeof(uintptr_t) == sizeof(physaddr_t));
   space.copyIn(addresses, frames.data(), frames.size() * sizeof(frames.front()));
@@ -205,11 +225,11 @@ SystemCallError pagesetCreateScatter(SystemHandle system, size_t size, uintptr_t
   return SystemCallError::kSuccess;
 }
 
-SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
+SystemCallError pagesetBootArchive(PagesetHandle *pageset) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  if (!isWritable(space, pageset) || !isWritable(space, size)) {
+  if (!isWritable(space, pageset)) {
     return SystemCallError::kAccess;
   }
 
@@ -225,19 +245,17 @@ SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size) {
   constexpr auto kArchiveRights = PagesetRights::kDuplicate | PagesetRights::kTransfer |
                                   PagesetRights::kRead | PagesetRights::kExecute;
 
-  auto extent = static_cast<size_t>(BootArchivePageset->getSize());
   auto value = PagesetHandle(caller.handles().add(BootArchivePageset, kArchiveRights));
 
   space.copyIn(pageset, &value, sizeof(value));
-  space.copyIn(size, &extent, sizeof(extent));
   return SystemCallError::kSuccess;
 }
 
-SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size) {
+SystemCallError pagesetDeviceTable(PagesetHandle *pageset) {
   auto &caller = *currentProcess();
   auto &space = caller.addressSpace();
 
-  if (!isWritable(space, pageset) || !isWritable(space, size)) {
+  if (!isWritable(space, pageset)) {
     return SystemCallError::kAccess;
   }
 
@@ -252,11 +270,9 @@ SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size) {
   constexpr auto kTableRights =
       PagesetRights::kDuplicate | PagesetRights::kTransfer | PagesetRights::kRead;
 
-  auto extent = static_cast<size_t>(DeviceTablePageset->getSize());
   auto value = PagesetHandle(caller.handles().add(DeviceTablePageset, kTableRights));
 
   space.copyIn(pageset, &value, sizeof(value));
-  space.copyIn(size, &extent, sizeof(extent));
   return SystemCallError::kSuccess;
 }
 

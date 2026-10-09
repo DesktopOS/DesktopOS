@@ -250,10 +250,8 @@ interface Window {
   # Memory to draw into: `width` by `height` pixels in little-endian 0xXXRRGGBB, as the display
   # takes them, mapped writable by its holder.
   #
-  # The compositor creates it rather than the client. A handle received over a channel carries its
-  # kind and rights but not its size, and there is no call to query it, so a client-created buffer's
-  # size would have to be trusted. This also lets the compositor allocate memory it could later scan
-  # out from directly.
+  # The compositor creates it rather than the client, so it can allocate memory it could later scan
+  # out from directly, and so a client cannot hand it memory that would fault while it composes.
   #
   # The stride is returned rather than derived from the width, as with Display.mode, since an
   # allocator may align rows. `buffer` identifies it in later calls.

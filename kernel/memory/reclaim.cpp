@@ -235,9 +235,9 @@ bool endOverLimitProcess() {
   }
 
   auto &space = process->addressSpace();
-  DbgPrintf("Over its limit: ending process %u (%s), which holds %llu page(s) of its own against a "
-            "limit of %llu",
-            process->getId(), process->getImageName().c_str(),
+  DbgPrintf("Over its limit: ending process %llu (%s), which holds %llu page(s) of its own "
+            "against a limit of %llu",
+            static_cast<unsigned long long>(process->getId()), process->getImageName().c_str(),
             static_cast<unsigned long long>(space.privatePages() + space.compressedPages()),
             static_cast<unsigned long long>(space.pageLimit()));
 
@@ -267,8 +267,9 @@ bool killLargestProcess() {
   }
 
   auto held = victim->addressSpace().privatePages();
-  DbgPrintf("Out of memory: ending process %u (%s), which holds %llu page(s) of its own",
-            victim->getId(), victim->getImageName().c_str(), static_cast<unsigned long long>(held));
+  DbgPrintf("Out of memory: ending process %llu (%s), which holds %llu page(s) of its own",
+            static_cast<unsigned long long>(victim->getId()), victim->getImageName().c_str(),
+            static_cast<unsigned long long>(held));
 
   victim->exit(-1);
 

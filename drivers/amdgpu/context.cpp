@@ -122,8 +122,8 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
     // Scatter pages are resident at fixed addresses for their lifetime, and come zeroed.
     try {
       std::vector<uintptr_t> addresses(size / PageTables::kPageSize);
-      buffer.pages_ =
-          base::PagesetRef::createScatter(base::systemHandle(), size, 0, addresses.data());
+      buffer.pages_ = base::PagesetRef::createScatter(base::systemHandle(), size, 0,
+                                                      addresses.data(), kPagesetRevocable);
       buffer.frames_.assign(addresses.begin(), addresses.end());
       buffer.mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
       buffer.cpu_ = reinterpret_cast<volatile uint8_t *>(

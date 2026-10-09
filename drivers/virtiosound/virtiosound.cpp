@@ -541,7 +541,8 @@ public:
     base::Pageset payload, shared;
     uintptr_t address = 0;
     try {
-      payload = base::Pageset::createContiguous(base::systemHandle(), kPayloadSize, 0, address);
+      payload = base::Pageset::createContiguous(base::systemHandle(), kPayloadSize, 0, address,
+                                                kPagesetRevocable);
       shared =
           payload.duplicate(PagesetRights::kDuplicate | PagesetRights::kTransfer |
                             PagesetRights::kObserve | PagesetRights::kRead | PagesetRights::kWrite);

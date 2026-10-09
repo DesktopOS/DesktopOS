@@ -739,7 +739,7 @@ public:
     }
     base::Pageset shared;
     try {
-      device_.payload = base::Pageset::create(kPayloadSize);
+      device_.payload = base::Pageset::create(kPayloadSize, kPagesetRevocable);
       device_.payload.alloc(0, kPayloadSize);
       device_.payloadMapping = base::Vmar::reserve(kCurrentAddressSpace, kPayloadSize);
       device_.samples = reinterpret_cast<const uint8_t *>(

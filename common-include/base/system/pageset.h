@@ -8,19 +8,84 @@
 #pragma once
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
+#include <desktop/types.h>
 #include <stddef.h>
 #include <stdint.h>
+
+// In desktop rather than desktop::base, as the handle types are: the generated kernel handlers in
+// desktop::kernel::syscall would not find names in desktop::base.
+namespace desktop {
+
+// A creation option, and a flag PagesetInfo reports: the pageset can be revoked (pagesetRevoke).
+//
+// Only a pageset created with this option ever has a handle carrying kRevoke; without it the
+// creator's handle has every other right. So a pageset reported without this flag can never be
+// revoked by anyone, which is what a process mapping memory another process sent it needs to know:
+// revoking removes the mapping, and the next access faults.
+inline constexpr uint32_t kPagesetRevocable = 1u << 0;
+
+// Flags PagesetInfo reports besides kPagesetRevocable.
+
+// pagesetResize can grow it: an anonymous or pager-backed pageset, not a fixed one.
+inline constexpr uint32_t kPagesetResizable = 1u << 1;
+
+// pagesetRevoke has been called on it, so every access faults.
+inline constexpr uint32_t kPagesetRevoked = 1u << 2;
+
+// Offered to the kernel with pagesetSetVolatile, so its pages may be dropped and read as zeroes.
+inline constexpr uint32_t kPagesetVolatile = 1u << 3;
+
+// Mappings must use the cache mode PagesetInfo::cache names (pagesetCreatePhysicalView).
+inline constexpr uint32_t kPagesetCacheFixed = 1u << 4;
+
+// Where a pageset's pages come from when one is first touched.
+enum class PagesetSource : uint32_t {
+  // The kernel produces zeroed pages, as pagesetCreate's are, and may compress them under memory
+  // pressure. Pages of pagesetCreateScatter are produced at creation but are kept the same way.
+  kAnonymous,
+
+  // A fixed physical range, every page present from creation and never moved or reclaimed:
+  // pagesetCreatePhysical, pagesetCreatePhysicalView, pagesetCreateContiguous, the boot archive
+  // and the device table.
+  kPhysical,
+
+  // A user-mode pager (pagerCreatePageset), which may answer late or fail a page, so an access can
+  // wait on another process or fault. This is what files are.
+  kPager
+};
+
+// What objectInfo reports about a pageset beyond what every object has.
+//
+// Leaves out where the memory is: a physical address is only for a holder of the system right that
+// created it, which received the address then.
+struct PagesetInfo {
+  // In bytes, a whole number of pages. A resizable pageset may grow after this is read; it never
+  // shrinks.
+  uint64_t size;
+
+  PagesetSource source;
+
+  // kPagesetRevocable, kPagesetResizable, kPagesetRevoked, kPagesetVolatile and kPagesetCacheFixed.
+  uint32_t flags;
+
+  // The only cache mode a mapping may use, with kPagesetCacheFixed; kWriteBack otherwise, though
+  // other modes may then be requested too.
+  MemoryCache cache;
+  uint32_t reserved;
+};
+} // namespace desktop
 
 namespace desktop::base {
 
 // Creates a pageset, a container of memory pages that can be shared and mapped.
 //
-// The size may be rounded up. On return, `pageset` holds a handle to it. A pageset has no address
-// until vmarMap maps it.
+// The size may be rounded up. On return, `pageset` holds a handle to it with every right, less
+// kRevoke unless `options` has kPagesetRevocable, its only option; anything else is kInvalid. A
+// pageset has no address until vmarMap maps it.
 //
 // A new pageset is empty: pages are allocated by pagesetAlloc and produced on first touch through a
 // mapping, so an oversized pageset only costs its description.
-SystemCall SystemCallError pagesetCreate(size_t size, PagesetHandle *pageset);
+SystemCall SystemCallError pagesetCreate(size_t size, uint32_t options, PagesetHandle *pageset);
 
 // Allocates pages within a pageset.
 //
@@ -60,29 +125,33 @@ SystemCall SystemCallError pagesetSetVolatile(PagesetHandle pageset, long isVola
 // Requires kCreatePhysicalPageset; invalid handles return kBadFile, missing rights kAccess. A range
 // containing memory the kernel's allocator manages also returns kAccess: the right covers device
 // memory, memory firmware keeps, and pages reserved at boot, not RAM the kernel hands out.
+// `options` is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreatePhysical(SystemHandle system, uintptr_t address,
-                                                 size_t size, PagesetHandle *pageset);
+                                                 size_t size, uint32_t options,
+                                                 PagesetHandle *pageset);
 
 // Wraps a physical range whose mappings must use exactly `cacheAttributes`. This is the bounded
 // view a driver lends for a device aperture: callers cannot create an alias with another cache
 // mode. Requires kCreatePhysicalPageset, and refuses allocatable memory as pagesetCreatePhysical
-// does.
+// does. `options` is as for pagesetCreate; a view lent to another process is usually revocable, so
+// the range can be reassigned.
 SystemCall SystemCallError pagesetCreatePhysicalView(SystemHandle system, uintptr_t address,
                                                      size_t size, long cacheAttributes,
-                                                     PagesetHandle *pageset);
+                                                     uint32_t options, PagesetHandle *pageset);
 
 // Permanently removes a pageset from every address space. Existing and future accesses fail, even
-// through duplicated handles. Requires kRevoke on the pageset.
+// through duplicated handles. Requires kRevoke on the pageset, which only a pageset created with
+// kPagesetRevocable has.
 SystemCall SystemCallError pagesetRevoke(PagesetHandle pageset);
 
 // Allocates a resident, physically contiguous pageset and returns its base address.
 // Size rounds to an allocator block aligned to its extent; oversized requests return
 // kOutOfBounds. addressLimit restricts physical addresses, with zero meaning unbounded.
 // Requires kCreateContiguousPageset on system. Invalid/wrong-kind handles return kBadFile;
-// missing rights return kAccess.
+// missing rights return kAccess. `options` is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t size,
-                                                   uintptr_t addressLimit, PagesetHandle *pageset,
-                                                   uintptr_t *address);
+                                                   uintptr_t addressLimit, uint32_t options,
+                                                   PagesetHandle *pageset, uintptr_t *address);
 
 // Creates a pageset over individually allocated physical pages, and reports where each page is.
 //
@@ -92,25 +161,26 @@ SystemCall SystemCallError pagesetCreateContiguous(SystemHandle system, size_t s
 // address, so adjacent frames can be combined into scatter/gather runs by a device driver.
 //
 // `addressLimit` has the same meaning it does for pagesetCreateContiguous. This call reveals the
-// physical location of memory and therefore requires kCreateScatterPageset on `system`.
+// physical location of memory and therefore requires kCreateScatterPageset on `system`. `options`
+// is as for pagesetCreate.
 SystemCall SystemCallError pagesetCreateScatter(SystemHandle system, size_t size,
-                                                uintptr_t addressLimit, PagesetHandle *pageset,
-                                                uintptr_t *addresses);
+                                                uintptr_t addressLimit, uint32_t options,
+                                                PagesetHandle *pageset, uintptr_t *addresses);
 
 // Returns the archive the system booted from, which contains the first program's image.
 //
-// On return, `pageset` holds a handle to a pageset over it and `size` its size, rounded up to whole
-// pages. tools/mkbootarchive.py writes the format and <desktop/boot_archive.h> reads it.
+// On return, `pageset` holds a handle to a pageset over it. objectInfo gives its size, rounded up
+// to whole pages. tools/mkbootarchive.py writes the format and <desktop/boot_archive.h> reads it.
 //
 // It is the memory the kernel read at boot, not a copy, so every caller gets a handle to the same
 // pageset. The handle therefore lacks kWrite and kAlloc: a writable mapping would change what every
 // other reader sees, and every page already exists.
-SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset, size_t *size);
+SystemCall SystemCallError pagesetBootArchive(PagesetHandle *pageset);
 
-// Returns the boot device table described by <desktop/device_table.h>.
-// `size` is page-rounded; the blob header gives its actual length. The shared handle
-// has neither kWrite nor kAlloc. kNotFound means the machine supplied no table.
-SystemCall SystemCallError pagesetDeviceTable(PagesetHandle *pageset, size_t *size);
+// Returns the boot device table described by <desktop/device_table.h>. The pageset's size, from
+// objectInfo, is page-rounded; the blob header gives its actual length. The shared handle has
+// neither kWrite nor kAlloc. kNotFound means the machine supplied no table.
+SystemCall SystemCallError pagesetDeviceTable(PagesetHandle *pageset);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

@@ -146,10 +146,8 @@ struct Archive {
 Archive mapArchive() {
   Archive archive;
 
-  size_t extent = 0;
-  desktop::PagesetHandle pages;
-  desktop::base::check(desktop::base::pagesetBootArchive(&pages, &extent));
-  archive.pageset = desktop::base::Pageset(desktop::base::PagesetRef(pages, extent));
+  archive.pageset = desktop::base::Pageset::bootArchive();
+  auto extent = archive.pageset.size();
 
   archive.vmar = desktop::base::Vmar::reserve(desktop::kCurrentAddressSpace, extent);
   archive.base = reinterpret_cast<const void *>(

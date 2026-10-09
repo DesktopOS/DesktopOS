@@ -21,7 +21,6 @@
 
 namespace desktop::kernel {
 constexpr ptrdiff_t kMaxPriority = 8;
-extern std::atomic<unsigned> NextId;
 // Threads waiting for a processor, one queue per priority, oldest first.
 using ThreadQueue = boost::intrusive::list<Thread, boost::intrusive::base_hook<ThreadQueueHook>>;
 extern ThreadQueue *RunQueue[kMaxPriority + 1];
