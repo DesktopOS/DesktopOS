@@ -48,11 +48,9 @@ struct PortPacket {
     // A binding reporting that its object is ready. The key is the binding's.
     kSignal = 1,
 
-    kChannel = 2,
-
     // A request from a pager-backed pageset. The key identifies the pageset as the pager chose when
     // creating it, and the payload identifies the range.
-    kPager = 3,
+    kPager = 2,
   } type;
 
   // A SystemCallError. Success when the source became ready, or kCanceled for the last packet of a

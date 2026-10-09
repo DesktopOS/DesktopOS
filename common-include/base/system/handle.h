@@ -190,7 +190,6 @@ enum class ObjectType : uint32_t {
   kPageset,
   kPort,
   kProcess,
-  kSemaphore,
   kThread,
   kTimer,
   kVmar,
@@ -330,10 +329,13 @@ enum class PagerRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
+  // A pager raises no signals, so this only lets objectSignals read zero; it is here because every
+  // kind has the common rights.
+  kObserve = static_cast<uint64_t>(CommonRights::kObserve),
   kCreatePageset = 1ull << 3,
   kManagePageset = 1ull << 4,
 
-  kAll = kDuplicate | kTransfer | kCreatePageset | kManagePageset
+  kAll = kDuplicate | kTransfer | kObserve | kCreatePageset | kManagePageset
 };
 
 template <> inline constexpr bool kIsRights<PagerRights> = true;

@@ -3865,7 +3865,7 @@ static int usePort() {
   // cannot forge a packet a waiter would trust. kInvalid (EINVAL, 22).
   desktop::PortPacket forged{};
   forged.key = 4;
-  forged.type = desktop::PortPacket::Type::kChannel;
+  forged.type = desktop::PortPacket::Type::kSignal;
   debugf("Sending a packet the kernel reserves: %ld.\n",
          static_cast<long>(desktop::base::portSend(port, &forged)));
 

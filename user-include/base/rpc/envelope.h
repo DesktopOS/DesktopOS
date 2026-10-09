@@ -32,11 +32,11 @@ enum class MessageKind : uint8_t {
   kReply = 1,
 
   // Expects no reply. The transaction is zero, since there is nothing to correlate.
+  //
+  // A service with something to report answers a call the client left waiting, as the
+  // compositor's calls that wait for a change of generation do, so every message is a call, a
+  // one-way call, or a reply.
   kOneWay = 2,
-
-  // Sent unprompted by the holder of the far end, so a service can report events rather than only
-  // answer requests. No transaction.
-  kEvent = 3
 };
 
 enum class MessageFlags : uint8_t {
@@ -64,7 +64,7 @@ struct MessageHeader {
   // rather than a version field readers must know to check. 'D', 'R', 'P' and the revision.
   uint32_t magic;
 
-  // Matches a reply to its call. Zero for kOneWay and kEvent, never zero for a call.
+  // Matches a reply to its call. Zero for kOneWay, never zero for a call.
   uint32_t txid;
 
   // Cap'n Proto's type ID for the interface. Not used for routing (the channel identifies the
@@ -170,7 +170,6 @@ inline HeaderError readHeader(const void *buffer, size_t size, uint64_t interfac
     break;
 
   case MessageKind::kOneWay:
-  case MessageKind::kEvent:
     if (header.txid != 0) {
       return HeaderError::kTransaction;
     }

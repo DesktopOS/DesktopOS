@@ -158,7 +158,7 @@ private:
   // refusal.
   static void failed(void *client, const MessageHeader &header, SystemCallError status);
 
-  // Never zero, which kOneWay and kEvent use.
+  // Never zero, which kOneWay uses.
   uint32_t nextTxid();
 
   Pending *find(uint32_t txid);

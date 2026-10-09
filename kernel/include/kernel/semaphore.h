@@ -17,9 +17,9 @@ typedef boost::intrusive_ptr<Semaphore> SemaphoreRef;
 
 class Semaphore : public Object {
 public:
-  // No handle names one of these, so this is never what a receiver is told. It is here because the
-  // kind is asked of every object rather than of the ones that happen to have reached user space.
-  ObjectType type() const override { return ObjectType::kSemaphore; }
+  // No handle names one of these, so it has no type a receiver could be told, like the kernel's
+  // other internal objects.
+  ObjectType type() const override { return ObjectType::kNone; }
 
   static SemaphoreRef create(int initialCount, int maxCount);
 
