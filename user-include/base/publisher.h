@@ -27,7 +27,7 @@ public:
   ReadinessPublisher &operator=(const ReadinessPublisher &) = delete;
 
   ~ReadinessPublisher() {
-    // Closing the kept ends is what sets kEventPeerClosed on the watchers' ends.
+    // Closing the kept ends is what sets kSignalPeerClosed on the watchers' ends.
     for (auto end : ends_) {
       (void)handleClose(end);
     }

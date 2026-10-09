@@ -11,7 +11,7 @@
 
 namespace desktop::kernel {
 
-Timer::Timer() : Object(Kind::kBroadcast), maxExpiration_(0), minExpiration_(0) {}
+Timer::Timer() : Object(Wait::kSignalled, kSignalReady), maxExpiration_(0), minExpiration_(0) {}
 
 Timer::~Timer() {}
 

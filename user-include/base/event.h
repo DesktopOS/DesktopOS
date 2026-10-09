@@ -18,9 +18,9 @@ class EventRef;
 // An owned event end.
 using Event = Owned<EventRef>;
 
-// One end of an event pair: 32 signal bits, watched through a port with a mask, that the peer end's
-// holder sets to say shared state changed. See <base/system/event.h> for the contract, including
-// the order that prevents lost wakeups.
+// One end of an event pair: the user signal bits, watched through a port with a mask, that the peer
+// end's holder sets to say shared state changed. See <base/system/event.h> for the contract,
+// including the order that prevents lost wakeups. signals() reads them, with kSignalPeerClosed.
 class EventRef : public ObjectRef<EventTag, EventRef> {
 public:
   using ObjectRef::ObjectRef;
@@ -38,13 +38,6 @@ public:
 
     check(error);
     return true;
-  }
-
-  // This end's bits.
-  uint32_t read() const {
-    uint32_t bits = 0;
-    check(eventRead(handle_, &bits));
-    return bits;
   }
 
   // Both ends of a new pair, each with every right.

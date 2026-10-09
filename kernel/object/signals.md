@@ -1,0 +1,107 @@
+# Object signals
+
+Every kernel object's readiness is a 32-bit word of signal bits. Programs watch
+it through a port with `objectWaitAsync`, naming the bits they care about and how
+the binding reports; `objectSignals` reads it directly. The bits, options and
+packet layout are the system call contract in
+[object.h](../../common-include/base/system/object.h) and
+[port.h](../../common-include/base/system/port.h). This page covers which objects
+raise what, and how the kernel keeps signals, kernel thread waits and bindings in
+agreement. The implementation is [object.h](../include/kernel/object.h),
+[object.cpp](object.cpp) and [observer.cpp](observer.cpp).
+
+## What each object raises
+
+| Object | Signals | Packet count | Kernel thread wait |
+|---|---|---|---|
+| Channel end | `kSignalReady` while messages are queued at it; `kSignalPeerClosed` once the far end is destroyed | messages queued | none |
+| Port | `kSignalReady` while packets are unclaimed | unclaimed packets | counting |
+| Interrupt | `kSignalReady` while arrivals are unacknowledged | arrivals | counting |
+| Process, thread | `kSignalReady` once ended | 0 | signalled |
+| Timer | `kSignalReady` once its deadline passes, until `timerSet` arms it again | 0 | signalled |
+| Event end | the user bits (`kSignalUser`); `kSignalPeerClosed` | 0 | none |
+| Pressure | one of `kSignalPressureNormal`, `Warning`, `Critical`: the current level | 0 | none |
+| Semaphore, pager request, seeded event | `kSignalReady` | — | counting or signalled; no handle names them |
+| Address space, VMAR, pageset, pager, system | none, so `objectWaitAsync` refuses them | — | none |
+
+The set an object can raise is fixed at construction (`Object::supportedSignals`).
+`objectWaitAsync` refuses a mask with none of them, and ignores other bits, so one
+mask such as the executor's `kAwaitSignals` serves every type.
+
+## Kernel thread waits
+
+`Object::wait` and `waitMultiple` are for kernel threads only; programs wait
+through ports. Each object has a fixed `Wait` discipline:
+
+- **Counting** (ports, interrupts, semaphores): a count of arrivals, each taken by
+  one waiter, oldest first. A waiter takes its count when it registers, so a
+  negative count is the number of blocked waiters. `kSignalReady` is derived:
+  set exactly when the count left after waiters take their share is positive
+  (`syncReadyLocked`). A watcher therefore never hears of an arrival a blocked
+  thread already took, which is what lets `Port::claimPackets` and port bindings
+  share a port.
+- **Signalled** (processes, threads, timers): `kSignalReady` is the flag. Every
+  waiter wakes and later waits do not block, until `unsignal` clears it.
+- **None** (channels, events, pressure): no thread waits. Their signals change
+  only through `changeSignals`, which refuses the `kSignalReady` of the other two
+  disciplines so a count or flag and its signal cannot disagree.
+
+## Bindings
+
+A binding is an `Observer` on its object's list, holding the one packet it can
+have queued. `claim()` is the flag that makes a second report while a packet is
+queued a no-op, so a binding never has more than one packet in flight however
+often its object changes.
+
+Every change to an object's signals ends in `notifyLocked(before)`, under the
+object's lock, which offers each binding what it is owed:
+
+- **Level** (no options): the binding's bits that are set. When its packet is
+  delivered, `Observer::rearm` offers it again if any still is. This is what
+  makes a reader that drains only part of a queue hear about the rest, and why a
+  level binding on a bit nothing clears repeats until cancelled.
+- **Edge** (`kWaitEdge`): the binding's bits that rose, `signals & ~before`.
+  Nothing at binding time and nothing on rearm. A rise while the packet is still
+  queued adds nothing, since the reader has not looked yet; a rise after it is
+  taken reports again. No state is shared between watchers, so one reader's
+  reading cannot hide a change from another.
+- **One-shot** (`kWaitOnce`, with either): the binding leaves the object's list
+  with its first packet and is never offered again. It stays on its handle until
+  cancelled or the handle closes, which then sends the usual `kCanceled` packet
+  unless `objectWaitCancel` removed it.
+
+A packet records the bits that fired it, every bit the object had, and the count
+(`Object::recordLocked`), all taken under the object's lock when the binding is
+claimed. They can be stale by the time the packet is read.
+
+Delivery never happens under an object's lock. Changes collect fired bindings in
+a `Notifications` list and flush it after releasing the lock, because delivering
+signals a port, and ports can be watched by bindings of their own.
+
+## Channels
+
+A channel's signals change under its core lock, with the queue they describe, and
+the end's object lock nests inside it: `send` raises the far end's
+`kSignalReady`, `receive` clears its own when the queue empties, `returnMessage`
+raises it again, and `~Channel` raises the far end's `kSignalPeerClosed`. An end
+being destroyed is reached only through the raw pointer in `ChannelSide`, which
+the core lock keeps valid; see [channel.h](../include/kernel/channel.h).
+
+A read takes the head message under the core lock and claims nothing, so an empty
+read cannot take a report from a racing write.
+
+### Proposal: writable
+
+Not implemented yet. A channel end would also raise `kSignalWritable` while the
+far end is open and its queue has room for a message of the largest size
+(`kMaxMessageSize` bytes, any handle count) under both the message and byte
+limits. The margin is what makes the signal useful: a writer refused with
+`kNotReady` waits for it, and once woken a write of any size fits unless another
+writer took the room. A small write can still succeed while it is clear.
+
+## Memory pressure
+
+The pressure object's signals are the level. `Pressure::moved` reads the level
+under the object's lock before setting its bit, so two changes reported at once
+cannot leave the older level set. A watcher of every change binds all three
+level bits with `kWaitEdge`; see [memory.md](../memory/memory.md).

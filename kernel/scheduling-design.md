@@ -140,7 +140,7 @@ Two problems have to be settled before writing the ABI:
 **Channels** are the hard case, and the largest piece of work in this design.
 [`channelWrite`/`channelRead`](../common-include/base/system/channel.h) have no
 metadata slot, and a channel signals readiness only through `objectWaitAsync`, which
-produces one `kSignal` packet with a count hint. There is no per-message packet at
+produces one `kSignal` packet naming the signals that fired and a count hint. There is no per-message packet at
 all. Since Cap'n Proto over channels is the primary RPC transport, carried by
 [`libbase-cpp`](../library/README.md), propagating context through real RPC means
 either adding a per-message context slot to both calls, or accepting a

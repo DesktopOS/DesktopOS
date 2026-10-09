@@ -101,7 +101,7 @@ void chachaBlock(const uint8_t *key, uint32_t counter, const uint8_t *nonce, uin
 // Signalled once, when the credited bits reach kSeededBits. No handle refers to it.
 class SeededEvent : public Object {
 public:
-  SeededEvent() : Object(Kind::kBroadcast) {}
+  SeededEvent() : Object(Wait::kSignalled, kSignalReady) {}
   ObjectType type() const override { return ObjectType::kNone; }
   void set() { signal(); }
 };

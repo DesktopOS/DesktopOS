@@ -62,11 +62,19 @@ public:
     return result;
   }
 
-  // Requests a packet on `port` with `key` when this becomes ready. The packet's status says
-  // whether it became ready or was cancelled; see <base/system/object.h> for what ready means per
-  // object type.
-  void waitAsync(PortHandle port, uintptr_t key, long options = 0) const {
-    check(objectWaitAsync(handle_, port, key, options));
+  // Requests packets on `port` with `key` for `signals`, as `options` says. The packet's status
+  // says whether a signal fired or the binding was cancelled; see <base/system/object.h> for what
+  // each signal means and how the options change when a binding reports.
+  void waitAsync(PortHandle port, uintptr_t key, uint32_t signals = kSignalReady,
+                 uint32_t options = 0) const {
+    check(objectWaitAsync(handle_, port, key, signals, options));
+  }
+
+  // The object's signals now.
+  uint32_t signals() const {
+    uint32_t value = 0;
+    check(objectSignals(handle_, &value));
+    return value;
   }
 
   // Cancels the binding. True if removed before producing anything; false if a packet is already on

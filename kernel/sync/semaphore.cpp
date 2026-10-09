@@ -10,7 +10,7 @@
 namespace desktop::kernel {
 
 Semaphore::Semaphore(int initialCount, int maxCount)
-    : Object(Kind::kCounting, initialCount), maxCount_(maxCount) {}
+    : Object(Wait::kCounting, kSignalReady, 0, initialCount), maxCount_(maxCount) {}
 
 SemaphoreRef Semaphore::create(int initialCount, int maxCount) {
   if ((initialCount < 0) || (maxCount <= 0) || (initialCount > maxCount)) {

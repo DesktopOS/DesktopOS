@@ -11,14 +11,16 @@ the loop flag; it does not wake a thread blocked in `portWait`.
 
 ## Waiting on objects
 
-`Awaitable` binds an object to the executor's port for one wait, with
-`objectWaitAsync`, and cancels the binding when the await ends. `Watch` binds once
-and keeps the binding until it is destroyed, so a loop that waits on the same
-object again and again makes no binding calls per wait. The RPC client's reader
-and the server's loop each hold one on their channel. Both resume with the
-packet's status and keep its count. See
-[object.h](../common-include/base/system/object.h) for what each kind of source
-reports.
+`Awaitable` binds an object to the executor's port for one wait, with a one-shot
+`objectWaitAsync` binding (`kWaitOnce`), and cancels it when the await ends.
+`Watch` binds once and keeps the binding until it is destroyed, so a loop that
+waits on the same object again and again makes no binding calls per wait. The RPC
+client's reader and the server's loop each hold one on their channel. Both watch
+`kAwaitSignals` (`kSignalReady | kSignalPeerClosed`) unless given a mask, and
+resume with the packet's status; `trigger()`, `observed()` and `count()` return
+what it reported. See [object.h](../common-include/base/system/object.h) for the
+signals and options, and [signals.md](../kernel/object/signals.md) for what each
+object raises.
 
 A binding's key is an `Operation` allocated apart from the waiting coroutine's
 frame, since a packet naming it can arrive after the frame is gone. A packet that
@@ -35,11 +37,13 @@ packet. An `Awaitable` returns it; a `Watch` returns it from that await and ever
 later one, without suspending. RPC readers rely on this: destroying a client or
 server closes its channel, which wakes its reader to find its owner gone.
 
-A counting source such as a channel reports while its count is nonzero, and the
-kernel offers the binding again as it delivers a packet, before the reader has
-read anything. A reader that drains the channel after one packet therefore usually
-finds it empty after the next. Treat a wake as a reason to read until empty, not as
-a message.
+A `Watch` with no options is level-triggered: it reports while a watched signal
+is set, and the kernel offers the binding again as it delivers a packet, before
+the reader has read anything. A reader that drains the channel after one packet
+therefore usually finds it empty after the next. Treat a wake as a reason to read
+until empty, not as a message. A level `Watch` on a signal nothing clears, such as
+`kSignalPeerClosed`, reports after every await, so a reader stops awaiting once it
+sees one, as the RPC loops do when a read reports the peer gone.
 
 ## Shutdown
 

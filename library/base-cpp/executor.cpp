@@ -87,6 +87,8 @@ void Executor::run(void (*stray)(const PortPacket &)) {
       }
 
       operation->status = static_cast<SystemCallError>(packet.status);
+      operation->trigger = packet.signal.trigger;
+      operation->observed = packet.signal.observed;
       operation->count = packet.signal.count;
 
       // Cleared as it is resumed, so a later packet for a binding that persists (a Watch, or a
@@ -125,8 +127,8 @@ bool Awaitable::await_suspend(std::coroutine_handle<> handle) noexcept {
 
   operation_->handle = handle;
 
-  auto error =
-      objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_), options_);
+  auto error = objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_),
+                               signals_, kWaitOnce);
   if (error != SystemCallError::kSuccess) {
     delete operation_;
     operation_ = nullptr;
@@ -160,15 +162,14 @@ static void release(Handle object, PortHandle port, Operation *operation) {
 }
 
 Awaitable::~Awaitable() {
-  // Cancelled explicitly rather than left to report once, because a counting source is level
-  // triggered: it can report again between the packet that woke this coroutine and this point,
-  // naming an operation the frame is about to release.
+  // A one-shot binding that reported is already off its source, but still on its handle until
+  // cancelled, and one that never reported (a coroutine destroyed while suspended) is still live.
   if (operation_) {
     release(object_, executor_.port(), operation_);
   }
 }
 
-Watch::Watch(Executor &executor, Handle object, long options)
+Watch::Watch(Executor &executor, Handle object, uint32_t signals, uint32_t options)
     : executor_(executor), object_(object) {
   operation_ = new (std::nothrow) Operation();
   if (!operation_) {
@@ -176,8 +177,8 @@ Watch::Watch(Executor &executor, Handle object, long options)
     return;
   }
 
-  auto error =
-      objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_), options);
+  auto error = objectWaitAsync(object_, executor_.port(), reinterpret_cast<uintptr_t>(operation_),
+                               signals, options);
   if (error != SystemCallError::kSuccess) {
     delete operation_;
     operation_ = nullptr;

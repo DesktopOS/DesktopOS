@@ -29,8 +29,8 @@ SystemCallError lookupEnd(EventHandle event, EventRights required, EventRef &end
   return hasRights(rights, required) ? SystemCallError::kSuccess : SystemCallError::kAccess;
 }
 
-// Programs change only the bits whose meaning they agree on; the kernel owns kEventPeerClosed.
-bool userBitsOnly(uint32_t clear, uint32_t set) { return !((clear | set) & ~kEventUserSignals); }
+// Programs change only the bits whose meaning they agree on; the kernel owns kSignalPeerClosed.
+bool userBitsOnly(uint32_t clear, uint32_t set) { return !((clear | set) & ~kSignalUser); }
 } // namespace
 
 SystemCallError eventCreate(EventHandle *end0, EventHandle *end1) {
@@ -93,22 +93,5 @@ SystemCallError eventSignalPeer(EventHandle event, uint32_t clear, uint32_t set)
   }
 
   return end->changePeer(clear, set) ? SystemCallError::kSuccess : SystemCallError::kNotFound;
-}
-
-SystemCallError eventRead(EventHandle event, uint32_t *bits) {
-  auto &space = currentProcess()->addressSpace();
-  if (!isWritable(space, bits)) {
-    return SystemCallError::kAccess;
-  }
-
-  EventRef end;
-  if (auto error = lookupEnd(event, EventRights::kObserve, end);
-      error != SystemCallError::kSuccess) {
-    return error;
-  }
-
-  auto value = end->read();
-  space.copyIn(bits, &value, sizeof(value));
-  return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

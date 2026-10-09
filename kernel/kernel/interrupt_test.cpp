@@ -66,7 +66,7 @@ void raise(unsigned line) {
 // unchanged count produces another packet and the executor never goes idle.
 void testAsyncAcknowledge(const InterruptRef &interrupt) {
   auto port = Port::create();
-  ObserverRef observer(new Observer(interrupt, port, 1));
+  ObserverRef observer(new Observer(interrupt, port, 1, kSignalReady));
   interrupt->observe(*observer);
 
   raise(kSpareLine);

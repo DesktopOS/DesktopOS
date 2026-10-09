@@ -24,8 +24,8 @@ enum SystemCallTimerType {
 
 namespace desktop::base {
 
-// Creates a timer, a waitable object signalled when its deadline passes. The handle has every timer
-// right; handleDuplicate makes weaker ones.
+// Creates a timer, a waitable object that raises kSignalReady when its deadline passes. The handle
+// has every timer right; handleDuplicate makes weaker ones.
 //
 // Timers provide sleeping, deadlines on waits, and periodic notification on a port; no call just
 // waits for time to pass.
@@ -37,8 +37,10 @@ SystemCall SystemCallError timerCreate(TimerHandle *timer);
 // `slack` is how late the timer may fire; zero asks for none. Slack lets several timers expire in
 // one interrupt, so callers that do not need precise wakeups should allow some.
 //
-// Arming replaces any previous setting and unsignals the timer even if it had fired, so a binding
-// made before arming hears about this deadline, not the previous one. Arm after binding.
+// Arming replaces any previous setting and clears kSignalReady even if it had fired, so a binding
+// made before arming hears about this deadline, not the previous one. Arm after binding. A
+// kWaitEdge binding hears about every deadline it was bound for; a kWaitOnce binding only the
+// first.
 SystemCall SystemCallError timerSet(TimerHandle timer, long type, uint64_t deadline,
                                     uint64_t slack);
 

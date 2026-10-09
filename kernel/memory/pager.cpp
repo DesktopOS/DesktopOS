@@ -19,7 +19,7 @@ void intrusive_ptr_release(PagerRequest *request) { request->close(); }
 
 PagerRequest::PagerRequest(PortRef port, uintptr_t key, PagerCommand command, size_t offset,
                            size_t length)
-    : Object(Kind::kBroadcast), port_(std::move(port)), key_(key), command_(command),
+    : Object(Wait::kSignalled, kSignalReady), port_(std::move(port)), key_(key), command_(command),
       offset_(offset), length_(length) {}
 
 PagerRequestRef PagerRequest::create(PortRef port, uintptr_t key, PagerCommand command,

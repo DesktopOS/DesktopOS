@@ -13,7 +13,8 @@
 namespace desktop::kernel {
 
 Port::Port(std::vector<PortPacket> packets)
-    : Object(Kind::kCounting), packets_(std::move(packets)), head_(0), count_(0), nextQueue_(0) {}
+    : Object(Wait::kCounting, kSignalReady), packets_(std::move(packets)), head_(0), count_(0),
+      nextQueue_(0) {}
 
 Port::~Port() {
   // ready_ needs no cleanup and is always empty here: a fired watcher holds this port, so an unread
@@ -111,6 +112,8 @@ void Port::take(Delivery *deliveries, size_t number) {
         delivery.packet.key = observer.key;
         delivery.packet.type = PortPacket::Type::kSignal;
         delivery.packet.status = static_cast<int32_t>(observer.status);
+        delivery.packet.signal.trigger = observer.trigger;
+        delivery.packet.signal.observed = observer.observed;
         delivery.packet.signal.count = observer.count;
       } else if (selected == 2) {
         auto &request = pagerReady_.front();

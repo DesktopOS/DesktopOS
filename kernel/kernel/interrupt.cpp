@@ -38,7 +38,7 @@ std::atomic<unsigned> Pending[kMaxLines];
 Dpc *Deferred[kMaxLines];
 } // namespace
 
-Interrupt::Interrupt(unsigned number) : Object(Kind::kCounting, 0), number_(number) {}
+Interrupt::Interrupt(unsigned number) : Object(Wait::kCounting, kSignalReady), number_(number) {}
 
 // Masks the line; nothing else here can wait.
 //

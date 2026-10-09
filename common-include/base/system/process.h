@@ -162,9 +162,8 @@ SystemCall SystemCallError processTerminate(ProcessHandle process, long code);
 
 // A process's exit code. kNotReady while it is running.
 //
-// Does not wait: objectWaitAsync reports when a process ends, like any object becoming signalled,
-// and this reads the code afterwards. A packet only carries the waiter's key, so the two are
-// separate calls.
+// Does not wait: objectWaitAsync reports when a process ends, as its kSignalReady, and this reads
+// the code afterwards. A packet carries signals, not the code, so the two are separate calls.
 //
 // Available for as long as a handle refers to the process.
 //

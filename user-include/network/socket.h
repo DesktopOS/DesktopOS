@@ -25,15 +25,15 @@ namespace desktop::network {
 
 // What the client signals on the service's end: it put bytes in the transmit ring, or took bytes
 // from the receive ring, which may let a stream's window open again.
-inline constexpr uint32_t kSocketTransmitted = 1u << 0;
-inline constexpr uint32_t kSocketConsumed = 1u << 1;
+inline constexpr uint32_t kSocketTransmitted = userSignal(0);
+inline constexpr uint32_t kSocketConsumed = userSignal(1);
 
 // What the service signals on the client's end besides the readiness bits: it put bytes in the
 // receive ring, or took bytes from the transmit ring. It sets both whenever the state changes. A
 // blocked send or receive waits for one of these rather than a readiness bit, clearing it first, so
 // a ring that is ready but too full for this caller does not wake it over and over.
-inline constexpr uint32_t kSocketReceived = 1u << 8;
-inline constexpr uint32_t kSocketSent = 1u << 9;
+inline constexpr uint32_t kSocketReceived = userSignal(8);
+inline constexpr uint32_t kSocketSent = userSignal(9);
 
 // The state flags, set by the service.
 inline constexpr uint32_t kSocketConnecting = 1u << 0;

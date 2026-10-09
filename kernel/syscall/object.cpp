@@ -12,7 +12,8 @@
 // The kernel side of common-include/base/system/object.h.
 namespace desktop::kernel::syscall {
 
-SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, long options) {
+SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, uint32_t signals,
+                                uint32_t options) {
   // Bindings are recorded against the handle they were made through, so closing the handle releases
   // them. A reserved handle occupies no slot and is never closed, so there is nothing to record
   // against; callers duplicate the reserved handle and wait on the duplicate.
@@ -29,8 +30,8 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
   auto &caller = *currentProcess();
   auto &handles = caller.handles();
 
-  // Untyped, since this is given a handle of unknown type. Object::observe checks whether it can be
-  // waited on.
+  // Untyped, since this is given a handle of unknown type. Its signals say whether it can be
+  // watched.
   HandleRights rights;
   auto source = handles.lookup(slot, rights);
   if (!source) {
@@ -41,17 +42,10 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
     return SystemCallError::kAccess;
   }
 
-  // An event's options are the bits the binding reports. A binding reporting none would never fire,
-  // so a zero mask is refused rather than accepted as a silent no-op. Other sources define no
-  // options.
-  uint32_t mask = 0;
-  if (source->type() == ObjectType::kEvent) {
-    if (!options || (static_cast<unsigned long>(options) > UINT32_MAX)) {
-      return SystemCallError::kInvalid;
-    }
-
-    mask = static_cast<uint32_t>(options);
-  } else if (options) {
+  // A binding watching nothing the object can raise would never fire, so it is refused rather than
+  // accepted as a silent no-op. Other bits in the mask are ignored, so one mask can serve objects
+  // of several types.
+  if (!(signals & source->supportedSignals()) || (options & ~(kWaitOnce | kWaitEdge))) {
     return SystemCallError::kInvalid;
   }
 
@@ -67,7 +61,7 @@ SystemCallError objectWaitAsync(Handle object, PortHandle port, uintptr_t key, l
 
   // The last step that can fail. Everything after is a splice, so an existing binding can always
   // report.
-  ObserverRef observer(new Observer(source, target, key, mask));
+  ObserverRef observer(new Observer(source, target, key, signals, options));
 
   // Registered with the source before the handle, so a binding is never on a handle without being
   // on its source. The opposite order would leave a window where closing the handle found nothing
@@ -118,5 +112,37 @@ SystemCallError objectWaitCancel(Handle object, PortHandle port, uintptr_t key) 
   // A packet already queued cannot be recalled (that would mean taking the port's queue lock in the
   // opposite order to receive), so the caller is told to expect it.
   return observer->detach() ? SystemCallError::kSuccess : SystemCallError::kNotReady;
+}
+
+SystemCallError objectSignals(Handle object, uint32_t *signals) {
+  // A reserved handle names the caller itself, which is running and so has nothing to report.
+  if (isReserved(object)) {
+    return SystemCallError::kInvalid;
+  }
+
+  auto slot = slotOf(object);
+  if (!slot) {
+    return SystemCallError::kBadFile;
+  }
+
+  auto &caller = *currentProcess();
+  auto &space = caller.addressSpace();
+  if (!isWritable(space, signals)) {
+    return SystemCallError::kAccess;
+  }
+
+  HandleRights rights;
+  auto source = caller.handles().lookup(slot, rights);
+  if (!source) {
+    return SystemCallError::kBadFile;
+  }
+
+  if (!hasRights(rights, CommonRights::kObserve)) {
+    return SystemCallError::kAccess;
+  }
+
+  auto value = source->signals();
+  space.copyIn(signals, &value, sizeof(value));
+  return SystemCallError::kSuccess;
 }
 } // namespace desktop::kernel::syscall

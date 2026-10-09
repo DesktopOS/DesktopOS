@@ -21,7 +21,9 @@ SystemCall SystemCallError channelCreate(ChannelHandle *channel0, ChannelHandle 
 // handles include kind and rights. If capacities are insufficient, returns kOutOfBounds
 // with required sizes and leaves the message queued.
 // An empty open channel returns kNotReady. After peer closure, queued messages can still
-// be read, then the empty channel returns kNotFound. Wait through objectWaitAsync if needed.
+// be read, then the empty channel returns kNotFound. Wait through objectWaitAsync if needed:
+// an end raises kSignalReady while messages are queued at it, and kSignalPeerClosed once the
+// far end is gone, even while messages remain.
 SystemCall SystemCallError channelRead(ChannelHandle channel, void *buffer, size_t *bufferSize,
                                        HandleInfo *handles, size_t *numHandles);
 

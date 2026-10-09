@@ -12,9 +12,14 @@
 
 namespace desktop::kernel {
 
-Object::Object(Kind kind, int signal) : kind_(kind), refCount_(0), signal_(signal) {
-  if (signal < 0) {
+Object::Object(Wait wait, uint32_t supported, uint32_t initial, int count)
+    : wait_(wait), supported_(supported), refCount_(0), signals_(initial), count_(count) {
+  if ((count < 0) || (initial & ~supported)) {
     throw InvalidParameterException();
+  }
+
+  if (wait == Wait::kCounting) {
+    syncReadyLocked();
   }
 }
 
@@ -69,8 +74,8 @@ void Object::signal(int count, int maxCount) {
 }
 
 void Object::signal(int count, int maxCount, Notifications &pending) {
-  // A kBits object changes through changeBits, which says which bits.
-  if ((kind_ == Kind::kNone) || (kind_ == Kind::kBits)) {
+  // An object no thread waits on changes through changeSignals, which says which signals.
+  if (wait_ == Wait::kNone) {
     throw InvalidOperationException();
   }
 
@@ -80,130 +85,176 @@ void Object::signal(int count, int maxCount, Notifications &pending) {
 
 // Object lock must already be held when calling this function!
 void Object::signalLocked(int count, int maxCount, Notifications &pending) {
-  // A broadcast object wakes every waiter, and a wait made afterwards succeeds without blocking. A
-  // signal of 1 represents a signalled object, and 0 represents non-signalled.
-  if (kind_ == Kind::kBroadcast) {
+  auto before = signals_;
+
+  // A signalled object wakes every waiter, and a wait made afterwards succeeds without blocking.
+  if (wait_ == Wait::kSignalled) {
     if (count != 1) {
       throw InvalidParameterException();
     }
 
-    signal_ = 1;
-    wake(INT_MAX, pending);
+    signals_ |= kSignalReady;
+    wake(INT_MAX);
+    notifyLocked(before, pending);
     return;
   }
 
-  // An edge object wakes every waiter and offers every watcher a packet, keeping its watchers for
-  // the next change. Its signal stays zero, so nothing reports this change again.
-  if (kind_ == Kind::kEdge) {
-    if (count != 1) {
-      throw InvalidParameterException();
-    }
-
-    wake(INT_MAX, pending);
-    return;
-  }
-
-  // A counting object wakes up to `count` waiters and adds `count` to the signal. The sum is
+  // A counting object wakes up to `count` waiters and adds `count` to the count. The sum is
   // computed in 64 bits so that a count that would overflow is rejected by the comparison instead
   // of wrapping.
-  int64_t updated = static_cast<int64_t>(signal_) + count;
+  int64_t updated = count_ + count;
   if ((count < 1) || (updated > maxCount)) {
     throw InvalidParameterException();
   }
 
-  // A negative signal count is the number of blocked waiters, since only a wait that took it below
-  // zero blocked. Wake those first; any remaining count raises the signal instead.
-  int woken = static_cast<int>(std::min<int64_t>(count, std::max(-signal_, 0)));
+  // A negative count is the number of blocked waiters, since only a wait that took it below zero
+  // blocked. Wake those first; any remaining count raises the signal instead.
+  int woken = static_cast<int>(std::min<int64_t>(count, std::max<int64_t>(-count_, 0)));
 
-  signal_ = static_cast<int>(updated);
-  wake(woken, pending);
+  count_ = updated;
+  wake(woken);
+
+  // Waiters above have taken what they were given, so watchers only see what is left. If a counting
+  // object gave everything to blocked threads, kSignalReady stays clear and nothing is reported, so
+  // no watcher tells a port about a message another thread already received.
+  syncReadyLocked();
+  notifyLocked(before, pending);
 }
 
 // Object lock must already be held when calling this function!
-bool Object::isSignalledLocked() const {
-  if (kind_ == Kind::kBroadcast || kind_ == Kind::kEdge || kind_ == Kind::kBits) {
-    return signal_ != 0;
+void Object::syncReadyLocked() {
+  if (count_ > 0) {
+    signals_ |= kSignalReady;
+  } else {
+    signals_ &= ~kSignalReady;
   }
-
-  return signal_ > 0;
 }
 
 // Object lock must already be held when calling this function!
-bool Object::isReadyForLocked(const Observer &observer) const {
-  if (kind_ == Kind::kBits) {
-    return (static_cast<uint32_t>(signal_) & observer.mask) != 0;
+uint64_t Object::reportedCountLocked() const {
+  if (wait_ == Wait::kSignalled) {
+    return 0;
   }
 
-  return isSignalledLocked();
+  return static_cast<uint64_t>(std::max<int64_t>(count_, 0));
 }
 
 // Object lock must already be held when calling this function!
-uint64_t Object::signalCountLocked() const {
-  if (kind_ == Kind::kBits) {
-    return static_cast<uint32_t>(signal_);
+uint32_t Object::triggerForLocked(const Observer &observer, uint32_t before) const {
+  if (observer.options & kWaitEdge) {
+    return signals_ & ~before & observer.mask;
   }
 
-  if (kind_ == Kind::kBroadcast || kind_ == Kind::kEdge) {
-    return 1;
-  }
+  return signals_ & observer.mask;
+}
 
-  return static_cast<uint64_t>(std::max(signal_, 0));
+// Object lock must already be held when calling this function!
+void Object::recordLocked(Observer &observer, uint32_t trigger) const {
+  observer.trigger = trigger;
+  observer.observed = signals_;
+  observer.count = reportedCountLocked();
+}
+
+// Object lock must already be held when calling this function!
+void Object::notifyLocked(uint32_t before, Notifications &pending) {
+  for (auto itr = observers_.begin(); itr != observers_.end();) {
+    auto &observer = *itr;
+    auto trigger = triggerForLocked(observer, before);
+    if (!trigger) {
+      ++itr;
+      continue;
+    }
+
+    // A one-shot binding is finished with its first packet, so it leaves the list now. A persistent
+    // one stays: a level binding is offered again as its packet is delivered (see Observer::rearm),
+    // and an edge binding at the next rise.
+    if (observer.options & kWaitOnce) {
+      itr = observers_.erase(itr);
+
+      // The list's reference passes to the delivery, or is dropped if a packet is already on its
+      // way.
+      if (observer.claim()) {
+        recordLocked(observer, trigger);
+        pending.add(observer);
+      } else {
+        observer.close();
+      }
+
+      continue;
+    }
+
+    ++itr;
+    if (observer.claim()) {
+      recordLocked(observer, trigger);
+      observer.reference();
+      pending.add(observer);
+    }
+  }
 }
 
 int Object::claimSignals(int max) {
   assert(max >= 0);
 
   Spinlock::Region lock(lock_);
-  int taken = std::min(max, std::max(signal_, 0));
-  signal_ -= taken;
+  int taken = static_cast<int>(std::min<int64_t>(max, std::max<int64_t>(count_, 0)));
+  count_ -= taken;
+  syncReadyLocked();
   return taken;
 }
 
-uint32_t Object::changeBits(uint32_t clear, uint32_t set) {
+uint32_t Object::changeSignals(uint32_t clear, uint32_t set) {
   Notifications pending;
-  auto bits = changeBits(clear, set, pending);
+  auto signals = changeSignals(clear, set, pending);
   pending.flush();
-  return bits;
+  return signals;
 }
 
-uint32_t Object::changeBits(uint32_t clear, uint32_t set, Notifications &pending) {
-  if (kind_ != Kind::kBits) {
+uint32_t Object::changeSignals(uint32_t clear, uint32_t set, Notifications &pending) {
+  Spinlock::Region lock(lock_);
+  return changeSignalsLocked(clear, set, pending);
+}
+
+uint32_t Object::changeSignals(uint32_t clear, uint32_t set, uint64_t count,
+                               Notifications &pending) {
+  // A waited-on count belongs to signal() and claimSignals().
+  if (wait_ != Wait::kNone) {
     throw InvalidOperationException();
   }
 
   Spinlock::Region lock(lock_);
-  auto bits = (static_cast<uint32_t>(signal_) & ~clear) | set;
-  signal_ = static_cast<int>(bits);
-
-  // Every watcher now ready that has no packet on its way. One already queued reports the bits as
-  // they were when it was claimed; the consumer reads the current ones when it acts.
-  for (auto &observer : observers_) {
-    if (isReadyForLocked(observer) && observer.claim()) {
-      observer.count = signalCountLocked();
-      observer.reference();
-      pending.add(observer);
-    }
-  }
-
-  return bits;
+  count_ = static_cast<int64_t>(count);
+  return changeSignalsLocked(clear, set, pending);
 }
 
-uint32_t Object::bits() {
-  if (kind_ != Kind::kBits) {
+// Object lock must already be held when calling this function!
+uint32_t Object::changeSignalsLocked(uint32_t clear, uint32_t set, Notifications &pending) {
+  // A signal the object does not have, or the kSignalReady that a count or flag decides, would
+  // leave watchers and waiters disagreeing.
+  if (((clear | set) & ~supported_) || ((wait_ != Wait::kNone) && ((clear | set) & kSignalReady))) {
     throw InvalidOperationException();
   }
 
+  auto before = signals_;
+  signals_ = (signals_ & ~clear) | set;
+
+  // Every watcher now owed a packet that has none on its way. One already queued reports the
+  // signals as they were when it was claimed; the consumer reads the current ones when it acts.
+  notifyLocked(before, pending);
+  return signals_;
+}
+
+uint32_t Object::signals() {
   Spinlock::Region lock(lock_);
-  return static_cast<uint32_t>(signal_);
+  return signals_;
 }
 
 void Object::unsignal() {
-  if (kind_ != Kind::kBroadcast) {
+  if (wait_ != Wait::kSignalled) {
     throw InvalidOperationException();
   }
 
   Spinlock::Region lock(lock_);
-  signal_ = 0;
+  signals_ &= ~kSignalReady;
 }
 
 bool Object::wait(int64_t timeout) {
@@ -213,9 +264,9 @@ bool Object::wait(int64_t timeout) {
 }
 
 int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
-  // A kBits object is watched only through ports, so it never has waiters to wake.
+  // An object no thread waits on is watched only through ports, so it never has waiters to wake.
   for (int i = 0; i < number; ++i) {
-    if ((objects[i]->kind_ == Kind::kNone) || (objects[i]->kind_ == Kind::kBits)) {
+    if (objects[i]->wait_ == Wait::kNone) {
       throw InvalidOperationException();
     }
   }
@@ -259,15 +310,16 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
     Spinlock::Region lock(objects[i]->lock_);
 
     bool signalled;
-    if (objects[i]->kind_ == Kind::kBroadcast || objects[i]->kind_ == Kind::kEdge) {
+    if (objects[i]->wait_ == Wait::kSignalled) {
       // Read, not taken, so this wait leaves the state as it found it for other waiters.
-      signalled = objects[i]->signal_ != 0;
+      signalled = objects[i]->signals_ & kSignalReady;
     } else {
       // Take the count when registering rather than when satisfied, so it belongs to this thread
       // from the moment it is queued. A negative count is the number of waiters queued for counts
       // that have not arrived.
-      --objects[i]->signal_;
-      signalled = objects[i]->signal_ >= 0;
+      --objects[i]->count_;
+      signalled = objects[i]->count_ >= 0;
+      objects[i]->syncReadyLocked();
     }
 
     if (signalled) {
@@ -356,7 +408,7 @@ int Object::waitMultiple(int number, ObjectRef objects[], int64_t timeout) {
 }
 
 // Object lock must already be held when calling this function!
-void Object::wake(int count, Notifications &pending) {
+void Object::wake(int count) {
   assert(count >= 0);
 
   while (count && !waiters_.empty()) {
@@ -424,50 +476,12 @@ void Object::wake(int count, Notifications &pending) {
       panic("A waiter was signalled in a state it cannot wait in");
     }
   }
-
-  // Waiters above have taken what they were given, so watchers only see what is left. If a counting
-  // object gave everything to blocked threads, there is nothing to report, so no watcher tells a
-  // port about a message another thread already received. An edge object is never left signalled,
-  // but every wake is a change its watchers are owed.
-  if (observers_.empty() || ((kind_ != Kind::kEdge) && !isSignalledLocked())) {
-    return;
-  }
-
-  for (auto itr = observers_.begin(); itr != observers_.end();) {
-    auto &observer = *itr;
-
-    // A broadcast object's binding is finished after one packet: becoming signalled is the whole
-    // event. A counting object is level-triggered and its binding outlives the packet: the packet
-    // means the count was nonzero, and the consumer drains until nothing is left. An edge object's
-    // binding also outlives the packet, which reports this change and is not offered again.
-    if (kind_ == Kind::kBroadcast) {
-      itr = observers_.erase(itr);
-
-      // The list's reference passes to the delivery, or is dropped if a packet is already on its
-      // way.
-      if (observer.claim()) {
-        observer.count = signalCountLocked();
-        pending.add(observer);
-      } else {
-        observer.close();
-      }
-
-      continue;
-    }
-
-    ++itr;
-    if (observer.claim()) {
-      observer.count = signalCountLocked();
-      observer.reference();
-      pending.add(observer);
-    }
-  }
 }
 
 void Object::observe(Observer &observer) {
-  // Checked here rather than by the caller, which only has a handle. An object that cannot be
-  // waited on has no readiness to report.
-  if (kind_ == Kind::kNone) {
+  // Checked here rather than only by the caller, which only has a handle. An object with none of
+  // the watched signals has nothing to report.
+  if (!(observer.mask & supported_)) {
     throw InvalidOperationException();
   }
 
@@ -475,16 +489,28 @@ void Object::observe(Observer &observer) {
 
   {
     Spinlock::Region lock(lock_);
-    observer.reference();
-    observers_.push_back(observer);
 
-    // Already ready, so report now rather than at the next signal. Otherwise a binding to something
-    // that will not be signalled again (a process that already exited, a channel with unread
-    // messages) would never report.
-    if (isReadyForLocked(observer) && observer.claim()) {
-      observer.count = signalCountLocked();
+    // A level binding already ready reports now rather than at the next change. Otherwise a binding
+    // to something that will not change again (a process that already exited, a channel with
+    // unread messages) would never report. An edge binding reports only rises after it was made.
+    uint32_t trigger = (observer.options & kWaitEdge) ? 0 : (signals_ & observer.mask);
+
+    // A one-shot binding already ready is finished by this packet, so it is never listed.
+    if (trigger && (observer.options & kWaitOnce)) {
+      if (observer.claim()) {
+        recordLocked(observer, trigger);
+        observer.reference();
+        pending.add(observer);
+      }
+    } else {
       observer.reference();
-      pending.add(observer);
+      observers_.push_back(observer);
+
+      if (trigger && observer.claim()) {
+        recordLocked(observer, trigger);
+        observer.reference();
+        pending.add(observer);
+      }
     }
   }
 

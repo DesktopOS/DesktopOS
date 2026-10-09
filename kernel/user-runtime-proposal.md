@@ -44,7 +44,7 @@ Keep timers, sleeps, futex waits/wakes, object waits, channel/port operations,
 randomRead, and state-changing calls in the kernel. Fresh process/system memory
 and processor accounting queries also remain there. Mirroring all diagnostic
 counters would introduce update traffic and new snapshot semantics without
-evidence those reads are hot. eventRead requires object-specific handle,
+evidence those reads are hot. objectSignals requires object-specific handle,
 lifetime and notification rules; it is not served by a global page.
 
 ## Mapping and ownership

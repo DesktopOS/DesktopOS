@@ -1017,7 +1017,7 @@ base::Task Volume::State::serve() {
 
     auto status = base::portWait(port.handle(), packets, &count, 0);
     if (status == SystemCallError::kNotReady) {
-      // A port is a counting source, so the binding persists and the wait can be repeated.
+      // Waits for the port to have packets again; the loop above takes them.
       co_await base::Awaitable(executor, port.handle());
       continue;
     }

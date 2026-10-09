@@ -244,8 +244,8 @@ void SocketData::refresh(uint32_t bit) {
 
 int SocketData::wait(uint32_t bit, int64_t started, int64_t timeout) {
   uint32_t bits = 0;
-  if (base::eventRead(event_.handle(), &bits) != SystemCallError::kSuccess ||
-      (bits & kEventPeerClosed)) {
+  if (base::objectSignals(event_.handle(), &bits) != SystemCallError::kSuccess ||
+      (bits & kSignalPeerClosed)) {
     return ENETDOWN;
   }
   if (bits & bit) {
@@ -258,7 +258,7 @@ int SocketData::wait(uint32_t bit, int64_t started, int64_t timeout) {
   if (base::portCreate(&port) != SystemCallError::kSuccess) {
     return ENOMEM;
   }
-  if (base::objectWaitAsync(event_.handle(), port, 0, bit | kEventPeerClosed) !=
+  if (base::objectWaitAsync(event_.handle(), port, 0, bit | kSignalPeerClosed, kWaitOnce) !=
       SystemCallError::kSuccess) {
     (void)base::handleClose(port);
     return ENOMEM;
@@ -284,8 +284,8 @@ int SocketData::wait(uint32_t bit, int64_t started, int64_t timeout) {
   if (waited == SystemCallError::kNotReady) {
     return ETIMEDOUT;
   }
-  if (base::eventRead(event_.handle(), &bits) != SystemCallError::kSuccess ||
-      (bits & kEventPeerClosed)) {
+  if (base::objectSignals(event_.handle(), &bits) != SystemCallError::kSuccess ||
+      (bits & kSignalPeerClosed)) {
     return ENETDOWN;
   }
   return 0;

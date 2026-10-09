@@ -150,6 +150,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testEvents();
+int testSignals();
 int testRpcHandleCleanup();
 int testPoll();
 int testGraphite(bool accelerated);
@@ -832,7 +833,8 @@ static int purgesVolatileUnderPressure() {
     watching = desktop::base::portCreate(&port);
   }
   if (watching == desktop::SystemCallError::kSuccess) {
-    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey, 0);
+    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey,
+                                              desktop::kSignalPressure, desktop::kWaitEdge);
   }
   if (watching != desktop::SystemCallError::kSuccess) {
     debugf("  watching memory pressure failed with %ld.\n", static_cast<long>(watching));
@@ -974,7 +976,8 @@ static int purgesVolatileUnderPressure() {
   return failures;
 }
 
-// A persistent pressure binding gets one packet per change and none while the level stays put.
+// A persistent edge binding on the pressure levels gets one packet per change and none while the
+// level stays put.
 //
 // Both changes are made by systemSimulateShortage, which reevaluates the level before returning, so
 // each packet is already queued when the call returns and nothing here waits on the sweep to move
@@ -991,7 +994,8 @@ static int reportsEachPressureChangeOnce() {
     watching = desktop::base::portCreate(&port);
   }
   if (watching == desktop::SystemCallError::kSuccess) {
-    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey, 0);
+    watching = desktop::base::objectWaitAsync(pressure, port, kPressureKey,
+                                              desktop::kSignalPressure, desktop::kWaitEdge);
   }
   if (watching != desktop::SystemCallError::kSuccess) {
     debugf("  watching memory pressure failed with %ld.\n", static_cast<long>(watching));
@@ -999,7 +1003,8 @@ static int reportsEachPressureChangeOnce() {
   }
 
   // Counts the packets a wait of `timeout` finds, taking one at a time so each is a separate
-  // dequeue and rearm.
+  // dequeue and rearm, and keeps the level the last one observed.
+  uint32_t observed = 0;
   auto packets = [&](int64_t timeout) {
     int found = 0;
     for (;;) {
@@ -1012,6 +1017,7 @@ static int reportsEachPressureChangeOnce() {
       }
 
       failures += packet.key != kPressureKey;
+      observed = packet.signal.observed & desktop::kSignalPressure;
 
       // A busy loop would never stop; this is far past any real count.
       if (++found > 16) {
@@ -1050,6 +1056,23 @@ static int reportsEachPressureChangeOnce() {
   auto rose = packets(0);
   auto during = level();
   failures += during.pressure == desktop::MemoryPressure::kNormal;
+
+  // The packet carries the level it reported, which is the one the call above left.
+  auto levelSignal = [](desktop::MemoryPressure pressure) {
+    switch (pressure) {
+    case desktop::MemoryPressure::kWarning:
+      return desktop::kSignalPressureWarning;
+    case desktop::MemoryPressure::kCritical:
+      return desktop::kSignalPressureCritical;
+    default:
+      return desktop::kSignalPressureNormal;
+    }
+  };
+  if (observed != levelSignal(during.pressure)) {
+    debugf("  the rising packet observed 0x%x for level %d.\n", observed,
+           static_cast<int>(during.pressure));
+    ++failures;
+  }
 
   // Read after the packet, which is what a watcher does; a busy loop shows up here.
   auto rearmed = packets(0);
@@ -3645,7 +3668,8 @@ static int useReservedHandles() {
   // neither.
   desktop::Handle sent = desktop::kCurrentProcess;
   debugf("Waiting on one, and sending one: %ld, %ld.\n",
-         static_cast<long>(desktop::base::objectWaitAsync(desktop::kCurrentThread, port, 0, 0)),
+         static_cast<long>(desktop::base::objectWaitAsync(desktop::kCurrentThread, port, 0,
+                                                          desktop::kSignalReady, 0)),
          static_cast<long>(desktop::base::channelWrite(first, nullptr, 0, &sent, 1)));
 
   // What a caller does instead: the duplicate is an ordinary handle, so threadCreate accepts it as
@@ -18703,7 +18727,8 @@ static int useTimers() {
   // Bound first and armed second: arming leaves the timer unsignalled, so a binding made before it
   // reports this deadline rather than the last one.
   debugf("Binding it to a port: %ld.\n",
-         static_cast<long>(desktop::base::objectWaitAsync(timer, port, 0x77, 0)));
+         static_cast<long>(desktop::base::objectWaitAsync(timer, port, 0x77, desktop::kSignalReady,
+                                                          desktop::kWaitOnce)));
 
   timespec before;
   timespec after;
@@ -18725,8 +18750,8 @@ static int useTimers() {
          static_cast<long>(took), static_cast<unsigned long long>(fired.key),
          static_cast<long long>(elapsed));
 
-  // A timer becomes signalled once and stays signalled, so the binding has delivered its one
-  // packet. There is no second packet: a deadline is not a queue.
+  // A timer stays signalled once it fires, and the binding was one-shot, so it has delivered its
+  // one packet. There is no second packet: a deadline is not a queue.
   debugf("Anything more from it: %ld.\n", static_cast<long>(waitOne(port, fired, 0)));
 
   // A sub-millisecond deadline, which the interface promises to honor. This checks it is not
@@ -18749,7 +18774,8 @@ static int useTimers() {
     return 1;
   }
 
-  if (auto bound = desktop::base::objectWaitAsync(shortTimer, port, 0x78, 0);
+  if (auto bound = desktop::base::objectWaitAsync(shortTimer, port, 0x78, desktop::kSignalReady,
+                                                  desktop::kWaitOnce);
       bound != desktop::SystemCallError::kSuccess) {
     debugf("Binding a short deadline failed with %ld.\n", static_cast<long>(bound));
     return 1;
@@ -18789,10 +18815,10 @@ static int useTimers() {
 }
 
 // A binding kept across reads must report every message, however a write lines up with a read that
-// finds nothing. An empty read takes the channel's count with a zero-timeout wait and gives it
-// back; a write landing between the two once went to the departed waiter, told no watcher, and left
-// its message unread with nothing to report it. A binding made per wait hid that, since making one
-// reports a message already waiting.
+// finds nothing. When channels counted messages, an empty read took the count with a zero-timeout
+// wait and gave it back, and a write landing between the two went to the departed waiter, told no
+// watcher, and left its message unread with nothing to report it. A binding made per wait hid that,
+// since making one reports a message already waiting.
 //
 // Statistical, since the window is a few instructions: the writer sends each message as soon as the
 // reader has taken the last, so the reader's empty read and the next write overlap. A lost report
@@ -18809,7 +18835,7 @@ static int raceEmptyReads() {
     error = desktop::base::channelCreate(&reading, &writing);
   }
   if (error == desktop::SystemCallError::kSuccess) {
-    error = desktop::base::objectWaitAsync(reading, port, 1, 0);
+    error = desktop::base::objectWaitAsync(reading, port, 1, desktop::kSignalReady, 0);
   }
   if (error != desktop::SystemCallError::kSuccess) {
     desktop::base::logError("Setting up the empty-read race failed with %ld.",
@@ -18876,9 +18902,9 @@ static int raceEmptyReads() {
   return failures;
 }
 
-// Exercises bindings: a source reporting to a port instead of being polled, how a counting source's
-// reports differ from a broadcast one's, what closing a bound handle reports, and two ports bound
-// to each other, which constrains how signalling is built.
+// Exercises bindings: a source reporting to a port instead of being polled, how a level binding
+// keeps reporting, what closing a bound handle reports, and two ports bound to each other, which
+// constrains how signalling is built.
 static int useBindings() {
   desktop::PortHandle port;
   desktop::ChannelHandle first;
@@ -18894,10 +18920,10 @@ static int useBindings() {
     return 1;
   }
 
-  // A channel counts its unread messages, so a binding on one is a level: it keeps reporting while
-  // messages remain, with no rearming.
-  debugf("Binding a channel to a port: %ld.\n",
-         static_cast<long>(desktop::base::objectWaitAsync(first, port, 0x11, 0)));
+  // A level binding on a channel's kSignalReady keeps reporting while messages remain, with no
+  // rearming.
+  debugf("Binding a channel to a port: %ld.\n", static_cast<long>(desktop::base::objectWaitAsync(
+                                                    first, port, 0x11, desktop::kSignalReady, 0)));
 
   for (int i = 0; i < 3; ++i) {
     char message = static_cast<char>('a' + i);
@@ -18955,7 +18981,8 @@ static int useBindings() {
   desktop::PortHandle quiet;
   if (desktop::base::portCreate(&quiet) == desktop::SystemCallError::kSuccess) {
     debugf("Binding then cancelling: %ld, %ld. Cancelling again: %ld.\n",
-           static_cast<long>(desktop::base::objectWaitAsync(second, quiet, 0x22, 0)),
+           static_cast<long>(
+               desktop::base::objectWaitAsync(second, quiet, 0x22, desktop::kSignalReady, 0)),
            static_cast<long>(desktop::base::objectWaitCancel(second, quiet, 0x22)),
            static_cast<long>(desktop::base::objectWaitCancel(second, quiet, 0x22)));
 
@@ -18972,8 +18999,8 @@ static int useBindings() {
   desktop::PortHandle right;
   if ((desktop::base::portCreate(&left) == desktop::SystemCallError::kSuccess) &&
       (desktop::base::portCreate(&right) == desktop::SystemCallError::kSuccess)) {
-    desktop::base::objectWaitAsync(left, right, 0xaa, 0);
-    desktop::base::objectWaitAsync(right, left, 0xbb, 0);
+    desktop::base::objectWaitAsync(left, right, 0xaa, desktop::kSignalReady, 0);
+    desktop::base::objectWaitAsync(right, left, 0xbb, desktop::kSignalReady, 0);
 
     desktop::PortPacket packet{};
     packet.key = 0x99;
@@ -19017,7 +19044,8 @@ static desktop::SystemCallError waitForProcess(desktop::ProcessHandle process, l
 
   // An ended process is already signalled, so the binding delivers at once and a zero timeout finds
   // it.
-  error = desktop::base::objectWaitAsync(process, port, 0, 0);
+  error =
+      desktop::base::objectWaitAsync(process, port, 0, desktop::kSignalReady, desktop::kWaitOnce);
   if (error == desktop::SystemCallError::kSuccess) {
     desktop::PortPacket packet{};
     error = waitOne(port, packet, timeout);
@@ -21536,6 +21564,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("events", desktop::testEvents)) {
+    return result;
+  }
+
+  if (auto result = runTest("signals", desktop::testSignals)) {
     return result;
   }
 

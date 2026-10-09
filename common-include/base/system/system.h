@@ -171,12 +171,12 @@ SystemCall SystemCallError systemMemoryInfo(desktop::SystemMemoryInfo *info);
 
 // Returns a handle to the memory pressure object, which objectWaitAsync can watch.
 //
-// Every caller gets the same object. A notification means the level changed since the binding's
-// last packet, not what it changed to; read the level with systemMemoryInfo after taking the
-// packet, so a watcher woken late sees the current state. A binding persists across packets and
-// reports nothing while the level stays put. Bind before the first read: a binding reports only
-// changes made after it, and a change between binding and reading costs one packet that reads the
-// same level, not a missed change.
+// Every caller gets the same object. Its signals are the level: exactly one of
+// kSignalPressureNormal, kSignalPressureWarning and kSignalPressureCritical (object.h). To hear of
+// every change, bind all three with kWaitEdge: the binding persists across packets, reports each
+// level entered, and reports nothing while the level stays put or for the level it was bound at. A
+// packet's observed signals hold the level when it was queued; objectSignals or systemMemoryInfo
+// read the current one, so a watcher woken late sees the current state.
 //
 // Unprivileged, like systemMemoryInfo: a program willing to free memory under pressure should not
 // need a right to be told.

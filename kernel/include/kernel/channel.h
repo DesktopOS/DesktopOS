@@ -59,8 +59,8 @@ struct ChannelCore {
   // One lock for both sides. A write examines both (it refuses to send a channel its own ends), so
   // a lock per side would be taken in opposite orders by the two ends.
   //
-  // The far end's object lock nests inside this, since a writer signals while holding it. Nothing
-  // takes this while holding an object lock.
+  // Either end's object lock nests inside this, since a writer and a reader change signals while
+  // holding it. Nothing takes this while holding an object lock.
   Spinlock lock;
   ChannelSide sides[2];
 };
@@ -69,9 +69,9 @@ typedef std::shared_ptr<ChannelCore> ChannelCoreRef;
 
 // One end of a bidirectional transport for bytes and handles, reachable only through a handle.
 //
-// The signal count is the number of messages waiting to be read from this end, as with a port: a
-// write signals the far end once, and a read claims one signal before taking a message, so threads
-// can wait on a channel instead of polling.
+// kSignalReady is set while messages wait to be read from this end, and packets count them.
+// kSignalPeerClosed is set when the far end is destroyed. Both change under the core lock, with the
+// queue they describe. No thread waits on a channel; programs watch it through ports.
 class Channel : public Object {
 public:
   // Rights a handle to a channel can carry. HandleTable::lookup reads the type from here.

@@ -29,8 +29,8 @@ int testPoll();
 
 namespace {
 
-constexpr uint32_t kReadable = 1u << 0;
-constexpr uint32_t kWritable = 1u << 1;
+constexpr uint32_t kReadable = userSignal(0);
+constexpr uint32_t kWritable = userSignal(1);
 
 int report(const char *what) {
   base::logError("Events: %s.", what);
@@ -58,14 +58,15 @@ int checkMasks(EventHandle mine, EventHandle theirs, PortHandle port) {
   int failures = 0;
 
   uint32_t bits = ~0u;
-  failures += expect(base::eventRead(mine, &bits), SystemCallError::kSuccess, "reading a new end");
+  failures +=
+      expect(base::objectSignals(mine, &bits), SystemCallError::kSuccess, "reading a new end");
   if (bits) {
     failures += report("a new end has bits set");
   }
 
   constexpr uintptr_t kKey = 0xe7e7;
-  failures += expect(base::objectWaitAsync(mine, port, kKey, kReadable), SystemCallError::kSuccess,
-                     "binding for readable");
+  failures += expect(base::objectWaitAsync(mine, port, kKey, kReadable, 0),
+                     SystemCallError::kSuccess, "binding for readable");
 
   // Writable is outside the mask, so the binding stays quiet. This is the reason for the mask: a
   // connected socket is writable almost always, and a reader must not wake for it.
@@ -76,13 +77,14 @@ int checkMasks(EventHandle mine, EventHandle theirs, PortHandle port) {
     failures += report("a bit outside the mask was reported");
   }
 
-  // Readable is inside it. The packet carries every bit, not only the masked ones.
+  // Readable is inside it. The packet names the masked bit that fired it, and carries every bit.
   failures += expect(base::eventSignalPeer(theirs, 0, kReadable), SystemCallError::kSuccess,
                      "setting readable from the peer");
   if (take(port, packet, 0) != SystemCallError::kSuccess) {
     failures += report("a bit inside the mask was not reported");
   } else if ((packet.key != kKey) || (packet.type != PortPacket::Type::kSignal) ||
-             (packet.signal.count != (kReadable | kWritable))) {
+             (packet.signal.trigger != kReadable) ||
+             (packet.signal.observed != (kReadable | kWritable))) {
     failures += report("the packet named the wrong key, type or bits");
   }
 
@@ -107,7 +109,7 @@ int checkMasks(EventHandle mine, EventHandle theirs, PortHandle port) {
     failures += report("repeated setting queued more than one packet");
   }
 
-  failures += expect(base::eventRead(mine, &bits), SystemCallError::kSuccess, "reading bits");
+  failures += expect(base::objectSignals(mine, &bits), SystemCallError::kSuccess, "reading bits");
   if (bits != kWritable) {
     failures += report("clearing one bit changed another");
   }
@@ -121,16 +123,20 @@ int checkMasks(EventHandle mine, EventHandle theirs, PortHandle port) {
 int checkRefusals(EventHandle mine, PortHandle port) {
   int failures = 0;
 
-  failures += expect(base::objectWaitAsync(mine, port, 1, 0), SystemCallError::kInvalid,
+  failures += expect(base::objectWaitAsync(mine, port, 1, 0, 0), SystemCallError::kInvalid,
                      "binding with an empty mask");
-  failures += expect(base::eventSignal(mine, 0, kEventPeerClosed), SystemCallError::kInvalid,
+  failures += expect(base::objectWaitAsync(mine, port, 1, kReadable, 1u << 7),
+                     SystemCallError::kInvalid, "binding with an unknown option");
+  failures += expect(base::eventSignal(mine, 0, kSignalPeerClosed), SystemCallError::kInvalid,
                      "setting the peer-closed bit");
-  failures += expect(base::eventSignal(mine, kEventPeerClosed, 0), SystemCallError::kInvalid,
+  failures += expect(base::eventSignal(mine, kSignalPeerClosed, 0), SystemCallError::kInvalid,
                      "clearing the peer-closed bit");
+  failures += expect(base::eventSignal(mine, 0, kSignalReady), SystemCallError::kInvalid,
+                     "setting a kernel bit");
 
-  // Options belong to events: other sources still refuse them.
-  failures += expect(base::objectWaitAsync(port, port, 1, kReadable), SystemCallError::kInvalid,
-                     "binding a port with options");
+  // User bits belong to events: a port never raises one, so a binding for nothing else is refused.
+  failures += expect(base::objectWaitAsync(port, port, 1, kReadable, 0), SystemCallError::kInvalid,
+                     "binding a port to a user bit");
 
   EventHandle watchOnly;
   failures += expect(base::handleDuplicate(mine, EventRights::kObserve, &watchOnly),
@@ -140,8 +146,8 @@ int checkRefusals(EventHandle mine, PortHandle port) {
   failures += expect(base::eventSignalPeer(watchOnly, 0, kReadable), SystemCallError::kAccess,
                      "signalling the peer without kSignalPeer");
   uint32_t bits = 0;
-  failures +=
-      expect(base::eventRead(watchOnly, &bits), SystemCallError::kSuccess, "reading with kObserve");
+  failures += expect(base::objectSignals(watchOnly, &bits), SystemCallError::kSuccess,
+                     "reading with kObserve");
   base::handleClose(watchOnly);
 
   return failures;
@@ -152,7 +158,7 @@ int checkRefusals(EventHandle mine, PortHandle port) {
 int checkWakeup(EventHandle mine, EventHandle theirs, PortHandle port) {
   int failures = 0;
 
-  failures += expect(base::objectWaitAsync(mine, port, 2, kReadable), SystemCallError::kSuccess,
+  failures += expect(base::objectWaitAsync(mine, port, 2, kReadable, 0), SystemCallError::kSuccess,
                      "binding for the wakeup");
 
   std::atomic<bool> woke = false;
@@ -167,7 +173,7 @@ int checkWakeup(EventHandle mine, EventHandle theirs, PortHandle port) {
   if (base::timerCreate(&timer) == SystemCallError::kSuccess) {
     PortHandle sleeper;
     if (base::portCreate(&sleeper) == SystemCallError::kSuccess) {
-      base::objectWaitAsync(timer, sleeper, 0, 0);
+      base::objectWaitAsync(timer, sleeper, 0, kSignalReady, kWaitOnce);
       base::timerSet(timer, kSystemCallTimerRelative, 20000, 0);
       PortPacket fired{};
       take(sleeper, fired, -1);
@@ -191,19 +197,19 @@ int checkWakeup(EventHandle mine, EventHandle theirs, PortHandle port) {
   return failures;
 }
 
-// Destroying one end sets kEventPeerClosed on the other, which a binding made before or after
+// Destroying one end sets kSignalPeerClosed on the other, which a binding made before or after
 // reports, and the survivor can no longer reach the peer.
 int checkPeerClosed(EventHandle mine, EventHandle theirs, PortHandle port) {
   int failures = 0;
 
-  failures += expect(base::objectWaitAsync(mine, port, 3, kEventPeerClosed),
+  failures += expect(base::objectWaitAsync(mine, port, 3, kSignalPeerClosed, kWaitOnce),
                      SystemCallError::kSuccess, "binding for peer-closed");
   base::handleClose(theirs);
 
   PortPacket packet{};
   if (take(port, packet, 0) != SystemCallError::kSuccess) {
     failures += report("closing the peer was not reported");
-  } else if (!(packet.signal.count & kEventPeerClosed)) {
+  } else if (packet.signal.trigger != kSignalPeerClosed) {
     failures += report("the peer-closed packet did not carry the bit");
   }
 
@@ -211,7 +217,7 @@ int checkPeerClosed(EventHandle mine, EventHandle theirs, PortHandle port) {
                      "signalling a closed peer");
 
   // A new binding after the fact still hears it.
-  failures += expect(base::objectWaitAsync(mine, port, 4, kEventPeerClosed),
+  failures += expect(base::objectWaitAsync(mine, port, 4, kSignalPeerClosed, kWaitOnce),
                      SystemCallError::kSuccess, "binding after the peer closed");
   bool fresh = false;
   for (int i = 0; i < 4; ++i) {

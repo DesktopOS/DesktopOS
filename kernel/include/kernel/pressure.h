@@ -20,10 +20,11 @@ using PressureRef = boost::intrusive_ptr<Pressure>;
 // One object for the whole system: every process gets a handle to the same one, so a level change
 // is one signal rather than one per watcher.
 //
-// It carries no level itself. It signals that the level changed, and systemMemoryInfo reports the
-// level, so a watcher woken late reads the current state rather than a backlog. That is also why it
-// is an edge object rather than a counting one: nothing consumes a change, and every watcher sees
-// each one, as at most one packet until it takes the one it has.
+// Its signals are the level: exactly one of kSignalPressureNormal, kSignalPressureWarning and
+// kSignalPressureCritical is set. A watcher of every change binds all three with kWaitEdge, and
+// sees a packet for each level entered, at most one until it takes the one it has; a packet's
+// observed signals hold the level when it was queued. Nothing consumes a level, so it is never
+// counted.
 class Pressure : public Object {
 public:
   using Rights = PressureRights;
@@ -34,14 +35,17 @@ public:
   // the singleton keeps its own reference.
   static PressureRef instance();
 
-  // Signals that the level changed. Called from the sweep and from faults that had to reclaim,
-  // neither of which holds a lock, so this can wake threads.
+  // Sets the signal for the current level. Called after the level changed, from the sweep and from
+  // faults that had to reclaim, neither of which holds a lock, so this can report to watchers.
   //
   // Does nothing if no one has ever requested a handle, so machines whose programs do not watch
   // pressure never create the object.
   static void moved();
 
 private:
-  Pressure() : Object(Kind::kEdge) {}
+  explicit Pressure(MemoryPressure level);
+
+  // The signal for a level.
+  static uint32_t signalFor(MemoryPressure level);
 };
 } // namespace desktop::kernel

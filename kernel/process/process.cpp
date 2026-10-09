@@ -14,7 +14,7 @@ static Process *SystemProcess;
 
 Process::Process(unsigned id, unsigned parentId, const std::string &name,
                  AddressSpaceRef addressSpace, std::unique_ptr<HandleTable> handles)
-    : Object(Kind::kBroadcast), addressSpace_(std::move(addressSpace)), exitCode_(0),
+    : Object(Wait::kSignalled, kSignalReady), addressSpace_(std::move(addressSpace)), exitCode_(0),
       handles_(std::move(handles)), id_(id), parentId_(parentId), imageName_(name),
       priority_(Priority::kNormal), state_(State::kRunning) {
   if (!id) {

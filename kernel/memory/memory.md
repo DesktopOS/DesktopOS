@@ -143,17 +143,15 @@ includes dirty cache pages that are not immediately reclaimable. Warning and
 critical levels have separate entry and exit thresholds to avoid rapid toggling.
 The sweep and fault-time reclamation reevaluate the level.
 
-`systemPressureObject` returns an edge-triggered object watched through
-`objectWaitAsync`. A packet means the level changed since that binding's last
-packet; read `systemMemoryInfo` after taking it for the current value. Registrations
-persist across notifications, and a binding reports nothing while the level stays
-put. A change while a packet is still queued adds no second packet, since the read
-that follows the queued one sees it; a change after the packet is taken queues a new
-one. Nothing is acknowledged and no state is shared between watchers, so one
-program's read cannot hide a change from another. Bind before the first read: a
-binding reports only later changes. See `Kind::kEdge` in
-[object.h](../include/kernel/object.h). The object is created lazily when first
-requested.
+`systemPressureObject` returns an object whose signals are the level: exactly one
+of `kSignalPressureNormal`, `kSignalPressureWarning` and `kSignalPressureCritical`.
+A watcher of every change binds all three with `kWaitEdge`: the binding persists,
+reports each level entered, and reports nothing while the level stays put or for
+the level it was bound at. A packet's observed signals hold the level when it was
+queued. A change while a packet is still queued adds no second packet, since the
+read that follows the queued one sees it; a change after the packet is taken
+queues a new one. See [signals.md](../object/signals.md). The object is created
+lazily when first requested.
 
 See [compression.md](compression.md) for anonymous-page compression,
 [files.md](../../services/files.md) for cache ownership and pager locking, and

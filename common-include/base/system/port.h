@@ -59,12 +59,21 @@ struct PortPacket {
   int32_t status;
 
   union {
+    // What a binding reported, as of when the packet was queued (see objectWaitAsync in object.h).
+    // All three are zero in a kCanceled packet.
     struct {
-      // The source's count when this was produced, or one for a non-counting source. Only a hint:
-      // the count can change before it is read, and only reading until the source reports empty
-      // says how much there was.
+      // The binding's signals that made it fire: those set, or for an edge binding those that rose.
+      uint32_t trigger;
+
+      // Every signal the object had.
+      uint32_t observed;
+
+      // What is waiting to be taken: messages queued at a channel end, packets on a port, arrivals
+      // at an interrupt. Zero for other objects. Only a hint: it can change before it is read, and
+      // only reading until the source reports empty says how much there was.
       uint64_t count;
-      uint64_t reserved[3];
+
+      uint64_t reserved[2];
     } signal;
 
     struct {

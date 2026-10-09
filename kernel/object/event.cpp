@@ -13,7 +13,7 @@
 namespace desktop::kernel {
 
 Event::Event(EventCoreRef core, unsigned index)
-    : Object(Kind::kBits), core_(std::move(core)), index_(index) {
+    : Object(Wait::kNone, kSignalPeerClosed | kSignalUser), core_(std::move(core)), index_(index) {
   Spinlock::Region lock(core_->lock);
   core_->ends[index_] = this;
 }
@@ -31,7 +31,7 @@ Event::~Event() {
     // Tell the peer, which may be waiting on nothing but this. Set rather than counted: the peer is
     // gone for good, and the bit stays set so a binding made later reports it too.
     if (auto *peer = core_->ends[index_ ^ 1]) {
-      peer->changeBits(0, kEventPeerClosed, pending);
+      peer->changeSignals(0, kSignalPeerClosed, pending);
     }
   }
 
@@ -57,7 +57,7 @@ bool Event::changePeer(uint32_t clear, uint32_t set) {
   {
     Spinlock::Region lock(core_->lock);
     if (auto *peer = core_->ends[index_ ^ 1]) {
-      peer->changeBits(clear, set, pending);
+      peer->changeSignals(clear, set, pending);
       found = true;
     }
   }

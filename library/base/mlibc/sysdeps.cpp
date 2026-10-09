@@ -264,7 +264,7 @@ namespace {
 // What one poll() entry asked for, as event bits: the readiness bits its events name, plus the two
 // that end every wait because the other side has gone.
 uint32_t pollMask(short events) {
-  uint32_t mask = desktop::base::kReadinessHangup | desktop::kEventPeerClosed;
+  uint32_t mask = desktop::base::kReadinessHangup | desktop::kSignalPeerClosed;
   if (events & POLLIN) {
     mask |= desktop::base::kReadinessReadable;
   }
@@ -274,11 +274,11 @@ uint32_t pollMask(short events) {
   return mask;
 }
 
-// revents from an end's bits. An owner that has gone (kEventPeerClosed) is ready both ways, since
+// revents from an end's bits. An owner that has gone (kSignalPeerClosed) is ready both ways, since
 // the read reporting the end and the failing write both complete at once. POLLHUP is reported
 // whether or not it was asked for, as POSIX requires.
 short pollEvents(short events, uint32_t bits) {
-  bool gone = bits & desktop::kEventPeerClosed;
+  bool gone = bits & desktop::kSignalPeerClosed;
   short revents = 0;
   if ((events & POLLIN) && (gone || (bits & desktop::base::kReadinessReadable))) {
     revents |= POLLIN;
@@ -380,7 +380,7 @@ public:
       auto &entry = fds_[index];
       if (events_[index].isValid()) {
         uint32_t bits = 0;
-        if (auto error = desktop::base::eventRead(events_[index], &bits);
+        if (auto error = desktop::base::objectSignals(events_[index], &bits);
             error != SystemCallError::kSuccess) {
           return -static_cast<int>(error);
         }
@@ -406,7 +406,7 @@ public:
         continue;
       }
       if (auto error = desktop::base::objectWaitAsync(events_[index], port_, index,
-                                                      pollMask(fds_[index].events));
+                                                      pollMask(fds_[index].events), 0);
           error != SystemCallError::kSuccess) {
         return static_cast<int>(error);
       }

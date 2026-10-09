@@ -35,7 +35,7 @@ struct EventCore {
 
 typedef std::shared_ptr<EventCore> EventCoreRef;
 
-// One end of an event pair: 32 signal bits, watched through ports with a mask. See
+// One end of an event pair: the user signal bits and kSignalPeerClosed, watched through ports. See
 // common-include/base/system/event.h for the contract.
 class Event : public Object {
 public:
@@ -48,14 +48,11 @@ public:
 
   ~Event();
 
-  // Clears then sets bits on this end.
-  void change(uint32_t clear, uint32_t set) { changeBits(clear, set); }
+  // Clears then sets user bits on this end.
+  void change(uint32_t clear, uint32_t set) { changeSignals(clear, set); }
 
   // Changes the peer's bits. False if the peer is gone.
   bool changePeer(uint32_t clear, uint32_t set);
-
-  // This end's bits.
-  uint32_t read() { return bits(); }
 
 private:
   Event(EventCoreRef core, unsigned index);

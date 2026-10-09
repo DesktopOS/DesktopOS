@@ -1,0 +1,317 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Object signals
+ *   Desktop Test Suite
+ **********************************************************/
+#include <base/log.h>
+#include <base/system/channel.h>
+#include <base/system/handle.h>
+#include <base/system/object.h>
+#include <base/system/port.h>
+#include <base/system/timer.h>
+#include <stdint.h>
+
+// What objectWaitAsync's masks and options mean across object types: a channel's readable and
+// peer-closed signals, level, edge and one-shot bindings, and what is refused. Event pairs have
+// their own suite in events.cpp. See common-include/base/system/object.h.
+namespace desktop {
+int testSignals();
+
+namespace {
+
+int report(const char *what) {
+  base::logError("Signals: %s.", what);
+  return 1;
+}
+
+int expect(SystemCallError error, SystemCallError wanted, const char *what) {
+  if (error == wanted) {
+    return 0;
+  }
+
+  base::logError("Signals: %s returned %d, not %d.", what, static_cast<int>(error),
+                 static_cast<int>(wanted));
+  return 1;
+}
+
+// One packet, or kNotReady when none arrives within `timeout` microseconds.
+SystemCallError take(PortHandle port, PortPacket &packet, int64_t timeout) {
+  size_t count = 1;
+  return base::portWait(port, &packet, &count, timeout);
+}
+
+// How many packets are queued now, taking each.
+int drain(PortHandle port) {
+  int found = 0;
+  PortPacket packet{};
+  while ((take(port, packet, 0) == SystemCallError::kSuccess) && (found < 64)) {
+    ++found;
+  }
+  return found;
+}
+
+SystemCallError writeByte(ChannelHandle channel, char value) {
+  return base::channelWrite(channel, &value, sizeof(value), nullptr, 0);
+}
+
+SystemCallError readByte(ChannelHandle channel) {
+  char value = 0;
+  size_t size = sizeof(value);
+  size_t handles = 0;
+  return base::channelRead(channel, &value, &size, nullptr, &handles);
+}
+
+uint32_t signalsOf(Handle object) {
+  uint32_t value = ~0u;
+  if (base::objectSignals(object, &value) != SystemCallError::kSuccess) {
+    return ~0u;
+  }
+  return value;
+}
+
+// A channel end's kSignalReady follows its queue, and a level binding's packets count the queue.
+int checkChannelLevel(ChannelHandle reading, ChannelHandle writing, PortHandle port) {
+  int failures = 0;
+
+  if (signalsOf(reading) & (kSignalReady | kSignalPeerClosed)) {
+    failures += report("a new channel end was ready or closed");
+  }
+
+  failures += expect(writeByte(writing, 'a'), SystemCallError::kSuccess, "writing a message");
+  failures += expect(writeByte(writing, 'b'), SystemCallError::kSuccess, "writing another");
+  if (!(signalsOf(reading) & kSignalReady)) {
+    failures += report("a channel with messages was not ready");
+  }
+
+  failures += expect(base::objectWaitAsync(reading, port, 1, kSignalReady, 0),
+                     SystemCallError::kSuccess, "binding a channel's readable signal");
+  PortPacket packet{};
+  if (take(port, packet, 0) != SystemCallError::kSuccess) {
+    failures += report("a level binding on a ready channel did not report at once");
+  } else if ((packet.signal.trigger != kSignalReady) || !(packet.signal.observed & kSignalReady) ||
+             (packet.signal.count != 2)) {
+    failures += report("a channel's packet did not name readable with two messages");
+  }
+
+  failures += expect(readByte(reading), SystemCallError::kSuccess, "reading a message");
+  failures += expect(readByte(reading), SystemCallError::kSuccess, "reading the other");
+  if (signalsOf(reading) & kSignalReady) {
+    failures += report("an emptied channel stayed ready");
+  }
+
+  // At most the packet offered as the last one was taken, from before the reads.
+  if (drain(port) > 1) {
+    failures += report("an emptied channel kept reporting");
+  }
+
+  failures += expect(base::objectWaitCancel(reading, port, 1), SystemCallError::kSuccess,
+                     "cancelling the level binding");
+  return failures;
+}
+
+// An edge binding reports a rise, not a level: not when bound to a ready channel, not again while
+// the channel stays ready, and again once it has been drained and refilled.
+int checkChannelEdge(ChannelHandle reading, ChannelHandle writing, PortHandle port) {
+  int failures = 0;
+
+  failures += expect(writeByte(writing, 'c'), SystemCallError::kSuccess, "writing before binding");
+  failures += expect(base::objectWaitAsync(reading, port, 2, kSignalReady, kWaitEdge),
+                     SystemCallError::kSuccess, "binding an edge");
+  if (drain(port)) {
+    failures += report("an edge binding reported a channel already ready");
+  }
+
+  // Still ready, so another message is no rise.
+  failures += expect(writeByte(writing, 'd'), SystemCallError::kSuccess, "writing while ready");
+  if (drain(port)) {
+    failures += report("an edge binding reported while the channel stayed ready");
+  }
+
+  while (readByte(reading) == SystemCallError::kSuccess) {
+  }
+
+  failures += expect(writeByte(writing, 'e'), SystemCallError::kSuccess, "writing after draining");
+  PortPacket packet{};
+  if (take(port, packet, 0) != SystemCallError::kSuccess) {
+    failures += report("an edge binding missed a rise");
+  } else if ((packet.key != 2) || (packet.signal.trigger != kSignalReady) ||
+             (packet.signal.count != 1)) {
+    failures += report("an edge packet named the wrong key, trigger or count");
+  }
+
+  // Taking the packet offers nothing more while the message is still queued.
+  if (drain(port)) {
+    failures += report("an edge binding reported again without a rise");
+  }
+
+  (void)readByte(reading);
+  failures += expect(base::objectWaitCancel(reading, port, 2), SystemCallError::kSuccess,
+                     "cancelling the edge binding");
+  return failures;
+}
+
+// A closed peer is a signal of its own, raised beside readable while messages remain, and messages
+// can still be read before the end reports the closure.
+int checkPeerClosed(PortHandle port) {
+  int failures = 0;
+
+  ChannelHandle reading;
+  ChannelHandle writing;
+  if (base::channelCreate(&reading, &writing) != SystemCallError::kSuccess) {
+    return report("a channel for the peer-closed check could not be made");
+  }
+
+  failures += expect(base::objectWaitAsync(reading, port, 3, kSignalPeerClosed, kWaitOnce),
+                     SystemCallError::kSuccess, "binding for the peer closing");
+  failures += expect(writeByte(writing, 'f'), SystemCallError::kSuccess, "writing before closing");
+  if (drain(port)) {
+    failures += report("a message was reported to a peer-closed binding");
+  }
+
+  base::handleClose(writing);
+
+  PortPacket packet{};
+  if (take(port, packet, 0) != SystemCallError::kSuccess) {
+    failures += report("the peer closing was not reported");
+  } else if ((packet.signal.trigger != kSignalPeerClosed) ||
+             (packet.signal.observed != (kSignalReady | kSignalPeerClosed))) {
+    failures += report("the peer-closed packet did not show both signals");
+  }
+
+  // One-shot: the closure stays set, but the binding has finished.
+  if (drain(port)) {
+    failures += report("a one-shot binding reported twice");
+  }
+
+  failures += expect(readByte(reading), SystemCallError::kSuccess, "reading what was left");
+  if (signalsOf(reading) != kSignalPeerClosed) {
+    failures += report("a drained end of a closed channel did not show only the closure");
+  }
+  failures +=
+      expect(readByte(reading), SystemCallError::kNotFound, "reading a drained, closed end");
+
+  base::handleClose(reading);
+  drain(port);
+  return failures;
+}
+
+// A timer's kSignalReady under each kind of binding. One-shot reports one deadline. Edge reports
+// every deadline through one binding, since arming clears the signal and expiry raises it. Level
+// reports for as long as the timer stays signalled.
+int checkTimerModes() {
+  int failures = 0;
+
+  TimerHandle timer;
+  PortHandle once;
+  PortHandle edge;
+  PortHandle level;
+  if ((base::timerCreate(&timer) != SystemCallError::kSuccess) ||
+      (base::portCreate(&once) != SystemCallError::kSuccess) ||
+      (base::portCreate(&edge) != SystemCallError::kSuccess) ||
+      (base::portCreate(&level) != SystemCallError::kSuccess)) {
+    return report("a timer and ports for the mode check could not be made");
+  }
+
+  failures += expect(base::objectWaitAsync(timer, once, 4, kSignalReady, kWaitOnce),
+                     SystemCallError::kSuccess, "binding a timer once");
+  failures += expect(base::objectWaitAsync(timer, edge, 5, kSignalReady, kWaitEdge),
+                     SystemCallError::kSuccess, "binding a timer's edge");
+
+  int edges = 0;
+  for (int round = 0; round < 2; ++round) {
+    failures += expect(base::timerSet(timer, kSystemCallTimerRelative, 2000, 0),
+                       SystemCallError::kSuccess, "arming the timer");
+    PortPacket packet{};
+    if (take(edge, packet, 2000000) == SystemCallError::kSuccess) {
+      ++edges;
+      if (packet.signal.trigger != kSignalReady) {
+        failures += report("a timer's edge packet did not name its signal");
+      }
+    }
+  }
+
+  if (edges != 2) {
+    base::logError("Signals: an edge binding saw %d of 2 deadlines.", edges);
+    ++failures;
+  }
+
+  auto onceCount = drain(once);
+  if (onceCount != 1) {
+    base::logError("Signals: a one-shot binding reported %d times for 2 deadlines.", onceCount);
+    ++failures;
+  }
+
+  if (!(signalsOf(timer) & kSignalReady)) {
+    failures += report("an expired timer was not signalled");
+  }
+
+  // Signalled and staying so, so a level binding reports as each packet is taken.
+  failures += expect(base::objectWaitAsync(timer, level, 6, kSignalReady, 0),
+                     SystemCallError::kSuccess, "binding a timer's level");
+  if (drain(level) < 2) {
+    failures += report("a level binding on a signalled timer did not keep reporting");
+  }
+  failures += expect(base::objectWaitCancel(timer, level, 6), SystemCallError::kNotReady,
+                     "cancelling a level binding with a packet queued");
+  drain(level);
+
+  base::handleClose(timer);
+  drain(edge);
+  base::handleClose(once);
+  base::handleClose(edge);
+  base::handleClose(level);
+  return failures;
+}
+
+// Masks that name nothing the object can raise, and options that do not exist.
+int checkRefusals(ChannelHandle reading, PortHandle port) {
+  int failures = 0;
+
+  failures += expect(base::objectWaitAsync(reading, port, 7, 0, 0), SystemCallError::kInvalid,
+                     "binding a channel to nothing");
+  failures += expect(base::objectWaitAsync(reading, port, 7, kSignalPressureWarning, 0),
+                     SystemCallError::kInvalid, "binding a channel to a pressure level");
+  failures += expect(base::objectWaitAsync(port, port, 7, kSignalPeerClosed, 0),
+                     SystemCallError::kInvalid, "binding a port to a closed peer");
+  failures += expect(base::objectWaitAsync(reading, port, 7, kSignalReady, 1u << 9),
+                     SystemCallError::kInvalid, "binding with an unknown option");
+
+  // Bits the object cannot raise are ignored beside one it can. The channel is empty, so the
+  // binding has not reported when it is cancelled.
+  failures +=
+      expect(base::objectWaitAsync(reading, port, 8, kSignalReady | kSignalPressureWarning, 0),
+             SystemCallError::kSuccess, "binding a channel with a wider mask");
+  failures += expect(base::objectWaitCancel(reading, port, 8), SystemCallError::kSuccess,
+                     "cancelling the wider binding");
+
+  uint32_t value = 0;
+  failures += expect(base::objectSignals(kCurrentThread, &value), SystemCallError::kInvalid,
+                     "reading the signals of a reserved handle");
+  return failures;
+}
+} // namespace
+
+int testSignals() {
+  PortHandle port;
+  ChannelHandle reading;
+  ChannelHandle writing;
+  if ((base::portCreate(&port) != SystemCallError::kSuccess) ||
+      (base::channelCreate(&reading, &writing) != SystemCallError::kSuccess)) {
+    return report("a port and channel could not be made");
+  }
+
+  int failures = checkChannelLevel(reading, writing, port);
+  failures += checkChannelEdge(reading, writing, port);
+  failures += checkPeerClosed(port);
+  failures += checkTimerModes();
+  failures += checkRefusals(reading, port);
+
+  base::handleClose(reading);
+  base::handleClose(writing);
+  drain(port);
+  base::handleClose(port);
+  return failures;
+}
+} // namespace desktop

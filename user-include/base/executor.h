@@ -26,7 +26,10 @@ struct Operation {
   std::coroutine_handle<> handle;
   SystemCallError status = SystemCallError::kSuccess;
 
-  // The packet's count: an event's bits, or a counting source's count, as a hint.
+  // What the latest packet reported: the watched signals that fired it, all of the object's
+  // signals, and its count, as hints (see PortPacket in <base/system/port.h>).
+  uint32_t trigger = 0;
+  uint32_t observed = 0;
   uint64_t count = 0;
 
   // Set when a packet arrived with no coroutine waiting, which only a Watch allows: its binding
@@ -35,8 +38,8 @@ struct Operation {
 
   // Set when the waiting coroutine is gone but a packet referring to this may still arrive. The
   // executor discards such packets instead of resuming the handle, which is why this outlives the
-  // frame: a level source can report once more between the packet that woke the coroutine and the
-  // coroutine finishing.
+  // frame: a Watch's binding can report once more between the packet that woke the coroutine and
+  // the Watch being destroyed.
   bool abandoned = false;
 };
 
@@ -173,23 +176,31 @@ private:
   friend class Awaiter;
 };
 
-// Suspends until the object reports ready on the executor's port.
+// The signals an await watches unless told otherwise: whatever the object reports for its primary
+// condition, and its peer going away, for objects that have one. Every watchable object raises at
+// least one of them except the pressure object and an event's user bits, which are named
+// explicitly.
+inline constexpr uint32_t kAwaitSignals = kSignalReady | kSignalPeerClosed;
+
+// Suspends until one of `signals` is set on the object, with a one-shot binding on the executor's
+// port (kWaitOnce in <base/system/object.h>).
 //
-// Returns the packet's status: kSuccess when the source became ready, or kCanceled if the handle
-// was closed while waiting, so the result should be checked.
+// Returns the packet's status: kSuccess when a signal was set, or kCanceled if the handle was
+// closed while waiting, so the result should be checked.
 //
-// A counting source may report when nothing is left, since readiness is rechecked as the previous
-// packet is delivered. Awaiters should read until the source reports empty rather than assuming one
-// packet means one item.
-//
-// `options` are objectWaitAsync's: for an event, the bits to wait for.
+// A source can be found empty after resuming, since what woke it may have been taken already.
+// Awaiters should read until the source reports empty rather than assuming one packet means one
+// item.
 class Export Awaitable {
 public:
-  Awaitable(Executor &executor, Handle object, long options = 0)
-      : executor_(executor), object_(object), options_(options) {}
+  Awaitable(Executor &executor, Handle object, uint32_t signals = kAwaitSignals)
+      : executor_(executor), object_(object), signals_(signals) {}
   ~Awaitable();
 
-  // The packet's count after resuming: an event's bits when it reported, or zero if nothing did.
+  // What the packet reported, after resuming, or zero if nothing did: the watched signals that were
+  // set, all of the object's signals, and its count.
+  uint32_t trigger() const noexcept { return operation_ ? operation_->trigger : 0; }
+  uint32_t observed() const noexcept { return operation_ ? operation_->observed : 0; }
   uint64_t count() const noexcept { return operation_ ? operation_->count : 0; }
 
   // Name required by the language, as above.
@@ -204,7 +215,7 @@ public:
 private:
   Executor &executor_;
   Handle object_;
-  long options_;
+  uint32_t signals_;
 
   // Allocated separately from this object, and so from the coroutine frame, because a packet
   // referring to it can still arrive after the frame is gone.
@@ -219,17 +230,18 @@ private:
 // source read in a loop, such as a channel, that is two system calls saved on every wake.
 //
 // Awaiting returns at once if the object reported since the last await, and otherwise suspends
-// until it does. Each await consumes every report made since the last, so a counting source must
-// be drained before awaiting again, as with an Awaitable; a report can also be stale by the time it
-// is taken.
+// until it does. Each await consumes every report made since the last, so a source must be drained
+// before awaiting again, as with an Awaitable; a report can also be stale by the time it is taken.
 //
 // kCanceled is final: once the watched handle is closed, every await returns it without suspending.
 // Any other failure to bind is returned the same way. Only one coroutine may await at a time.
 //
-// `options` are objectWaitAsync's, as for Awaitable.
+// `signals` and `options` are objectWaitAsync's. A level binding (no options) on a signal nothing
+// clears reports after every await until the Watch is destroyed, so watch such signals with
+// kWaitEdge, or stop awaiting once they are seen.
 class Export Watch {
 public:
-  Watch(Executor &executor, Handle object, long options = 0);
+  Watch(Executor &executor, Handle object, uint32_t signals = kAwaitSignals, uint32_t options = 0);
   ~Watch();
 
   Watch(const Watch &) = delete;
@@ -250,7 +262,9 @@ public:
 
   Awaiter operator co_await() noexcept { return Awaiter(*this); }
 
-  // The latest packet's count: an event's bits when it reported, or zero if nothing has.
+  // What the latest packet reported, or zero if nothing has, as for Awaitable.
+  uint32_t trigger() const noexcept { return operation_ ? operation_->trigger : 0; }
+  uint32_t observed() const noexcept { return operation_ ? operation_->observed : 0; }
   uint64_t count() const noexcept { return operation_ ? operation_->count : 0; }
 
 private:

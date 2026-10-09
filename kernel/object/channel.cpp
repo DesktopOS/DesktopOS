@@ -13,7 +13,7 @@
 namespace desktop::kernel {
 
 Channel::Channel(ChannelCoreRef core, unsigned index)
-    : Object(Kind::kCounting), core_(std::move(core)), index_(index) {
+    : Object(Wait::kNone, kSignalReady | kSignalPeerClosed), core_(std::move(core)), index_(index) {
   Spinlock::Region lock(core_->lock);
   core_->sides[index_].endpoint = this;
 }
@@ -41,16 +41,13 @@ Channel::~Channel() {
     abandoned = std::move(side.messages);
     side.queuedBytes = 0;
 
-    // Wake the far end: from now on a read there returns kNotFound immediately instead of
-    // kNotReady. Otherwise a reader waiting on a channel whose peer is gone would wait forever, and
-    // a process exiting closes exactly the ends services are reading.
+    // Tell the far end: once its queue is empty, a read there returns kNotFound immediately
+    // instead of kNotReady. Otherwise a reader waiting on a channel whose peer is gone would wait
+    // forever, and a process exiting closes exactly the ends services are reading.
     //
     // Reached through the raw pointer under the lock, as in send().
-    //
-    // One ordinary counting signal is enough: it tells the reader the far end is gone, and there is
-    // nothing more to say after that.
     if (auto *peer = core_->sides[index_ ^ 1].endpoint) {
-      peer->signal(1, INT_MAX, pending);
+      peer->changeSignals(0, kSignalPeerClosed, pending);
     }
   }
 
@@ -71,38 +68,23 @@ void Channel::create(ChannelRef &end0, ChannelRef &end1) {
 
 Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize, size_t maxHandles,
                                         size_t &size, size_t &handles) {
-  // Claim a signal before looking at the queue, so a message and a signal are always consumed
-  // together and later waits count what is really there. A zero timeout only takes an available
-  // signal, making this the non-blocking poll the interface describes.
-  if (!wait(0)) {
-    // Nothing to read. Whether that is kNotReady or kNotFound depends on whether the far end is
-    // gone.
-    Spinlock::Region lock(core_->lock);
-    return core_->sides[index_ ^ 1].endpoint ? ReceiveResult::kEmpty : ReceiveResult::kPeerClosed;
-  }
+  // Declared before the lock so it outlives it and can be delivered afterwards.
+  Object::Notifications pending;
 
   Spinlock::Region lock(core_->lock);
   auto &side = core_->sides[index_];
 
-  // A claimed signal stands for a message queued before it, with one exception: the far end signals
-  // this one as it closes, so a waiting reader wakes instead of waiting for a message that cannot
-  // come.
-  //
-  // So an empty queue here means that close signal, which the assertion checks. Signals arrive in
-  // order, so a reader consumes all message signals before reaching the close.
+  // Nothing to read. Whether that is kNotReady or kNotFound depends on whether the far end is gone.
   if (side.messages.empty()) {
-    assert(!core_->sides[index_ ^ 1].endpoint);
-    return ReceiveResult::kPeerClosed;
+    return core_->sides[index_ ^ 1].endpoint ? ReceiveResult::kEmpty : ReceiveResult::kPeerClosed;
   }
 
   auto &head = side.messages.front();
   size = head.size;
   handles = head.handles.size();
 
-  // Partial reads are not allowed, so a message that does not fit stays queued, and the signal is
-  // returned with it.
+  // Partial reads are not allowed, so a message that does not fit stays queued.
   if ((size > maxSize) || (handles > maxHandles)) {
-    signal(1);
     return ReceiveResult::kTooLarge;
   }
 
@@ -110,21 +92,31 @@ Channel::ReceiveResult Channel::receive(ChannelMessage &message, size_t maxSize,
   side.messages.pop_front();
   side.queuedBytes -= size;
 
+  // The queue is this end's, and its signals follow it under the same lock.
+  changeSignals(side.messages.empty() ? kSignalReady : 0, 0, side.messages.size(), pending);
+
+  // Deliver after releasing the lock, as send() does.
+  lock.release();
+  pending.flush();
   return ReceiveResult::kRead;
 }
 
 void Channel::returnMessage(ChannelMessage &&message) {
+  Object::Notifications pending;
+
   {
     Spinlock::Region lock(core_->lock);
     auto &side = core_->sides[index_];
 
     side.queuedBytes += message.size;
     side.messages.push_front(std::move(message));
+
+    // On this end rather than the far one. This end cannot be destroyed while its own reader is
+    // inside a call on it, so no lifetime reasoning is needed.
+    changeSignals(0, kSignalReady, side.messages.size(), pending);
   }
 
-  // Outside the lock, on this end rather than the far one. This end cannot be destroyed while its
-  // own reader is inside a call on it, so no lifetime reasoning is needed.
-  signal(1);
+  pending.flush();
 }
 
 Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
@@ -173,10 +165,7 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
   // Signalled under the lock, unlike a port, because the far end is reached through a raw pointer
   // and the lock guarantees it still exists. See ChannelSide::endpoint for why that is safe and why
   // a reference would not be.
-  //
-  // No cap on the count: the queue bounds the channel, and returnMessage may briefly exceed that
-  // bound, with a matching signal.
-  side.endpoint->signal(1, INT_MAX, pending);
+  side.endpoint->changeSignals(0, kSignalReady, side.messages.size(), pending);
 
   // Deliver after releasing the lock: delivery takes another object's lock, and no object lock may
   // be held while taking another.

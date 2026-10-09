@@ -13,9 +13,10 @@
 
 namespace desktop::kernel {
 
-Observer::Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask)
-    : object(std::move(object)), port(std::move(port)), key(key), mask(mask),
-      status(SystemCallError::kSuccess), count(0), cancelled(false), refCount_(0), queued_(false) {}
+Observer::Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask, uint32_t options)
+    : object(std::move(object)), port(std::move(port)), key(key), mask(mask), options(options),
+      status(SystemCallError::kSuccess), trigger(0), observed(0), count(0), cancelled(false),
+      refCount_(0), queued_(false) {}
 
 Observer::~Observer() = default;
 
@@ -52,6 +53,11 @@ bool Observer::watches(const Object *candidate) const {
 }
 
 void Observer::rearm() {
+  // Only a level binding is offered again for what is already set.
+  if (options & (kWaitEdge | kWaitOnce)) {
+    return;
+  }
+
   // Checked before reading the source: cancelling releases the source, and this flag is the only
   // state readable without the source's lock.
   if (cancelled.load(std::memory_order_acquire)) {
@@ -70,14 +76,15 @@ void Observer::rearm() {
   {
     Spinlock::Region lock(watched->lock_);
 
-    // Already removed from its source: either a broadcast source has delivered its one event, or
-    // the binding was released concurrently. Nothing left to offer.
+    // Already removed from its source: the binding was released concurrently. Nothing left to
+    // offer.
     if (cancelled.load(std::memory_order_relaxed) || !ObserverHook::is_linked()) {
       return;
     }
 
-    if (watched->isReadyForLocked(*this) && claim()) {
-      count = watched->signalCountLocked();
+    auto ready = watched->signals_ & mask;
+    if (ready && claim()) {
+      watched->recordLocked(*this, ready);
       reference();
       pending.add(*this);
     }
@@ -133,6 +140,9 @@ void Observer::cancel(SystemCallError reason) {
   status = reason;
 
   if (claim()) {
+    trigger = 0;
+    observed = 0;
+    count = 0;
     reference();
     pending.add(*this);
   }

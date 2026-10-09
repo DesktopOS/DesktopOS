@@ -44,7 +44,7 @@ typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<QueueTag>> Queue
 // releases the source.
 typedef boost::intrusive::slist_base_hook<boost::intrusive::tag<HandleTag>> HandleHook;
 
-// Watches an object's signal on behalf of a port, and holds the packet it delivers when it fires.
+// Watches an object's signals on behalf of a port, and holds the packet it delivers when it fires.
 //
 // The packet is stored here rather than in the port, so firing cannot fail: the storage was
 // allocated with the binding, and delivery is a flag and a splice with nothing to allocate. Only
@@ -57,8 +57,9 @@ class Observer : public ObserverHook,
                  public HandleHook,
                  private boost::noncopyable {
 public:
-  // `mask` selects the bits of a kBits source the binding reports; other sources ignore it.
-  Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask = 0);
+  // `mask` is the signals the binding watches and `options` its kWaitOnce and kWaitEdge flags (see
+  // common-include/base/system/object.h).
+  Observer(ObjectRef object, PortRef port, uintptr_t key, uint32_t mask, uint32_t options = 0);
   ~Observer();
 
   // Found by boost::intrusive_ptr through ADL, so the snake_case names are required.
@@ -76,9 +77,10 @@ public:
   // unlink from the queue, so the next claimer finds a free hook.
   void release();
 
-  // Re-offers the source after delivery, making counting sources level-triggered: nothing will
-  // signal again for messages already queued when the packet was sent, so a consumer that drained
-  // only some of them would never hear about the rest.
+  // Re-offers the source after delivery, which is what makes a level binding level-triggered:
+  // nothing will change again for messages already queued when the packet was sent, so a consumer
+  // that drained only some of them would never hear about the rest. An edge binding waits for the
+  // next rise instead, and a one-shot binding is already finished.
   //
   // No lock may be held; this takes the source's.
   void rearm();
@@ -115,16 +117,20 @@ public:
   PortRef port;
   uintptr_t key;
 
-  // The bits of a kBits source this binding reports; it is ready while any of them is set. Fixed
-  // when the binding is made, and unused for other sources.
+  // The signals this binding watches, and its kWaitOnce and kWaitEdge flags. Fixed when the binding
+  // is made.
   const uint32_t mask;
+  const uint32_t options;
 
   // The packet's status: success when the source became ready, kCanceled for the last packet of a
   // released binding, so a waiter can release what it held for this key.
   SystemCallError status;
 
-  // The source's count when this last fired, passed in the packet as a hint. Set under the source's
-  // lock.
+  // What the packet reports (see PortPacket::signal): the watched signals that fired it, all of the
+  // source's signals, and its count, when this last fired. Set under the source's lock when the
+  // packet is claimed, and zeroed for a cancellation's last packet.
+  uint32_t trigger;
+  uint32_t observed;
   uint64_t count;
 
   // Set when the binding is released, so a concurrent rearm does not re-register it with a source

@@ -11,10 +11,10 @@
 #include <stdint.h>
 
 // What poll() waits on. Every descriptor that can be not ready reports through an event end (see
-// <base/system/event.h>) carrying these bits, set by whatever owns the state: the pipe in this
-// process, or the service behind a stream. The holder of the watched end never changes them, except
-// for a socket, whose rings are shared with the network service and whose bits either side sets
-// (see <network/socket.h>).
+// <base/system/event.h>) carrying these user signals, set by whatever owns the state: the pipe in
+// this process, or the service behind a stream. The holder of the watched end never changes them,
+// except for a socket, whose rings are shared with the network service and whose bits either side
+// sets (see <network/socket.h>).
 //
 // The owner changes the bits before it answers a request that changed the state, so a caller that
 // polls after a read returns never sees the state from before that read. A service with several
@@ -22,16 +22,16 @@
 namespace desktop::base {
 
 // A read would complete without waiting: data is buffered, or the read would report end of input.
-inline constexpr uint32_t kReadinessReadable = 1u << 0;
+inline constexpr uint32_t kReadinessReadable = userSignal(0);
 
 // A write would complete without waiting, including one that would fail at once because nothing
 // reads the other end.
-inline constexpr uint32_t kReadinessWritable = 1u << 1;
+inline constexpr uint32_t kReadinessWritable = userSignal(1);
 
 // The other end is gone: a pipe's last writer closed (for its read end) or last reader closed (for
-// its write end). kEventPeerClosed on the watched end, set when the owner itself is gone, means the
-// same.
-inline constexpr uint32_t kReadinessHangup = 1u << 2;
+// its write end). kSignalPeerClosed on the watched end, set when the owner itself is gone, means
+// the same.
+inline constexpr uint32_t kReadinessHangup = userSignal(2);
 
 inline constexpr uint32_t kReadinessBits =
     kReadinessReadable | kReadinessWritable | kReadinessHangup;

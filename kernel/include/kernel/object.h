@@ -8,6 +8,7 @@
 #pragma once
 #include <atomic>
 #include <base/system/handle.h>
+#include <base/system/object.h>
 #include <boost/core/noncopyable.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstdint>
@@ -104,92 +105,83 @@ public:
   // Adopt the result with boost::intrusive_ptr<T>(object, false).
   bool tryReference();
 
+  // Waits for the object on the calling thread, as its Wait discipline describes. Only for objects
+  // a kernel thread can wait on; programs wait through ports.
   bool wait(int64_t timeout = -1);
   static int waitMultiple(int number, ObjectRef objects[], int64_t timeout = -1);
 
-  // Registers a watcher of the signal (which does not consume it), firing it immediately if already
-  // signalled.
+  // Registers a watcher of the signals (which does not consume them), firing it immediately if a
+  // level watcher's signals are already set.
   //
-  // Public, unlike signalling, because objectWaitAsync calls it on objects of unknown type. Whether
-  // the object can be waited on at all is checked here for the same reason.
+  // Public, unlike signalling, because objectWaitAsync calls it on objects of unknown type, after
+  // checking the watcher's mask against supportedSignals.
   //
   // The object lock must not be held.
   void observe(Observer &observer);
 
+  // The signals this object can raise, fixed at construction. Zero for an object nothing can watch.
+  uint32_t supportedSignals() const { return supported_; }
+
+  // The signals now. Stale as soon as it returns, as any read of shared state is.
+  uint32_t signals();
+
   friend class Thread;
 
 protected:
-  // The object's readiness semantics, fixed at construction.
-  enum class Kind {
-    // Nothing to wait for. Most objects never become ready.
+  // How a kernel thread waits on the object, fixed at construction. Independent of the signals,
+  // which are what watchers see: a counting object's kSignalReady follows its count, and a
+  // signalled object's kSignalReady is its flag, so watchers and waiters agree.
+  enum class Wait {
+    // No thread waits on it. It is watched only through ports, if it has signals at all.
     kNone,
 
-    // Signalled once and permanently: every waiter wakes and later waits do not block. An exited
-    // process or thread, an expired timer.
-    kBroadcast,
+    // Signalled once and stays so until unsignalled: every waiter wakes and later waits do not
+    // block. kSignalReady is the flag. An exited process or thread, an expired timer.
+    kSignalled,
 
-    // A count of arrivals, each consumed by one waiter. A channel with messages, a port with
-    // packets, a semaphore.
+    // A count of arrivals, each consumed by one waiter. kSignalReady is set while the count left
+    // after waiters take their share is positive, so a watcher never hears of an arrival a blocked
+    // thread already took. A port with packets, an interrupt, a semaphore.
     kCounting,
-
-    // A change to a state that is read rather than consumed. Each signal wakes the threads waiting
-    // at that moment and offers each watcher one packet, but leaves nothing set: a wait started
-    // afterwards blocks until the next change, and a watcher's binding reports again only after
-    // another one. A packet therefore means "this changed since the last packet", and the new
-    // state must be read elsewhere, after taking the packet.
-    //
-    // The binding's own claim is the per-watcher record. A change while a packet is still queued
-    // adds nothing, since the reader has not yet read; a change after the packet was taken offers a
-    // new one. No flag is shared between watchers, so no watcher's read can hide a change from
-    // another, and none has to acknowledge anything.
-    //
-    // Neither of the other kinds fits. A broadcast is signalled once and its registrations finish
-    // with the first packet, so a watcher would have to re-register for every change. A counting
-    // object counts arrivals, and nothing drains a state, so the count would grow forever and mean
-    // nothing. Staying signalled after a change would make every rearm report again, so a watcher
-    // would spin.
-    kEdge,
-
-    // A set of independent signal bits, each set and cleared explicitly. A watcher names the bits
-    // it
-    // cares about and is ready while any of them is set, and stays bound across packets, so it
-    // reports again after each packet while those bits remain set. Clearing a bit is the consumer's
-    // job; nothing clears one by reporting it.
-    //
-    // Watched only through ports: no thread waits on one directly, so there are never waiters.
-    // See Event.
-    kBits,
   };
 
-  explicit Object(Kind kind = Kind::kNone, int signal = 0);
+  // `supported` is every signal the object can raise and `initial` those set at creation. `count`
+  // is a counting object's initial count.
+  Object(Wait wait = Wait::kNone, uint32_t supported = 0, uint32_t initial = 0, int count = 0);
 
   template <typename T = Object> boost::intrusive_ptr<T> makeShared() {
     return boost::intrusive_ptr<T>(static_cast<T *>(this));
   }
 
+  // Adds to a counting object's count, or sets a signalled object's flag (count must be 1), waking
+  // waiters and reporting to watchers.
   void signal(int count = 1, int maxCount = INT_MAX);
 
   // Like signal(), for a caller holding its own lock that delivery must not run under.
-  // Channel::send signals the far end through a pointer only its core lock makes safe, so the
-  // signal must happen under that lock but delivery cannot.
   void signal(int count, int maxCount, Notifications &pending);
 
-  // Clears the bits in `clear`, then sets those in `set`, for a kBits object, and reports to every
-  // watcher that is now ready. Returns the bits afterwards.
-  //
-  // The variant taking `pending` is for a caller holding its own lock that delivery must not run
-  // under, as with signal().
-  uint32_t changeBits(uint32_t clear, uint32_t set);
-  uint32_t changeBits(uint32_t clear, uint32_t set, Notifications &pending);
-
-  // The bits of a kBits object.
-  uint32_t bits();
-
-  // Clears a broadcast object's flag.
+  // Clears a signalled object's flag.
   void unsignal();
 
-  // Takes up to max of the signal count and returns how many it took: a wait with no timeout for
-  // callers that can use several items at once, taking the lock once.
+  // Clears the signals in `clear`, then sets those in `set`, and reports to every watcher that is
+  // now owed a packet. Returns the signals afterwards. Not for the kSignalReady of a counting or
+  // signalled object, which follows its count or flag.
+  //
+  // The variant taking `pending` is for a caller holding its own lock that delivery must not run
+  // under, as with signal(). The one taking `count` also replaces what packets report as the count,
+  // for an object whose count is not a Wait count (a channel's queued messages).
+  uint32_t changeSignals(uint32_t clear, uint32_t set);
+  uint32_t changeSignals(uint32_t clear, uint32_t set, Notifications &pending);
+  uint32_t changeSignals(uint32_t clear, uint32_t set, uint64_t count, Notifications &pending);
+
+  // changeSignals for a caller already inside its own critical section on this object, as Pressure
+  // is so the level it reads and the bit it sets cannot be overtaken by another change.
+  //
+  // The object lock must already be held.
+  uint32_t changeSignalsLocked(uint32_t clear, uint32_t set, Notifications &pending);
+
+  // Takes up to max of the count and returns how many it took: a wait with no timeout for callers
+  // that can use several items at once, taking the lock once.
   //
   // A negative count is the number of blocked waiters and cannot be taken, so this reads the count
   // rather than decrementing and checking.
@@ -206,31 +198,47 @@ private:
   // The object lock must already be held.
   void signalLocked(int count, int maxCount, Notifications &pending);
 
-  // Whether a watcher has anything to see: for a broadcast object, whether it is signalled; for a
-  // counting one, whether any count is left over (a negative count is blocked waiters, not
-  // something to take).
+  // Makes a counting object's kSignalReady match its count, after anything changed the count.
   //
   // The object lock must already be held.
-  bool isSignalledLocked() const;
+  void syncReadyLocked();
 
-  // The count a watcher reports: what is left over for a counting object, one for a signalled
-  // broadcast object, and the bits for a kBits object.
+  // The count packets report: what is left over for a counting object, the count a type set through
+  // changeSignals for an object no thread waits on, and zero for a signalled object.
   //
   // The object lock must already be held.
-  uint64_t signalCountLocked() const;
+  uint64_t reportedCountLocked() const;
 
-  // Whether a watcher has anything to see. isSignalledLocked, except that a kBits object is ready
-  // for a watcher only while a bit in its mask is set.
+  // The signals a watcher is owed a packet for after the signals changed from `before`: for a level
+  // watcher, its signals that are set, and for an edge watcher, those that rose.
   //
   // The object lock must already be held.
-  bool isReadyForLocked(const Observer &observer) const;
+  uint32_t triggerForLocked(const Observer &observer, uint32_t before) const;
 
+  // Records what a packet reports in a watcher that has just been claimed.
+  //
   // The object lock must already be held.
-  void wake(int count, Notifications &pending);
+  void recordLocked(Observer &observer, uint32_t trigger) const;
 
-  const Kind kind_;
+  // Offers every watcher the packet it is owed now that the signals changed from `before`.
+  //
+  // The object lock must already be held.
+  void notifyLocked(uint32_t before, Notifications &pending);
+
+  // Wakes up to `count` blocked threads, oldest first.
+  //
+  // The object lock must already be held.
+  void wake(int count);
+
+  const Wait wait_;
+  const uint32_t supported_;
   std::atomic<int> refCount_;
-  int signal_;
+  uint32_t signals_;
+
+  // A counting object's count, negative when it is the number of blocked waiters. For an object no
+  // thread waits on, what packets report as the count.
+  int64_t count_;
+
   Waiters waiters_;
 
   // Watchers, kept separately from waiters: waking a thread is a lock-free handshake on its state

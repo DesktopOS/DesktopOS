@@ -374,8 +374,8 @@ size_t queuedThreadCount() {
 
 Thread::Thread(unsigned id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
-    : Object(Kind::kBroadcast), context_(context), entryPoint_(entryPoint), function_(address),
-      futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
+    : Object(Wait::kSignalled, kSignalReady), context_(context), entryPoint_(entryPoint),
+      function_(address), futex_(Semaphore::create(0, INT_MAX)), id_(id), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
       process_(process), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
       state_(State::kCreating), terminate_(false), slice_(kNormalSlice),
@@ -543,8 +543,11 @@ int Thread::processWaitBlocks(bool abandonAll) {
       // lock that removed it. A negative count stands for that many queued blocks, so returning it
       // later would leave a window where a signal sees the count as owed to a waiter that is gone,
       // wakes nobody, and reports nothing to watchers; the count it then raised would report never.
-      if (object->kind_ == Object::Kind::kCounting) {
-        ++object->signal_;
+      //
+      // The count stays at or below zero, since this block was one of those it stood for, so
+      // kSignalReady does not change.
+      if (object->wait_ == Object::Wait::kCounting) {
+        ++object->count_;
       }
     }
   }
@@ -569,7 +572,7 @@ int Thread::processWaitBlocks(bool abandonAll) {
   for (const auto &block : awaiting_) {
     auto object = block->object;
     if ((block.get() == acquired) || !block->signalled ||
-        (object->kind_ != Object::Kind::kCounting)) {
+        (object->wait_ != Object::Wait::kCounting)) {
       continue;
     }
 

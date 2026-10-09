@@ -79,7 +79,7 @@ constexpr auto kClientPageRights = PagesetRights::kDuplicate | PagesetRights::kT
                                    PagesetRights::kWrite;
 
 // The bits the doorbell waits for on the service's end.
-constexpr uint32_t kDoorbellBits = kSocketTransmitted | kSocketConsumed | kEventPeerClosed;
+constexpr uint32_t kDoorbellBits = kSocketTransmitted | kSocketConsumed | kSignalPeerClosed;
 } // namespace
 
 Socket::Socket(Sockets &table, bool ipv6, bool datagram)
@@ -192,11 +192,11 @@ base::Task Socket::doorbell(std::shared_ptr<Socket> self) {
       break;
     }
 
-    auto bits = static_cast<uint32_t>(rung.count());
+    auto bits = rung.observed();
     event_.signal(kSocketTransmitted | kSocketConsumed, 0);
     consumed();
     transmit();
-    if (bits & kEventPeerClosed) {
+    if (bits & kSignalPeerClosed) {
       break;
     }
   }
