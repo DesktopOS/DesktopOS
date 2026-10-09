@@ -16,6 +16,7 @@
 #include <base/rpc/server.h>
 #include <base/system/system.h>
 #include <base/system/time.h>
+#include <base/thread.h>
 #include <ctime>
 #include <exception>
 #include <memory>
@@ -171,6 +172,19 @@ public:
                                : desktop::base::clockSet(system_, static_cast<uint64_t>(target),
                                                          static_cast<uint64_t>(now.tv_nsec));
     context.results().setStatus(static_cast<int64_t>(status));
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled echo(EchoContext context) override {
+    context.results().setData(context.params().getData());
+    context.reply();
+    co_return;
+  }
+
+  // This service runs on one thread, so the handler's thread is the one serving every caller.
+  desktop::base::rpc::Handled systemCalls(SystemCallsContext context) override {
+    context.results().setCount(desktop::base::threadSystemCalls());
     context.reply();
     co_return;
   }

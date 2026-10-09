@@ -373,6 +373,8 @@ def generate_dispatch(path: str, calls: list[Call]) -> None:
             "    return SystemCallError::kNoCall;\n",
             "  }\n",
             "\n",
+            "  currentThread()->countSystemCall();\n",
+            "\n",
             "  // The barrier between the kernel's exceptions and user mode, which has no unwinder and could\n",
             "  // not be handed one. An exception leaving a handler would unwind through systemCallEntry into\n",
             "  // the ring three rip in the trap frame, find no unwind information, and reach std::terminate\n",

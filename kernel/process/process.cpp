@@ -186,6 +186,7 @@ void Process::describe(Thread &thread, desktop::ThreadListEntry &into) {
   into.priority = static_cast<int32_t>(thread.getPriority());
   into.absolutePriority = thread.getAbsolutePriority();
   into.servicingPager = thread.servicingPager();
+  into.systemCalls = thread.getSystemCalls();
 
   switch (thread.getState()) {
   case Thread::kCreating:

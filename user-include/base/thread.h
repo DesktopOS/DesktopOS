@@ -48,4 +48,26 @@ public:
     return Thread(thread);
   }
 };
+
+// System calls the calling thread has made, as threadList counts them, or zero if they cannot be
+// read. The reading makes three calls of its own, which a caller comparing two readings includes.
+inline uint64_t threadSystemCalls() {
+  uint64_t thread = 0;
+  uint64_t process = 0;
+  uint64_t parent = 0;
+  if ((threadGetId(kCurrentThread, &thread) != SystemCallError::kSuccess) ||
+      (processGetIds(kCurrentProcess, &process, &parent) != SystemCallError::kSuccess)) {
+    return 0;
+  }
+
+  // Listing starts at an ID, so asking for one entry from this thread's returns this thread.
+  ThreadListEntry entry = {};
+  size_t reported = 0;
+  if ((threadList(process, thread, &entry, 1, &reported) != SystemCallError::kSuccess) ||
+      (reported != 1) || (entry.id != thread)) {
+    return 0;
+  }
+
+  return entry.systemCalls;
+}
 } // namespace desktop::base

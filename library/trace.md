@@ -85,6 +85,9 @@ waiting for each child to exit. It discards the first launch to exclude cold fil
 and library faults. The result is both a log line and a trace counter, so it remains
 visible with tracing disabled and can be included in comparison reports.
 
+The suite also reports an RPC round trip to the test service, with the system calls
+each side makes; see [RPC cost](executor.md#rpc-cost).
+
 There is no sampling profiler or shared user-space clock page. Use spans to narrow
 a problem, then inspect the relevant code; tracing every small operation can distort
 the workload substantially.

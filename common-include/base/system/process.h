@@ -79,6 +79,9 @@ struct ThreadListEntry {
 
   // Whether it is handling a pager request, which a thread must never wait on.
   bool servicingPager;
+
+  // System calls it has made, counted at dispatch, including ones that failed.
+  uint64_t systemCalls;
 };
 
 // One process, as seen from outside.

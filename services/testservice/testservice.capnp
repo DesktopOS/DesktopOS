@@ -58,4 +58,9 @@ interface TestService {
   # A handle in a request, for the send-ownership checks in apps/testsuite/rpc.cpp, which never
   # send it to this service: they answer it themselves or not at all.
   keep @7 (pages :UInt32 $Rpc.handle(pageset)) -> ();
+
+  # The RPC round-trip benchmark in apps/testsuite: echo returns its argument, and systemCalls how
+  # many system calls the serving thread has made, read before and after a run of echoes.
+  echo @8 (data :Data) -> (data :Data);
+  systemCalls @9 () -> (count :UInt64);
 }

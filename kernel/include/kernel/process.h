@@ -307,6 +307,14 @@ public:
     return processorMicroseconds_.load(std::memory_order_relaxed);
   }
 
+  // Counts a system call this thread made. Called by the thread itself, at dispatch.
+  void countSystemCall() {
+    systemCalls_.store(systemCalls_.load(std::memory_order_relaxed) + 1, std::memory_order_relaxed);
+  }
+
+  // System calls this thread has made, including ones that failed or have not returned.
+  uint64_t getSystemCalls() const { return systemCalls_.load(std::memory_order_relaxed); }
+
   // Creates a kernel thread in the caller's process, starting at `address` with `context` as its
   // argument.
   static ThreadRef create(ThreadFunction address, void *context = nullptr);
@@ -422,6 +430,10 @@ private:
   // Whether this thread is handling a pager request. Only accessed by the thread itself, so it
   // needs no lock or atomic.
   bool servicingPager_ = false;
+
+  // Written only by this thread, so an increment needs no locked read-modify-write; atomic because
+  // threadList reads it from others.
+  std::atomic_uint_fast64_t systemCalls_ = 0;
 
   // Number of open memory reserve regions. Written only by this thread; read by it and by
   // interrupts or DPCs that run on top of it and allocate.

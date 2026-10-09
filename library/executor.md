@@ -64,6 +64,50 @@ The ACPI service uses threads because ACPICA's event handlers run on the interru
 thread and block. Event delivery runs on its own threads and the executor handles
 only RPC. See [services/acpi/acpi.md](../services/acpi/acpi.md).
 
+## RPC cost
+
+The headless test suite's RPC benchmark (`benchmarkRpc` in
+[testsuite.cpp](../apps/testsuite/testsuite.cpp)) echoes a payload to the test
+service, a separate process, through the generated client. It logs the median
+round trip over nine batches of 50, and the system calls each side's thread makes
+per round trip, which `threadSystemCalls()` in
+[thread.h](../user-include/base/thread.h) reads from the kernel's per-thread
+count. Both appear in every headless test run, and the small echo's figures are
+also trace counters:
+
+```sh
+tools/run.py test aarch64 --headless
+grep "RPC benchmark" build-aarch64/run.log
+tools/run.py test aarch64 --headless --trace=rpc
+tools/trace-report.py build-aarch64/run.log
+```
+
+The client's count is exact. The service's comes from a call made before and after
+the run, so it includes about one extra round trip spread over 200.
+
+Measured 2026-10-08 with QEMU 11.1.1 (TCG, no hardware acceleration) on an Apple
+M1 Pro, 4 processors and 1 GiB, test builds. Times are medians in microseconds;
+calls are per round trip, client and service. Under TCG, two aarch64 boots of
+builds that differed only outside this path measured 546 and 411 microseconds for
+the small echo, so compare the call counts, which repeat exactly, and treat times
+as rough.
+
+| Build | Architecture | 64-byte echo | 16 KiB echo | Calls, 64 bytes | Calls, 16 KiB |
+|---|---|---|---|---|---|
+| Per-wait binding, flat-array copy | aarch64 | 546 | 956 | 12.02, 7.00 | 13.00, 8.00 |
+| Per-wait binding, flat-array copy | x86_64 | 262 | 612 | 7.00, 7.00 | 8.00, 8.00 |
+
+A service's seven calls are: the wait that returns the request's packet; cancelling
+the binding, which reports that a second packet is already queued; reading the
+request; writing the reply; reading the empty channel; binding again; and the wait
+that returns the second packet, which the executor discards. That second packet
+is the counting source's level: the kernel offers the binding again as it delivers
+the first, while the message is still unread. The 16 KiB echo adds one read on each
+side, since the receive buffer starts at 1 KiB and a message that does not fit is
+read again. The aarch64 client's extra five calls are made inside `Client::call`
+but outside the channel write. mimalloc, whose clock reads and page releases are
+system calls, is the likely source; that is unconfirmed.
+
 ## Possible parallel execution
 
 This is a proposal, not an implemented API. Preserve serial executors unless

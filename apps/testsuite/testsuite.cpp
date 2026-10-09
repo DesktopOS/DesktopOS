@@ -9964,6 +9964,161 @@ static int benchmarkLaunch() {
   return 0;
 }
 
+// One payload size's results from rpcBenchmark.
+struct RpcMeasurement {
+  static constexpr int kBatches = 9;
+  static constexpr int kTrips = 50;
+  static constexpr int kCountedTrips = 200;
+
+  size_t bytes = 0;
+
+  // Nanoseconds per round trip, one figure per batch, sorted once measured.
+  uint64_t nanoseconds[kBatches] = {};
+
+  // System calls per hundred round trips on each side.
+  uint64_t clientCalls = 0;
+  uint64_t serverCalls = 0;
+};
+
+// How long an RPC round trip takes, and how many system calls each side makes for one.
+//
+// Against the test service, a separate process, so each trip crosses address spaces as a real call
+// does. The payload is echoed, so it crosses twice; a small one stands for a control call and a
+// large one shows what copying costs.
+//
+// System calls are counted on a separate, untimed run, since reading the clock is itself a call.
+// The client's count covers its thread exactly: the benchmark and the reader share it. The
+// service's is read through a call of its own before and after, so it also covers half of each of
+// those, which together are about one more trip, and the reading's three calls.
+static desktop::base::Task rpcBenchmark(desktop::base::Executor &executor,
+                                        desktop::rpc::TestService::Client &service,
+                                        RpcMeasurement *measurements, size_t count, int &failures) {
+  auto echo = [&](const std::vector<uint8_t> &data) -> desktop::rpc::TestService::EchoSend {
+    auto request = service.echoRequest();
+    request.setData(kj::arrayPtr(data.data(), data.size()));
+    return request.send();
+  };
+
+  auto serverCalls = [&]() -> desktop::rpc::TestService::SystemCallsSend {
+    return service.systemCallsRequest().send();
+  };
+
+  for (size_t index = 0; index < count; ++index) {
+    auto &measurement = measurements[index];
+    std::vector<uint8_t> data(measurement.bytes, 0x5a);
+
+    // Warms the caches, the allocators and both executors' buffers.
+    for (int trip = 0; trip < 10; ++trip) {
+      auto response = co_await echo(data);
+      if (!response.ok() || (response.results().getData().size() != data.size())) {
+        debugf("  the %zu-byte echo failed: %ld.\n", data.size(),
+               static_cast<long>(response.status()));
+        ++failures;
+        executor.stop();
+        co_return;
+      }
+    }
+
+    auto serverBefore = co_await serverCalls();
+    auto clientBefore = desktop::base::threadSystemCalls();
+    for (int trip = 0; trip < RpcMeasurement::kCountedTrips; ++trip) {
+      co_await echo(data);
+    }
+    auto clientAfter = desktop::base::threadSystemCalls();
+    auto serverAfter = co_await serverCalls();
+
+    if (!serverBefore.ok() || !serverAfter.ok() || !clientBefore || !clientAfter) {
+      debugf("  the system call counts could not be read.\n");
+      ++failures;
+      executor.stop();
+      co_return;
+    }
+
+    // Less the three calls each reading makes, which the later reading counts and the earlier does
+    // not.
+    measurement.clientCalls =
+        (clientAfter - clientBefore - 3) * 100 / RpcMeasurement::kCountedTrips;
+    measurement.serverCalls =
+        (serverAfter.results().getCount() - serverBefore.results().getCount() - 3) * 100 /
+        (RpcMeasurement::kCountedTrips + 1);
+
+    for (int batch = 0; batch < RpcMeasurement::kBatches; ++batch) {
+      auto started = nowMicroseconds();
+      for (int trip = 0; trip < RpcMeasurement::kTrips; ++trip) {
+        co_await echo(data);
+      }
+      measurement.nanoseconds[batch] =
+          (nowMicroseconds() - started) * 1000 / RpcMeasurement::kTrips;
+    }
+
+    std::sort(std::begin(measurement.nanoseconds), std::end(measurement.nanoseconds));
+  }
+
+  executor.stop();
+}
+
+static int benchmarkRpc() {
+  desktop::base::Channel channel;
+  if (auto status = openService("testservice", channel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  the benchmark could not reach the test service: %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    debugf("  the benchmark has no executor.\n");
+    return 1;
+  }
+
+  RpcMeasurement measurements[2];
+  measurements[0].bytes = 64;
+  measurements[1].bytes = 16384;
+  int failures = 0;
+
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::TestService::kInterfaceId);
+  desktop::rpc::TestService::Client service(transport);
+
+  transport.start();
+  executor.spawn(rpcBenchmark(executor, service, measurements, 2, failures));
+  executor.run();
+  transport.close();
+
+  if (failures) {
+    return failures;
+  }
+
+  for (auto &measurement : measurements) {
+    constexpr int kMiddle = RpcMeasurement::kBatches / 2;
+
+    // logInfo, as for the launch benchmark, so this reaches the captured console at any level.
+    desktop::base::logInfo(
+        "RPC benchmark: %zu-byte echo, %d batches of %d, median %llu ns per round trip (min %llu, "
+        "max %llu); %llu.%02llu client and %llu.%02llu service system calls per round trip.",
+        measurement.bytes, RpcMeasurement::kBatches, RpcMeasurement::kTrips,
+        static_cast<unsigned long long>(measurement.nanoseconds[kMiddle]),
+        static_cast<unsigned long long>(measurement.nanoseconds[0]),
+        static_cast<unsigned long long>(measurement.nanoseconds[RpcMeasurement::kBatches - 1]),
+        static_cast<unsigned long long>(measurement.clientCalls / 100),
+        static_cast<unsigned long long>(measurement.clientCalls % 100),
+        static_cast<unsigned long long>(measurement.serverCalls / 100),
+        static_cast<unsigned long long>(measurement.serverCalls % 100));
+  }
+
+  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcSmallNanoseconds",
+                              measurements[0].nanoseconds[RpcMeasurement::kBatches / 2]);
+  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcLargeNanoseconds",
+                              measurements[1].nanoseconds[RpcMeasurement::kBatches / 2]);
+  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcClientCallsPer100Trips",
+                              measurements[0].clientCalls);
+  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcServiceCallsPer100Trips",
+                              measurements[0].serverCalls);
+  desktop::base::traceFlush();
+
+  return 0;
+}
+
 // Exercises tracing: the category filter, the record buffer, and the format a flush writes to the
 // debug port.
 //
@@ -21507,6 +21662,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("launch benchmark", benchmarkLaunch)) {
+    return result;
+  }
+
+  if (auto result = runTest("RPC benchmark", benchmarkRpc)) {
     return result;
   }
 
