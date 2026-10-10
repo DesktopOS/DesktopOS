@@ -94,6 +94,9 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   bool press = event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
   bool repeat = event.keyAction == static_cast<uint8_t>(::KeyAction::REPEAT);
   auto physical = static_cast<::Key>(event.key);
+  if (physical == ::Key::KP_ENTER) {
+    physical = ::Key::ENTER;
+  }
   switch (physical) {
   case ::Key::LEFT_SHIFT:
     leftShift_ = press;
@@ -200,6 +203,10 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   } else if (physical >= ::Key::GRAVE && physical <= ::Key::SLASH) {
     auto index = event.key - static_cast<uint16_t>(::Key::GRAVE);
     character = shift ? "~_+{}|:\"<>?"[index] : "`-=[]\\;',./"[index];
+  } else if (physical >= ::Key::KP_DIVIDE && physical <= ::Key::KP_EQUAL) {
+    // The keypad types as Num Lock does when on, which nothing tracks; Shift does not change it.
+    // Its Enter, between + and 0, became Enter above.
+    character = "/*-+_0123456789.="[event.key - static_cast<uint16_t>(::Key::KP_DIVIDE)];
   }
   return character && tree.text(std::string(1, character));
 }

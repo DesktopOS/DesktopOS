@@ -503,10 +503,13 @@ intervening break. `Ps2Mouse` enables the wheel with the sample-rate sequence,
 reports relative motion, and resynchronizes on the always-set bit of a packet's
 first byte.
 
-The keyboard reports editing keys, modifiers including Windows/Super, laptop
+The keyboard reports the keys [keyboard.capnp](keyboard.capnp) names: editing keys,
+modifiers including Windows/Super and Menu, F1 to F12, the keypad, Print Screen (and
+SysRq), Scroll Lock, Pause (and Break), laptop
 [brightness keys](../services/windows.md#brightness), and standard
-[volume keys](../services/windows.md#volume-keys). Keyboard LEDs, the keypad and
-function keys are unsupported. The first press of each code with no key is logged
+[volume keys](../services/windows.md#volume-keys). Pause sends no break code, so its
+press is reported with a release at once. Keyboard LEDs are unsupported, so Num Lock
+and Caps Lock are only keys. The first press of each code with no key is logged
 at info, so a laptop's own keys can be identified from a log. Hot plug, `Resend`,
 the five-button packet's extra buttons and horizontal scrolling are unsupported.
 The virt board has no 8042 and no I/O space.

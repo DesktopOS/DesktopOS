@@ -83,7 +83,24 @@ char Input::characterFor(::Key key) const {
     return ' ';
   case ::Key::TAB:
     return '\t';
+  // The keypad types as Num Lock does when on, which nothing tracks; Shift does not change it.
+  case ::Key::KP_DIVIDE:
+    return '/';
+  case ::Key::KP_MULTIPLY:
+    return '*';
+  case ::Key::KP_SUBTRACT:
+    return '-';
+  case ::Key::KP_ADD:
+    return '+';
+  case ::Key::KP_DECIMAL:
+    return '.';
+  case ::Key::KP_EQUAL:
+    return '=';
   default:
+    if ((key >= ::Key::KP0) && (key <= ::Key::KP9)) {
+      return static_cast<char>('0' + static_cast<unsigned>(key) -
+                               static_cast<unsigned>(::Key::KP0));
+    }
     return 0;
   }
 }
@@ -115,6 +132,31 @@ const char *Input::sequenceFor(::Key key) {
     return "\33[5~";
   case ::Key::PAGE_DOWN:
     return "\33[6~";
+  // Function keys as xterm sends them.
+  case ::Key::F1:
+    return "\33OP";
+  case ::Key::F2:
+    return "\33OQ";
+  case ::Key::F3:
+    return "\33OR";
+  case ::Key::F4:
+    return "\33OS";
+  case ::Key::F5:
+    return "\33[15~";
+  case ::Key::F6:
+    return "\33[17~";
+  case ::Key::F7:
+    return "\33[18~";
+  case ::Key::F8:
+    return "\33[19~";
+  case ::Key::F9:
+    return "\33[20~";
+  case ::Key::F10:
+    return "\33[21~";
+  case ::Key::F11:
+    return "\33[23~";
+  case ::Key::F12:
+    return "\33[24~";
   default:
     return nullptr;
   }
@@ -173,6 +215,9 @@ void Input::resetKeys() {
 
 std::string Input::accept(::Key key, ::KeyAction action) {
   viewCommand_ = ViewCommand::kNone;
+  if (key == ::Key::KP_ENTER) {
+    key = ::Key::ENTER;
+  }
   auto held = action != ::KeyAction::RELEASE;
   switch (key) {
   case ::Key::LEFT_SHIFT:

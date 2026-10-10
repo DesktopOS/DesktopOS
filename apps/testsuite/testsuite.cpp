@@ -9031,6 +9031,20 @@ static int useTerminalModes() {
   accept(::Key::TAB, ::KeyAction::PRESS, "");
   reads("\r\177\t");
 
+  // Function keys as xterm sends them; the keypad's characters, Shift or not, and its Enter.
+  accept(::Key::F1, ::KeyAction::PRESS, "");
+  accept(::Key::F5, ::KeyAction::PRESS, "");
+  accept(::Key::F12, ::KeyAction::PRESS, "");
+  reads("\33OP\33[15~\33[24~");
+  accept(::Key::KP7, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");
+  accept(::Key::KP0, ::KeyAction::PRESS, "");
+  accept(::Key::LEFT_SHIFT, ::KeyAction::RELEASE, "");
+  accept(::Key::KP_ADD, ::KeyAction::PRESS, "");
+  accept(::Key::KP_DECIMAL, ::KeyAction::PRESS, "");
+  accept(::Key::KP_ENTER, ::KeyAction::PRESS, "");
+  reads("70+.\r");
+
   accept(::Key::LEFT_CONTROL, ::KeyAction::PRESS, "");
   accept(::Key::A, ::KeyAction::PRESS, "");
   accept(::Key::LEFT_SHIFT, ::KeyAction::PRESS, "");

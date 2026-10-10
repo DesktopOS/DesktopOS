@@ -184,8 +184,33 @@ constexpr uint32_t kUsageCount = 256;
     return ::Key::DOWN;
   case 0x52:
     return ::Key::UP;
+  case 0x46:
+    return ::Key::PRINT_SCREEN;
+  case kUsageScrollLock:
+    return ::Key::SCROLL_LOCK;
+  case 0x48:
+    return ::Key::PAUSE;
+  case kUsageNumLock:
+    return ::Key::NUM_LOCK;
+  case 0x54:
+    return ::Key::KP_DIVIDE;
+  case 0x55:
+    return ::Key::KP_MULTIPLY;
+  case 0x56:
+    return ::Key::KP_SUBTRACT;
+  case 0x57:
+    return ::Key::KP_ADD;
   case 0x58:
-    return ::Key::ENTER;
+    return ::Key::KP_ENTER;
+  // Keypad 1 to 9, then 0, as on the keypad's rows.
+  case 0x62:
+    return ::Key::KP0;
+  case 0x63:
+    return ::Key::KP_DECIMAL;
+  case 0x65:
+    return ::Key::MENU;
+  case 0x67:
+    return ::Key::KP_EQUAL;
   case 0x80:
     return ::Key::VOLUME_UP;
   case 0x81:
@@ -207,6 +232,16 @@ constexpr uint32_t kUsageCount = 256;
   case 0xe7:
     return ::Key::RIGHT_SUPER;
   default:
+    // F1 to F12, keypad 1 to 9 and F13 to F24 are each consecutive in both.
+    if (usage >= 0x3a && usage <= 0x45) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::F1) + (usage - 0x3a));
+    }
+    if (usage >= 0x59 && usage <= 0x61) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::KP1) + (usage - 0x59));
+    }
+    if (usage >= 0x68 && usage <= 0x73) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::F13) + (usage - 0x68));
+    }
     return ::Key::UNKNOWN;
   }
 }

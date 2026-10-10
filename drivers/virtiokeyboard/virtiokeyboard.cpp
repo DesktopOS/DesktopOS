@@ -217,7 +217,62 @@ struct BufferedEvent {
     return ::Key::BRIGHTNESS_DOWN;
   case 225:
     return ::Key::BRIGHTNESS_UP;
+  case 55:
+    return ::Key::KP_MULTIPLY;
+  case 69:
+    return ::Key::NUM_LOCK;
+  case 70:
+    return ::Key::SCROLL_LOCK;
+  case 71:
+    return ::Key::KP7;
+  case 72:
+    return ::Key::KP8;
+  case 73:
+    return ::Key::KP9;
+  case 74:
+    return ::Key::KP_SUBTRACT;
+  case 75:
+    return ::Key::KP4;
+  case 76:
+    return ::Key::KP5;
+  case 77:
+    return ::Key::KP6;
+  case 78:
+    return ::Key::KP_ADD;
+  case 79:
+    return ::Key::KP1;
+  case 80:
+    return ::Key::KP2;
+  case 81:
+    return ::Key::KP3;
+  case 82:
+    return ::Key::KP0;
+  case 83:
+    return ::Key::KP_DECIMAL;
+  case 87:
+    return ::Key::F11;
+  case 88:
+    return ::Key::F12;
+  case 96:
+    return ::Key::KP_ENTER;
+  case 98:
+    return ::Key::KP_DIVIDE;
+  case 99:
+    return ::Key::PRINT_SCREEN;
+  case 117:
+    return ::Key::KP_EQUAL;
+  case 119:
+    return ::Key::PAUSE;
+  case 127:
+    return ::Key::MENU;
   default:
+    // F1 to F10 and F13 to F24 are consecutive in both enums.
+    if (code >= 59 && code <= 68) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::F1) + (code - 59));
+    }
+    if (code >= 183 && code <= 194) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::F13) + (code - 183));
+    }
     return ::Key::UNKNOWN;
   }
 }

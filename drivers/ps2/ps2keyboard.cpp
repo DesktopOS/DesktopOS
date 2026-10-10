@@ -50,13 +50,15 @@ constexpr uint8_t kScanCodeSet2 = 0x02;
 constexpr uint8_t kBreak = 0x80;
 constexpr uint8_t kExtended = 0xe0;
 
-// Pause, the one key that sends a sequence rather than a code: 0xe1 then two more bytes, twice.
-// There is no Key for it, so the bytes are counted and dropped.
+// Pause, the one key that sends a sequence rather than a code: 0xe1 then two more bytes, twice,
+// all on the press and nothing on the release. The prefix reports a press and a release at once,
+// and the rest is counted and dropped.
 constexpr uint8_t kPausePrefix = 0xe1;
 constexpr unsigned kPauseBytes = 5;
 
-// Print Screen wraps its extended code in extended shift codes, which would otherwise look like
-// shift presses. There is no Key for Print Screen either, so all are dropped.
+// Print Screen, and the editing keys while Num Lock's light is on or Shift is held, wrap their
+// extended code in extended shift codes, which would otherwise look like shift presses. They are
+// dropped.
 constexpr uint8_t kFakeLeftShift = 0x2a;
 constexpr uint8_t kFakeRightShift = 0x36;
 
@@ -186,7 +188,50 @@ constexpr size_t kCodeCount = 0x80;
     return ::Key::SPACE;
   case 0x3a:
     return ::Key::CAPS_LOCK;
+  case 0x37:
+    return ::Key::KP_MULTIPLY;
+  case 0x45:
+    return ::Key::NUM_LOCK;
+  case 0x46:
+    return ::Key::SCROLL_LOCK;
+  case 0x47:
+    return ::Key::KP7;
+  case 0x48:
+    return ::Key::KP8;
+  case 0x49:
+    return ::Key::KP9;
+  case 0x4a:
+    return ::Key::KP_SUBTRACT;
+  case 0x4b:
+    return ::Key::KP4;
+  case 0x4c:
+    return ::Key::KP5;
+  case 0x4d:
+    return ::Key::KP6;
+  case 0x4e:
+    return ::Key::KP_ADD;
+  case 0x4f:
+    return ::Key::KP1;
+  case 0x50:
+    return ::Key::KP2;
+  case 0x51:
+    return ::Key::KP3;
+  case 0x52:
+    return ::Key::KP0;
+  case 0x53:
+    return ::Key::KP_DECIMAL;
+  // SysRq: Print Screen pressed with Alt.
+  case 0x54:
+    return ::Key::PRINT_SCREEN;
+  case 0x57:
+    return ::Key::F11;
+  case 0x58:
+    return ::Key::F12;
   default:
+    // F1 to F10 are consecutive in both.
+    if (code >= 0x3b && code <= 0x44) {
+      return static_cast<::Key>(static_cast<uint16_t>(::Key::F1) + (code - 0x3b));
+    }
     return ::Key::UNKNOWN;
   }
 }
@@ -203,7 +248,7 @@ constexpr size_t kCodeCount = 0x80;
   case 0x17:
     return ::Key::BRIGHTNESS_UP;
   case 0x1c:
-    return ::Key::ENTER;
+    return ::Key::KP_ENTER;
   case 0x1d:
     return ::Key::RIGHT_CONTROL;
   // Standard extended multimedia codes, with breaks e0 ae and e0 b0.
@@ -212,9 +257,15 @@ constexpr size_t kCodeCount = 0x80;
   case 0x30:
     return ::Key::VOLUME_UP;
   case 0x35:
-    return ::Key::SLASH;
+    return ::Key::KP_DIVIDE;
+  // Print Screen, inside the extended shift codes dropped as kFakeLeftShift and kFakeRightShift.
+  case 0x37:
+    return ::Key::PRINT_SCREEN;
   case 0x38:
     return ::Key::RIGHT_ALT;
+  // Break: Pause pressed with Control, which unlike Pause has a release.
+  case 0x46:
+    return ::Key::PAUSE;
   case 0x47:
     return ::Key::HOME;
   case 0x48:
@@ -239,6 +290,8 @@ constexpr size_t kCodeCount = 0x80;
     return ::Key::LEFT_SUPER;
   case 0x5c:
     return ::Key::RIGHT_SUPER;
+  case 0x5d:
+    return ::Key::MENU;
   default:
     return ::Key::UNKNOWN;
   }
@@ -283,6 +336,14 @@ void signalEvents(BoundDevice &device) {
   }
 }
 
+void queue(BoundDevice &device, ::Key key, ::KeyAction action) {
+  if (device.events.size() == kBufferedEvents) {
+    device.events.pop_front();
+  }
+
+  device.events.push_back({key, action});
+}
+
 // Interprets one byte of the stream.
 void accept(BoundDevice &device, uint8_t byte) {
   if (device.skip) {
@@ -294,6 +355,8 @@ void accept(BoundDevice &device, uint8_t byte) {
   if (byte == kPausePrefix) {
     device.skip = kPauseBytes;
     device.extended = false;
+    queue(device, ::Key::PAUSE, ::KeyAction::PRESS);
+    queue(device, ::Key::PAUSE, ::KeyAction::RELEASE);
     return;
   }
 
@@ -336,11 +399,7 @@ void accept(BoundDevice &device, uint8_t byte) {
     held = true;
   }
 
-  if (device.events.size() == kBufferedEvents) {
-    device.events.pop_front();
-  }
-
-  device.events.push_back({key, action});
+  queue(device, key, action);
 }
 
 base::Task pump(BoundDevice &device) {

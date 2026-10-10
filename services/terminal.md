@@ -28,8 +28,10 @@ partial line readable without a newline, or completes one empty read if the line
 is empty. Raw mode passes Ctrl-D as byte `0x04`.
 
 Control combinations produce control bytes; Alt prefixes Escape. In raw mode,
-navigation keys produce terminal escape sequences. The keyboard schema carries
-named keys rather than device scan codes.
+navigation keys and F1 to F12 produce terminal escape sequences, the function keys
+xterm's. The keypad types its digits and operators whatever the state of Num Lock,
+which nothing tracks, and its Enter is Enter. The keyboard schema carries named keys
+rather than device scan codes.
 
 `VMIN` is retained in the mode but not enforced: raw input is readable as soon as
 bytes are queued. There is no `VTIME` deadline, so an isolated Escape can leave a

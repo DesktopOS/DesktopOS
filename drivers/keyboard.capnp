@@ -90,6 +90,67 @@ enum Key {
   # Master audio controls. The compositor acts on presses and repeats and keeps them from windows.
   volumeDown     @74;
   volumeUp       @75;
+
+  # Function keys. F13 to F24 come from the USB and virtio keyboards that have them; PS/2 reports
+  # F1 to F12.
+  f1             @76;
+  f2             @77;
+  f3             @78;
+  f4             @79;
+  f5             @80;
+  f6             @81;
+  f7             @82;
+  f8             @83;
+  f9             @84;
+  f10            @85;
+  f11            @86;
+  f12            @87;
+  f13            @88;
+  f14            @89;
+  f15            @90;
+  f16            @91;
+  f17            @92;
+  f18            @93;
+  f19            @94;
+  f20            @95;
+  f21            @96;
+  f22            @97;
+  f23            @98;
+  f24            @99;
+
+  # The numeric keypad, reported as its own keys rather than the digits and editing keys they
+  # duplicate. No driver tracks Num Lock: it is reported as a key like any other, and a program
+  # that wants Num Lock's meaning keeps its state, as programs keep Caps Lock's. `kpEqual` is the
+  # Mac keypad's equals key.
+  numLock        @100;
+  kpDivide       @101;
+  kpMultiply     @102;
+  kpSubtract     @103;
+  kpAdd          @104;
+  kpEnter        @105;
+  kp0            @106;
+  kp1            @107;
+  kp2            @108;
+  kp3            @109;
+  kp4            @110;
+  kp5            @111;
+  kp6            @112;
+  kp7            @113;
+  kp8            @114;
+  kp9            @115;
+  kpDecimal      @116;
+  kpEqual        @117;
+
+  # Print Screen, also reported for SysRq (Alt+Print Screen). Pause, also reported for Break
+  # (Ctrl+Pause). A PS/2 keyboard sends no release for Pause, so its press is followed at once by
+  # a release.
+  printScreen    @118;
+  scrollLock     @119;
+  pause          @120;
+
+  # The key that opens a context menu, beside the right-hand Super key; USB calls it Application
+  # and evdev Compose.
+  menu           @121;
 }
 
 enum KeyAction {
