@@ -1297,15 +1297,74 @@ static int reportsEachPressureChangeOnce() {
   return failures;
 }
 
-// The copy-on-write part of useProcessMemoryInfo below, attempted once. Returns the number of
+// The anonymous-memory part of useProcessMemoryInfo below, attempted once. Returns the number of
 // failed checks, and `complain` says whether to report them, since an attempt about to be retried
 // has nothing to report.
 //
-// A separate function because it is retried. These are process-wide counts, and this process
-// releases pages for unrelated reasons (deferred work from an earlier released mapping, an
-// allocator returning memory). One of those landing between two samples moves them by more than the
-// 64 pages measured, and a tolerance wide enough to absorb it would measure nothing. Discarding the
-// attempt keeps the check exact.
+// A separate function because it is retried, as is copyOnWriteCounts. These are process-wide
+// counts, and this process gains and releases pages for reasons of its own (deferred work from an
+// earlier released mapping, an allocator returning memory, a pager collecting a page). One of those
+// landing between two samples moves every comparison against the first, and it can move them by
+// more than the 64 pages measured, so a tolerance wide enough to absorb it would measure nothing.
+// Discarding the attempt keeps the check exact.
+static int anonymousCounts(size_t kPages, size_t kPageSize, bool complain) {
+  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
+  int failures = 0;
+
+  desktop::ProcessMemoryInfo before = {};
+  if (desktop::base::processMemoryInfo(desktop::kCurrentProcess, &before) !=
+      desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+
+  auto region = mmap(nullptr, kPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
+  if (region == MAP_FAILED) {
+    debugf("Mapping %zu pages failed with %d.\n", kPages, errno);
+    return 1;
+  }
+
+  // Nothing yet. The mapping reserves addresses without producing pages until touched, which is
+  // what makes this system overcommit.
+  desktop::ProcessMemoryInfo mapped = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mapped);
+  failures += mapped.residentPages != before.residentPages;
+
+  auto bytes = static_cast<volatile char *>(region);
+  for (size_t page = 0; page < kPages; ++page) {
+    bytes[page * kPageSize] = 1;
+  }
+
+  desktop::ProcessMemoryInfo touched = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &touched);
+  failures += touched.residentPages != before.residentPages + kPages;
+  failures += touched.tablePages < before.tablePages;
+
+  // Memory this process produced, so every page is its own.
+  failures += touched.privatePages != before.privatePages + kPages;
+
+  failures += munmap(region, kPages * kPageSize) != 0;
+
+  // Exactly back. The page tables remain: they belong to the address space and are released only
+  // with it, so later mappings near these addresses reuse them.
+  desktop::ProcessMemoryInfo released = {};
+  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &released);
+  failures += released.residentPages != before.residentPages;
+  failures += released.tablePages != touched.tablePages;
+  failures += released.privatePages != before.privatePages;
+
+  if (failures && complain) {
+    desktop::base::logError("Resident pages ran %llu, %llu, %llu, %llu across %zu page(s).",
+                            static_cast<unsigned long long>(before.residentPages),
+                            static_cast<unsigned long long>(mapped.residentPages),
+                            static_cast<unsigned long long>(touched.residentPages),
+                            static_cast<unsigned long long>(released.residentPages), kPages);
+  }
+  return failures;
+}
+
+// The copy-on-write part of useProcessMemoryInfo below, attempted once and retried for the reason
+// anonymousCounts gives. Returns the number of failed checks, and `complain` says whether to report
+// them.
 static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
   int failures = 0;
 
@@ -1414,7 +1473,6 @@ static int copyOnWriteCounts(size_t kPages, size_t kPageSize, bool complain) {
 static int useProcessMemoryInfo() {
   constexpr size_t kPageSize = 0x1000;
   constexpr size_t kPages = 64;
-  constexpr int kAnonymous = MAP_PRIVATE | MAP_ANONYMOUS;
   int failures = 0;
 
   desktop::ProcessMemoryInfo before = {};
@@ -1431,61 +1489,21 @@ static int useProcessMemoryInfo() {
   failures += !before.privatePages;
   failures += before.privatePages > before.residentPages;
 
-  auto region = mmap(nullptr, kPages * kPageSize, PROT_READ | PROT_WRITE, kAnonymous, -1, 0);
-  if (region == MAP_FAILED) {
-    debugf("Mapping %zu pages failed with %d.\n", kPages, errno);
-    return 1;
-  }
-
-  // Nothing yet. The mapping reserves addresses without producing pages until touched, which is
-  // what makes this system overcommit.
-  desktop::ProcessMemoryInfo mapped = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &mapped);
-  failures += mapped.residentPages != before.residentPages;
-
-  auto bytes = static_cast<volatile char *>(region);
-  for (size_t page = 0; page < kPages; ++page) {
-    bytes[page * kPageSize] = 1;
-  }
-
-  desktop::ProcessMemoryInfo touched = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &touched);
-  failures += touched.residentPages != before.residentPages + kPages;
-  failures += touched.tablePages < before.tablePages;
-
-  // Memory this process produced, so every page is its own.
-  failures += touched.privatePages != before.privatePages + kPages;
-
-  failures += munmap(region, kPages * kPageSize) != 0;
-
-  // Exactly back. The page tables remain: they belong to the address space and are released only
-  // with it, so later mappings near these addresses reuse them.
-  desktop::ProcessMemoryInfo released = {};
-  desktop::base::processMemoryInfo(desktop::kCurrentProcess, &released);
-  failures += released.residentPages != before.residentPages;
-  failures += released.tablePages != touched.tablePages;
-  failures += released.privatePages != before.privatePages;
-
-  if (failures) {
-    desktop::base::logError("Resident pages ran %llu, %llu, %llu, %llu across %zu page(s).",
-                            static_cast<unsigned long long>(before.residentPages),
-                            static_cast<unsigned long long>(mapped.residentPages),
-                            static_cast<unsigned long long>(touched.residentPages),
-                            static_cast<unsigned long long>(released.residentPages), kPages);
-  }
-
-  // Retried, for the reason copyOnWriteCounts gives. Only a run where every attempt saw pages move
-  // is a failure.
+  // Each part is retried, and only a run where every attempt saw the counts move is a failure.
   constexpr unsigned kAttempts = 4;
-  int copied = 0;
-  for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
-    copied = copyOnWriteCounts(kPages, kPageSize, attempt + 1 == kAttempts);
-    if (!copied) {
-      break;
+  auto attempted = [&](int (*part)(size_t, size_t, bool)) {
+    int result = 0;
+    for (unsigned attempt = 0; attempt < kAttempts; ++attempt) {
+      result = part(kPages, kPageSize, attempt + 1 == kAttempts);
+      if (!result) {
+        break;
+      }
     }
-  }
+    return result;
+  };
 
-  failures += copied;
+  failures += attempted(anonymousCounts);
+  failures += attempted(copyOnWriteCounts);
 
   // A handle must carry kObserve to be queried, and a bad out pointer is rejected before anything
   // is resolved through it.
