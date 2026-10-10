@@ -7,6 +7,7 @@
  **********************************************************/
 #include <base/rpc/client.h>
 #include <base/trace.h>
+#include <exception>
 #include <utility>
 
 namespace desktop::base::rpc {
@@ -24,12 +25,14 @@ Client::~Client() {
 
 uint32_t Client::nextTxid() {
   // Zero marks a message with no transaction, so calls never use it. Wrapping is fine: a
-  // transaction ID only has to be unique among the few outstanding calls.
+  // transaction ID only has to be unique among the few outstanding calls. Atomic for a blocking
+  // client, whose calls come from any thread.
+  uint32_t txid;
   do {
-    ++txid_;
-  } while (txid_ == 0);
+    txid = __atomic_add_fetch(&txid_, 1, __ATOMIC_RELAXED);
+  } while (txid == 0);
 
-  return txid_;
+  return txid;
 }
 
 Client::Pending *Client::find(uint32_t txid) {
@@ -66,13 +69,17 @@ void Client::release(Pending *pending) {
 }
 
 void Client::start() {
-  if (!running_) {
+  if (executor_ && !running_) {
     running_ = true;
-    executor_.spawn(reader(alive_));
+    executor_->spawn(reader(alive_));
   }
 }
 
 void Client::stop() {
+  if (!executor_) {
+    return;
+  }
+
   running_ = false;
 
   // Every remaining waiter expects a reply that will not come. Resuming each with an error lets
@@ -83,20 +90,74 @@ void Client::stop() {
       pending->status = SystemCallError::kCanceled;
 
       if (pending->waiter) {
-        executor_.ready(std::exchange(pending->waiter, {}));
+        executor_->ready(std::exchange(pending->waiter, {}));
       }
     }
   }
 }
 
 Client::Result Client::Awaiter::await_resume() {
+  if (!pending_) {
+    return Result(std::move(reply_), status_);
+  }
+
   Result result(std::move(pending_->reply), pending_->status);
   client_.release(pending_);
   return result;
 }
 
+Client::Result Client::Awaiter::wait() {
+  // A call on an executor completes only when its reader runs, which waiting here would prevent.
+  if (pending_) {
+    std::terminate();
+  }
+
+  return await_resume();
+}
+
+Client::Awaiter Client::callBlocking(uint16_t ordinal, capnp::MessageBuilder &request,
+                                     const Handle *handles, size_t handleCount, const char *name) {
+  MessageHeader header = {};
+  header.txid = nextTxid();
+  header.magic = kMagic;
+  header.interfaceId = interfaceId_;
+  header.ordinal = ordinal;
+  header.kind = MessageKind::kCall;
+  header.flags = MessageFlags::kNone;
+
+  // A span on this thread, since the call is made and answered here.
+  auto *traced = name ? name : "rpc call";
+  auto span = traceAsyncBegin(TraceCategory::kRpc, traced);
+
+  Message reply;
+  auto sent = false;
+  auto status = rpc::call(channel_.handle(), header, request, handles, handleCount, reply, sent);
+  traceAsyncEnd(TraceCategory::kRpc, traced, span);
+
+  if (status == SystemCallError::kSuccess) {
+    // A reply that is not one for this interface is refused, as the reader drops it, but reported:
+    // a blocking caller has nothing else to wait for.
+    if ((reply.validate(interfaceId_) != HeaderError::kValid) ||
+        (reply.header().kind != MessageKind::kReply) || (reply.header().txid != header.txid)) {
+      reply.closeHandles();
+      status = SystemCallError::kUnexpected;
+    } else if (has(reply.header().flags, MessageFlags::kError)) {
+      status = static_cast<SystemCallError>(reply.header().status);
+      reply.closeHandles();
+    }
+  } else if (status == SystemCallError::kPeerClosed) {
+    __atomic_store_n(&finished_, true, __ATOMIC_RELEASE);
+  }
+
+  return Awaiter(*this, std::move(reply), status, sent);
+}
+
 Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
                              const Handle *handles, size_t handleCount, const char *name) {
+  if (!executor_) {
+    return callBlocking(ordinal, request, handles, handleCount, name);
+  }
+
   if (spare_.empty()) {
     pending_.push_back(std::make_unique<Pending>());
   } else {
@@ -121,7 +182,7 @@ Client::Awaiter Client::call(uint16_t ordinal, capnp::MessageBuilder &request,
 
   SystemCallError status;
   try {
-    status = outbox_.send(header, request, handles, handleCount, Outbox::Limit::kNone);
+    status = outbox_->send(header, request, handles, handleCount, Outbox::Limit::kNone);
   } catch (...) {
     release(pending);
     throw;
@@ -147,7 +208,13 @@ SystemCallError Client::notify(uint16_t ordinal, capnp::MessageBuilder &request,
   header.kind = MessageKind::kOneWay;
   header.flags = MessageFlags::kNone;
 
-  return outbox_.send(header, request, handles, handleCount, Outbox::Limit::kBounded);
+  // A blocking client has no outbox, so a full channel refuses with kNotReady, as one past the
+  // outbox's bound does.
+  if (!outbox_) {
+    return rpc::send(channel_.handle(), header, request, handles, handleCount);
+  }
+
+  return outbox_->send(header, request, handles, handleCount, Outbox::Limit::kBounded);
 }
 
 void Client::failed(void *state, const MessageHeader &header, SystemCallError status) {
@@ -160,7 +227,7 @@ void Client::failed(void *state, const MessageHeader &header, SystemCallError st
   pending->status = status;
   pending->done = true;
   if (pending->waiter) {
-    client.executor_.ready(std::exchange(pending->waiter, {}));
+    client.executor_->ready(std::exchange(pending->waiter, {}));
   }
 }
 
@@ -178,7 +245,7 @@ Task Client::reader(std::shared_ptr<bool> alive) {
   // Edge-triggered, since the reader reads until the channel is empty before waiting: the next
   // message then raises kSignalReady again. A level binding would also report again as each packet
   // was delivered, costing a wait and an empty read per message.
-  Watch readable(executor_, channel_.handle(), kAwaitSignals, kWaitEdge);
+  Watch readable(*executor_, channel_.handle(), kAwaitSignals, kWaitEdge);
 
   // Kept across reads, so a read that finds nothing reuses the buffer. A reply takes it with it.
   Message message;
@@ -240,7 +307,7 @@ Task Client::reader(std::shared_ptr<bool> alive) {
     pending->done = true;
 
     if (pending->waiter) {
-      executor_.ready(std::exchange(pending->waiter, {}));
+      executor_->ready(std::exchange(pending->waiter, {}));
     }
   }
 

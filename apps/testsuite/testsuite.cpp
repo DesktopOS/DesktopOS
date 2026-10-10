@@ -10553,66 +10553,147 @@ static desktop::base::Task rpcBenchmark(desktop::base::Executor &executor,
   executor.stop();
 }
 
+// Both kinds of client: one whose reader runs on an executor, and a blocking one, whose calls are
+// channelCall on this thread. The same coroutine drives both, since a blocking call's awaiter is
+// complete when it is made.
 static int benchmarkRpc() {
-  desktop::base::Channel channel;
-  if (auto status = openService("testservice", channel);
-      status != desktop::SystemCallError::kSuccess) {
-    debugf("  the benchmark could not reach the test service: %ld.\n", static_cast<long>(status));
-    return 1;
+  struct Mode {
+    const char *name;
+    bool blocking;
+    const char *smallCounter;
+    const char *clientCounter;
+  };
+  const Mode modes[] = {
+      {"executor", false, "rpcSmallNanoseconds", "rpcClientCallsPer100Trips"},
+      {"blocking", true, "rpcBlockingSmallNanoseconds", "rpcBlockingClientCallsPer100Trips"},
+  };
+
+  for (const auto &mode : modes) {
+    desktop::base::Channel channel;
+    if (auto status = openService("testservice", channel);
+        status != desktop::SystemCallError::kSuccess) {
+      debugf("  the benchmark could not reach the test service: %ld.\n", static_cast<long>(status));
+      return 1;
+    }
+
+    desktop::base::Executor executor;
+    if (!executor.valid()) {
+      debugf("  the benchmark has no executor.\n");
+      return 1;
+    }
+
+    RpcMeasurement measurements[2];
+    measurements[0].bytes = 64;
+    measurements[1].bytes = 16384;
+    int failures = 0;
+
+    auto transport =
+        mode.blocking
+            ? std::make_unique<desktop::base::rpc::Client>(std::move(channel),
+                                                           desktop::rpc::TestService::kInterfaceId)
+            : std::make_unique<desktop::base::rpc::Client>(executor, std::move(channel),
+                                                           desktop::rpc::TestService::kInterfaceId);
+    desktop::rpc::TestService::Client service(*transport);
+
+    transport->start();
+    executor.spawn(rpcBenchmark(executor, service, measurements, 2, failures));
+    executor.run();
+    transport->close();
+    executor.drain();
+
+    if (failures) {
+      return failures;
+    }
+
+    for (auto &measurement : measurements) {
+      constexpr int kMiddle = RpcMeasurement::kBatches / 2;
+
+      // logInfo, as for the launch benchmark, so this reaches the captured console at any level.
+      desktop::base::logInfo(
+          "RPC benchmark: %s client, %zu-byte echo, %d batches of %d, median %llu ns per round "
+          "trip (min %llu, max %llu); %llu.%02llu client and %llu.%02llu service system calls per "
+          "round trip.",
+          mode.name, measurement.bytes, RpcMeasurement::kBatches, RpcMeasurement::kTrips,
+          static_cast<unsigned long long>(measurement.nanoseconds[kMiddle]),
+          static_cast<unsigned long long>(measurement.nanoseconds[0]),
+          static_cast<unsigned long long>(measurement.nanoseconds[RpcMeasurement::kBatches - 1]),
+          static_cast<unsigned long long>(measurement.clientCalls / 100),
+          static_cast<unsigned long long>(measurement.clientCalls % 100),
+          static_cast<unsigned long long>(measurement.serverCalls / 100),
+          static_cast<unsigned long long>(measurement.serverCalls % 100));
+    }
+
+    desktop::base::traceCounter(desktop::TraceCategory::kApp, mode.smallCounter,
+                                measurements[0].nanoseconds[RpcMeasurement::kBatches / 2]);
+    desktop::base::traceCounter(desktop::TraceCategory::kApp, mode.clientCounter,
+                                measurements[0].clientCalls);
+    if (!mode.blocking) {
+      desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcLargeNanoseconds",
+                                  measurements[1].nanoseconds[RpcMeasurement::kBatches / 2]);
+      desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcServiceCallsPer100Trips",
+                                  measurements[0].serverCalls);
+    }
   }
-
-  desktop::base::Executor executor;
-  if (!executor.valid()) {
-    debugf("  the benchmark has no executor.\n");
-    return 1;
-  }
-
-  RpcMeasurement measurements[2];
-  measurements[0].bytes = 64;
-  measurements[1].bytes = 16384;
-  int failures = 0;
-
-  desktop::base::rpc::Client transport(executor, std::move(channel),
-                                       desktop::rpc::TestService::kInterfaceId);
-  desktop::rpc::TestService::Client service(transport);
-
-  transport.start();
-  executor.spawn(rpcBenchmark(executor, service, measurements, 2, failures));
-  executor.run();
-  transport.close();
-
-  if (failures) {
-    return failures;
-  }
-
-  for (auto &measurement : measurements) {
-    constexpr int kMiddle = RpcMeasurement::kBatches / 2;
-
-    // logInfo, as for the launch benchmark, so this reaches the captured console at any level.
-    desktop::base::logInfo(
-        "RPC benchmark: %zu-byte echo, %d batches of %d, median %llu ns per round trip (min %llu, "
-        "max %llu); %llu.%02llu client and %llu.%02llu service system calls per round trip.",
-        measurement.bytes, RpcMeasurement::kBatches, RpcMeasurement::kTrips,
-        static_cast<unsigned long long>(measurement.nanoseconds[kMiddle]),
-        static_cast<unsigned long long>(measurement.nanoseconds[0]),
-        static_cast<unsigned long long>(measurement.nanoseconds[RpcMeasurement::kBatches - 1]),
-        static_cast<unsigned long long>(measurement.clientCalls / 100),
-        static_cast<unsigned long long>(measurement.clientCalls % 100),
-        static_cast<unsigned long long>(measurement.serverCalls / 100),
-        static_cast<unsigned long long>(measurement.serverCalls % 100));
-  }
-
-  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcSmallNanoseconds",
-                              measurements[0].nanoseconds[RpcMeasurement::kBatches / 2]);
-  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcLargeNanoseconds",
-                              measurements[1].nanoseconds[RpcMeasurement::kBatches / 2]);
-  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcClientCallsPer100Trips",
-                              measurements[0].clientCalls);
-  desktop::base::traceCounter(desktop::TraceCategory::kApp, "rpcServiceCallsPer100Trips",
-                              measurements[0].serverCalls);
   desktop::base::traceFlush();
 
   return 0;
+}
+
+// One blocking client used by several threads at once: each call's reply reaches the thread that
+// made it, whatever the order the service answers in. See base::rpc::Client.
+static int useBlockingRpc() {
+  desktop::base::Channel channel;
+  if (auto status = openService("testservice", channel);
+      status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Blocking RPC: the test service could not be reached: %ld.",
+                            static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::rpc::Client transport(std::move(channel), desktop::rpc::TestService::kInterfaceId);
+  desktop::rpc::TestService::Client service(transport);
+  if (!transport.blocking()) {
+    desktop::base::logError("Blocking RPC: a client made without an executor is not blocking.");
+    return 1;
+  }
+
+  constexpr int kThreads = 4;
+  constexpr int kCalls = 100;
+  std::atomic<int> failures{0};
+  std::vector<std::thread> threads;
+  for (int thread = 0; thread < kThreads; ++thread) {
+    threads.emplace_back([&, thread] {
+      for (int call = 0; call < kCalls; ++call) {
+        // Sizes and contents differ by thread and call, so a reply given to the wrong thread is
+        // seen.
+        std::vector<uint8_t> data(static_cast<size_t>(16 + thread * 512 + call),
+                                  static_cast<uint8_t>(thread * kCalls + call));
+        auto request = service.echoRequest();
+        request.setData(kj::arrayPtr(data.data(), data.size()));
+        auto response = request.send().wait();
+        if (!response.ok()) {
+          desktop::base::logError("Blocking RPC: thread %d's call %d failed with %ld.", thread,
+                                  call, static_cast<long>(response.status()));
+          failures.fetch_add(1);
+          return;
+        }
+
+        auto echoed = response.results().getData();
+        if ((echoed.size() != data.size()) || memcmp(echoed.begin(), data.data(), data.size())) {
+          desktop::base::logError("Blocking RPC: thread %d's call %d was answered with %zu bytes "
+                                  "for another call.",
+                                  thread, call, echoed.size());
+          failures.fetch_add(1);
+          return;
+        }
+      }
+    });
+  }
+  for (auto &thread : threads) {
+    thread.join();
+  }
+
+  return failures.load();
 }
 
 // Exercises tracing: the category filter, the record buffer, and the format a flush writes to the
@@ -22615,6 +22696,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("RPC benchmark", benchmarkRpc)) {
+    return result;
+  }
+
+  if (auto result = runTest("blocking RPC", useBlockingRpc)) {
     return result;
   }
 

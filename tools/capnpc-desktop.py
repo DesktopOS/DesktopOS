@@ -446,10 +446,10 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
         emit_one_way_request(out, interface, method)
         return
 
-    out.append(f"  // Suspends until {method.name} is answered.")
+    out.append(f"  // Suspends until {method.name} is answered, or, from a blocking client, holds the answer.")
     out.append(f"  class {name}Send {{")
     out.append("  public:")
-    out.append(f"    explicit {name}Send(::desktop::base::rpc::Client::Awaiter inner) : inner_(inner) {{}}")
+    out.append(f"    explicit {name}Send(::desktop::base::rpc::Client::Awaiter inner) : inner_(std::move(inner)) {{}}")
     out.append("")
     out.append("    // Whether the call was written, which also says whether the request still owns its handles.")
     out.append("    bool sent() const noexcept { return inner_.sent(); }")
@@ -457,6 +457,9 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
     out.append("    bool await_ready() const noexcept { return inner_.await_ready(); }")
     out.append("    void await_suspend(std::coroutine_handle<> handle) noexcept { inner_.await_suspend(handle); }")
     out.append(f"    {name}Response await_resume() {{ return make{name}Response(inner_.await_resume()); }}")
+    out.append("")
+    out.append("    // The answer from a blocking client, without a coroutine. See base::rpc::Client.")
+    out.append(f"    {name}Response wait() {{ return make{name}Response(inner_.wait()); }}")
     out.append("")
     out.append("  private:")
     out.append("    ::desktop::base::rpc::Client::Awaiter inner_;")
@@ -501,7 +504,7 @@ def emit_request(out: list[str], interface: Interface, method: Method) -> None:
         out.append("      }")
 
     out.append("")
-    out.append(f"      return {name}Send(inner);")
+    out.append(f"      return {name}Send(std::move(inner));")
     out.append("    }")
     out.append("")
     out.append("  private:")

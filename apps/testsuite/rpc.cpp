@@ -581,7 +581,7 @@ void keptHandlesClosed(Checks &checks) {
   checks.check(sending.sent(), "a call kept for a full channel did not count as written");
 
   auto status = SystemCallError::kSuccess;
-  executor.spawn(awaitKeep(executor, sending, status));
+  executor.spawn(awaitKeep(executor, std::move(sending), status));
   pair.second.close();
   executor.run();
 

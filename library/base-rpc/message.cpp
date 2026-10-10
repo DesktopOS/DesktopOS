@@ -5,7 +5,11 @@
  *   RPC messages
  *   Desktop Base Library
  **********************************************************/
+#include <algorithm>
 #include <base/rpc/message.h>
+#include <base/system/object.h>
+#include <base/system/port.h>
+#include <base/system/time.h>
 #include <string.h>
 #include <utility>
 
@@ -34,6 +38,10 @@ struct Buffers {
 
   // Where send() assembles each message.
   std::vector<uint64_t> outgoing;
+
+  // Where a blocking call's reply lands: the largest a message can be, since a reply that does not
+  // fit is discarded rather than kept for a second read. Copied into the reply's own buffer.
+  std::vector<uint64_t> incoming;
 
   // Receive buffers left by destroyed messages, for the next message read on this thread. A reader
   // hands each message it reads to whoever answers or awaits it, so without these every message
@@ -152,6 +160,88 @@ SystemCallError Message::receive(ChannelHandle channel) {
   return SystemCallError::kSuccess;
 }
 
+namespace {
+
+// Waits on this thread until `channel` has room for a message, or its peer has gone.
+SystemCallError waitWritable(ChannelHandle channel) {
+  PortHandle port;
+  if (auto status = portCreate(&port); status != SystemCallError::kSuccess) {
+    return status;
+  }
+
+  auto status = objectWaitAsync(channel, port, 0, kSignalWritable | kSignalPeerClosed, kWaitOnce);
+  if (status == SystemCallError::kSuccess) {
+    PortPacket packet{};
+    size_t taken = 1;
+    status = portWait(port, &packet, &taken, kDeadlineNever);
+  }
+
+  // The binding's last packet is taken before the port closes, since a port closed with packets
+  // queued is never freed.
+  (void)objectWaitCancel(channel, port, 0);
+  for (;;) {
+    PortPacket packets[2];
+    size_t taken = 2;
+    if ((portWait(port, packets, &taken, 0) != SystemCallError::kSuccess) || !taken) {
+      break;
+    }
+  }
+  (void)handleClose(port);
+  return status;
+}
+} // namespace
+
+SystemCallError Message::call(ChannelHandle channel, const void *bytes, size_t size,
+                              const Handle *handles, size_t handleCount, bool &sent) {
+  closeHandles();
+  sent = false;
+
+  std::vector<uint64_t> own;
+  auto *kept = buffers();
+  auto &incoming = kept ? kept->incoming : own;
+  incoming.resize(kMaxMessageSize / sizeof(uint64_t));
+
+  ChannelCallArguments arguments{};
+  arguments.bytes = bytes;
+  arguments.size = size;
+  arguments.handles = handles;
+  arguments.handleCount = handleCount;
+
+  SystemCallError status;
+  for (;;) {
+    arguments.replyBytes = incoming.data();
+    arguments.replySize = kMaxMessageSize;
+    arguments.replyHandles = handles_;
+    arguments.replyHandleCount = kMaxMessageHandles;
+    arguments.written = 0;
+
+    status = channelCall(channel, &arguments, kDeadlineNever);
+    sent = arguments.written != 0;
+
+    // A full channel refuses before writing anything, so the call can be made again once there is
+    // room, as the outbox does for a call on an executor.
+    if ((status != SystemCallError::kNotReady) || sent) {
+      break;
+    }
+    if (auto waited = waitWritable(channel); waited != SystemCallError::kSuccess) {
+      return waited;
+    }
+  }
+
+  if (status != SystemCallError::kSuccess) {
+    return status;
+  }
+
+  if (words_.empty()) {
+    words_ = reuse();
+  }
+  words_.resize(std::max(wordsFor(arguments.replySize), kInitialWords));
+  memcpy(words_.data(), incoming.data(), arguments.replySize);
+  size_ = arguments.replySize;
+  handleCount_ = arguments.replyHandleCount;
+  return SystemCallError::kSuccess;
+}
+
 HeaderError Message::validate(uint64_t interfaceId) {
   return readHeader(words_.data(), size_, interfaceId, header_);
 }
@@ -243,6 +333,28 @@ SystemCallError send(ChannelHandle channel, const MessageHeader &header,
 
 SystemCallError send(ChannelHandle channel, const MessageHeader &header) {
   return channelWrite(channel, &header, sizeof(header), nullptr, 0);
+}
+
+SystemCallError call(ChannelHandle channel, const MessageHeader &header,
+                     capnp::MessageBuilder &payload, const Handle *handles, size_t handleCount,
+                     Message &reply, bool &sent) {
+  sent = false;
+
+  // Assembled in this thread's buffer as send() does; the reply lands in a different one.
+  std::vector<uint64_t> own;
+  auto *kept = buffers();
+  auto &buffer = kept ? kept->outgoing : own;
+
+  auto bytes = assemble(header, payload, buffer);
+  if (!bytes) {
+    return SystemCallError::kOutOfBounds;
+  }
+
+  auto status = reply.call(channel, buffer.data(), bytes, handles, handleCount, sent);
+  if (buffer.capacity() > kSpareWords) {
+    std::vector<uint64_t>().swap(buffer);
+  }
+  return status;
 }
 
 // One message a full channel refused, as it will be written.

@@ -68,6 +68,12 @@ public:
   // pattern the channel interface describes.
   SystemCallError receive(ChannelHandle channel);
 
+  // Makes a call of `size` bytes with channelCall and holds its reply, as receive() holds a
+  // message. `sent` says whether the call was written, so its handles have gone. A full channel is
+  // waited out on this thread rather than refused.
+  SystemCallError call(ChannelHandle channel, const void *bytes, size_t size, const Handle *handles,
+                       size_t handleCount, bool &sent);
+
   // Reads and validates the header. After this the framing can be trusted; the dispatcher still
   // decides what the ordinal means.
   HeaderError validate(uint64_t interfaceId);
@@ -117,6 +123,12 @@ Export SystemCallError send(ChannelHandle channel, const MessageHeader &header,
 
 // A header-only message, such as an error reply.
 Export SystemCallError send(ChannelHandle channel, const MessageHeader &header);
+
+// Writes a call as send() does and waits on this thread for its reply, with channelCall. `sent`
+// says whether the call was written. The reply is not validated.
+Export SystemCallError call(ChannelHandle channel, const MessageHeader &header,
+                            capnp::MessageBuilder &payload, const Handle *handles,
+                            size_t handleCount, Message &reply, bool &sent);
 
 // What a client or server writes through, so a sender whose reader has fallen behind waits rather
 // than fails. A message the channel refuses as full is kept, with its handles, and written once the

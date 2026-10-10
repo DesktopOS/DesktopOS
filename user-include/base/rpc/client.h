@@ -17,24 +17,36 @@
 
 namespace desktop::base::rpc {
 
-// Correlates replies with pending transactions on one channel. A single reader dispatches
-// out-of-order replies to their awaiting coroutines. Use only on the owning executor thread;
-// transaction and continuation state are not synchronized.
-// Keep the client and dependencies alive until its reader finishes or the executor is torn
-// down. stop() requests shutdown; finished() confirms that the reader has ended.
+// Correlates replies with pending transactions on one channel. Has two modes, chosen by the
+// constructor.
+//
+// On an executor, a single reader dispatches out-of-order replies to their awaiting coroutines.
+// Use only on the owning executor thread; transaction and continuation state are not synchronized.
+// Keep the client and dependencies alive until its reader finishes or the executor is torn down.
+// stop() requests shutdown; finished() confirms that the reader has ended. Writes go through an
+// Outbox, so a call made while the channel is full waits for room rather than failing; see Outbox
+// in <base/rpc/message.h>.
+//
+// Blocking, with no executor, a call is made with channelCall on the calling thread, which waits
+// there for its reply: call() returns an Awaiter that is already complete, read with wait() (or
+// co_await, which then never suspends). Any number of threads may call at once, since the kernel
+// gives each reply to the thread whose call it answers. There is no reader, so nothing reads
+// messages that answer no call; start() and stop() do nothing, and finished() becomes true once a
+// call finds the far end gone. See library/executor.md#blocking-calls.
 //
 // The client owns its channel and closes it when destroyed, which tells the far end the connection
 // is over. The executor is not owned.
-//
-// Writes go through an Outbox, so a call made while the channel is full waits for room rather than
-// failing; see Outbox in <base/rpc/message.h>.
 class Export Client {
 public:
   Client(Executor &executor, Channel channel, uint64_t interfaceId)
-      : executor_(executor), channel_(std::move(channel)), outbox_(executor, channel_.handle()),
-        interfaceId_(interfaceId) {
-    outbox_.onFailure(&Client::failed, this);
+      : executor_(&executor), channel_(std::move(channel)),
+        outbox_(std::make_unique<Outbox>(executor, channel_.handle())), interfaceId_(interfaceId) {
+    outbox_->onFailure(&Client::failed, this);
   }
+
+  // A blocking client.
+  Client(Channel channel, uint64_t interfaceId)
+      : channel_(std::move(channel)), interfaceId_(interfaceId) {}
 
   ~Client();
 
@@ -53,7 +65,9 @@ public:
   // waiting on the channel, so unlike stop() alone this needs nothing to arrive.
   void close() {
     stop();
-    outbox_.abandon();
+    if (outbox_) {
+      outbox_->abandon();
+    }
     channel_.reset();
   }
 
@@ -71,7 +85,10 @@ public:
   // direction.
   //
   // The reader also ends when the far end closes, as when the process on the other end exits.
-  bool finished() const { return finished_; }
+  bool finished() const { return __atomic_load_n(&finished_, __ATOMIC_ACQUIRE); }
+
+  // Whether this client was made without an executor.
+  bool blocking() const { return executor_ == nullptr; }
 
   // The channel, still owned here.
   ChannelHandle channel() const { return channel_.handle(); }
@@ -115,11 +132,15 @@ public:
   // Suspends until the reply to one call arrives.
   //
   // The write was already attempted when this is created, so a failed write is ready immediately
-  // with the write's error. A call the outbox kept for a full channel counts as written.
-  class Awaiter {
+  // with the write's error. A call the outbox kept for a full channel counts as written. A blocking
+  // client's call is complete when this is created, and holds its result.
+  class Export Awaiter {
   public:
     Awaiter(Client &client, Pending *pending, bool sent)
         : client_(client), pending_(pending), sent_(sent) {}
+    Awaiter(Client &client, Message &&reply, SystemCallError status, bool sent)
+        : client_(client), reply_(std::move(reply)), status_(status), sent_(sent) {}
+    Awaiter(Awaiter &&) = default;
 
     // Whether the channel write succeeded, which moved the call's handles out of this process. A
     // generated request releases its handle fields when this is true and keeps them when it is
@@ -127,13 +148,22 @@ public:
     // cancellation or malformed reply does not change who owns those handles.
     bool sent() const noexcept { return sent_; }
 
-    bool await_ready() const noexcept { return pending_->done; }
+    bool await_ready() const noexcept { return !pending_ || pending_->done; }
     void await_suspend(std::coroutine_handle<> handle) noexcept { pending_->waiter = handle; }
     Result await_resume();
 
+    // The result of a blocking client's call, for a caller that is not a coroutine. A call on an
+    // executor cannot be waited for this way, and terminates.
+    Result wait();
+
   private:
     Client &client_;
-    Pending *pending_;
+    Pending *pending_ = nullptr;
+
+    // A blocking call's result.
+    Message reply_;
+    SystemCallError status_ = SystemCallError::kSuccess;
+
     bool sent_;
   };
 
@@ -164,11 +194,17 @@ private:
   Pending *find(uint32_t txid);
   void release(Pending *pending);
 
-  Executor &executor_;
+  // call() and notify() for a blocking client.
+  Awaiter callBlocking(uint16_t ordinal, capnp::MessageBuilder &request, const Handle *handles,
+                       size_t handleCount, const char *name);
+
+  // Null for a blocking client.
+  Executor *executor_ = nullptr;
   Channel channel_;
 
-  // After the channel, so it is destroyed first: it must not write to a closed handle.
-  Outbox outbox_;
+  // After the channel, so it is destroyed first: it must not write to a closed handle. Only on an
+  // executor.
+  std::unique_ptr<Outbox> outbox_;
 
   uint64_t interfaceId_;
   uint32_t txid_ = 0;

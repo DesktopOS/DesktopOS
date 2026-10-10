@@ -94,6 +94,30 @@ any stop, and its frame outlives what it references.
 Coroutines overlap asynchronous I/O but do not parallelize CPU work. A long
 continuation delays other work on that executor.
 
+## Blocking calls
+
+An RPC client made without an executor is blocking: each call is one
+`channelCall` (see [channel.h](../common-include/base/system/channel.h)) on the
+calling thread, which waits there for its reply. The kernel hands each reply to
+the thread whose call it answers, so any number of threads may call through one
+blocking client at once, and the client keeps no state but its channel and a
+transaction counter. `call()` returns an `Awaiter` that is already complete;
+generated requests read it with `send().wait()`, and `co_await` on it never
+suspends.
+
+A blocking client has no reader, so messages that answer no call are never
+read, and nothing is kept for a full channel: a call refused for room waits on
+its own thread for `kSignalWritable` and is made again, and a one-way message
+is refused with `kNotReady`. A reply that fails validation fails the call with
+`kUnexpected`, where a reader would drop it and leave its caller waiting.
+`start()` and `stop()` do nothing, and `finished()` becomes true once a call
+finds the far end gone.
+
+Use one where a caller cannot run an executor or must not share one with other
+threads, as the C library's descriptor table does. A service with many
+concurrent clients still wants an executor, since a blocking call holds its
+thread for the round trip.
+
 ## Mutual exclusion
 
 A single thread does not protect a critical section that spans an `await`: a
@@ -170,10 +194,13 @@ runs going at once, and with `--command-line "log=info,TestSuite=debug"`.
 | `rpc::Builder`, one copy, reused buffers | x86_64 | 241 | 538 | 6.00, 6.00 | 6.00, 6.00 |
 | Edge-triggered readers, outbox | aarch64 | 256 | 505 | 4.00, 4.00 | 4.00, 4.00 |
 | Edge-triggered readers, outbox | x86_64 | 198 | 430 | 4.00, 4.00 | 4.00, 4.00 |
+| Blocking client (`channelCall`) | aarch64 | 189 | 330 | 0.99, 3.99 | 0.99, 3.99 |
 
 Each side makes four calls per round trip: the wait that returns the message's
 packet; reading the message; writing the reply or the next call; and reading the
-empty channel. Before the readers' bindings were edge-triggered, a level binding
+empty channel. A [blocking client](#blocking-calls) makes one, `channelCall`, and
+the benchmark runs both kinds; its row was measured 2026-10-10 on the same
+machine and configuration, aarch64 only. Before the readers' bindings were edge-triggered, a level binding
 was offered again as its packet was delivered, which cost a second wait and a
 second empty read on each side; see [waiting on objects](#waiting-on-objects).
 
