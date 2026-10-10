@@ -1,3 +1,6 @@
+# The controls, and the adapter from a window's input to them (input.cpp) with the popups it hosts
+# (popup.cpp), which use libwindow.so. Key and button enums are all the adapter takes from the
+# keyboard and pointer schemas, so it needs their headers and none of their code.
 ui_library = static_library(
   'ui',
   files(
@@ -6,11 +9,16 @@ ui_library = static_library(
     'controls.cpp',
     'faces.cpp',
     'fonts.cpp',
+    'input.cpp',
     'paint.cpp',
     'pictures.cpp',
+    'popup.cpp',
   ),
-  sources: icon_headers,
-  cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + skia_public_flags + icon_include_flags + first_party_warning_flags,
+  sources: icon_headers + system_call_generated_headers + [
+    capnp_generated['keyboard'][0],
+    capnp_generated['pointer'][0],
+  ],
+  cpp_args: user_flags + user_visibility_flags + user_type_visibility_flags + user_include + user_cxx_flags + capnp_include + capnp_defines + skia_public_flags + icon_include_flags + first_party_warning_flags,
   pic: true,
 )
 ui_shared_library = custom_target(
@@ -18,10 +26,12 @@ ui_shared_library = custom_target(
   output: ['libui.so', 'libui.so.dbg'],
   input: [
     ui_library,
+    window_shared_library[0],
     settings_shared_library[0],
     drawing_shared_library[0],
     font_shared_library[0],
     skia_shared_library[0],
+    base_cpp_shared_library[0],
     cxx_shared_library[0],
     base_shared_library[0],
   ],
@@ -52,6 +62,8 @@ ui_shared_library = custom_target(
     '@INPUT4@',
     '@INPUT5@',
     '@INPUT6@',
+    '@INPUT7@',
+    '@INPUT8@',
     '-z',
     'max-page-size=0x1000',
     '--eh-frame-hdr',
@@ -59,4 +71,4 @@ ui_shared_library = custom_target(
 )
 user_libraries += {'ui': ui_shared_library[0]}
 user_library_schemas += {'ui': []}
-user_library_requires += {'ui': ['settings', 'drawing', 'font', 'skia']}
+user_library_requires += {'ui': ['window', 'settings', 'drawing', 'font', 'skia']}

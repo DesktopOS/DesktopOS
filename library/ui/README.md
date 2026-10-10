@@ -3,7 +3,9 @@
 `libui.so` owns the client-side control tree and Skia painting. The first client is
 [Settings](../../apps/settings/README.md). Public declarations live in
 [controls.h](../../user-include/ui/controls.h); window input translation is in
-[input.cpp](input.cpp), compiled with the client's keyboard and pointer schemas.
+[input.cpp](input.cpp) and the popups it hosts in [popup.cpp](popup.cpp), both in `libui.so`,
+which therefore links `libwindow.so`. A program outside the tree finds it through the SDK's `ui`
+package.
 
 ## State and identity
 
@@ -359,8 +361,7 @@ presentation API. Settings separately wraps
 an acquired CPU frame, paints the entire image, destroys the raster wrapper and
 commits the lease with full damage. Its event loop blocks while idle.
 
-`ControlPopup` and `TooltipPopup` are compiled with the client's input schemas alongside `Input`.
-The owner sends parent events through `accept` and calls `refresh` after declaration/layout
+`ControlPopup` and `TooltipPopup` are hosted alongside `Input`. The owner sends parent events through `accept` and calls `refresh` after declaration/layout
 updates. `ControlPopup`'s paint callback supplies faces/colors to `paint` for a menu tree or
 `paintDropDown` for a combo list; its measure callback sizes menu text, and its changed callback
 schedules the parent redraw. The host owns its window, input/render/edit coroutines and

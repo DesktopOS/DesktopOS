@@ -5,7 +5,7 @@
 namespace desktop::ui {
 // Window input and standard editing requests, with US physical-key text entry.
 // Text composition needs a separate protocol.
-class Input {
+class Export Input {
 public:
   // Pass the most recently opened popup's trigger, retaining it after closure. A press that
   // dismisses that popup is consumed on its trigger so it cannot reopen on press or release.

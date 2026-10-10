@@ -11,7 +11,7 @@ namespace desktop::ui {
 // Passive hover text in an owner-anchored popup. Call accept before parent input and refresh
 // after declarations/layout change. Stop and wait for idle before destroying the host or owner.
 // Size and Paint operate in logical units and on caller-owned drawing resources.
-class TooltipPopup {
+class Export TooltipPopup {
 public:
   using Size = std::function<Rect(std::string_view)>;
   using Paint = std::function<bool(SkCanvas &, std::string_view, const window::Configuration &)>;
@@ -52,7 +52,7 @@ private:
 // Measure sizes menu labels in logical units (eight per byte by default); changed schedules
 // the parent's redraw. Stop and wait for idle (or drain) before destroying this, its parent
 // Window or its tree.
-class ControlPopup {
+class Export ControlPopup {
 public:
   using Paint = std::function<bool(SkCanvas &, const Tree &, const window::Configuration &)>;
   using Measure = std::function<float(std::string_view)>;
