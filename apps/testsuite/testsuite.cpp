@@ -7678,10 +7678,9 @@ static int usePython() {
 
   // Concurrent file I/O and pipes.
   expect({"python", "-c",
-          // Several threads reading files at once. library/base-cpp/files.cpp uses one executor
-          // for all descriptor operations and takes no locks, and CPython releases the GIL around
-          // reads, so four threads are inside that library at once; if it were implicitly
-          // single-threaded, this is where it would fail.
+          // Several threads reading files at once. CPython releases the GIL around reads, so four
+          // threads are inside library/base-cpp/files.cpp at once, each on a description of its
+          // own; see services/files.md#libc-descriptors-and-concurrency.
           "import errno, os, select, stat, threading\n"
           "seen = []\n"
           "def work():\n"
@@ -7691,6 +7690,14 @@ static int usePython() {
           "[t.start() for t in ts]\n"
           "[t.join() for t in ts]\n"
           "print(len(seen) == 80 and len(set(seen)) == 1)\n"
+          // os.pread and os.pwrite, at an offset and leaving the position alone, which needs
+          // HAVE_PREAD and HAVE_PWRITE in ports/python/pyconfig.h.
+          "f = os.open('/tmp/python-pread', os.O_CREAT | os.O_TRUNC | os.O_RDWR)\n"
+          "os.pwrite(f, b'abcdef', 0)\n"
+          "os.pwrite(f, b'XY', 2)\n"
+          "print(os.pread(f, 6, 0).decode(), os.lseek(f, 0, os.SEEK_CUR))\n"
+          "os.close(f)\n"
+          "os.unlink('/tmp/python-pread')\n"
           // Pipes: two descriptors over a buffer in this process. A round trip in one thread
           // first, which needs no waiting since five bytes fit.
           "r, w = os.pipe()\n"
@@ -7763,7 +7770,8 @@ static int usePython() {
           "after = select.select([r], [], [], 0)[0]\n"
           "print(before == [] and after == [r])\n"},
          0,
-         "True\nhello\nempty\n65536 False 65536\nTrue False\nTrue\nstill here\nTrue 524288\n"
+         "True\nabXYef 0\nhello\nempty\n65536 False 65536\nTrue False\nTrue\nstill here\n"
+         "True 524288\n"
          "True\nTrue\n");
 
   // Starting a child, which is what ports/python/_posixsubprocess.cpp provides.

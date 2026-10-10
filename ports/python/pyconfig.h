@@ -138,6 +138,10 @@
 #define HAVE_LSTAT 1
 #define HAVE_MKDIRAT 1
 #define HAVE_OPENAT 1
+// At an offset, leaving the position alone: FileOperations readAt and writeAt, for files and
+// memory descriptors. See services/files.md.
+#define HAVE_PREAD 1
+#define HAVE_PWRITE 1
 #define HAVE_READLINK 1
 #define HAVE_READLINKAT 1
 #define HAVE_READV 1
