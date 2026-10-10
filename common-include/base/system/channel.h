@@ -9,6 +9,31 @@
 #include <base/system/handle.h>
 #include <base/system/systemcall.h>
 #include <stddef.h>
+#include <stdint.h>
+
+namespace desktop {
+
+// One call and the room for its reply, for channelCall.
+struct ChannelCallArguments {
+  // The call, as channelWrite takes it. Its first four bytes are its transaction ID, which must not
+  // be zero.
+  const void *bytes;
+  size_t size;
+  const Handle *handles;
+  size_t handleCount;
+
+  // Room for the reply, as channelRead takes it: capacities in, the reply's sizes out.
+  void *replyBytes;
+  size_t replySize;
+  HandleInfo *replyHandles;
+  size_t replyHandleCount;
+
+  // Set nonzero once the call is written, so its handles have left the caller, whatever the call
+  // returns afterwards.
+  uint32_t written;
+  uint32_t reserved;
+};
+} // namespace desktop
 
 namespace desktop::base {
 
@@ -37,6 +62,23 @@ SystemCall SystemCallError channelRead(ChannelHandle channel, void *buffer, size
 SystemCall SystemCallError channelWrite(ChannelHandle channel, const void *buffer,
                                         size_t bufferSize, const Handle *handles,
                                         size_t numHandles);
+
+// Writes a call and waits on this thread for its reply: the first message the far end writes to
+// this end whose first four bytes match the call's. That message goes to this call instead of the
+// end's queue, so any number of threads can wait for replies on one end at once, and messages that
+// are no call's reply are queued and read as usual.
+//
+// The write is channelWrite's, and fails as it does without waiting: kNotReady for a full queue,
+// kPeerClosed, or a handle error. `written` tells those from the failures below, after which the
+// handles are gone. A transaction ID of zero, or a call shorter than one, returns kInvalid.
+//
+// Once written: kPeerClosed if the far end is destroyed before replying, kTimedOut at `deadline`,
+// kBufferTooSmall with the sizes needed if the reply does not fit (it is discarded with its
+// handles, so offer the limits channelWrite describes). A call that stops waiting has its reply
+// discarded when it comes, if the kernel could record it, and queued otherwise. The end needs read
+// and write rights.
+SystemCall SystemCallError channelCall(ChannelHandle channel, ChannelCallArguments *call,
+                                       uint64_t deadline);
 } // namespace desktop::base
 
 // Generated wrappers require the types declared above.

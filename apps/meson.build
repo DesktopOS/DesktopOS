@@ -215,6 +215,7 @@ program_sources += {
     'testsuite/sockets.cpp',
     'testsuite/objects.cpp',
     'testsuite/events.cpp',
+    'testsuite/calls.cpp',
     'testsuite/handles.cpp',
     'testsuite/signals.cpp',
     'testsuite/rpc.cpp',

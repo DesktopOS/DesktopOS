@@ -153,6 +153,7 @@ namespace desktop {
 int testWindowPresentation();
 int testRuntimeObjects();
 int testEvents();
+int testChannelCall();
 int testHandleInfo();
 int testSignals();
 int testRpcHandleCleanup();
@@ -22376,6 +22377,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("events", desktop::testEvents)) {
+    return result;
+  }
+
+  if (auto result = runTest("channel calls", desktop::testChannelCall)) {
     return result;
   }
 

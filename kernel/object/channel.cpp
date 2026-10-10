@@ -8,6 +8,7 @@
 #include "object_int.h"
 
 #include <kernel/channel.h>
+#include <string.h>
 #include <utility>
 
 namespace desktop::kernel {
@@ -39,6 +40,9 @@ Channel::~Channel() {
   // and its delivery must not (see Channel::send).
   Object::Notifications pending;
 
+  // Abandoned calls' records on either side, which nothing will answer now. Freed after the lock.
+  boost::intrusive::list<ChannelCaller> tombstones;
+
   {
     Spinlock::Region lock(core_->lock);
     auto &side = core_->sides[index_];
@@ -62,9 +66,27 @@ Channel::~Channel() {
     if (auto *peer = core_->sides[index_ ^ 1].endpoint) {
       peer->changeSignals(kSignalWritable, kSignalPeerClosed, pending);
     }
+
+    // Calls through the far end waiting for a reply from this one will not get it. Their threads
+    // are woken under the lock, since a record may be gone as soon as its state is seen; the
+    // semaphore's lock nests inside this one as an end's object lock does. Calls through this end
+    // hold a reference to it while they wait, so only abandoned ones can remain here.
+    for (auto *callers : {&core_->sides[index_ ^ 1].callers, &side.callers}) {
+      while (!callers->empty()) {
+        auto &caller = callers->front();
+        callers->pop_front();
+        if (caller.abandoned) {
+          tombstones.push_back(caller);
+          continue;
+        }
+        caller.state = ChannelCaller::State::kPeerClosed;
+        caller.wake->release();
+      }
+    }
   }
 
   pending.flush();
+  tombstones.clear_and_dispose([](ChannelCaller *caller) { delete caller; });
 }
 
 void Channel::create(ChannelRef &end0, ChannelRef &end1) {
@@ -147,8 +169,23 @@ void Channel::returnMessage(ChannelMessage &&message) {
 
 Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
                                   const handle *values, size_t count) {
-  // Declared before the lock so it outlives it and can be delivered afterwards.
+  return deliver(std::move(message), table, values, count, nullptr);
+}
+
+Channel::SendResult Channel::call(ChannelMessage &&message, HandleTable &table,
+                                  const handle *values, size_t count, ChannelCaller &caller) {
+  return deliver(std::move(message), table, values, count, &caller);
+}
+
+Channel::SendResult Channel::deliver(ChannelMessage &&message, HandleTable &table,
+                                     const handle *values, size_t count, ChannelCaller *caller) {
+  // Declared before the lock so they outlive it and can be delivered or destroyed afterwards: a
+  // reply to an abandoned call is dropped, and dropping it releases handles, which runs arbitrary
+  // destructors.
   Object::Notifications pending;
+  SemaphoreRef wake;
+  std::unique_ptr<ChannelCaller> abandoned;
+  ChannelMessage discarded;
 
   Spinlock::Region lock(core_->lock);
   auto &side = core_->sides[index_ ^ 1];
@@ -157,8 +194,22 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
     return SendResult::kPeerClosed;
   }
 
-  if ((side.messages.size() >= kMaxMessages) ||
-      ((side.queuedBytes + message.size) > kMaxQueuedBytes)) {
+  // A reply to a call waiting at the far end goes to that call rather than the queue, so the
+  // queue's limits do not apply to it.
+  ChannelCaller *answered = nullptr;
+  if ((message.size >= sizeof(uint32_t)) && !side.callers.empty()) {
+    uint32_t txid;
+    memcpy(&txid, message.data.get(), sizeof(txid));
+    for (auto &waiting : side.callers) {
+      if (waiting.txid == txid) {
+        answered = &waiting;
+        break;
+      }
+    }
+  }
+
+  if (!answered && ((side.messages.size() >= kMaxMessages) ||
+                    ((side.queuedBytes + message.size) > kMaxQueuedBytes))) {
     return SendResult::kFull;
   }
 
@@ -185,6 +236,29 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
     }
   }
 
+  // Registered with the write, under the same lock, so the reply finds it however soon it comes.
+  if (caller) {
+    core_->sides[index_].callers.push_back(*caller);
+  }
+
+  if (answered) {
+    side.callers.erase(side.callers.iterator_to(*answered));
+    if (answered->abandoned) {
+      abandoned.reset(answered);
+      discarded = std::move(message);
+    } else {
+      answered->reply = std::move(message);
+      answered->state = ChannelCaller::State::kAnswered;
+      wake = answered->wake;
+    }
+
+    lock.release();
+    if (wake) {
+      wake->release();
+    }
+    return SendResult::kWritten;
+  }
+
   auto hadRoom = hasRoom(side);
   side.queuedBytes += message.size;
   side.messages.push_back(std::move(message));
@@ -204,5 +278,29 @@ Channel::SendResult Channel::send(ChannelMessage &&message, HandleTable &table,
   lock.release();
   pending.flush();
   return SendResult::kWritten;
+}
+
+ChannelCaller::State Channel::callState(const ChannelCaller &caller) {
+  Spinlock::Region lock(core_->lock);
+  return caller.state;
+}
+
+ChannelCaller::State Channel::abandonCall(ChannelCaller &caller,
+                                          std::unique_ptr<ChannelCaller> tombstone) {
+  Spinlock::Region lock(core_->lock);
+  if (caller.state != ChannelCaller::State::kWaiting) {
+    // Freed after the lock, as the record it would have replaced is gone already.
+    lock.release();
+    return caller.state;
+  }
+
+  auto &callers = core_->sides[index_].callers;
+  if (tombstone) {
+    tombstone->txid = caller.txid;
+    tombstone->abandoned = true;
+    callers.insert(callers.iterator_to(caller), *tombstone.release());
+  }
+  callers.erase(callers.iterator_to(caller));
+  return ChannelCaller::State::kWaiting;
 }
 } // namespace desktop::kernel

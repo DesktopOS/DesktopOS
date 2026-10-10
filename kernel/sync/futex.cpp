@@ -68,7 +68,7 @@ SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
   // A counting semaphore, per thread rather than per futex, because the waker signals after
   // releasing the bucket lock: a signal arriving before this thread waits is kept in the count and
   // the wait returns immediately. Port::send signals outside its lock for the same reason.
-  bool woken = waiter.thread->futex().wait(timeout);
+  bool woken = waiter.thread->parking().wait(timeout);
 
   auto &bucket = bucketOf(waiter.key);
 
@@ -86,7 +86,7 @@ SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
   // A waker removed it, so its signal belongs to this thread whether or not the wait above saw it.
   // Left unconsumed, it would satisfy this thread's next park without a wake.
   if (!woken) {
-    waiter.thread->futex().wait(0);
+    waiter.thread->parking().wait(0);
   }
 
   return SystemCallError::kSuccess;
@@ -117,7 +117,7 @@ void futexWake(const FutexKey &key, size_t count) {
   while (!taken.empty()) {
     auto &waiter = taken.front();
     taken.pop_front();
-    waiter.thread->futex().release();
+    waiter.thread->parking().release();
   }
 }
 } // namespace desktop::kernel

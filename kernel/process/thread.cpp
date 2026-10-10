@@ -379,7 +379,7 @@ size_t queuedThreadCount() {
 Thread::Thread(uint64_t id, Process *process, ThreadFunction address, void *context,
                void *entryPoint, void *stackTop)
     : Object(Wait::kSignalled, kSignalReady, 0, 0, id), context_(context), entryPoint_(entryPoint),
-      function_(address), futex_(Semaphore::create(0, INT_MAX)), kernelStackBase_(nullptr),
+      function_(address), parking_(Semaphore::create(0, INT_MAX)), kernelStackBase_(nullptr),
       kernelStackPointer_(nullptr), nvContext_(new NvContext()), priority_(Priority::kNormal),
       process_(process), threadPointer_(nullptr), timer_(Timer::create()), userStackTop_(stackTop),
       state_(State::kCreating), terminate_(false), slice_(kNormalSlice),
@@ -423,7 +423,7 @@ Thread::~Thread() {
   }
 }
 
-Semaphore &Thread::futex() { return *futex_; }
+Semaphore &Thread::parking() { return *parking_; }
 
 void Thread::addToRunQueue() {
   state_ = State::kReady;

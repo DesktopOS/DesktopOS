@@ -8,12 +8,14 @@
 #pragma once
 #include <base/system/channel.h>
 #include <base/system/handle.h>
+#include <boost/intrusive/list.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstddef>
 #include <cstdint>
 #include <deque>
 #include <kernel/handle_table.h>
 #include <kernel/object.h>
+#include <kernel/semaphore.h>
 #include <kernel/spinlock.h>
 #include <memory>
 #include <vector>
@@ -39,6 +41,28 @@ struct ChannelMessage {
   KernelCharge charge;
 };
 
+// A thread in channelCall waiting for its reply: the first message the peer writes to this end that
+// starts with the call's transaction ID. Registered under the core lock in the same critical
+// section that queues the call, so the reply cannot arrive first.
+//
+// Lives in the waiting call's frame. A call that stops waiting before its reply (a deadline, or its
+// thread ending) leaves a heap copy marked `abandoned` in its place, so the late reply is discarded
+// rather than queued for a reader that is not expecting it.
+struct ChannelCaller : public boost::intrusive::list_base_hook<> {
+  enum class State { kWaiting, kAnswered, kPeerClosed };
+
+  uint32_t txid = 0;
+  State state = State::kWaiting;
+  bool abandoned = false;
+
+  // The waiting thread's parking semaphore, released after the core lock once the state changes.
+  // Held by reference so a waker that copied it under the lock can release it after the waiter
+  // has gone. Null in an abandoned record.
+  SemaphoreRef wake;
+
+  ChannelMessage reply;
+};
+
 // State shared by a channel's two ends. The ends are separate objects so each can be named and
 // waited on, so they cannot reference each other (reference counting cannot collect the cycle).
 // Both reference this instead, and it holds the queues.
@@ -57,6 +81,10 @@ struct ChannelSide {
   // members stay intact while the lock is held. Taking a reference would raise the count from zero
   // and destroy the object twice.
   Channel *endpoint = nullptr;
+
+  // Calls made through this end waiting for their replies, which messages written to this end are
+  // matched against before they are queued. Few at once: one per thread calling.
+  boost::intrusive::list<ChannelCaller> callers;
 };
 
 struct ChannelCore {
@@ -76,8 +104,8 @@ typedef std::shared_ptr<ChannelCore> ChannelCoreRef;
 // kSignalReady is set while messages wait to be read from this end, and packets count them.
 // kSignalWritable is set while the far end exists and its queue has room for a message of the
 // largest size (see hasRoom). kSignalPeerClosed is set when the far end is destroyed. All three
-// change under the core lock, with the queues they describe. No thread waits on a channel; programs
-// watch it through ports.
+// change under the core lock, with the queues they describe. Programs watch it through ports; the
+// one thread wait is channelCall's for its own reply (see ChannelCaller).
 class Channel : public Object {
 public:
   // Rights a handle to a channel can carry. HandleTable::lookup reads the type from here.
@@ -121,6 +149,23 @@ public:
   // lock.
   SendResult send(ChannelMessage &&message, HandleTable &table, const handle *values, size_t count);
 
+  // Queues a call as send() does, and in the same critical section registers `caller` to receive
+  // the first message the far end writes back that starts with `caller.txid`. Only kWritten
+  // registers it; the caller then waits on its thread's parking semaphore and calls finishCall().
+  SendResult call(ChannelMessage &&message, HandleTable &table, const handle *values, size_t count,
+                  ChannelCaller &caller);
+
+  // Where a registered call stands. Anything but kWaiting means the record has been removed and,
+  // for kAnswered, holds the reply.
+  ChannelCaller::State callState(const ChannelCaller &caller);
+
+  // Stops waiting for a call that is still kWaiting, as when its deadline passes. Puts `tombstone`
+  // in its place if given, so the reply is discarded when it comes; without one (the kernel could
+  // not allocate it) the reply is queued like any message. Returns kWaiting if the call was
+  // abandoned, or the state it had already reached: a reply or close that raced the abandonment is
+  // kept.
+  ChannelCaller::State abandonCall(ChannelCaller &caller, std::unique_ptr<ChannelCaller> tombstone);
+
   enum class ReceiveResult {
     kRead,
 
@@ -160,6 +205,11 @@ private:
   // Whether a message of the largest size fits in `side`'s queue, which is what kSignalWritable
   // reports for the end that writes into it. The core lock must be held.
   static bool hasRoom(const ChannelSide &side);
+
+  // send() and call(): queues `message` at the far end, or hands it to a caller there waiting for
+  // it. `caller`, if given, is registered on this end once the message is written.
+  SendResult deliver(ChannelMessage &&message, HandleTable &table, const handle *values,
+                     size_t count, ChannelCaller *caller);
 
   ChannelCoreRef core_;
 

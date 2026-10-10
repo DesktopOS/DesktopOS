@@ -14,7 +14,7 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 
 | Object | Signals | Packet count | Kernel thread wait |
 |---|---|---|---|
-| Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed | messages queued | none |
+| Channel end | `kSignalReady` while messages are queued at it; `kSignalWritable` while the far queue has room; `kSignalPeerClosed` once the far end is destroyed | messages queued | none; see [calls](#calls) |
 | Port | `kSignalReady` while packets are unclaimed | unclaimed packets | counting |
 | Interrupt | `kSignalReady` while arrivals are unacknowledged | arrivals | counting |
 | Process, thread | `kSignalReady` once ended | 0 | signalled |
@@ -44,7 +44,9 @@ through ports. Each object has a fixed `Wait` discipline:
   waiter wakes and later waits do not block, until `unsignal` clears it.
 - **None** (channels, events, pressure): no thread waits. Their signals change
   only through `changeSignals`, which refuses the `kSignalReady` of the other two
-  disciplines so a count or flag and its signal cannot disagree.
+  disciplines so a count or flag and its signal cannot disagree. A thread in
+  `channelCall` waits for its reply, not for the channel's signals; see
+  [calls](#calls).
 
 ## Bindings
 
@@ -105,6 +107,31 @@ The far queue changes under the same core lock as the near one, so `send` clears
 the writer's bit when it fills the queue, `receive` sets the peer's when it frees
 room, `returnMessage` clears it again if the returned message takes the room
 back, and `~Channel` clears it with `kSignalPeerClosed`.
+
+### Calls
+
+`channelCall` is the one way a program's thread waits on a channel, and it waits
+for one message rather than for a signal. Under the core lock, in the critical
+section that queues the call, it registers a `ChannelCaller` on its own end: the
+transaction ID (the call's first four bytes) and the thread's parking semaphore,
+which futex waits share. Every message written to that end is matched against the
+registered callers before it is queued. A match goes to the caller instead, its
+semaphore is released after the lock, and nothing about the end changes: no
+signal, no count, and the queue's limits do not apply, since nothing was queued.
+Messages that match no caller are queued as usual, so an end can carry calls from
+several threads and other traffic at once.
+
+The caller waits on the semaphore and reads its state under the core lock, so a
+wake left over from an earlier wait is ignored. If its deadline passes or its
+thread is terminated first, it replaces its record with a heap copy marked
+abandoned, and the reply is discarded when it arrives; if that allocation fails,
+the reply is queued instead. `~Channel` sets `kPeerClosed` on the far end's
+callers and releases their semaphores under the core lock, since a record can be
+gone once its state is seen; the semaphore's lock nests inside the core lock as
+an end's does. A caller holds a reference to its own end, so only abandoned
+records can remain on an end being destroyed. See
+[channel.cpp](channel.cpp) and the contract in
+[channel.h](../../common-include/base/system/channel.h).
 
 ## Memory pressure
 

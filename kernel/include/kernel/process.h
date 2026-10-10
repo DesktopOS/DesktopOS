@@ -393,10 +393,12 @@ public:
   // fs is per processor.
   void setThreadPointer(void *address);
 
-  // Used to wake a thread waiting on a futex. A counting semaphore, one per thread, because the
-  // waker signals after releasing the bucket lock: a wake that arrives before the thread starts
-  // waiting is kept in the count.
-  Semaphore &futex();
+  // Wakes a thread parked in a futex wait or a channel call. A counting semaphore, one per thread,
+  // because a waker signals after releasing the lock it found the thread under: a wake that arrives
+  // before the thread starts waiting is kept in the count. A thread is in at most one such wait,
+  // and both kinds treat a wake they cannot account for as spurious and check their condition
+  // again.
+  Semaphore &parking();
   void start();
 
   friend void asmoffsets();
@@ -469,7 +471,7 @@ private:
   void *entryPoint_;
 
   ThreadFunction function_;
-  SemaphoreRef futex_;
+  SemaphoreRef parking_;
   uintptr_t *kernelStackBase_;
   uintptr_t *kernelStackPointer_;
   static constexpr unsigned kMKernelStackPages = 4;

@@ -60,12 +60,15 @@ constexpr bool has(MessageFlags held, MessageFlags wanted) {
 // Fixed size and eight-byte aligned, so the following Cap'n Proto message is word aligned without
 // padding, provided the receive buffer is itself eight-byte aligned.
 struct MessageHeader {
+  // Matches a reply to its call. Zero for kOneWay, never zero for a call.
+  //
+  // First, since channelCall matches a reply by a message's first four bytes; see
+  // <base/system/channel.h>.
+  uint32_t txid;
+
   // Identifies both the wire format and its revision, so a new revision is an unrecognized magic
   // rather than a version field readers must know to check. 'D', 'R', 'P' and the revision.
   uint32_t magic;
-
-  // Matches a reply to its call. Zero for kOneWay, never zero for a call.
-  uint32_t txid;
 
   // Cap'n Proto's type ID for the interface. Not used for routing (the channel identifies the
   // object); it lets a channel given to code expecting a different interface be refused instead of
@@ -84,9 +87,10 @@ struct MessageHeader {
 
 static_assert(sizeof(MessageHeader) == 24);
 static_assert(alignof(MessageHeader) == 8);
+static_assert(offsetof(MessageHeader, txid) == 0);
 
-// 'D', 'R', 'P', revision 1.
-inline constexpr uint32_t kMagic = 0x44525001;
+// 'D', 'R', 'P', revision 2.
+inline constexpr uint32_t kMagic = 0x44525002;
 
 // What a handle field holds in the payload. The handle itself is in the channel's handle array,
 // taken in schema declaration order; this only marks whether one is present.
