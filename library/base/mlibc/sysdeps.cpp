@@ -1670,6 +1670,15 @@ int Sysdeps<Tcsetattr>::operator()(int fd, int, const struct termios *attr) {
   return files->setTerminalMode(fd, &mode);
 }
 
+// A write to a terminal returns once the Terminal has answered it, so nothing this process wrote is
+// still on its way and there is nothing to wait for. getpass() calls this.
+int Sysdeps<Tcdrain>::operator()(int fd) {
+  if (sysdep<Isatty>(fd)) {
+    return ENOTTY;
+  }
+  return 0;
+}
+
 int Sysdeps<Ttyname>::operator()(int fd, char *buffer, size_t size) {
   if (sysdep<Isatty>(fd)) {
     return ENOTTY;

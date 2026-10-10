@@ -17300,6 +17300,11 @@ static int usePosixFiles() {
     debugf("  the canonical terminal description is unavailable.\n");
     ++failures;
   }
+  // getpass() drains the terminal before its prompt.
+  if (tcdrain(STDIN_FILENO)) {
+    debugf("  tcdrain on the terminal failed with errno %d.\n", errno);
+    ++failures;
+  }
 
   desktop::ObjectInfo self;
   if ((desktop::base::objectInfo(desktop::kCurrentProcess, &self) !=
