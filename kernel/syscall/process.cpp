@@ -7,6 +7,8 @@
  **********************************************************/
 #include "syscall_int.h"
 
+#include <kernel/system.h>
+
 // The kernel side of common-include/base/system/process.h.
 namespace desktop::kernel::syscall {
 
@@ -306,6 +308,65 @@ SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit, uint6
   }
 
   space.copyIn(previous, &was, sizeof(was));
+  return SystemCallError::kSuccess;
+}
+
+SystemCallError processSetPriority(ProcessHandle process, ProcessPriority priority,
+                                   SystemHandle system) {
+  Process::Priority level;
+  switch (priority) {
+  case ProcessPriority::kIdle:
+    level = Process::Priority::kIdle;
+    break;
+  case ProcessPriority::kLow:
+    level = Process::Priority::kLow;
+    break;
+  case ProcessPriority::kNormal:
+    level = Process::Priority::kNormal;
+    break;
+  case ProcessPriority::kAboveNormal:
+    level = Process::Priority::kAboveNormal;
+    break;
+  case ProcessPriority::kHigh:
+    level = Process::Priority::kHigh;
+    break;
+  default:
+    return SystemCallError::kInvalid;
+  }
+
+  auto &caller = *currentProcess();
+
+  ProcessRights rights;
+  auto target = resolve(caller, process, rights);
+  if (!target) {
+    return SystemCallError::kBadFile;
+  }
+
+  // Lowering a process is less than ending it, so this takes the right to end it, as a limit does.
+  if (!hasRights(rights, ProcessRights::kTerminate)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  // Every launcher holds its child with every right, and any program can create a process, so a
+  // process handle cannot be what allows outranking normal work. And every process holds itself
+  // with every right, so without the second rule a lowered program could restore itself.
+  auto raises = static_cast<int>(level) > static_cast<int>(target->getPriority());
+  if ((level > Process::Priority::kNormal) || (raises && (target.get() == &caller))) {
+    if (!system.isValid()) {
+      return SystemCallError::kAccessDenied;
+    }
+
+    SystemRights systemRights;
+    if (!caller.handles().lookup<System>(slotOf(system), systemRights)) {
+      return SystemCallError::kBadFile;
+    }
+
+    if (!hasRights(systemRights, SystemRights::kRaisePriority)) {
+      return SystemCallError::kAccessDenied;
+    }
+  }
+
+  target->setPriority(level);
   return SystemCallError::kSuccess;
 }
 

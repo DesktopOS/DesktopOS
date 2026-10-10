@@ -66,7 +66,8 @@ public:
 
   ObjectType type() const override { return ObjectType::kProcess; }
 
-  // The base level of the process's threads; see "Priority" in kernel/scheduling.md.
+  // The base level of the process's threads; see "Priority" in kernel/scheduling.md. kCritical is
+  // the kernel's own, and the rest match desktop::ProcessPriority.
   enum class Priority : int_fast8_t {
     kIdle = 0,
     kLow = 2,
@@ -538,12 +539,12 @@ private:
 void processLargestSelfTest();
 
 // Checks that a thread with higher priority than everything running gets a processor without
-// waiting for the running thread's slice to end. No system call sets priority, so this cannot be
-// set up from user space. Defined in process/wakeup_test.cpp.
+// waiting for the running thread's slice to end. It needs the critical level, which user space
+// cannot reach. Defined in process/wakeup_test.cpp.
 void wakeupPreemptionSelfTest();
 
 // Checks that a level divides a processor evenly among equal threads, and serves a thread with a
-// short slice promptly. User space has no system call for priority or latency. Defined in
+// short slice promptly, on a level that holds only its own threads. Defined in
 // process/fair_test.cpp.
 void fairSchedulingSelfTest();
 

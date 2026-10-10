@@ -3953,6 +3953,226 @@ static int setThreadLatency() {
   return 0;
 }
 
+// The process list entry for one process, by its ID. False if it is not listed.
+static bool listedProcess(uint64_t id, desktop::ProcessListEntry &entry) {
+  size_t reported = 1;
+  return (desktop::base::processList(id, &entry, &reported) ==
+          desktop::SystemCallError::kSuccess) &&
+         reported && (entry.id == id);
+}
+
+// The thread list entry for one thread of a process. False if it is not listed.
+static bool listedThread(uint64_t process, uint64_t id, desktop::ThreadListEntry &entry) {
+  size_t reported = 1;
+  return (desktop::base::threadList(process, id, &entry, &reported) ==
+          desktop::SystemCallError::kSuccess) &&
+         reported && (entry.id == id);
+}
+
+// The object ID behind a handle, or zero if it cannot be described.
+static uint64_t idOf(desktop::Handle handle) {
+  desktop::ObjectInfo info;
+  return (desktop::base::objectInfo(handle, &info) == desktop::SystemCallError::kSuccess) ? info.id
+                                                                                          : 0;
+}
+
+// Sets a process's priority, which the suite does to an empty child of its own so it never runs
+// lowered itself. Lowering needs only the right to end the process; raising above normal needs
+// authority the suite does not hold, and a process may not raise itself at all without it.
+static int setProcessPriority() {
+  int failures = 0;
+  auto expect = [&](const char *check, desktop::SystemCallError actual,
+                    desktop::SystemCallError expected) {
+    if (actual != expected) {
+      debugf("  %s returned %ld, expected %ld.\n", check, static_cast<long>(actual),
+             static_cast<long>(expected));
+      ++failures;
+    }
+  };
+
+  constexpr char kName[] = "PriorityTest";
+  desktop::ProcessHandle child;
+  desktop::AddressSpaceHandle space;
+  if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  processCreate failed.\n");
+    return 1;
+  }
+
+  auto id = idOf(child);
+  auto expectListed = [&](const char *when, desktop::ProcessPriority priority) {
+    desktop::ProcessListEntry entry = {};
+    if (!listedProcess(id, entry) || (entry.priority != static_cast<uint8_t>(priority))) {
+      debugf("  %s, the child was listed at %u, expected %u.\n", when,
+             static_cast<unsigned>(entry.priority), static_cast<unsigned>(priority));
+      ++failures;
+    }
+  };
+
+  expectListed("at first", desktop::ProcessPriority::kNormal);
+
+  expect("lowering the child to idle",
+         desktop::base::processSetPriority(child, desktop::ProcessPriority::kIdle, {}),
+         desktop::SystemCallError::kSuccess);
+  expectListed("lowered", desktop::ProcessPriority::kIdle);
+
+  // Raising another process back to normal needs no authority: normal is where every process
+  // starts.
+  expect("restoring the child to normal",
+         desktop::base::processSetPriority(child, desktop::ProcessPriority::kNormal, {}),
+         desktop::SystemCallError::kSuccess);
+  expectListed("restored", desktop::ProcessPriority::kNormal);
+
+  expect("raising the child without authority",
+         desktop::base::processSetPriority(child, desktop::ProcessPriority::kHigh, {}),
+         desktop::SystemCallError::kAccessDenied);
+
+  // A handle of another kind where the System handle goes.
+  expect("raising the child through a handle that is not a System handle",
+         desktop::base::processSetPriority(child, desktop::ProcessPriority::kHigh,
+                                           desktop::SystemHandle(static_cast<uint64_t>(space))),
+         desktop::SystemCallError::kBadFile);
+  expectListed("after the refused raises", desktop::ProcessPriority::kNormal);
+
+  // The register carries any value, so the kernel must refuse what the enumeration does not name:
+  // 1 falls between kIdle and kLow, and 8 is the kernel's own critical level.
+  for (auto value : {1u, 8u}) {
+    expect(
+        "an unnamed priority",
+        desktop::base::processSetPriority(child, static_cast<desktop::ProcessPriority>(value), {}),
+        desktop::SystemCallError::kInvalid);
+  }
+
+  desktop::ProcessHandle observer;
+  if (desktop::base::handleDuplicate(child, desktop::ProcessRights::kObserve, &observer) ==
+      desktop::SystemCallError::kSuccess) {
+    expect("lowering through a handle without kTerminate",
+           desktop::base::processSetPriority(observer, desktop::ProcessPriority::kIdle, {}),
+           desktop::SystemCallError::kAccessDenied);
+    desktop::base::handleClose(observer);
+  } else {
+    ++failures;
+  }
+
+  // Setting itself to where it already is raises nothing; going above it does.
+  expect("setting this process to normal",
+         desktop::base::processSetPriority(desktop::kCurrentProcess,
+                                           desktop::ProcessPriority::kNormal, {}),
+         desktop::SystemCallError::kSuccess);
+  expect("raising this process without authority",
+         desktop::base::processSetPriority(desktop::kCurrentProcess,
+                                           desktop::ProcessPriority::kAboveNormal, {}),
+         desktop::SystemCallError::kAccessDenied);
+
+  desktop::base::handleClose(child);
+  desktop::base::handleClose(space);
+  return failures;
+}
+
+// Sets a thread's priority within its process. A created thread that is never started shows the
+// levels without ever running below the suite, and the calling thread covers a running thread being
+// moved and put back.
+static int setThreadPriority() {
+  int failures = 0;
+  auto expect = [&](const char *check, desktop::SystemCallError actual,
+                    desktop::SystemCallError expected) {
+    if (actual != expected) {
+      debugf("  %s returned %ld, expected %ld.\n", check, static_cast<long>(actual),
+             static_cast<long>(expected));
+      ++failures;
+    }
+  };
+
+  constexpr char kName[] = "ThreadPriorityTest";
+  desktop::ProcessHandle child;
+  desktop::AddressSpaceHandle space;
+  if (desktop::base::processCreate(kName, sizeof(kName) - 1, nullptr, 0, &child, &space) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  processCreate failed.\n");
+    return 1;
+  }
+
+  // Never started, so neither address is ever used.
+  desktop::ThreadHandle thread;
+  if (desktop::base::threadCreate(child, reinterpret_cast<void *>(0x10000),
+                                  reinterpret_cast<void *>(0x20000), nullptr,
+                                  &thread) != desktop::SystemCallError::kSuccess) {
+    debugf("  threadCreate failed.\n");
+    desktop::base::handleClose(child);
+    desktop::base::handleClose(space);
+    return 1;
+  }
+
+  auto processId = idOf(child);
+  auto threadId = idOf(thread);
+
+  // The child is at normal, level 4: three below is 1, and eight below is clamped to 0.
+  struct Step {
+    desktop::ThreadPriority priority;
+    int32_t relative;
+    uint8_t absolute;
+  };
+  for (auto step :
+       {Step{desktop::ThreadPriority::kLow, -3, 1}, Step{desktop::ThreadPriority::kIdle, -8, 0},
+        Step{desktop::ThreadPriority::kNormal, 0, 4}}) {
+    expect("setting the unstarted thread's priority",
+           desktop::base::threadSetPriority(thread, step.priority),
+           desktop::SystemCallError::kSuccess);
+
+    desktop::ThreadListEntry entry = {};
+    if (!listedThread(processId, threadId, entry) || (entry.priority != step.relative) ||
+        (entry.absolutePriority != step.absolute)) {
+      debugf("  the thread was listed at %d (%u), expected %d (%u).\n",
+             static_cast<int>(entry.priority), static_cast<unsigned>(entry.absolutePriority),
+             static_cast<int>(step.relative), static_cast<unsigned>(step.absolute));
+      ++failures;
+    }
+  }
+
+  expect("an unnamed thread priority",
+         desktop::base::threadSetPriority(thread, static_cast<desktop::ThreadPriority>(3)),
+         desktop::SystemCallError::kInvalid);
+
+  desktop::ThreadHandle named;
+  if (desktop::base::handleDuplicate(thread, desktop::ThreadRights::kTransfer, &named) ==
+      desktop::SystemCallError::kSuccess) {
+    expect("setting a priority through a handle without kSetPriority",
+           desktop::base::threadSetPriority(named, desktop::ThreadPriority::kLow),
+           desktop::SystemCallError::kAccessDenied);
+    desktop::base::handleClose(named);
+  } else {
+    ++failures;
+  }
+
+  // Ending the child claims the thread that never started.
+  desktop::base::processTerminate(child, 0);
+  desktop::base::handleClose(thread);
+  desktop::base::handleClose(child);
+  desktop::base::handleClose(space);
+
+  // This thread, while it runs: lowered, given up the processor, and put back. The yield requeues
+  // it at the level it was moved to, and returns once that level's turn comes.
+  expect("lowering this thread",
+         desktop::base::threadSetPriority(desktop::kCurrentThread, desktop::ThreadPriority::kLow),
+         desktop::SystemCallError::kSuccess);
+  expect("yielding while lowered", desktop::base::threadYield(),
+         desktop::SystemCallError::kSuccess);
+  expect(
+      "restoring this thread",
+      desktop::base::threadSetPriority(desktop::kCurrentThread, desktop::ThreadPriority::kNormal),
+      desktop::SystemCallError::kSuccess);
+
+  desktop::ThreadListEntry self = {};
+  auto selfId = idOf(desktop::kCurrentThread);
+  if (!listedThread(static_cast<uint64_t>(getpid()), selfId, self) || self.priority) {
+    debugf("  this thread was listed at %d after being restored.\n",
+           static_cast<int>(self.priority));
+    ++failures;
+  }
+
+  return failures;
+}
+
 // Waits for a single packet. portWait is vectored, and most checks below concern one packet at a
 // time.
 static desktop::SystemCallError waitOne(desktop::PortHandle port, desktop::PortPacket &packet,
@@ -22048,6 +22268,14 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("setThreadLatency", setThreadLatency)) {
+    return result;
+  }
+
+  if (auto result = runTest("setProcessPriority", setProcessPriority)) {
+    return result;
+  }
+
+  if (auto result = runTest("setThreadPriority", setThreadPriority)) {
     return result;
   }
 

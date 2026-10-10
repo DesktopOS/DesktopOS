@@ -70,6 +70,21 @@ enum class ProcessLimit : uint32_t {
   kKernelBytes,
 };
 
+// A process's scheduling priority: the level its threads run at, each strict above the ones below
+// it. The values are levels, as ProcessListEntry::priority reports them; the kernel's own threads
+// also use levels above kHigh, which no process can be given. See "Priority" in
+// kernel/scheduling.md.
+enum class ProcessPriority : uint32_t {
+  kIdle = 0,
+  kLow = 2,
+  // What every process starts at.
+  kNormal = 4,
+  // The compositor and display drivers.
+  kAboveNormal = 5,
+  // Audio and input.
+  kHigh = 6,
+};
+
 // Lifecycle stage, as recorded by Process::State.
 enum class ProcessListState : uint32_t { kRunning, kExiting, kExited };
 
@@ -162,7 +177,7 @@ struct ProcessListEntry {
   uint32_t threadCount;
   ProcessListState state;
 
-  // As Process::Priority numbers them: idle is zero, critical is eight.
+  // A ProcessPriority value, or eight for the kernel's critical level.
   uint8_t priority;
 
   // Whether this is the kernel: ID zero, not a process anything can act on.
@@ -233,6 +248,20 @@ SystemCall SystemCallError processMemoryInfo(ProcessHandle process,
 // an unknown limit.
 SystemCall SystemCallError processSetLimit(ProcessHandle process, ProcessLimit limit,
                                            uint64_t value, uint64_t *previous);
+
+// Sets a process's priority, moving its threads to their new levels at once. See "Priority" in
+// kernel/scheduling.md.
+//
+// Requires kTerminate: lowering a process is less than ending it. Raising one above kNormal also
+// needs SystemRights::kRaisePriority on `system`, as does any raise a process makes to itself, so a
+// process that was lowered cannot undo it. `system` may be invalid when neither applies; when one
+// does, an invalid `system` or one without the right is kAccessDenied, and a handle that is not a
+// System handle kBadFile. A value that names no ProcessPriority is kInvalid.
+//
+// Programs are not given the right: the Loader applies a service's manifest `priority` with its
+// own.
+SystemCall SystemCallError processSetPriority(ProcessHandle process, ProcessPriority priority,
+                                              SystemHandle system);
 
 // Lists processes in ascending identity order, including kernel identity zero. Unprivileged;
 // returned identities do not grant handles or control over processes.

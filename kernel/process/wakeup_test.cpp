@@ -31,9 +31,9 @@ int wakeupSpinner(void *) {
 
 // Checks that a thread outranking everything running gets a processor promptly.
 //
-// This cannot be tested from user space, since no system call sets a priority, and cannot be
-// verified by reading the code, since it measures the whole path from a timer expiring to the
-// thread running.
+// This cannot be tested from user space, which cannot reach the critical level the sleeping thread
+// needs above the kernel's own threads, and cannot be verified by reading the code, since it
+// measures the whole path from a timer expiring to the thread running.
 //
 // The setup must leave the lowest-priority running thread on a processor it has only just been
 // given, since that is the thread schedule() picks and whose slice it weighs. Processors full of

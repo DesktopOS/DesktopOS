@@ -36,15 +36,15 @@ Relevant properties, because the design below either keeps or replaces each one:
 | Timer arming granularity | 1 µs on both |
 | Topology | None beyond a local APIC or affinity number |
 | Power management | Idle states from ACPI `_CST` ([idle.md](idle.md)) and, on x86-64, performance states from `_PSS` ([performance.md](performance.md)) |
-| Priority from user space | No system call sets it |
+| Priority from user space | `processSetPriority`, needing `SystemRights::kRaisePriority` above normal; `threadSetPriority` within the process's level and below ([scheduling.md](scheduling.md#priority)) |
 | Latency class from user space | `threadSetLatency`, for the calling thread; interactive also runs at the fastest performance state |
 | Yield | `threadYield` moves the caller's deadline a slice later and reschedules if a thread at its level or above is queued; lower levels never run because of it |
 | Scheduling groups | None; processes are a flat set |
 
-Two of these are worth calling out as advantages. Nothing in user space can set a
-priority, so there is no ABI to stay compatible with and no Unix `nice` semantics to
-preserve. And the scheduler is already tickless, which is usually the hard part to
-retrofit.
+Two of these are worth calling out as advantages. User space sets priority only
+through two calls built for this tree, with no Unix `nice` semantics to preserve:
+`setpriority` is not implemented. And the scheduler is already tickless, which is
+usually the hard part to retrofit.
 
 ## Separate concepts
 
@@ -269,8 +269,8 @@ processor while another had none of it.
 
 ### Measured
 
-[fair_test.cpp](process/fair_test.cpp), which needs a priority and a latency nothing in
-user space can set. Eight threads sharing one level for 200 ms, and a thread wanting a
+[fair_test.cpp](process/fair_test.cpp), run at boot so the level holds only its own
+threads. Eight threads sharing one level for 200 ms, and a thread wanting a
 1 ms slice waking behind threads holding 9 ms ones at the same level:
 
 | | Even division | Interactive wake |
@@ -439,8 +439,8 @@ interrupts, where previously only processor 0 did.
 to wait out a fixed minimum quantum first -- up to 10 ms, on every wakeup, whatever
 either thread's priority was -- which is strict priority not being strict.
 
-[wakeup_test.cpp](process/wakeup_test.cpp) measures it, and needs a priority nothing in
-user space can set: one spinner below everything else, one fewer than the processor count
+[wakeup_test.cpp](process/wakeup_test.cpp) measures it, and needs the critical level,
+which user space cannot reach: one spinner below everything else, one fewer than the processor count
 above it, and the sleeping thread at the top. That arrangement matters, because the delay
 needed the *lowest* priority running anywhere to be on a processor it had only just been
 given -- a machine with sustained low priority load everywhere is past the quantum and was

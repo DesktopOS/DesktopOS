@@ -35,6 +35,18 @@ enum class ThreadLatency : uint32_t {
   // Long slices, for throughput work nobody is waiting on.
   kBackground = 2,
 };
+
+// A thread's priority relative to its process's level, which is the highest a thread can be: the
+// process's priority is what authority granted, so a thread can only move below it. See "Priority"
+// in kernel/scheduling.md.
+enum class ThreadPriority : uint32_t {
+  // The process's level. What every thread starts at.
+  kNormal = 0,
+  // Three levels below the process.
+  kLow = 1,
+  // Eight levels below the process, which is level zero from any process priority.
+  kIdle = 2,
+};
 } // namespace desktop
 
 namespace desktop::base {
@@ -65,6 +77,11 @@ SystemCall SystemCallError threadYield();
 //
 // Only the calling thread's: the performance state is switched on the processor running the call.
 SystemCall SystemCallError threadSetLatency(ThreadLatency latency);
+
+// Sets a thread's priority within its process, moving it to its new level at once. Requires
+// ThreadRights::kSetPriority, which kCurrentThread always has. A value that names no ThreadPriority
+// returns kInvalid.
+SystemCall SystemCallError threadSetPriority(ThreadHandle thread, ThreadPriority priority);
 
 // Ends the calling thread; does not return. A thread has no exit code: if it was the process's last
 // thread, the process ends with code zero, so a program that wants its code reported ends with

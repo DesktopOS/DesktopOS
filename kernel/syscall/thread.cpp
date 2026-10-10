@@ -39,6 +39,39 @@ SystemCallError threadSetLatency(ThreadLatency latency) {
   return SystemCallError::kSuccess;
 }
 
+SystemCallError threadSetPriority(ThreadHandle value, ThreadPriority priority) {
+  Thread::Priority relative;
+  switch (priority) {
+  case ThreadPriority::kNormal:
+    relative = Thread::Priority::kNormal;
+    break;
+  case ThreadPriority::kLow:
+    relative = Thread::Priority::kLow;
+    break;
+  case ThreadPriority::kIdle:
+    relative = Thread::Priority::kIdle;
+    break;
+  default:
+    return SystemCallError::kInvalid;
+  }
+
+  ThreadRights rights;
+  auto thread = resolve(*currentProcess(), value, rights);
+  if (!thread) {
+    return SystemCallError::kBadFile;
+  }
+
+  // No authority beyond the handle: none of these values places a thread above its process, whose
+  // level is what authority granted. kCurrentThread carries every right, so a thread can always set
+  // its own.
+  if (!hasRights(rights, ThreadRights::kSetPriority)) {
+    return SystemCallError::kAccessDenied;
+  }
+
+  thread->setPriority(relative);
+  return SystemCallError::kSuccess;
+}
+
 void threadExit() {
   // Ends this thread only. If it is the process's last thread, the reaper still tears the process
   // down, with exit code zero.

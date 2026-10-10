@@ -72,9 +72,10 @@ void stopSpinners(Competition &competition) {
 // Checks that a thread with a short slice is served promptly by a level full of threads with long
 // ones, and that threads with equal requests are served equally.
 //
-// Neither can be tested from user space, which cannot set priority or latency. Both concern
-// behavior within one priority level, where nearly every thread is: giving the sleeping thread a
-// higher priority would test strict priority, not the fair scheduler.
+// Run at boot, before user space starts, so the level holds only the test's threads: from user
+// space the services sharing it would make the division unmeasurable. Both concern behavior within
+// one priority level, where nearly every thread is: giving the sleeping thread a higher priority
+// would test strict priority, not the fair scheduler.
 void fairSchedulingSelfTest() {
   auto self = Thread::current();
   auto previousPriority = self->getPriority();

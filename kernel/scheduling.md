@@ -99,3 +99,41 @@ The debug boot self-test in [priority_test.cpp](process/priority_test.cpp) leave
 thread starving below spinners on every processor and checks that each kind of change
 lets it run: raising it while queued, lowering the running spinners below it, and
 raising its process.
+
+## From user space
+
+[`processSetPriority`](../common-include/base/system/process.h) sets a process's
+level and [`threadSetPriority`](../common-include/base/system/thread.h) a thread's
+offset below it. Both move threads as above.
+
+| `ProcessPriority` | Level |
+|---|---:|
+| `kIdle` | 0 |
+| `kLow` | 2 |
+| `kNormal` | 4 |
+| `kAboveNormal` | 5 |
+| `kHigh` | 6 |
+
+The kernel's `kCritical` (8) is not exposed, so the reaper at 7 stays above all of
+user space. A thread's `ThreadPriority` is `kNormal` (its process's level), `kLow`
+(three below) or `kIdle` (eight below, so level 0 from any process). Nothing places
+a thread above its process: the process's level is what authority granted, and a
+thread moves only within it.
+
+Who may change a level:
+
+- `processSetPriority` needs `ProcessRights::kTerminate`, since lowering a process is
+  less than ending it.
+- Raising a process above `kNormal` also needs `SystemRights::kRaisePriority`. A
+  process right cannot gate it: every launcher holds its child with every right, and
+  any program can create a process.
+- So does any raise a process makes to itself, as with `processSetLimit`, so a
+  lowered process cannot undo it.
+- `threadSetPriority` needs `ThreadRights::kSetPriority`, which `kCurrentThread`
+  always has.
+
+No program is given `kRaisePriority`; only the kernel's all-rights System handle,
+which the Loader holds, carries it. `nice` and `setpriority` fail with `ENOSYS`,
+and `getpriority` always reports 0
+([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)): mapping Unix nice values onto
+these levels is not done.

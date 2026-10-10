@@ -412,9 +412,14 @@ enum class SystemRights : uint64_t {
   // Setting the real-time clock, which every program's idea of the date follows. See clockSet.
   kSetClock = 1ull << 12,
 
+  // Raising a process above normal priority, where it outranks every program at normal. No
+  // manifest `system` name grants it: the Loader uses its own for a service's `priority` key. See
+  // processSetPriority.
+  kRaisePriority = 1ull << 13,
+
   kAll = kDuplicate | kTransfer | kObserve | kCreatePhysicalPageset | kCreateContiguousPageset |
       kCreateInterrupt | kCreateScatterPageset | kGrantIoPorts | kSeedRandom | kPowerOff |
-      kReadLog | kProcessorPower | kSetClock
+      kReadLog | kProcessorPower | kSetClock | kRaisePriority
 };
 
 template <> inline constexpr bool kIsRights<SystemRights> = true;
@@ -489,15 +494,17 @@ struct ThreadTag;
 using ThreadHandle = TypedHandle<ThreadTag>;
 
 // Naming a thread and starting it are separate, so a caller can prepare a thread and hand out a
-// handle that cannot start it.
+// handle that cannot start it. kSetPriority moves the thread within its process's level and below,
+// never above it; see threadSetPriority.
 enum class ThreadRights : uint64_t {
   kNone = 0,
   kDuplicate = static_cast<uint64_t>(CommonRights::kDuplicate),
   kTransfer = static_cast<uint64_t>(CommonRights::kTransfer),
   kObserve = static_cast<uint64_t>(CommonRights::kObserve),
   kStart = 1ull << 3,
+  kSetPriority = 1ull << 4,
 
-  kAll = kDuplicate | kTransfer | kObserve | kStart
+  kAll = kDuplicate | kTransfer | kObserve | kStart | kSetPriority
 };
 
 template <> inline constexpr bool kIsRights<ThreadRights> = true;
