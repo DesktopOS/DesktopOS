@@ -48,8 +48,8 @@ enum class Command {
   // Float the focused window, or put a floating one back in the tree.
   kFloat,
 
-  // End relative pointer capture.
-  kReleasePointer,
+  // End relative pointer and keyboard capture.
+  kReleaseCapture,
 
   // Show the workspace at a position, or send the focused window there, counted from zero; the
   // position after the last makes a new workspace. See Shortcut::argument.
@@ -84,7 +84,8 @@ struct Modifier {
 };
 
 // Decides which keys are the compositor's, the Super keys and every key pressed while one is held,
-// and what they ask for.
+// and what they ask for. While the focused window has captured the keyboard, they are the window's
+// instead, except a key bound to kReleaseCapture.
 //
 // Pure policy, like Idle: key codes are the Key ordinals from drivers/keyboard.capnp, and the
 // caller names which of them are Super, Shift and Control, so this is tested on the build machine
@@ -107,7 +108,13 @@ public:
   // by its window and is released to it normally. A press or repeat of a bound key gives its
   // command, except fullscreen toggles only on the press. Shift and Control count whether or not
   // a window saw them go down.
-  Shortcut take(uint16_t code, uint8_t action) {
+  //
+  // `captured` says the focused window has captured the keyboard. Then a Super press passes, and
+  // so does a key pressed while a Super that passed is held, unless it is bound to
+  // kReleaseCapture. A key's
+  // repeats and release go where its press went, whether or not capture has ended since, and a
+  // Super key's too, so a window never sees half of a keystroke either way.
+  Shortcut take(uint16_t code, uint8_t action, bool captured = false) {
     auto release = action == 0;
     track(shift_, shifts_, code, release);
     track(control_, controls_, code, release);
@@ -115,10 +122,15 @@ public:
     if (std::ranges::contains(super_, code)) {
       if (release) {
         std::erase(down_, code);
-      } else if (!std::ranges::contains(down_, code)) {
-        down_.push_back(code);
+        return {std::erase(passed_, code) != 0};
       }
-      return {false};
+      if (!std::ranges::contains(down_, code)) {
+        down_.push_back(code);
+        if (captured) {
+          passed_.push_back(code);
+        }
+      }
+      return {std::ranges::contains(passed_, code)};
     }
 
     if (std::ranges::contains(taken_, code)) {
@@ -134,8 +146,12 @@ public:
     }
 
     if ((action == 1) && !down_.empty()) {
+      auto result = bound(code);
+      if (captured && !passed_.empty() && result.command != Command::kReleaseCapture) {
+        return {};
+      }
       taken_.push_back(code);
-      return bound(code);
+      return result;
     }
 
     return {};
@@ -183,8 +199,9 @@ private:
   std::vector<Binding> bindings_;
 
   // The Super, Shift and Control keys held, and the keys pressed while Super was, until they are
-  // released.
+  // released. `passed_` is the Super keys held whose press reached a window.
   std::vector<uint16_t> down_;
+  std::vector<uint16_t> passed_;
   std::vector<uint16_t> shifts_;
   std::vector<uint16_t> controls_;
   std::vector<uint16_t> taken_;

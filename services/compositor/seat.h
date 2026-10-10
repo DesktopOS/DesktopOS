@@ -39,6 +39,9 @@ enum class Input {
   kCopy,
   kCut,
   kPaste,
+
+  // Keyboard capture began or ended; see Seat::setKeyboardCapture.
+  kKeyboardCaptureChanged,
 };
 
 // Pointer positions are local logical units; relative motion is in device counts.
@@ -58,7 +61,8 @@ struct Event {
   // In 120ths of a wheel detent, as window.capnp delivers them.
   int32_t scrollVertical = 0;
   int32_t scrollHorizontal = 0;
-  // Used by kRelativeMotion and kCaptureChanged respectively; see services/windows.md.
+  // Used by kRelativeMotion, and kCaptureChanged and kKeyboardCaptureChanged; see
+  // services/windows.md.
   int32_t dx = 0;
   int32_t dy = 0;
   bool captured = false;
@@ -214,6 +218,12 @@ public:
   void releasePointer(std::vector<Delivery> &into);
   uint32_t relativeOwner() const { return relativeOwner_; }
 
+  // Every key, Super and the compositor's shortcuts included, for a placed, focused window without
+  // a modal dialog; see Shortcuts. Ends, and is blocked, as relative pointer capture is.
+  bool setKeyboardCapture(uint32_t window, bool enabled, std::vector<Delivery> &into);
+  void releaseKeyboard(std::vector<Delivery> &into);
+  uint32_t keyboardOwner() const { return keyboardOwner_; }
+
   // The cursor position in output pixels.
   int32_t x() const { return x_; }
   int32_t y() const { return y_; }
@@ -284,6 +294,8 @@ private:
   uint32_t focus_ = 0;
   uint32_t relativeOwner_ = 0;
   uint32_t blockedCapture_ = 0;
+  uint32_t keyboardOwner_ = 0;
+  uint32_t blockedKeyboard_ = 0;
   uint32_t buttons_ = 0;
   uint32_t suppressedButtons_ = 0;
   uint32_t over_ = 0;

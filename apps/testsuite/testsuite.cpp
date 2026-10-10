@@ -12579,6 +12579,12 @@ static int usePopups() {
     check(co_await dialog.setRelativePointer(true), "a tooltip preserves another window's focus");
     check(co_await dialog.setRelativePointer(false),
           "pointer capture releases after tooltip check");
+    check(!co_await parent.setKeyboardCapture(true),
+          "an unfocused window cannot take the keyboard");
+    check(co_await dialog.setKeyboardCapture(true), "the focused dialog can");
+    check(co_await waitFor(dialog, Input::kKeyboardCaptureChanged),
+          "keyboard capture is reported on input");
+    check(co_await dialog.setKeyboardCapture(false), "keyboard capture releases");
     check(co_await dialog.openPopup(replacement, {8, 8, 20, 20}, 100, 28, nullptr, true),
           "a focused owner can open a tooltip");
     check(co_await dialog.openPopup(refused, {8, 8, 20, 20}, 100, 28, nullptr, true),

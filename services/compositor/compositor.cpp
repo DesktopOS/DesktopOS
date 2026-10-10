@@ -488,8 +488,8 @@ desktop::compositor::Shortcuts makeShortcuts() {
   shortcuts.bind(code(::Key::DOWN), Modifier::kNone, Command::kFocusDown);
   shortcuts.bind(code(::Key::ENTER), Modifier::kNone, Command::kFullScreen);
   shortcuts.bind(code(::Key::SPACE), Modifier::kNone, Command::kFloat);
-  shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleasePointer);
-  shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleasePointer);
+  shortcuts.bind(code(::Key::ESCAPE), Modifier::kNone, Command::kReleaseCapture);
+  shortcuts.bind(code(::Key::ESCAPE), Modifier::kShift, Command::kReleaseCapture);
 
   // The digits are consecutive in the Key enum, 1 to 9 for the first nine workspaces.
   for (uint32_t position = 0; position < 9; ++position) {
@@ -647,6 +647,7 @@ public:
   bool chooseCursor(uint32_t identifier, std::string_view name);
   bool capturePointer(uint32_t identifier, bool enabled);
   bool relativePointerCaptured() const { return seat_.relativeOwner() != 0; }
+  bool captureKeyboard(uint32_t identifier, bool enabled);
 
   Scene &scene() { return scene_; }
 
@@ -1197,6 +1198,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   WindowService::Dialog dialog;
   WindowService::Resize resize;
   WindowService::Capture capture;
+  WindowService::Capture keyboard;
   if (!overlay) {
     popper = [this, identifier, application, payer](int32_t &x, int32_t &y, uint32_t aw,
                                                     uint32_t ah, uint32_t &width, uint32_t &height,
@@ -1212,6 +1214,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
   }
   if (!overlay && !panel) {
     capture = [this, identifier](bool enabled) { return capturePointer(identifier, enabled); };
+    keyboard = [this, identifier](bool enabled) { return captureKeyboard(identifier, enabled); };
     resize = [this, identifier](uint32_t &width, uint32_t &height) {
       return resizeFloating(identifier, width, height);
     };
@@ -1221,7 +1224,7 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
       std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_,
-      [this] { redecorate(); });
+      [this] { redecorate(); }, std::move(keyboard));
   service->setPayer(std::move(payer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -1365,7 +1368,7 @@ void Screen::reap() {
 }
 
 uint32_t Screen::closeAllWindows() {
-  command(desktop::compositor::Command::kReleasePointer);
+  command(desktop::compositor::Command::kReleaseCapture);
 
   // Kept as it is now, since this is how a stop begins, and the stop may not wait for a later save.
   if (file_) {
@@ -1383,8 +1386,8 @@ uint32_t Screen::closeAllWindows() {
 }
 
 void Screen::closeWindow(uint32_t identifier) {
-  if (seat_.relativeOwner() == identifier) {
-    command(desktop::compositor::Command::kReleasePointer);
+  if (seat_.relativeOwner() == identifier || seat_.keyboardOwner() == identifier) {
+    command(desktop::compositor::Command::kReleaseCapture);
   }
   auto *service = windowFor(identifier);
   if (service == nullptr) {
@@ -1443,6 +1446,13 @@ bool Screen::capturePointer(uint32_t identifier, bool enabled) {
   }
   deliver(deliveries);
   recursor();
+  return accepted;
+}
+
+bool Screen::captureKeyboard(uint32_t identifier, bool enabled) {
+  std::vector<Delivery> deliveries;
+  auto accepted = seat_.setKeyboardCapture(identifier, enabled, deliveries);
+  deliver(deliveries);
   return accepted;
 }
 
@@ -1637,7 +1647,8 @@ void Screen::key(uint16_t code, uint8_t action) {
     return;
   }
 
-  auto shortcut = shortcuts_.take(code, action);
+  auto captured = seat_.keyboardOwner() != 0 && seat_.keyboardOwner() == seat_.focus();
+  auto shortcut = shortcuts_.take(code, action, captured);
   if (!shortcut.pass) {
     command(shortcut.command, shortcut.argument);
     return;
@@ -1670,9 +1681,10 @@ void Screen::command(desktop::compositor::Command command, uint32_t argument) {
 
   auto focused = seat_.focus();
   switch (command) {
-  case Command::kReleasePointer: {
+  case Command::kReleaseCapture: {
     std::vector<Delivery> deliveries;
     seat_.releasePointer(deliveries);
+    seat_.releaseKeyboard(deliveries);
     deliver(deliveries);
     recursor();
     return;
@@ -3030,7 +3042,14 @@ desktop::base::Task Screen::watchIdle() {
 }
 
 void Screen::darken() {
-  command(desktop::compositor::Command::kReleasePointer);
+  // Pointer capture hides the cursor, which the press that lights the screen would need; keyboard
+  // capture costs nothing while the screen is dark, so it stays.
+  {
+    std::vector<Delivery> deliveries;
+    seat_.releasePointer(deliveries);
+    deliver(deliveries);
+    recursor();
+  }
   dark_ = true;
   if (onGpu() && !presentsQueued_.empty()) {
     blankWhenShown_ = true;

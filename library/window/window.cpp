@@ -417,6 +417,16 @@ base::Async<bool> Window::setRelativePointer(bool enabled) {
   co_return answer.ok();
 }
 
+base::Async<bool> Window::setKeyboardCapture(bool enabled) {
+  if (!valid()) {
+    co_return false;
+  }
+  auto request = state_->window.setKeyboardCaptureRequest();
+  request.setEnabled(enabled);
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 base::Async<bool> Window::writeClipboard(std::string_view text) {
   if (!valid() || text.size() > kMaximumClipboardBytes) {
     co_return false;
@@ -473,6 +483,8 @@ Input kindOf(::InputKind kind) {
     return Input::kRelativeMotion;
   case ::InputKind::CAPTURE_CHANGED:
     return Input::kCaptureChanged;
+  case ::InputKind::KEYBOARD_CAPTURE_CHANGED:
+    return Input::kKeyboardCaptureChanged;
   case ::InputKind::COPY:
     return Input::kCopy;
   case ::InputKind::CUT:

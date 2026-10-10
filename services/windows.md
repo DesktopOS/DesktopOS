@@ -636,7 +636,8 @@ does not change it. Pointer focus follows hit testing and grabs.
 The Windows keys (Super) belong to the compositor: they, and every key pressed while
 one is held, are kept from windows along with those keys' repeats and releases
 ([shortcuts.h](compositor/shortcuts.h), tested on the build machine). A key already
-held when Super goes down was seen by its window and is released to it.
+held when Super goes down was seen by its window and is released to it. A window
+with [keyboard capture](#keyboard-capture) receives them instead.
 Super+C/X/V send `copy`, `cut` and `paste` requests to the focused window on the same
 input queue. Presses and repeats issue requests; releases do not. These bindings
 match only without Shift or Control. Requests follow the current keyboard focus,
@@ -713,6 +714,33 @@ For QEMU games, use `tools/run.py production aarch64 --relative-pointer` (or `x8
 This replaces the virtio/USB tablet with a relative mouse; hardware-mode x86_64
 already has a relative PS/2 mouse. The host viewer must also capture the host pointer
 for movement beyond its window. See the [SPICE viewer controls](../tools/utm/README.md).
+
+### Keyboard capture
+
+`Window.setKeyboardCapture(enabled)` asks for every key while the window has focus,
+the Super keys and the compositor's shortcuts included, for a program that passes keys
+on to another machine, such as a remote desktop viewer. The same windows may ask as
+for [relative pointer capture](#relative-pointer-capture), with the same refusals
+(`kNoCall` for panels and overlays, `kNotReady` for a window without focus or
+placement, with a modal dialog, or blocked by an emergency release), and releasing is
+idempotent.
+
+While the focused window holds it, a Super key's press reaches the window, as do keys
+pressed while that Super is held, except **Super+Escape** (with or without Shift),
+which ends both captures inside the compositor. The window then cannot capture the
+keyboard again until a fresh left press in its content or a focus change. Brightness
+and volume keys stay with the compositor. Super+C/X/V arrive as keys, not as `copy`,
+`cut` and `paste` requests. A key's repeats and release go where its press went, so a
+Super key pressed during capture is released to the window even after capture ends,
+and one pressed before capture began stays with the compositor.
+
+`keyboardCaptureChanged` reports each transition on the input queue, before
+`unfocused` when focus moves. Clear held keys on either transition. Capture ends on
+explicit release, Super+Escape, focus loss, removal from the layout, opening a modal
+dialog, a compositor close request and client disconnect. Unlike pointer capture,
+idle blanking leaves it in place. Overflow recovery restores it with the other states.
+The host tests check the shortcut and seat rules; the suite's window tests check that
+a focused dialog may capture and an unfocused window may not.
 
 ### Input devices
 

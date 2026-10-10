@@ -59,6 +59,9 @@ enum class Input {
   kCopy,
   kCut,
   kPaste,
+
+  // Keyboard capture began or ended, in `captured`; clear held keys on either transition.
+  kKeyboardCaptureChanged,
 };
 
 // Pointer positions are in this window's logical units; relative motion is in device counts.
@@ -81,6 +84,7 @@ struct Event {
   int32_t dx = 0;
   int32_t dy = 0;
   // kCaptureChanged: clear held buttons and pending relative motion on either transition.
+  // kKeyboardCaptureChanged: clear held keys on either transition.
   bool captured = false;
   // A left-button press in this owner's content dismissed its focused popup.
   bool dismissedPopup = false;
@@ -220,6 +224,10 @@ public:
   // Requests relative pointer capture. Observe kCaptureChanged on input for its lifetime.
   // False on refusal; see services/windows.md for capture policy and motion units.
   base::Async<bool> setRelativePointer(bool enabled);
+  // Requests every key while focused, Super and the compositor's shortcuts included, except
+  // Super+Escape, which ends it. Observe kKeyboardCaptureChanged on input for its lifetime. False
+  // on refusal; see services/windows.md.
+  base::Async<bool> setKeyboardCapture(bool enabled);
   // Shared plain-text clipboard, scoped to this compositor session. writeClipboard rejects
   // values larger than kMaximumClipboardBytes. readClipboard leaves `into` unchanged on failure.
   // Stop cancels pending calls; keep this Window alive until the executor has drained.

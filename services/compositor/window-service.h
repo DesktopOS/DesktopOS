@@ -62,6 +62,8 @@ class WindowService : public desktop::rpc::Window::Service {
       return ::InputKind::RELATIVE_MOTION;
     case desktop::compositor::Input::kCaptureChanged:
       return ::InputKind::CAPTURE_CHANGED;
+    case desktop::compositor::Input::kKeyboardCaptureChanged:
+      return ::InputKind::KEYBOARD_CAPTURE_CHANGED;
     case desktop::compositor::Input::kCopy:
       return ::InputKind::COPY;
     case desktop::compositor::Input::kCut:
@@ -107,12 +109,13 @@ public:
   WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
                 std::string title, Reposition reposition = {}, Recursor recursor = {},
                 Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {},
-                std::string *clipboard = nullptr, std::function<void()> redecorate = {})
+                std::string *clipboard = nullptr, std::function<void()> redecorate = {},
+                Capture keyboard = {})
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
-        popup_(std::move(popup)), clipboard_(clipboard), identifier_(identifier),
-        title_(std::move(title)), redecorate_(std::move(redecorate)) {}
+        keyboard_(std::move(keyboard)), popup_(std::move(popup)), clipboard_(clipboard),
+        identifier_(identifier), title_(std::move(title)), redecorate_(std::move(redecorate)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -194,6 +197,9 @@ public:
     if (event.kind == desktop::compositor::Input::kCaptureChanged) {
       captured_ = event.captured;
     }
+    if (event.kind == desktop::compositor::Input::kKeyboardCaptureChanged) {
+      keyboardCaptured_ = event.captured;
+    }
     if (event.kind == desktop::compositor::Input::kRelativeMotion && !input_.empty() &&
         input_.back().kind == event.kind) {
       auto dx = int64_t{input_.back().dx} + event.dx;
@@ -220,6 +226,9 @@ public:
       input_.push_back(recovery);
       recovery.kind = desktop::compositor::Input::kCaptureChanged;
       recovery.captured = captured_;
+      input_.push_back(recovery);
+      recovery.kind = desktop::compositor::Input::kKeyboardCaptureChanged;
+      recovery.captured = keyboardCaptured_;
       input_.push_back(recovery);
       if (closing_ && event.kind != desktop::compositor::Input::kClose) {
         recovery.kind = desktop::compositor::Input::kClose;
@@ -410,6 +419,17 @@ public:
     if (!capture_) {
       context.fail(desktop::SystemCallError::kNoCall);
     } else if (!capture_(context.params().getEnabled())) {
+      context.fail(desktop::SystemCallError::kNotReady);
+    } else {
+      context.reply();
+    }
+    co_return;
+  }
+
+  desktop::base::rpc::Handled setKeyboardCapture(SetKeyboardCaptureContext context) override {
+    if (!keyboard_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+    } else if (!keyboard_(context.params().getEnabled())) {
       context.fail(desktop::SystemCallError::kNotReady);
     } else {
       context.reply();
@@ -655,6 +675,7 @@ private:
   Dialog dialog_;
   Resize resize_;
   Capture capture_;
+  Capture keyboard_;
   Popup popup_;
   std::string *clipboard_;
   uint32_t identifier_;
@@ -683,5 +704,6 @@ private:
   bool closing_ = false;
   bool focused_ = false;
   bool captured_ = false;
+  bool keyboardCaptured_ = false;
 };
 } // namespace desktop::compositor

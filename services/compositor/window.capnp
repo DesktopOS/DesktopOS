@@ -65,6 +65,10 @@ enum InputKind {
   copy @12;
   cut @13;
   paste @14;
+
+  # This window gained or lost keyboard capture, in `captured`; see setKeyboardCapture. Clear
+  # held keys on either transition.
+  keyboardCaptureChanged @15;
 }
 
 # One input event.
@@ -103,7 +107,8 @@ struct InputEvent {
   # Relative device counts, positive right/down. No cursor speed, bounds or output scale.
   dx @9 :Int32;
   dy @10 :Int32;
-  # For captureChanged; clear held buttons and pending relative motion on either transition.
+  # For captureChanged and keyboardCaptureChanged; clear held buttons and pending relative motion,
+  # or held keys, on either transition.
   captured @11 :Bool;
 
   # True on a left-button press in the owner's content that takes focus from its popup.
@@ -365,4 +370,10 @@ interface Window {
   # change; drawing follows asynchronously. Configuration and content buffers are unchanged.
   setTitle @13 (title :Text) -> ();
 
+  # Requests every key while this window has focus, the Super keys and the compositor's shortcuts
+  # included, except Super+Escape, which ends it. For a program that passes keys on to another
+  # machine. See services/windows.md for eligibility and what ends it. kNoCall for the panel and
+  # overlays; kNotReady if capture cannot be granted. Releasing is idempotent. State arrives
+  # through input as keyboardCaptureChanged.
+  setKeyboardCapture @14 (enabled :Bool) -> ();
 }

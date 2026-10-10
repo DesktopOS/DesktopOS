@@ -201,6 +201,10 @@ void Seat::refocus(uint32_t window, std::vector<Delivery> &into) {
     setRelativePointer(relativeOwner_, false, into);
   }
   blockedCapture_ = 0;
+  if (keyboardOwner_) {
+    setKeyboardCapture(keyboardOwner_, false, into);
+  }
+  blockedKeyboard_ = 0;
 
   if (focus_) {
     Event event;
@@ -223,6 +227,12 @@ void Seat::place(std::vector<Placement> windows, std::vector<Delivery> &into, ui
     auto *owner = placementOf(relativeOwner_);
     if (!owner || owner->modal) {
       setRelativePointer(relativeOwner_, false, into);
+    }
+  }
+  if (keyboardOwner_) {
+    auto *owner = placementOf(keyboardOwner_);
+    if (!owner || owner->modal) {
+      setKeyboardCapture(keyboardOwner_, false, into);
     }
   }
 
@@ -299,6 +309,39 @@ void Seat::releasePointer(std::vector<Delivery> &into) {
   }
 }
 
+bool Seat::setKeyboardCapture(uint32_t window, bool enabled, std::vector<Delivery> &into) {
+  if (!enabled) {
+    if (keyboardOwner_ != window) {
+      return true;
+    }
+    keyboardOwner_ = 0;
+    Event event;
+    event.kind = Input::kKeyboardCaptureChanged;
+    into.push_back({window, event});
+    return true;
+  }
+  auto *owner = placementOf(window);
+  if (!owner || owner->modal || focus_ != window || blockedKeyboard_ == window) {
+    return false;
+  }
+  if (keyboardOwner_ == window) {
+    return true;
+  }
+  keyboardOwner_ = window;
+  Event event;
+  event.kind = Input::kKeyboardCaptureChanged;
+  event.captured = true;
+  into.push_back({window, event});
+  return true;
+}
+
+void Seat::releaseKeyboard(std::vector<Delivery> &into) {
+  if (keyboardOwner_) {
+    blockedKeyboard_ = keyboardOwner_;
+    setKeyboardCapture(keyboardOwner_, false, into);
+  }
+}
+
 Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uint8_t action,
                       int32_t scrollVertical, int32_t scrollHorizontal,
                       std::vector<Delivery> &into) {
@@ -366,6 +409,9 @@ Gesture Seat::pointer(uint8_t motion, int32_t x, int32_t y, uint16_t button, uin
   }
   if (button == kLeftButton && action == kPress && insideOf(x_, y_) == blockedCapture_) {
     blockedCapture_ = 0;
+  }
+  if (button == kLeftButton && action == kPress && insideOf(x_, y_) == blockedKeyboard_) {
+    blockedKeyboard_ = 0;
   }
 
   // A button held on a frame is a drag, and the pointer belongs to that frame until release,

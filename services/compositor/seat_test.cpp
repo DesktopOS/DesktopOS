@@ -62,6 +62,8 @@ const char *nameOf(Input kind) {
     return "relativeMotion";
   case Input::kCaptureChanged:
     return "captureChanged";
+  case Input::kKeyboardCaptureChanged:
+    return "keyboardCaptureChanged";
   case Input::kCopy:
     return "copy";
   case Input::kCut:
@@ -152,6 +154,49 @@ int main() {
     popup.popupOwner = 0;
     seat.place({owner, other, popup}, out);
     checkValue("an independent overlay activates only itself", seat.active(), 3);
+  }
+
+  // Keyboard capture: only the focused window, ended by focus moving, and after an emergency
+  // release only regained by a left press in its content.
+  {
+    Seat seat;
+    seat.attach(400, 300, 120);
+    seat.axes(true, 400, 300);
+    std::vector<Delivery> out;
+    Placement left{1, {0, 0, 200, 300}, {0, 0, 200, 300}, 120};
+    Placement right{2, {200, 0, 200, 300}, {200, 0, 200, 300}, 120};
+    seat.place({left, right}, out);
+    seat.focusOn(1, out);
+    out.clear();
+    check("an unfocused window cannot capture the keyboard",
+          !seat.setKeyboardCapture(2, true, out));
+    check("the focused window can", seat.setKeyboardCapture(1, true, out));
+    checkValue("and owns it", seat.keyboardOwner(), 1);
+    checkDelivery("capture is reported", out, 0, 1, Input::kKeyboardCaptureChanged);
+    check("as captured", !out.empty() && out[0].event.captured);
+    out.clear();
+    seat.focusOn(2, out);
+    checkValue("focus moving ends capture", seat.keyboardOwner(), 0);
+    checkDelivery("the end is reported first", out, 0, 1, Input::kKeyboardCaptureChanged);
+    checkDelivery("then the focus loss", out, 1, 1, Input::kUnfocused);
+
+    seat.focusOn(1, out);
+    seat.setKeyboardCapture(1, true, out);
+    seat.releaseKeyboard(out);
+    checkValue("an emergency release ends capture", seat.keyboardOwner(), 0);
+    check("and blocks it", !seat.setKeyboardCapture(1, true, out));
+    seat.pointer(kAbsolute, 30, 10, kLeft, kPress, 0, 0, out);
+    seat.pointer(kNone, 0, 0, kLeft, kRelease, 0, 0, out);
+    check("until a press in its content", seat.setKeyboardCapture(1, true, out));
+    seat.releaseKeyboard(out);
+    seat.focusOn(2, out);
+    seat.focusOn(1, out);
+    check("or focus moving away and back", seat.setKeyboardCapture(1, true, out));
+
+    left.modal = 3;
+    out.clear();
+    seat.place({left, right}, out);
+    checkValue("a modal dialog ends capture", seat.keyboardOwner(), 0);
   }
 
   // Dismissing owner presses are identified before the popup loses focus.

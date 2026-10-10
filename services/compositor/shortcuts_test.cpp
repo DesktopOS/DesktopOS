@@ -28,6 +28,7 @@ constexpr uint16_t kTwo = 29;
 constexpr uint16_t kLeft = 62;
 constexpr uint16_t kPageDown = 69;
 constexpr uint16_t kEnter = 42;
+constexpr uint16_t kEscape = 59;
 
 constexpr uint8_t kRelease = 0;
 constexpr uint8_t kPress = 1;
@@ -43,9 +44,9 @@ void expect(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t actio
   }
 }
 
-void command(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t action,
-             Command wanted) {
-  auto got = shortcuts.take(code, action);
+void command(const char *what, Shortcuts &shortcuts, uint16_t code, uint8_t action, Command wanted,
+             bool captured = false) {
+  auto got = shortcuts.take(code, action, captured);
   if (got.command != wanted || got.pass) {
     printf("%s: key %u action %u gave command %d%s, not %d\n", what, code, action,
            static_cast<int>(got.command), got.pass ? " and passed" : "", static_cast<int>(wanted));
@@ -64,6 +65,7 @@ Shortcuts make() {
   shortcuts.bind(kLeft, Modifier::kControl, Command::kPreviousWorkspace);
   shortcuts.bind(kLeft, Modifier::kShift | Modifier::kControl, Command::kCarryToPreviousWorkspace);
   shortcuts.bind(kTwo, Modifier::kNone, Command::kShowWorkspace, 1);
+  shortcuts.bind(kEscape, Modifier::kNone, Command::kReleaseCapture);
   return shortcuts;
 }
 } // namespace
@@ -185,6 +187,45 @@ int main() {
       shortcuts.take(super, kPress);
       command("extra Control does not match the Super editing chord", shortcuts, code, kPress,
               Command::kNone);
+    }
+  }
+  {
+    // A captured keyboard: Super and its chords reach the window, except the release.
+    auto shortcuts = make();
+    auto captured = [&](const char *what, uint16_t code, uint8_t action, bool passes) {
+      if (shortcuts.take(code, action, true).pass != passes) {
+        printf("%s: key %u action %u %s while captured\n", what, code, action,
+               passes ? "was kept" : "passed");
+        ++failures;
+      }
+    };
+    captured("Super reaches a capturing window", kLeftSuper, kPress, true);
+    captured("so do its chords", kC, kPress, true);
+    captured("and their repeats", kC, kRepeat, true);
+    captured("and releases", kC, kRelease, true);
+    captured("bound chords too", kPageDown, kPress, true);
+    captured("bound chords too", kPageDown, kRelease, true);
+    command("Super+Escape still releases capture", shortcuts, kEscape, kPress,
+            Command::kReleaseCapture, true);
+    // Capture has ended; Escape's release and Super's go where their presses went.
+    expect("the releasing key's release stays", shortcuts, kEscape, kRelease, false);
+    command("chords are the compositor's again", shortcuts, kC, kPress, Command::kCopy);
+    expect("and so is their release", shortcuts, kC, kRelease, false);
+    expect("Super's release reaches the window that saw its press", shortcuts, kLeftSuper, kRelease,
+           true);
+  }
+  {
+    auto shortcuts = make();
+    shortcuts.take(kLeftSuper, kPress);
+    auto kept = shortcuts.take(kC, kPress, true);
+    if (kept.pass) {
+      printf("a key chorded with Super kept before capture should still be kept\n");
+      ++failures;
+    }
+    shortcuts.take(kC, kRelease, true);
+    if (shortcuts.take(kLeftSuper, kRelease, true).pass) {
+      printf("a Super kept before capture should be released to no window\n");
+      ++failures;
     }
   }
   return failures ? 1 : 0;
