@@ -1120,6 +1120,36 @@ int Sysdeps<Read>::operator()(int fd, void *buffer, size_t count, ssize_t *trans
   return error;
 }
 
+int Sysdeps<Pread>::operator()(int fd, void *buffer, size_t count, off_t offset,
+                               ssize_t *transferred) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  long moved = 0;
+  auto error = files->readAt(fd, buffer, count, offset, &moved);
+  if (!error) {
+    *transferred = static_cast<ssize_t>(moved);
+  }
+  return error;
+}
+
+int Sysdeps<Pwrite>::operator()(int fd, const void *buffer, size_t count, off_t offset,
+                                ssize_t *transferred) {
+  const auto *files = desktop::base::fileOperations();
+  if (!files) {
+    return ENOSYS;
+  }
+
+  long moved = 0;
+  auto error = files->writeAt(fd, buffer, count, offset, &moved);
+  if (!error) {
+    *transferred = static_cast<ssize_t>(moved);
+  }
+  return error;
+}
+
 int Sysdeps<Readv>::operator()(int fd, const struct iovec *vectors, int count,
                                ssize_t *transferred) {
   if (count < 0) {

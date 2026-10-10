@@ -100,6 +100,12 @@ struct FileOperations {
   // that installs no table falls back to the debug port (see the C library's Write sysdep).
   int (*write)(int descriptor, const void *buffer, size_t count, long *transferred);
   int (*seek)(int descriptor, int64_t offset, int whence, int64_t *position);
+
+  // pread() and pwrite(): a read or write at `offset` that leaves the position alone, even with
+  // O_APPEND. Only files and memory descriptors have offsets; the rest fail with ESPIPE.
+  int (*readAt)(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred);
+  int (*writeAt)(int descriptor, const void *buffer, size_t count, int64_t offset,
+                 long *transferred);
   int (*close)(int descriptor);
 
   // Describes what a descriptor or path refers to. Exactly one is given; `descriptor` is negative

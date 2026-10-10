@@ -63,6 +63,15 @@ bool readFile(int descriptor, int, char *buffer) {
 
 int openNothing(int) { return -1; }
 
+// A copy of the same size as a file read, from memory of the thread's own: what four threads
+// scaling perfectly looks like on this machine, to compare the others with.
+bool copyMemory(int, int, char *buffer) {
+  static thread_local std::vector<char> source(kReadSize, 's');
+  memcpy(buffer, source.data(), kReadSize);
+  __asm__ volatile("" : : "r"(buffer) : "memory");
+  return true;
+}
+
 // A walk to a name: a message per component to the namespace and the file system.
 bool statFile(int, int thread, char *) {
   struct stat about = {};
@@ -77,6 +86,7 @@ bool writeDevice(int descriptor, int, char *buffer) {
 }
 
 const Workload kWorkloads[] = {
+    {"memory copies", "descriptorCopiesScaling", openNothing, copyMemory},
     {"file reads", "descriptorFileReadsScaling", openFile, readFile},
     {"stats", "descriptorStatsScaling", openNothing, statFile},
     {"device writes", "descriptorDeviceWritesScaling", openNull, writeDevice},
@@ -288,6 +298,95 @@ int useConcurrentDescriptors() {
   close(ends[1]);
   removeFiles();
   return failures.load();
+}
+
+// pread() and pwrite(): transfers at an offset that leave the position alone, including from
+// several threads through one descriptor at once.
+int usePositionedTransfers() {
+  using namespace desktop::descriptors_test;
+  int failures = 0;
+  auto check = [&](bool okay, const char *what) {
+    if (!okay) {
+      desktop::base::logError("Positioned transfers: %s (errno %d).", what, errno);
+      ++failures;
+    }
+  };
+
+  if ((mkdir(kRoot, 0755) != 0) && (errno != EEXIST)) {
+    check(false, "making the directory failed");
+    return failures;
+  }
+
+  auto name = fileFor(0);
+  auto descriptor = open(name.c_str(), O_CREAT | O_TRUNC | O_RDWR | O_APPEND, 0644);
+  check(descriptor >= 0, "open() failed");
+  if (descriptor < 0) {
+    return failures;
+  }
+
+  // Past the end, so the file grows to reach it, and with O_APPEND, which pwrite() ignores.
+  check(pwrite(descriptor, "tail", 4, 100) == 4, "pwrite() past the end was short");
+  check(lseek(descriptor, 0, SEEK_CUR) == 0, "pwrite() moved the position");
+  struct stat about = {};
+  check((fstat(descriptor, &about) == 0) && (about.st_size == 104),
+        "pwrite() past the end did not grow the file to reach it");
+
+  check(pwrite(descriptor, "head", 4, 0) == 4, "pwrite() at the start was short");
+  char back[8] = {};
+  check((pread(descriptor, back, 4, 0) == 4) && !memcmp(back, "head", 4),
+        "pread() at the start read other bytes");
+  check((pread(descriptor, back, sizeof(back), 100) == 4) && !memcmp(back, "tail", 4),
+        "pread() at the end did not stop there");
+  check(pread(descriptor, back, sizeof(back), 200) == 0, "pread() past the end read something");
+  check(lseek(descriptor, 0, SEEK_CUR) == 0, "pread() moved the position");
+
+  errno = 0;
+  check((pread(descriptor, back, 1, -1) < 0) && (errno == EINVAL),
+        "pread() at a negative offset did not fail with EINVAL");
+
+  int ends[2] = {-1, -1};
+  if (pipe(ends) == 0) {
+    errno = 0;
+    check((pwrite(ends[1], "x", 1, 0) < 0) && (errno == ESPIPE),
+          "pwrite() to a pipe did not fail with ESPIPE");
+    close(ends[0]);
+    close(ends[1]);
+  }
+
+  // Four threads reading their own ranges through one descriptor, whose position none of them
+  // moves.
+  std::vector<char> contents(kThreads * 4096);
+  for (size_t index = 0; index < contents.size(); ++index) {
+    contents[index] = static_cast<char>('a' + (index / 4096) * 3 + index % 3);
+  }
+  check(pwrite(descriptor, contents.data(), contents.size(), 0) ==
+            static_cast<ssize_t>(contents.size()),
+        "pwrite() of the shared ranges was short");
+
+  std::atomic<int> wrong{0};
+  std::vector<std::thread> readers;
+  for (int thread = 0; thread < kThreads; ++thread) {
+    readers.emplace_back([&, thread] {
+      std::vector<char> range(4096);
+      for (int round = 0; round < 50; ++round) {
+        auto at = static_cast<off_t>(thread * 4096);
+        if ((pread(descriptor, range.data(), range.size(), at) != 4096) ||
+            memcmp(range.data(), contents.data() + at, range.size())) {
+          wrong.fetch_add(1);
+          return;
+        }
+      }
+    });
+  }
+  for (auto &reader : readers) {
+    reader.join();
+  }
+  check(!wrong.load(), "a thread's pread() of its own range read another's bytes");
+  check(lseek(descriptor, 0, SEEK_CUR) == 0, "pread() from several threads moved the position");
+
+  close(descriptor);
+  removeFiles();
+  return failures;
 }
 
 int benchmarkDescriptors() {

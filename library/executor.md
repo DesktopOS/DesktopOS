@@ -198,12 +198,13 @@ runs going at once, and with `--command-line "log=info,TestSuite=debug"`.
 | Edge-triggered readers, outbox | aarch64 | 256 | 505 | 4.00, 4.00 | 4.00, 4.00 |
 | Edge-triggered readers, outbox | x86_64 | 198 | 430 | 4.00, 4.00 | 4.00, 4.00 |
 | Blocking client (`channelCall`) | aarch64 | 189 | 330 | 0.99, 3.99 | 0.99, 3.99 |
+| Blocking client (`channelCall`) | x86_64 | 177 | 387 | 0.99, 3.99 | 0.99, 3.99 |
 
 Each side makes four calls per round trip: the wait that returns the message's
 packet; reading the message; writing the reply or the next call; and reading the
 empty channel. A [blocking client](#blocking-calls) makes one, `channelCall`, and
-the benchmark runs both kinds; its row was measured 2026-10-10 on the same
-machine and configuration, aarch64 only. Before the readers' bindings were edge-triggered, a level binding
+the benchmark runs both kinds; its rows were measured 2026-10-10 on the same
+machine and configuration, one architecture at a time. Before the readers' bindings were edge-triggered, a level binding
 was offered again as its packet was delivered, which cost a second wait and a
 second empty read on each side; see [waiting on objects](#waiting-on-objects).
 

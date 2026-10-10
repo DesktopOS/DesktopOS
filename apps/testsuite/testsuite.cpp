@@ -22235,6 +22235,7 @@ int useNameResolution();
 int useTemporaryFiles();
 int benchmarkDescriptors();
 int useConcurrentDescriptors();
+int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
 int useDevices();
 int useClock();
@@ -22709,6 +22710,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("concurrent descriptors", useConcurrentDescriptors)) {
+    return result;
+  }
+
+  if (auto result = runTest("positioned transfers", usePositionedTransfers)) {
     return result;
   }
 

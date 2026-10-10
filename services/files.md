@@ -313,7 +313,10 @@ cannot be widened by a caller's mount request.
 `libbase` declares `FileOperations`; `libbase-cpp` installs the implementation.
 Programs without it receive unsupported-operation errors for file facilities.
 Regular-file reads and writes use mappings, seeking updates an offset, and `fsync`
-requests `File.flush`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
+requests `File.flush`. `pread` and `pwrite` (`readAt` and `writeAt`) copy at an
+offset under the description's lock and leave its position alone, `pwrite` even
+with `O_APPEND`; only files and memory descriptors have offsets, and the rest
+fail with `ESPIPE`. `MAP_SHARED` maps the file pageset; `MAP_PRIVATE` uses
 copy-on-write. Standard streams are ordinary descriptor entries and return their
 actual kind through `fstat` and terminal queries. Each `Stream` message carries at
 most 32 KiB, under the kernel's 64 KiB channel message limit: a larger blocking write
@@ -367,22 +370,34 @@ when a write of up to 4096 bytes (`PIPE_BUF`) would be split.
 
 The suite's descriptor benchmark (`benchmarkDescriptors` in
 [descriptors.cpp](../apps/testsuite/descriptors.cpp)) logs how three workloads
-scale from one thread to four, each thread on descriptors of its own:
+scale from one thread to four, each thread on descriptors of its own, beside a
+reference that copies the same 16 KiB from memory of the thread's own and
+touches no descriptor:
 
 ```sh
 tools/run.py test aarch64 --headless
 grep "Descriptor benchmark" build-aarch64/run.log
 ```
 
-Measured 2026-10-10 on the aarch64 test build under QEMU TCG with 4 processors
-on an Apple M1 Pro; the ratio is the rate from four threads over the rate from
-one:
+Measured 2026-10-10 on test builds under QEMU TCG with 4 processors on an Apple
+M1 Pro, one run per row; the ratio is the rate from four threads over the rate
+from one:
 
-| Build | File reads | Stats | Device writes |
-|---|---|---|---|
-| One table lock and one shared executor | 0.21x | 0.89x | 0.62x |
-| Blocking clients, table lock held across calls | 0.66x | 0.86x | 0.64x |
-| Table lock for numbers only | 0.58x | 1.67x | 1.87x |
+| Build | Architecture | Memory copies | File reads | Stats | Device writes |
+|---|---|---|---|---|---|
+| One table lock and one shared executor | aarch64 | — | 0.21x | 0.89x | 0.62x |
+| Blocking clients, table lock held across calls | aarch64 | — | 0.66x | 0.86x | 0.64x |
+| Blocking clients, table lock held across calls | x86_64 | — | 0.42x | 0.92x | 0.62x |
+| Table lock for numbers only | aarch64 | 0.68x | 0.67x | 1.74x | 2.00x |
+| Table lock for numbers only | x86_64 | 3.07x | 2.29x | 2.68x | 2.47x |
+
+The aarch64 guest's copies do not scale under TCG, which bounds what its
+CPU-bound workloads can show; its file reads matched the reference. On x86_64
+the reference reached 3.07x and file reads 2.29x. Stats and device writes scale
+because each thread mostly waits for a service and the waits overlap. A spin lock
+in place of the table mutex measured the same on aarch64, where nothing CPU-bound
+scales, so whether the table lock taken once per read accounts for the x86_64 gap
+is unmeasured. Scaling on real processors has not been measured.
 
 The descriptor table answers `/dev/tty` and `/dev/console` itself, before walking:
 they open the terminal the process was started with, as a stream descriptor like

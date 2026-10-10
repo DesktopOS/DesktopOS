@@ -444,6 +444,8 @@ public:
   // for the caller to deliver. See readFile.
   int read(int descriptor, void *buffer, size_t count, long *transferred, int *signal);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
+  int readAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred);
+  int writeAt(int descriptor, const void *buffer, size_t count, int64_t offset, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
   int measure(int descriptor, const char *path, bool follow, base::FileInformation *into);
@@ -562,6 +564,10 @@ private:
   // Records a file's new length, remapping it if it grew past its mapping. The file's lock must be
   // held.
   int remap(FileDescription &file, uint64_t size);
+
+  // Copies `count` bytes into a file at `offset`, through its mapping once the volume has allocated
+  // them. The file's lock must be held. Returns an errno.
+  int store(FileDescription &file, const void *buffer, size_t count, uint64_t offset);
 
   // Writes back what was written through a file's pages. Takes the file's lock.
   int flush(FileDescription &file);
@@ -1574,6 +1580,18 @@ int Files::streamOf(int descriptor) {
   return entry ? entry->stream : -1;
 }
 
+// Reading a file is just this: the pages are mapped, and touching one not yet present faults to the
+// file system, holding up only this description. The file's lock must be held. Returns how many
+// bytes were copied: fewer than `count` at the end of the file, and none past it.
+size_t load(const FileDescription &file, void *buffer, size_t count, uint64_t offset) {
+  auto left = (offset < file.size) ? file.size - offset : 0;
+  auto moved = (count < left) ? count : static_cast<size_t>(left);
+  if (moved) {
+    memcpy(buffer, file.at + offset, moved);
+  }
+  return moved;
+}
+
 int Files::read(int descriptor, void *buffer, size_t count, long *transferred, int *signal) {
   auto entry = find(descriptor);
   if (!entry) {
@@ -1665,16 +1683,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
   }
   auto &file = *entry->file;
 
-  // Reading a file is just this: the pages are mapped, and touching one not yet present faults to
-  // the file system, holding up only this description.
   std::lock_guard held(file.lock);
-  auto left = (file.position < file.size) ? file.size - file.position : 0;
-  auto moved = (count < left) ? count : static_cast<size_t>(left);
-  if (moved) {
-    memcpy(buffer, file.at + file.position, moved);
-    file.position += moved;
-  }
-
+  auto moved = load(file, buffer, count, file.position);
+  file.position += moved;
   *transferred = static_cast<long>(moved);
   return 0;
 }
@@ -1736,27 +1747,10 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       file.position = file.size;
     }
 
-    auto end = file.position + count;
-    if ((end < file.position) || (end > 0xffffffffull)) {
-      return EFBIG;
-    }
-
-    // Allocate first: the volume grows the file to reach the range, since its pages do not exist
-    // until it does, and allocates space for it. A full volume is reported here as ENOSPC. Storing
-    // without this would ask at the first touch of each page, and a refusal there is a fault that
-    // kills the process.
-    uint64_t size = 0;
-    if (auto error = allocateFile(file.transport.get(), file.position, count, size)) {
+    if (auto error = store(file, buffer, count, file.position)) {
       return error;
     }
-
-    if (auto failed = remap(file, size)) {
-      return failed;
-    }
-
-    memcpy(const_cast<uint8_t *>(file.at) + file.position, buffer, count);
-    file.position = end;
-    file.dirty = true;
+    file.position += count;
     *transferred = static_cast<long>(count);
     return 0;
   }
@@ -1785,6 +1779,95 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
   }
 
   *transferred = static_cast<long>(written);
+  return 0;
+}
+
+int Files::store(FileDescription &file, const void *buffer, size_t count, uint64_t offset) {
+  auto end = offset + count;
+  if ((end < offset) || (end > 0xffffffffull)) {
+    return EFBIG;
+  }
+
+  // Allocate first: the volume grows the file to reach the range, since its pages do not exist
+  // until it does, and allocates space for it. A full volume is reported here as ENOSPC. Storing
+  // without this would ask at the first touch of each page, and a refusal there is a fault that
+  // kills the process.
+  uint64_t size = 0;
+  if (auto error = allocateFile(file.transport.get(), offset, count, size)) {
+    return error;
+  }
+
+  if (auto failed = remap(file, size)) {
+    return failed;
+  }
+
+  memcpy(const_cast<uint8_t *>(file.at) + offset, buffer, count);
+  file.dirty = true;
+  return 0;
+}
+
+int Files::readAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (entry->directory) {
+    return EISDIR;
+  }
+  if (!entry->file && !entry->memory) {
+    return ESPIPE;
+  }
+  if (offset < 0) {
+    return EINVAL;
+  }
+  auto from = static_cast<uint64_t>(offset);
+
+  if (entry->memory) {
+    auto &memory = *entry->memory;
+    auto left = (from < memory.bytes.size()) ? memory.bytes.size() - from : 0;
+    auto moved = (count < left) ? count : static_cast<size_t>(left);
+    if (moved) {
+      memcpy(buffer, memory.bytes.data() + from, moved);
+    }
+    *transferred = static_cast<long>(moved);
+    return 0;
+  }
+
+  auto &file = *entry->file;
+  std::lock_guard held(file.lock);
+  *transferred = static_cast<long>(load(file, buffer, count, from));
+  return 0;
+}
+
+int Files::writeAt(int descriptor, const void *buffer, size_t count, int64_t offset,
+                   long *transferred) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+  if (entry->directory || entry->memory) {
+    return EBADF;
+  }
+  if (!entry->file) {
+    return ESPIPE;
+  }
+  if (!entry->file->writable) {
+    return EBADF;
+  }
+  if (offset < 0) {
+    return EINVAL;
+  }
+  if (!count) {
+    *transferred = 0;
+    return 0;
+  }
+
+  auto &file = *entry->file;
+  std::lock_guard held(file.lock);
+  if (auto error = store(file, buffer, count, static_cast<uint64_t>(offset))) {
+    return error;
+  }
+  *transferred = static_cast<long>(count);
   return 0;
 }
 
@@ -2951,6 +3034,15 @@ int writeFile(int descriptor, const void *buffer, size_t count, long *transferre
   return files().write(descriptor, buffer, count, transferred);
 }
 
+int readFileAt(int descriptor, void *buffer, size_t count, int64_t offset, long *transferred) {
+  return files().readAt(descriptor, buffer, count, offset, transferred);
+}
+
+int writeFileAt(int descriptor, const void *buffer, size_t count, int64_t offset,
+                long *transferred) {
+  return files().writeAt(descriptor, buffer, count, offset, transferred);
+}
+
 int wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
   return files().wrapHandle(handle, rights, descriptor);
 }
@@ -3261,6 +3353,8 @@ constexpr base::FileOperations kOperations = {.open = openFile,
                                               .read = readFile,
                                               .write = writeFile,
                                               .seek = seekFile,
+                                              .readAt = readFileAt,
+                                              .writeAt = writeFileAt,
                                               .close = closeFile,
                                               .measure = measureFile,
                                               .measureAt = measureFileAt,
