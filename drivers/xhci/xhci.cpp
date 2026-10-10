@@ -246,7 +246,9 @@ private:
   std::vector<base::Channel> held_;
 };
 
-class Controller : public rpc::DriverProvider::Service {
+// One host controller. The program drives every controller the Device Manager offers it, each with
+// its own registers, pool, rings and interrupt, sharing only the executor; see Driver.
+class Controller {
 public:
   explicit Controller(base::Executor &executor)
       : executor_(executor), commandLock_(executor), resumed_(executor), settled_(executor),
@@ -333,12 +335,7 @@ public:
     co_return restarted;
   }
 
-  base::rpc::Handled bind(BindContext context) override {
-    if (controller_) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
-    }
-
+  base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     node_ = description.getNode();
@@ -2230,14 +2227,32 @@ base::rpc::Handled UsbService::clearHalt(ClearHaltContext context) {
   co_return;
 }
 
+// A machine can have several controllers, such as the two on an AMD Raven, and every one the
+// manifest's class matches is offered here.
+class Driver : public rpc::DriverProvider::Service {
+public:
+  explicit Driver(base::Executor &executor) : executor_(executor) {}
+
+  // Kept whether or not the bind succeeds, since the bind runs as the controller's own coroutine
+  // and continues after this returns.
+  base::rpc::Handled bind(BindContext context) override {
+    controllers_.push_back(std::make_unique<Controller>(executor_));
+    return controllers_.back()->bind(std::move(context));
+  }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Controller>> controllers_;
+};
+
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(base::Executor &executor, Controller &controller)
-      : executor_(executor), controller_(controller) {}
+  ProviderImplementation(base::Executor &executor, Driver &driver)
+      : executor_(executor), driver_(driver) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
     auto server = std::make_unique<rpc::DriverProvider::Server>(
-        executor_, context.paramHandles.client.take(), controller_);
+        executor_, context.paramHandles.client.take(), driver_);
     server->start();
     callers_.push_back(std::move(server));
     context.reply();
@@ -2246,7 +2261,7 @@ public:
 
 private:
   base::Executor &executor_;
-  Controller &controller_;
+  Driver &driver_;
   std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
 };
 } // namespace desktop::xhci
@@ -2260,8 +2275,8 @@ int main(int, char *[], char *[]) {
   if (!executor.valid()) {
     return 1;
   }
-  desktop::xhci::Controller controller(executor);
-  desktop::xhci::ProviderImplementation answering(executor, controller);
+  desktop::xhci::Driver driver(executor);
+  desktop::xhci::ProviderImplementation answering(executor, driver);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
   executor.run();

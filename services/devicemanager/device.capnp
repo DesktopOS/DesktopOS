@@ -182,6 +182,10 @@ interface DriverProvider {
   # driver. A declining driver must close the transferred handles. The returned channel speaks
   # DeviceProvider and is retained by the manager. Bus drivers receive a `manager` channel granting
   # permission to publish devices.
+  #
+  # Called once for every device the driver's manifest matches, on the one channel to its one
+  # process, so a driver keeps its state per bind. Declining a device because another is bound
+  # leaves the second with no driver.
   bind @0 (device     :Device,
            registers  :UInt32 $Rpc.handle(pageset),
            interrupt  :UInt32 $Rpc.handle(interrupt),

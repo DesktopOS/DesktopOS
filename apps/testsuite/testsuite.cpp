@@ -22243,6 +22243,57 @@ static int watchAcpiPowerButton() {
 #endif
 }
 
+// One driver process takes every controller its manifest matches, not only the first it is offered.
+// run.py attaches the USB stick only to a headless test run, and the build gives that machine two
+// xHCI controllers, as the HP laptop has; elsewhere how many there are is unknown, so the test is
+// skipped.
+static int bindEveryXhci() {
+  struct stat harness = {};
+  if (stat("/Volumes/USBTEST/UsbFixture.txt", &harness)) {
+    return 0;
+  }
+
+  desktop::base::Channel channel;
+  if (auto status = openService("devices", channel); status != desktop::SystemCallError::kSuccess) {
+    desktop::base::logError("Opening \"devices\" failed with %ld.", static_cast<long>(status));
+    return 1;
+  }
+
+  desktop::base::Executor executor;
+  if (!executor.valid()) {
+    return 1;
+  }
+
+  int failures = 0;
+  desktop::base::rpc::Client transport(executor, std::move(channel),
+                                       desktop::rpc::DeviceRegistry::kInterfaceId);
+  desktop::rpc::DeviceRegistry::Client devices(transport);
+  transport.start();
+  executor.spawn([](desktop::base::Executor &executor,
+                    desktop::rpc::DeviceRegistry::Client &devices,
+                    int &failures) -> desktop::base::Task {
+    auto request = devices.describeRequest();
+    request.setClass("bus");
+    auto response = co_await request.send();
+    unsigned taken = 0;
+    if (response.ok()) {
+      for (auto device : response.results().getDevices()) {
+        if (std::string_view(device.getDriver().cStr()) == "driver.xhci") {
+          ++taken;
+        }
+      }
+    }
+    if (taken != 2) {
+      desktop::base::logError("driver.xhci took %u of the machine's two xHCI controllers.", taken);
+      ++failures;
+    }
+    executor.stop();
+  }(executor, devices, failures));
+  executor.run();
+  transport.stop();
+  return failures;
+}
+
 static int useUsbHotplug() {
   struct stat usb = {};
   if (stat("/Volumes/USBTEST", &usb)) {
@@ -22978,6 +23029,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useStandardLibrary", useStandardLibrary)) {
+    return result;
+  }
+
+  if (auto result = runTest("bindEveryXhci", bindEveryXhci)) {
     return result;
   }
 

@@ -2265,11 +2265,16 @@ if machine == 'pc'
     'Haswell-v2,pcid=off,x2apic=off,tsc-deadline=off,invpcid=off,enforce',
     '-smp',
     '4',
-    # Eight root ports rather than qemu-xhci's default four. The hotplug test uses ports 1 and 2,
-    # the keyboard and tablet 3 and 4, and a boot stick needs another; real controllers have more
-    # than four anyway. The driver scans as many as the controller reports.
+    # Eight root ports rather than qemu-xhci's default four. The hotplug test uses port 1, the
+    # keyboard and tablet 3 and 4, and a boot stick 5; real controllers have more than four
+    # anyway. The driver scans as many as the controller reports.
     '-device',
     'qemu-xhci,id=xhci,msi=off,msix=on,p2=8,p3=8',
+    # A second controller, as on the HP laptop, whose camera and fingerprint reader are behind
+    # its own two-port USB 2, one-port USB 3 controller. The hotplug test puts its hub on port 2
+    # (see tools/run.py), and bindEveryXhci checks that the driver took both.
+    '-device',
+    'qemu-xhci,id=xhci2,msi=off,msix=on,p2=2,p3=1',
   ]
   qemu_virtio_display_args = [
     '-vga',
@@ -2440,6 +2445,9 @@ else
     'virtio-rng-device',
     '-device',
     'qemu-xhci,id=xhci,msi=off,msix=on',
+    # A second controller, as on the PC; see there.
+    '-device',
+    'qemu-xhci,id=xhci2,msi=off,msix=on,p2=2,p3=1',
     # The display: the PC's virtio-gpu-pci, on this board's transport.
     '-device',
     'virtio-gpu-device,xres=@0@,yres=@1@'.format(display_width, display_height),

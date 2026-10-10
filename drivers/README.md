@@ -62,6 +62,11 @@ the Loader has mounted the volume it calls `rescan`, and the manager first reads
 `/Desktop/Manifests/Packages` there, so a driver whose program is only on the volume
 has its manifest only on the volume.
 
+Each driver is one process. The manager opens its service once and sends `bind` on
+that channel for every device the manifest matches, so a machine with two xHCI
+controllers, such as the HP laptop, has one Xhci process driving both. A driver
+therefore keeps its state per bound device.
+
 Binding passes are serialized across boot discovery, explicit rescans, and bus
 publication. A device is offered to the next matching driver only after the
 previous driver declines. A declining driver replies before its handler returns
@@ -422,9 +427,10 @@ the public device; stale operations fail against detached state.
 A current generation waits for change; zero returns immediately. A slow consumer
 can observe the latest state without receiving every intermediate transition.
 
-Xhci supports PCI and platform-MMIO controllers, one interrupter, up to 32 slots,
-4 KB pages and 32/64-byte contexts. Command, event and transfer rings enforce cycle
-and alignment rules. Transfers copy through its DMA pool. Control, bulk and interrupt
+Xhci drives every PCI or platform-MMIO controller it is offered, each with its own
+DMA pool and one interrupter, up to 32 slots, 4 KB pages and 32/64-byte contexts.
+Command, event and transfer rings enforce cycle and alignment rules. Transfers copy
+through the controller's pool. Control, bulk and interrupt
 transfers support short packets, stalls, endpoint reset and cancellation;
 isochronous transfers are unsupported.
 

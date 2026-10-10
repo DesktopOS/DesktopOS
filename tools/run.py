@@ -242,7 +242,7 @@ def provoke(qmp: Qmp, marker: str) -> None:
     elif marker == MARKERS[1]:
         qmp.execute(
             "device_add",
-            {"driver": "usb-hub", "id": "usb-hub", "bus": "xhci.0", "port": "2"},
+            {"driver": "usb-hub", "id": "usb-hub", "bus": "xhci2.0", "port": "2"},
         )
         qmp.execute(
             "device_add",
@@ -250,7 +250,7 @@ def provoke(qmp: Qmp, marker: str) -> None:
                 "driver": "usb-storage",
                 "id": "usb-hot",
                 "drive": "usbtest",
-                "bus": "xhci.0",
+                "bus": "xhci2.0",
                 "port": "2.1",
             },
         )
@@ -263,7 +263,7 @@ def provoke(qmp: Qmp, marker: str) -> None:
                 "driver": "usb-storage",
                 "id": "usb-hot",
                 "drive": "usbtest",
-                "bus": "xhci.0",
+                "bus": "xhci2.0",
                 "port": "2.1",
             },
         )
@@ -1492,7 +1492,8 @@ def run_qemu(command: list[str], directory: str, arguments, environment=None) ->
     log = os.path.join(directory, "run.log")
 
     # The test build hot-plugs its USB device over QMP, and screenshots are taken through it, so either needs a socket
-    # only this run can reach.
+    # only this run can reach. The stick starts on the first xHCI controller and provoke puts the hub on the second, so
+    # the hotplug test reaches a device through each.
     if arguments.mode == "test" or arguments.screenshot:
         with tempfile.TemporaryDirectory(prefix="desktop-qmp-") as private:
             qmp_path = os.path.join(private, "qmp.sock")
