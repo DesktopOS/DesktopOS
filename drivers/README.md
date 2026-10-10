@@ -525,12 +525,12 @@ The virt board has no 8042 and no I/O space.
 ## AHCI and SATA
 
 Ahci handles `pci-class:01:06:01` and is a bus rather than a block driver: a
-controller has up to 32 ports, each of which may hold a disk. It owns the register
-window, the DMA pool, the single message interrupt and each port's command list,
-received-frame area and command table, and publishes one child per port with an
-active link, as `ata:disk` or `ata:packet` according to the port's signature.
-AtaDisk takes `ata:disk` and publishes Block; nothing takes `ata:packet`, so optical
-drives are enumerated but left unbound.
+controller has up to 32 ports, each of which may hold a disk. For every controller
+it is offered it owns the register window, a DMA pool, the single message interrupt
+and each port's command list, received-frame area and command table, and publishes
+one child per port with an active link, as `ata:disk` or `ata:packet` according to
+the port's signature. AtaDisk takes `ata:disk` and publishes Block; nothing takes
+`ata:packet`, so optical drives are enumerated but left unbound.
 
 The split follows what each part can know. The controller knows a port has a device
 and its link speed; what makes the device a disk is the ATA command set, which

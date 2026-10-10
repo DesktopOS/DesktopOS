@@ -209,7 +209,9 @@ private:
   std::vector<base::Channel> held_;
 };
 
-class Controller : public rpc::DriverProvider::Service {
+// One host controller. The program drives every controller the Device Manager offers it, each with
+// its own registers, pool, ports and interrupt, sharing only the executor; see Driver.
+class Controller {
 public:
   explicit Controller(base::Executor &executor) : executor_(executor), busCallers_(*this) {}
 
@@ -253,12 +255,7 @@ public:
     co_return started;
   }
 
-  base::rpc::Handled bind(BindContext context) override {
-    if (registers_) {
-      context.fail(SystemCallError::kNotFound);
-      co_return;
-    }
-
+  base::rpc::Handled bind(rpc::DriverProvider::Service::BindContext context) {
     auto description = context.params().getDevice();
     name_ = description.getName().cStr();
     node_ = description.getNode();
@@ -1063,10 +1060,26 @@ base::rpc::Handled PortService::command(CommandContext context) {
   co_return;
 }
 
+class Driver : public rpc::DriverProvider::Service {
+public:
+  explicit Driver(base::Executor &executor) : executor_(executor) {}
+
+  // Kept whether or not the bind succeeds, since the bind runs as the controller's own coroutine
+  // and continues after this returns.
+  base::rpc::Handled bind(BindContext context) override {
+    controllers_.push_back(std::make_unique<Controller>(executor_));
+    return controllers_.back()->bind(std::move(context));
+  }
+
+private:
+  base::Executor &executor_;
+  std::vector<std::unique_ptr<Controller>> controllers_;
+};
+
 // Called by the Loader when the Device Manager opens the name this process declares.
 class ProviderImplementation : public rpc::Provider::Service {
 public:
-  ProviderImplementation(base::Executor &executor, Controller &driver)
+  ProviderImplementation(base::Executor &executor, Driver &driver)
       : executor_(executor), driver_(driver) {}
 
   base::rpc::Handled connect(ConnectContext context) override {
@@ -1080,7 +1093,7 @@ public:
 
 private:
   base::Executor &executor_;
-  Controller &driver_;
+  Driver &driver_;
   std::vector<std::unique_ptr<rpc::DriverProvider::Server>> callers_;
 };
 } // namespace desktop::ahci
@@ -1098,7 +1111,7 @@ int main(int, char *[], char *[]) {
     return 1;
   }
 
-  desktop::ahci::Controller driver(executor);
+  desktop::ahci::Driver driver(executor);
   desktop::ahci::ProviderImplementation answering(executor, driver);
   desktop::rpc::Provider::Server server(executor, desktop::base::Channel(provider), answering);
   server.start();
