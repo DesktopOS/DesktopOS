@@ -24,8 +24,8 @@ void machineReset();
 // Suspends the machine to RAM and returns once it has woken, with kSuccess. The values are what the
 // PM1 control registers are written with to enter the state, sleep type and enable bit included;
 // the Acpi service computes them from \_S3_, which needs the interpreter. Returns kNoCall on a
-// machine with no such registers, kNotReady if a suspend is already in progress or a processor
-// would not stop, and kUnexpected if the register write did not stop the machine.
+// machine with no such registers, kBusy if a suspend is already in progress, kTimedOut if a
+// processor would not stop, and kUnexpected if the register write did not stop the machine.
 //
 // Nothing here prepares devices or runs the firmware's _PTS and _WAK; that sequence is described in
 // services/power.md.

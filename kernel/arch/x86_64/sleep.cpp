@@ -454,7 +454,16 @@ SystemCallError suspendProcessors(void (*enter)(void *), void *context) {
                           .status = SystemCallError::kUnexpected};
   Request = &request;
   SleepDpc.queue(0);
-  request.done->wait();
+
+  // Once queued, the DPC uses `request` and the caller's `context`, both on this thread's stack,
+  // until it releases `done`, so this must not return before then however the wait ends. A thread
+  // being terminated has every wait return at once (see Object::waitMultiple), so it spins here
+  // instead until the DPC finishes. That is seconds at most of processor time: the gathering
+  // timeout, then `enter`'s wait for the write to take, and a machine that does sleep stops this
+  // processor along with the rest.
+  while (!request.done->wait()) {
+    cpuRelax();
+  }
   Request = nullptr;
 
   Suspending = false;

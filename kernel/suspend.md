@@ -21,7 +21,10 @@ gives. It exists on x86-64 only; the virt board's `machineSuspend` answers
 [arch/x86_64/sleep.cpp](arch/x86_64/sleep.cpp) runs the suspend as a DPC on the
 boot processor, whatever processor made the call, since the firmware wakes the
 boot processor and that is the context it must return to. The calling thread
-waits for the DPC on a semaphore.
+waits for the DPC on a semaphore, and does not return before the DPC releases it:
+the request and `enter`'s context are on that thread's stack. A caller whose
+process is being terminated has its waits refused, so it spins until then
+instead.
 
 The DPC sends every other processor the sleep IPI (`kSleepVector`). A processor
 taking it counts itself in and spins, still answering ipiCalls by polling: the
