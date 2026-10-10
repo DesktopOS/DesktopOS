@@ -19073,6 +19073,65 @@ static int useFutexes() {
   return 0;
 }
 
+// Races wakes against timeouts: several threads park on one word with deadlines of a few
+// microseconds while another wakes the word as fast as it can, so a waker often takes a waiter
+// whose timeout has just expired. The waker signals after releasing the queue's lock, and by then
+// that waiter may have returned and its frame gone, so the kernel must not touch it again. A
+// failure here is mostly a panic or a hang; the checks are that every wait ends as a wake or a
+// timeout, and that a timeout never comes before its deadline.
+static int useFutexWakeTimeoutRace() {
+  constexpr int kWaiters = 4;
+  constexpr int kRounds = 2000;
+
+  std::atomic<int> word = 0;
+  std::atomic<bool> stop = false;
+  std::atomic<int> failures = 0;
+  std::atomic<long> woken = 0;
+  std::atomic<long> timedOut = 0;
+
+  // Alternates waking one with waking all: one takes a single waiter at a time, while all takes a
+  // batch and signals each in turn, which leaves the later ones taken but not yet signalled the
+  // longest.
+  std::thread waker([&] {
+    for (size_t wakes = 0; !stop.load(std::memory_order_relaxed); ++wakes) {
+      desktop::base::futexWake(reinterpret_cast<int *>(&word), (wakes & 1) ? 1 : SIZE_MAX);
+    }
+  });
+
+  std::vector<std::thread> waiters;
+  for (int i = 0; i < kWaiters; ++i) {
+    waiters.emplace_back([&, i] {
+      for (int round = 0; round < kRounds; ++round) {
+        auto deadline =
+            desktop::base::deadlineAfter(std::chrono::microseconds((round + i * 7) % 61));
+        auto parked = desktop::base::futexWait(reinterpret_cast<int *>(&word), 0,
+                                               desktop::base::systemDeadline(deadline));
+        if (parked == desktop::SystemCallError::kSuccess) {
+          ++woken;
+        } else if ((parked == desktop::SystemCallError::kTimedOut) &&
+                   (desktop::base::MonotonicClock::now() >= deadline)) {
+          ++timedOut;
+        } else {
+          desktop::base::logError("A raced futex wait ended with %ld.", static_cast<long>(parked));
+          ++failures;
+        }
+      }
+    });
+  }
+
+  for (auto &waiter : waiters) {
+    waiter.join();
+  }
+
+  stop = true;
+  waker.join();
+
+  debugf("Racing futex wakes against timeouts: %s.\n", failures ? "failed" : "passed");
+  desktop::base::logDebug("%ld raced futex waits were woken and %ld timed out.", woken.load(),
+                          timedOut.load());
+  return failures;
+}
+
 // A Linux extension that mlibc declares only under _GNU_SOURCE, which the C library is compiled
 // with and programs are not. Declared here rather than enabling _GNU_SOURCE for programs, which
 // would expose more than the POSIX surface.
@@ -22488,6 +22547,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useFutexes", useFutexes)) {
+    return result;
+  }
+
+  if (auto result = runTest("useFutexWakeTimeoutRace", useFutexWakeTimeoutRace)) {
     return result;
   }
 

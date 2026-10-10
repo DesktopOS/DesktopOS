@@ -10,6 +10,7 @@
 #include <kernel/futex.h>
 #include <kernel/process.h>
 #include <kernel/semaphore.h>
+#include <optional>
 
 namespace desktop::kernel {
 namespace {
@@ -23,7 +24,15 @@ struct FutexBucket {
 
   Spinlock lock;
   boost::intrusive::slist<FutexWaiter> waiters;
+
+  // Stamps each waiter as it joins, so a wake taking threads in several batches takes only those
+  // that were queued when it began.
+  uint64_t joined = 0;
 };
+
+// How many threads a wake takes per visit to the bucket lock. It signals them outside the lock, so
+// it must hold their semaphores somewhere of its own; a fixed batch keeps that off the heap.
+constexpr size_t kWakeBatch = 16;
 
 constexpr size_t kBuckets = 256;
 FutexBucket Buckets[kBuckets];
@@ -60,6 +69,7 @@ SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int
     return SystemCallError::kTimedOut;
   }
 
+  waiter.joined = ++bucket.joined;
   bucket.waiters.push_front(waiter);
   return SystemCallError::kSuccess;
 }
@@ -75,16 +85,19 @@ SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
   {
     Spinlock::Region lock(bucket.lock);
 
-    // Still queued, so no waker took it: a timeout, or the thread was pulled out of the wait to be
-    // terminated.
+    // Still queued, so no waker took it. Woken anyway means a count left by a late wake from an
+    // earlier futex wait (below) or channel call, which is a spurious wake rather than a timeout.
+    // Otherwise it is a timeout, or the thread was pulled out of the wait to be terminated.
     if (waiter.is_linked()) {
       bucket.waiters.erase(bucket.waiters.s_iterator_to(waiter));
-      return SystemCallError::kTimedOut;
+      return woken ? SystemCallError::kSuccess : SystemCallError::kTimedOut;
     }
   }
 
   // A waker removed it, so its signal belongs to this thread whether or not the wait above saw it.
-  // Left unconsumed, it would satisfy this thread's next park without a wake.
+  // Left unconsumed, it would satisfy this thread's next park without a wake. The waker may not
+  // have signalled yet, and then this finds nothing and the signal arrives later, satisfying the
+  // thread's next futex wait or channel call. Both treat that as a spurious wake.
   if (!woken) {
     waiter.thread->parking().wait(0);
   }
@@ -94,30 +107,44 @@ SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout) {
 
 void futexWake(const FutexKey &key, size_t count) {
   auto &bucket = bucketOf(key);
-  boost::intrusive::slist<FutexWaiter> taken;
+  std::optional<uint64_t> latest;
 
-  {
-    Spinlock::Region lock(bucket.lock);
+  while (count) {
+    // The waker's own references, because a waiter it unlinks may leave as soon as the bucket lock
+    // is released: one whose wait timed out finds itself unlinked, returns, and takes its frame
+    // with it, and its thread may then exit. So nothing below the lock touches a waiter.
+    SemaphoreRef taken[kWakeBatch];
+    size_t number = 0;
 
-    for (auto itr = bucket.waiters.begin(); count && (itr != bucket.waiters.end());) {
-      if (itr->key != key) {
-        ++itr;
-        continue;
+    {
+      Spinlock::Region lock(bucket.lock);
+
+      if (!latest) {
+        latest = bucket.joined;
       }
 
-      auto &waiter = *itr;
-      itr = bucket.waiters.erase(itr);
-      taken.push_front(waiter);
-      --count;
-    }
-  }
+      for (auto itr = bucket.waiters.begin();
+           count && (number < kWakeBatch) && (itr != bucket.waiters.end());) {
+        if ((itr->key != key) || (itr->joined > *latest)) {
+          ++itr;
+          continue;
+        }
 
-  // Outside the bucket lock, since signalling takes an object lock and calls the scheduler, neither
-  // of which belongs inside a lock every futex contends for.
-  while (!taken.empty()) {
-    auto &waiter = taken.front();
-    taken.pop_front();
-    waiter.thread->parking().release();
+        taken[number++] = SemaphoreRef(&itr->thread->parking());
+        itr = bucket.waiters.erase(itr);
+        --count;
+      }
+    }
+
+    // Outside the bucket lock, since signalling takes an object lock and calls the scheduler,
+    // neither of which belongs inside a lock every futex contends for.
+    for (size_t i = 0; i < number; ++i) {
+      taken[i]->release();
+    }
+
+    if (number < kWakeBatch) {
+      break;
+    }
   }
 }
 } // namespace desktop::kernel

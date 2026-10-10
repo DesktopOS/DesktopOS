@@ -37,9 +37,14 @@ struct FutexKey {
 // A thread parked on a word, stored in the frame of the call that parked it. Waiting allocates
 // nothing: the thread has already lost a compare-and-exchange, and a lock whose wait could fail is
 // not a lock.
+//
+// Linked exactly while queued. A waker unlinks it under the bucket lock and keeps its own reference
+// to the thread's semaphore, so a waiter that finds itself unlinked was taken by a wake, and may
+// return without waiting for the waker to finish signalling.
 struct FutexWaiter : public boost::intrusive::slist_base_hook<> {
   FutexKey key;
   Thread *thread;
+  uint64_t joined;
 };
 
 // Queues the current thread on `key`. Only kSuccess queues it, so only then does the caller go on
@@ -53,9 +58,10 @@ SystemCallError futexEnqueue(FutexWaiter &waiter, const FutexKey &key, const int
                              int expected, int64_t timeout);
 
 // Blocks until woken or timed out, removing the waiter from the queue on the way out. Every waiter
-// futexEnqueue queued reaches this with nothing held, since it sleeps.
+// futexEnqueue queued reaches this with nothing held, since it sleeps. kSuccess may be a spurious
+// wake: a wake that took this thread from an earlier wait just as that wait timed out signals late.
 SystemCallError futexPark(FutexWaiter &waiter, int64_t timeout);
 
-// Wakes up to `count` threads parked on `key`.
+// Wakes up to `count` threads parked on `key`, of those queued when the call began.
 void futexWake(const FutexKey &key, size_t count);
 } // namespace desktop::kernel
