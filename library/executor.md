@@ -103,7 +103,10 @@ the thread whose call it answers, so any number of threads may call through one
 blocking client at once, and the client keeps no state but its channel and a
 transaction counter. `call()` returns an `Awaiter` that is already complete;
 generated requests read it with `send().wait()`, and `co_await` on it never
-suspends.
+suspends. `Async::wait()` in [async.h](../user-include/base/async.h) takes the
+value of a coroutine that finished without suspending, which is how
+`vfs::openPath` and `vfs::openParent` share one walk between an executor and
+their blocking overloads.
 
 A blocking client has no reader, so messages that answer no call are never
 read, and nothing is kept for a full channel: a call refused for room waits on

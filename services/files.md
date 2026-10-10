@@ -327,26 +327,62 @@ with its duplicates, and `readHandle` gives back a new handle to the object with
 rights it was wrapped with. The last close closes the handle. libgpu uses it to export
 GPU resources; see [libgpu](../library/gpu/README.md).
 
-The descriptor table is serialized at the operations table entry points by one
-process-wide lock. Internal methods can call each other without recursively taking
-the lock. In-process pipe waits release it so another thread can supply bytes or
-consume buffered output, and so do sockets' sends, receives and waits for a
-connection, which use shared memory and an event rather than the executor (see
-[Sockets](network.md#sockets)). A pipe end set `O_NONBLOCK` (through `pipe2` or
-`fcntl`) never waits: a read with nothing buffered and a writer left fails with
-`EAGAIN`, and a write takes what fits in the 64 KiB buffer, failing with `EAGAIN`
-when that is nothing or when a write of up to 4096 bytes (`PIPE_BUF`) would be split.
+Descriptor numbers name open file descriptions, which `open` creates and `dup`
+shares, as POSIX has it. Any thread may use any descriptor, and no lock is held
+across a message, a wait or a copy through a mapping, so a thread blocked on a
+stream, a pipe, a socket, a page fault or a slow service holds up no other
+thread's descriptors. Four kinds of lock divide the state; see `Files` in
+[files.cpp](../library/base-cpp/files.cpp):
 
-A read of a standard stream or device also waits without the lock, since the
-service holds `Stream.read` until input arrives: the entry point finds the
-stream under the lock and makes the call after releasing it. Every connection
-the table holds, to the namespace, the terminal, the standard streams, devices,
-files open for writing and sockets, is a [blocking RPC
+- The table lock covers only the numbers: finding what one names, placing,
+  duplicating and closing. An operation finds its description under it and
+  works on it after releasing it, so a description closed meanwhile lives until
+  that operation is done. The last descriptor closed on a file writes it back.
+- Each description synchronizes itself. A file's lock covers its position,
+  length, mapping and dirty state, and is held for the copy through the mapping
+  and for the call that allocates or sets the length, so duplicates sharing a
+  position see whole reads and writes; directory and memory descriptors have
+  one too. A pipe has its own lock, and devices and sockets are blocking clients.
+- The connection lock covers reaching the namespace, the terminal and each
+  standard stream the first time, and what is asked of a stream once (whether
+  it is a terminal, its readiness event). The connections are never destroyed,
+  so a reached client is used without it.
+- The working directory has its own lock.
+
+None is taken while another is held, except a pipe's lock inside the table lock
+when a descriptor on it is placed or closed.
+
+Every connection the table holds, to the namespace, the terminal, the standard
+streams, devices, files open for writing and sockets, is a [blocking RPC
 client](../library/executor.md#blocking-calls), so a message is a `channelCall`
-on whichever thread needs it and the table has no executor. Other threads'
-descriptor operations, including writes and mode queries on the stream being
-read, proceed while a read is pending. See `readFile` in
-[files.cpp](../library/base-cpp/files.cpp).
+on whichever thread needs it and the table has no executor. A stream read is a
+call the service holds until input arrives; writes and mode queries on the same
+stream from other threads proceed meanwhile. In-process pipe reads and writes
+wait on the pipe's own condition, and sockets' sends, receives and waits for a
+connection use shared memory and an event (see [Sockets](network.md#sockets)).
+A pipe end set `O_NONBLOCK` (through `pipe2` or `fcntl`) never waits: a read
+with nothing buffered and a writer left fails with `EAGAIN`, and a write takes
+what fits in the 64 KiB buffer, failing with `EAGAIN` when that is nothing or
+when a write of up to 4096 bytes (`PIPE_BUF`) would be split.
+
+The suite's descriptor benchmark (`benchmarkDescriptors` in
+[descriptors.cpp](../apps/testsuite/descriptors.cpp)) logs how three workloads
+scale from one thread to four, each thread on descriptors of its own:
+
+```sh
+tools/run.py test aarch64 --headless
+grep "Descriptor benchmark" build-aarch64/run.log
+```
+
+Measured 2026-10-10 on the aarch64 test build under QEMU TCG with 4 processors
+on an Apple M1 Pro; the ratio is the rate from four threads over the rate from
+one:
+
+| Build | File reads | Stats | Device writes |
+|---|---|---|---|
+| One table lock and one shared executor | 0.21x | 0.89x | 0.62x |
+| Blocking clients, table lock held across calls | 0.66x | 0.86x | 0.64x |
+| Table lock for numbers only | 0.58x | 1.67x | 1.87x |
 
 The descriptor table answers `/dev/tty` and `/dev/console` itself, before walking:
 they open the terminal the process was started with, as a stream descriptor like
@@ -354,8 +390,8 @@ descriptor zero, or fail with `ENXIO` without one. They are not names in the
 [device file system](#devices), which serves every process alike and so cannot know
 whose terminal is meant. See `Files::openAt` in [files.cpp](../library/base-cpp/files.cpp).
 
-`fcntl(F_SETFL)` changes only a socket's `O_NONBLOCK`; other descriptors accept and
-ignore it, and none but sockets can be nonblocking.
+`fcntl(F_SETFL)` changes only `O_NONBLOCK`, and only on sockets and pipe ends;
+other descriptors accept and ignore it, and none but those can be nonblocking.
 
 ## Readiness and poll
 

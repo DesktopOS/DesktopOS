@@ -21,15 +21,14 @@
 #include <sys/types.h>
 
 // BSD sockets over the network service, for files.cpp's descriptor table. A socket is two objects:
-// the data side, which sends and receives through the shared rings and waits on the event without
-// the table lock, and the control side, whose calls go to the service through a blocking client and
-// are made from an entry point holding the lock (Entry in files.cpp). See
-// services/network.md#sockets.
+// the data side, which sends and receives through the shared rings and waits on the event, and the
+// control side, whose calls go to the service through a blocking client. Both may be used from any
+// thread, and the descriptor table holds no lock while either is. See services/network.md#sockets.
 namespace desktop::files {
 
 // The rings, the event and what the C library keeps beside them. Descriptors share it, and a thread
-// sending or receiving holds a reference after releasing the table lock, so it can outlive every
-// descriptor; it makes only system calls, never RPC, so it can be released on any thread.
+// sending or receiving holds a reference, so it can outlive every descriptor; it makes only system
+// calls, never RPC, so it can be released on any thread.
 class SocketData {
 public:
   // Maps `pages`. Throws if they cannot be mapped.
@@ -109,7 +108,7 @@ private:
   std::mutex transmitLock_;
 };
 
-// The Socket channel, as a blocking client. Used with the table lock held.
+// The Socket channel, as a blocking client, which any thread may call through.
 class SocketControl {
 public:
   SocketControl(base::Channel channel, std::shared_ptr<SocketData> data);
@@ -143,8 +142,7 @@ int resolveName(const char *name, int family,
 int resolveAddress(int family, const uint8_t *address, char *name, size_t capacity);
 int addressesConfigured(bool *ipv4, bool *ipv6);
 
-// The process's connection to the network service, opened on first use. Used with the table lock
-// held.
+// The process's connection to the network service, opened on first use under its own lock.
 class NetworkConnection {
 public:
   int open(int family, int type, int protocol, std::shared_ptr<SocketControl> &opened);
@@ -152,6 +150,9 @@ public:
 private:
   bool reach();
 
+  // Guards reaching the service, held for the call that does. Once reached, the client below is
+  // used without it.
+  std::mutex lock_;
   bool reached_ = false;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Network::Client> client_;

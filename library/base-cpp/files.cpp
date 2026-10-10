@@ -14,6 +14,7 @@
 #include <abi-bits/fcntl.h>
 #include <abi-bits/seek-whence.h>
 #include <algorithm>
+#include <atomic>
 #include <base/event.h>
 #include <base/files.h>
 #include <base/handle.h>
@@ -89,6 +90,12 @@ struct FileDescription {
   // descriptor sends no message.
   bool dirty = false;
 
+  // Guards what reads, writes, seeks and length changes use and change: the position, the length,
+  // the mapping, `dirty` and `modified`. Held for a copy through the mapping, so a fault there
+  // waits only for this description, and across the call that allocates or sets the length.
+  // Duplicates share it as they share the position.
+  std::mutex lock;
+
   // The file's offset within the pageset, not always zero: the boot archive is one pageset holding
   // every file, each a window onto it.
   uint64_t window = 0;
@@ -119,7 +126,10 @@ struct FileDescription {
 // Directory.remove frees the blocks, so that does not work here.
 struct MemoryDescription {
   std::vector<uint8_t> bytes;
+
+  // Guarded by `lock`. The bytes never change.
   uint64_t position = 0;
+  std::mutex lock;
 };
 
 // A device: a name in /dev that opened as a Stream rather than a File. Reads and writes are
@@ -137,9 +147,8 @@ struct DeviceDescription {
   uint64_t inode = 0;
 };
 
-// Process-local pipe buffer with its own lock and wait state. Descriptor lookup
-// releases the table lock before waiting, so a blocked pipe leaves other descriptors
-// usable. Stream servers expose pipe ends to child processes.
+// Process-local pipe buffer with its own lock and wait state, so a blocked pipe leaves other
+// descriptors usable. Stream servers expose pipe ends to child processes.
 //
 // Each end reports its readiness on an event pair (see <base/readiness.h>): `watched` is what
 // poll() waits on, and `owned` sets it. The bits change under `lock` with the state they describe,
@@ -288,9 +297,9 @@ struct PipeDescription {
   }
 };
 
-// Add and remove a descriptor on one end. Called with the table lock held, taking the pipe lock
-// inside it, the only order these locks are ever taken in; reads and writes take only the pipe
-// lock, after releasing the table lock.
+// Add and remove a descriptor on one end, taking the pipe lock. Closing and dup2() call these with
+// the table lock held, the only order the two are ever taken in; reads and writes take only the
+// pipe lock.
 inline void attachPipe(const std::shared_ptr<PipeDescription> &pipe, bool writer) {
   if (!pipe) {
     return;
@@ -332,11 +341,15 @@ struct DirectoryEntry {
 
 struct DirectoryDescription {
   std::vector<DirectoryEntry> entries;
-  size_t position = 0;
   uint64_t device = 0;
-  uint64_t modified = 0;
   uint64_t inode = 0;
   bool readOnly = false;
+
+  // Guarded by `lock`: readdir() and seeking move the position, and setting the time changes
+  // `modified`. The entries are listed once, at open.
+  size_t position = 0;
+  uint64_t modified = 0;
+  std::mutex lock;
 };
 
 // A kernel handle behind a descriptor: the DesktopOS form of what Linux gives as a dma-buf or other
@@ -356,12 +369,17 @@ struct HandleDescription {
   uint64_t inode;
 };
 
-struct Descriptor {
-  bool open = false;
+// An open file description: what open() made, which every duplicate of it shares, as POSIX has
+// it. The table maps descriptor numbers to these.
+//
+// Its own fields are set before it is placed and never change, so a thread holding one needs no
+// lock to read them. What it points at synchronizes itself: a file, directory or memory description
+// has a lock of its own, a pipe has its lock, and devices and sockets are blocking clients any
+// thread may call through.
+struct OpenFile {
   int stream = -1;
 
-  // The open flags, reported by fcntl(F_GETFL) and recording O_APPEND. Shared by duplicates, like
-  // the position.
+  // The open flags, reported by fcntl(F_GETFL) and recording O_APPEND.
   int flags = 0;
 
   std::shared_ptr<FileDescription> file;
@@ -369,15 +387,13 @@ struct Descriptor {
   std::shared_ptr<MemoryDescription> memory;
   std::shared_ptr<DeviceDescription> device;
 
-  // One end of a pipe. Both ends share the object, so which end this is is recorded here and copied
-  // by duplicates.
+  // One end of a pipe. Both ends share the object, so which end this is is recorded here.
   std::shared_ptr<PipeDescription> pipe;
   bool writer = false;
 
   std::shared_ptr<HandleDescription> handle;
 
-  // A socket. Its control side is only used under the table lock; its data side is shared with
-  // threads sending and receiving outside it. See sockets.h.
+  // A socket: a control side making calls and a data side sending and receiving. See sockets.h.
   std::shared_ptr<SocketControl> socket;
 
   // The canonical path this was opened as, which enables openat() and fstatat().
@@ -388,18 +404,11 @@ struct Descriptor {
   // slow, keeping the directory channel open is the fix; it changes what a descriptor stores, not
   // what openat() means.
   std::string path;
-};
 
-// What a read of a stream waits on once the table lock is released. The service holds the call
-// until input arrives, which may be never, so other threads' descriptor operations must not wait
-// for it.
-struct StreamSource {
-  rpc::Stream::Client *client = nullptr;
-  const base::rpc::Client *transport = nullptr;
-
-  // Whatever owns the stream, held for as long as the read is outstanding, since another thread can
-  // close a device's descriptor meanwhile. A standard stream is never destroyed and holds nothing.
-  std::shared_ptr<void> keep;
+  // How many descriptor numbers name this, counted under the table lock. The last one closed writes
+  // a file back. A thread still using it after that keeps it alive, but the write back has
+  // happened.
+  int slots = 0;
 };
 
 // Everything the process holds for its descriptors.
@@ -408,6 +417,18 @@ struct StreamSource {
 // channelCall on whichever thread needs it, and nothing here runs or shares an executor with the
 // program. System dependencies are synchronous calls from inside the C library, which is what a
 // blocking call is.
+//
+// Every method may be called from any thread, and takes what it needs:
+// - The table lock covers only the numbers: finding what one names, placing, duplicating and
+//   closing. Nothing waits, faults on a mapping or sends a message while holding it, so one thread
+//   blocked on a stream, a pipe, a page or a slow service holds up no other thread's descriptors.
+// - Each open file description synchronizes itself; see OpenFile.
+// - The connection lock covers reaching the namespace, the terminal and the standard streams, the
+//   first time each is needed, and what is asked about each once. Those connections are never
+//   destroyed, so once reached a client is used without it.
+// - The working directory has a lock of its own.
+// None of them is taken while holding another, except a pipe's lock inside the table lock, when a
+// descriptor on it is placed or closed.
 class Files {
 public:
   Files();
@@ -418,13 +439,10 @@ public:
   int wrapHandle(Handle handle, HandleRights rights, int *descriptor);
   int readHandle(int descriptor, Handle *duplicate, HandleRights *rights);
 
-  // The pipe behind a descriptor, or null. Returned so waiting can happen after releasing the table
-  // lock; see PipeDescription.
-  std::shared_ptr<PipeDescription> pipeFor(int descriptor, bool *writer);
   int openAt(int directory, const char *path, int flags, int *descriptor);
-  // A stream read is found rather than made: `stream.client` is set and the caller reads it after
-  // releasing the table lock. See readFile.
-  int read(int descriptor, void *buffer, size_t count, long *transferred, StreamSource &stream);
+  // A read that a terminal event ended returns EINTR with `signal` set to the signal it is owed as,
+  // for the caller to deliver. See readFile.
+  int read(int descriptor, void *buffer, size_t count, long *transferred, int *signal);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
@@ -461,8 +479,7 @@ public:
   int placeSocket(std::shared_ptr<SocketControl> socket, int flags, int *descriptor);
 
   // The socket behind a descriptor: EBADF if closed, ENOTSOCK if not a socket.
-  int socketFor(int descriptor, SocketControl **socket);
-  std::shared_ptr<SocketData> socketDataFor(int descriptor);
+  int socketFor(int descriptor, std::shared_ptr<SocketControl> &socket);
   int setStatusFlags(int descriptor, int flags);
 
   // A second channel to the root open() walks from. See desktop::vfs::openRoot.
@@ -512,16 +529,22 @@ private:
   // checked first, since a program reading its terminal is normally given it there.
   int terminalStream();
 
-  Descriptor *find(int descriptor) {
+  // What a descriptor names, or null. Found under the table lock and used after it, so a descriptor
+  // closed meanwhile only loses its number: what it named lives as long as this reference.
+  std::shared_ptr<OpenFile> find(int descriptor) {
+    std::lock_guard held(tableLock_);
     auto index = static_cast<size_t>(descriptor);
-    if ((descriptor < 0) || (index >= descriptors_.size()) || !descriptors_[index].open) {
+    if ((descriptor < 0) || (index >= descriptors_.size())) {
       return nullptr;
     }
 
-    return &descriptors_[index];
+    return descriptors_[index];
   }
 
-  int place(Descriptor opened, int minimum, int *descriptor);
+  int place(std::shared_ptr<OpenFile> opened, int minimum, int *descriptor);
+
+  // A description whose last descriptor was closed: writes a file back. Returns an errno.
+  int release(const std::shared_ptr<OpenFile> &closed);
 
   // Walks to a path and maps what it names. Returns an errno.
   int locate(const char *path, FileDescription &into, bool &directory, bool followLast = true);
@@ -533,13 +556,14 @@ private:
   int create(const std::string &resolved, bool directory);
 
   // Sets a file's length, remapping if it grew past its pages. A mapping keeps its window, so
-  // reaching the new part means mapping again.
+  // reaching the new part means mapping again. Takes the file's lock.
   int setLength(FileDescription &file, uint64_t length);
 
-  // Records a file's new length, remapping it if it grew past its mapping.
+  // Records a file's new length, remapping it if it grew past its mapping. The file's lock must be
+  // held.
   int remap(FileDescription &file, uint64_t size);
 
-  // Writes back what was written through a file's pages.
+  // Writes back what was written through a file's pages. Takes the file's lock.
   int flush(FileDescription &file);
 
   // normalize(), relative to a directory descriptor instead of the working directory. Absolute
@@ -557,9 +581,19 @@ private:
     return (stream >= 0) ? streamFor(stream) : nullptr;
   }
 
+  // The numbers and what they name. Guards descriptors_ and every OpenFile's `slots`.
+  std::mutex tableLock_;
+
+  // Guards reaching each connection below and the standard streams' answers, from reached_ to
+  // streams_. Recursive, since resolving a standard stream may reach the terminal.
+  std::recursive_mutex connectLock_;
+
+  // Guards cwd_.
+  mutable std::mutex cwdLock_;
+
   bool reached_ = false;
 
-  // Opened on the first socket().
+  // Opened on the first socket(), and locked by itself.
   NetworkConnection network_;
 
   std::unique_ptr<base::rpc::Client> namespaceTransport_;
@@ -567,8 +601,8 @@ private:
   std::unique_ptr<rpc::Directory::Client> root_;
   uint64_t rootDevice_ = 0;
 
-  // Stored by pointer and never moved, since mappings handed out refer to the pageset held here.
-  std::vector<Descriptor> descriptors_;
+  // Null for a closed number.
+  std::vector<std::shared_ptr<OpenFile>> descriptors_;
   std::string cwd_ = "/";
 
   bool terminalReached_ = false;
@@ -613,13 +647,14 @@ Files::Files() {
   // streamFor().
   descriptors_.resize(kStandardStreams);
   for (int stream = 0; stream < kStandardStreams; ++stream) {
-    auto &entry = descriptors_[static_cast<size_t>(stream)];
-    entry.open = true;
-    entry.stream = stream;
+    auto entry = std::make_shared<OpenFile>();
+    entry->stream = stream;
+    entry->slots = 1;
 
     // Read and write for all three: a terminal is one object read and written through the same
     // channel, and duplicates must agree. See services/terminal.md for how zsh uses this.
-    entry.flags = O_RDWR;
+    entry->flags = O_RDWR;
+    descriptors_[static_cast<size_t>(stream)] = std::move(entry);
   }
 
   const auto *inherited = getenv("PWD");
@@ -643,27 +678,6 @@ Files &files() {
   return instance;
 }
 
-// Serializes the descriptor table at FileOperations entry points. Internal Files methods may call
-// each other without recursively taking this lock. Pipe, socket and stream waits happen without it
-// so another descriptor operation can make progress.
-std::mutex &tableLock() {
-  static std::mutex lock;
-  return lock;
-}
-
-// The table lock, held by an entry point for the whole operation. Only reads that may wait (a
-// stream, a pipe, a socket's data side) look up what they read under it and wait after releasing
-// it.
-class Entry {
-public:
-  Entry() : held_(tableLock()) {}
-  Entry(const Entry &) = delete;
-  Entry &operator=(const Entry &) = delete;
-
-private:
-  std::lock_guard<std::mutex> held_;
-};
-
 // A channel to the namespace's root and its device.
 SystemCallError rootOf(rpc::Vfs::Client &namespaces, base::Channel &found, uint64_t &device) {
   auto rooted = namespaces.rootRequest().send().wait();
@@ -677,6 +691,7 @@ SystemCallError rootOf(rpc::Vfs::Client &namespaces, base::Channel &found, uint6
 }
 
 bool Files::reach() {
+  std::lock_guard held(connectLock_);
   if (reached_) {
     return root_ != nullptr;
   }
@@ -743,9 +758,9 @@ int writeToStream(rpc::Stream::Client &stream, const void *buffer, size_t count,
 }
 
 // One stream read. Unlike a file read this sends a message, since a stream has no pages; the
-// service holds the request until input is available. Made without the table lock, since that may
-// be never. Returns an errno; a terminal event that ended the read is EINTR with `signal` set to
-// what it is owed as.
+// service holds the request until input is available, which may be never, so nothing is locked
+// while it waits. Returns an errno; a terminal event that ended the read is EINTR with `signal` set
+// to what it is owed as.
 int readFromStream(rpc::Stream::Client &stream, const base::rpc::Client &transport, void *buffer,
                    size_t count, long &read, int &signal) {
   auto request = stream.readRequest();
@@ -1242,9 +1257,12 @@ int Files::normalize(const char *path, std::string &normalized) const {
   };
 
   std::string supplied(path);
+  std::string cwd;
   if (!supplied.starts_with('/')) {
-    append(cwd_);
+    std::lock_guard held(cwdLock_);
+    cwd = cwd_;
   }
+  append(cwd);
   append(supplied);
 
   normalized = "/";
@@ -1290,7 +1308,7 @@ int Files::list(const char *path, DirectoryDescription &directory) {
 
 // Places a descriptor in the lowest free slot at or above `minimum`, as open() requires, which
 // makes a shell's close-then-open redirection land where intended.
-int Files::place(Descriptor opened, int minimum, int *descriptor) {
+int Files::place(std::shared_ptr<OpenFile> opened, int minimum, int *descriptor) {
   if (minimum < 0) {
     minimum = 0;
   }
@@ -1298,25 +1316,31 @@ int Files::place(Descriptor opened, int minimum, int *descriptor) {
     return EMFILE;
   }
 
+  std::lock_guard held(tableLock_);
   auto first = static_cast<size_t>(minimum);
   if (descriptors_.size() < first) {
     descriptors_.resize(first);
   }
-  for (size_t index = first; index < descriptors_.size(); ++index) {
-    if (!descriptors_[index].open) {
-      descriptors_[index] = std::move(opened);
-      *descriptor = static_cast<int>(index);
-      return 0;
-    }
-  }
 
-  if (descriptors_.size() >= static_cast<size_t>(kDescriptorLimit)) {
+  auto index = first;
+  while ((index < descriptors_.size()) && descriptors_[index]) {
+    ++index;
+  }
+  if (index >= static_cast<size_t>(kDescriptorLimit)) {
     return EMFILE;
   }
+  if (index == descriptors_.size()) {
+    descriptors_.emplace_back();
+  }
 
-  descriptors_.push_back(std::move(opened));
-  *descriptor = static_cast<int>(descriptors_.size()) - 1;
+  ++opened->slots;
+  descriptors_[index] = std::move(opened);
+  *descriptor = static_cast<int>(index);
   return 0;
+}
+
+int Files::release(const std::shared_ptr<OpenFile> &closed) {
+  return closed->file ? flush(*closed->file) : 0;
 }
 
 // open() is openat() relative to the working directory.
@@ -1350,11 +1374,10 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
       return ENXIO;
     }
 
-    Descriptor opened;
-    opened.open = true;
-    opened.flags = flags;
-    opened.stream = stream;
-    opened.path = std::move(resolved);
+    auto opened = std::make_shared<OpenFile>();
+    opened->flags = flags;
+    opened->stream = stream;
+    opened->path = std::move(resolved);
     return place(std::move(opened), 0, descriptor);
   }
 
@@ -1403,10 +1426,9 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     return ENOTDIR;
   }
 
-  Descriptor opened;
-  opened.open = true;
-  opened.flags = flags;
-  opened.path = std::move(resolved);
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = flags;
+  opened->path = std::move(resolved);
 
   // A device. O_TRUNC and O_APPEND mean nothing to it, as POSIX has it for a character device.
   if (file->stream.valid()) {
@@ -1417,37 +1439,36 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
     device->device = file->device;
     device->modified = file->modified;
     device->inode = file->inode;
-    opened.device = std::move(device);
+    opened->device = std::move(device);
     return place(std::move(opened), 0, descriptor);
   }
 
-  opened.file = std::move(file);
-
   // Truncate before anything is written, as O_TRUNC specifies. Done after mapping, since the file
-  // was opened for writing, which permits setting the length.
-  if (writable && (flags & O_TRUNC) && opened.file->size) {
-    if (auto error = setLength(*opened.file, 0)) {
+  // was opened for writing, which permits setting the length. Nothing else has the description
+  // yet, so its fields need no lock until it is placed.
+  if (writable && (flags & O_TRUNC) && file->size) {
+    if (auto error = setLength(*file, 0)) {
       return error;
     }
   }
 
   if (flags & O_APPEND) {
-    opened.file->position = opened.file->size;
+    file->position = file->size;
   }
 
+  opened->file = std::move(file);
   return place(std::move(opened), 0, descriptor);
 }
 
 // A descriptor over caller-supplied bytes. Read-only, unnamed, and not a file: nothing on a volume
 // corresponds to it, so it needs no messages or cleanup.
 int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
-  Descriptor opened;
-  opened.open = true;
-  opened.flags = O_RDONLY;
-  opened.memory = std::make_shared<MemoryDescription>();
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDONLY;
+  opened->memory = std::make_shared<MemoryDescription>();
   if (length) {
     const auto *from = static_cast<const uint8_t *>(bytes);
-    opened.memory->bytes.assign(from, from + length);
+    opened->memory->bytes.assign(from, from + length);
   }
 
   return place(std::move(opened), 0, descriptor);
@@ -1459,22 +1480,20 @@ int Files::openMemory(const void *bytes, size_t length, int *descriptor) {
 int Files::makePipe(int descriptors[2]) {
   auto shared = std::make_shared<PipeDescription>();
 
-  Descriptor reader;
-  reader.open = true;
-  reader.flags = O_RDONLY;
-  reader.pipe = shared;
-  reader.writer = false;
+  auto reader = std::make_shared<OpenFile>();
+  reader->flags = O_RDONLY;
+  reader->pipe = shared;
+  reader->writer = false;
 
   int read = -1;
   if (auto error = place(std::move(reader), 0, &read)) {
     return error;
   }
 
-  Descriptor writer;
-  writer.open = true;
-  writer.flags = O_WRONLY;
-  writer.pipe = shared;
-  writer.writer = true;
+  auto writer = std::make_shared<OpenFile>();
+  writer->flags = O_WRONLY;
+  writer->pipe = shared;
+  writer->writer = true;
 
   int written = -1;
   if (auto error = place(std::move(writer), 0, &written)) {
@@ -1499,21 +1518,17 @@ int Files::makePipe(int descriptors[2]) {
 // A descriptor holding a kernel handle, which it now owns. Neither readable nor writable: what the
 // handle refers to is used through its own interface, reached by readHandle().
 int Files::wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
-  static uint64_t lastInode = 0;
-  Descriptor opened;
-  opened.open = true;
-  opened.flags = O_RDWR;
-  opened.handle = std::make_shared<HandleDescription>(handle, rights, ++lastInode);
-  if (auto error = place(std::move(opened), 0, descriptor)) {
-    return error;
-  }
-  return 0;
+  static std::atomic<uint64_t> lastInode{0};
+  auto opened = std::make_shared<OpenFile>();
+  opened->flags = O_RDWR;
+  opened->handle = std::make_shared<HandleDescription>(handle, rights, ++lastInode);
+  return place(std::move(opened), 0, descriptor);
 }
 
 // A new handle to what a descriptor holds, with the rights it was given. EBADF for a descriptor
 // that holds none, and the kernel's refusal if the handle cannot be duplicated.
 int Files::readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   if (!entry || !entry->handle) {
     return EBADF;
   }
@@ -1525,16 +1540,6 @@ int Files::readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
   return 0;
 }
 
-std::shared_ptr<PipeDescription> Files::pipeFor(int descriptor, bool *writer) {
-  auto *entry = find(descriptor);
-  if (!entry || !entry->pipe) {
-    return nullptr;
-  }
-
-  *writer = entry->writer;
-  return entry->pipe;
-}
-
 int Files::resolveAt(int directory, const char *path, std::string &normalized) {
   if (!path || !*path) {
     return ENOENT;
@@ -1544,7 +1549,7 @@ int Files::resolveAt(int directory, const char *path, std::string &normalized) {
     return normalize(path, normalized);
   }
 
-  auto *entry = find(directory);
+  auto entry = find(directory);
   if (!entry) {
     return EBADF;
   }
@@ -1565,38 +1570,75 @@ int Files::resolveAt(int directory, const char *path, std::string &normalized) {
 // this concerns the entry rather than the number: after `> file` descriptor 1 is a file, and after
 // `exec 3>&1` descriptor 3 is not.
 int Files::streamOf(int descriptor) {
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   return entry ? entry->stream : -1;
 }
 
-int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
-                StreamSource &pending) {
-  auto stream = streamOf(descriptor);
-  if (stream >= 0) {
+int Files::read(int descriptor, void *buffer, size_t count, long *transferred, int *signal) {
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+
+  if (entry->socket) {
+    iovec vector{buffer, count};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    ssize_t received = 0;
+    auto error = entry->socket->data()->receive(message, 0, &received);
+    *transferred = received;
+    return error;
+  }
+
+  if (entry->pipe) {
+    // Reading the write end, as happens when the wrong descriptor is passed.
+    if (entry->writer) {
+      return EBADF;
+    }
+    if (!count) {
+      *transferred = 0;
+      return 0;
+    }
+    return entry->pipe->read(buffer, count, transferred);
+  }
+
+  // A stream's service holds the read until input arrives, which may be never; nothing is locked
+  // while it does.
+  rpc::Stream::Client *client = nullptr;
+  const base::rpc::Client *transport = nullptr;
+  if (entry->stream >= 0) {
     // Any of the three, in either direction: a terminal is one object read and written through the
     // same channel (zsh takes its tty from a duplicate of descriptor 0 and draws on it), so
     // direction is the caller's choice. A failed read reports the failure; a stream that has gone
     // reads as end of input.
+    client = streamFor(entry->stream);
+    transport = transportFor(entry->stream);
+    if (!client || !transport) {
+      return EIO;
+    }
+  } else if (entry->device) {
+    // Read like a standard stream, although no device here makes a reader wait. `entry` keeps the
+    // device for as long as the read takes, whoever closes the descriptor meanwhile.
+    if ((entry->flags & O_ACCMODE) == O_WRONLY) {
+      return EBADF;
+    }
+    client = entry->device->client.get();
+    transport = entry->device->transport.get();
+  }
+
+  if (client) {
     if (!count) {
       *transferred = 0;
       return 0;
     }
 
-    auto *client = streamFor(stream);
-    auto *transport = transportFor(stream);
-    if (!client || !transport) {
-      return EIO;
+    long read = 0;
+    auto error = readFromStream(*client, *transport, buffer, count, read, *signal);
+    if (!error) {
+      *transferred = read;
     }
-
-    // Only found: the caller reads it after releasing the table lock.
-    pending.client = client;
-    pending.transport = transport;
-    return 0;
-  }
-
-  auto *entry = find(descriptor);
-  if (!entry) {
-    return EBADF;
+    return error;
   }
 
   // Directories are read through readEntries(), not read(); POSIX says reading one gives EISDIR.
@@ -1604,25 +1646,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
     return EISDIR;
   }
 
-  // Read without the table lock like a standard stream, although no device here makes a reader
-  // wait.
-  if (entry->device) {
-    if ((entry->flags & O_ACCMODE) == O_WRONLY) {
-      return EBADF;
-    }
-    if (!count) {
-      *transferred = 0;
-      return 0;
-    }
-
-    pending.client = entry->device->client.get();
-    pending.transport = entry->device->transport.get();
-    pending.keep = entry->device;
-    return 0;
-  }
-
   if (entry->memory) {
     auto &memory = *entry->memory;
+    std::lock_guard held(memory.lock);
     auto left = (memory.position < memory.bytes.size()) ? memory.bytes.size() - memory.position : 0;
     auto moved = (count < left) ? count : left;
     if (moved) {
@@ -1640,7 +1666,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
   auto &file = *entry->file;
 
   // Reading a file is just this: the pages are mapped, and touching one not yet present faults to
-  // the file system.
+  // the file system, holding up only this description.
+  std::lock_guard held(file.lock);
   auto left = (file.position < file.size) ? file.size - file.position : 0;
   auto moved = (count < left) ? count : static_cast<size_t>(left);
   if (moved) {
@@ -1653,16 +1680,34 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
 }
 
 int Files::write(int descriptor, const void *buffer, size_t count, long *transferred) {
-  auto stream = streamOf(descriptor);
+  auto entry = find(descriptor);
+  if (!entry) {
+    return EBADF;
+  }
+
+  if (entry->socket) {
+    iovec vector{const_cast<void *>(buffer), count};
+    msghdr message{};
+    message.msg_iov = &vector;
+    message.msg_iovlen = 1;
+    ssize_t sent = 0;
+    auto error = entry->socket->data()->send(message, 0, &sent);
+    *transferred = sent;
+    return error;
+  }
+
+  if (entry->pipe) {
+    if (!entry->writer) {
+      return EBADF;
+    }
+    return entry->pipe->write(buffer, count, transferred);
+  }
+
+  auto stream = entry->stream;
 
   // A file: a memcpy into its pages, like reading in reverse, once the file system has allocated
   // space for them.
   if (stream < 0) {
-    auto *entry = find(descriptor);
-    if (!entry) {
-      return EBADF;
-    }
-
     if (entry->directory) {
       return EBADF;
     }
@@ -1683,6 +1728,8 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
       *transferred = 0;
       return 0;
     }
+
+    std::lock_guard held(file.lock);
 
     // O_APPEND writes at the current end of the file rather than at this descriptor's position.
     if (entry->flags & O_APPEND) {
@@ -1788,6 +1835,7 @@ rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
     return nullptr;
   }
 
+  std::lock_guard held(connectLock_);
   auto &stream = streams_[descriptor];
   if (stream.reached) {
     return stream.client;
@@ -1824,6 +1872,7 @@ rpc::Stream::Client *Files::streamFor(int descriptor) {
     return nullptr;
   }
 
+  std::lock_guard held(connectLock_);
   auto &stream = streams_[descriptor];
   if (stream.reached) {
     return stream.client;
@@ -1843,11 +1892,13 @@ base::rpc::Client *Files::transportFor(int stream) {
     return nullptr;
   }
 
+  std::lock_guard held(connectLock_);
   auto &entry = streams_[stream];
   return entry.transport ? entry.transport.get() : terminalTransport_.get();
 }
 
 bool Files::reachTerminal() {
+  std::lock_guard held(connectLock_);
   if (terminalReached_) {
     return terminal_ != nullptr;
   }
@@ -1877,8 +1928,8 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
     return ESPIPE;
   }
 
-  auto *entry = find(descriptor);
-  if (entry && (entry->pipe || entry->handle || entry->device)) {
+  auto entry = find(descriptor);
+  if (entry && (entry->pipe || entry->handle || entry->device || entry->socket)) {
     return ESPIPE;
   }
   if (!entry) {
@@ -1886,6 +1937,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
   }
 
   if (entry->directory) {
+    std::lock_guard held(entry->directory->lock);
     int64_t from = 0;
     if (whence == SEEK_CUR) {
       from = static_cast<int64_t>(entry->directory->position);
@@ -1905,6 +1957,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
 
   if (entry->memory) {
     auto &memory = *entry->memory;
+    std::lock_guard held(memory.lock);
     int64_t from = 0;
     if (whence == SEEK_CUR) {
       from = static_cast<int64_t>(memory.position);
@@ -1926,6 +1979,7 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
     return EBADF;
   }
   auto &file = *entry->file;
+  std::lock_guard held(file.lock);
 
   int64_t from = 0;
   switch (whence) {
@@ -1955,29 +2009,31 @@ int Files::seek(int descriptor, int64_t offset, int whence, int64_t *position) {
 }
 
 int Files::close(int descriptor) {
-  auto *file = find(descriptor);
-  if (!file) {
-    return EBADF;
+  std::shared_ptr<OpenFile> closed;
+  {
+    std::lock_guard held(tableLock_);
+    auto index = static_cast<size_t>(descriptor);
+    if ((descriptor < 0) || (index >= descriptors_.size()) || !descriptors_[index]) {
+      return EBADF;
+    }
+
+    closed = std::move(descriptors_[index]);
+    detachPipe(closed->pipe, closed->writer);
+    if (--closed->slots) {
+      return 0;
+    }
   }
 
-  int error = 0;
-  // Write back before closing the last descriptor on the file. Duplicates share the description, so
-  // a close that leaves one leaves the write back to it.
-  if (file->file && (file->file.use_count() == 1)) {
-    error = flush(*file->file);
-  }
-
-  detachPipe(file->pipe, file->writer);
-
-  *file = Descriptor{};
-  return error;
+  // The last descriptor on the description, so a written file is written back. Duplicates share it,
+  // so a close that leaves one leaves the write back to that one.
+  return release(closed);
 }
 
 int Files::measure(int descriptor, const char *path, bool follow, base::FileInformation *into) {
   *into = {};
 
   if (descriptor >= 0) {
-    auto *entry = find(descriptor);
+    auto entry = find(descriptor);
     if (!entry) {
       return EBADF;
     }
@@ -2027,18 +2083,22 @@ int Files::measure(int descriptor, const char *path, bool follow, base::FileInfo
     }
 
     if (entry->directory) {
+      auto &directory = *entry->directory;
+      std::lock_guard held(directory.lock);
       into->kind = base::FileKind::kDirectory;
-      into->device = entry->directory->device;
-      into->modified = entry->directory->modified;
-      into->readOnly = entry->directory->readOnly;
-      into->inode = entry->directory->inode;
+      into->device = directory.device;
+      into->modified = directory.modified;
+      into->readOnly = directory.readOnly;
+      into->inode = directory.inode;
     } else if (entry->file) {
-      into->size = entry->file->size;
+      auto &file = *entry->file;
+      std::lock_guard held(file.lock);
+      into->size = file.size;
       into->kind = base::FileKind::kRegular;
-      into->device = entry->file->device;
-      into->modified = entry->file->modified;
-      into->readOnly = entry->file->readOnly;
-      into->inode = entry->file->inode;
+      into->device = file.device;
+      into->modified = file.modified;
+      into->readOnly = file.readOnly;
+      into->inode = file.inode;
     } else {
       return EBADF;
     }
@@ -2082,7 +2142,7 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
     return ENODEV;
   }
 
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   if (entry && entry->device) {
     return ENODEV;
   }
@@ -2090,6 +2150,7 @@ int Files::pages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_
     return EBADF;
   }
   auto &file = *entry->file;
+  std::lock_guard held(file.lock);
 
   try {
     // A duplicate, because a mapping outlives the descriptor, and closing one must not release the
@@ -2224,6 +2285,7 @@ int Files::setLength(FileDescription &file, uint64_t length) {
     return EBADF;
   }
 
+  std::lock_guard held(file.lock);
   uint64_t size = 0;
   if (auto error = changeFile(file.transport.get(), false, length, size)) {
     return error;
@@ -2263,7 +2325,12 @@ int Files::remap(FileDescription &file, uint64_t size) {
 }
 
 int Files::flush(FileDescription &file) {
-  if (!file.writable || !file.dirty) {
+  if (!file.writable) {
+    return 0;
+  }
+
+  std::lock_guard held(file.lock);
+  if (!file.dirty) {
     return 0;
   }
 
@@ -2282,7 +2349,7 @@ int Files::resize(int descriptor, const char *path, uint64_t length) {
       return EINVAL;
     }
 
-    auto *entry = find(descriptor);
+    auto entry = find(descriptor);
     if (entry && entry->device) {
       return EINVAL;
     }
@@ -2310,7 +2377,7 @@ int Files::sync(int descriptor) {
     return 0;
   }
 
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   if (!entry) {
     return EBADF;
   }
@@ -2329,7 +2396,7 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
     if (streamOf(directory) >= 0) {
       return EINVAL;
     }
-    auto *entry = find(directory);
+    auto entry = find(directory);
     if (!entry) {
       return EBADF;
     }
@@ -2359,14 +2426,24 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
     FileDescription refreshed;
     auto isDirectory = false;
     if (!locate(resolved.c_str(), refreshed, isDirectory, follow)) {
-      for (auto &entry : descriptors_) {
-        if (!entry.open || (entry.path != resolved)) {
-          continue;
+      // Found under the table lock and updated after it, each under its own lock.
+      std::vector<std::shared_ptr<OpenFile>> named;
+      {
+        std::lock_guard held(tableLock_);
+        for (const auto &entry : descriptors_) {
+          if (entry && (entry->path == resolved)) {
+            named.push_back(entry);
+          }
         }
-        if (entry.file) {
-          entry.file->modified = refreshed.modified;
-        } else if (entry.directory) {
-          entry.directory->modified = refreshed.modified;
+      }
+
+      for (const auto &entry : named) {
+        if (entry->file) {
+          std::lock_guard held(entry->file->lock);
+          entry->file->modified = refreshed.modified;
+        } else if (entry->directory) {
+          std::lock_guard held(entry->directory->lock);
+          entry->directory->modified = refreshed.modified;
         }
       }
     }
@@ -2380,10 +2457,9 @@ int Files::openDirectory(const char *path, int *descriptor) {
     return error;
   }
 
-  Descriptor opened;
-  opened.open = true;
-  opened.directory = std::move(directory);
-  normalize(path, opened.path);
+  auto opened = std::make_shared<OpenFile>();
+  opened->directory = std::move(directory);
+  normalize(path, opened->path);
   return place(std::move(opened), 0, descriptor);
 }
 
@@ -2419,12 +2495,13 @@ int Files::readLink(int directory, const char *path, void *buffer, size_t capaci
 }
 
 int Files::readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   if (!entry || !entry->directory) {
     return EBADF;
   }
 
   auto &directory = *entry->directory;
+  std::lock_guard held(directory.lock);
   auto *bytes = static_cast<uint8_t *>(buffer);
   size_t written = 0;
   while (directory.position < directory.entries.size()) {
@@ -2483,6 +2560,7 @@ int Files::access(const char *path, int mode) {
 }
 
 int Files::getCwd(char *buffer, size_t size) {
+  std::lock_guard held(cwdLock_);
   if (!buffer || (size <= cwd_.size())) {
     return ERANGE;
   }
@@ -2505,25 +2583,27 @@ int Files::chdir(const char *path) {
     return ENOTDIR;
   }
 
+  std::lock_guard held(cwdLock_);
   cwd_ = std::move(normalized);
   return 0;
 }
 
-// Copies the whole entry, so a duplicate shares the position and flags as well as the file: one
-// description under two numbers, as in POSIX.
+// Another number for the same description, so a duplicate shares the position and flags as well as
+// the file, as in POSIX.
 int Files::duplicate(int descriptor, int minimum, int *copy) {
-  auto *source = find(descriptor);
+  auto source = find(descriptor);
   if (!source) {
     return EBADF;
   }
 
+  // Counted before the number exists, so a close of it racing this detaches only what was attached.
   auto pipe = source->pipe;
   auto writer = source->writer;
-  if (auto error = place(Descriptor(*source), minimum, copy)) {
+  attachPipe(pipe, writer);
+  if (auto error = place(std::move(source), minimum, copy)) {
+    detachPipe(pipe, writer);
     return error;
   }
-
-  attachPipe(pipe, writer);
   return 0;
 }
 
@@ -2533,33 +2613,44 @@ int Files::duplicateTo(int descriptor, int copy) {
   if ((copy < 0) || (copy >= kDescriptorLimit)) {
     return EBADF;
   }
-  auto *source = find(descriptor);
-  if (!source) {
-    return EBADF;
-  }
-  if (descriptor == copy) {
-    return 0;
+
+  std::shared_ptr<OpenFile> replaced;
+  {
+    std::lock_guard held(tableLock_);
+    auto from = static_cast<size_t>(descriptor);
+    if ((descriptor < 0) || (from >= descriptors_.size()) || !descriptors_[from]) {
+      return EBADF;
+    }
+    if (descriptor == copy) {
+      return 0;
+    }
+
+    auto index = static_cast<size_t>(copy);
+    if (descriptors_.size() <= index) {
+      descriptors_.resize(index + 1);
+    }
+
+    // Closing the existing entry exactly as close() does, but in the same critical section that
+    // fills the number, so no thread sees it closed between.
+    replaced = std::move(descriptors_[index]);
+    if (replaced) {
+      detachPipe(replaced->pipe, replaced->writer);
+      if (--replaced->slots) {
+        replaced.reset();
+      }
+    }
+
+    auto &source = descriptors_[from];
+    attachPipe(source->pipe, source->writer);
+    ++source->slots;
+    descriptors_[index] = source;
   }
 
-  Descriptor duplicated(*source);
-
-  auto index = static_cast<size_t>(copy);
-  if (descriptors_.size() <= index) {
-    descriptors_.resize(index + 1);
+  // The last descriptor on a written file writes it back, and dropping the entry without that would
+  // silently lose data. dup2() has nowhere to report a failure for the number it closed.
+  if (replaced) {
+    (void)release(replaced);
   }
-
-  // Close the existing entry first, exactly as close() does: the last descriptor on a written file
-  // writes it back, and dropping the entry without that would silently lose data.
-  auto &replaced = descriptors_[index];
-  if (replaced.open && replaced.file && (replaced.file.use_count() == 1)) {
-    (void)flush(*replaced.file);
-  }
-  if (replaced.open) {
-    detachPipe(replaced.pipe, replaced.writer);
-  }
-
-  attachPipe(duplicated.pipe, duplicated.writer);
-  replaced = std::move(duplicated);
   return 0;
 }
 
@@ -2582,7 +2673,7 @@ int Files::statusFlags(int descriptor, int *flags) {
     *flags = O_RDWR;
     return 0;
   }
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   if (!entry) {
     return EBADF;
   }
@@ -2605,7 +2696,7 @@ int Files::setStatusFlags(int descriptor, int flags) {
   if (streamOf(descriptor) >= 0) {
     return 0;
   }
-  auto *entry = find(descriptor);
+  auto entry = find(descriptor);
   if (!entry) {
     return EBADF;
   }
@@ -2629,45 +2720,32 @@ int Files::makeSocket(int family, int type, int protocol, int *descriptor) {
     return error;
   }
 
-  Descriptor entry;
-  entry.open = true;
-  entry.flags = O_RDWR;
-  entry.socket = std::move(opened);
+  auto entry = std::make_shared<OpenFile>();
+  entry->flags = O_RDWR;
+  entry->socket = std::move(opened);
   return place(std::move(entry), 0, descriptor);
 }
 
 int Files::placeSocket(std::shared_ptr<SocketControl> socket, int flags, int *descriptor) {
   socket->data()->nonblocking = (flags & SOCK_NONBLOCK) != 0;
 
-  Descriptor entry;
-  entry.open = true;
-  entry.flags = O_RDWR;
-  entry.socket = std::move(socket);
+  auto entry = std::make_shared<OpenFile>();
+  entry->flags = O_RDWR;
+  entry->socket = std::move(socket);
   return place(std::move(entry), 0, descriptor);
 }
 
-int Files::socketFor(int descriptor, SocketControl **socket) {
-  *socket = nullptr;
-  if (streamOf(descriptor) >= 0) {
-    return ENOTSOCK;
-  }
-  auto *entry = find(descriptor);
+int Files::socketFor(int descriptor, std::shared_ptr<SocketControl> &socket) {
+  socket.reset();
+  auto entry = find(descriptor);
   if (!entry) {
     return EBADF;
   }
   if (!entry->socket) {
     return ENOTSOCK;
   }
-  *socket = entry->socket.get();
+  socket = entry->socket;
   return 0;
-}
-
-std::shared_ptr<SocketData> Files::socketDataFor(int descriptor) {
-  if (streamOf(descriptor) >= 0) {
-    return nullptr;
-  }
-  auto *entry = find(descriptor);
-  return (entry && entry->socket) ? entry->socket->data() : nullptr;
 }
 
 bool Files::isTerminal(int stream) {
@@ -2675,6 +2753,8 @@ bool Files::isTerminal(int stream) {
     return false;
   }
 
+  // Held across the question, asked once per stream.
+  std::lock_guard held(connectLock_);
   auto &cached = streams_[stream];
   if (cached.asked) {
     return cached.terminal;
@@ -2776,6 +2856,7 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
 
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
+    std::lock_guard held(connectLock_);
     auto &record = streams_[stream];
     if (!record.readinessAsked) {
       auto *client = streamFor(stream);
@@ -2792,7 +2873,7 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
 
     source = record.readiness;
   } else {
-    auto *entry = find(descriptor);
+    auto entry = find(descriptor);
     if (!entry) {
       return EBADF;
     }
@@ -2820,223 +2901,103 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
 }
 
 int resizeFile(int descriptor, const char *path, uint64_t length) {
-  Entry held;
   return files().resize(descriptor, path, length);
 }
 
 int removePath(int directory, const char *path, bool isDirectory) {
-  Entry held;
   return files().remove(directory, path, isDirectory);
 }
 
 int makeDirectoryAt(int directory, const char *path) {
-  Entry held;
   return files().makeDirectory(directory, path);
 }
 
 int renamePath(int fromDirectory, const char *from, int toDirectory, const char *to) {
-  Entry held;
   return files().rename(fromDirectory, from, toDirectory, to);
 }
 
-int syncFile(int descriptor) {
-  Entry held;
-  return files().sync(descriptor);
-}
+int syncFile(int descriptor) { return files().sync(descriptor); }
 
 int setFileTimes(int directory, const char *path, bool follow, bool updateModified,
                  uint64_t modified) {
-  Entry held;
   return files().setTimes(directory, path, follow, updateModified, modified);
 }
 
 int openFile(const char *path, int flags, int *descriptor) {
-  Entry held;
   return files().open(path, flags, descriptor);
 }
 
 int openMemoryFile(const void *bytes, size_t length, int *descriptor) {
-  Entry held;
   return files().openMemory(bytes, length, descriptor);
 }
 int openFileAt(int directory, const char *path, int flags, int *descriptor) {
-  Entry held;
   return files().openAt(directory, path, flags, descriptor);
 }
 
-// The pipe behind a descriptor, looked up under the table lock and returned after releasing it.
-//
-// This is what services/files.md means by waiting outside the lock: the functions below look up
-// what they read or write, release the lock, and only then wait. Blocking inside the lock would
-// stop every other descriptor in the process, including the writer that would wake the reader: a
-// deadlock.
-std::shared_ptr<PipeDescription> pipeOf(int descriptor, bool *writer) {
-  std::lock_guard held(tableLock());
-  return files().pipeFor(descriptor, writer);
-}
-
-// The data side of the socket behind a descriptor, looked up under the table lock and used after
-// releasing it, as for a pipe.
-std::shared_ptr<SocketData> socketDataOf(int descriptor) {
-  std::lock_guard held(tableLock());
-  return files().socketDataFor(descriptor);
-}
-
 int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
-  if (auto socket = socketDataOf(descriptor)) {
-    iovec vector{buffer, count};
-    msghdr message{};
-    message.msg_iov = &vector;
-    message.msg_iovlen = 1;
-    ssize_t received = 0;
-    auto error = socket->receive(message, 0, &received);
-    *transferred = received;
-    return error;
-  }
-
-  bool writer = false;
-  if (auto pipe = pipeOf(descriptor, &writer)) {
-    // Reading the write end, as happens when the wrong descriptor is passed.
-    if (writer) {
-      return EBADF;
-    }
-    if (!count) {
-      *transferred = 0;
-      return 0;
-    }
-    return pipe->read(buffer, count, transferred);
-  }
-
-  StreamSource stream;
-  {
-    Entry held;
-    if (auto error = files().read(descriptor, buffer, count, transferred, stream);
-        error || !stream.client) {
-      return error;
-    }
-  }
-
-  // A stream read waits without the table lock, since the service may hold it indefinitely.
-  long read = 0;
   int signal = 0;
-  auto error = readFromStream(*stream.client, *stream.transport, buffer, count, read, signal);
+  auto error = files().read(descriptor, buffer, count, transferred, &signal);
 
   // A terminal event is delivered here rather than where the read ended, since the handler is the
   // program's own code and may call back into this table: zsh's SIGWINCH handler asks for the
   // window size at once. This is synchronous read handling, not asynchronous signal delivery.
   if ((error == EINTR) && signal) {
     base::deliverSignal(signal);
-    return EINTR;
-  }
-
-  if (!error) {
-    *transferred = read;
   }
   return error;
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {
-  if (auto socket = socketDataOf(descriptor)) {
-    iovec vector{const_cast<void *>(buffer), count};
-    msghdr message{};
-    message.msg_iov = &vector;
-    message.msg_iovlen = 1;
-    ssize_t sent = 0;
-    auto error = socket->send(message, 0, &sent);
-    *transferred = sent;
-    return error;
-  }
-
-  bool writer = false;
-  if (auto pipe = pipeOf(descriptor, &writer)) {
-    if (!writer) {
-      return EBADF;
-    }
-    return pipe->write(buffer, count, transferred);
-  }
-
-  Entry held;
   return files().write(descriptor, buffer, count, transferred);
 }
 
 int wrapHandle(Handle handle, HandleRights rights, int *descriptor) {
-  Entry held;
   return files().wrapHandle(handle, rights, descriptor);
 }
 int readHandle(int descriptor, Handle *duplicate, HandleRights *rights) {
-  Entry held;
   return files().readHandle(descriptor, duplicate, rights);
 }
 
-int makePipe(int descriptors[2]) {
-  Entry held;
-  return files().makePipe(descriptors);
-}
+int makePipe(int descriptors[2]) { return files().makePipe(descriptors); }
 
 int seekFile(int descriptor, int64_t offset, int whence, int64_t *position) {
-  Entry held;
   return files().seek(descriptor, offset, whence, position);
 }
 
-int closeFile(int descriptor) {
-  Entry held;
-  return files().close(descriptor);
-}
+int closeFile(int descriptor) { return files().close(descriptor); }
 
 int measureFile(int descriptor, const char *path, bool follow, base::FileInformation *into) {
-  Entry held;
   return files().measure(descriptor, path, follow, into);
 }
 
 int measureFileAt(int directory, const char *path, bool follow, base::FileInformation *into) {
-  Entry held;
   return files().measureAt(directory, path, follow, into);
 }
 
 int readLink(int directory, const char *path, void *buffer, size_t capacity, size_t *used) {
-  Entry held;
   return files().readLink(directory, path, buffer, capacity, used);
 }
 
 int filePages(int descriptor, PagesetHandle *pages, uint64_t *offset, uint64_t *size) {
-  Entry held;
   return files().pages(descriptor, pages, offset, size);
 }
 
 int openDirectory(const char *path, int *descriptor) {
-  Entry held;
   return files().openDirectory(path, descriptor);
 }
 
 int readEntries(int descriptor, void *buffer, size_t capacity, size_t *used) {
-  Entry held;
   return files().readEntries(descriptor, buffer, capacity, used);
 }
 
-int accessPath(const char *path, int mode) {
-  Entry held;
-  return files().access(path, mode);
-}
-int getCwd(char *buffer, size_t size) {
-  Entry held;
-  return files().getCwd(buffer, size);
-}
-int changeDirectory(const char *path) {
-  Entry held;
-  return files().chdir(path);
-}
+int accessPath(const char *path, int mode) { return files().access(path, mode); }
+int getCwd(char *buffer, size_t size) { return files().getCwd(buffer, size); }
+int changeDirectory(const char *path) { return files().chdir(path); }
 int duplicateFile(int descriptor, int minimum, int *copy) {
-  Entry held;
   return files().duplicate(descriptor, minimum, copy);
 }
-int duplicateFileTo(int descriptor, int copy) {
-  Entry held;
-  return files().duplicateTo(descriptor, copy);
-}
-int fileStatusFlags(int descriptor, int *flags) {
-  Entry held;
-  return files().statusFlags(descriptor, flags);
-}
+int duplicateFileTo(int descriptor, int copy) { return files().duplicateTo(descriptor, copy); }
+int fileStatusFlags(int descriptor, int *flags) { return files().statusFlags(descriptor, flags); }
 // The mount containing a path: the longest mount point covering it.
 //
 // Compared by whole components, so "/Volumes/DataOther" is not under "/Volumes/Data". The root
@@ -3072,7 +3033,7 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
   if (descriptor >= 0) {
     // Descriptors remember their path, so fstatvfs can be answered without the file knowing its
     // volume.
-    const auto *entry = find(descriptor);
+    const auto entry = find(descriptor);
     if (!entry) {
       return EBADF;
     }
@@ -3114,60 +3075,47 @@ int Files::space(int descriptor, const char *path, base::FileSpace *into) {
 }
 
 int fileSpace(int descriptor, const char *path, base::FileSpace *into) {
-  Entry held;
   return files().space(descriptor, path, into);
 }
 
-int fileStreamIndex(int descriptor, int *stream) {
-  Entry held;
-  return files().streamIndex(descriptor, stream);
-}
+int fileStreamIndex(int descriptor, int *stream) { return files().streamIndex(descriptor, stream); }
 int terminalMode(int descriptor, base::TerminalSettings *mode) {
-  Entry held;
   return files().terminalMode(descriptor, mode);
 }
 int setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
-  Entry held;
   return files().setTerminalMode(descriptor, mode);
 }
 int terminalWindowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
-  Entry held;
   return files().windowSize(descriptor, columns, rows);
 }
 int fileReadinessEvent(int descriptor, EventHandle *event) {
-  Entry held;
   return files().readinessEvent(descriptor, event);
 }
 int claimTerminalForeground(int descriptor, ChannelHandle controller) {
-  Entry held;
   return files().claimTerminalForeground(descriptor, controller);
 }
 int releaseTerminalForeground(int descriptor) {
-  Entry held;
   return files().releaseTerminalForeground(descriptor);
 }
 
 int openSocket(int family, int type, int protocol, int *descriptor) {
-  Entry held;
   return files().makeSocket(family, type, protocol, descriptor);
 }
 
 int bindSocket(int descriptor, const sockaddr *address, socklen_t length) {
-  Entry held;
-  SocketControl *socket = nullptr;
-  if (auto error = files().socketFor(descriptor, &socket)) {
+  std::shared_ptr<SocketControl> socket;
+  if (auto error = files().socketFor(descriptor, socket)) {
     return error;
   }
   return socket->bind(address, length);
 }
 
-// The call under the lock, then the wait for the connection without it.
+// The call, then the wait for the connection on the data side.
 int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
   std::shared_ptr<SocketData> data;
   {
-    Entry held;
-    SocketControl *socket = nullptr;
-    if (auto error = files().socketFor(descriptor, &socket)) {
+    std::shared_ptr<SocketControl> socket;
+    if (auto error = files().socketFor(descriptor, socket)) {
       return error;
     }
     if (auto error = socket->connect(address, length)) {
@@ -3179,17 +3127,16 @@ int connectSocket(int descriptor, const sockaddr *address, socklen_t length) {
 }
 
 int listenSocket(int descriptor, int backlog) {
-  Entry held;
-  SocketControl *socket = nullptr;
-  if (auto error = files().socketFor(descriptor, &socket)) {
+  std::shared_ptr<SocketControl> socket;
+  if (auto error = files().socketFor(descriptor, socket)) {
     return error;
   }
   return socket->listen(backlog);
 }
 
-// Asks for a connection under the lock and waits for one without it. The private bit is cleared
-// before the second ask, so a connection arriving between an answer of EAGAIN and the wait is not
-// missed.
+// Asks the service for a connection, and between asks waits for one on the data side. The private
+// bit is cleared before the second ask, so a connection arriving between an answer of EAGAIN and
+// the wait is not missed.
 int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length, int *accepted) {
   if (flags & ~(SOCK_NONBLOCK | SOCK_CLOEXEC)) {
     return EINVAL;
@@ -3199,9 +3146,8 @@ int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length
   for (;;) {
     std::shared_ptr<SocketData> data;
     {
-      Entry held;
-      SocketControl *socket = nullptr;
-      if (auto error = files().socketFor(descriptor, &socket)) {
+      std::shared_ptr<SocketControl> socket;
+      if (auto error = files().socketFor(descriptor, socket)) {
         return error;
       }
 
@@ -3236,9 +3182,8 @@ int acceptSocket(int descriptor, int flags, sockaddr *address, socklen_t *length
 int sendSocketMessage(int descriptor, const msghdr *message, int flags, ssize_t *sent) {
   std::shared_ptr<SocketData> data;
   {
-    std::lock_guard held(tableLock());
-    SocketControl *socket = nullptr;
-    if (auto error = files().socketFor(descriptor, &socket)) {
+    std::shared_ptr<SocketControl> socket;
+    if (auto error = files().socketFor(descriptor, socket)) {
       return error;
     }
     data = socket->data();
@@ -3249,9 +3194,8 @@ int sendSocketMessage(int descriptor, const msghdr *message, int flags, ssize_t 
 int receiveSocketMessage(int descriptor, msghdr *message, int flags, ssize_t *received) {
   std::shared_ptr<SocketData> data;
   {
-    std::lock_guard held(tableLock());
-    SocketControl *socket = nullptr;
-    if (auto error = files().socketFor(descriptor, &socket)) {
+    std::shared_ptr<SocketControl> socket;
+    if (auto error = files().socketFor(descriptor, socket)) {
       return error;
     }
     data = socket->data();
@@ -3260,9 +3204,8 @@ int receiveSocketMessage(int descriptor, msghdr *message, int flags, ssize_t *re
 }
 
 int shutdownSocket(int descriptor, int how) {
-  Entry held;
-  SocketControl *socket = nullptr;
-  if (auto error = files().socketFor(descriptor, &socket)) {
+  std::shared_ptr<SocketControl> socket;
+  if (auto error = files().socketFor(descriptor, socket)) {
     return error;
   }
   return socket->shutdown(how);
@@ -3270,43 +3213,38 @@ int shutdownSocket(int descriptor, int how) {
 
 int socketName(int descriptor, bool peer, sockaddr *address, socklen_t capacity,
                socklen_t *length) {
-  Entry held;
-  SocketControl *socket = nullptr;
-  if (auto error = files().socketFor(descriptor, &socket)) {
+  std::shared_ptr<SocketControl> socket;
+  if (auto error = files().socketFor(descriptor, socket)) {
     return error;
   }
   return socket->name(peer, address, capacity, length);
 }
 
 int getSocketOption(int descriptor, int level, int name, void *value, socklen_t *length) {
-  Entry held;
-  SocketControl *socket = nullptr;
-  if (auto error = files().socketFor(descriptor, &socket)) {
+  std::shared_ptr<SocketControl> socket;
+  if (auto error = files().socketFor(descriptor, socket)) {
     return error;
   }
   return socket->getOption(level, name, value, length);
 }
 
 int setSocketOption(int descriptor, int level, int name, const void *value, socklen_t length) {
-  Entry held;
-  SocketControl *socket = nullptr;
-  if (auto error = files().socketFor(descriptor, &socket)) {
+  std::shared_ptr<SocketControl> socket;
+  if (auto error = files().socketFor(descriptor, socket)) {
     return error;
   }
   return socket->setOption(level, name, value, length);
 }
 
 int setFileStatusFlags(int descriptor, int flags) {
-  Entry held;
   return files().setStatusFlags(descriptor, flags);
 }
 
 int readableBytes(int descriptor, int *bytes) {
   std::shared_ptr<SocketData> data;
   {
-    std::lock_guard held(tableLock());
-    SocketControl *socket = nullptr;
-    if (auto error = files().socketFor(descriptor, &socket)) {
+    std::shared_ptr<SocketControl> socket;
+    if (auto error = files().socketFor(descriptor, socket)) {
       return (error == ENOTSOCK) ? ENOTTY : error;
     }
     data = socket->data();
@@ -3383,7 +3321,6 @@ const Install kInstalled;
 
 namespace desktop::vfs {
 SystemCallError openRoot(base::Channel &root, uint64_t &device) {
-  files::Entry held;
   return files::files().openRoot(root, device);
 }
 } // namespace desktop::vfs

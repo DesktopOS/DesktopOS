@@ -982,6 +982,7 @@ int SocketControl::setOption(int level, int name, const void *value, socklen_t l
 }
 
 bool NetworkConnection::reach() {
+  std::lock_guard held(lock_);
   if (reached_) {
     return client_ != nullptr;
   }
