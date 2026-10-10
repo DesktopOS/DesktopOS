@@ -417,6 +417,25 @@ base::Async<bool> Window::setRelativePointer(bool enabled) {
   co_return answer.ok();
 }
 
+base::Async<bool> Window::setCursorImage(std::span<const uint32_t> pixels, uint32_t width,
+                                         uint32_t height, uint32_t hotspotX, uint32_t hotspotY,
+                                         uint32_t scale) {
+  if (!valid() || pixels.size() != size_t{width} * height ||
+      pixels.size_bytes() > kMaximumCursorBytes) {
+    co_return false;
+  }
+  auto request = state_->window.setCursorImageRequest();
+  request.setWidth(width);
+  request.setHeight(height);
+  request.setHotspotX(hotspotX);
+  request.setHotspotY(hotspotY);
+  request.setScale(scale);
+  request.setPixels(
+      capnp::Data::Reader(reinterpret_cast<const uint8_t *>(pixels.data()), pixels.size_bytes()));
+  auto answer = co_await request.send();
+  co_return answer.ok();
+}
+
 base::Async<bool> Window::setKeyboardCapture(bool enabled) {
   if (!valid()) {
     co_return false;

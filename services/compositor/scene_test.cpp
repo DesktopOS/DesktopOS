@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #include "ages.h"
+#include "include/core/SkData.h"
 #include "installed_icons_test.h"
 #include "scene.h"
 
@@ -1352,6 +1353,37 @@ int main() {
 
     check("2.0 draws a larger arrow than 1.0", large.width > single.cursor().width);
     checkValue("twice as wide", large.width, single.cursor().width * 2);
+  }
+
+  // A client's picture is drawn at its hotspot, resampled from its scale to the output's, with
+  // its transparent pixels showing the window; a null picture draws nothing.
+  {
+    Picture screen(64, 32, kNothing);
+    Picture red(64, 32, kRed);
+    Scene scene;
+    scene.attach(screen.asOutput(240), nullptr, windowIcons());
+    scene.place(1, Rectangle{0, 0, 64, 32}, Rectangle{0, 0, 64, 32});
+    scene.show(1, red.asBuffer(240));
+    // Four by four: opaque white but for a transparent top-left pixel, the hotspot at (1, 1).
+    std::vector<uint32_t> pixels(16, 0xffffffff);
+    pixels[0] = 0;
+    auto image = SkImages::RasterFromData(
+        SkImageInfo::Make(4, 4, kBGRA_8888_SkColorType, kPremul_SkAlphaType),
+        SkData::MakeWithCopy(pixels.data(), pixels.size() * 4), 16);
+    scene.setCursor(std::make_shared<const Scene::Picture>(Scene::Picture{image, 1, 1, 120}));
+    scene.placeCursor(20, 10);
+    (void)scene.composite();
+    checkRectangle("a 1.0 picture covers twice its pixels at 2.0", scene.cursor(),
+                   Rectangle{18, 8, 8, 8});
+    checkValue("drawn from its hotspot", screen.at(20, 10), 0x00ffffff);
+    checkValue("to its far corner", screen.at(25, 15), 0x00ffffff);
+    checkValue("with its transparent pixel showing the window", screen.at(18, 8), kRed);
+    checkValue("and nothing beyond it", screen.at(26, 16), kRed);
+
+    scene.setCursor(std::shared_ptr<const Scene::Picture>());
+    check("a null picture covers nothing", scene.cursor().empty());
+    (void)scene.composite();
+    checkValue("and what it covered is the window again", screen.at(20, 10), kRed);
   }
 
   // Another cursor is positioned by its own hotspot, and changing cursors damages both images'

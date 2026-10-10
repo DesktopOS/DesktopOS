@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include "frame.h"
+#include "include/core/SkImage.h"
 #include "include/core/SkMaskFilter.h"
 #include <cstddef>
 #include <cstdint>
@@ -180,6 +181,17 @@ public:
   // does a Scene never given one. Both the old and new image areas are damaged.
   void setCursor(std::optional<drawing::Icon> icon);
 
+  // A pointer picture a client supplied, which replaces the icon: its pixels, its hotspot in them,
+  // and how many of its pixels make a logical unit, in 120ths, as a commit's scale. It is resampled
+  // to the output's scale. Null draws no pointer.
+  struct Picture {
+    sk_sp<SkImage> image;
+    uint32_t hotspotX = 0;
+    uint32_t hotspotY = 0;
+    uint32_t scale = kUnitScale;
+  };
+  void setCursor(std::shared_ptr<const Picture> picture);
+
   // The screen area the cursor covers, which is damaged when it moves.
   Rectangle cursor() const;
 
@@ -266,8 +278,10 @@ private:
   // glyph, so it follows the output scale, and it is not rounded, since the arrow is a path.
   float cursorFactor() const;
 
-  // The pointer image. Empty means nothing is drawn or damaged for it.
+  // The pointer image, or the client's picture instead. With neither, nothing is drawn or damaged
+  // for it.
   std::optional<drawing::Icon> arrow_;
+  std::shared_ptr<const Picture> picture_;
 
   Output output_;
 

@@ -564,12 +564,13 @@ void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) 
 }
 
 float Scene::cursorFactor() const {
-  auto factor = static_cast<float>(output_.scale) / kUnitScale;
+  auto factor = static_cast<float>(output_.scale) /
+                static_cast<float>(picture_ ? picture_->scale : kUnitScale);
   return factor > 0 ? factor : 1;
 }
 
 Rectangle Scene::cursor() const {
-  if (!cursorShown_ || !arrow_) {
+  if (!cursorShown_ || (!arrow_ && !picture_)) {
     return {};
   }
 
@@ -577,8 +578,14 @@ Rectangle Scene::cursor() const {
   // leave part of an old arrow on screen. The hotspot is the pointer position, so the image extends
   // up and to the left of it by the hotspot offset.
   auto factor = cursorFactor();
-  auto size = arrow_->size();
-  auto hotspot = arrow_->hotspot();
+  auto size = arrow_ ? arrow_->size() : SkSize::Make(0, 0);
+  auto hotspot = arrow_ ? arrow_->hotspot() : SkPoint::Make(0, 0);
+  if (picture_) {
+    size = SkSize::Make(static_cast<float>(picture_->image->width()),
+                        static_cast<float>(picture_->image->height()));
+    hotspot = SkPoint::Make(static_cast<float>(picture_->hotspotX),
+                            static_cast<float>(picture_->hotspotY));
+  }
   auto left = std::floor(static_cast<float>(cursorX_) - hotspot.x() * factor);
   auto top = std::floor(static_cast<float>(cursorY_) - hotspot.y() * factor);
   auto right = std::ceil(static_cast<float>(cursorX_) + (size.width() - hotspot.x()) * factor);
@@ -598,6 +605,14 @@ Rectangle Scene::cursor() const {
 void Scene::setCursor(std::optional<drawing::Icon> icon) {
   damage(cursor());
   arrow_ = std::move(icon);
+  picture_.reset();
+  damage(cursor());
+}
+
+void Scene::setCursor(std::shared_ptr<const Picture> picture) {
+  damage(cursor());
+  arrow_.reset();
+  picture_ = picture && picture->image && picture->scale ? std::move(picture) : nullptr;
   damage(cursor());
 }
 
@@ -713,14 +728,24 @@ void Scene::hideCursor() {
 }
 
 void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
-  if (!arrow_) {
+  if (!arrow_ && !picture_) {
     return;
   }
 
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(drawing::rectangle(what));
   canvas.translate(static_cast<float>(cursorX_), static_cast<float>(cursorY_));
-  canvas.scale(cursorFactor(), cursorFactor());
+  auto factor = cursorFactor();
+  canvas.scale(factor, factor);
+  if (picture_) {
+    // A whole number of screen pixels per picture pixel keeps its edges; anything else blends.
+    canvas.translate(-static_cast<float>(picture_->hotspotX),
+                     -static_cast<float>(picture_->hotspotY));
+    auto whole = factor == std::floor(factor);
+    canvas.drawImage(picture_->image, 0, 0,
+                     SkSamplingOptions(whole ? SkFilterMode::kNearest : SkFilterMode::kLinear));
+    return;
+  }
   canvas.translate(-arrow_->hotspot().x(), -arrow_->hotspot().y());
   arrow_->draw(canvas);
 }

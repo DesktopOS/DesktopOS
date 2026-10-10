@@ -13,10 +13,12 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <memory>
+#include <span>
 #include <string>
 #include <string_view>
 #include <vector>
 #include <window/clipboard.h>
+#include <window/cursor.h>
 #include <window/geometry.h>
 
 // The client side of services/compositor/window.capnp: connecting to the compositor, creating
@@ -221,6 +223,14 @@ public:
   // constants in <icons/cursors.h>, such as icons::cursors::kText). Empty means the arrow. False if
   // the compositor has no cursor by that name, leaving the previous one.
   base::Async<bool> setCursor(std::string_view name);
+  // Sets the cursor over this window's content to a picture instead: `width` by `height`
+  // premultiplied pixels (0xAARRGGBB), rows packed, the hotspot in its own pixels, and `scale` how
+  // many of its pixels make a logical unit, in 120ths, as a frame's. The compositor resamples it to
+  // the output. No pixels hide the cursor; setCursor goes back to a named one. False on refusal,
+  // as for a picture over kMaximumCursorSide or kMaximumCursorBytes.
+  base::Async<bool> setCursorImage(std::span<const uint32_t> pixels, uint32_t width,
+                                   uint32_t height, uint32_t hotspotX, uint32_t hotspotY,
+                                   uint32_t scale);
   // Requests relative pointer capture. Observe kCaptureChanged on input for its lifetime.
   // False on refusal; see services/windows.md for capture policy and motion units.
   base::Async<bool> setRelativePointer(bool enabled);

@@ -645,6 +645,8 @@ public:
   // Sets a window's content cursor by name, as in Window.setCursor. False if the Cursors set lacks
   // the name. Empty means the arrow.
   bool chooseCursor(uint32_t identifier, std::string_view name);
+  // Sets it to a client's picture instead, as in Window.setCursorImage. Null hides it.
+  bool pictureCursor(uint32_t identifier, std::shared_ptr<const Scene::Picture> picture);
   bool capturePointer(uint32_t identifier, bool enabled);
   bool relativePointerCaptured() const { return seat_.relativeOwner() != 0; }
   bool captureKeyboard(uint32_t identifier, bool enabled);
@@ -897,6 +899,9 @@ private:
     // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
 
+    // Or the picture it supplied instead, when engaged; a null picture hides the cursor.
+    std::optional<std::shared_ptr<const Scene::Picture>> picture;
+
     // While it is hidden, the earliest a pass may carry its next commit.
     uint64_t hiddenDue = 0;
 
@@ -971,6 +976,8 @@ private:
 
   // The cursor the scene is showing. Empty until the first recursor().
   std::string shown_;
+  // The client picture shown instead of the named cursor, when engaged.
+  std::optional<std::shared_ptr<const Scene::Picture>> shownPicture_;
 
   // One overlay and its client-chosen position in logical units. A vector rather than a map, since
   // there are only a few and the order is draw order.
@@ -1224,7 +1231,10 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       scene_, *this, [this] { wake(); }, identifier, std::move(title), std::move(placer),
       [this, identifier](std::string_view name) { return chooseCursor(identifier, name); },
       std::move(dialog), std::move(resize), std::move(capture), std::move(popper), &clipboard_,
-      [this] { redecorate(); }, std::move(keyboard));
+      [this] { redecorate(); }, std::move(keyboard),
+      [this, identifier](std::shared_ptr<const Scene::Picture> picture) {
+        return pictureCursor(identifier, std::move(picture));
+      });
   service->setPayer(std::move(payer));
   auto server =
       std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first), *service);
@@ -1433,6 +1443,19 @@ bool Screen::chooseCursor(uint32_t identifier, std::string_view name) {
   }
 
   entry->cursor = name;
+  entry->picture.reset();
+  recursor();
+  return true;
+}
+
+bool Screen::pictureCursor(uint32_t identifier, std::shared_ptr<const Scene::Picture> picture) {
+  auto *entry = entryFor(identifier);
+  if (entry == nullptr) {
+    return false;
+  }
+
+  entry->cursor.clear();
+  entry->picture = std::move(picture);
   recursor();
   return true;
 }
@@ -1465,8 +1488,11 @@ void Screen::recursor() {
   auto part = seat_.part();
 
   std::string_view name = desktop::icons::cursors::kArrow;
+  std::optional<std::shared_ptr<const Scene::Picture>> picture;
   if (part == Part::kContent) {
-    if (const auto *entry = entryFor(seat_.under()); entry && !entry->cursor.empty()) {
+    if (const auto *entry = entryFor(seat_.under()); entry && entry->picture) {
+      picture = entry->picture;
+    } else if (entry && !entry->cursor.empty()) {
       name = entry->cursor;
     }
   } else if (desktop::compositor::resizes(part)) {
@@ -1479,11 +1505,23 @@ void Screen::recursor() {
 
   if (seat_.relativeOwner()) {
     name = {};
+    picture.reset();
   }
-  if (name == shown_) {
+  if (picture) {
+    if (shownPicture_ && *shownPicture_ == *picture) {
+      return;
+    }
+    shownPicture_ = picture;
+    shown_.clear();
+    scene_.setCursor(*picture);
+    wake();
+    return;
+  }
+  if (!shownPicture_ && name == shown_) {
     return;
   }
 
+  shownPicture_.reset();
   shown_ = name;
   auto found = cursors_.find(name);
   scene_.setCursor(found != cursors_.end() ? std::optional(found->second) : std::nullopt);

@@ -12258,6 +12258,15 @@ static int useWindows() {
       cursors &= co_await window.setCursor("");
       cursors &= !co_await window.setCursor("no-such-cursor");
       cursors &= !co_await window.setCursor(std::string(200, 'x'));
+      // A picture of the client's, an empty one that hides the cursor, and refusals of a hotspot
+      // outside it and a picture over the size limit.
+      std::vector<uint32_t> picture(16 * 16, 0xff000000);
+      cursors &= co_await window.setCursorImage(picture, 16, 16, 3, 4, 240);
+      cursors &= co_await window.setCursorImage({}, 0, 0, 0, 0, 120);
+      cursors &= !co_await window.setCursorImage(picture, 16, 16, 16, 0, 120);
+      std::vector<uint32_t> large(200 * 200, 0);
+      cursors &= !co_await window.setCursorImage(large, 200, 200, 0, 0, 120);
+      cursors &= co_await window.setCursor("");
       executor.stop();
     }(executor, window, cursors));
     executor.run();

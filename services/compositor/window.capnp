@@ -376,4 +376,16 @@ interface Window {
   # overlays; kNotReady if capture cannot be granted. Releasing is idempotent. State arrives
   # through input as keyboardCaptureChanged.
   setKeyboardCapture @14 (enabled :Bool) -> ();
+
+  # Sets the cursor shown over this window's content to a picture of the client's, for a program
+  # that shows another machine's cursor: `width` by `height` premultiplied pixels in little-endian
+  # 0xAARRGGBB, rows packed, the hotspot in its own pixels, and `scale` how many of its pixels make
+  # a logical unit, in 120ths, as commit's scale. The compositor resamples it to the output. A width
+  # and height of 0 hide the cursor over the content. setCursor goes back to a named cursor.
+  #
+  # Over the frame, the frame still chooses. kInvalid for pixels that are not width × height × 4
+  # bytes, a side over window::kMaximumCursorSide (256) or more than window::kMaximumCursorBytes
+  # (48 KiB), a hotspot outside the picture, or a zero scale.
+  setCursorImage @15 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32,
+                      scale :UInt32, pixels :Data) -> ();
 }

@@ -1,5 +1,7 @@
 #pragma once
 #include "buffers.h"
+#include "include/core/SkData.h"
+#include "include/core/SkImage.h"
 #include "scene.h"
 #include "seat.h"
 #include <base/log.h>
@@ -18,6 +20,7 @@
 #include <window.capnp.h>
 #include <window.rpc.h>
 #include <window/clipboard.h>
+#include <window/cursor.h>
 #include <window/window.h>
 
 namespace desktop::compositor {
@@ -99,6 +102,10 @@ public:
   using Resize = std::function<bool(uint32_t &, uint32_t &)>;
   using Capture = std::function<bool(bool)>;
 
+  // Sets this window's content cursor to a client's picture; null hides it. False if the window
+  // has gone.
+  using Repicture = std::function<bool(std::shared_ptr<const Scene::Picture>)>;
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
@@ -110,12 +117,13 @@ public:
                 std::string title, Reposition reposition = {}, Recursor recursor = {},
                 Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {},
                 std::string *clipboard = nullptr, std::function<void()> redecorate = {},
-                Capture keyboard = {})
+                Capture keyboard = {}, Repicture repicture = {})
       : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
-        keyboard_(std::move(keyboard)), popup_(std::move(popup)), clipboard_(clipboard),
-        identifier_(identifier), title_(std::move(title)), redecorate_(std::move(redecorate)) {}
+        keyboard_(std::move(keyboard)), repicture_(std::move(repicture)), popup_(std::move(popup)),
+        clipboard_(clipboard), identifier_(identifier), title_(std::move(title)),
+        redecorate_(std::move(redecorate)) {}
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -415,6 +423,50 @@ public:
     co_return;
   }
 
+  desktop::base::rpc::Handled setCursorImage(SetCursorImageContext context) override {
+    auto parameters = context.params();
+    auto width = parameters.getWidth();
+    auto height = parameters.getHeight();
+    auto hotspotX = parameters.getHotspotX();
+    auto hotspotY = parameters.getHotspotY();
+    auto scale = parameters.getScale();
+    auto pixels = parameters.getPixels();
+    if (!repicture_) {
+      context.fail(desktop::SystemCallError::kNoCall);
+      co_return;
+    }
+    auto empty = width == 0 && height == 0;
+    if (width > desktop::window::kMaximumCursorSide ||
+        height > desktop::window::kMaximumCursorSide ||
+        pixels.size() > desktop::window::kMaximumCursorBytes ||
+        pixels.size() != size_t{width} * height * 4 || scale == 0 ||
+        (!empty && (hotspotX >= width || hotspotY >= height))) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+
+    std::shared_ptr<const Scene::Picture> picture;
+    if (!empty) {
+      // Copied, since the message's memory is gone once this returns.
+      auto info = SkImageInfo::Make(static_cast<int>(width), static_cast<int>(height),
+                                    kBGRA_8888_SkColorType, kPremul_SkAlphaType);
+      auto image = SkImages::RasterFromData(
+          info, SkData::MakeWithCopy(pixels.begin(), pixels.size()), size_t{width} * 4);
+      if (!image) {
+        context.fail(desktop::SystemCallError::kNoMemory);
+        co_return;
+      }
+      picture = std::make_shared<Scene::Picture>(
+          Scene::Picture{std::move(image), hotspotX, hotspotY, scale});
+    }
+    if (!repicture_(std::move(picture))) {
+      context.fail(desktop::SystemCallError::kNotFound);
+      co_return;
+    }
+    context.reply();
+    co_return;
+  }
+
   desktop::base::rpc::Handled setRelativePointer(SetRelativePointerContext context) override {
     if (!capture_) {
       context.fail(desktop::SystemCallError::kNoCall);
@@ -676,6 +728,7 @@ private:
   Resize resize_;
   Capture capture_;
   Capture keyboard_;
+  Repicture repicture_;
   Popup popup_;
   std::string *clipboard_;
   uint32_t identifier_;

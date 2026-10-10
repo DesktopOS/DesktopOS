@@ -912,7 +912,7 @@ Which one is shown depends on the part of the window under the pointer:
 
 | Under the pointer | Cursor |
 |---|---|
-| A window's content | The one its client chose with `Window.setCursor`; the arrow until it chooses |
+| A window's content | The one its client chose with `Window.setCursor`, or its picture from `Window.setCursorImage`; the arrow until it chooses |
 | A frame edge or corner that moves a divider | The resize arrow for the edges it moves (`resize-ew`, `resize-ns`, `resize-nwse`, `resize-nesw`) |
 | An edge of the screen, the caption, its buttons, or nothing | `arrow` |
 
@@ -926,12 +926,21 @@ so a dragged edge keeps its resize arrow and a drag begun in content keeps its c
 bytes. The empty name is the arrow. [`Window::setCursor`](../user-include/window/window.h) is the
 client call; the UI framework's `Tree::cursor` answers the I-beam over a text field and the arrow
 elsewhere, and Settings and the Shell pass it on when it changes. The Compositor builds every
-cursor's paths once at startup. There are no animated cursors, so `busy` is a still hourglass, and
-no cursors supplied by clients as pixels.
+cursor's paths once at startup. There are no animated cursors, so `busy` is a still hourglass.
+
+`setCursorImage` replaces the name with a picture of the client's, for a program showing another
+machine's cursor, such as a remote desktop viewer: premultiplied 32-bit pixels, a hotspot in them,
+and how many of them make a logical unit, as a commit's scale. The compositor copies it into an
+image when it arrives and draws it scaled to the output, with the nearest pixel when that is a
+whole number of screen pixels per picture pixel and linear filtering otherwise. A picture with no
+pixels hides the cursor over the content, and `setCursor` goes back to a named cursor. Pictures are
+limited to 256 pixels a side and 48 KiB
+([window/cursor.h](../user-include/window/cursor.h)), since they travel in the message; a
+client with a larger cursor scales it down and raises the scale. The scene's host tests check
+where a picture is drawn and its transparency; the suite checks the refusals.
 
 Current limits include one output, opaque window buffers, clients drawing on the CPU,
-no direct scanout, no hardware cursor, no client-supplied cursor pictures and no
-subsurfaces. [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
+no direct scanout, no hardware cursor and no subsurfaces. [workspaces.md](workspaces.md) proposes what comes next. Multiple terminal sessions also need a
 terminal/session API; creating another window alone does not create one.
 
 ## Validation
