@@ -10758,6 +10758,78 @@ static int useKernelTracing() {
 // Twice; the second is the point. A service is one process however many callers it has, so the
 // second open must join the running instance rather than start another, as the Loader's log shows.
 // That distinguishes a service registry from a launcher.
+// The Loader gives a service the priority its manifest declares, before its first thread runs.
+// TestService declares above-normal, so it and every thread it has run at level 5: the manifest
+// key, the Loader's use of its own System handle, and the kernel's levels, end to end.
+static int useServicePriority() {
+  // Opening the service starts it if it is not running.
+  desktop::base::Channel channel;
+  if (auto status = openService("testservice", channel);
+      status != desktop::SystemCallError::kSuccess) {
+    debugf("  the test service could not be reached: %ld.\n", static_cast<long>(status));
+    return 1;
+  }
+
+  constexpr std::string_view kName = "TestService";
+  constexpr auto kLevel = static_cast<uint8_t>(desktop::ProcessPriority::kAboveNormal);
+
+  desktop::ProcessListEntry found = {};
+  uint64_t after = 0;
+  for (;;) {
+    desktop::ProcessListEntry entries[8];
+    size_t reported = std::size(entries);
+    if (desktop::base::processList(after, entries, &reported) !=
+        desktop::SystemCallError::kSuccess) {
+      debugf("  processList failed.\n");
+      return 1;
+    }
+
+    for (size_t i = 0; i < reported; ++i) {
+      if (std::string_view(entries[i].name, entries[i].nameLength) == kName) {
+        found = entries[i];
+      }
+    }
+
+    if (found.id || (reported < std::size(entries))) {
+      break;
+    }
+
+    after = entries[reported - 1].id + 1;
+  }
+
+  if (!found.id) {
+    debugf("  the test service was not listed.\n");
+    return 1;
+  }
+
+  int failures = 0;
+  if (found.priority != kLevel) {
+    debugf("  the test service runs at %u, expected %u.\n", static_cast<unsigned>(found.priority),
+           static_cast<unsigned>(kLevel));
+    ++failures;
+  }
+
+  desktop::ThreadListEntry threads[16];
+  size_t reported = std::size(threads);
+  if (desktop::base::threadList(found.id, 0, threads, &reported) !=
+          desktop::SystemCallError::kSuccess ||
+      !reported) {
+    debugf("  the test service's threads could not be listed.\n");
+    return failures + 1;
+  }
+
+  for (size_t i = 0; i < reported; ++i) {
+    if (threads[i].absolutePriority != kLevel) {
+      debugf("  test service thread %llu runs at %u, expected %u.\n",
+             static_cast<unsigned long long>(threads[i].id),
+             static_cast<unsigned>(threads[i].absolutePriority), static_cast<unsigned>(kLevel));
+      ++failures;
+    }
+  }
+
+  return failures;
+}
+
 static int useServices() {
   debugf("Opening a service nothing had started:\n");
 
@@ -22395,6 +22467,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useServices", useServices)) {
+    return result;
+  }
+
+  if (auto result = runTest("useServicePriority", useServicePriority)) {
     return result;
   }
 

@@ -58,7 +58,10 @@ So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants
 An application's manifest declares `program` and `uses` and nothing else, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
-`devices`, `class`, `bus`, `dma`, `filesystems`, `start`) require it. A program that
+`devices`, `class`, `bus`, `dma`, `filesystems`, `start`, `priority`) require it.
+`priority` is the level the Loader sets the service's process to, with its own
+System handle, before its first thread starts; see
+[Priority](../kernel/scheduling.md#who-runs-above-normal). A program that
 is both, such as Terminal, has one manifest for both. Programs that need only the
 baseline, such as zsh and the toybox commands, have none.
 

@@ -222,6 +222,8 @@ A driver normally uses handles prepared by the Device Manager. Some drivers rece
 additional rights explicitly, such as VirtioGpu's scattered-memory allocation.
 The manifest records startup grants; subsequent handle transfer can delegate them.
 See [manifest.h](../services/loader/manifest.h) for accepted keys and validation.
+Input, audio and display drivers also declare a `priority`, which the Loader applies
+itself; see [Priority](../kernel/scheduling.md#who-runs-above-normal).
 
 Opening a bound device is a grant too. A program reaches a device through
 `DeviceRegistry.open` only if its manifest declares the device's class as a scope of

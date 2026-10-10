@@ -133,7 +133,45 @@ Who may change a level:
   always has.
 
 No program is given `kRaisePriority`; only the kernel's all-rights System handle,
-which the Loader holds, carries it. `nice` and `setpriority` fail with `ENOSYS`,
+which the Loader holds, carries it. The Loader uses it for the manifest key below. `nice` and `setpriority` fail with `ENOSYS`,
 and `getpriority` always reports 0
 ([sysdeps.cpp](../library/base/mlibc/sysdeps.cpp)): mapping Unix nice values onto
 these levels is not done.
+
+## Who runs above normal
+
+A service's manifest can carry `"priority"`, one of `idle`, `low`, `normal`,
+`above-normal` or `high` ([Declared use](../library/loader.md#declared-use)). The
+Loader sets it with its own System handle after creating the process and before its
+first thread starts, so the service never runs at another level. Applications cannot
+declare it. Everything without the key runs at normal.
+
+| Level | Programs | Why |
+|---|---|---|
+| `high` (6) | Audio, and the audio and input drivers: HDA, VirtioSound, i8042, the PS/2 keyboard and mouse, xHCI, the USB keyboard and pointer, I2C HID, the AMD MP2 and GPIO, the HID touchpad, the virtio keyboard and pointer | A missed audio period is audible and a late key or pointer event is felt, and both are short bursts of work |
+| `above-normal` (5) | The Compositor and the display drivers: AmdGpu, VirtioGpu, FirmwareFb | A frame should not wait behind a compile, but input that drives it should not wait behind a frame |
+| `normal` (4) | Everything else, storage and network included | Throughput work that is fair-shared with programs |
+
+The manifests are the authority; this table only says why. xHCI moves USB storage's
+transfers as well as input's, so those are handled at high in xHCI while UsbStorage
+itself runs at normal.
+
+A busy raised level starves every level below it, as strict priority always does
+([fair scheduling](scheduling-design.md#fair-scheduling) applies only within a
+level). That is why only trusted programs whose work comes in short bursts are
+raised, and why the levels are set by manifest rather than requested by programs.
+
+### Inversions left
+
+Nothing passes a priority along with a request yet: a message is served at the
+receiver's level, not the sender's. [Work contexts](scheduling-design.md#work-contexts)
+are the proposal for that. Raising whole paths together keeps the hot ones free of
+inversion: the drivers the Compositor and Audio wait on run at or above them. The
+inversions left are bounded:
+
+- A raised process waiting on a normal service, such as a file pager for its own code
+  pages, Settings, or the Loader, is delayed by fair sharing with everything else at
+  level 4, such as a compile, but not starved by it.
+- A thread lowered within its own process can hold a lock its process's other threads
+  need, and be starved by work between the two levels. A futex owner boost would fix
+  that; there is none.

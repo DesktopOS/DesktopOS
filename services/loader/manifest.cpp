@@ -21,7 +21,27 @@ namespace {
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
-         (key == "start") || (key == "uses");
+         (key == "start") || (key == "uses") || (key == "priority");
+}
+
+// The manifest's names for the priorities a service may be given.
+bool processPriority(std::string_view name, desktop::ProcessPriority &priority) {
+  constexpr std::pair<std::string_view, desktop::ProcessPriority> kNames[] = {
+      {"idle", desktop::ProcessPriority::kIdle},
+      {"low", desktop::ProcessPriority::kLow},
+      {"normal", desktop::ProcessPriority::kNormal},
+      {"above-normal", desktop::ProcessPriority::kAboveNormal},
+      {"high", desktop::ProcessPriority::kHigh},
+  };
+
+  for (const auto &[spelled, value] : kNames) {
+    if (name == spelled) {
+      priority = value;
+      return true;
+    }
+  }
+
+  return false;
 }
 
 bool isProgramName(std::string_view name) {
@@ -412,10 +432,21 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     declaration.startAtBoot = start->get_string() == "boot";
   }
 
+  auto priority = object->if_contains("priority");
+  if (priority) {
+    if (!priority->is_string() || !processPriority(std::string_view(priority->get_string().data(),
+                                                                    priority->get_string().size()),
+                                                   declaration.priority)) {
+      error = "\"priority\" is \"idle\", \"low\", \"normal\", \"above-normal\" or \"high\"";
+      return false;
+    }
+  }
+
   // What a program may be given or started for belongs to a program the Loader starts as a service.
   // An application is started by name, with no system rights and nothing routed to it.
   if (declaration.services.empty()) {
-    for (const char *key : {"system", "devices", "class", "bus", "filesystems", "dma", "start"}) {
+    for (const char *key :
+         {"system", "devices", "class", "bus", "filesystems", "dma", "start", "priority"}) {
       if (object->contains(key)) {
         error = "\"" + std::string(key) + "\" belongs to a program that declares services";
         return false;

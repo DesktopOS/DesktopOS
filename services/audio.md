@@ -75,8 +75,11 @@ Its cutoff is 90% of the lower Nyquist frequency; frequencies near that limit
 are intentionally attenuated. The deterministic tests check less than 0.5%
 amplitude error at selected passband tones and more than 60 dB suppression at
 selected stopband/image tones and rate pairs. These are tested points, not a
-guarantee across every frequency and accepted rate. No measured end-to-end
-latency or real-time scheduling guarantee is made.
+guarantee across every frequency and accepted rate. No end-to-end latency has
+been measured. Audio and the audio drivers run at high priority
+([scheduling.md](../kernel/scheduling.md#who-runs-above-normal)), above every
+program, which is still not a real-time guarantee: they share that level with the
+input drivers, and nothing reserves processor time for a period.
 
 History and phase survive queued packet and output-period boundaries. When input
 runs out, the resampler advances with zero input and emits a finite filter tail.

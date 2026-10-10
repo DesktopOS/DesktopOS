@@ -8,5 +8,6 @@
     "devices:keyboard",
     "devices:pointer",
     "devices:touchpad"
-  ]
+  ],
+  "priority": "above-normal"
 }

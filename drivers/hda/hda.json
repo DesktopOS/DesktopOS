@@ -3,5 +3,6 @@
   "services": ["driver.hda"],
   "devices": ["pci:1022:15e3", "pci:8086:2668"],
   "class": "audio-output",
-  "dma": 131072
+  "dma": 131072,
+  "priority": "high"
 }

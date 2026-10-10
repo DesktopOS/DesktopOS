@@ -7,6 +7,7 @@
  **********************************************************/
 #pragma once
 #include <base/system/handle.h>
+#include <base/system/process.h>
 #include <cstddef>
 #include <string>
 #include <string_view>
@@ -78,6 +79,11 @@ struct Declaration {
   // offered their devices, rather than when something first opens one of its names. For services
   // whose work does not wait for a caller, such as acquiring network addresses.
   bool startAtBoot = false;
+
+  // The priority the Loader gives the service's process before its first thread runs, with the
+  // Loader's own System handle: no program holds the right to raise one. See "Priority" in
+  // kernel/scheduling.md.
+  desktop::ProcessPriority priority = desktop::ProcessPriority::kNormal;
 
   bool operator==(const Declaration &) const = default;
 };

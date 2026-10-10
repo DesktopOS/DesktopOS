@@ -4,5 +4,6 @@
   "devices": ["pci-class:0c:03:30", "dt:generic-xhci", "dt:xhci-platform"],
   "class": "bus",
   "bus": true,
-  "dma": 4194304
+  "dma": 4194304,
+  "priority": "high"
 }

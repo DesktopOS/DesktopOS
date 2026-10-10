@@ -3,5 +3,6 @@
   "services": ["driver.ps2-mouse"],
   "devices": ["ps2:port"],
   "class": "pointer",
-  "dma": 0
+  "dma": 0,
+  "priority": "high"
 }

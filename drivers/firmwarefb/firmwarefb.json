@@ -3,5 +3,6 @@
   "services": ["driver.firmware-framebuffer"],
   "devices": ["firmware:framebuffer"],
   "class": "display",
-  "dma": 0
+  "dma": 0,
+  "priority": "above-normal"
 }

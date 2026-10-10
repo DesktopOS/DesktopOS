@@ -3,5 +3,6 @@
   "services": ["driver.ps2-keyboard"],
   "devices": ["ps2:port"],
   "class": "keyboard",
-  "dma": 0
+  "dma": 0,
+  "priority": "high"
 }

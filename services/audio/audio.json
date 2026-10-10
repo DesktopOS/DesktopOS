@@ -1,5 +1,6 @@
 {
   "program": "Audio",
   "services": ["audio"],
-  "uses": ["devices:audio-output"]
+  "uses": ["devices:audio-output"],
+  "priority": "high"
 }

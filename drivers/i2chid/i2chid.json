@@ -5,5 +5,6 @@
   "devices": ["acpi:PNP0C50"],
   "class": "bus",
   "bus": true,
-  "dma": 0
+  "dma": 0,
+  "priority": "high"
 }

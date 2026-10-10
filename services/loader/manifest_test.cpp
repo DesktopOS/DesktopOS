@@ -210,6 +210,43 @@ int run() {
     }
   }
 
+  {
+    constexpr std::pair<const char *, desktop::ProcessPriority> kPriorities[] = {
+        {"idle", desktop::ProcessPriority::kIdle},
+        {"low", desktop::ProcessPriority::kLow},
+        {"normal", desktop::ProcessPriority::kNormal},
+        {"above-normal", desktop::ProcessPriority::kAboveNormal},
+        {"high", desktop::ProcessPriority::kHigh},
+    };
+
+    for (const auto &[name, expected] : kPriorities) {
+      loader::Declaration prioritized;
+      std::string priorityError;
+      auto text = std::string(R"({"program":"Program","services":["service"],"priority":")") +
+                  name + R"("})";
+      if (!loader::parseManifest(text, prioritized, priorityError) ||
+          (prioritized.priority != expected)) {
+        std::fprintf(stderr, "Priority \"%s\" was not preserved: %s.\n", name,
+                     priorityError.c_str());
+        ++failures;
+      }
+    }
+
+    loader::Declaration unprioritized;
+    std::string unprioritizedError;
+    if (!loader::parseManifest(R"({"program":"Program","services":["service"]})", unprioritized,
+                               unprioritizedError) ||
+        (unprioritized.priority != desktop::ProcessPriority::kNormal)) {
+      std::fprintf(stderr, "A manifest without a priority was not normal.\n");
+      ++failures;
+    }
+  }
+
+  failures += expectRefused(R"({"program":"Program","services":["service"],"priority":"critical"})",
+                            "above-normal");
+  failures +=
+      expectRefused(R"({"program":"Program","services":["service"],"priority":6})", "above-normal");
+
   failures +=
       expectRefused(R"({"program":"Program","services":["service"],"start":true})", "demand");
   failures +=
@@ -246,6 +283,7 @@ int run() {
   failures += expectRefused(R"({"program":"Program","start":"boot"})", "services");
   failures += expectRefused(R"({"program":"Program","devices":["dt:x"],"class":"c"})", "services");
   failures += expectRefused(R"({"program":"Program","filesystems":["fat"]})", "services");
+  failures += expectRefused(R"({"program":"Program","priority":"high"})", "services");
 
   failures += expectRefused(R"({"program":"Program","uses":"windows"})", "array");
   failures += expectRefused(R"({"program":"Program","uses":[1]})", "strings");

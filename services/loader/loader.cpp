@@ -576,10 +576,17 @@ struct Streams {
   bool any() const { return standardIn.valid() || standardOut.valid() || standardError.valid(); }
 };
 
+// What a service's manifest grants it at launch: System rights, and a priority the Loader sets with
+// its own System handle. A program started by name gets neither.
+struct Grants {
+  desktop::SystemRights system = desktop::SystemRights::kNone;
+  desktop::ProcessPriority priority = desktop::ProcessPriority::kNormal;
+};
+
 void buildProcess(const loader::Located &image, const loader::Source &libraries, const char *name,
                   desktop::base::Channel &serviceRegistry, desktop::base::Channel &provider,
-                  desktop::base::System &system, Streams &streams,
-                  const std::vector<std::string> &arguments,
+                  desktop::base::System &system, desktop::ProcessPriority priority,
+                  Streams &streams, const std::vector<std::string> &arguments,
                   const std::vector<std::string> &environment, Launched &launched) {
   const auto &payload = image.payload;
 
@@ -635,6 +642,15 @@ void buildProcess(const loader::Located &image, const loader::Source &libraries,
 
   launched.process = std::move(created.process);
   launched.space = std::move(created.space);
+
+  // Before any thread exists, so the program never runs at another level. Raising a process takes a
+  // System right no program is given, so the Loader uses its own.
+  if (priority != desktop::ProcessPriority::kNormal) {
+    phase("Setting the priority", [&] {
+      desktop::base::check(desktop::base::processSetPriority(launched.process.handle(), priority,
+                                                             desktop::base::systemHandle()));
+    });
+  }
 
   // The handle values of each channel in the new process, which mean nothing here. The program
   // reads them from its initial stack.
@@ -929,8 +945,7 @@ public:
         }
       }
 
-      if (co_await startNamed(initialProgram, false, desktop::SystemRights::kNone, {}, {},
-                              std::move(initialEnvironment))) {
+      if (co_await startNamed(initialProgram, false, {}, {}, {}, std::move(initialEnvironment))) {
         // Info level, since this is the line that says the system came up.
         desktop::base::logInfo("%s is running.", initialProgram.c_str());
       } else {
@@ -963,9 +978,8 @@ public:
   // usual case.
   //
   // This variant starts the archive's copy of a program, used to assemble the mount itself.
-  Session *startBoot(const char *name, bool service,
-                     desktop::SystemRights systemRights = desktop::SystemRights::kNone,
-                     Streams streams = {}, std::vector<std::string> arguments = {},
+  Session *startBoot(const char *name, bool service, Grants grants = {}, Streams streams = {},
+                     std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
     ArchiveSource programs(archive_, service ? kServicesDirectory : kAppsDirectory);
     auto libraries = std::make_shared<ArchiveSource>(archive_, kLibrariesDirectory);
@@ -979,15 +993,14 @@ public:
       return nullptr;
     }
 
-    return startWith(name, service, systemRights, catalogUses(name), image, std::move(libraries),
-                     nullptr, std::move(streams), std::move(arguments), std::move(environment));
+    return startWith(name, service, grants, catalogUses(name), image, std::move(libraries), nullptr,
+                     std::move(streams), std::move(arguments), std::move(environment));
   }
 
   // The rest of starting a program, once its image and library source are known. Everything from
   // here is the same for archive and volume programs.
-  Session *startWith(const char *name, bool service, desktop::SystemRights systemRights,
-                     std::vector<std::string> uses, const loader::Located &image,
-                     std::shared_ptr<const loader::Source> libraries,
+  Session *startWith(const char *name, bool service, Grants grants, std::vector<std::string> uses,
+                     const loader::Located &image, std::shared_ptr<const loader::Source> libraries,
                      std::unique_ptr<MappedImage> program, Streams streams = {},
                      std::vector<std::string> arguments = {},
                      std::vector<std::string> environment = {}) {
@@ -1015,9 +1028,9 @@ public:
       // The child may move this grant but cannot make a second live copy or attenuate one. The
       // Loader keeps the all-rights source and can prepare another grant independently.
       desktop::base::System system;
-      if (systemRights != desktop::SystemRights::kNone) {
+      if (grants.system != desktop::SystemRights::kNone) {
         system = desktop::base::SystemRef(desktop::base::systemHandle())
-                     .duplicate(desktop::SystemRights::kTransfer | systemRights);
+                     .duplicate(desktop::SystemRights::kTransfer | grants.system);
       }
 
       // Before adding anything, so each launch reclaims what earlier launches left behind. Nothing
@@ -1037,8 +1050,8 @@ public:
       session->launched.libraries = libraries;
 
       desktop::base::traceBegin(kTrace, "buildProcess");
-      buildProcess(image, *libraries, name, registry.second, provided.second, system, streams,
-                   arguments, environment, session->launched);
+      buildProcess(image, *libraries, name, registry.second, provided.second, system,
+                   grants.priority, streams, arguments, environment, session->launched);
       desktop::base::traceEnd(kTrace, "buildProcess");
 
       // The program can now make registry requests. Starting the server after the process is fine,
@@ -1166,7 +1179,7 @@ public:
     // the provider. Copy values rather than keep a pointer into the catalog another handler can
     // replace.
     auto program = declaration->program;
-    auto systemRights = declaration->system;
+    Grants grants{declaration->system, declaration->priority};
 
     // Started on demand: that is the point of declaring services rather than registering them,
     // since nothing has to run first for the name to resolve.
@@ -1196,7 +1209,7 @@ public:
     if (!instance) {
       desktop::base::logInfo("Starting %s to provide %s.", program.c_str(), name.c_str());
 
-      instance = co_await startNamed(program, true, systemRights);
+      instance = co_await startNamed(program, true, grants);
       if (!instance) {
         co_return desktop::base::Channel();
       }
@@ -1249,11 +1262,11 @@ public:
   // The first of `candidates` that exists is started; one that is missing moves on to the next, and
   // one that is there but cannot be started fails the launch rather than quietly running the next.
   // That is how a bare name prefers a bundle on the user volume to the system's program.
-  desktop::base::Async<Session *>
-  startFromNamespace(std::vector<std::string> candidates, bool asService = false,
-                     desktop::SystemRights systemRights = desktop::SystemRights::kNone,
-                     Streams streams = {}, std::vector<std::string> arguments = {},
-                     std::vector<std::string> environment = {}) {
+  desktop::base::Async<Session *> startFromNamespace(std::vector<std::string> candidates,
+                                                     bool asService = false, Grants grants = {},
+                                                     Streams streams = {},
+                                                     std::vector<std::string> arguments = {},
+                                                     std::vector<std::string> environment = {}) {
     DESKTOP_TRACE_SCOPE(kTrace, "startFromNamespace");
 
     desktop::base::traceBegin(kTrace, "reachNamespace");
@@ -1284,8 +1297,8 @@ public:
     rootTransport.start();
 
     auto *session =
-        co_await startFromRoot(root, std::move(candidates), asService, systemRights,
-                               std::move(streams), std::move(arguments), std::move(environment));
+        co_await startFromRoot(root, std::move(candidates), asService, grants, std::move(streams),
+                               std::move(arguments), std::move(environment));
 
     rootTransport.stop();
     namespaceTransport.stop();
@@ -1295,7 +1308,7 @@ public:
   // startFromNamespace's work once the namespace root is reached.
   desktop::base::Async<Session *> startFromRoot(desktop::rpc::Directory::Client &root,
                                                 std::vector<std::string> candidates, bool asService,
-                                                desktop::SystemRights systemRights, Streams streams,
+                                                Grants grants, Streams streams,
                                                 std::vector<std::string> arguments,
                                                 std::vector<std::string> environment) {
     std::string path;
@@ -1372,7 +1385,7 @@ public:
 
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
-    auto *session = startWith(name.c_str(), asService, systemRights, std::move(uses), image,
+    auto *session = startWith(name.c_str(), asService, grants, std::move(uses), image,
                               std::move(libraries), std::move(program), std::move(streams),
                               std::move(arguments), std::move(environment));
     desktop::base::traceEnd(kTrace, "startWith");
@@ -1407,13 +1420,11 @@ public:
 
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path
     // can still launch an image outside the catalog's Apps directory.
-    auto *session =
-        requested.starts_with('/')
-            ? co_await startFromNamespace({requested}, false, desktop::SystemRights::kNone,
-                                          std::move(streams), std::move(arguments),
-                                          std::move(environment))
-            : co_await startNamed(requested, false, desktop::SystemRights::kNone,
-                                  std::move(streams), std::move(arguments), std::move(environment));
+    auto *session = requested.starts_with('/')
+                        ? co_await startFromNamespace({requested}, false, {}, std::move(streams),
+                                                      std::move(arguments), std::move(environment))
+                        : co_await startNamed(requested, false, {}, std::move(streams),
+                                              std::move(arguments), std::move(environment));
     if (!session) {
       // At this level, a missing archive entry and an image that failed to load look the same: the
       // name does not refer to something startable.
@@ -2138,11 +2149,10 @@ private:
 
   // A bare program or service name resolves from the private archive until activation and from the
   // system install afterward. The state changes only after the installed view is fully validated.
-  desktop::base::Async<Session *>
-  startNamed(const std::string &name, bool service,
-             desktop::SystemRights systemRights = desktop::SystemRights::kNone,
-             Streams streams = {}, std::vector<std::string> arguments = {},
-             std::vector<std::string> environment = {}) {
+  desktop::base::Async<Session *> startNamed(const std::string &name, bool service,
+                                             Grants grants = {}, Streams streams = {},
+                                             std::vector<std::string> arguments = {},
+                                             std::vector<std::string> environment = {}) {
     if (catalogState_ == CatalogState::kInstalled) {
       // An application bundle on the user volume wins over the system's program of the same name.
       // Services come only from the system install.
@@ -2151,13 +2161,13 @@ private:
         candidates.push_back(std::string(kUserAppsDirectory) + '/' + name + '/' + name);
       }
       candidates.push_back(std::string(service ? kServicesDirectory : kAppsDirectory) + '/' + name);
-      co_return co_await startFromNamespace(std::move(candidates), service, systemRights,
+      co_return co_await startFromNamespace(std::move(candidates), service, grants,
                                             std::move(streams), std::move(arguments),
                                             std::move(environment));
     }
 
-    co_return startBoot(name.c_str(), service, systemRights, std::move(streams),
-                        std::move(arguments), std::move(environment));
+    co_return startBoot(name.c_str(), service, grants, std::move(streams), std::move(arguments),
+                        std::move(environment));
   }
 
   const loader::Declaration *declarationFor(const std::string &service) const {

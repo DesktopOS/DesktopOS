@@ -156,7 +156,9 @@ work-context phase.
 [library/executor.md](../library/executor.md) states that an `Executor` runs on one
 thread, that its ready queue is not synchronized for concurrent use, and that
 parallel execution is a proposal to be avoided until measurements demand it. The
-ACPI service is the only service with threads.
+few threads beside executors do one blocking job each: ACPICA's event handlers, the
+Compositor's GPU present wait, the Logger's keeper, and the wireless layer's timeout
+and task threads.
 
 So the parts of an asynchronous scheduler design that assume worker pools do not
 apply here yet:
@@ -317,10 +319,10 @@ destroy the isolation the class exists for.
 The first implementation should admit against a single CPU or a tightly defined
 domain, which avoids global EDF.
 
-**This class has no consumer yet.** There is no audio service and no audio driver in
-the tree, and audio is the workload the model is designed around. Building admission
-control and budget propagation against a hypothetical consumer is how the details go
-quietly wrong. The compositor's display pipeline is the only plausible near-term
+**This class has no consumer yet.** Audio, the workload the model is designed around,
+runs in the fair class at high priority ([scheduling.md](scheduling.md#who-runs-above-normal)),
+and nothing has measured it missing a period there. Building admission control and
+budget propagation against a hypothetical need is how the details go quietly wrong. The compositor's display pipeline is the only plausible near-term
 candidate, and its frame deadline should be *measured* with
 [tracing](../library/trace.md) before concluding that a fair class with short slices
 is not enough.
@@ -505,9 +507,9 @@ hardware comes before tuning any of it.
 
 The dependency order below differs from the obvious one. Per-CPU queues, work
 stealing, and hierarchical groups are engineered for hundreds of runnable threads.
-This system has around eighteen services and drivers, each a single thread with a
-single executor, and only ACPI has threads at all, so the runnable thread count is
-routinely in single digits. Those changes would measure as close to nothing here
+This system's services and drivers are each mostly one thread with one executor,
+with a few helper threads, so the runnable thread count is routinely in single
+digits. Those changes would measure as close to nothing here
 while costing the riskiest rework in the plan. The near-term wins for interactive
 latency and battery life are microsecond timers, wakeup preemption, and idle states.
 

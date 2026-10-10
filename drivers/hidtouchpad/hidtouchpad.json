@@ -3,5 +3,6 @@
   "services": ["driver.hid-touchpad"],
   "devices": ["hid-collection:000d:0005"],
   "class": "touchpad",
-  "dma": 0
+  "dma": 0,
+  "priority": "high"
 }
