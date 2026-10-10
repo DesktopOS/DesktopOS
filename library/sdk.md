@@ -27,7 +27,7 @@ that a test build builds its in-tree consumer (below).
 | `lib/pkgconfig/` | A package per library and per interface; see below |
 | `bin/` | `desktop-cc`, `desktop-c++`, and `ar`, `ranlib`, `objcopy` and `strip` wrappers naming the build's tools |
 | `share/desktop-sdk.json` | Architecture, build mode, OS commit, the build's tools, compile flags per language, the include roots, and both link styles |
-| `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers |
+| `share/meson-cross.ini`, `share/toolchain.cmake`, `share/cmake/` | Cross files naming the wrappers. CMake's platform file, `share/cmake/Platform/DesktopOS.cmake`, also makes the SDK the place `find_library`, `find_path` and CMake's Find modules look: `lib/`, and `include/build-generated/` for headers |
 | `share/link-and-split.py` | The link step, shared with the tree |
 
 Everything inside is found relative to the SDK directory, so it can be moved. The tools
@@ -134,7 +134,9 @@ rewriting of include flags without a toolchain.
 The CMake toolchain file is not exercised by the suite. On 2026-10-03, with CMake 4 and
 `build-aarch64/sdk`, a project with a shared library and a program using `ui` through
 `pkg_check_modules` configured and linked, with the expected sonames and `DT_NEEDED`
-entries. Autotools and plain Makefiles have not been tried.
+entries. On 2026-10-09, with CMake 4.4.3 and both production SDKs, the ports
+repository's LibVNCServer build found the SDK's zlib, libjpeg-turbo and OpenSSL through
+`FindZLIB`, `FindJPEG` and `FindOpenSSL`. Autotools and plain Makefiles have not been tried.
 
 ## Ports
 

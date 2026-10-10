@@ -274,6 +274,14 @@ set(CMAKE_FIND_LIBRARY_PREFIXES "lib")
 set(CMAKE_FIND_LIBRARY_SUFFIXES ".so" ".a")
 set(CMAKE_DL_LIBS "")
 
+# Where find_library, find_path and find_package look, as a Unix platform file's /usr. The toolchain
+# file's CMAKE_FIND_ROOT_PATH re-roots them at the SDK, so CMake's Find modules (FindZLIB, FindJPEG,
+# FindPNG, FindOpenSSL, FindCURL) find the SDK's copies. Their headers are in build-generated rather
+# than an include root of their own.
+set(CMAKE_SYSTEM_PREFIX_PATH "/")
+set(CMAKE_SYSTEM_INCLUDE_PATH "/include/build-generated")
+set(CMAKE_SYSTEM_LIBRARY_PATH "/lib")
+
 foreach(language C CXX)
   set(CMAKE_SHARED_LIBRARY_${language}_FLAGS "-fPIC")
   set(CMAKE_SHARED_LIBRARY_CREATE_${language}_FLAGS "-shared")
