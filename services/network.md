@@ -173,7 +173,7 @@ splits a socket into a data side and a control side. The data side, the mapping 
 the event, is what `send`, `recv` and the waits for a connection use after releasing the
 descriptor table's lock, so a thread blocked in `recv()` leaves every other descriptor
 usable, including the same socket for a thread sending on it. The control side is the
-`Socket` channel, used only under the lock on the file executor. The mlibc sysdeps for
+`Socket` channel, a blocking client used under the lock. The mlibc sysdeps for
 `socket`, `bind`, `connect`, `listen`, `accept`/`accept4`, `sendmsg`, `recvmsg`
 (which `send`, `sendto`, `recv` and `recvfrom` are built on), `shutdown`,
 `getsockname`, `getpeername`, `getsockopt` and `setsockopt` call the descriptor table's

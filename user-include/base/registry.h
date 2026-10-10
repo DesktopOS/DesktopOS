@@ -28,4 +28,7 @@ Export Channel connectRegistry();
 // when no registry channel could be connected.
 Export Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &executor,
                                                                         const char *name);
+
+// openService on this thread, with a blocking client, for a caller with no executor.
+Export::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name);
 } // namespace desktop::base

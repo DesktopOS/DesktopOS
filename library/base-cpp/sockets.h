@@ -9,7 +9,6 @@
 #include <atomic>
 #include <base/channel.h>
 #include <base/event.h>
-#include <base/executor.h>
 #include <base/pageset.h>
 #include <base/rpc/client.h>
 #include <base/vmar.h>
@@ -23,8 +22,8 @@
 
 // BSD sockets over the network service, for files.cpp's descriptor table. A socket is two objects:
 // the data side, which sends and receives through the shared rings and waits on the event without
-// the table lock, and the control side, whose calls go to the service on the file executor and so
-// are made only from an entry point holding the lock and the executor (Entry in files.cpp). See
+// the table lock, and the control side, whose calls go to the service through a blocking client and
+// are made from an entry point holding the lock (Entry in files.cpp). See
 // services/network.md#sockets.
 namespace desktop::files {
 
@@ -110,11 +109,10 @@ private:
   std::mutex transmitLock_;
 };
 
-// The Socket channel. Used only with the table lock and the file executor held.
+// The Socket channel, as a blocking client. Used with the table lock held.
 class SocketControl {
 public:
-  SocketControl(base::Executor &executor, base::Channel channel, std::shared_ptr<SocketData> data);
-  ~SocketControl();
+  SocketControl(base::Channel channel, std::shared_ptr<SocketData> data);
   SocketControl(const SocketControl &) = delete;
   SocketControl &operator=(const SocketControl &) = delete;
 
@@ -132,7 +130,6 @@ public:
   int setOption(int level, int name, const void *value, socklen_t length);
 
 private:
-  base::Executor &executor_;
   base::rpc::Client transport_;
   rpc::Socket::Client client_;
   std::shared_ptr<SocketData> data_;
@@ -150,15 +147,11 @@ int addressesConfigured(bool *ipv4, bool *ipv6);
 // held.
 class NetworkConnection {
 public:
-  explicit NetworkConnection(base::Executor &executor) : executor_(executor) {}
-  ~NetworkConnection();
-
   int open(int family, int type, int protocol, std::shared_ptr<SocketControl> &opened);
 
 private:
   bool reach();
 
-  base::Executor &executor_;
   bool reached_ = false;
   std::unique_ptr<base::rpc::Client> transport_;
   std::unique_ptr<rpc::Network::Client> client_;

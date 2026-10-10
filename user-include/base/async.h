@@ -72,6 +72,16 @@ public:
     return std::move(frame_.promise().value);
   }
 
+  // The value of a coroutine that finished without suspending, as one does when every await in it
+  // is a blocking RPC client's call (see base::rpc::Client), so code that is not a coroutine can
+  // call it. Terminates if it is still suspended, since nothing would resume it.
+  T wait() {
+    if (!frame_.done()) {
+      std::terminate();
+    }
+    return await_resume();
+  }
+
 private:
   Frame frame_;
 };

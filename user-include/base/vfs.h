@@ -65,6 +65,11 @@ Export base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Cl
                                     std::string_view path, uint64_t device = 0,
                                     bool followLast = true);
 
+// openPath on this thread, for a blocking `from` (see base::rpc::Client). The directories opened on
+// the way get blocking clients too.
+Export Opened openPath(rpc::Directory::Client &from, std::string_view path, uint64_t device = 0,
+                       bool followLast = true);
+
 // The directory containing a path's last component, and the component, as creating and removing
 // need.
 //
@@ -94,4 +99,8 @@ struct Parent {
 Export base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
                                       std::string_view path, uint64_t device = 0,
                                       bool followLast = false);
+
+// openParent on this thread, for a blocking `from`, as openPath has.
+Export Parent openParent(rpc::Directory::Client &from, std::string_view path, uint64_t device = 0,
+                         bool followLast = false);
 } // namespace desktop::vfs

@@ -337,17 +337,16 @@ connection, which use shared memory and an event rather than the executor (see
 `EAGAIN`, and a write takes what fits in the 64 KiB buffer, failing with `EAGAIN`
 when that is nothing or when a write of up to 4096 bytes (`PIPE_BUF`) would be split.
 
-A read of a standard stream also waits without the lock, since the service holds
-`Stream.read` until input arrives. The process's one file executor is driven by one
-thread at a time: every entry point taking the table lock also takes the executor,
-and a thread waiting on a stream read drives it without the lock. When another
-thread needs it, a user packet on the executor's port makes the reader step down
-until that thread gives it back, so other threads' descriptor operations, including
-writes and mode queries on the stream being read, proceed while the read is pending.
-Each such operation costs the reader two wakeups. A read that finishes on another
-thread's turn wakes its own thread through a futex. See `Files::awaitRead` in
-[files.cpp](../library/base-cpp/files.cpp). This does not make a general Executor
-thread-safe.
+A read of a standard stream or device also waits without the lock, since the
+service holds `Stream.read` until input arrives: the entry point finds the
+stream under the lock and makes the call after releasing it. Every connection
+the table holds, to the namespace, the terminal, the standard streams, devices,
+files open for writing and sockets, is a [blocking RPC
+client](../library/executor.md#blocking-calls), so a message is a `channelCall`
+on whichever thread needs it and the table has no executor. Other threads'
+descriptor operations, including writes and mode queries on the stream being
+read, proceed while a read is pending. See `readFile` in
+[files.cpp](../library/base-cpp/files.cpp).
 
 The descriptor table answers `/dev/tty` and `/dev/console` itself, before walking:
 they open the terminal the process was started with, as a stream descriptor like

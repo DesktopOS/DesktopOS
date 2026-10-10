@@ -15,7 +15,6 @@
 #include <abi-bits/seek-whence.h>
 #include <algorithm>
 #include <base/event.h>
-#include <base/executor.h>
 #include <base/files.h>
 #include <base/handle.h>
 #include <base/log.h>
@@ -27,7 +26,6 @@
 #include <base/signal.h>
 #include <base/stats.h>
 #include <base/system/debug.h>
-#include <base/system/futex.h>
 #include <base/vfs.h>
 #include <base/vmar.h>
 #include <condition_variable>
@@ -36,7 +34,6 @@
 #include <filesystem.capnp.h>
 #include <filesystem.rpc.h>
 #include <limits.h>
-#include <limits>
 #include <memory>
 #include <mutex>
 #include <service_registry.capnp.h>
@@ -81,11 +78,11 @@ struct FileDescription {
   base::Vmar reservation;
   const uint8_t *at = nullptr;
 
-  // The channel the file was opened on, kept only for writable descriptors.
+  // The file, kept only for writable descriptors, as a blocking client any thread may call through.
   //
   // Readers only need the pageset. Writers also need the file: setting the length and writing back
   // are requests to the file system, not operations on pages.
-  base::Channel channel;
+  std::unique_ptr<base::rpc::Client> transport;
   bool writable = false;
 
   // Whether anything was written through the mapping since the last flush, so closing an unwritten
@@ -129,8 +126,7 @@ struct MemoryDescription {
 // messages, as for a standard stream, but it is never a terminal and has no readiness event, so it
 // is always ready. See services/files.md#devices.
 //
-// Destroyed with the table lock and executor held, as every descriptor is, which closes the channel
-// and tells the device's service the caller has gone.
+// Destroying it closes the channel, which tells the device's service the caller has gone.
 struct DeviceDescription {
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Stream::Client> client;
@@ -394,51 +390,27 @@ struct Descriptor {
   std::string path;
 };
 
-// One read of a standard stream, started under the table lock and waited for without it. The
-// service holds the call until input arrives, which may be never, so other threads' descriptor
-// operations must not wait for it.
-struct StreamRead {
-  bool started = false;
-  long read = 0;
-  int error = EIO;
-  // A terminal event that ended the read, owed to the program as a signal. See Files::read.
-  int signal = 0;
+// What a read of a stream waits on once the table lock is released. The service holds the call
+// until input arrives, which may be never, so other threads' descriptor operations must not wait
+// for it.
+struct StreamSource {
+  rpc::Stream::Client *client = nullptr;
+  const base::rpc::Client *transport = nullptr;
 
-  // Set last, by the read's task on whichever thread is driving the executor. The reader may return
-  // as soon as it sees this, so nothing touches the read afterwards.
-  int done = 0;
-
-  bool finished() const { return __atomic_load_n(&done, __ATOMIC_ACQUIRE); }
+  // Whatever owns the stream, held for as long as the read is outstanding, since another thread can
+  // close a device's descriptor meanwhile. A standard stream is never destroyed and holds nothing.
+  std::shared_ptr<void> keep;
 };
 
 // Everything the process holds for its descriptors.
 //
-// Uses its own executor rather than the program's. System dependencies are synchronous calls from
-// inside the C library, so each message must be waited for immediately; this runs its own loop, on
-// its own port, so it takes nothing from a program running its own executor.
-//
-// The executor is driven by one thread at a time, which is not always the one holding the table
-// lock. Every entry point that takes the lock also takes the executor (see Entry), and so does a
-// stream read waiting without the lock (awaitRead()). A reader driving it steps down when another
-// thread asks, which a user packet on the executor's port tells it, and takes it back once nothing
-// else wants it. A task finishing on another thread's turn is found by its own thread rather than
-// stopping that thread's loop: see finishRead().
+// Every connection it holds is a blocking RPC client (see base::rpc::Client), so a message is a
+// channelCall on whichever thread needs it, and nothing here runs or shares an executor with the
+// program. System dependencies are synchronous calls from inside the C library, which is what a
+// blocking call is.
 class Files {
 public:
   Files();
-
-  // Takes the executor for a thread holding the table lock, waiting for a reader driving it to step
-  // down, and gives it back.
-  void takeExecutor();
-  void giveExecutor();
-
-  // Drives the executor without the table lock until `read` ends, stepping down whenever another
-  // thread asks to take it.
-  void awaitRead(StreamRead &read);
-
-  // Ends `read`, on the thread driving the executor. Stops the loop only if that thread is the
-  // reader's own.
-  void finishRead(StreamRead &read);
 
   int open(const char *path, int flags, int *descriptor);
   int openMemory(const void *bytes, size_t length, int *descriptor);
@@ -450,9 +422,9 @@ public:
   // lock; see PipeDescription.
   std::shared_ptr<PipeDescription> pipeFor(int descriptor, bool *writer);
   int openAt(int directory, const char *path, int flags, int *descriptor);
-  // A stream read is started rather than finished: `stream.started` is set and the caller waits
-  // for it with awaitRead() after releasing the table lock. See readFile.
-  int read(int descriptor, void *buffer, size_t count, long *transferred, StreamRead &stream);
+  // A stream read is found rather than made: `stream.client` is set and the caller reads it after
+  // releasing the table lock. See readFile.
+  int read(int descriptor, void *buffer, size_t count, long *transferred, StreamSource &stream);
   int write(int descriptor, const void *buffer, size_t count, long *transferred);
   int seek(int descriptor, int64_t offset, int whence, int64_t *position);
   int close(int descriptor);
@@ -585,38 +557,10 @@ private:
     return (stream >= 0) ? streamFor(stream) : nullptr;
   }
 
-  // A user packet's key on the executor's port, asking a reader driving it to step down.
-  static constexpr uintptr_t kStepDown = 1;
-
-  // Ends the loop of a reader driving the executor when another thread asks for it. Packets reach
-  // whoever is driving, so one arriving on a turn under the table lock is ignored.
-  static void stepDown(const PortPacket &packet);
-
-  base::Executor executor_;
-
-  // Who drives the executor. Guards the fields below it, up to epoch_.
-  std::mutex turnLock_;
-  bool driving_ = false;
-  // Threads holding the table lock and waiting to drive. Readers waiting to drive yield to them.
-  uint32_t wanted_ = 0;
-  // Whether a step-down packet has been sent since the executor last changed hands, so a burst of
-  // requests sends one.
-  bool asked_ = false;
-  // Threads waiting on epoch_, so giving the executor back costs nothing when nobody waits.
-  uint32_t waiting_ = 0;
-
-  // Changed whenever the executor is given back or a read ends, which is what a waiting thread
-  // waits for.
-  int epoch_ = 0;
-
-  // The read whose thread is driving, or null for a thread holding the table lock. Used only by the
-  // driving thread.
-  StreamRead *reading_ = nullptr;
-
   bool reached_ = false;
 
   // Opened on the first socket().
-  NetworkConnection network_{executor_};
+  NetworkConnection network_;
 
   std::unique_ptr<base::rpc::Client> namespaceTransport_;
   std::unique_ptr<base::rpc::Client> rootTransport_;
@@ -690,8 +634,8 @@ Files::Files() {
 }
 
 Files &files() {
-  // Created on first use, so a program linking this library but never opening a file creates no
-  // port or executor.
+  // Created on first use, so a program linking this library but never opening a file connects to
+  // nothing.
   //
   // Never destroyed: mlibc's exit flushes stdio after static destructors have run, and that flush
   // writes through this. Exiting closes every handle it holds.
@@ -707,13 +651,12 @@ std::mutex &tableLock() {
   return lock;
 }
 
-// The table lock and the executor, which is what an entry point takes when it may send a message,
-// start or stop a transport, or drop the last reference to something holding one. Only the lookups
-// that hand a pipe or a socket's data side to a wait outside the lock take the table lock alone.
+// The table lock, held by an entry point for the whole operation. Only reads that may wait (a
+// stream, a pipe, a socket's data side) look up what they read under it and wait after releasing
+// it.
 class Entry {
 public:
-  Entry() : held_(tableLock()) { files().takeExecutor(); }
-  ~Entry() { files().giveExecutor(); }
+  Entry() : held_(tableLock()) {}
   Entry(const Entry &) = delete;
   Entry &operator=(const Entry &) = delete;
 
@@ -721,157 +664,16 @@ private:
   std::lock_guard<std::mutex> held_;
 };
 
-void Files::takeExecutor() {
-  auto ask = false;
-  {
-    std::lock_guard held(turnLock_);
-    if (!driving_) {
-      driving_ = true;
-      asked_ = false;
-      return;
-    }
-
-    ++wanted_;
-    ask = !std::exchange(asked_, true);
+// A channel to the namespace's root and its device.
+SystemCallError rootOf(rpc::Vfs::Client &namespaces, base::Channel &found, uint64_t &device) {
+  auto rooted = namespaces.rootRequest().send().wait();
+  if (!rooted.ok()) {
+    return rooted.status();
   }
 
-  // Only a reader drives while this thread holds the table lock, and it is either in its loop,
-  // where the packet ends the wait, or about to check wanted_ before entering it.
-  if (ask) {
-    PortPacket packet{};
-    packet.key = kStepDown;
-    packet.type = PortPacket::Type::kUser;
-    if (auto status = base::portSend(executor_.port(), &packet);
-        status != SystemCallError::kSuccess) {
-      base::logError("Asking a stream reader for the file executor failed with %ld.",
-                     static_cast<long>(status));
-      std::terminate();
-    }
-  }
-
-  for (;;) {
-    // Read first, so a change after the check below ends the wait.
-    auto epoch = __atomic_load_n(&epoch_, __ATOMIC_ACQUIRE);
-    {
-      std::lock_guard held(turnLock_);
-      if (!driving_) {
-        driving_ = true;
-        asked_ = false;
-        --wanted_;
-        return;
-      }
-      ++waiting_;
-    }
-
-    base::futexWait(&epoch_, epoch, kDeadlineNever);
-
-    std::lock_guard held(turnLock_);
-    --waiting_;
-  }
-}
-
-void Files::giveExecutor() {
-  auto waiting = false;
-  {
-    std::lock_guard held(turnLock_);
-    driving_ = false;
-    waiting = waiting_ != 0;
-  }
-
-  if (waiting) {
-    __atomic_fetch_add(&epoch_, 1, __ATOMIC_RELEASE);
-    base::futexWake(&epoch_, std::numeric_limits<size_t>::max());
-  }
-}
-
-void Files::stepDown(const PortPacket &packet) {
-  if ((packet.type != PortPacket::Type::kUser) || (packet.key != kStepDown)) {
-    return;
-  }
-
-  auto &owner = files();
-  if (owner.reading_) {
-    owner.executor_.stop();
-  }
-}
-
-void Files::awaitRead(StreamRead &read) {
-  for (;;) {
-    auto epoch = __atomic_load_n(&epoch_, __ATOMIC_ACQUIRE);
-    if (read.finished()) {
-      return;
-    }
-
-    // Taken only when no thread holding the table lock wants it, so one that asked is not overtaken
-    // by the reader it asked.
-    auto leading = false;
-    {
-      std::lock_guard held(turnLock_);
-      if (!driving_ && !wanted_) {
-        driving_ = true;
-        asked_ = false;
-        leading = true;
-      } else {
-        ++waiting_;
-      }
-    }
-
-    if (!leading) {
-      base::futexWait(&epoch_, epoch, kDeadlineNever);
-      std::lock_guard held(turnLock_);
-      --waiting_;
-      continue;
-    }
-
-    reading_ = &read;
-    while (!read.finished()) {
-      {
-        std::lock_guard held(turnLock_);
-        if (wanted_) {
-          break;
-        }
-      }
-      executor_.run(stepDown);
-    }
-    reading_ = nullptr;
-
-    giveExecutor();
-  }
-}
-
-void Files::finishRead(StreamRead &read) {
-  auto mine = reading_ == &read;
-  __atomic_store_n(&read.done, 1, __ATOMIC_RELEASE);
-  if (mine) {
-    executor_.stop();
-    return;
-  }
-
-  // The reader is waiting for its turn or for this. Wake every waiter, since the reader cannot be
-  // told apart from the others.
-  __atomic_fetch_add(&epoch_, 1, __ATOMIC_RELEASE);
-  base::futexWake(&epoch_, std::numeric_limits<size_t>::max());
-}
-
-// Finds the namespace's channel, the only non-file message this library sends.
-base::Task reachNamespace(base::Executor &executor, base::Channel &found) {
-  auto opened = co_await base::openService(executor, "vfs");
-  if (opened.ok()) {
-    found = opened.handles.service.take();
-  }
-
-  executor.stop();
-}
-
-base::Task rootOf(base::Executor &executor, rpc::Vfs::Client &namespaces, base::Channel &found,
-                  uint64_t &device) {
-  auto rooted = co_await namespaces.rootRequest().send();
-  if (rooted.ok()) {
-    found = rooted.handles.root.take();
-    device = rooted.results().getDevice();
-  }
-
-  executor.stop();
+  found = rooted.handles.root.take();
+  device = rooted.results().getDevice();
+  return found.valid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
 }
 
 bool Files::reach() {
@@ -881,35 +683,28 @@ bool Files::reach() {
 
   reached_ = true;
 
-  if (!base::bootstrapChannel().isValid() || !executor_.valid()) {
+  if (!base::bootstrapChannel().isValid()) {
     return false;
   }
 
-  base::Channel service;
-  executor_.spawn(reachNamespace(executor_, service));
-  executor_.run();
-
-  if (!service.valid()) {
+  // The namespace, the only service this library reaches for files.
+  auto opened = base::openService("vfs");
+  if (!opened.ok()) {
     return false;
   }
 
   namespaceTransport_ =
-      std::make_unique<base::rpc::Client>(executor_, std::move(service), rpc::Vfs::kInterfaceId);
+      std::make_unique<base::rpc::Client>(opened.handles.service.take(), rpc::Vfs::kInterfaceId);
   rpc::Vfs::Client namespaces(*namespaceTransport_);
-  namespaceTransport_->start();
 
   base::Channel rooted;
-  executor_.spawn(rootOf(executor_, namespaces, rooted, rootDevice_));
-  executor_.run();
-
-  if (!rooted.valid()) {
+  if (rootOf(namespaces, rooted, rootDevice_) != SystemCallError::kSuccess) {
     return false;
   }
 
-  rootTransport_ = std::make_unique<base::rpc::Client>(executor_, std::move(rooted),
-                                                       rpc::Directory::kInterfaceId);
+  rootTransport_ =
+      std::make_unique<base::rpc::Client>(std::move(rooted), rpc::Directory::kInterfaceId);
   root_ = std::make_unique<rpc::Directory::Client>(*rootTransport_);
-  rootTransport_->start();
   return true;
 }
 
@@ -919,19 +714,7 @@ SystemCallError Files::openRoot(base::Channel &root, uint64_t &device) {
   }
 
   rpc::Vfs::Client namespaces(*namespaceTransport_);
-  executor_.spawn(rootOf(executor_, namespaces, root, device));
-  executor_.run();
-  return root.valid() ? SystemCallError::kSuccess : SystemCallError::kUnexpected;
-}
-
-// Finds the terminal's channel, needed before it can be written to.
-base::Task reachTerminalService(base::Executor &executor, base::Channel &found) {
-  auto opened = co_await base::openService(executor, "terminal");
-  if (opened.ok()) {
-    found = opened.handles.service.take();
-  }
-
-  executor.stop();
+  return rootOf(namespaces, root, device);
 }
 
 // Whether a failed call means the far end is gone rather than one call failing.
@@ -944,93 +727,80 @@ bool streamGone(SystemCallError status, const base::rpc::Client &transport) {
          transport.finished();
 }
 
-// One write, a message rather than a memcpy: a terminal is not a file and has no pages. See
-// services/files.md.
-base::Task writeToTerminal(base::Executor &executor, rpc::Stream::Client &terminal,
-                           const void *buffer, size_t count, long &written, int &error) {
-  auto request = terminal.writeRequest();
+// One write, a message rather than a memcpy: a stream is not a file and has no pages. See
+// services/files.md. Returns an errno.
+int writeToStream(rpc::Stream::Client &stream, const void *buffer, size_t count, long &written) {
+  auto request = stream.writeRequest();
   request.setData(capnp::Data::Reader(static_cast<const kj::byte *>(buffer), count));
 
-  auto sent = co_await request.send();
+  auto sent = request.send().wait();
   if (!sent.ok()) {
-    error = EIO;
-  } else {
-    written = static_cast<long>(sent.results().getWritten());
-    error = 0;
+    return EIO;
   }
 
-  executor.stop();
+  written = static_cast<long>(sent.results().getWritten());
+  return 0;
 }
 
 // One stream read. Unlike a file read this sends a message, since a stream has no pages; the
-// service holds the request until input is available. Ends the read rather than stopping the
-// executor, since it may finish on another thread's turn.
-//
-// `keep` holds whatever owns the stream for as long as the read is outstanding: the read is waited
-// for without the table lock, so another thread can close a device's descriptor meanwhile. A
-// standard stream is never destroyed and passes nothing.
-base::Task readFromStream(Files &owner, rpc::Stream::Client &stream,
-                          const base::rpc::Client &transport, void *buffer, size_t count,
-                          StreamRead &into, std::shared_ptr<void> keep = nullptr) {
+// service holds the request until input is available. Made without the table lock, since that may
+// be never. Returns an errno; a terminal event that ended the read is EINTR with `signal` set to
+// what it is owed as.
+int readFromStream(rpc::Stream::Client &stream, const base::rpc::Client &transport, void *buffer,
+                   size_t count, long &read, int &signal) {
   auto request = stream.readRequest();
   request.setCount(static_cast<uint32_t>(count > kStreamChunk ? kStreamChunk : count));
 
-  auto received = co_await request.send();
+  auto received = request.send().wait();
   if (!received.ok()) {
     // A terminal that has gone means the end of its input, reported as zero bytes. EIO would make a
     // reader retry; end of input makes it stop, which is what closing the window meant.
-    into.error = streamGone(received.status(), transport) ? 0 : EIO;
-  } else {
-    switch (received.results().getEvent()) {
-    case ::ReadEvent::WINDOW_CHANGED:
-      into.signal = SIGWINCH;
-      into.error = EINTR;
-      owner.finishRead(into);
-      co_return;
-    case ::ReadEvent::INTERRUPT:
-      into.signal = SIGINT;
-      into.error = EINTR;
-      owner.finishRead(into);
-      co_return;
-    case ::ReadEvent::NONE:
-      break;
+    if (streamGone(received.status(), transport)) {
+      read = 0;
+      return 0;
     }
-
-    auto data = received.results().getData();
-    if (data.size() > count) {
-      into.error = EIO;
-    } else {
-      memcpy(buffer, data.begin(), data.size());
-      into.read = static_cast<long>(data.size());
-      into.error = 0;
-    }
+    return EIO;
   }
 
-  owner.finishRead(into);
+  switch (received.results().getEvent()) {
+  case ::ReadEvent::WINDOW_CHANGED:
+    signal = SIGWINCH;
+    return EINTR;
+  case ::ReadEvent::INTERRUPT:
+    signal = SIGINT;
+    return EINTR;
+  case ::ReadEvent::NONE:
+    break;
+  }
+
+  auto data = received.results().getData();
+  if (data.size() > count) {
+    return EIO;
+  }
+
+  memcpy(buffer, data.begin(), data.size());
+  read = static_cast<long>(data.size());
+  return 0;
 }
 
 // The terminal's mode and size. Three messages because they are three questions: what the caller
-// cannot change, what it can, and the size.
-base::Task modeOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                        base::TerminalSettings &mode, bool &terminal, int &error) {
-  auto answered = co_await stream.modeRequest().send();
+// cannot change, what it can, and the size. Each returns an errno.
+int modeOfStream(rpc::Stream::Client &stream, base::TerminalSettings &mode, bool &terminal) {
+  auto answered = stream.modeRequest().send().wait();
   if (!answered.ok()) {
-    error = EIO;
-  } else {
-    terminal = answered.results().getTerminal();
-    auto reported = answered.results().getMode();
-    mode.canonical = reported.getCanonical();
-    mode.echo = reported.getEcho();
-    mode.signals = reported.getSignals();
-    mode.minimum = reported.getMinimum();
-    error = 0;
+    return EIO;
   }
 
-  executor.stop();
+  terminal = answered.results().getTerminal();
+  auto reported = answered.results().getMode();
+  mode.canonical = reported.getCanonical();
+  mode.echo = reported.getEcho();
+  mode.signals = reported.getSignals();
+  mode.minimum = reported.getMinimum();
+  return 0;
 }
 
-base::Task setModeOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                           const base::TerminalSettings &mode, int &error) {
+int setModeOfStream(rpc::Stream::Client &stream, const base::TerminalSettings &mode) {
   auto request = stream.setModeRequest();
   auto wanted = request.initMode();
   wanted.setCanonical(mode.canonical);
@@ -1038,100 +808,77 @@ base::Task setModeOfStream(base::Executor &executor, rpc::Stream::Client &stream
   wanted.setSignals(mode.signals);
   wanted.setMinimum(mode.minimum);
 
-  auto answered = co_await request.send();
+  auto answered = request.send().wait();
   if (!answered.ok()) {
-    error = EIO;
-  } else {
-    error = answered.results().getAccepted() ? 0 : ENOTTY;
+    return EIO;
   }
-
-  executor.stop();
+  return answered.results().getAccepted() ? 0 : ENOTTY;
 }
 
-base::Task windowOfStream(base::Executor &executor, rpc::Stream::Client &stream, uint16_t &columns,
-                          uint16_t &rows, int &error) {
-  auto answered = co_await stream.windowSizeRequest().send();
+int windowOfStream(rpc::Stream::Client &stream, uint16_t &columns, uint16_t &rows) {
+  auto answered = stream.windowSizeRequest().send().wait();
   if (!answered.ok()) {
-    error = EIO;
-  } else {
-    columns = answered.results().getColumns();
-    rows = answered.results().getRows();
-    error = 0;
+    return EIO;
   }
 
-  executor.stop();
+  columns = answered.results().getColumns();
+  rows = answered.results().getRows();
+  return 0;
 }
 
-base::Task readinessEventOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                                  const base::rpc::Client &transport, base::Event &event,
-                                  int &error) {
-  auto answered = co_await stream.readinessEventRequest().send();
+int readinessEventOfStream(rpc::Stream::Client &stream, const base::rpc::Client &transport,
+                           base::Event &event) {
+  auto answered = stream.readinessEventRequest().send().wait();
   if (!answered.ok()) {
     // A stream that has gone is ready both ways, since the read reporting its end and the failing
     // write both complete immediately, so it is answered as one with no event. Returning an error
     // would fail poll(), and a caller polling around a delay would lose the delay.
-    error = streamGone(answered.status(), transport) ? 0 : EIO;
-  } else {
-    event = answered.handles.event.take();
-    error = 0;
+    return streamGone(answered.status(), transport) ? 0 : EIO;
   }
 
-  executor.stop();
+  event = answered.handles.event.take();
+  return 0;
 }
 
-base::Task claimForegroundOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                                   base::Channel controller, int &error) {
+int claimForegroundOfStream(rpc::Stream::Client &stream, base::Channel controller) {
   auto request = stream.claimForegroundRequest();
   request.handles.controller = std::move(controller);
-  auto answered = co_await request.send();
+  auto answered = request.send().wait();
   if (!answered.ok()) {
-    error = EIO;
-  } else {
-    error = answered.results().getAccepted() ? 0 : ENOTTY;
+    return EIO;
   }
-  executor.stop();
+  return answered.results().getAccepted() ? 0 : ENOTTY;
 }
 
-base::Task releaseForegroundOfStream(base::Executor &executor, rpc::Stream::Client &stream,
-                                     int &error) {
-  auto answered = co_await stream.releaseForegroundRequest().send();
+int releaseForegroundOfStream(rpc::Stream::Client &stream) {
+  auto answered = stream.releaseForegroundRequest().send().wait();
   if (!answered.ok()) {
-    error = EIO;
-  } else {
-    error = answered.results().getAccepted() ? 0 : ENOTTY;
+    return EIO;
   }
-  executor.stop();
+  return answered.results().getAccepted() ? 0 : ENOTTY;
 }
 
 // Describes the root, which locate() handles without walking since it has no components. It must
 // still report its attributes, or stat("/") gives inode zero and every comparison against it
 // matches.
-base::Task describeRoot(base::Executor &executor, rpc::Directory::Client &root, uint64_t device,
-                        FileDescription &into) {
+void describeRoot(rpc::Directory::Client &root, uint64_t device, FileDescription &into) {
   into.device = device;
-  auto described = co_await root.infoRequest().send();
+  auto described = root.infoRequest().send().wait();
   if (described.ok()) {
     into.modified = described.results().getModified();
     into.readOnly = described.results().getReadOnly();
     into.inode = described.results().getInode();
   }
-
-  executor.stop();
 }
 
-// Walks to a path, and maps what it names if it is a file.
-base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::string path,
-                uint64_t device, FileDescription &into, bool &directory, bool followLast,
-                int &error) {
-  error = ENOENT;
-
-  auto opened = co_await vfs::openPath(executor, root, path, device, followLast);
+// Walks to a path, and maps what it names if it is a file. Returns an errno.
+int walk(rpc::Directory::Client &root, const std::string &path, uint64_t device,
+         FileDescription &into, bool &directory, bool followLast) {
+  auto opened = vfs::openPath(root, path, device, followLast);
   if (!opened.ok()) {
-    error = (opened.status == SystemCallError::kInvalid)        ? EINVAL
-            : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
-                                                                : ENOENT;
-    executor.stop();
-    co_return;
+    return (opened.status == SystemCallError::kInvalid)        ? EINVAL
+           : (opened.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                               : ENOENT;
   }
   into.device = opened.device;
 
@@ -1139,9 +886,7 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     into.stream = std::move(opened.stream);
     into.modified = opened.modified;
     into.inode = opened.inode;
-    error = 0;
-    executor.stop();
-    co_return;
+    return 0;
   }
 
   if (opened.symbolic) {
@@ -1151,54 +896,43 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
     into.modified = opened.modified;
     into.readOnly = opened.readOnly;
     into.inode = opened.inode;
-    error = 0;
-    executor.stop();
-    co_return;
+    return 0;
   }
 
   if (opened.directory.valid()) {
     directory = true;
-    error = 0;
 
     // One more message to get the directory's modification time. The walk cannot provide it: a
     // directory's own attributes are in its parent's entry, and each component was opened by name
     // rather than listed. A backend that records nothing returns zero, and one that does not answer
     // leaves zero; neither fails the open. See Directory.info in services/filesystem.capnp.
-    base::rpc::Client transport(executor, std::move(opened.directory),
-                                rpc::Directory::kInterfaceId);
+    base::rpc::Client transport(std::move(opened.directory), rpc::Directory::kInterfaceId);
     rpc::Directory::Client asked(transport);
-    transport.start();
 
-    auto described = co_await asked.infoRequest().send();
+    auto described = asked.infoRequest().send().wait();
     if (described.ok()) {
       into.modified = described.results().getModified();
       into.readOnly = described.results().getReadOnly();
       into.inode = described.results().getInode();
     }
-
-    transport.close();
-    executor.stop();
-    co_return;
+    return 0;
   }
 
-  base::rpc::Client transport(executor, std::move(opened.file), rpc::File::kInterfaceId);
-  rpc::File::Client file(transport);
-  transport.start();
-
-  auto placed = co_await file.mapRequest().send();
+  auto transport =
+      std::make_unique<base::rpc::Client>(std::move(opened.file), rpc::File::kInterfaceId);
+  rpc::File::Client file(*transport);
+  auto placed = file.mapRequest().send().wait();
 
   // Kept for writers, closed for readers: setting the length and writing back are requests to the
   // file, so a descriptor that can do either keeps its channel.
   if (into.writable) {
-    into.channel = transport.take();
+    into.transport = std::move(transport);
   } else {
-    transport.close();
+    transport.reset();
   }
 
   if (!placed.ok()) {
-    error = EIO;
-    executor.stop();
-    co_return;
+    return EIO;
   }
 
   into.window = placed.results().getOffset();
@@ -1227,209 +961,150 @@ base::Task walk(base::Executor &executor, rpc::Directory::Client &root, std::str
                   into.reservation.map(into.pages, static_cast<size_t>(extent), protection,
                                        MemoryCache::kWriteBack, 0, into.reservation.start())) +
               into.window;
-    error = 0;
   } catch (...) {
-    error = into.writable ? EACCES : ENOMEM;
+    return into.writable ? EACCES : ENOMEM;
   }
 
-  executor.stop();
+  return 0;
 }
 
-// Creating, removing and renaming a name, which are calls on the containing directory rather than
-// on a path. openParent finds that directory.
-base::Task changeName(base::Executor &executor, rpc::Directory::Client &root, uint64_t rootDevice,
-                      std::string path, int operation, bool directory, std::string second,
-                      int &error) {
-  enum { kCreate, kRemove, kRename };
-  error = ENOENT;
-
-  auto parent = co_await vfs::openParent(executor, root, path, rootDevice);
-  if (!parent.ok()) {
-    error = (parent.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
-    executor.stop();
-    co_return;
+// The directory a name is in, as a client: the one openParent returned, or the root for a
+// one-component path, which openParent returns no directory for.
+struct ParentClient {
+  ParentClient(rpc::Directory::Client &root, base::Channel directory) : held(&root) {
+    if (directory.valid()) {
+      transport =
+          std::make_unique<base::rpc::Client>(std::move(directory), rpc::Directory::kInterfaceId);
+      owned = std::make_unique<rpc::Directory::Client>(*transport);
+      held = owned.get();
+    }
   }
 
-  // A one-component path names something in the directory the walk started from, and openParent
-  // returns no directory for it.
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Directory::Client> owned;
-  auto *held = &root;
+  rpc::Directory::Client *held;
+};
 
-  if (parent.directory.valid()) {
-    transport = std::make_unique<base::rpc::Client>(executor, std::move(parent.directory),
-                                                    rpc::Directory::kInterfaceId);
-    transport->start();
-    owned = std::make_unique<rpc::Directory::Client>(*transport);
-    held = owned.get();
+// Creating, removing and renaming a name, which are calls on the containing directory rather than
+// on a path. openParent finds that directory. Returns an errno.
+enum class NameChange { kCreate, kRemove, kRename };
+
+int changeName(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
+               NameChange operation, bool directory, const std::string &second) {
+  auto parent = vfs::openParent(root, path, rootDevice);
+  if (!parent.ok()) {
+    return (parent.status == SystemCallError::kInvalid) ? EINVAL : ENOENT;
   }
 
+  ParentClient in(root, std::move(parent.directory));
   auto answer = SystemCallError::kSuccess;
 
-  if (operation == kCreate) {
-    auto request = held->createRequest();
+  if (operation == NameChange::kCreate) {
+    auto request = in.held->createRequest();
     request.setName(parent.name.c_str());
     request.setDirectory(directory);
 
-    auto made = co_await request.send();
-    answer = made.status();
-
-    // A file created this way is reopened later, so the handle returned here closes with `made`.
-  } else if (operation == kRemove) {
-    auto request = held->removeRequest();
+    // A file created this way is reopened later, so the handle returned here closes with the
+    // response.
+    answer = request.send().wait().status();
+  } else if (operation == NameChange::kRemove) {
+    auto request = in.held->removeRequest();
     request.setName(parent.name.c_str());
-    answer = (co_await request.send()).status();
+    answer = request.send().wait().status();
   } else {
-    auto request = held->renameRequest();
+    auto request = in.held->renameRequest();
     request.setName(parent.name.c_str());
     request.setTo(second.c_str());
     request.setReplace(true);
-    answer = (co_await request.send()).status();
+    answer = request.send().wait().status();
   }
 
   switch (answer) {
   case SystemCallError::kSuccess:
-    error = 0;
-    break;
+    return 0;
   case SystemCallError::kExists:
-    error = EEXIST;
-    break;
+    return EEXIST;
   case SystemCallError::kAccessDenied:
-    error = EROFS;
-    break;
+    return EROFS;
   case SystemCallError::kNotFound:
-    error = ENOENT;
-    break;
+    return ENOENT;
   case SystemCallError::kNotReady:
-    error = ENOTEMPTY;
-    break;
+    return ENOTEMPTY;
   case SystemCallError::kInvalid:
-    error = EXDEV;
-    break;
+    return EXDEV;
   case SystemCallError::kNoCall:
-    error = ENOSYS;
-    break;
+    return ENOSYS;
   default:
-    error = EIO;
-    break;
+    return EIO;
   }
-
-  if (transport) {
-    transport->close();
-  }
-
-  executor.stop();
-  co_return;
 }
 
-base::Task changeModified(base::Executor &executor, rpc::Directory::Client &root,
-                          uint64_t rootDevice, std::string path, bool follow, uint64_t modified,
-                          int &error) {
-  error = ENOENT;
-
-  auto parent = co_await vfs::openParent(executor, root, path, rootDevice, follow);
+int changeModified(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
+                   bool follow, uint64_t modified) {
+  auto parent = vfs::openParent(root, path, rootDevice, follow);
   if (!parent.ok()) {
-    error = (parent.status == SystemCallError::kInvalid)        ? EINVAL
-            : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
-                                                                : ENOENT;
-    executor.stop();
-    co_return;
+    return (parent.status == SystemCallError::kInvalid)        ? EINVAL
+           : (parent.status == SystemCallError::kTooManyLinks) ? ELOOP
+                                                               : ENOENT;
   }
 
-  std::unique_ptr<base::rpc::Client> transport;
-  std::unique_ptr<rpc::Directory::Client> owned;
-  auto *held = &root;
-  if (parent.directory.valid()) {
-    transport = std::make_unique<base::rpc::Client>(executor, std::move(parent.directory),
-                                                    rpc::Directory::kInterfaceId);
-    transport->start();
-    owned = std::make_unique<rpc::Directory::Client>(*transport);
-    held = owned.get();
-  }
-
-  auto request = held->setModifiedRequest();
+  ParentClient in(root, std::move(parent.directory));
+  auto request = in.held->setModifiedRequest();
   request.setName(parent.name.c_str());
   request.setModified(modified);
-  auto answer = (co_await request.send()).status();
+  auto answer = request.send().wait().status();
 
-  error = (answer == SystemCallError::kSuccess)        ? 0
-          : (answer == SystemCallError::kAccessDenied) ? EROFS
-          : (answer == SystemCallError::kNotFound)     ? ENOENT
-          : (answer == SystemCallError::kNoCall)       ? ENOSYS
-                                                       : EIO;
-
-  if (transport) {
-    transport->close();
-  }
-  executor.stop();
-  co_return;
+  return (answer == SystemCallError::kSuccess)        ? 0
+         : (answer == SystemCallError::kAccessDenied) ? EROFS
+         : (answer == SystemCallError::kNotFound)     ? ENOENT
+         : (answer == SystemCallError::kNoCall)       ? ENOSYS
+                                                      : EIO;
 }
 
 // Sets a file's length or writes back what was written. Both are requests to the file, not its
-// pages, which is why writable descriptors keep their channel. Lent to the call's client and given
-// back when it is done.
-base::Task changeFile(base::Executor &executor, base::Channel &channel, bool flushing,
-                      uint64_t length, uint64_t &size, int &error) {
-  error = EBADF;
-  if (!channel.valid()) {
-    executor.stop();
-    co_return;
+// pages, which is why writable descriptors keep their client. Returns an errno.
+int changeFile(base::rpc::Client *transport, bool flushing, uint64_t length, uint64_t &size) {
+  if (!transport) {
+    return EBADF;
   }
 
-  base::rpc::Client transport(executor, std::move(channel), rpc::File::kInterfaceId);
-  rpc::File::Client file(transport);
-  transport.start();
-
+  rpc::File::Client file(*transport);
   if (flushing) {
-    auto flushed = co_await file.flushRequest().send();
-    error = flushed.ok() ? 0 : EIO;
-  } else {
-    auto request = file.setSizeRequest();
-    request.setSize(length);
-
-    auto sized = co_await request.send();
-    if (sized.ok()) {
-      size = sized.results().getSize();
-      error = 0;
-    } else {
-      error = (sized.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
-    }
+    return file.flushRequest().send().wait().ok() ? 0 : EIO;
   }
 
-  channel = transport.take();
-  executor.stop();
-  co_return;
+  auto request = file.setSizeRequest();
+  request.setSize(length);
+
+  auto sized = request.send().wait();
+  if (!sized.ok()) {
+    return (sized.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
+  }
+
+  size = sized.results().getSize();
+  return 0;
 }
 
 // Prepares a range of a file for a store through its mapping: grows the file to reach it and has
-// the volume allocate it, so a full volume fails here rather than as a fault in the store.
-base::Task allocateFile(base::Executor &executor, base::Channel &channel, uint64_t offset,
-                        uint64_t length, uint64_t &size, int &error) {
-  error = EBADF;
-  if (!channel.valid()) {
-    executor.stop();
-    co_return;
+// the volume allocate it, so a full volume fails here rather than as a fault in the store. Returns
+// an errno.
+int allocateFile(base::rpc::Client *transport, uint64_t offset, uint64_t length, uint64_t &size) {
+  if (!transport) {
+    return EBADF;
   }
 
-  base::rpc::Client transport(executor, std::move(channel), rpc::File::kInterfaceId);
-  rpc::File::Client file(transport);
-  transport.start();
-
+  rpc::File::Client file(*transport);
   auto request = file.allocateRequest();
   request.setOffset(offset);
   request.setLength(length);
 
-  auto allocated = co_await request.send();
-  if (allocated.ok()) {
-    size = allocated.results().getSize();
-    error = 0;
-  } else {
-    error = (allocated.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
+  auto allocated = request.send().wait();
+  if (!allocated.ok()) {
+    return (allocated.status() == SystemCallError::kAccessDenied) ? EROFS : ENOSPC;
   }
 
-  channel = transport.take();
-  executor.stop();
-  co_return;
+  size = allocated.results().getSize();
+  return 0;
 }
 
 // The parent of a normalized path (what ".." names), or the root itself. Textual, since normalize()
@@ -1441,61 +1116,47 @@ std::string parentOf(const std::string &path) {
 
 // A directory's inode, for one the caller is not otherwise opening. Zero if it cannot be reached or
 // the backend has no inode numbers; the caller substitutes a value.
-base::Async<uint64_t> inodeOf(base::Executor &executor, rpc::Directory::Client &root,
-                              const std::string &path, uint64_t device) {
+uint64_t inodeOf(rpc::Directory::Client &root, const std::string &path, uint64_t device) {
   if (path == "/") {
-    auto described = co_await root.infoRequest().send();
-    co_return described.ok() ? described.results().getInode() : uint64_t{0};
+    auto described = root.infoRequest().send().wait();
+    return described.ok() ? described.results().getInode() : uint64_t{0};
   }
 
-  auto opened = co_await vfs::openPath(executor, root, path, device);
-  if (!opened.ok()) {
-    co_return uint64_t{0};
-  }
-  if (!opened.directory.valid()) {
-    co_return uint64_t{0};
+  auto opened = vfs::openPath(root, path, device);
+  if (!opened.ok() || !opened.directory.valid()) {
+    return 0;
   }
 
-  base::rpc::Client transport(executor, std::move(opened.directory), rpc::Directory::kInterfaceId);
+  base::rpc::Client transport(std::move(opened.directory), rpc::Directory::kInterfaceId);
   rpc::Directory::Client asked(transport);
-  transport.start();
-
-  auto described = co_await asked.infoRequest().send();
-  auto inode = described.ok() ? described.results().getInode() : uint64_t{0};
-
-  transport.close();
-  co_return inode;
+  auto described = asked.infoRequest().send().wait();
+  return described.ok() ? described.results().getInode() : uint64_t{0};
 }
 
-base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
-                         uint64_t rootDevice, std::string path, DirectoryDescription &into,
-                         int &error) {
-  error = ENOENT;
-
+// Returns an errno.
+int listDirectory(rpc::Directory::Client &root, uint64_t rootDevice, const std::string &path,
+                  DirectoryDescription &into) {
   std::unique_ptr<base::rpc::Client> transport;
   std::unique_ptr<rpc::Directory::Client> openedClient;
   auto *directory = &root;
   into.device = rootDevice;
 
   if (path != "/") {
-    auto opened = co_await vfs::openPath(executor, root, path, rootDevice);
+    auto opened = vfs::openPath(root, path, rootDevice);
     if (!opened.ok() || !opened.directory.valid()) {
-      error = opened.ok() ? ENOTDIR : ENOENT;
-      executor.stop();
-      co_return;
+      return opened.ok() ? ENOTDIR : ENOENT;
     }
 
     into.device = opened.device;
-    transport = std::make_unique<base::rpc::Client>(executor, std::move(opened.directory),
+    transport = std::make_unique<base::rpc::Client>(std::move(opened.directory),
                                                     rpc::Directory::kInterfaceId);
     openedClient = std::make_unique<rpc::Directory::Client>(*transport);
-    transport->start();
     directory = openedClient.get();
   }
 
   // A directory descriptor must report the same identity and attributes as stat(path). The listing
   // describes the children, so ask the directory about itself once before closing its channel.
-  auto described = co_await directory->infoRequest().send();
+  auto described = directory->infoRequest().send().wait();
   if (described.ok()) {
     into.modified = described.results().getModified();
     into.readOnly = described.results().getReadOnly();
@@ -1508,35 +1169,29 @@ base::Task listDirectory(base::Executor &executor, rpc::Directory::Client &root,
   auto above = parentOf(path);
   auto aboveInode = into.inode;
   if (above != path) {
-    aboveInode = co_await inodeOf(executor, root, above, rootDevice);
+    aboveInode = inodeOf(root, above, rootDevice);
   }
 
   into.entries.push_back({".", ::Kind::DIRECTORY, into.inode});
   into.entries.push_back({"..", ::Kind::DIRECTORY, aboveInode});
 
   uint32_t cursor = 0;
-  bool more = true;
-  error = 0;
-  while (more) {
+  for (;;) {
     auto request = directory->listRequest();
     request.setCursor(cursor);
-    auto result = co_await request.send();
+    auto result = request.send().wait();
     if (!result.ok()) {
-      error = EIO;
-      break;
+      return EIO;
     }
 
     for (auto entry : result.results().getEntries()) {
       into.entries.push_back({entry.getName().cStr(), entry.getKind(), entry.getInode()});
     }
     cursor = result.results().getNext();
-    more = result.results().getMore();
+    if (!result.results().getMore()) {
+      return 0;
+    }
   }
-
-  if (transport) {
-    transport->close();
-  }
-  executor.stop();
 }
 
 // Whether a path names a directory by how it is written: ending in a slash, ".", or "..". POSIX
@@ -1612,18 +1267,13 @@ int Files::locate(const char *path, FileDescription &into, bool &directory, bool
     return ENOSYS;
   }
 
-  auto error = ENOENT;
   if (normalized == "/") {
     directory = true;
-    executor_.spawn(describeRoot(executor_, *root_, rootDevice_, into));
-    executor_.run();
+    describeRoot(*root_, rootDevice_, into);
     return 0;
   }
 
-  executor_.spawn(
-      walk(executor_, *root_, normalized, rootDevice_, into, directory, followLast, error));
-  executor_.run();
-  return error;
+  return walk(*root_, normalized, rootDevice_, into, directory, followLast);
 }
 
 int Files::list(const char *path, DirectoryDescription &directory) {
@@ -1635,11 +1285,7 @@ int Files::list(const char *path, DirectoryDescription &directory) {
     return ENOSYS;
   }
 
-  auto error = ENOENT;
-  executor_.spawn(
-      listDirectory(executor_, *root_, rootDevice_, std::move(normalized), directory, error));
-  executor_.run();
-  return error;
+  return listDirectory(*root_, rootDevice_, normalized, directory);
 }
 
 // Places a descriptor in the lowest free slot at or above `minimum`, as open() requires, which
@@ -1765,10 +1411,9 @@ int Files::openAt(int directory, const char *path, int flags, int *descriptor) {
   // A device. O_TRUNC and O_APPEND mean nothing to it, as POSIX has it for a character device.
   if (file->stream.valid()) {
     auto device = std::make_shared<DeviceDescription>();
-    device->transport = std::make_unique<base::rpc::Client>(executor_, std::move(file->stream),
-                                                            rpc::Stream::kInterfaceId);
+    device->transport =
+        std::make_unique<base::rpc::Client>(std::move(file->stream), rpc::Stream::kInterfaceId);
     device->client = std::make_unique<rpc::Stream::Client>(*device->transport);
-    device->transport->start();
     device->device = file->device;
     device->modified = file->modified;
     device->inode = file->inode;
@@ -1925,7 +1570,7 @@ int Files::streamOf(int descriptor) {
 }
 
 int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
-                StreamRead &pending) {
+                StreamSource &pending) {
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
     // Any of the three, in either direction: a terminal is one object read and written through the
@@ -1943,9 +1588,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
       return EIO;
     }
 
-    // Only started: the caller waits for it after releasing the table lock.
-    executor_.spawn(readFromStream(*this, *client, *transport, buffer, count, pending));
-    pending.started = true;
+    // Only found: the caller reads it after releasing the table lock.
+    pending.client = client;
+    pending.transport = transport;
     return 0;
   }
 
@@ -1959,8 +1604,8 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
     return EISDIR;
   }
 
-  // Waited for without the table lock like a standard stream's read, although no device here makes
-  // a reader wait.
+  // Read without the table lock like a standard stream, although no device here makes a reader
+  // wait.
   if (entry->device) {
     if ((entry->flags & O_ACCMODE) == O_WRONLY) {
       return EBADF;
@@ -1970,10 +1615,9 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred,
       return 0;
     }
 
-    auto &device = *entry->device;
-    executor_.spawn(readFromStream(*this, *device.client, *device.transport, buffer, count, pending,
-                                   entry->device));
-    pending.started = true;
+    pending.client = entry->device->client.get();
+    pending.transport = entry->device->transport.get();
+    pending.keep = entry->device;
     return 0;
   }
 
@@ -2055,10 +1699,7 @@ int Files::write(int descriptor, const void *buffer, size_t count, long *transfe
     // without this would ask at the first touch of each page, and a refusal there is a fault that
     // kills the process.
     uint64_t size = 0;
-    auto error = EIO;
-    executor_.spawn(allocateFile(executor_, file.channel, file.position, count, size, error));
-    executor_.run();
-    if (error) {
+    if (auto error = allocateFile(file.transport.get(), file.position, count, size)) {
       return error;
     }
 
@@ -2109,11 +1750,7 @@ int Files::writeStream(rpc::Stream::Client &client, const void *buffer, size_t c
   while (done < count) {
     auto chunk = (count - done < kStreamChunk) ? count - done : kStreamChunk;
     long written = 0;
-    int error = EIO;
-    executor_.spawn(writeToTerminal(executor_, client, from + done, chunk, written, error));
-    executor_.run();
-
-    if (error) {
+    if (auto error = writeToStream(client, from + done, chunk, written)) {
       if (!done) {
         return error;
       }
@@ -2156,10 +1793,6 @@ rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
     return stream.client;
   }
 
-  if (!executor_.valid()) {
-    return nullptr;
-  }
-
   auto given = givenChannelFor(descriptor);
   if (!given.isValid()) {
     return nullptr;
@@ -2168,10 +1801,9 @@ rpc::Stream::Client *Files::givenStreamFor(int descriptor) {
   stream.reached = true;
   // The client owns the process's standard channel from here. It is never replaced, and this
   // library's state is never destroyed, so the channel stays open until the process exits.
-  stream.transport = std::make_unique<base::rpc::Client>(executor_, base::Channel(given),
-                                                         rpc::Stream::kInterfaceId);
+  stream.transport =
+      std::make_unique<base::rpc::Client>(base::Channel(given), rpc::Stream::kInterfaceId);
   stream.owned = std::make_unique<rpc::Stream::Client>(*stream.transport);
-  stream.transport->start();
   stream.client = stream.owned.get();
   return stream.client;
 }
@@ -2193,7 +1825,7 @@ rpc::Stream::Client *Files::streamFor(int descriptor) {
   }
 
   auto &stream = streams_[descriptor];
-  if (stream.reached || !executor_.valid()) {
+  if (stream.reached) {
     return stream.client;
   }
 
@@ -2226,18 +1858,15 @@ bool Files::reachTerminal() {
     return false;
   }
 
-  base::Channel service;
-  executor_.spawn(reachTerminalService(executor_, service));
-  executor_.run();
-
-  if (!service.valid()) {
+  // The terminal's channel, needed before it can be written to.
+  auto opened = base::openService("terminal");
+  if (!opened.ok()) {
     return false;
   }
 
   terminalTransport_ =
-      std::make_unique<base::rpc::Client>(executor_, std::move(service), rpc::Stream::kInterfaceId);
+      std::make_unique<base::rpc::Client>(opened.handles.service.take(), rpc::Stream::kInterfaceId);
   terminal_ = std::make_unique<rpc::Stream::Client>(*terminalTransport_);
-  terminalTransport_->start();
   return true;
 }
 
@@ -2490,10 +2119,7 @@ int Files::create(const std::string &resolved, bool directory) {
     return ENOSYS;
   }
 
-  auto error = EIO;
-  executor_.spawn(changeName(executor_, *root_, rootDevice_, resolved, 0, directory, "", error));
-  executor_.run();
-  return error;
+  return changeName(*root_, rootDevice_, resolved, NameChange::kCreate, directory, "");
 }
 
 int Files::remove(int directory, const char *path, bool isDirectory) {
@@ -2518,10 +2144,7 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
     return isDirectory ? ENOTDIR : EISDIR;
   }
 
-  auto error = EIO;
-  executor_.spawn(changeName(executor_, *root_, rootDevice_, resolved, 1, isDirectory, "", error));
-  executor_.run();
-  return error;
+  return changeName(*root_, rootDevice_, resolved, NameChange::kRemove, isDirectory, "");
 }
 
 int Files::makeDirectory(int directory, const char *path) {
@@ -2579,9 +2202,7 @@ int Files::rename(int fromDirectory, const char *from, int toDirectory, const ch
     return EINVAL;
   }
 
-  auto error = EIO;
-  executor_.spawn(changeName(executor_, *root_, rootDevice_, source, 2, false, name, error));
-  executor_.run();
+  auto error = changeName(*root_, rootDevice_, source, NameChange::kRename, false, name);
 
   // The directory service replaces a destination of the same kind atomically, as POSIX rename()
   // does, so nothing sees it missing in between. Editors and the settings library rely on this:
@@ -2604,10 +2225,7 @@ int Files::setLength(FileDescription &file, uint64_t length) {
   }
 
   uint64_t size = 0;
-  auto error = EIO;
-  executor_.spawn(changeFile(executor_, file.channel, false, length, size, error));
-  executor_.run();
-  if (error) {
+  if (auto error = changeFile(file.transport.get(), false, length, size)) {
     return error;
   }
 
@@ -2650,9 +2268,7 @@ int Files::flush(FileDescription &file) {
   }
 
   uint64_t size = 0;
-  auto error = EIO;
-  executor_.spawn(changeFile(executor_, file.channel, true, 0, size, error));
-  executor_.run();
+  auto error = changeFile(file.transport.get(), true, 0, size);
   if (!error) {
     file.dirty = false;
   }
@@ -2738,10 +2354,7 @@ int Files::setTimes(int directory, const char *path, bool follow, bool updateMod
     return ENOSYS;
   }
 
-  auto error = EIO;
-  executor_.spawn(
-      changeModified(executor_, *root_, rootDevice_, resolved, follow, modified, error));
-  executor_.run();
+  auto error = changeModified(*root_, rootDevice_, resolved, follow, modified);
   if (!error) {
     FileDescription refreshed;
     auto isDirectory = false;
@@ -3007,7 +2620,7 @@ int Files::setStatusFlags(int descriptor, int flags) {
 }
 
 int Files::makeSocket(int family, int type, int protocol, int *descriptor) {
-  if (!executor_.valid() || !base::bootstrapChannel().isValid()) {
+  if (!base::bootstrapChannel().isValid()) {
     return ENETDOWN;
   }
 
@@ -3071,9 +2684,7 @@ bool Files::isTerminal(int stream) {
   if (auto *client = givenStreamFor(stream)) {
     base::TerminalSettings settings;
     auto terminal = false;
-    int error = EIO;
-    executor_.spawn(modeOfStream(executor_, *client, settings, terminal, error));
-    executor_.run();
+    auto error = modeOfStream(*client, settings, terminal);
     cached.terminal = !error && terminal;
     return cached.terminal;
   }
@@ -3105,10 +2716,7 @@ int Files::terminalMode(int descriptor, base::TerminalSettings *mode) {
   }
 
   bool terminal = false;
-  int error = EIO;
-  executor_.spawn(modeOfStream(executor_, *client, *mode, terminal, error));
-  executor_.run();
-  if (error) {
+  if (auto error = modeOfStream(*client, *mode, terminal)) {
     return error;
   }
   return terminal ? 0 : ENOTTY;
@@ -3120,10 +2728,7 @@ int Files::setTerminalMode(int descriptor, const base::TerminalSettings *mode) {
     return ENOTTY;
   }
 
-  int error = EIO;
-  executor_.spawn(setModeOfStream(executor_, *client, *mode, error));
-  executor_.run();
-  return error;
+  return setModeOfStream(*client, *mode);
 }
 
 int Files::windowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
@@ -3132,10 +2737,7 @@ int Files::windowSize(int descriptor, uint16_t *columns, uint16_t *rows) {
     return ENOTTY;
   }
 
-  int error = EIO;
-  executor_.spawn(windowOfStream(executor_, *client, *columns, *rows, error));
-  executor_.run();
-  return error;
+  return windowOfStream(*client, *columns, *rows);
 }
 
 int Files::claimTerminalForeground(int descriptor, ChannelHandle controller) {
@@ -3151,10 +2753,7 @@ int Files::claimTerminalForeground(int descriptor, ChannelHandle controller) {
     return EIO;
   }
 
-  int error = EIO;
-  executor_.spawn(claimForegroundOfStream(executor_, *client, base::Channel(controller), error));
-  executor_.run();
-  return error;
+  return claimForegroundOfStream(*client, base::Channel(controller));
 }
 
 int Files::releaseTerminalForeground(int descriptor) {
@@ -3168,10 +2767,7 @@ int Files::releaseTerminalForeground(int descriptor) {
     return EIO;
   }
 
-  int error = EIO;
-  executor_.spawn(releaseForegroundOfStream(executor_, *client, error));
-  executor_.run();
-  return error;
+  return releaseForegroundOfStream(*client);
 }
 
 int Files::readinessEvent(int descriptor, EventHandle *event) {
@@ -3188,11 +2784,7 @@ int Files::readinessEvent(int descriptor, EventHandle *event) {
         return EIO;
       }
 
-      int error = EIO;
-      executor_.spawn(
-          readinessEventOfStream(executor_, *client, *transport, record.readiness, error));
-      executor_.run();
-      if (error) {
+      if (auto error = readinessEventOfStream(*client, *transport, record.readiness)) {
         return error;
       }
       record.readinessAsked = true;
@@ -3315,30 +2907,32 @@ int readFile(int descriptor, void *buffer, size_t count, long *transferred) {
     return pipe->read(buffer, count, transferred);
   }
 
-  StreamRead stream;
+  StreamSource stream;
   {
     Entry held;
     if (auto error = files().read(descriptor, buffer, count, transferred, stream);
-        error || !stream.started) {
+        error || !stream.client) {
       return error;
     }
   }
 
   // A stream read waits without the table lock, since the service may hold it indefinitely.
-  files().awaitRead(stream);
+  long read = 0;
+  int signal = 0;
+  auto error = readFromStream(*stream.client, *stream.transport, buffer, count, read, signal);
 
-  // A terminal event is delivered here rather than in the read's task, since the handler is the
+  // A terminal event is delivered here rather than where the read ended, since the handler is the
   // program's own code and may call back into this table: zsh's SIGWINCH handler asks for the
   // window size at once. This is synchronous read handling, not asynchronous signal delivery.
-  if ((stream.error == EINTR) && stream.signal) {
-    base::deliverSignal(stream.signal);
+  if ((error == EINTR) && signal) {
+    base::deliverSignal(signal);
     return EINTR;
   }
 
-  if (!stream.error) {
-    *transferred = stream.read;
+  if (!error) {
+    *transferred = read;
   }
-  return stream.error;
+  return error;
 }
 
 int writeFile(int descriptor, const void *buffer, size_t count, long *transferred) {

@@ -94,8 +94,19 @@ bool follow(std::vector<std::string> &names, size_t &index, const std::string &t
 }
 } // namespace
 
-base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
-                             std::string_view path, uint64_t device, bool followLast) {
+// A client for a directory opened on the way: on `executor`, or blocking without one.
+static std::unique_ptr<base::rpc::Client> connect(base::Executor *executor, base::Channel channel) {
+  auto transport = executor ? std::make_unique<base::rpc::Client>(*executor, std::move(channel),
+                                                                  rpc::Directory::kInterfaceId)
+                            : std::make_unique<base::rpc::Client>(std::move(channel),
+                                                                  rpc::Directory::kInterfaceId);
+  transport->start();
+  return transport;
+}
+
+// openPath on an executor, or blocking with none, in which case nothing it awaits suspends.
+static base::Async<Opened> walkPath(base::Executor *executor, rpc::Directory::Client &from,
+                                    std::string_view path, uint64_t device, bool followLast) {
   Opened opened;
   opened.device = device;
 
@@ -230,9 +241,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
       opened.device = changed;
     }
 
-    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.take(),
-                                                         rpc::Directory::kInterfaceId);
-    transport->start();
+    auto transport = connect(executor, step.handles.directory.take());
 
     // Kept alive, since `at` refers to it for the rest of the walk.
     walked.push_back(std::move(transport));
@@ -248,7 +257,7 @@ base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &f
 
   co_return opened;
 }
-static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directory::Client &from,
+static base::Async<Parent> openParentOnce(base::Executor *executor, rpc::Directory::Client &from,
                                           std::string_view path, uint64_t device) {
   Parent parent;
   parent.device = device;
@@ -322,9 +331,7 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
       break;
     }
 
-    auto transport = std::make_unique<base::rpc::Client>(executor, step.handles.directory.take(),
-                                                         rpc::Directory::kInterfaceId);
-    transport->start();
+    auto transport = connect(executor, step.handles.directory.take());
 
     walked.push_back(std::move(transport));
     clients.push_back(std::make_unique<rpc::Directory::Client>(*walked.back()));
@@ -340,8 +347,8 @@ static base::Async<Parent> openParentOnce(base::Executor &executor, rpc::Directo
   co_return parent;
 }
 
-base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
-                               std::string_view path, uint64_t device, bool followLast) {
+static base::Async<Parent> walkParent(base::Executor *executor, rpc::Directory::Client &from,
+                                      std::string_view path, uint64_t device, bool followLast) {
   std::string current(path);
 
   for (unsigned follows = 0;; ++follows) {
@@ -354,9 +361,7 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     std::unique_ptr<rpc::Directory::Client> owned;
     auto *at = &from;
     if (parent.directory.valid()) {
-      transport = std::make_unique<base::rpc::Client>(executor, std::move(parent.directory),
-                                                      rpc::Directory::kInterfaceId);
-      transport->start();
+      transport = connect(executor, std::move(parent.directory));
       owned = std::make_unique<rpc::Directory::Client>(*transport);
       at = owned.get();
     }
@@ -407,5 +412,24 @@ base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client 
     }
     current += target;
   }
+}
+base::Async<Opened> openPath(base::Executor &executor, rpc::Directory::Client &from,
+                             std::string_view path, uint64_t device, bool followLast) {
+  return walkPath(&executor, from, path, device, followLast);
+}
+
+Opened openPath(rpc::Directory::Client &from, std::string_view path, uint64_t device,
+                bool followLast) {
+  return walkPath(nullptr, from, path, device, followLast).wait();
+}
+
+base::Async<Parent> openParent(base::Executor &executor, rpc::Directory::Client &from,
+                               std::string_view path, uint64_t device, bool followLast) {
+  return walkParent(&executor, from, path, device, followLast);
+}
+
+Parent openParent(rpc::Directory::Client &from, std::string_view path, uint64_t device,
+                  bool followLast) {
+  return walkParent(nullptr, from, path, device, followLast).wait();
 }
 } // namespace desktop::vfs

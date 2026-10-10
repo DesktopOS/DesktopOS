@@ -73,4 +73,19 @@ Async<::desktop::rpc::ServiceRegistry::OpenResponse> openService(Executor &execu
   transport.stop();
   co_return opened;
 }
+::desktop::rpc::ServiceRegistry::OpenResponse openService(const char *name) {
+  using ::desktop::rpc::ServiceRegistry;
+
+  auto channel = connectRegistry();
+  if (!channel.valid()) {
+    return ServiceRegistry::makeOpenResponse(
+        rpc::Client::Result(rpc::Message(), SystemCallError::kNoCall));
+  }
+
+  rpc::Client transport(std::move(channel), ServiceRegistry::kInterfaceId);
+  ServiceRegistry::Client registry(transport);
+  auto request = registry.openRequest();
+  request.setName(name);
+  return request.send().wait();
+}
 } // namespace desktop::base

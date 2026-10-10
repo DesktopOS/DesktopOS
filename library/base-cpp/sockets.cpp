@@ -161,18 +161,6 @@ void fromEndpoint(const Endpoint &from, sockaddr *address, socklen_t capacity, s
   *length = size;
 }
 
-// Runs one call to the service to completion on the file executor. `call` is a coroutine
-// returning Async<bool>; it lives in this frame until it finishes.
-template <typename Call> base::Task callTask(base::Executor &executor, Call call) {
-  (void)co_await call();
-  executor.stop();
-}
-
-template <typename Call> void complete(base::Executor &executor, Call call) {
-  executor.spawn(callTask(executor, std::move(call)));
-  executor.run();
-}
-
 // A failed call's errno. The service fails calls with errno values; a channel that has gone means
 // the service has.
 int errnoOf(SystemCallError status, const base::rpc::Client &transport) {
@@ -713,14 +701,9 @@ int SocketData::pending(int *bytes) {
   return 0;
 }
 
-SocketControl::SocketControl(base::Executor &executor, base::Channel channel,
-                             std::shared_ptr<SocketData> data)
-    : executor_(executor), transport_(executor, std::move(channel), rpc::Socket::kInterfaceId),
-      client_(transport_), data_(std::move(data)) {
-  transport_.start();
-}
-
-SocketControl::~SocketControl() { transport_.stop(); }
+SocketControl::SocketControl(base::Channel channel, std::shared_ptr<SocketData> data)
+    : transport_(std::move(channel), rpc::Socket::kInterfaceId), client_(transport_),
+      data_(std::move(data)) {}
 
 int SocketControl::bind(const sockaddr *address, socklen_t length) {
   Endpoint local;
@@ -729,13 +712,13 @@ int SocketControl::bind(const sockaddr *address, socklen_t length) {
   }
 
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_.bindRequest();
     setEndpoint(request.initLocal(), local);
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     error = response.ok() ? 0 : errnoOf(response.status(), transport_);
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 
@@ -746,36 +729,36 @@ int SocketControl::connect(const sockaddr *address, socklen_t length) {
   }
 
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_.connectRequest();
     setEndpoint(request.initRemote(), remote);
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     error = response.ok() ? 0 : errnoOf(response.status(), transport_);
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 
 int SocketControl::listen(int backlog) {
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_.listenRequest();
     request.setBacklog(static_cast<uint32_t>(std::max(backlog, 1)));
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     error = response.ok() ? 0 : errnoOf(response.status(), transport_);
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 
 int SocketControl::accept(std::shared_ptr<SocketControl> &accepted, sockaddr *address,
                           socklen_t *length) {
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
-    auto response = co_await client_.acceptRequest().send();
+  [&] {
+    auto response = client_.acceptRequest().send().wait();
     if (!response.ok()) {
       error = errnoOf(response.status(), transport_);
-      co_return true;
+      return;
     }
 
     auto results = response.results();
@@ -787,23 +770,23 @@ int SocketControl::accept(std::shared_ptr<SocketControl> &accepted, sockaddr *ad
                                                std::move(event));
       if (!data->valid()) {
         error = EIO;
-        co_return true;
+        return;
       }
-      accepted = std::make_shared<SocketControl>(executor_, std::move(channel), std::move(data));
+      accepted = std::make_shared<SocketControl>(std::move(channel), std::move(data));
     } catch (const std::bad_alloc &) {
       error = ENOMEM;
-      co_return true;
+      return;
     } catch (const std::exception &) {
       error = ENFILE;
-      co_return true;
+      return;
     }
 
     if (address && length) {
       fromEndpoint(endpointOf(results.getRemote()), address, *length, length);
     }
     error = 0;
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 
@@ -813,36 +796,36 @@ int SocketControl::shutdown(int how) {
   }
 
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_.shutdownRequest();
     request.setReceive(how != SHUT_WR);
     request.setSend(how != SHUT_RD);
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     error = response.ok() ? 0 : errnoOf(response.status(), transport_);
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 
 int SocketControl::name(bool peer, sockaddr *address, socklen_t capacity, socklen_t *length) {
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
-    auto response = co_await client_.namesRequest().send();
+  [&] {
+    auto response = client_.namesRequest().send().wait();
     if (!response.ok()) {
       error = errnoOf(response.status(), transport_);
-      co_return true;
+      return;
     }
 
     auto results = response.results();
     if (peer && !results.getConnected()) {
       error = ENOTCONN;
-      co_return true;
+      return;
     }
     fromEndpoint(endpointOf(peer ? results.getRemote() : results.getLocal()), address, capacity,
                  length);
     error = 0;
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 
@@ -902,18 +885,18 @@ int SocketControl::getOption(int level, int name, void *value, socklen_t *length
 
   int error = EIO;
   int32_t answer = 0;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_.getOptionRequest();
     request.setOption(option);
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     if (response.ok()) {
       answer = response.results().getValue();
       error = 0;
     } else {
       error = errnoOf(response.status(), transport_);
     }
-    co_return true;
-  });
+    return;
+  }();
   return error ? error : putInt(value, length, answer);
 }
 
@@ -987,21 +970,15 @@ int SocketControl::setOption(int level, int name, const void *value, socklen_t l
   }
 
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_.setOptionRequest();
     request.setOption(option);
     request.setValue(number);
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     error = response.ok() ? 0 : errnoOf(response.status(), transport_);
-    co_return true;
-  });
+    return;
+  }();
   return error;
-}
-
-NetworkConnection::~NetworkConnection() {
-  if (transport_) {
-    transport_->stop();
-  }
 }
 
 bool NetworkConnection::reach() {
@@ -1011,21 +988,19 @@ bool NetworkConnection::reach() {
   reached_ = true;
 
   base::Channel found;
-  complete(executor_, [&]() -> base::Async<bool> {
-    auto opened = co_await base::openService(executor_, "network");
+  [&] {
+    auto opened = base::openService("network");
     if (opened.ok()) {
       found = opened.handles.service.take();
     }
-    co_return true;
-  });
+    return;
+  }();
   if (!found.valid()) {
     return false;
   }
 
-  transport_ =
-      std::make_unique<base::rpc::Client>(executor_, std::move(found), rpc::Network::kInterfaceId);
+  transport_ = std::make_unique<base::rpc::Client>(std::move(found), rpc::Network::kInterfaceId);
   client_ = std::make_unique<rpc::Network::Client>(*transport_);
-  transport_->start();
   return true;
 }
 
@@ -1048,15 +1023,15 @@ int NetworkConnection::open(int family, int type, int protocol,
   }
 
   int error = EIO;
-  complete(executor_, [&]() -> base::Async<bool> {
+  [&] {
     auto request = client_->socketRequest();
     request.setFamily(family == AF_INET6 ? ::Network::Family::IPV6 : ::Network::Family::IPV4);
     request.setType(kind == SOCK_STREAM ? ::Network::SocketType::STREAM
                                         : ::Network::SocketType::DATAGRAM);
-    auto response = co_await request.send();
+    auto response = request.send().wait();
     if (!response.ok()) {
       error = errnoOf(response.status(), *transport_);
-      co_return true;
+      return;
     }
 
     base::Channel channel = response.handles.socket.take();
@@ -1066,18 +1041,18 @@ int NetworkConnection::open(int family, int type, int protocol,
       auto data = std::make_shared<SocketData>(family, kind, std::move(pages), std::move(event));
       if (!data->valid()) {
         error = EIO;
-        co_return true;
+        return;
       }
       data->nonblocking = (type & SOCK_NONBLOCK) != 0;
-      opened = std::make_shared<SocketControl>(executor_, std::move(channel), std::move(data));
+      opened = std::make_shared<SocketControl>(std::move(channel), std::move(data));
       error = 0;
     } catch (const std::bad_alloc &) {
       error = ENOMEM;
     } catch (const std::exception &) {
       error = ENFILE;
     }
-    co_return true;
-  });
+    return;
+  }();
   return error;
 }
 } // namespace desktop::files
