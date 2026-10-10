@@ -52,3 +52,50 @@ which is how `channelRead` checks for a message, takes this path on every empty
 read. A signalled block that the wait does not acquire returns its count through
 the signal path, which reports it. The suite's `raceEmptyReads` races empty reads
 against writes on a channel with one binding kept throughout.
+
+# Priority
+
+There are nine levels, 0 to 8, strict between one another: a ready thread at a
+higher level always runs before any at a lower one, however long that starves the
+lower one. Threads at one level share it by [fair
+scheduling](scheduling-design.md#fair-scheduling). A thread's level is its process's
+priority plus its own offset, clamped to 0-8
+([`Thread::getAbsolutePriority`](process/thread.cpp)).
+
+The kernel's own threads belong to the system process, at level 4. The reaper runs at
+7, so the memory a dead process held is returned before whatever ended it runs again;
+the reclaim sweep runs at 1, below the faults it is trying to help. The idle threads
+are at 0 but are never queued.
+
+## Changing a priority
+
+`Thread::setPriority` and `Process::setPriority` take effect at once. Under the
+scheduler lock, `Thread::relevel` moves a thread that is competing at a level its
+priority no longer gives:
+
+- A queued thread leaves its old level's queue and count, and joins the new one.
+- A running thread, or one between `selectThread` and `completeSwitch`, changes only
+  the level it is counted against, which `completeSwitch` reads when it requeues it.
+- A waiting or suspended thread is not competing, and joins its new level when it
+  next becomes ready.
+
+`schedule()` then runs, so a raised thread takes a processor from a lower one, and a
+lowered running thread gives its processor to a queued thread that now outranks it.
+`schedule()` ranks running threads by the level they are counted against, the queue
+they will return to, rather than by their priority.
+
+The thread joins its new level at that level's clock: its virtual runtime was
+measured on the old level's, which runs at a different rate. The quantum in progress
+when the change lands is charged to the new level when it ends, which slightly
+misstates both clocks.
+
+`Process::setPriority` stores the new value under the scheduler lock, then relevels
+each thread of a snapshot of the process's threads. A thread joining a level
+concurrently computes its level under the same lock, so it either reads the new value
+or joined before the store and is in the snapshot. Relevelling a thread already at
+the right level does nothing.
+
+The debug boot self-test in [priority_test.cpp](process/priority_test.cpp) leaves a
+thread starving below spinners on every processor and checks that each kind of change
+lets it run: raising it while queued, lowering the running spinners below it, and
+raising its process.

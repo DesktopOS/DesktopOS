@@ -66,7 +66,15 @@ public:
 
   ObjectType type() const override { return ObjectType::kProcess; }
 
-  enum class Priority : int_fast8_t { kIdle = 0, kLow = 2, kNormal = 4, kHigh = 6, kCritical = 8 };
+  // The base level of the process's threads; see "Priority" in kernel/scheduling.md.
+  enum class Priority : int_fast8_t {
+    kIdle = 0,
+    kLow = 2,
+    kNormal = 4,
+    kAboveNormal = 5,
+    kHigh = 6,
+    kCritical = 8
+  };
 
   // Lifecycle. kExiting lasts from the exit request until the last thread reaches the reaper: no
   // new threads may be created, but existing ones are still unwinding and need their resources.
@@ -165,6 +173,9 @@ public:
 
   Priority getPriority();
   bool isSystem();
+
+  // Moves every thread of the process to the level its own priority gives under the new base. A
+  // thread created concurrently either starts at the new level or is moved with the rest.
   void setPriority(Priority priority);
 
   // Allows this process to access `count` I/O ports starting at `base`. Fails only when the process
@@ -201,6 +212,10 @@ private:
   // rather than the machine's. Declared in process/largest_test.cpp.
   friend void processLargestSelfTest();
 
+  // Adds a kernel thread to a process of its own, so changing that process's priority moves no
+  // kernel thread but the test's. Declared in process/priority_test.cpp.
+  friend void prioritySelfTest();
+
   // The address space and handle table are created by the caller and moved in, so a failure to
   // create either means the process was never created, rather than half-built.
   Process(uint64_t id, uint64_t parentId, const std::string &name, AddressSpaceRef addressSpace,
@@ -232,7 +247,10 @@ private:
   std::unique_ptr<HandleTable> handles_;
   uint64_t parentId_;
   std::string imageName_;
-  Priority priority_;
+
+  // Written under the scheduler lock; atomic because getAbsolutePriority and describe read it
+  // without it.
+  std::atomic<Priority> priority_;
   State state_;
 
   // Intrusive for the same reason as the live list: the reaper removes threads here, and it is
@@ -359,6 +377,10 @@ public:
   // valid for as long as the caller's reference to the thread.
   Process *process() const { return process_.get(); }
   State getState();
+
+  // Sets the thread's priority relative to its process. A ready or running thread moves to its new
+  // level at once, and a lowered thread running above one now queued is preempted; a waiting thread
+  // joins the new level when it wakes.
   void setPriority(Priority priority);
 
   // Sets how soon this thread wants the processor back. Takes effect at the start of its next
@@ -384,6 +406,7 @@ public:
 
 private:
   friend void waitHandoffSelfTest();
+  friend void prioritySelfTest();
   Thread(uint64_t id, Process *process, ThreadFunction address, void *context, void *entryPoint,
          void *stackTop);
   void addToRunQueue();
@@ -416,6 +439,19 @@ private:
   static void chargeFair(Thread &thread, uint64_t elapsed);
   static void schedule();
 
+  // Moves a competing thread whose priority no longer gives the level it is counted against.
+  // relevel() returns whether it moved; setProcessPriority() is Process::setPriority, here because
+  // the store has to be ordered by the scheduler lock against threads joining a level.
+  static bool relevel(Thread &thread);
+  static void setProcessPriority(Process &process, Process::Priority priority);
+
+#ifdef DBG
+  // Read under the scheduler lock for process/priority_test.cpp: a level's competitor count, and
+  // the level a thread is counted against (-1 if it is not competing).
+  static uint_fast32_t competitorsAt(int level);
+  static int competingLevel(Thread &thread);
+#endif
+
   // Slice expiry, deferred from the timer interrupt. A friend rather than a member because deferred
   // calls are plain function pointers.
   friend void sliceExpired(void *context);
@@ -437,7 +473,10 @@ private:
   uintptr_t *kernelStackPointer_;
   static constexpr unsigned kMKernelStackPages = 4;
   std::shared_ptr<NvContext> nvContext_;
-  Priority priority_;
+
+  // Written under the scheduler lock; atomic because getAbsolutePriority and describe read it
+  // without it.
+  std::atomic<Priority> priority_;
   ProcessRef process_;
 
   int returnCode_;
@@ -507,5 +546,10 @@ void wakeupPreemptionSelfTest();
 // short slice promptly. User space has no system call for priority or latency. Defined in
 // process/fair_test.cpp.
 void fairSchedulingSelfTest();
+
+// Checks that a priority change moves a thread between levels: a queued thread raised is selected
+// from its new level, a running thread lowered is preempted, and a process's threads move with it.
+// Defined in process/priority_test.cpp.
+void prioritySelfTest();
 #endif
 } // namespace desktop::kernel

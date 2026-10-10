@@ -134,7 +134,7 @@ static bool isIdle(ProcessorControlBlock *pcb) {
 }
 
 void Thread::schedule() {
-  uint_fast8_t lowestPriority = UINT_FAST8_MAX;
+  int lowestPriority = INT_MAX;
   size_t queued = 0;
   int selected = -1;
 
@@ -185,14 +185,17 @@ void Thread::schedule() {
     return;
   }
 
-  // Find the lowest priority running on any processor. Processors are counted from allocation,
-  // before they are started, so skip any that have not made their first switch.
+  // Find the lowest level running on any processor. Processors are counted from allocation, before
+  // they are started, so skip any that have not made their first switch.
+  //
+  // By the level each thread is counted against, which is the queue completeSwitch returns it to,
+  // rather than its priority, which a concurrent change may have moved ahead of that level.
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     if (!pcb(i)->currentThread) {
       continue;
     }
 
-    lowestPriority = std::min(pcb(i)->currentThread->getAbsolutePriority(), lowestPriority);
+    lowestPriority = std::min(levelOf(*pcb(i)->currentThread), lowestPriority);
   }
 
   // If all processors are running higher priority threads, there is nothing left to do.
@@ -212,7 +215,7 @@ void Thread::schedule() {
   uint64_t victimRemaining = 0;
   for (uint_fast32_t i = 0; i < processorCount(); ++i) {
     auto *running = pcb(i)->currentThread;
-    if (!running || (running->getAbsolutePriority() != lowestPriority)) {
+    if (!running || (levelOf(*running) != lowestPriority)) {
       continue;
     }
 
@@ -423,11 +426,14 @@ Thread::~Thread() {
 Semaphore &Thread::futex() { return *futex_; }
 
 void Thread::addToRunQueue() {
-  auto priority = getAbsolutePriority();
   state_ = State::kReady;
 
   {
     Spinlock::Region lock(SchedulerLock);
+
+    // The level is read under the lock that priority changes take. Read before it, a change landing
+    // in between would find the thread not yet competing and leave it to join the old level.
+    auto priority = getAbsolutePriority();
 
     // Join before enqueuing: enqueuing makes the thread selectable, and selection reads the
     // deadline that joinFair sets.
@@ -475,8 +481,8 @@ ThreadRef Thread::create(const ProcessRef &process, void *entryPoint, void *stac
 ThreadRef Thread::current() { return currentThread()->makeShared<Thread>(); }
 
 uint_fast8_t Thread::getAbsolutePriority() {
-  auto priority =
-      static_cast<int_fast8_t>(process_->getPriority()) + static_cast<int_fast8_t>(priority_);
+  auto priority = static_cast<int_fast8_t>(process_->getPriority()) +
+                  static_cast<int_fast8_t>(priority_.load(std::memory_order_relaxed));
 
   priority = std::max(priority, 0);
   priority = std::min(priority, 8);
@@ -491,7 +497,7 @@ void *Thread::kernelStackTop() const {
   return addPtr(kernelStackBase_, size_t{kMKernelStackPages + 1} * kPageSize);
 }
 
-Thread::Priority Thread::getPriority() { return priority_; }
+Thread::Priority Thread::getPriority() { return priority_.load(std::memory_order_relaxed); }
 
 Thread::Latency Thread::getLatency() { return latency_; }
 
@@ -850,11 +856,91 @@ void Thread::completeSwitch() {
   }
 }
 
-void Thread::setPriority(Priority priority) {
-  priority_ = priority;
+// Moves a thread to the level its priority now gives, if it is competing at another. A thread that
+// is not competing (waiting, suspended, or never started) joins the right level when it next
+// becomes ready, so there is nothing to move.
+//
+// A queued thread changes queues. A running thread, or one between selectThread and completeSwitch,
+// only changes the level it is counted against, which completeSwitch reads when it requeues it.
+//
+// Joining the new level starts the thread at that level's clock, since its virtual runtime was
+// measured on the old one. The quantum in progress is charged to the new level when it ends, which
+// slightly misstates both clocks; correcting that would mean charging at every change.
+//
+// The scheduler lock must be held.
+bool Thread::relevel(Thread &thread) {
+  if (!thread.competing_) {
+    return false;
+  }
 
-  // TODO: Deal with rescheduling.
+  int level = thread.getAbsolutePriority();
+  if (level == thread.fairLevel_) {
+    return false;
+  }
+
+  auto queued = thread.ThreadQueueHook::is_linked();
+  if (queued) {
+    RunQueue[thread.fairLevel_]->erase(ThreadQueue::s_iterator_to(thread));
+  }
+
+  leaveFair(thread);
+  joinFair(thread, level);
+
+  if (queued) {
+    enqueue(thread, level);
+  }
+
+  return true;
 }
+
+void Thread::setPriority(Priority priority) {
+  bool moved;
+
+  {
+    Spinlock::Region lock(SchedulerLock);
+    priority_.store(priority, std::memory_order_relaxed);
+    moved = relevel(*this);
+  }
+
+  // A raised thread may now outrank a running one, or a lowered running thread a queued one.
+  if (moved) {
+    schedule();
+  }
+}
+
+void Thread::setProcessPriority(Process &process, Process::Priority priority) {
+  // Stored under the lock before the threads are listed. A thread joining a level concurrently
+  // either reads the new value under the same lock, or joined before the store and is in the
+  // snapshot below; relevelling a thread already at the right level does nothing.
+  {
+    Spinlock::Region lock(SchedulerLock);
+    process.priority_.store(priority, std::memory_order_relaxed);
+  }
+
+  // threads() takes the process's lock and releases it before returning, so it is never held with
+  // the scheduler lock.
+  bool moved = false;
+  for (const auto &thread : process.threads()) {
+    Spinlock::Region lock(SchedulerLock);
+    moved |= relevel(*thread);
+  }
+
+  if (moved) {
+    schedule();
+  }
+}
+
+#ifdef DBG
+uint_fast32_t Thread::competitorsAt(int level) {
+  Spinlock::Region lock(SchedulerLock);
+  return Fair[level].competitors;
+}
+
+int Thread::competingLevel(Thread &thread) {
+  Spinlock::Region lock(SchedulerLock);
+  return thread.competing_ ? thread.fairLevel_ : -1;
+}
+#endif
 
 void Thread::start() {
   // Compare-and-exchange because requestTerminate claims a never-started thread from the same

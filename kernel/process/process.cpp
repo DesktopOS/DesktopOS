@@ -162,7 +162,7 @@ void Process::describe(Process &process, desktop::ProcessListEntry &into) {
   into.threadCount = process.getThreadCount();
   into.processorMicroseconds = process.getProcessorMicroseconds();
   into.state = static_cast<desktop::ProcessListState>(process.state_);
-  into.priority = static_cast<uint8_t>(process.priority_);
+  into.priority = static_cast<uint8_t>(process.priority_.load(std::memory_order_relaxed));
   into.system = !process.getId();
 
   // Truncated rather than refused. The name is diagnostic and processCreate enforces the same
@@ -461,7 +461,7 @@ const std::string &Process::getImageName() const { return imageName_; }
 
 physaddr_t Process::getPageDirectory() const { return addressSpace().root(); }
 
-Process::Priority Process::getPriority() { return priority_; }
+Process::Priority Process::getPriority() { return priority_.load(std::memory_order_relaxed); }
 
 HandleTable &Process::handles() { return *handles_; }
 
@@ -494,10 +494,5 @@ bool Process::grantIoPorts(uint32_t base, uint32_t count) {
   return true;
 }
 
-void Process::setPriority(Priority priority) {
-  priority_ = priority;
-
-  /// \todo Reschedule threads.
-  throw NotImplementedException();
-}
+void Process::setPriority(Priority priority) { Thread::setProcessPriority(*this, priority); }
 } // namespace desktop::kernel
