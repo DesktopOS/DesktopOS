@@ -18364,6 +18364,107 @@ static int overwritesFiles() {
 // page and every present page after it, so a store to the first page grants the second, and
 // collecting the first leaves the second's grant. Shrinking afterwards discards the page the new
 // end is in, so reading it back reads what reached the volume rather than the cached page.
+// Small files written and synced while another thread keeps commits in flight, checked by the
+// next boot. A commit publishes the volume as it was when the commit started, and a change made
+// while it writes is the next commit's. If the change were forgotten instead, a file whose data
+// settled during a commit would be published with its length and none of its bytes, and read back
+// after a reboot as zeroes. Only a later boot reads the committed tree rather than this session's
+// copy of it, so each run checks the files the last one left, as useSnapshots does, and leaves new
+// ones.
+//
+// Half of those are touched first, and committed before anything reads them: a change to a file's
+// time alone, made without its block list loaded, must publish the blocks it had.
+static int keepsWritesRacingCommits() {
+  debugf("Keeping writes synced while commits are in flight:\n");
+
+  constexpr int kFiles = 100;
+  const auto directory = onTestData("/racing-commits");
+  auto pathFor = [&](int index) { return directory + "/" + std::to_string(index); };
+  auto contentsFor = [](int index) {
+    return "file " + std::to_string(index) + " of the racing commits test\n";
+  };
+
+  mkdir(directory.c_str(), 0755);
+  const auto churnPath = directory + "/churn";
+  auto churn = open(churnPath.c_str(), O_CREAT | O_RDWR, 0644);
+  if (churn < 0) {
+    debugf("  creating %s said errno %d.\n", churnPath.c_str(), errno);
+    return 1;
+  }
+
+  int failures = 0;
+  for (int index = 0; index < kFiles; index += 2) {
+    (void)utimensat(AT_FDCWD, pathFor(index).c_str(), nullptr, 0);
+  }
+
+  failures += (write(churn, "c", 1) != 1) || (fsync(churn) != 0);
+
+  int found = 0;
+  for (int index = 0; index < kFiles; ++index) {
+    auto path = pathFor(index);
+    auto descriptor = open(path.c_str(), O_RDONLY);
+    if (descriptor < 0) {
+      continue;
+    }
+
+    ++found;
+    auto wanted = contentsFor(index);
+    std::string got(wanted.size() + 1, '\0');
+    auto count = read(descriptor, got.data(), got.size());
+    close(descriptor);
+    if ((count != static_cast<ssize_t>(wanted.size())) || (got.compare(0, count, wanted) != 0)) {
+      debugf("  %s read back %zd byte(s) that are not what the last run wrote.\n", path.c_str(),
+             count);
+      ++failures;
+    }
+  }
+
+  debugf("  %d file(s) the last run left read back.\n", found);
+
+  // Every fsync commits, so syncing one file over and over keeps a commit writing for most of the
+  // time the files below are written.
+  std::atomic<bool> stop{false};
+  std::atomic<bool> churned{true};
+  std::thread committing([&] {
+    std::string block(4096, 'c');
+    for (uint64_t round = 0; !stop.load(); ++round) {
+      auto at = static_cast<off_t>((round % 16) * block.size());
+      if ((pwrite(churn, block.data(), block.size(), at) != static_cast<ssize_t>(block.size())) ||
+          (fsync(churn) != 0)) {
+        churned = false;
+        return;
+      }
+    }
+  });
+
+  for (int index = 0; index < kFiles; ++index) {
+    auto path = pathFor(index);
+    auto contents = contentsFor(index);
+    auto descriptor = open(path.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    if (descriptor < 0) {
+      debugf("  creating %s said errno %d.\n", path.c_str(), errno);
+      ++failures;
+      break;
+    }
+
+    failures += write(descriptor, contents.data(), contents.size()) !=
+                static_cast<ssize_t>(contents.size());
+    failures += fsync(descriptor) != 0;
+    failures += close(descriptor) != 0;
+  }
+
+  stop = true;
+  committing.join();
+  if (!churned) {
+    debugf("  writing and syncing %s failed.\n", churnPath.c_str());
+    ++failures;
+  }
+
+  close(churn);
+  failures += unlink(churnPath.c_str()) != 0;
+  return failures;
+}
+
 static int writesThroughAGrownMapping() {
   debugf("Storing through a mapping into a file that grew:\n");
 
@@ -23020,6 +23121,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("overwritesOnAFullVolume", overwritesOnAFullVolume)) {
+    return result;
+  }
+
+  if (auto result = runTest("keepsWritesRacingCommits", keepsWritesRacingCommits)) {
     return result;
   }
 

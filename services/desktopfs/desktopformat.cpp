@@ -319,6 +319,7 @@ base::Async<DesktopFormat::Object *> DesktopFormat::objectAt(Reader &reader, Ino
     co_return nullptr;
   }
 
+  made->identity = ++identities_;
   objects_.emplace_back(object, std::move(made));
   co_return objects_.back().second.get();
 }
@@ -454,7 +455,7 @@ uint64_t DesktopFormat::commitNeeds(const Object *changing, bool freeing) const 
   auto needs = commitBase(freeing);
   uint32_t levels = 0;
   for (const auto &[number, object] : objects_) {
-    if (!object->dirty && (object.get() != changing)) {
+    if (!object->dirty && !object->publishing && (object.get() != changing)) {
       continue;
     }
 
@@ -523,6 +524,7 @@ Inode DesktopFormat::takeObject() {
 }
 
 void DesktopFormat::install(Inode number, std::unique_ptr<Object> made) {
+  made->identity = ++identities_;
   auto known = std::find_if(objects_.begin(), objects_.end(),
                             [number](const auto &entry) { return entry.first == number; });
   if (known != objects_.end()) {
@@ -765,20 +767,6 @@ base::Async<bool> DesktopFormat::buildTreeInto(Reader &reader,
 
   root = below.front();
   co_return taken == nodes.size();
-}
-
-base::Async<bool> DesktopFormat::buildTree(Reader &reader,
-                                           const std::vector<desktopfs::Pointer> &data,
-                                           uint32_t &levels, desktopfs::Pointer &root) {
-  uint32_t depth = 0;
-  auto count = nodesFor(data.size(), depth);
-
-  std::vector<uint64_t> nodes;
-  if (!reserve(count, nodes)) {
-    co_return false;
-  }
-
-  co_return co_await buildTreeInto(reader, data, nodes, levels, root);
 }
 
 base::Async<bool> DesktopFormat::records(Reader &reader, Inode directory,
@@ -1516,6 +1504,7 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
 
   // Frees everything it occupied, data and tree alike. The tree is collected before the header is
   // cleared, since the header locates it.
+  auto collected = object->header.root.block;
   std::vector<uint64_t> nodes;
   if (!co_await collectNodes(reader, object->header, nodes)) {
     co_return false;
@@ -1527,6 +1516,23 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   held.erase(held.begin() + static_cast<long>(at));
   if (!co_await setRecords(reader, directory, held, true)) {
     co_return false;
+  }
+
+  // A commit that finished while this waited replaced the tree collected above and freed it, so the
+  // one named now is collected instead. A commit still writing took the object as it was: it frees
+  // the tree it replaces, and the one it builds once it finds the object gone. See commitLocked.
+  while (!object->publishing && (object->header.root.block != collected)) {
+    collected = object->header.root.block;
+    nodes.clear();
+    if (!co_await collectNodes(reader, object->header, nodes)) {
+      // Left allocated rather than risk freeing a tree a commit also frees.
+      nodes.clear();
+      break;
+    }
+  }
+
+  if (object->publishing) {
+    nodes.clear();
   }
 
   release(object->blocks);
@@ -2030,6 +2036,13 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
   co_return co_await commitLocked(reader);
 }
 
+void DesktopFormat::stopUsing(Transaction &transaction, uint64_t block) const {
+  // As give(): nothing is freed while a snapshot exists, since the snapshot may hold the block.
+  if (block && (block < superblock_.blockCount) && !snapshots_) {
+    transaction.stopped.push_back(block);
+  }
+}
+
 base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   if (!dirty_) {
     co_return true;
@@ -2039,50 +2052,6 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // trees reach it; see taken_.
   takenBefore_ = std::move(taken_);
   taken_.clear();
-
-  // Every changed object gets a new tree and the old tree is freed. The old one is collected first,
-  // since the header locates it and building the new tree overwrites the header.
-  for (auto &known : objects_) {
-    auto &object = *known.second;
-    if (!object.dirty) {
-      continue;
-    }
-
-    std::vector<uint64_t> nodes;
-    if (!co_await collectNodes(reader, object.header, nodes)) {
-      co_return false;
-    }
-
-    // Trimmed to the length, so blocks past the end of a file are not kept in a tree nothing would
-    // walk.
-    object.blocks.resize(static_cast<size_t>(object.header.blocks()));
-
-    // Unsettled blocks are published as they were before allocate replaced them.
-    const auto *publishing = &object.blocks;
-    std::vector<desktopfs::Pointer> substituted;
-    if (!object.unsettled.empty()) {
-      substituted = object.blocks;
-      for (const auto &[index, replaced] : object.unsettled) {
-        if (index < substituted.size()) {
-          substituted[static_cast<size_t>(index)] = replaced;
-        }
-      }
-      publishing = &substituted;
-    }
-
-    uint32_t levels = 0;
-    desktopfs::Pointer root;
-    if (!co_await buildTree(reader, *publishing, levels, root)) {
-      co_return false;
-    }
-
-    object.header.levels = levels;
-    object.header.root = root;
-
-    for (auto block : nodes) {
-      give(block);
-    }
-  }
 
   // Free numbers at the end of the table are trimmed, so a volume whose files were removed writes a
   // shorter table rather than carrying cleared slots forever. Only the end: the table is indexed by
@@ -2096,10 +2065,174 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // later create that grew the table back would find the stale entry.
   std::erase_if(objects_, [this](const auto &entry) { return entry.first >= nextObject_; });
 
+  // Everything this commit publishes is taken here, before its first await. Every other call runs
+  // while it writes (see the note on the class), and what one changes then is the next commit's:
+  // clearing `dirty` only once this one finished would forget it, and reading objects as the
+  // writing reached them would publish a mix, such as a directory naming an object removed after
+  // the directory was written.
+  Transaction transaction;
+  transaction.objectCount = nextObject_;
+  for (auto &[number, object] : objects_) {
+    if (!object->dirty) {
+      continue;
+    }
+
+    Publication publication;
+    publication.number = number;
+    publication.identity = object->identity;
+    publication.header = object->header;
+
+    // An object changed without its block list loaded (only its time, say) keeps its tree.
+    publication.rebuilt = object->loaded;
+    if (publication.rebuilt) {
+      // Trimmed to the length, so blocks past the end of a file are not kept in a tree nothing
+      // would walk.
+      object->blocks.resize(static_cast<size_t>(object->header.blocks()));
+      publication.blocks = object->blocks;
+
+      // Unsettled blocks are published as they were before allocate replaced them.
+      for (const auto &[index, replaced] : object->unsettled) {
+        if (index < publication.blocks.size()) {
+          auto &pointer = publication.blocks[static_cast<size_t>(index)];
+          if (pointer.block && (pointer.block != replaced.block)) {
+            publication.unnamed.push_back(pointer.block);
+          }
+          pointer = replaced;
+        }
+      }
+    }
+
+    object->dirty = false;
+    object->publishing = publication.rebuilt;
+    transaction.objects.push_back(std::move(publication));
+  }
+
+  transaction.freed = std::move(pendingFree_);
+  pendingFree_.clear();
+  dirty_ = false;
+
+  desktopfs::Checkpoint next;
+  auto published = co_await publish(reader, transaction, next);
+
+  // The object a publication was taken from, if it is still there: a removal while this wrote may
+  // have freed its number for another.
+  auto current = [this](const Publication &publication) -> Object * {
+    for (auto &[number, object] : objects_) {
+      if (number == publication.number) {
+        return (object->identity == publication.identity) ? object.get() : nullptr;
+      }
+    }
+    return nullptr;
+  };
+
+  if (!published) {
+    // No checkpoint names what was written, so the changes are the next commit's again, and what
+    // they freed stays held until it. What this commit stopped using is still the trees, table
+    // and map the next commit finds and frees, and what it wrote is lost. Except the tree of an
+    // object removed meanwhile, which the removal left to this commit.
+    for (const auto &publication : transaction.objects) {
+      auto *object = current(publication);
+      if (object && (object->header.type != desktopfs::kTypeNone)) {
+        object->dirty = true;
+        object->publishing = false;
+        continue;
+      }
+
+      if (object) {
+        object->publishing = false;
+      }
+
+      for (auto block : publication.replaced) {
+        give(block);
+      }
+    }
+
+    pendingFree_.insert(pendingFree_.begin(), transaction.freed.begin(), transaction.freed.end());
+    dirty_ = true;
+    co_return false;
+  }
+
+  // Committed. Only now can the blocks this transaction stopped using be reallocated, since the
+  // checkpoint that still referenced them will never be chosen again. Those freed while it wrote
+  // wait for the next commit in pendingFree_.
+  for (auto block : transaction.freed) {
+    untake(block);
+  }
+
+  for (auto block : transaction.stopped) {
+    untake(block);
+  }
+
+  checkpoint_ = next;
+
+  // Each object's header now locates the tree just published, which the next commit replaces. An
+  // object removed while this wrote left that tree to this commit (see remove()); the next commit
+  // no longer names it.
+  for (const auto &publication : transaction.objects) {
+    auto *object = current(publication);
+    if (object && (object->header.type != desktopfs::kTypeNone)) {
+      object->header.levels = publication.header.levels;
+      object->header.root = publication.header.root;
+      object->publishing = false;
+      continue;
+    }
+
+    if (object) {
+      object->publishing = false;
+    }
+
+    for (auto block : publication.nodes) {
+      give(block);
+    }
+  }
+
+  for (auto &[number, object] : objects_) {
+    if (number == desktopfs::kObjectFreeMap) {
+      object->header = transaction.mapHeader;
+      object->blocks = std::move(transaction.mapBlocks);
+      object->dirty = false;
+    }
+  }
+
+  // The leaf cache described the replaced tree.
+  leafObject_ = desktopfs::kObjectNone;
+  leaf_.clear();
+  ++leafGeneration_;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transaction,
+                                         desktopfs::Checkpoint &next) {
+  // Every changed object gets a new tree and the old tree is freed. The old one is collected first,
+  // since the header locates it and building the new tree overwrites the header.
+  for (auto &publication : transaction.objects) {
+    if (!publication.rebuilt) {
+      continue;
+    }
+
+    if (!co_await collectNodes(reader, publication.header, publication.replaced)) {
+      co_return false;
+    }
+
+    uint32_t depth = 0;
+    if (!reserve(nodesFor(publication.blocks.size(), depth), publication.nodes)) {
+      co_return false;
+    }
+
+    if (!co_await buildTreeInto(reader, publication.blocks, publication.nodes,
+                                publication.header.levels, publication.header.root)) {
+      co_return false;
+    }
+
+    for (auto block : publication.replaced) {
+      stopUsing(transaction, block);
+    }
+  }
+
   // The two objects whose contents describe the allocation they belong to. Their sizes do not
   // depend on it (one header per object, one bit per block), so their blocks are allocated before
   // either is serialized, and nothing needs repeating. See services/storage.md.
-  auto tableBytes = nextObject_ * desktopfs::kObjectHeaderSize;
+  auto tableBytes = transaction.objectCount * desktopfs::kObjectHeaderSize;
   auto tableBlocks = (tableBytes + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
   auto mapBytes = (superblock_.blockCount + 7) / 8;
   auto mapBlocks = (mapBytes + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
@@ -2127,10 +2260,10 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   }
 
   // Freed before the map is written, so this commit's map has them clear. They stay readable until
-  // the commit finishes, since give() does not clear the in-use bit, which lets the new table be
-  // built from the old one below.
+  // the commit finishes, since nothing is untaken before then, which lets the new table be built
+  // from the old one below.
   for (auto block : oldTable) {
-    give(block);
+    stopUsing(transaction, block);
   }
 
   if (!reserve(tableBlocks, tableData) || !reserve(tableNodes, tableTree) ||
@@ -2138,7 +2271,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     co_return false;
   }
 
-  // The free map object's old blocks, freed now that its replacement is placed.
+  // The free map object's old blocks, freed now that its replacement is placed. The object itself
+  // changes only once the commit has finished.
   auto *map = co_await objectAt(reader, desktopfs::kObjectFreeMap);
   if (map) {
     std::vector<uint64_t> was;
@@ -2150,9 +2284,12 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       co_return false;
     }
 
-    release(map->blocks);
+    for (const auto &pointer : map->blocks) {
+      stopUsing(transaction, pointer.block);
+    }
+
     for (auto block : was) {
-      give(block);
+      stopUsing(transaction, block);
     }
   }
 
@@ -2161,24 +2298,38 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
   // written is the first that does not reference them.
   std::vector<uint8_t> mapImage(static_cast<size_t>(mapBlocks) * desktopfs::kBlockSize, 0);
   memcpy(mapImage.data(), freeMap_.data(), static_cast<size_t>(mapBytes));
-  for (auto block : pendingFree_) {
+  auto clear = [&mapImage](uint64_t block) {
     mapImage[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+  };
+
+  for (auto block : transaction.freed) {
+    clear(block);
+  }
+
+  for (auto block : transaction.stopped) {
+    clear(block);
   }
 
   // Unsettled replacements too. They stay in use here, but the checkpoint does not reference them,
-  // so a volume stopped before they settle has nothing using them.
+  // so a volume stopped before they settle has nothing using them. Both those the transaction took
+  // and those allocated since, which settling or replacing may have made different blocks.
+  for (const auto &publication : transaction.objects) {
+    for (auto block : publication.unnamed) {
+      clear(block);
+    }
+  }
+
   for (const auto &[number, object] : objects_) {
     for (const auto &[index, replaced] : object->unsettled) {
       if (index < object->blocks.size()) {
         auto block = object->blocks[static_cast<size_t>(index)].block;
         if (block && (block != replaced.block)) {
-          mapImage[block / 8] &= static_cast<uint8_t>(~(1u << (block % 8)));
+          clear(block);
         }
       }
     }
   }
 
-  std::vector<desktopfs::Pointer> mapPointers;
   for (uint64_t index = 0; index < mapBlocks; ++index) {
     desktopfs::Pointer written;
     if (!co_await writeBlock(reader, mapData[static_cast<size_t>(index)],
@@ -2186,26 +2337,20 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       co_return false;
     }
 
-    mapPointers.push_back(written);
+    transaction.mapBlocks.push_back(written);
   }
 
-  desktopfs::ObjectHeader mapHeader;
-  mapHeader.type = desktopfs::kTypeFile;
-  mapHeader.size = mapBytes;
-  if (!co_await buildTreeInto(reader, mapPointers, mapTree, mapHeader.levels, mapHeader.root)) {
+  transaction.mapHeader = desktopfs::ObjectHeader{};
+  transaction.mapHeader.type = desktopfs::kTypeFile;
+  transaction.mapHeader.size = mapBytes;
+  if (!co_await buildTreeInto(reader, transaction.mapBlocks, mapTree, transaction.mapHeader.levels,
+                              transaction.mapHeader.root)) {
     co_return false;
   }
 
-  if (map) {
-    map->header = mapHeader;
-    map->blocks = mapPointers;
-    map->dirty = false;
-  }
-
-  // The object table, including the header just written. The previous checkpoint's table is copied
-  // a block at a time rather than a slot at a time: 64 slots share a block, and reading a block per
-  // number made every commit read the whole table, costing more the more objects the volume had
-  // ever held.
+  // The object table. The previous checkpoint's table is copied a block at a time rather than a
+  // slot at a time: 64 slots share a block, and reading a block per number made every commit read
+  // the whole table, costing more the more objects the volume had ever held.
   std::vector<uint8_t> tableImage(static_cast<size_t>(tableBlocks) * desktopfs::kBlockSize, 0);
   auto carried = (checkpoint_.table.size + desktopfs::kBlockSize - 1) / desktopfs::kBlockSize;
   if (carried > tableBlocks) {
@@ -2225,15 +2370,28 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     }
   }
 
-  // Then the objects this session has newer information for. A removed object is present with a
-  // cleared header, which writes its slot back to zeros.
-  for (const auto &entry : objects_) {
-    desktopfs::writeObjectHeader(tableImage.data() + entry.first * desktopfs::kObjectHeaderSize,
-                                 entry.second->header);
+  // Then what this session knows: objects unchanged since they were last published, which matches
+  // the copy unless a table block was lost, and what this commit publishes. An object changed
+  // since this commit started keeps its slot as the last commit left it. A removed object is
+  // published with a cleared header, which writes its slot back to zeros.
+  auto write = [&](Inode number, const desktopfs::ObjectHeader &header) {
+    if (number < transaction.objectCount) {
+      desktopfs::writeObjectHeader(tableImage.data() + number * desktopfs::kObjectHeaderSize,
+                                   header);
+    }
+  };
+
+  for (const auto &[number, object] : objects_) {
+    if (!object->dirty && !object->publishing) {
+      write(number, object->header);
+    }
   }
 
-  desktopfs::writeObjectHeader(
-      tableImage.data() + desktopfs::kObjectFreeMap * desktopfs::kObjectHeaderSize, mapHeader);
+  for (const auto &publication : transaction.objects) {
+    write(publication.number, publication.header);
+  }
+
+  write(desktopfs::kObjectFreeMap, transaction.mapHeader);
 
   // Past the last slot is not part of the table. A longer previous table left its slots there when
   // its blocks were copied, and they must not be readable.
@@ -2264,9 +2422,8 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     co_return false;
   }
 
-  desktopfs::Checkpoint next;
   next.generation = checkpoint_.generation + 1;
-  next.nextObject = nextObject_;
+  next.nextObject = transaction.objectCount;
   next.blocksUsed = 0;
   next.snapshotTable = checkpoint_.snapshotTable;
   next.time = checkpoint_.time;
@@ -2292,28 +2449,7 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     co_return false;
   }
 
-  if (!co_await reader.flush()) {
-    co_return false;
-  }
-
-  // Committed. Only now can the blocks this transaction stopped using be reallocated, since the
-  // checkpoint that still referenced them will never be chosen again.
-  for (auto block : pendingFree_) {
-    untake(block);
-  }
-
-  pendingFree_.clear();
-  checkpoint_ = next;
-  for (auto &known : objects_) {
-    known.second->dirty = false;
-  }
-
-  // The leaf cache described the replaced tree.
-  leafObject_ = desktopfs::kObjectNone;
-  leaf_.clear();
-  ++leafGeneration_;
-  dirty_ = false;
-  co_return true;
+  co_return co_await reader.flush();
 }
 
 base::Async<Extent> DesktopFormat::extent(Reader &reader, Inode file, uint64_t offset,

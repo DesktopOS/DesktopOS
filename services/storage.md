@@ -78,6 +78,19 @@ Commits are serialized, since the writeback timer and an explicit flush can ask 
 once. See `DesktopFormat::obtain` in
 [desktopformat.cpp](desktopfs/desktopformat.cpp).
 
+**A checkpoint is the volume at the instant its commit started.** Commits are not
+serialized against anything else: every other call runs while one writes. So a
+commit takes what it publishes before it writes anything (each changed object's
+header and block list, the blocks those changes freed, and the table's length) and
+clears those objects' changed marks then. A change made while it writes is still
+marked afterward and belongs to the next commit, and a block freed then stays
+withheld until that commit too, since the checkpoint being written may still name
+it. A file whose writeback settles during a commit is therefore published by the
+next one, never with its new length over blocks that hold none of its bytes. An
+object removed during the commit that publishes it leaves the tree that commit
+builds for the commit to free. See `DesktopFormat::Transaction` in
+[desktopformat.h](desktopfs/desktopformat.h).
+
 First-write handling takes a replacement block for each page and leaves it
 *unwritten*: nothing is stored in it until writeback writes the page. An allocation
 grant does not guarantee that a page will later be collected dirty, so until then

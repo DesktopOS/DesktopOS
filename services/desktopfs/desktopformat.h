@@ -26,7 +26,8 @@ namespace desktop::filesystem {
 // interleave with another at every co_await. State shared between calls (objects_, leaf_ and an
 // Object's block list) is changed only after the last await of whatever computes it. Commits are
 // the exception: one commit interleaved with another would publish a mix of both, so they hold
-// committing_.
+// committing_. Nothing else waits for a commit, so a commit takes what it publishes before its
+// first await; see Transaction.
 //
 // Running out of space is not final while this transaction has freed blocks, since a commit makes
 // them usable. So allocation commits and retries, and the blocks a commit needs are kept back from
@@ -83,7 +84,18 @@ private:
     desktopfs::ObjectHeader header;
     std::vector<desktopfs::Pointer> blocks;
     bool loaded = false;
+
+    // Changed since the commit that last took it. A commit clears this when it starts, not when it
+    // finishes, so a change made while it is writing stays marked for the next one.
     bool dirty = false;
+
+    // Taken by the commit in progress, which will publish what it held when that commit started
+    // and free the tree it replaces. See remove().
+    bool publishing = false;
+
+    // Tells this object from a later one given the same number, which a commit in progress must not
+    // install its tree in. See install().
+    uint64_t identity = 0;
 
     // Data blocks allocate() replaced whose replacements are not settled, by index, each with the
     // pointer a commit publishes in place of the one in `blocks`. A replacement may still be
@@ -175,8 +187,56 @@ private:
   // The part of commitNeeds that does not depend on which objects changed.
   uint64_t commitBase(bool freeing) const;
 
+  // One object as a commit publishes it: as it was when the commit started, with unsettled blocks
+  // replaced by what they replaced.
+  struct Publication {
+    Inode number = 0;
+    uint64_t identity = 0;
+    desktopfs::ObjectHeader header;
+    std::vector<desktopfs::Pointer> blocks;
+
+    // Blocks the object held that the publication does not name: the unsettled replacements.
+    std::vector<uint64_t> unnamed;
+
+    // Whether the tree is built again. An object changed with its block list unloaded, which only
+    // setModified does, keeps the tree its header names.
+    bool rebuilt = false;
+
+    // The tree built over `blocks`, and the one it replaces.
+    std::vector<uint64_t> nodes;
+    std::vector<uint64_t> replaced;
+  };
+
+  // Everything one commit publishes and frees, taken before its first await. Changes made while it
+  // writes belong to the next commit, so a checkpoint is the volume as it was at one instant.
+  struct Transaction {
+    std::vector<Publication> objects;
+
+    // The length of the object table, in objects.
+    uint64_t objectCount = 0;
+
+    // Blocks freed by the changes this commit publishes. Blocks freed while it writes are in
+    // pendingFree_ for the next commit, since this checkpoint may still name them.
+    std::vector<uint64_t> freed;
+
+    // Blocks this commit stops using itself: the trees it replaces, the old object table and the
+    // old free map. Like `freed`, clear in the map it writes and reusable once it has finished.
+    std::vector<uint64_t> stopped;
+
+    // The free map object as written, installed once the checkpoint naming it is.
+    desktopfs::ObjectHeader mapHeader;
+    std::vector<desktopfs::Pointer> mapBlocks;
+  };
+
   // commit() with committing_ already held.
   base::Async<bool> commitLocked(Reader &reader);
+
+  // Writes a transaction's trees, free map, object table and checkpoint. On failure nothing it
+  // wrote is referenced, and the caller returns the transaction's changes to the next commit.
+  base::Async<bool> publish(Reader &reader, Transaction &transaction, desktopfs::Checkpoint &next);
+
+  // Frees a block the commit in progress stopped using, as give() does for every other change.
+  void stopUsing(Transaction &transaction, uint64_t block) const;
 
   // Frees a block once the commit replacing it has been written.
   void give(uint64_t block);
@@ -189,13 +249,8 @@ private:
   base::Async<bool> writeBlock(Reader &reader, uint64_t block, const uint8_t *bytes,
                                desktopfs::Pointer &into);
 
-  // Builds the tree over an object's data blocks, allocating node blocks as it goes, and returns
-  // the depth and root.
-  base::Async<bool> buildTree(Reader &reader, const std::vector<desktopfs::Pointer> &data,
-                              uint32_t &levels, desktopfs::Pointer &root);
-
-  // The same, into node blocks reserved in advance, which objects describing the allocation
-  // require.
+  // Builds the tree over an object's data blocks into node blocks reserved in advance (see
+  // nodesFor), and returns the depth and root.
   base::Async<bool> buildTreeInto(Reader &reader, const std::vector<desktopfs::Pointer> &data,
                                   const std::vector<uint64_t> &nodes, uint32_t &levels,
                                   desktopfs::Pointer &root);
@@ -312,7 +367,8 @@ private:
   std::vector<uint64_t> takenBefore_;
 
   // Blocks this transaction stopped using, still marked in the map until the commit that stops the
-  // previous checkpoint referencing them.
+  // previous checkpoint referencing them. One freed while a commit is writing waits for the commit
+  // after it, since the checkpoint being written may still name it.
   std::vector<uint64_t> pendingFree_;
 
   // Whether there is anything to commit, and the next object number.
@@ -322,6 +378,9 @@ private:
   // and commit trims any run of free numbers from the end.
   bool dirty_ = false;
   uint64_t nextObject_ = 0;
+
+  // The last Object::identity handed out.
+  uint64_t identities_ = 0;
 
   // Numbers below nextObject_ with cleared slots, largest first, so the back is the lowest and the
   // front is what a trim at commit can remove.
