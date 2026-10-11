@@ -21,8 +21,9 @@ agreement. The implementation is [object.h](../include/kernel/object.h),
 | Timer | `kSignalReady` once its deadline passes, until `timerSet` arms it again | 0 | signalled |
 | Event end | the user bits (`kSignalUser`); `kSignalPeerClosed` | 0 | none |
 | Pressure | one of `kSignalPressureNormal`, `Warning`, `Critical`: the current level | 0 | none |
+| Pager-backed pageset | `kSignalUnused` while nothing but its pager holds it; see [holds](#pageset-holds) | 0 | none |
 | Semaphore, pager request, seeded event | `kSignalReady` | — | counting or signalled; no handle names them |
-| Address space, VMAR, pageset, pager, system | none, so `objectWaitAsync` refuses them | — | none |
+| Address space, VMAR, other pagesets, pager, system | none, so `objectWaitAsync` refuses them | — | none |
 
 The set an object can raise is fixed at construction (`Object::supportedSignals`).
 `objectWaitAsync` refuses a mask with none of them, and ignores other bits, so one
@@ -132,6 +133,34 @@ an end's does. A caller holds a reference to its own end, so only abandoned
 records can remain on an end being destroyed. See
 [channel.cpp](channel.cpp) and the contract in
 [channel.h](../../common-include/base/system/channel.h).
+
+## Pageset holds
+
+A pager-backed pageset counts what holds it: every handle that lacks
+`PagesetRights::kPager`, and every reservation that has mapped it. `kSignalUnused`
+is set while the count is zero, from creation until the pager hands out its first
+handle and again whenever the last holder goes. The handle `pagerCreatePageset`
+returns carries `kPager`, so the pager's own handle never holds; a duplicate the
+pager narrows for a client does not carry it, since `kAll` leaves it out.
+
+The handle table reports each handle's life through `Object::handleOpened` and
+`handleClosed`: an install by a creating call or a duplicate, a close from a table,
+and the close of a handle still in an unread message when the message is destroyed.
+Moving a handle into a message and out again is neither, so a handle on its way to
+another process still holds. `handleReplace` reports the new rights as an open and
+the old as a close, after the entry changes, so a close racing it can be counted
+first; the count is signed for that reason, and is right once both have arrived.
+
+A reservation holds through its reverse-map entry, from its first mapping of the
+pageset until it is destroyed or `vmarFree` frees the last span in it that shows the
+pageset; a copy-on-write span counts, since it shows the pageset's pages until each
+is copied. That second case matters because the C library maps every file into one
+reservation per process, so without it a file a program had unmapped would stay held
+until the program exited. Attaching happens under the address space's region lock;
+it only ever clears the signal, which owes no watcher a packet. Detaching happens
+when the entry is destroyed, after the region lock is released, so it can deliver.
+See `Pageset::hold` in [pageset.cpp](../memory/pageset.cpp) and
+`Vmar::forgetUnmapped` in [vmar.cpp](../memory/vmar.cpp).
 
 ## Memory pressure
 

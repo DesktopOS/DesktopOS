@@ -19,9 +19,24 @@ namespace desktop::kernel {
 // A handle removed from one table and not yet added to another, as while it travels in a channel
 // message. It is a table entry's object and rights without the handle value, which only means
 // something in its own table.
+//
+// Moved, never copied: it is still the handle it was in the table, and closing it with an unread
+// message is the handle's close (Object::handleClosed), which a copy would report twice.
 struct TransferredHandle {
+  TransferredHandle() = default;
+  TransferredHandle(TransferredHandle &&other) noexcept
+      : object(std::move(other.object)), rights(other.rights) {}
+  TransferredHandle &operator=(TransferredHandle &&other) noexcept;
+  TransferredHandle(const TransferredHandle &) = delete;
+  TransferredHandle &operator=(const TransferredHandle &) = delete;
+  ~TransferredHandle() { close(); }
+
   ObjectRef object;
   HandleRights rights;
+
+private:
+  // Closes the handle if it still holds an object.
+  void close() noexcept;
 };
 
 // Process-local object references and immutable rights. Handles encode a 16-bit slot

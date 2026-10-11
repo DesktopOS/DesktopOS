@@ -510,8 +510,14 @@ uintptr_t AddressSpace::reserve(uintptr_t requestedStart, size_t size, VmarRef &
 }
 
 void AddressSpace::releaseIn(Vmar &vmar, uintptr_t start, size_t size) {
-  Spinlock::Region lock(regionLock_);
-  vmar.release(start, size);
+  UnmappedPagesets unmapped;
+  {
+    Spinlock::Region lock(regionLock_);
+    vmar.release(start, size, unmapped);
+  }
+
+  // After the lock: each can report its pageset unused, and drop the pageset's last reference.
+  unmapped.clear_and_dispose([](PagesetMapping *entry) { delete entry; });
 }
 
 void AddressSpace::labelIn(Vmar &vmar, const char *label, size_t length, uintptr_t base) {

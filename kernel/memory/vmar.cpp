@@ -63,11 +63,7 @@ Vmar::Vmar(AddressSpaceRef space) : space_(std::move(space)), start_(0), limit_(
 
 Vmar::~Vmar() {
   // Remove this from every pageset's reverse map before the spans go, so a pageset never walks an
-  // entry whose reservation is gone.
-  for (const auto &entry : mapped_) {
-    entry->pageset->detachMapping(*entry);
-  }
-
+  // entry whose reservation is gone. Each entry detaches itself as it is destroyed.
   mapped_.clear();
 
   // A reservation that was never placed owns nothing and was never published, so nothing else can
@@ -698,7 +694,7 @@ void Vmar::privatise(uintptr_t start, size_t size, const Mapping &anonymous) {
   mappings_.replace(start, size, replacements);
 }
 
-void Vmar::release(uintptr_t start, size_t size) {
+void Vmar::release(uintptr_t start, size_t size, UnmappedPagesets &unmapped) {
   auto rounded = alignUp(size, kPageSize);
   if (!size || (rounded < size) || (start % kPageSize)) {
     throw InvalidParameterException();
@@ -711,15 +707,66 @@ void Vmar::release(uintptr_t start, size_t size) {
   // One span at a time, clipped to the range, since each span type releases pages differently. The
   // records are still present while this runs.
   auto limit = start + rounded;
+  auto showedPageset = false;
   for (const auto &span : mappings_) {
     auto from = std::max(span.start, start);
     auto to = std::min(span.limit, limit);
     if (from < to) {
       unmap(span.payload, from, to - from);
+      if (span.payload.pageset) {
+        markReleased(span.payload.pageset.get());
+        showedPageset = true;
+      }
     }
   }
 
   mappings_.release(start, rounded);
+
+  // A pageset this reservation stops showing stops being held by it, which is how a file a process
+  // has unmapped stops being in use while the process goes on (the C library maps every file in
+  // one reservation). Only pagesets the range showed are looked at, so freeing anonymous memory
+  // costs nothing more.
+  if (showedPageset) {
+    forgetUnmapped(unmapped);
+  }
+}
+
+void Vmar::markReleased(const Pageset *pageset) {
+  for (auto &entry : mapped_) {
+    if (entry->pageset.get() == pageset) {
+      entry->examine = true;
+      return;
+    }
+  }
+}
+
+void Vmar::forgetUnmapped(UnmappedPagesets &unmapped) {
+  for (auto entry = mapped_.begin(); entry != mapped_.end();) {
+    if (!(*entry)->examine) {
+      ++entry;
+      continue;
+    }
+
+    (*entry)->examine = false;
+
+    // A copy-on-write span still shows the pageset's pages until each is copied, so it holds too.
+    auto shown = false;
+    for (const auto &span : mappings_) {
+      if (span.payload.pageset == (*entry)->pageset) {
+        shown = true;
+        break;
+      }
+    }
+
+    if (shown) {
+      ++entry;
+      continue;
+    }
+
+    // Erasing from a vector allocates nothing, and the list is intrusive, so nothing here can fail.
+    unmapped.push_front(*entry->release());
+    entry = mapped_.erase(entry);
+  }
 }
 
 void Vmar::releaseAll() {

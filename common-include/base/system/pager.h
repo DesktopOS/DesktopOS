@@ -20,6 +20,12 @@ SystemCall SystemCallError pagerCreate(PortHandle port, PagerHandle *pager);
 // The handle has every right but kRevoke, since the pager owns the pageset and duplicates weaker
 // handles for whoever it gives the pages to; a file system for a read-only volume gives out handles
 // without kWrite. A pager-backed pageset is never revocable: its pager can fail pages instead.
+//
+// It also carries PagesetRights::kPager, so it does not hold the pageset in use. The pageset raises
+// kSignalUnused while nothing else does: no handle without kPager, whether in a table or in a
+// message, and no reservation that has mapped it. A reservation counts until it is destroyed, even
+// once nothing in it maps the pageset any longer. A file system watches the signal to learn when a
+// removed file's storage can be freed.
 SystemCall SystemCallError pagerCreatePageset(PagerHandle pager, uintptr_t key, size_t size,
                                               PagesetHandle *pageset);
 

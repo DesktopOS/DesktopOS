@@ -166,7 +166,8 @@ size_t compressibleCopy(std::vector<PagesetRef> &into) {
 Pageset::Pageset(Source source, Ownership ownership, size_t size, bool directMapped,
                  physaddr_t base, std::vector<physaddr_t> slots, std::shared_ptr<PagerState> pager,
                  uintptr_t key, PagerRequestRef completion)
-    : size_(size), source_(source), ownership_(ownership), directMapped_(directMapped), base_(base),
+    : Object(Wait::kNone, pager ? kSignalUnused : 0, pager ? kSignalUnused : 0), size_(size),
+      source_(source), ownership_(ownership), directMapped_(directMapped), base_(base),
       slots_(std::move(slots)), pager_(std::move(pager)), key_(key),
       completion_(std::move(completion)) {}
 
@@ -483,18 +484,82 @@ void Pageset::allocate(size_t offset, size_t size) {
   }
 }
 
+PagesetMapping::~PagesetMapping() {
+  if (pageset) {
+    pageset->detachMapping(*this);
+  }
+}
+
 void Pageset::attachMapping(PagesetMapping &mapping) {
-  Spinlock::Region lock(mappingsLock_);
-  mappings_.push_back(mapping);
-  ++mappingCount_;
+  {
+    Spinlock::Region lock(mappingsLock_);
+    mappings_.push_back(mapping);
+    ++mappingCount_;
+  }
+
+  // Under the region lock, but a hold only clears kSignalUnused, which owes no watcher a packet, so
+  // nothing is delivered here.
+  hold();
 }
 
 void Pageset::detachMapping(PagesetMapping &mapping) {
-  Spinlock::Region lock(mappingsLock_);
-  if (mapping.PagesetMappingHook::is_linked()) {
-    mappings_.erase(mappings_.iterator_to(mapping));
-    --mappingCount_;
+  bool attached = false;
+  {
+    Spinlock::Region lock(mappingsLock_);
+    if (mapping.PagesetMappingHook::is_linked()) {
+      mappings_.erase(mappings_.iterator_to(mapping));
+      --mappingCount_;
+      attached = true;
+    }
   }
+
+  if (attached) {
+    release();
+  }
+}
+
+void Pageset::handleOpened(HandleRights rights) {
+  if (!hasRights(rights, HandleRights(PagesetRights::kPager))) {
+    hold();
+  }
+}
+
+void Pageset::handleClosed(HandleRights rights) {
+  if (!hasRights(rights, HandleRights(PagesetRights::kPager))) {
+    release();
+  }
+}
+
+void Pageset::hold() {
+  if (!pager_) {
+    return;
+  }
+
+  Notifications pending;
+  {
+    Spinlock::Region lock(lock_);
+    if (++holds_ == 1) {
+      changeSignalsLocked(kSignalUnused, 0, pending);
+    }
+  }
+
+  pending.flush();
+}
+
+void Pageset::release() {
+  if (!pager_) {
+    return;
+  }
+
+  Notifications pending;
+  {
+    Spinlock::Region lock(lock_);
+    if (--holds_ == 0) {
+      changeSignalsLocked(0, kSignalUnused, pending);
+    }
+  }
+
+  pending.flush();
 }
 
 void Pageset::mappers(std::vector<VmarRef> &into) {

@@ -309,6 +309,12 @@ enum class PagesetRights : uint64_t {
   // contents.
   kRevoke = 1ull << 7,
 
+  // Marks a pager's own handle to a pageset it created, which pagerCreatePageset returns. A handle
+  // carrying it does not count as holding the pageset in use (see kSignalUnused in object.h), so a
+  // pager keeps it while learning whether anything else still does. Not a permission, so kAll
+  // leaves it out; a pager gives out handles without it.
+  kPager = 1ull << 8,
+
   kAll = kDuplicate | kTransfer | kObserve | kRead | kWrite | kExecute | kAlloc | kRevoke
 };
 

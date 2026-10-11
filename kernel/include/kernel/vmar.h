@@ -176,7 +176,9 @@ private:
   // entry changes.
   bool protect(uintptr_t start, size_t size, MemoryPermissions permissions);
 
-  void release(uintptr_t start, size_t size);
+  // Releases a range. A pageset no span shows any longer leaves this reservation's reverse map: its
+  // entry moves to `unmapped`, which the caller destroys once regionLock_ is released.
+  void release(uintptr_t start, size_t size, UnmappedPagesets &unmapped);
   void releaseAll();
 
   // Records that this reservation maps a pageset, once per pageset regardless of how many spans.
@@ -186,6 +188,12 @@ private:
   // The pagesets this reservation maps: the pagesets' reverse map seen from this side. Kept here so
   // the entries are removed with the reservation, so a pageset never walks a missing one.
   std::vector<std::unique_ptr<PagesetMapping>> mapped_;
+
+  // Marks the entry for a pageset a released span showed, for forgetUnmapped to look at.
+  void markReleased(const Pageset *pageset);
+
+  // Moves every marked entry whose pageset no span shows any longer to `unmapped`.
+  void forgetUnmapped(UnmappedPagesets &unmapped);
 
   // Unmaps the pages of one span, or the part of it inside a range. Done per span because whether
   // the pages are freed depends on the span's kind, and a range can cross several.

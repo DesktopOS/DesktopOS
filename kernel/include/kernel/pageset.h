@@ -11,6 +11,7 @@
 #include <base/system/pager.h>
 #include <base/system/port.h>
 #include <boost/intrusive/list.hpp>
+#include <boost/intrusive/slist.hpp>
 #include <boost/intrusive_ptr.hpp>
 #include <cstddef>
 #include <cstdint>
@@ -64,13 +65,34 @@ using ReclaimHook = boost::intrusive::list_base_hook<boost::intrusive::tag<Recla
 struct CompressTag;
 using CompressHook = boost::intrusive::list_base_hook<boost::intrusive::tag<CompressTag>>;
 
-// Reverse-map entry owned by a reservation, holding a reference to its pageset.
-// One entry per reservation avoids attaching hooks to spans that split and merge.
-// Keep it until reservation destruction, even if no remaining span maps the pageset.
+// Reverse-map entry owned by a reservation, holding a reference to its pageset and one of the
+// pageset's holds (see Pageset::handleOpened). One entry per reservation avoids attaching hooks to
+// spans that split and merge. Kept until the reservation is destroyed or Vmar::release frees the
+// last span showing the pageset; a stale entry for a reservation that no longer maps an offset is
+// harmless meanwhile.
+//
+// Destroyed with no lock held: it removes itself from the reverse map and drops its hold, which
+// can report the pageset unused, and its reference can be the pageset's last.
 struct PagesetMapping : public PagesetMappingHook {
+  ~PagesetMapping();
+
   Vmar *vmar = nullptr;
   PagesetRef pageset;
+
+  // Set while Vmar::release finds out whether any span still shows the pageset.
+  bool examine = false;
+
+  // Links an entry Vmar::release took out of its reservation, for the caller to destroy once the
+  // region lock is released.
+  boost::intrusive::slist_member_hook<> unmappedHook;
 };
+
+// Entries Vmar::release took out of a reservation, waiting to be destroyed. Intrusive so collecting
+// them under the region lock allocates nothing.
+using UnmappedPagesets = boost::intrusive::slist<
+    PagesetMapping,
+    boost::intrusive::member_hook<PagesetMapping, boost::intrusive::slist_member_hook<>,
+                                  &PagesetMapping::unmappedHook>>;
 
 // Result of looking up one page. kAbsent (kernel memory with no page to show) and kWait (a pager
 // page that userspace may still supply) are deliberately distinct.
@@ -262,9 +284,18 @@ public:
   void makeRevocable() { revocable_ = true; }
 
   // Every right, less kRevoke unless revocable(): what the handle a creating call returns carries.
+  // A pager's handle also carries kPager, which keeps it from holding the pageset in use.
   PagesetRights creatorRights() const {
-    return revocable_ ? PagesetRights::kAll : (PagesetRights::kAll & ~PagesetRights::kRevoke);
+    auto rights =
+        revocable_ ? PagesetRights::kAll : (PagesetRights::kAll & ~PagesetRights::kRevoke);
+    return pager_ ? (rights | PagesetRights::kPager) : rights;
   }
+
+  // Counts the handles and reservations holding a pager-backed pageset, and raises kSignalUnused
+  // while there are none. A handle carrying kPager is the pager's and does not count. Moving a
+  // handle into or out of a message is neither an open nor a close, so one in transit still holds.
+  void handleOpened(HandleRights rights) override;
+  void handleClosed(HandleRights rights) override;
 
   // Permanent. Existing page-table entries are removed before this returns; later faults and maps
   // fail. The pageset object and its handles may survive as revoked capabilities.
@@ -273,8 +304,10 @@ public:
   // Physical base address of a fixed or contiguous pageset; zero otherwise.
   physaddr_t address() const { return base_; }
 
-  // Records that a reservation maps this pageset, or no longer does. Both are called with the
-  // address space's region lock held, which fixes the ordering between that lock and mappingsLock_.
+  // Records that a reservation maps this pageset, or no longer does, taking or dropping a hold.
+  // Attaching is called with the address space's region lock held, which fixes the ordering between
+  // that lock and mappingsLock_. Detaching is called by ~PagesetMapping, with no lock held, since
+  // it can report the pageset unused.
   void attachMapping(PagesetMapping &mapping);
   void detachMapping(PagesetMapping &mapping);
 
@@ -625,6 +658,18 @@ private:
 
   bool detached_ = false;
   bool published_ = false;
+
+  // Handles without kPager and reservations, for kSignalUnused. Pager-backed pagesets only, and
+  // under Object::lock_, which the signal is changed under too, so a rise and a fall cannot leave
+  // the signal disagreeing with the count.
+  //
+  // Signed because handleReplace reports a handle's new rights after installing them, so a close
+  // racing it can arrive before the open it follows. The count is right again once both have.
+  int64_t holds_ = 0;
+
+  // Adds or drops one hold, changing kSignalUnused when the count leaves or reaches zero.
+  void hold();
+  void release();
 
   // Whether the pageset is volatile, and whether any page was dropped while it was. Dropped pages
   // read back as zeroes, indistinguishable from unwritten memory, so `purged_` is the only way a

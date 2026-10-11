@@ -47,7 +47,13 @@ inline constexpr uint32_t kSignalPressureCritical = 1u << 5;
 inline constexpr uint32_t kSignalPressure =
     kSignalPressureNormal | kSignalPressureWarning | kSignalPressureCritical;
 
-// Bits 6 to 15 are reserved for the kernel.
+// A pager-backed pageset has no holder but its pager: no handle without PagesetRights::kPager
+// refers to it, including one travelling in a message, and no reservation maps it. Set from
+// creation until the pager gives out its first handle, and again each time the last holder goes.
+// A pager uses it to learn that nothing can reach a file's pages any more. See pager.h.
+inline constexpr uint32_t kSignalUnused = 1u << 6;
+
+// Bits 7 to 15 are reserved for the kernel.
 
 // The bits programs set and clear on an event pair's ends (see event.h). What each means is agreed
 // between the two holders; userSignal names them.
@@ -109,8 +115,9 @@ namespace desktop::base {
 //
 // `signals` is the mask the binding watches. It must name at least one signal the object's type can
 // raise, or this returns kInvalid; other bits in it are ignored, so one mask can serve objects of
-// several types. Objects with no signals (address spaces, VMARs, pagesets, pagers, the system)
-// cannot be watched. `options` combines kWaitOnce and kWaitEdge; anything else is kInvalid.
+// several types. Objects with no signals (address spaces, VMARs, pagesets other than pager-backed
+// ones, pagers, the system) cannot be watched. `options` combines kWaitOnce and kWaitEdge; anything
+// else is kInvalid.
 //
 // A level binding already ready reports immediately. Each packet records the watched signals that
 // made it fire, all of the object's signals at that moment, and a count; see PortPacket in port.h.

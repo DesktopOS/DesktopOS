@@ -15,6 +15,7 @@
 #include <base/system/pager.h>
 #include <base/system/pageset.h>
 #include <base/system/port.h>
+#include <base/system/vmar.h>
 #include <stdint.h>
 #include <unistd.h>
 
@@ -336,6 +337,142 @@ int checkReplace() {
 
   return failures;
 }
+// Whether a pageset reads as unused, reporting a mismatch.
+int expectUnused(PagesetHandle pages, bool wanted, const char *when) {
+  uint32_t signals = 0;
+  if (base::objectSignals(pages, &signals) != SystemCallError::kSuccess) {
+    return report("a pager-backed pageset's signals could not be read");
+  }
+
+  if (((signals & kSignalUnused) != 0) == wanted) {
+    return 0;
+  }
+
+  base::logError("Handle info: a pager-backed pageset was %s %s.", wanted ? "held" : "unused",
+                 when);
+  return 1;
+}
+
+// What holds a pager-backed pageset: handles other than the pager's own, including one in an unread
+// message, and reservations that still show it. See kSignalUnused in object.h.
+int checkHolds() {
+  int failures = 0;
+
+  PortHandle port;
+  PagerHandle pager;
+  PagesetHandle owner;
+  if ((base::portCreate(&port) != SystemCallError::kSuccess) ||
+      (base::pagerCreate(port, &pager) != SystemCallError::kSuccess) ||
+      (base::pagerCreatePageset(pager, 2, 2 * kPageSize, &owner) != SystemCallError::kSuccess)) {
+    return report("a pager-backed pageset could not be created");
+  }
+
+  ObjectInfo info;
+  if (!describe(owner, info) ||
+      !hasRights(info.rights.as<PagesetRights>(), PagesetRights::kPager)) {
+    failures += report("a pager's handle lacked kPager");
+  }
+  failures += expectUnused(owner, true, "when created");
+
+  // The pager's rights duplicated whole are still the pager's.
+  PagesetHandle same;
+  failures += expect(base::handleDuplicate(owner, kSameRights, &same), SystemCallError::kSuccess,
+                     "duplicating a pager's handle");
+  failures += expectUnused(owner, true, "with a second handle of the pager's");
+  base::handleClose(same);
+
+  constexpr auto kClient = PagesetRights::kDuplicate | PagesetRights::kTransfer |
+                           PagesetRights::kObserve | PagesetRights::kRead;
+  PagesetHandle client;
+  failures += expect(base::handleDuplicate(owner, HandleRights(kClient), &client),
+                     SystemCallError::kSuccess, "giving out a pager-backed pageset");
+  failures += expectUnused(owner, false, "with a client's handle");
+
+  // A watch reports the last holder going.
+  constexpr uintptr_t kWatch = 0x756e75736564;
+  failures += expect(base::objectWaitAsync(owner, port, kWatch, kSignalUnused, kWaitOnce),
+                     SystemCallError::kSuccess, "watching for a pageset to be unused");
+
+  // A handle on its way to another holder still holds, until the message carrying it is destroyed
+  // unread with its channel.
+  ChannelHandle near;
+  ChannelHandle far;
+  if (base::channelCreate(&near, &far) != SystemCallError::kSuccess) {
+    return failures + report("a channel could not be created");
+  }
+  Handle sent = client;
+  failures += expect(base::channelWrite(near, "x", 1, &sent, 1), SystemCallError::kSuccess,
+                     "sending a pageset");
+  failures += expectUnused(owner, false, "with its handle in a message");
+  base::handleClose(near);
+  base::handleClose(far);
+  failures += expectUnused(owner, true, "once its handle's message was destroyed");
+
+  PortPacket packet;
+  size_t count = 1;
+  if ((base::portWait(port, &packet, &count, 0) != SystemCallError::kSuccess) || (count != 1) ||
+      (packet.key != kWatch) || !(packet.signal.trigger & kSignalUnused)) {
+    failures += report("a watch was not told its pageset was unused");
+  }
+
+  // A mapping holds after the handle it was made through is closed, until the last span showing the
+  // pageset is freed, though the reservation remains.
+  failures += expect(base::handleDuplicate(owner, HandleRights(kClient), &client),
+                     SystemCallError::kSuccess, "giving out a pager-backed pageset again");
+
+  uintptr_t start = 0;
+  VmarHandle vmar;
+  if (base::vmarReserve(kCurrentAddressSpace, 8 * kPageSize, &start, &vmar) !=
+      SystemCallError::kSuccess) {
+    return failures + report("a reservation could not be made");
+  }
+
+  auto mapAt = [&](uintptr_t at, size_t offset) {
+    VmarMapRequest request{};
+    request.vmar = vmar;
+    request.requestedStart = at;
+    request.size = kPageSize;
+    request.protection = MemoryPermissions::kRead;
+    request.cache = MemoryCache::kWriteBack;
+    request.pageset = client;
+    request.pagesetOffset = offset;
+    uintptr_t placed = 0;
+    return base::vmarMap(&request, &placed);
+  };
+
+  failures += expect(mapAt(start, 0), SystemCallError::kSuccess, "mapping a pageset");
+  failures += expect(mapAt(start + 4 * kPageSize, kPageSize), SystemCallError::kSuccess,
+                     "mapping a pageset a second time");
+  base::handleClose(client);
+  failures += expectUnused(owner, false, "while mapped");
+
+  failures += expect(base::vmarFree(vmar, start, kPageSize), SystemCallError::kSuccess,
+                     "unmapping one of two spans");
+  failures += expectUnused(owner, false, "while one span still showed it");
+  failures += expect(base::vmarFree(vmar, start + 4 * kPageSize, kPageSize),
+                     SystemCallError::kSuccess, "unmapping the other span");
+  failures += expectUnused(owner, true, "once no span showed it");
+
+  // A reservation that still shows it when closed holds until then.
+  failures += expect(base::handleDuplicate(owner, HandleRights(kClient), &client),
+                     SystemCallError::kSuccess, "giving out a pager-backed pageset to map");
+  failures += expect(mapAt(start, 0), SystemCallError::kSuccess, "mapping a pageset again");
+  base::handleClose(client);
+  failures += expectUnused(owner, false, "while mapped again");
+  base::handleClose(vmar);
+  failures += expectUnused(owner, true, "once its reservation was closed");
+
+  // Replacing the pager's handle with one without kPager makes it a holder like any other.
+  PagesetHandle replaced;
+  failures += expect(base::handleReplace(owner, HandleRights(kClient), &replaced),
+                     SystemCallError::kSuccess, "replacing a pager's handle");
+  failures += expectUnused(replaced, false, "through a handle replaced without kPager");
+
+  base::handleClose(replaced);
+  base::handleClose(pager);
+  base::handleClose(port);
+  return failures;
+}
 } // namespace
 
 int testHandleInfo() {
@@ -344,6 +481,7 @@ int testHandleInfo() {
   failures += checkSources();
   failures += checkIdentity();
   failures += checkReplace();
+  failures += checkHolds();
   return failures;
 }
 } // namespace desktop

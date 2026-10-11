@@ -94,6 +94,16 @@ public:
   // this default.
   virtual void fillInfo(ObjectInfo &info) { (void)info; }
 
+  // A handle to this object came into being or ended, with the rights it carries: installed by a
+  // creating call or a duplicate, given new rights by handleReplace (an open with the new rights,
+  // then a close with the old), or closed, whether from a table or while it travelled in an unread
+  // message. Moving a handle between a table and a message is neither.
+  //
+  // For an object that reports when programs stop holding it, as a pager-backed pageset does. No
+  // lock is held, so an override may change signals and deliver.
+  virtual void handleOpened(HandleRights rights) { (void)rights; }
+  virtual void handleClosed(HandleRights rights) { (void)rights; }
+
   // The number naming this object for as long as it exists, never given to another object. Two
   // handles name the same object exactly when their objects' IDs are equal.
   //

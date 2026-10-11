@@ -13,6 +13,23 @@
 
 namespace desktop::kernel {
 
+TransferredHandle &TransferredHandle::operator=(TransferredHandle &&other) noexcept {
+  if (this != &other) {
+    close();
+    object = std::move(other.object);
+    rights = other.rights;
+  }
+
+  return *this;
+}
+
+void TransferredHandle::close() noexcept {
+  if (object) {
+    object->handleClosed(rights);
+    object.reset();
+  }
+}
+
 HandleTable::HandleTable() : firstFree_(kEndOfFreeList) {}
 
 // Releases through clear() rather than the vector's destructor, so a table is emptied the same way
@@ -28,6 +45,7 @@ void HandleTable::clear() {
     // Both outlive the lock below: dropping the last object reference runs arbitrary kernel code,
     // and cancelling a binding takes the watched object's lock.
     ObjectRef released;
+    HandleRights rights;
     Bindings detached;
 
     {
@@ -42,6 +60,7 @@ void HandleTable::clear() {
       }
 
       released = std::move(entry.object);
+      rights = entry.rights;
       detached.splice_after(detached.before_begin(), entry.bindings);
       entry.rights = HandleRights();
       entry.nextFree = firstFree_;
@@ -49,6 +68,7 @@ void HandleTable::clear() {
     }
 
     cancelBindings(detached, SystemCallError::kCanceled);
+    released->handleClosed(rights);
   }
 }
 
@@ -57,9 +77,20 @@ handle HandleTable::add(ObjectRef object, HandleRights rights) {
     throw InvalidParameterException();
   }
 
-  Spinlock::Region lock(lock_);
-  reserveLocked(1);
-  return installLocked(std::move(object), rights);
+  // Opened before the handle is installed, since another thread could close it as soon as it is,
+  // and a close reported before its open would take a count below zero.
+  auto *opened = object.get();
+  opened->handleOpened(rights);
+
+  try {
+    Spinlock::Region lock(lock_);
+    reserveLocked(1);
+    return installLocked(std::move(object), rights);
+  } catch (...) {
+    // Nothing was installed, so `object` still holds its reference.
+    opened->handleClosed(rights);
+    throw;
+  }
 }
 
 void HandleTable::addAll(TransferredHandle *objects, size_t count, handle *values) {
@@ -280,6 +311,7 @@ bool HandleTable::remove(handle value) {
   // an object holding a handle to this process would re-enter this table and deadlock on a
   // non-recursive lock.
   ObjectRef released;
+  HandleRights rights;
   Bindings detached;
 
   {
@@ -290,17 +322,23 @@ bool HandleTable::remove(handle value) {
     }
 
     released = std::move(entry->object);
+    rights = entry->rights;
     detached.splice_after(detached.before_begin(), entry->bindings);
     entry->nextFree = firstFree_;
     firstFree_ = static_cast<uint32_t>(value & kSlotMask);
   }
 
   cancelBindings(detached, SystemCallError::kCanceled);
+  released->handleClosed(rights);
   return true;
 }
 
 HandleTable::ReplaceResult HandleTable::replace(handle value, HandleRights rights,
                                                 handle &replaced) {
+  // Both outlive the lock: the object is told of the new rights after it, and dropping this
+  // reference can run its destructor.
+  ObjectRef object;
+  HandleRights before;
   Bindings detached;
 
   {
@@ -319,12 +357,22 @@ HandleTable::ReplaceResult HandleTable::replace(handle value, HandleRights right
       entry->generation = 1;
     }
 
+    object = entry->object;
+    before = entry->rights;
     entry->rights = rights;
     detached.splice_after(detached.before_begin(), entry->bindings);
     replaced = (static_cast<handle>(entry->generation) << kGenerationShift) | (value & kSlotMask);
   }
 
   cancelBindings(detached, SystemCallError::kCanceled);
+
+  // As a duplicate followed by a close would report it, opening first so a count never passes
+  // through zero.
+  if (static_cast<uint64_t>(before) != static_cast<uint64_t>(rights)) {
+    object->handleOpened(rights);
+    object->handleClosed(before);
+  }
+
   return ReplaceResult::kReplaced;
 }
 } // namespace desktop::kernel

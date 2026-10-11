@@ -233,7 +233,10 @@ archive.
 
 Pagesets track mapping reservations separately from their page slots. Registrations
 are per reservation because its spans can split and move. A stale registration for
-a reservation that no longer maps an offset is harmless and removed at teardown.
+a reservation that no longer maps an offset is harmless. A registration is removed
+when the reservation is destroyed or when freeing a range leaves no span in it
+showing the pageset; it is also what makes a reservation hold a pager-backed
+pageset (see [Pageset holds](../kernel/object/signals.md#pageset-holds)).
 
 A reverse-map walk copies referenced mappers under the list lock, releases that lock,
 and then takes each address space's region lock. It must never retain the reverse-map
