@@ -167,13 +167,13 @@ bindings over a control tree with retained interaction state. See its
 [implemented contracts and limits](ui/README.md). Applications can declare a column
 containing a bound text field and an enabled button. The runtime preserves focus
 and caret state for matching control IDs and recomputes layout on declaration
-updates. The application schedules painting. Actions are guarded by their owner's
+updates. A [window host](ui/README.md#window-host) schedules painting. Actions are guarded by their owner's
 lifetime. A markup language or scripting frontend can be considered after these
 contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: a window host, an open
+- The [framework structure](#proposed-framework-structure) below: declared popups, an open
   control protocol, scoped identity, constraint layout and incremental updates.
 - List virtualization.
 - Accessibility service integration for the existing local roles and focus state.
@@ -197,40 +197,27 @@ Keep that shape. Hooks, observable state and a style sheet language are not prop
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: the window host with declared popups, the open control protocol, scoped
-identity, constraint layout, then incremental updates once measured. The host comes first
-because it removes the most duplicated code and the hand-written invalidation. The control
-protocol should land before many more controls are added.
+Suggested order: the rest of the window host, the open control protocol, scoped identity,
+constraint layout, then incremental updates once measured. The control protocol should land
+before many more controls are added.
 
 ### Window host
 
-[Settings](../apps/settings/application.h) and the [Shell](../apps/shell/main.cpp) each build
-the same runtime around a tree:
+The [window host](ui/README.md#window-host) owns a window's tree, input routing, popup hosts,
+scroll repeat, cursor and render loop, and rebuilds the declaration after input that changed
+it. Two parts remain proposals.
 
-- a wake flag and a render coroutine that acquires, paints and commits frames;
-- an input coroutine that routes events through popup hosts and services clipboard requests;
-- a scroll-repeat timer, since the tree has no clock;
-- cursor following and reconfiguration;
-- work counting so the executor stops only after popups and tasks drain;
-- the text-measure and popup-paint callbacks.
-
-Each application also calls `Tree::update` itself after every change, so a missed call is a
-missed repaint.
-
-A `ui` host would own the Window, Tree, Input, popup hosts, fonts, appearance following,
-timers and render loop. The application supplies a view function. The host rebuilds the
-declaration after each input event, action and timer it dispatches, and when a task returned
-by an action completes, as Elm's runtime and Bubble Tea's commands do. Changes that arrive
-from outside the host, such as settings watchers and service notifications, still request a
-rebuild explicitly. The host also owns the shutdown order: stop, drain popups and tasks, then
-release the window.
+An action that starts asynchronous work still calls `invalidate` when the work finishes. As
+Elm's runtime and Bubble Tea's commands do, an action could instead hand its work to the host,
+which would count it toward `idle` and rebuild when it completes. `base::Task` is detached and
+cannot be awaited, so the host needs an awaitable form of the work to wrap.
 
 Popups would become declarations in the view, as SwiftUI's `popover` and Compose's `Popup`
 are: an overlay anchored to an element, which the host turns into an
-[owner-anchored popup](../services/windows.md#anchored-popups). Applications would stop wiring
-`ControlPopup` and `TooltipPopup` themselves and stop choosing between menu and drop-down
-painting in a callback. Inline overlays such as the [color picker](ui/README.md#color-picking)
-panel would gain the same anchored host.
+[owner-anchored popup](../services/windows.md#anchored-popups) with a host of its own. An
+application that shows its own menus, sliders or dialogs would stop opening a window and host
+for each, anchoring it, and releasing it after it drains. Inline overlays such as the
+[color picker](ui/README.md#color-picking) panel would gain the same anchored host.
 
 ### Open control protocol
 

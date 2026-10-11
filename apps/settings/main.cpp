@@ -202,7 +202,7 @@ int run(int argc, char **argv) {
   application.stop();
   executor.drain();
   application.close();
-  if (application.work) {
+  if (application.work || !application.host.idle()) {
     base::logError("Settings did not drain pending work.");
     return 1;
   }

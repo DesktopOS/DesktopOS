@@ -1,6 +1,7 @@
 # The controls, and the adapter from a window's input to them (input.cpp) with the popups it hosts
-# (popup.cpp), which use libwindow.so. Key and button enums are all the adapter takes from the
-# keyboard and pointer schemas, so it needs their headers and none of their code.
+# (popup.cpp) and the window host built on both (host.cpp), which use libwindow.so. Key and button
+# enums are all the adapter takes from the keyboard and pointer schemas, so it needs their headers
+# and none of their code.
 ui_library = static_library(
   'ui',
   files(
@@ -9,6 +10,7 @@ ui_library = static_library(
     'controls.cpp',
     'faces.cpp',
     'fonts.cpp',
+    'host.cpp',
     'input.cpp',
     'paint.cpp',
     'pictures.cpp',

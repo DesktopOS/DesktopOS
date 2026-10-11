@@ -23,11 +23,10 @@ its role clears focus. Reusing a removed ID starts with new interaction state.
 
 `State<T>` owns a value. `Binding<T>` holds a weak reference: expired bindings
 return a default value, ignore writes and disable their controls. State does not
-subscribe to rendering. The application calls `Tree::update` after changes to
-state or declarations and schedules painting. Settings does this after accepted
-input and async completion. Updates recompute layout synchronously. The application
-owns repaint scheduling; the tree does not track invalidation or deliver semantic
-changes.
+subscribe to rendering. A [window host](#window-host) calls `Tree::update` after input
+that changed the tree, and the application asks it to after any other change to state or
+declarations. Updates recompute layout synchronously. The tree does not track invalidation
+or deliver semantic changes.
 
 Actions carry a weak `Lifetime` token. Canceling or destroying the owner disables
 the action. Dispatch copies an action before invoking it, so a callback can replace
@@ -69,8 +68,8 @@ pointer. Custom cell-based surfaces such as the Terminal use `ScrollBar::in` and
 `paintScrollBar` to share geometry and appearance while owning their scroll position
 and interaction. The caller supplies a canvas scaled to logical units. The tree has
 no clock, so its owner calls `Tree::repeat` on `ScrollBar::kRepeatDelay` and
-`kRepeatInterval` while `Tree::repeating` is true, as [Settings](../../apps/settings/application.h) does. The content always leaves room for the bar,
-so it does not reflow when the bar appears. Virtualization remains future work.
+`kRepeatInterval` while `Tree::repeating` is true, as the [window host](#window-host) does.
+The content always leaves room for the bar, so it does not reflow when the bar appears. Virtualization remains future work.
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
 new focus through enclosing scroll regions. Radio groups contribute one stop, as
@@ -338,10 +337,10 @@ An empty paste preserves selection. Edit completions check the same binding,
 value, selection and focused field, and are discarded after input reset or window
 focus transitions. Cut and paste are separate undo steps.
 
-The input coroutine calls `Input::clipboard` whenever `clipboardPending()` is true
-after an event; its result reports whether editing changed. This uses the existing
-Window lifetime rather than spawning detached tasks. A `ControlPopup` host exposes
-the same methods for its parent input. Settings and Shell service these requests.
+Whatever reads the window's input calls `Input::clipboard` whenever `clipboardPending()` is
+true after an event, as the [window host](#window-host) does; its result reports whether
+editing changed. This uses the existing Window lifetime rather than spawning detached tasks.
+A `ControlPopup` host exposes the same methods for its parent input.
 There is no composition protocol, grapheme editing or international layout support.
 
 The adapter clears modifier state on focus transitions and on the window
@@ -352,14 +351,47 @@ visual focus indicator are inactive while the window is unfocused.
 Nodes expose roles, labels, bound values, enabled state and focus locally. An OS
 accessibility provider and semantic change delivery remain future work.
 
+## Window host
+
+[`ui::WindowHost`](../../user-include/ui/host.h) shows a declared tree in one window and keeps
+it current. The owner gives it a view function that builds the declaration, the `Fonts` and
+`Pictures` it draws with, the colors to draw in, and options. The owner opens `window()` in
+whatever role it needs, such as a tiled window, the desktop panel, or another window's anchored
+popup or dialog, then calls `start`, which builds the first declaration so the owner can move
+focus into it.
+
+The host reads the window's input and passes each event through a `ControlPopup`, which hosts
+combo lists and text menus, and first through a `TooltipPopup` when `Options::tooltips` is set.
+After an event that changed the tree, it calls the view function again and updates the tree. It
+services clipboard requests, sets the cursor the tree asks for, and repeats a held scroll arrow
+or channel on the scroll bar's schedule. A changed configuration drops a held press and
+rebuilds. Each frame measures text with the faces sized for the window's scale, lays the tree
+out at the window's size less `Options::footer`, paints the whole window, lets
+`Options::decorate` draw over it, and commits it with full damage. Nothing is drawn while
+nothing has changed.
+
+Changes that do not arrive as this window's input, such as a service notification, a settings
+watcher or an asynchronous action finishing, call `invalidate`. `Options::intercept` sees each
+event before the host does and can consume it, and `Options::handled` hears each one after.
+
+When the compositor asks the window to close, its input or configuration connection ends, or a
+frame cannot be acquired, painted or presented, the host stops itself and reports which through
+`Options::ended`, logging all but a close. What that means is the owner's decision: Settings
+exits, while a menu is dismissed. `stop` ends drawing, input and popups. The owner waits for
+`idle`, through `Options::idle` or `drain`, before closing and destroying the host, and counts
+it in its executor's shutdown condition. Callbacks must not destroy the host.
+
+[Settings](../../apps/settings/application.h) shows its window this way. Declaring popups in
+the view, and rebuilding when an action's asynchronous work completes, remain
+[proposals](../ui.md#window-host).
+
 ## Drawing and shutdown
 
 `ui::paint` takes a caller-owned `SkCanvas`, the `ui::Faces` it draws regular text, headings and
 figures with, which also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
 to draw in. It requires no pixel mapping or
-presentation API. Settings separately wraps
-an acquired CPU frame, paints the entire image, destroys the raster wrapper and
-commits the lease with full damage. Its event loop blocks while idle.
+presentation API. The [window host](#window-host) separately wraps an acquired CPU frame, paints
+the entire image, destroys the raster wrapper and commits the lease with full damage.
 
 `ControlPopup` and `TooltipPopup` are hosted alongside `Input`. The owner sends parent events through `accept` and calls `refresh` after declaration/layout
 updates. `ControlPopup`'s paint callback supplies faces/colors to `paint` for a menu tree or
@@ -368,8 +400,8 @@ schedules the parent redraw. The host owns its window, input/render/edit corouti
 scroll-repeat timer, counts scheduled work before spawning it, and retains resources until
 that work finishes. `stop` cancels interaction, hosted edits and popup transport. Owners wait
 for `idle`/the idle callback before destruction; `ControlPopup::drain` stops the host and awaits
-idle with one waiter. Settings includes this work in its executor shutdown condition. Shell
-drains a dialog's host before releasing its Window. Popup placement changes dismiss the popup.
+idle with one waiter. A window host hosts one and counts its work in its own `idle`. Popup
+placement changes dismiss the popup.
 
 ## Tooltips
 
@@ -392,7 +424,9 @@ clipped to the granted area; wrapping and interactive tooltip contents are not i
 The host retains its timer, popup and scheduled coroutines until they finish. Call `stop`, then
 wait for `idle`/the idle callback or drain before destroying it, its tree, drawing resources or
 owner. Applications should include this work in their executor shutdown condition and call
-`dismiss` before opening an interactive popup.
+`dismiss` before opening an interactive popup. A window host with `Options::tooltips` does both,
+and `quietTooltips` dismisses tooltips while the owner's other windows have the pointer's
+attention.
 
 The colors and fonts come from the `system.appearance` settings; [the visual style](style.md)
 says where each is used. [`ui::Appearance`](../../user-include/ui/appearance.h) holds them, with the
@@ -401,15 +435,15 @@ keeps a `ui::AppearanceSettings`, which opens the domain, and calls `follow` to 
 changes. A [`ui::Fonts`](../../user-include/ui/fonts.h) opens the font `Appearance::ui` names and
 the same family in bold, follows the appearance with `restyle`, and sizes a `ui::Faces` for the
 window scale with `at`: the UI font at its size for controls' text, and the bold at a fixed size
-for figures, the size the battery's picture is drawn to hold. The program passes those faces and
-`colors` to `paint`. The Shell and Settings do this. The compositor, which does not draw with
+for figures, the size the battery's picture is drawn to hold. The program gives its `Fonts`,
+`Pictures` and colors to its window hosts, which size the faces for each frame and pass them to
+`paint`. The compositor, which does not draw with
 `paint`, opens and sizes its fonts itself for window frames, the desktop and the caption font.
 
-Settings overlaps input, configuration, presentation and a timer-backed preview
-update on one executor. Closing first cancels the view token, stops the window,
-closes the timer and wakes the renderer. The executor continues until all
-application coroutines finish, including timer cancellation delivered through its
-port. The owner then drains ready continuations before closing and destroying
+Settings overlaps its window host's input, configuration and presentation with a timer-backed
+preview update on one executor. Closing first cancels the view token, stops the host and closes
+the timer. The executor continues until the host is idle and all application coroutines finish,
+including timer cancellation delivered through its port. The owner then drains ready continuations before closing and destroying
 resources. This exercises cancellation on the existing executor; it does not
 provide cross-thread posting or a worker pool.
 

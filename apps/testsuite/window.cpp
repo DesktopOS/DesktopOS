@@ -1130,13 +1130,14 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.reconfigure(480, 660, 150);
   test.executor.spawn(application.start(std::move(test.libraryPair.second)));
   co_await test.submitted;
-  test.check(co_await eventually(test, [&] { return application.frames == 1; }),
+  test.check(co_await eventually(test, [&] { return application.host.frames() == 1; }),
              "Settings presents its initial declaration");
   auto timer = base::Timer::create();
-  auto frames = application.frames;
+  auto frames = application.host.frames();
   timer.setAfter(std::chrono::microseconds(100000));
   (void)co_await base::Awaitable(test.executor, timer.handle());
-  test.check(frames == 1 && application.frames == frames, "idle Settings does not submit frames");
+  test.check(frames == 1 && application.host.frames() == frames,
+             "idle Settings does not submit frames");
   compositor::Event event;
   event.kind = compositor::Input::kFocused;
   test.service.post(event);
@@ -1167,7 +1168,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   for (int i = 0; i < 300; ++i) {
     test.service.post(event);
   }
-  auto field = application.tree.find("apps.example.name")->bounds;
+  auto field = application.host.tree().find("apps.example.name")->bounds;
   event.kind = compositor::Input::kButton;
   event.code = static_cast<uint16_t>(::Button::LEFT);
   event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
@@ -1181,7 +1182,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
              "Settings processes input following overflow");
   test.check(desktopName(application) == "aMy Desktop",
              "input loss clears held Shift before editing");
-  test.check(application.tree.focus() == "apps.example.name",
+  test.check(application.host.tree().focus() == "apps.example.name",
              "Settings binding refresh preserves focus");
   auto seed = test.raw.writeClipboardRequest();
   seed.setText("Pasted name");
@@ -1233,7 +1234,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
           test,
           [&] { return application.form.field("apps.example.rotation")->content.get() == "90"; }),
       "Settings radio group arrows select the next choice through physical input");
-  auto nameBox = application.tree.find("apps.example.name")->bounds;
+  auto nameBox = application.host.tree().find("apps.example.name")->bounds;
   event.kind = compositor::Input::kButton;
   event.code = static_cast<uint16_t>(::Button::LEFT);
   event.action = static_cast<uint8_t>(::ButtonAction::PRESS);
@@ -1242,25 +1243,26 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.post(event);
   event.action = static_cast<uint8_t>(::ButtonAction::RELEASE);
   test.service.post(event);
-  test.check(
-      co_await eventually(test, [&] { return application.tree.focus() == "apps.example.name"; }),
-      "Settings returns focus to the field after operating choice controls");
-  frames = application.frames;
+  test.check(co_await eventually(
+                 test, [&] { return application.host.tree().focus() == "apps.example.name"; }),
+             "Settings returns focus to the field after operating choice controls");
+  frames = application.host.frames();
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,
                                  [&] {
                                    // 320 less the tree's default 8 of padding each side.
-                                   return application.tree.root().bounds.width == 304 &&
-                                          application.frames > frames;
+                                   return application.host.tree().root().bounds.width == 304 &&
+                                          application.host.frames() > frames;
                                  }),
              "Settings presents the resized declaration");
-  test.check(application.tree.focus() == "apps.example.name", "Settings resize preserves focus");
+  test.check(application.host.tree().focus() == "apps.example.name",
+             "Settings resize preserves focus");
   test.hold = cancel;
   test.submitted.signaled = false;
   application.form.save();
   if (cancel) {
     co_await test.submitted;
-    test.check(application.form.busy && application.work == 4,
+    test.check(application.form.busy && application.work == 1 && !application.host.idle(),
                "Settings has async work during held presentation");
   } else {
     test.check(co_await eventually(test, [&] { return !application.form.busy; }) &&
@@ -1432,6 +1434,8 @@ int testWindowPresentation() {
     Harness test;
     const std::string root =
         cancel ? "/Home/Settings-window-cancel" : "/Home/Settings-window-normal";
+    // A run that stopped part way leaves its tree, and the edits saved in it, on the user volume.
+    removeSettingsTree(root);
     bool ready = false;
     settings::Application application(test.executor, settingsRegistry(root, ready), false);
     test.check(ready, "the Settings test schema tree loads its domains");
@@ -1440,7 +1444,7 @@ int testWindowPresentation() {
     application.stop();
     test.stop();
     test.executor.drain();
-    test.check(application.result == 0 && application.work == 0,
+    test.check(application.result == 0 && application.work == 0 && application.host.idle(),
                "Settings drains input, configuration, presentation and async work on close");
     application.close();
     removeSettingsTree(root);
