@@ -1450,6 +1450,7 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
   made->header.created = modified;
   made->loaded = true;
   made->dirty = true;
+  made->named = false;
 
   // Stays at this address: nothing else can take the number while naming_ is held.
   auto *object = made.get();
@@ -1478,6 +1479,10 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
     (void)co_await forgetObject(reader, number, *object, 0, {});
     co_return false;
   }
+
+  // Set with the directory's change, which nothing awaits between, so the commit that publishes
+  // the name publishes the object.
+  object->named = true;
 
   co_return co_await describe(reader, number, name, into);
 }
@@ -1540,20 +1545,16 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
 
 base::Async<bool> DesktopFormat::forgetObject(Reader &reader, Inode number, Object &object,
                                               uint64_t collected, std::vector<uint64_t> nodes) {
-  // A commit that finished while the caller waited replaced the tree collected and freed it, so the
-  // one named now is collected instead. A commit still writing took the object as it was: it frees
-  // the tree it replaces, and the one it builds once it finds the object gone. See commitLocked.
-  while (!object.publishing && (object.header.root.block != collected)) {
-    collected = object.header.root.block;
-    nodes.clear();
-    if (!co_await collectNodes(reader, object.header, nodes)) {
-      // Left allocated rather than risk freeing a tree a commit also frees.
-      nodes.clear();
-      break;
-    }
-  }
-
-  if (object.publishing) {
+  // Cleared before anything awaits, so no commit can come between the caller's change to the
+  // records that named the object and this: it would publish the object with no name.
+  //
+  // A commit still writing took the object as it was: it frees the tree it replaces, and the one it
+  // builds once it finds the object gone. See commitLocked. A commit that finished while the
+  // caller waited replaced the tree collected and freed it, so the tree named now is collected
+  // instead, once the object is cleared.
+  auto tree = object.header;
+  auto replaced = !object.publishing && (tree.root.block != collected);
+  if (object.publishing || replaced) {
     nodes.clear();
   }
 
@@ -1562,8 +1563,8 @@ base::Async<bool> DesktopFormat::forgetObject(Reader &reader, Inode number, Obje
     give(block);
   }
 
-  for (const auto &[index, replaced] : object.unsettled) {
-    give(replaced.block);
+  for (const auto &[index, unsettled] : object.unsettled) {
+    give(unsettled.block);
   }
 
   object.blocks.clear();
@@ -1571,9 +1572,22 @@ base::Async<bool> DesktopFormat::forgetObject(Reader &reader, Inode number, Obje
   object.unwritten.clear();
   object.header = desktopfs::ObjectHeader{};
   object.loaded = true;
+  object.named = true;
   object.dirty = true;
   giveObject(number);
   dirty_ = true;
+
+  // Nothing frees these blocks but this, and the checkpoint naming them stays until the next
+  // commit, so they cannot be reused while this reads them.
+  if (replaced) {
+    std::vector<uint64_t> current;
+    if (co_await collectNodes(reader, tree, current)) {
+      for (auto block : current) {
+        give(block);
+      }
+    }
+  }
+
   co_return true;
 }
 
@@ -2102,6 +2116,13 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
       continue;
     }
 
+    // An object being created waits for the commit that publishes its name, and stays changed for
+    // it. Until then its slot is published cleared, and its blocks free.
+    if (!object->named) {
+      transaction.unnamed.push_back({number, object->identity});
+      continue;
+    }
+
     Publication publication;
     publication.number = number;
     publication.identity = object->identity;
@@ -2355,6 +2376,21 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     }
   }
 
+  // And the blocks of objects this commit publishes as cleared, because no name reached them when
+  // it started, whether or not one has since.
+  for (const auto &[number, object] : objects_) {
+    auto waiting = !object->named;
+    for (const auto &unnamed : transaction.unnamed) {
+      waiting |= (unnamed.number == number) && (unnamed.identity == object->identity);
+    }
+
+    if (waiting) {
+      for (const auto &pointer : object->blocks) {
+        clear(pointer.block);
+      }
+    }
+  }
+
   for (uint64_t index = 0; index < mapBlocks; ++index) {
     desktopfs::Pointer written;
     if (!co_await writeBlock(reader, mapData[static_cast<size_t>(index)],
@@ -2414,6 +2450,10 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
 
   for (const auto &publication : transaction.objects) {
     write(publication.number, publication.header);
+  }
+
+  for (const auto &unnamed : transaction.unnamed) {
+    write(unnamed.number, desktopfs::ObjectHeader{});
   }
 
   write(desktopfs::kObjectFreeMap, transaction.mapHeader);

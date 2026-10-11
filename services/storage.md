@@ -92,6 +92,12 @@ object removed during the commit that publishes it leaves the tree that commit
 builds for the commit to free. See `DesktopFormat::Transaction` in
 [desktopformat.h](desktopfs/desktopformat.h).
 
+**Every file and directory a checkpoint holds has a name in it.** A new object exists
+before the directory record naming it is written, so a commit that starts in between
+publishes its slot cleared and its blocks free, and leaves it for the commit that
+publishes the name. Removal clears the object in the same step that follows the
+directory's change, with nothing awaited between them.
+
 First-write handling takes a replacement block for each page and leaves it
 *unwritten*: nothing is stored in it until writeback writes the page. An allocation
 grant does not guarantee that a page will later be collected dirty, so until then

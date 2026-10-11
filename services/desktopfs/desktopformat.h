@@ -93,6 +93,11 @@ private:
     // and free the tree it replaces. See remove().
     bool publishing = false;
 
+    // Whether a directory record names it. False only while create() writes the record, which a
+    // commit then waits for: publishing the object first would leave it reachable from nothing on
+    // a volume stopped before the next commit.
+    bool named = true;
+
     // Tells this object from a later one given the same number, which a commit in progress must not
     // install its tree in. See install().
     uint64_t identity = 0;
@@ -222,6 +227,13 @@ private:
     // Blocks this commit stops using itself: the trees it replaces, the old object table and the
     // old free map. Like `freed`, clear in the map it writes and reusable once it has finished.
     std::vector<uint64_t> stopped;
+
+    // Changed objects no name reached when the commit started, published as cleared slots.
+    struct Unnamed {
+      Inode number = 0;
+      uint64_t identity = 0;
+    };
+    std::vector<Unnamed> unnamed;
 
     // The free map object as written, installed once the checkpoint naming it is.
     desktopfs::ObjectHeader mapHeader;
