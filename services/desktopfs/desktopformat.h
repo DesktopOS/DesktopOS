@@ -270,6 +270,12 @@ private:
   // the one it replaced. For a loaded object, and an index inside its block list.
   static const desktopfs::Pointer &contents(const Object &object, size_t index);
 
+  // Clears an object nothing names any longer and frees its blocks, its tree and its number, the
+  // end of remove() and of a create that failed. `nodes` is the tree collected when its root was
+  // `collected`, which is collected again if a commit replaced it since.
+  base::Async<bool> forgetObject(Reader &reader, Inode number, Object &object, uint64_t collected,
+                                 std::vector<uint64_t> nodes);
+
   // Every block a walk of an object's tree touched, so a replaced tree can be freed along with its
   // data.
   base::Async<bool> collectNodes(Reader &reader, const desktopfs::ObjectHeader &header,

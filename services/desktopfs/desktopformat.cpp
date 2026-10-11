@@ -1451,12 +1451,18 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
   made->loaded = true;
   made->dirty = true;
 
+  // Stays at this address: nothing else can take the number while naming_ is held.
+  auto *object = made.get();
   install(number, std::move(made));
   dirty_ = true;
 
   // An empty directory is one block with no records rather than nothing, so reading it uses the
   // same code as any other directory.
+  //
+  // A step failing here, as one can on a full volume, leaves an object nothing names. It is
+  // removed again, with whatever it took, so its number and blocks are not lost for good.
   if (isDirectory && !co_await setRecords(reader, number, {})) {
+    (void)co_await forgetObject(reader, number, *object, 0, {});
     co_return false;
   }
 
@@ -1469,6 +1475,7 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
   });
 
   if (!co_await setRecords(reader, directory, held)) {
+    (void)co_await forgetObject(reader, number, *object, 0, {});
     co_return false;
   }
 
@@ -1528,38 +1535,43 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
     co_return false;
   }
 
-  // A commit that finished while this waited replaced the tree collected above and freed it, so the
+  co_return co_await forgetObject(reader, number, *object, collected, std::move(nodes));
+}
+
+base::Async<bool> DesktopFormat::forgetObject(Reader &reader, Inode number, Object &object,
+                                              uint64_t collected, std::vector<uint64_t> nodes) {
+  // A commit that finished while the caller waited replaced the tree collected and freed it, so the
   // one named now is collected instead. A commit still writing took the object as it was: it frees
   // the tree it replaces, and the one it builds once it finds the object gone. See commitLocked.
-  while (!object->publishing && (object->header.root.block != collected)) {
-    collected = object->header.root.block;
+  while (!object.publishing && (object.header.root.block != collected)) {
+    collected = object.header.root.block;
     nodes.clear();
-    if (!co_await collectNodes(reader, object->header, nodes)) {
+    if (!co_await collectNodes(reader, object.header, nodes)) {
       // Left allocated rather than risk freeing a tree a commit also frees.
       nodes.clear();
       break;
     }
   }
 
-  if (object->publishing) {
+  if (object.publishing) {
     nodes.clear();
   }
 
-  release(object->blocks);
+  release(object.blocks);
   for (auto block : nodes) {
     give(block);
   }
 
-  for (const auto &[index, replaced] : object->unsettled) {
+  for (const auto &[index, replaced] : object.unsettled) {
     give(replaced.block);
   }
 
-  object->blocks.clear();
-  object->unsettled.clear();
-  object->unwritten.clear();
-  object->header = desktopfs::ObjectHeader{};
-  object->loaded = true;
-  object->dirty = true;
+  object.blocks.clear();
+  object.unsettled.clear();
+  object.unwritten.clear();
+  object.header = desktopfs::ObjectHeader{};
+  object.loaded = true;
+  object.dirty = true;
   giveObject(number);
   dirty_ = true;
   co_return true;

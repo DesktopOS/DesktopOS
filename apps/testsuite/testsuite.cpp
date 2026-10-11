@@ -18704,9 +18704,27 @@ static uint64_t freeBytes(const std::string &path) {
   return static_cast<uint64_t>(space.f_bavail) * space.f_frsize;
 }
 
+// The inode a file created at `path` gets, which on desktopfs is the lowest free object number.
+// The file is removed again, so that number is free once more. Zero if it could not be created.
+static ino_t numberCreatedAt(const std::string &path) {
+  auto descriptor = open(path.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+  if (descriptor < 0) {
+    return 0;
+  }
+
+  struct stat described = {};
+  auto number = fstat(descriptor, &described) ? 0 : described.st_ino;
+  close(descriptor);
+  unlink(path.c_str());
+  return number;
+}
+
 // Writes to a new file on a nearly full volume until write() fails, which must be with ENOSPC
 // rather than a fault in the store that needed the space. That the process is still running
 // afterwards is part of the test.
+//
+// Then creates a file and a directory on the full volume. Refused partway, a create must leave
+// nothing behind: its number is free again, so once there is room the next create takes it.
 static int writeUntilFull(const std::string &path, const char *label) {
   constexpr size_t kChunk = 64 * 1024;
 
@@ -18715,6 +18733,9 @@ static int writeUntilFull(const std::string &path, const char *label) {
     debugf("  %s: open said errno %d.\n", label, errno);
     return 1;
   }
+
+  const auto probe = path + "-probe";
+  auto number = numberCreatedAt(probe);
 
   // Bounded by what was free, with room to spare, so a volume that never says it is full ends the
   // loop rather than hanging the suite.
@@ -18749,6 +18770,33 @@ static int writeUntilFull(const std::string &path, const char *label) {
     debugf("  %s: the file is %lld bytes long, not %llu.\n", label,
            static_cast<long long>(described.st_size), static_cast<unsigned long long>(written));
     ++failures;
+  }
+
+  auto refused = 0;
+  if (auto created = open(probe.c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644); created >= 0) {
+    close(created);
+    unlink(probe.c_str());
+  } else {
+    ++refused;
+  }
+
+  if (mkdir(probe.c_str(), 0755) == 0) {
+    rmdir(probe.c_str());
+  } else {
+    ++refused;
+  }
+
+  // Room again, without freeing a number as removing a file would.
+  failures += (ftruncate(descriptor, 0) != 0) || (fsync(descriptor) != 0);
+  if (refused) {
+    auto again = numberCreatedAt(probe);
+    if (!number || (again != number)) {
+      debugf("  %s: a create after %d refused one(s) took number %llu, not %llu.\n", label, refused,
+             static_cast<unsigned long long>(again), static_cast<unsigned long long>(number));
+      ++failures;
+    }
+  } else {
+    debugf("  %s: the full volume refused no create, so none was checked.\n", label);
   }
 
   // What was accepted reaches the volume, in the space it was allocated.
