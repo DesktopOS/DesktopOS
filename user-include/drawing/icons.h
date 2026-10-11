@@ -45,6 +45,11 @@ public:
   // translates and scales the canvas; nothing here clips to the icon's size.
   void draw(SkCanvas &canvas, const Palette &palette = {}) const;
 
+  // Everything the icon covers as one filled path, in the same units: each layer's fill or stroke
+  // outline within its clip, unioned. What a shadow is cast from. It runs path operations on every
+  // call, so a caller that draws it repeatedly keeps the result.
+  SkPath silhouette() const;
+
 private:
   friend class Icons;
 

@@ -177,9 +177,23 @@ public:
   void placeCursor(int32_t x, int32_t y);
   void hideCursor();
 
-  // The pointer image from the Cursors set; the Screen chooses which. Empty draws no pointer, as
-  // does a Scene never given one. Both the old and new image areas are damaged.
-  void setCursor(std::optional<drawing::Icon> icon);
+  // A pointer image from the Cursors set and the soft shadow it casts down and to the right. The
+  // shadow's outline costs path operations, so the Screen builds one of these per cursor at startup
+  // rather than whenever the cursor changes.
+  struct Cursor {
+    explicit Cursor(drawing::Icon icon);
+
+    drawing::Icon icon;
+    // The icon's silhouette, which the shadow is drawn from, in the icon's units.
+    SkPath shadow;
+    // The icon and its shadow, in the icon's units from its viewBox corner, rounded out to whole
+    // units so the area is a whole number of pixels at every whole-number scale.
+    SkRect bounds;
+  };
+
+  // The pointer image; the Screen chooses which. Empty draws no pointer, as does a Scene never
+  // given one. Both the old and new image areas are damaged.
+  void setCursor(std::optional<Cursor> cursor);
 
   // A pointer picture a client supplied, which replaces the icon: its pixels, its hotspot in them,
   // and how many of its pixels make a logical unit, in 120ths, as a commit's scale. It is resampled
@@ -192,7 +206,7 @@ public:
   };
   void setCursor(std::shared_ptr<const Picture> picture);
 
-  // The screen area the cursor covers, which is damaged when it moves.
+  // The screen area the cursor and its shadow cover, which is damaged when it moves.
   Rectangle cursor() const;
 
   // Live windows only; closing images are excluded.
@@ -280,7 +294,7 @@ private:
 
   // The pointer image, or the client's picture instead. With neither, nothing is drawn or damaged
   // for it.
-  std::optional<drawing::Icon> arrow_;
+  std::optional<Cursor> arrow_;
   std::shared_ptr<const Picture> picture_;
 
   Output output_;
@@ -328,5 +342,7 @@ private:
   bool effects_ = false;
   sk_sp<SkMaskFilter> contactShadow_;
   sk_sp<SkMaskFilter> ambientShadow_;
+  // In the cursor's units, since it is drawn under the cursor's scale.
+  sk_sp<SkMaskFilter> cursorShadow_;
 };
 } // namespace desktop::compositor

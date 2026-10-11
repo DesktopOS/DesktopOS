@@ -972,7 +972,7 @@ private:
 
   // Every cursor in the Cursors set, by name, built once, since the cursor changes whenever the
   // pointer crosses an edge. These names are what Window.setCursor accepts.
-  std::map<std::string, desktop::drawing::Icon, std::less<>> cursors_;
+  std::map<std::string, Scene::Cursor, std::less<>> cursors_;
 
   // The cursor the scene is showing. Empty until the first recursor().
   std::string shown_;
@@ -2441,7 +2441,7 @@ bool Screen::attach(desktop::rpc::Display::Client &display) {
     for (size_t index = 0; index < cursors->count(); ++index) {
       auto name = cursors->name(index);
       if (auto icon = cursors->find(name)) {
-        cursors_.emplace(name, std::move(*icon));
+        cursors_.emplace(name, Scene::Cursor(std::move(*icon)));
       }
     }
   }

@@ -160,12 +160,12 @@ void names() {
   check("names are listed in byte order", window->name(0) < window->name(1));
   check("past the end is no name", window->name(window->count()).empty());
 
-  // The arrow is 12 by 19 units with its tip at the origin; the pointer's damage is computed from
-  // this.
+  // The arrow is 13 by 22 units with its tip one unit in from the corner, inside its outline; the
+  // pointer's damage is computed from this.
   auto arrow = cursors->find(desktop::icons::cursors::kArrow);
-  check("the arrow is 12 wide", arrow->size().width() == 12);
-  check("and 19 tall", arrow->size().height() == 19);
-  check("with its hotspot at the tip", arrow->hotspot() == SkPoint::Make(0, 0));
+  check("the arrow is 13 wide", arrow->size().width() == 13);
+  check("and 22 tall", arrow->size().height() == 22);
+  check("with its hotspot at the tip", arrow->hotspot() == SkPoint::Make(1, 1));
 }
 
 void arrow() {
@@ -173,14 +173,28 @@ void arrow() {
   if (!cursors) {
     return;
   }
-  auto drawn = draw(*cursors->find(desktop::icons::cursors::kArrow), 2.0f);
+  auto icon = *cursors->find(desktop::icons::cursors::kArrow);
+  auto drawn = draw(icon, 2.0f);
 
-  // White fill with a black edge inside the fill's boundary: the outline is a stroke clipped to the
-  // arrow, so the tip is black and nothing beyond the arrow is.
-  check("the arrow is filled white", drawn.count(0xffffffff) > 0);
-  check("and outlined in black", drawn.count(0xff000000) > 0);
-  check("its tip is the outline", drawn.at(kMargin, kMargin + 2) == 0xff000000);
-  check("and nothing is left of the tip", drawn.at(kMargin - 1, kMargin + 2) == kPaper);
+  // Black inside a white outline one unit wide. Ten units down, the left edge at scale 2 is two
+  // white pixels and then black, with nothing left of the outline.
+  auto row = kMargin + 20;
+  check("the arrow is filled black", drawn.count(0xff000000) > 0);
+  check("and outlined in white", drawn.count(0xffffffff) > 0);
+  check("its left edge is the outline",
+        drawn.at(kMargin, row) == 0xffffffff && drawn.at(kMargin + 1, row) == 0xffffffff);
+  check("then the black", drawn.at(kMargin + 2, row) == 0xff000000);
+  check("and nothing is left of it", drawn.at(kMargin - 1, row) == kPaper);
+
+  // The silhouette is the outline's outer edge, which a shadow is cast from: it covers the tip and
+  // the white, and nothing beyond the icon's size.
+  auto silhouette = icon.silhouette();
+  check("the silhouette covers the tip", silhouette.contains(1, 1));
+  check("and the outline", silhouette.contains(0.5f, 10));
+  check("but not past it", !silhouette.contains(-0.5f, 10));
+  check("and stays inside the icon", SkRect::MakeSize(icon.size())
+                                         .makeOutset(0.01f, 0.01f)
+                                         .contains(silhouette.computeTightBounds()));
 }
 
 void palettes() {

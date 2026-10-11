@@ -8,6 +8,8 @@
 #include <drawing/icons.h>
 
 #include "include/core/SkPathBuilder.h"
+#include "include/core/SkPathUtils.h"
+#include "include/pathops/SkPathOps.h"
 #include <algorithm>
 #include <cmath>
 #include <cstring>
@@ -247,6 +249,24 @@ void Icon::draw(SkCanvas &canvas, const Palette &palette) const {
       canvas.drawPath(layer.path, paint);
     }
   }
+}
+
+SkPath Icon::silhouette() const {
+  SkOpBuilder builder;
+  for (const auto &layer : layers_) {
+    if (SkColorGetA(layer.paint.getColor()) == 0) {
+      continue;
+    }
+    auto covered = layer.paint.getStyle() == SkPaint::kFill_Style
+                       ? layer.path
+                       : skpathutils::FillPathWithPaint(layer.path, layer.paint);
+    if (layer.clip) {
+      covered = Op(covered, *layer.clip, kIntersect_SkPathOp).value_or(covered);
+    }
+    builder.add(covered, kUnion_SkPathOp);
+  }
+  // Empty when the path operations fail on degenerate geometry.
+  return builder.resolve().value_or(SkPath());
 }
 
 std::unique_ptr<Icons> Icons::copy(std::span<const uint8_t> bytes) {

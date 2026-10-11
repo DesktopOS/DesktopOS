@@ -1160,15 +1160,24 @@ int main() {
     auto shown = scene.composite();
     checkValue("one rectangle for it", shown.size(), 1);
     checkRectangle("where it is", shown[0], scene.cursor());
-    // The arrow is a path, so its tip is a blended pixel rather than exactly the outline. The check
-    // is where the ink starts: the given point is covered and neither neighboring pixel outside it
-    // is. The left edge, which falls on whole pixels, is the outline itself.
+    // The arrow is a path, so its tip is a blended pixel. The black's left edge falls on whole
+    // pixels from the given point down, with a pixel of white outline left of it and the shadow
+    // darkening the window beyond that. Nothing is drawn outside the damaged area.
     check("the arrow starts at the point given", screen.at(10, 4) != kRed);
-    checkValue("with nothing of it above that point", screen.at(10, 3), kRed);
-    checkValue("or left of it", screen.at(9, 4), kRed);
-    checkValue("and its outline down the left edge", screen.at(10, 9), 0x00000000);
-    check("and there is white in it", count(screen, 0x00ffffff) > 0);
-    check("and the window is still around it", screen.at(0, 0) == kRed);
+    checkValue("its black runs down from there", screen.at(10, 9), 0x00000000);
+    checkValue("inside a white outline", screen.at(9, 9), 0x00ffffff);
+    auto shaded = screen.at(8, 9);
+    check("with its shadow on the window beyond",
+          shaded != kRed && (shaded & 0x00ffff) == 0 && (shaded >> 16) > 0);
+    auto drawn = scene.cursor();
+    auto outside = 0u;
+    for (uint32_t y = 0; y < screen.height; ++y) {
+      for (uint32_t x = 0; x < screen.width; ++x) {
+        auto within = x >= drawn.x && x < drawn.right() && y >= drawn.y && y < drawn.bottom();
+        outside += !within && screen.at(x, y) != kRed;
+      }
+    }
+    checkValue("and nothing of it outside the area it damages", outside, 0u);
 
     scene.placeCursor(30, 10);
     shown = scene.composite();
@@ -1396,7 +1405,8 @@ int main() {
     scene.placeCursor(50, 50);
     (void)scene.composite();
     auto pointed = scene.cursor();
-    checkValue("the arrow's tip is the pointer", pointed.x, 50u);
+    check("the arrow's tip is the pointer, its outline and shadow around it",
+          pointed.x < 50 && pointed.y < 50 && pointed.right() > 60 && pointed.bottom() > 70);
 
     scene.setCursor(desktop::compositor::testing::cursor(desktop::icons::cursors::kText));
     auto beam = scene.cursor();

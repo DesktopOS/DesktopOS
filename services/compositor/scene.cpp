@@ -23,6 +23,12 @@ constexpr uint64_t kDimDuration = 160'000;
 constexpr uint64_t kAttentionDuration = 260'000;
 constexpr uint64_t kDropDuration = 180'000;
 
+// The pointer's shadow, in its logical units: a light above and to the left of the screen. Drawn
+// with or without effects, since it is a few dozen pixels.
+constexpr SkVector kCursorShadowOffset = {0.5f, 1.5f};
+constexpr float kCursorShadowSigma = 1.25f;
+constexpr SkColor kCursorShadowColor = 0x73000000;
+
 float progress(uint64_t now, std::optional<uint64_t> &start, uint64_t duration) {
   if (!start) {
     start = now;
@@ -242,6 +248,7 @@ void Scene::attach(const Output &output, desktop::font::Face *title, const drawi
   face_ = colors.face;
   selection_ = colors.selection;
   prepareShadows();
+  cursorShadow_ = SkMaskFilter::MakeBlur(kNormal_SkBlurStyle, kCursorShadowSigma);
   // A mode, scale or appearance change redraws at the granted geometry, without replaying an
   // entrance or interpolating hint rectangles from another coordinate space.
   finishTransitions();
@@ -578,18 +585,20 @@ Rectangle Scene::cursor() const {
   // leave part of an old arrow on screen. The hotspot is the pointer position, so the image extends
   // up and to the left of it by the hotspot offset.
   auto factor = cursorFactor();
-  auto size = arrow_ ? arrow_->size() : SkSize::Make(0, 0);
-  auto hotspot = arrow_ ? arrow_->hotspot() : SkPoint::Make(0, 0);
+  SkRect covered;
+  SkPoint hotspot;
   if (picture_) {
-    size = SkSize::Make(static_cast<float>(picture_->image->width()),
-                        static_cast<float>(picture_->image->height()));
+    covered = SkRect::MakeIWH(picture_->image->width(), picture_->image->height());
     hotspot = SkPoint::Make(static_cast<float>(picture_->hotspotX),
                             static_cast<float>(picture_->hotspotY));
+  } else {
+    covered = arrow_->bounds;
+    hotspot = arrow_->icon.hotspot();
   }
-  auto left = std::floor(static_cast<float>(cursorX_) - hotspot.x() * factor);
-  auto top = std::floor(static_cast<float>(cursorY_) - hotspot.y() * factor);
-  auto right = std::ceil(static_cast<float>(cursorX_) + (size.width() - hotspot.x()) * factor);
-  auto bottom = std::ceil(static_cast<float>(cursorY_) + (size.height() - hotspot.y()) * factor);
+  auto left = std::floor(static_cast<float>(cursorX_) + (covered.left() - hotspot.x()) * factor);
+  auto top = std::floor(static_cast<float>(cursorY_) + (covered.top() - hotspot.y()) * factor);
+  auto right = std::ceil(static_cast<float>(cursorX_) + (covered.right() - hotspot.x()) * factor);
+  auto bottom = std::ceil(static_cast<float>(cursorY_) + (covered.bottom() - hotspot.y()) * factor);
 
   left = std::max(left, 0.0f);
   top = std::max(top, 0.0f);
@@ -602,11 +611,22 @@ Rectangle Scene::cursor() const {
       .meet({0, 0, output_.width, output_.height});
 }
 
-void Scene::setCursor(std::optional<drawing::Icon> icon) {
-  damage(cursor());
-  arrow_ = std::move(icon);
+Scene::Cursor::Cursor(drawing::Icon icon) : icon(std::move(icon)), shadow(this->icon.silhouette()) {
+  auto cast = shadow.getBounds().makeOffset(kCursorShadowOffset);
+  // A normal blur reaches three standard deviations past the shape.
+  cast.outset(3 * kCursorShadowSigma, 3 * kCursorShadowSigma);
+  bounds = SkRect::MakeSize(this->icon.size());
+  if (!shadow.isEmpty()) {
+    bounds.join(cast);
+  }
+  bounds = SkRect::Make(bounds.roundOut());
+}
+
+void Scene::setCursor(std::optional<Cursor> cursor) {
+  damage(this->cursor());
+  arrow_ = std::move(cursor);
   picture_.reset();
-  damage(cursor());
+  damage(this->cursor());
 }
 
 void Scene::setCursor(std::shared_ptr<const Picture> picture) {
@@ -746,8 +766,17 @@ void Scene::drawCursor(SkCanvas &canvas, const Rectangle &what) {
                      SkSamplingOptions(whole ? SkFilterMode::kNearest : SkFilterMode::kLinear));
     return;
   }
-  canvas.translate(-arrow_->hotspot().x(), -arrow_->hotspot().y());
-  arrow_->draw(canvas);
+  canvas.translate(-arrow_->icon.hotspot().x(), -arrow_->icon.hotspot().y());
+  if (!arrow_->shadow.isEmpty()) {
+    SkPaint shadow;
+    shadow.setAntiAlias(true);
+    shadow.setColor(kCursorShadowColor);
+    shadow.setMaskFilter(cursorShadow_);
+    SkAutoCanvasRestore offset(&canvas, true);
+    canvas.translate(kCursorShadowOffset.x(), kCursorShadowOffset.y());
+    canvas.drawPath(arrow_->shadow, shadow);
+  }
+  arrow_->icon.draw(canvas);
 }
 
 void Scene::settleWorkspace() {

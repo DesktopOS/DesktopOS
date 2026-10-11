@@ -1,6 +1,6 @@
 {
   "icons": {
-    "arrow": { "source": "cursors/arrow.svg", "hotspot": [0, 0] },
+    "arrow": { "source": "cursors/arrow.svg", "hotspot": [1, 1] },
     "busy": { "source": "cursors/busy.svg", "hotspot": [6, 9] },
     "resize-ew": { "source": "cursors/resize-ew.svg", "hotspot": [11, 5.5] },
     "resize-nesw": { "source": "cursors/resize-nesw.svg", "hotspot": [8.5, 8.5] },

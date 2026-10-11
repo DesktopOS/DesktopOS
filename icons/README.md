@@ -54,7 +54,7 @@ keeps the icons it needs and can close the set. The bundle and its protocol carr
 {
   "colors": { "#000000": "text", "#ffffff": "background" },
   "icons": {
-    "arrow": { "source": "cursors/arrow.svg", "hotspot": [0, 0] },
+    "arrow": { "source": "cursors/arrow.svg", "hotspot": [1, 1] },
     "battery": { "source": "controls/battery.svg", "anchors": ["level"] }
   }
 }
@@ -105,8 +105,10 @@ color, so `opacity` below 1 is refused on a group of more than one shape and on 
 filled and stroked, where folding would not match group opacity. Gradients are left out until an
 icon needs one.
 
-SVG has no stroke that stays inside a shape. To get one, as the pointer's outline does, stroke the
-shape and clip the stroke to the same shape; see [arrow.svg](cursors/arrow.svg).
+SVG has no stroke that stays on one side of a shape. For an outline outside it, as the cursors'
+white outlines are, stroke the shape at twice the width, then fill it again over the stroke; see
+[arrow.svg](cursors/arrow.svg). Round joins keep the outline's corners from mitring into spikes.
+For an outline inside it, clip the stroke to the same shape.
 
 ## Bundle layout
 
@@ -134,6 +136,7 @@ This is a proposal, in order:
    drawn. A theme could supply a set of the same name that replaces the system's. Applications could
    ship their own sets.
 
-The Compositor draws the pointer's paths on every composite that includes it and keeps no raster of
-it; nothing yet shows that one is needed. Every cursor is built once at startup, so changing the
-cursor builds no paths.
+The Compositor draws the pointer's paths, and its shadow as a blurred silhouette
+(`Icon::silhouette`), on every composite that includes it and keeps no raster of it; nothing yet
+shows that one is needed. Every cursor and its silhouette are built once at startup, so changing
+the cursor builds no paths.

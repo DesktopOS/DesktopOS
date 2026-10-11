@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include "scene.h"
 #include <drawing/icons.h>
 #include <icons/cursors.h>
 #include <icons/window.h>
@@ -52,10 +53,11 @@ inline const drawing::Icons *installedIcons(std::string_view set) {
 inline const drawing::Icons *windowIcons() { return installedIcons(icons::window::kSet); }
 inline const drawing::Icons *cursorIcons() { return installedIcons(icons::cursors::kSet); }
 
-// A cursor from that set, or nothing when it cannot be read.
-inline std::optional<drawing::Icon> cursor(std::string_view name) {
+// A cursor from that set, as the Screen builds it, or nothing when it cannot be read.
+inline std::optional<Scene::Cursor> cursor(std::string_view name) {
   auto *set = cursorIcons();
-  return set ? set->find(name) : std::nullopt;
+  auto icon = set ? set->find(name) : std::nullopt;
+  return icon ? std::optional(Scene::Cursor(std::move(*icon))) : std::nullopt;
 }
-inline std::optional<drawing::Icon> arrow() { return cursor(icons::cursors::kArrow); }
+inline std::optional<Scene::Cursor> arrow() { return cursor(icons::cursors::kArrow); }
 } // namespace desktop::compositor::testing
