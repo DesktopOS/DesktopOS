@@ -486,13 +486,15 @@ int testAmdGpuNative() {
   return failures;
 }
 
-// Presents frame buffer memory on the display the AMD GPU drives, as a client presenting its own
-// frames would: two buffers of the display's mode, filled red and blue through their mappings,
-// shown in turn. Each presentation must complete on the timeline present names, one flip at a time,
-// so completions come a frame apart; a buffer of the wrong size is refused; a green buffer in the
-// GPU's tiled layout is shown, and one whose rows are not whole tiles refused; and destroying the
-// buffers returns the screen to the CPU surface. Only where the GPU presents: elsewhere it finds
-// none and passes. See drivers/amdgpu/README.md, The display engine.
+// Presents frame buffer memory on the display the AMD GPU drives, as a Vulkan program presenting
+// its own frames does: two buffers of the display's mode, drawn through the gpu device and filled
+// red and blue through their mappings, are refused there, then imported through the display's GPU
+// and shown in turn through the imports. Each presentation must complete on the timeline present
+// names, one flip at a time, so completions come a frame apart; a buffer of the wrong size is
+// refused; a green buffer in the GPU's tiled layout is shown, and one whose rows are not whole
+// tiles refused; and destroying the buffers returns the screen to the CPU surface. Only where the
+// GPU presents: elsewhere it finds none and passes. See drivers/gpu.md and
+// drivers/amdgpu/README.md, The display engine.
 int testAmdGpuPresentation(uint32_t width, uint32_t height) {
   auto *gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
   if (!gpu) {
@@ -509,24 +511,55 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     return condition;
   };
 
+  auto *display = desktop_gpu_open_display();
+  desktop_gpu_capabilities shown{};
+  uint32_t displayWidth = 0;
+  uint32_t displayHeight = 0;
+  if (!check(display && !desktop_gpu_get_capabilities(display, &shown) &&
+                 (shown.protocol == DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE) &&
+                 !desktop_gpu_display_mode(display, &displayWidth, &displayHeight) &&
+                 (displayWidth == width) && (displayHeight == height),
+             "the display's GPU is not the AMD GPU in the display's mode")) {
+    desktop_gpu_close(display);
+    desktop_gpu_close(gpu);
+    return failures;
+  }
+
   desktop_gpu_capabilities capabilities{};
   desktop_gpu_get_capabilities(gpu, &capabilities);
   auto *context = desktop_gpu_context_create(gpu, "suite-present", capabilities.max_timelines);
   Client client(context);
   if (!check(context && client.start(), "no context and response memory")) {
     desktop_gpu_context_destroy(context);
+    desktop_gpu_close(display);
     desktop_gpu_close(gpu);
     return failures;
   }
 
+  // A buffer as the display's GPU sees it: exported as a descriptor, as a dma-buf is, and imported
+  // through the display's GPU, as the Vulkan window-system code imports what it presents.
+  auto showable = [&](const Bo &bo) -> desktop_gpu_resource * {
+    int descriptor = -1;
+    if (!bo.resource || desktop_gpu_resource_export(bo.resource, &descriptor)) {
+      return nullptr;
+    }
+    auto *imported = desktop_gpu_resource_import(display, descriptor);
+    close(descriptor);
+    return imported;
+  };
+
   uint32_t stride = width * 4;
   uint64_t size = (uint64_t{stride} * height + 4095) & ~uint64_t{4095};
   Bo buffers[2];
+  desktop_gpu_resource *imports[2] = {};
   Bo tiled;
+  desktop_gpu_resource *tiledImport = nullptr;
   const uint32_t colors[2] = {0x00c00000, 0x000000c0};
   if (check(makeBuffer(client, context, 1, AMDGPU_GEM_DOMAIN_VRAM, buffers[0], size) &&
                 makeBuffer(client, context, 2, AMDGPU_GEM_DOMAIN_VRAM, buffers[1], size),
-            "GEM_NEW and createBlob did not make both buffers")) {
+            "GEM_NEW and createBlob did not make both buffers") &&
+      check((imports[0] = showable(buffers[0])) && (imports[1] = showable(buffers[1])),
+            "the buffers could not be imported through the display's GPU")) {
     for (size_t which = 0; which < 2; ++which) {
       auto *pixels = reinterpret_cast<volatile uint32_t *>(buffers[which].cpu);
       for (uint64_t pixel = 0; pixel < uint64_t{stride / 4} * height; ++pixel) {
@@ -535,20 +568,27 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     }
     std::atomic_thread_fence(std::memory_order_seq_cst);
 
-    // One pixel short of the mode is not the mode.
-    desktop_gpu_presentation wrong{width - 1, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+    // The screen is the display's: drawn through the gpu device, a buffer is not shown from there.
+    desktop_gpu_presentation drawn{width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
     uint32_t timeline = 0;
     uint64_t completion = 0;
-    check(desktop_gpu_resource_present(buffers[0].resource, &wrong, &timeline, &completion) != 0,
+    check(desktop_gpu_resource_present(buffers[0].resource, &drawn, &timeline, &completion) != 0,
+          "a buffer was presented through the gpu device");
+
+    // One pixel short of the mode is not the mode.
+    desktop_gpu_presentation wrong{width - 1, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+    check(desktop_gpu_resource_present(imports[0], &wrong, &timeline, &completion) != 0,
           "a buffer that is not the mode was presented");
 
+    // Completions are on the timeline of the context that made the buffer, whichever channel
+    // presented it.
     using Clock = std::chrono::steady_clock;
     constexpr int kRounds = 6;
     std::vector<long long> intervals;
     auto last = Clock::now();
     for (int round = 0; round < kRounds; ++round) {
-      desktop_gpu_presentation shown{width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
-      if (!check(desktop_gpu_resource_present(buffers[round % 2].resource, &shown, &timeline,
+      desktop_gpu_presentation presentation{width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, stride, 0};
+      if (!check(desktop_gpu_resource_present(imports[round % 2], &presentation, &timeline,
                                               &completion) == 0,
                  "a buffer of the display's mode was refused")) {
         break;
@@ -586,73 +626,56 @@ int testAmdGpuPresentation(uint32_t width, uint32_t height) {
     constexpr uint32_t kTile = 128;
     uint32_t tiledStride = (width + kTile - 1) / kTile * kTile * 4;
     uint64_t tiledSize = uint64_t{tiledStride} * ((height + kTile - 1) / kTile * kTile);
-    if (check(capabilities.present_modifier_count > 0, "the GPU offers no tiled layout") &&
+    if (check(shown.present_modifier_count > 0, "the display's GPU offers no tiled layout") &&
         check(makeBuffer(client, context, 3, AMDGPU_GEM_DOMAIN_VRAM, tiled, tiledSize, 65536),
-              "GEM_NEW and createBlob did not make the tiled buffer")) {
+              "GEM_NEW and createBlob did not make the tiled buffer") &&
+        check(tiledImport = showable(tiled),
+              "the tiled buffer could not be imported through the display's GPU")) {
       auto *pixels = reinterpret_cast<volatile uint32_t *>(tiled.cpu);
       for (uint64_t pixel = 0; pixel < tiledSize / 4; ++pixel) {
         pixels[pixel] = 0x0000c000;
       }
       std::atomic_thread_fence(std::memory_order_seq_cst);
 
-      auto modifier = capabilities.present_modifiers[0];
+      auto modifier = shown.present_modifiers[0];
       desktop_gpu_presentation ragged{
           width, height, DESKTOP_GPU_FORMAT_B8G8R8X8, tiledStride + 4, 0, 0, modifier};
-      check(desktop_gpu_resource_present(tiled.resource, &ragged, &timeline, &completion) != 0,
+      check(desktop_gpu_resource_present(tiledImport, &ragged, &timeline, &completion) != 0,
             "a tiled buffer whose rows are not whole tiles was presented");
-      desktop_gpu_presentation shown{width,       height, DESKTOP_GPU_FORMAT_B8G8R8X8,
-                                     tiledStride, 0,      DESKTOP_GPU_PRESENT_WAIT,
-                                     modifier};
+
+      // Waiting for it to be on the screen, as the Vulkan window-system code does.
+      desktop_gpu_presentation presentation{width,       height, DESKTOP_GPU_FORMAT_B8G8R8X8,
+                                            tiledStride, 0,      DESKTOP_GPU_PRESENT_WAIT,
+                                            modifier};
       auto start = Clock::now();
-      check(desktop_gpu_resource_present(tiled.resource, &shown, &timeline, &completion) == 0,
+      check(desktop_gpu_resource_present(tiledImport, &presentation, &timeline, &completion) == 0,
             "a tiled buffer could not be presented");
       auto waited =
           std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
+      check(desktop_gpu_completed(context, timeline, completion) > 0,
+            "a waited presentation returned before it completed");
       base::logInfo("amdgpu presentation: a tiled buffer (modifier %016llx) was on the screen %lld "
                     "us after presenting it.",
                     static_cast<unsigned long long>(modifier), static_cast<long long>(waited));
     }
-
-    // The red buffer again, through a descriptor that stands for it, as a dma-buf does: exported,
-    // imported through the GPU of the display rather than the context, and presented through the
-    // import, waiting for it to be on the screen, as the Vulkan window-system code does. Closing
-    // the import and the descriptor leaves the buffer, which is still the context's.
-    int descriptor = -1;
-    auto *display = desktop_gpu_open_display();
-    uint32_t displayWidth = 0;
-    uint32_t displayHeight = 0;
-    check(display && !desktop_gpu_display_mode(display, &displayWidth, &displayHeight) &&
-              (displayWidth == width) && (displayHeight == height),
-          "the display's GPU does not report the display's mode");
-    if (display && check(desktop_gpu_resource_export(buffers[0].resource, &descriptor) == 0,
-                         "a buffer could not be exported")) {
-      auto *imported = desktop_gpu_resource_import(display, descriptor);
-      if (check(imported, "an exported buffer could not be imported")) {
-        desktop_gpu_presentation shown{width,  height, DESKTOP_GPU_FORMAT_B8G8R8X8,
-                                       stride, 0,      DESKTOP_GPU_PRESENT_WAIT};
-        auto start = Clock::now();
-        check(desktop_gpu_resource_present(imported, &shown, &timeline, &completion) == 0,
-              "an imported buffer could not be presented");
-        auto waited =
-            std::chrono::duration_cast<std::chrono::microseconds>(Clock::now() - start).count();
-        check(desktop_gpu_completed(context, timeline, completion) > 0,
-              "a waited presentation returned before it completed");
-        base::logInfo("amdgpu presentation: an imported buffer was on the screen %lld us after "
-                      "presenting it.",
-                      static_cast<long long>(waited));
-        desktop_gpu_resource_destroy(imported);
-      }
-      close(descriptor);
-    }
-    desktop_gpu_close(display);
   }
 
-  // Destroying a buffer on the screen puts the CPU surface back first.
+  // Closing the imports leaves the buffers, which are still the context's. Destroying a buffer on
+  // the screen puts the CPU surface back first.
+  for (auto *imported : imports) {
+    if (imported) {
+      desktop_gpu_resource_destroy(imported);
+    }
+  }
+  if (tiledImport) {
+    desktop_gpu_resource_destroy(tiledImport);
+  }
   desktop_gpu_resource_destroy(buffers[0].resource);
   desktop_gpu_resource_destroy(buffers[1].resource);
   desktop_gpu_resource_destroy(tiled.resource);
   client.stop();
   desktop_gpu_context_destroy(context);
+  desktop_gpu_close(display);
   desktop_gpu_close(gpu);
   base::logInfo("amdgpu presentation: %d failure(s).", failures);
   return failures;

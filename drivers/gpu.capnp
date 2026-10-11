@@ -36,6 +36,14 @@ interface Gpu {
   createContext @1 (name :Text, timelines :UInt32)
                    -> (context :UInt32 $Rpc.handle(channel),
                        progress :UInt32 $Rpc.handle(pageset));
+
+  # Another channel to a resource this driver serves, given `resource`, a channel to it made through
+  # any connection to the driver: createBlob's, share's or an earlier adopt's. `resource` is
+  # consumed. The new channel can do what resources of this connection can, so a resource drawn
+  # through a gpu device is presented by adopting it through the display's accelerator. kNotFound
+  # if `resource` does not lead to one of this driver's resources, and kNoCall where the driver
+  # cannot share resources.
+  adopt @2 (resource :UInt32 $Rpc.handle(channel)) -> (resource :UInt32 $Rpc.handle(channel));
 }
 
 interface GpuContext {
@@ -82,6 +90,9 @@ interface GpuResource {
   # screen, for a caller that cannot read the progress page of the context that made it.
   # `modifier` is the blob's layout as a DRM format modifier: zero, DRM_FORMAT_MOD_LINEAR, or one
   # of the GPU's presentModifiers.
+  #
+  # Only a channel made through a display's accelerator can present, since the screen is the
+  # display's: one made through a gpu device answers kAccessDenied. See drivers/gpu.md.
   present @3 (width :UInt32, height :UInt32, format :UInt32,
               stride :UInt32, offset :UInt32, wait :Bool, modifier :UInt64)
           -> (completion :UInt64, timeline :UInt32);

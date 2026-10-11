@@ -160,6 +160,7 @@ int testRpcHandleCleanup();
 int testPoll();
 int testGraphite(bool accelerated);
 int testSharedImage();
+int testGpuDevices(bool accelerated);
 int testGpuThreads(bool accelerated);
 int testAmdGpuNative();
 int testAmdGpuPresentation(uint32_t width, uint32_t height);
@@ -22929,6 +22930,12 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useVulkan", useVulkan)) {
+    return result;
+  }
+
+  if (auto result = runTest("GPU devices", [] {
+        return desktop::testGpuDevices(bootOption("graphics", "auto") == "vulkan");
+      })) {
     return result;
   }
 

@@ -17,7 +17,8 @@ memory, takes SDMA's interrupts through the IH, starts the CP's graphics ring an
 compute queue, and takes their end-of-pipe interrupts, then runs a second compute queue
 in a translated address space and the kernel rings' work in it. It then serves clients
 Mesa's amdgpu native-context protocol through [`Gpu`](../gpu.capnp), reached as the
-display's accelerator. Steps 1 to 3 and 6 run before the driver answers the Device
+`gpu` device the display presents or as the display's accelerator (see
+[GPU devices](../gpu.md#gpu-devices)). Steps 1 to 3 and 6 run before the driver answers the Device
 Manager; the rest follow, so the screen does not wait for them. On binding it:
 
 1. Checks the vendor and device ID in configuration space against its chip table.
@@ -56,7 +57,8 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
    driver serves [`Display`](../display.capnp) for it in firmware's mode, as
    [display.cpp](display.cpp) describes, and answers the Device Manager; otherwise it
    declines the device, and FirmwareFb shows the screen. `Display` needs nothing the
-   later steps do. Its `accelerator` waits for them, and answers `kNoCall` if they fail.
+   later steps do. The `gpu` device it presents and its `accelerator` wait for them, and
+   answer `kNoCall` if they fail.
    See [The display engine](#the-display-engine). If firmware left the backlight PWM
    running, the driver takes it over and `Display` sets its brightness; see
    [The backlight](#the-backlight).
@@ -335,9 +337,9 @@ and frame buffer memory come from the heap.
 changed by commit `05ec62314720` (2024-01-15) and taken from `master` on 2026-09-27.
 It is listed in `tools/format.py`'s `VENDORED_FILES`.
 
-It presents the device class `display`, with [`Gpu`](../gpu.capnp) as the display's
-accelerator. Bound, it keeps the Device Manager from giving the firmware framebuffer to
-FirmwareFb.
+It presents the device classes `display` and `gpu`, with [`Gpu`](../gpu.capnp) as both the
+`gpu` device's interface and the display's accelerator. Bound, it keeps the Device Manager
+from giving the firmware framebuffer to FirmwareFb.
 
 Every address comes from the hardware at run time: BARs from PCI enumeration, and the
 frame buffer from the memory controller's own registers. The chip table in

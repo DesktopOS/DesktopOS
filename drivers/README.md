@@ -254,7 +254,7 @@ A class interface is one Cap'n Proto interface per channel. See
 A bound device can present more than its manifest's `class`. The manifest lists the
 other classes its devices may have under `presents`, and `bind` answers with those
 this device has; each gets a name of its own, so a display with an accelerator is both
-`display/0` and `gpu/0`. Both names reach the
+`display/0` and `gpu/0` (see [GPU devices](gpu.md#gpu-devices)). Both names reach the
 one `DeviceProvider`, whose `connect` is told the class of the name the caller opened,
 and they are withdrawn together. Lifecycle calls, such as `suspend`, go to the device
 once, whatever its names. Callers need the scope of the class they open, so a program
@@ -406,10 +406,9 @@ driver of a device it found. Small data travels in messages; bulk transfers use 
 
 On macOS, the optional [UTM graphics runtime](../tools/utm/README.md) presents a
 Venus-capable virtio-gpu PCI function on both guest architectures. The existing 2D
-display interface continues to work on that function. A negotiated function also exposes
-native Venus contexts, blob resources, fenced submission and direct blob scanout through
-`Display.accelerator`; the compositor probes allocation and mapping but continues to use the
-2D CPU path until the Vulkan drawing backend is connected.
+display interface continues to work on that function. A negotiated function also presents
+`gpu/0`, with native Venus contexts, blob resources and fenced submission, and the same
+through `Display.accelerator` with direct blob scanout besides; see [GPU devices](gpu.md#gpu-devices).
 
 RPC handles are fixed named fields, transferred separately from payload bytes.
 The schema field indicates presence; generated code verifies the transferred kind,

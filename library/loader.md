@@ -74,6 +74,8 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 |---|---|---|
 | `devices` | none | `list`, `describe`, `watch` |
 | `devices` | a device class, such as `block` | `open` of a device of that class |
+| `devices` | `gpu` | drawing on a GPU, but not presenting on the screen; see [GPU devices](../drivers/gpu.md#gpu-devices) |
+| `devices` | `display` | setting modes, blanking and brightness, and presenting through the display's GPU |
 | `devices` | `rescan` | `rescan` |
 | `devices` | `suspend` | `prepareToStop` and `suspend` |
 | `loader` | `end` | `Loader.endPrograms` |
@@ -93,9 +95,6 @@ the driver's. A driver may not declare or present a class named `rescan` or
   what its starter may use is the follow-up.
 - **Files are not covered.** `vfs` is in the baseline and the namespace serves
   every path to every program.
-- **GPU access is display access.** libgpu reaches a GPU through `display/0`'s
-  `accelerator`, since no driver yet publishes a `gpu` device, so a Vulkan program
-  declares `devices:display`, which also lets it set modes.
 - **Services are trusted with what they open.** A service can pass on a channel it
   opened, so its declaration bounds what its callers can reach through it too.
 

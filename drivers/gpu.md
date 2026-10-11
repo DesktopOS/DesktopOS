@@ -1,22 +1,50 @@
 # Native GPU service
 
 [`Gpu`](gpu.capnp) is the same interface whatever the device: `capabilities` names the
-`GpuProtocol` its capset describes and its contexts' submissions carry. Two places can
-offer it: the class interface of a `gpu` device, which no driver presents at present, and
-[`Display.accelerator`](display.capnp), which returns a channel speaking `Gpu`. The
-[AMD GPU driver](amdgpu/README.md) is a display whose accelerator speaks the
-`amdgpuNative` protocol, Mesa's amdgpu native context; see
-[The AMD native context](#the-amd-native-context) below, and the driver's
-[README](amdgpu/README.md#current-behavior) for its behavior step by step.
-VirtioGpu's speaks the `venus` protocol when virtio-gpu negotiated VIRGL, blob resources
+`GpuProtocol` its capset describes and its contexts' submissions carry. The
+[AMD GPU driver](amdgpu/README.md) speaks the `amdgpuNative` protocol, Mesa's amdgpu
+native context; see [The AMD native context](#the-amd-native-context) below, and the
+driver's [README](amdgpu/README.md#current-behavior) for its behavior step by step.
+VirtioGpu speaks the `venus` protocol when virtio-gpu negotiated VIRGL, blob resources
 and context initialization, published a valid host-visible shared-memory aperture, and
-supplied a Venus capset. Firmware displays and incomplete virtio devices answer `kNoCall`
-there. `Display.frame` and `Display.flush` remain available independently.
+supplied a Venus capset. Firmware displays and incomplete virtio devices have no GPU.
 
-[libgpu](../library/gpu/README.md) opens the first GPU speaking the protocol its caller
-asks for, trying each `gpu/*` device in the order the registry lists them and then the
-accelerator of `display/0`. Venus and RADV thus each find their own device on a machine that
-has both. VirtioGpu does not present `gpu/0`.
+## GPU devices
+
+A display driver whose device has a GPU offers it in two places:
+
+- **The `gpu` device.** The display is also `gpu/N`, through the manifest's `presents`
+  (see [Authority and binding](README.md#authority-and-binding)), and that name's class
+  interface is `Gpu`. This is how programs reach a GPU to draw with: they declare
+  `devices:gpu`, which does not let them set modes, blank the screen or change its
+  brightness. VirtioGpu presents it only when Venus was negotiated; the AMD driver
+  presents it at once, before bring-up has decided whether the GPU works, and its calls
+  wait for that, answering `kNoCall` if bring-up failed.
+- **The display's accelerator.** [`Display.accelerator`](display.capnp) on `display/N`
+  returns a channel to the same GPU, answering `kNoCall` where there is none.
+  `Display.frame` and `Display.flush` remain available independently.
+
+The two differ only in presenting. The screen is the display's, so only resources made or
+adopted through the accelerator can be shown with `GpuResource.present`; through the
+`gpu` device it answers `kAccessDenied`. A program that draws through the `gpu` device and
+presents through the display, as Mesa's `VK_KHR_display` does, exports what it drew and
+adopts it through the accelerator: `Gpu.adopt` takes a channel to any of the driver's
+resources and returns another that can do what that connection's resources can. The
+driver recognizes the channel by its far end, which `objectInfo` names (`ChannelInfo`),
+so it cannot be handed a channel to something else. VirtioGpu cannot share resources, so
+it adopts none: a Venus program presents only what it made through the accelerator, and
+Mesa's `VK_KHR_display` offers it no display.
+
+The suite checks that every `gpu` device has a display's driver and firmware name, and,
+with `--graphics vulkan`, that there is one and that its resources are not presented.
+Adopting through the accelerator and presenting the result is checked only where the AMD
+driver runs, by [testAmdGpuPresentation](../apps/testsuite/amdgpu.cpp).
+
+[libgpu](../library/gpu/README.md)'s `desktop_gpu_open` opens the first GPU speaking the
+protocol its caller asks for, trying each `gpu/*` device in the order the registry lists
+them, so Venus and RADV each find their own device on a machine that has both.
+`desktop_gpu_open_display` opens the accelerator of `display/0` instead, whatever it
+speaks, for code presenting on that display.
 
 ## The AMD native context
 

@@ -74,7 +74,7 @@ struct desktop_gpu {
   uint32_t maxTimelines = 0;
   uint64_t apertureSize = 0;
   std::vector<uint64_t> presentModifiers;
-  // Reached as a display's accelerator: the display's mode. Zero otherwise.
+  // Reached as a display's accelerator: the display's mode. Zero otherwise, as for a gpu device.
   uint32_t displayWidth = 0;
   uint32_t displayHeight = 0;
 };
@@ -171,9 +171,10 @@ desktop::base::Async<bool> adopt(desktop_gpu &gpu, desktop::base::Channel channe
   co_return false;
 }
 
-// The first GPU speaking `protocol`: each `gpu/*` device in the order the registry lists them, then
-// the accelerator of `display/0`.
-desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnly, bool &okay,
+// The first GPU speaking `protocol`, trying each `gpu/*` device in the order the registry lists
+// them. With `display`, instead the accelerator of `display/0`, whatever it speaks, which is the
+// GPU that can present on that display.
+desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool display, bool &okay,
                             Completion &done) {
   if (!desktop::base::bootstrapChannel().isValid()) {
     done.signal();
@@ -194,13 +195,15 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
   desktop::rpc::DeviceRegistry::Client deviceRegistry(devicesTransport);
   devicesTransport.start();
 
-  auto listGpus = deviceRegistry.listRequest();
-  listGpus.setClass("gpu");
-  auto gpus = co_await listGpus.send();
-  if (gpus.ok() && !displayOnly) {
+  if (!display) {
+    auto listGpus = deviceRegistry.listRequest();
+    listGpus.setClass("gpu");
+    auto gpus = co_await listGpus.send();
     std::vector<std::string> names;
-    for (auto name : gpus.results().getDevices()) {
-      names.emplace_back(name.cStr());
+    if (gpus.ok()) {
+      for (auto name : gpus.results().getDevices()) {
+        names.emplace_back(name.cStr());
+      }
     }
     for (const auto &name : names) {
       auto openGpuDevice = deviceRegistry.openRequest();
@@ -211,14 +214,12 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
         break;
       }
     }
-  }
-
-  if (!okay) {
+  } else {
     auto openDisplay = deviceRegistry.openRequest();
     openDisplay.setName("display/0");
-    auto display = co_await openDisplay.send();
-    if (display.ok()) {
-      desktop::base::Channel displayChannel = display.handles.device.take();
+    auto opened = co_await openDisplay.send();
+    if (opened.ok()) {
+      desktop::base::Channel displayChannel = opened.handles.device.take();
       desktop::base::rpc::Client displayTransport(gpu.executor, std::move(displayChannel),
                                                   desktop::rpc::Display::kInterfaceId);
       desktop::rpc::Display::Client displayClient(displayTransport);
@@ -227,7 +228,7 @@ desktop::base::Task openGpu(desktop_gpu &gpu, uint32_t protocol, bool displayOnl
       auto accelerated = co_await displayClient.acceleratorRequest().send();
       displayTransport.stop();
       if (accelerated.ok()) {
-        okay = co_await adopt(gpu, accelerated.handles.gpu.take(), protocol);
+        okay = co_await adopt(gpu, accelerated.handles.gpu.take(), kAnyProtocol);
       }
       if (okay && mode.ok()) {
         gpu.displayWidth = mode.results().getWidth();
@@ -357,9 +358,19 @@ desktop::base::Task createResource(desktop_gpu_context &context, uint32_t memory
   done.signal();
 }
 
+// Through `gpu`'s own connection rather than the channel as it is, so the import can do what that
+// connection's resources can: present, for a display's GPU.
 desktop::base::Task importResource(desktop_gpu &gpu, desktop::ChannelHandle channel,
                                    desktop_gpu_resource *&result, Completion &done) {
-  result = co_await adoptResource(gpu, desktop::base::Channel(channel));
+  auto request = gpu.client->adoptRequest();
+  request.handles.resource = desktop::base::Channel(channel);
+  auto adopted = co_await request.send();
+  if (adopted.ok()) {
+    result = co_await adoptResource(gpu, adopted.handles.resource.take());
+  } else {
+    desktop::base::logWarning("Importing a GPU blob failed with %ld.",
+                              static_cast<long>(adopted.status()));
+  }
   if (result) {
     result->imported = true;
   }
@@ -617,7 +628,7 @@ desktop_gpu *desktop_gpu_open_display() {
   }
 
   bool okay = false;
-  call(*gpu, [&](Completion &done) { return openGpu(*gpu, kAnyProtocol, true, okay, done); });
+  call(*gpu, [&](Completion &done) { return openGpu(*gpu, 0, true, okay, done); });
   if (!okay) {
     stopCalls(*gpu);
     return nullptr;

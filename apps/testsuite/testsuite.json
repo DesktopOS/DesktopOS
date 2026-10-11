@@ -15,6 +15,7 @@
     "devices:block",
     "devices:bus",
     "devices:display",
+    "devices:gpu",
     "devices:entropy",
     "devices:ethernet",
     "devices:firmware",

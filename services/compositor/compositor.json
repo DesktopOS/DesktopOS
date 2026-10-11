@@ -4,6 +4,7 @@
   "uses": [
     "audio",
     "devices:display",
+    "devices:gpu",
     "devices:firmware",
     "devices:keyboard",
     "devices:pointer",

@@ -19,17 +19,24 @@ namespace desktop::amdgpu {
 class ContextService;
 
 // The Gpu interface over the amdgpu native-context protocol: the capset libdrm would describe the
-// device with, and a NativeContext for each GpuContext. See drivers/gpu.md.
+// device with, and a NativeContext for each GpuContext. See drivers/gpu.md. Every caller's
+// connection reaches the one server, telling it whether resources made or adopted through it may
+// be presented: those through the display's accelerator may, those through the gpu device may not.
 //
 // Completion tokens hold the context, the timeline and the sequence on it, so a dependency names
 // the timeline it waits on; the low 32 bits are the sequence, as <gpu/progress.h> requires.
-class NativeServer : public rpc::Gpu::Service {
+class NativeServer {
 public:
+  using CapabilitiesContext = rpc::Gpu::Service::CapabilitiesContext;
+  using CreateContextContext = rpc::Gpu::Service::CreateContextContext;
+  using AdoptContext = rpc::Gpu::Service::AdoptContext;
+
   NativeServer(Device &device, std::string name);
   ~NativeServer();
 
-  base::rpc::Handled capabilities(CapabilitiesContext context) override;
-  base::rpc::Handled createContext(CreateContextContext context) override;
+  base::rpc::Handled capabilities(CapabilitiesContext context);
+  base::rpc::Handled createContext(CreateContextContext context, bool presents);
+  base::rpc::Handled adopt(AdoptContext context, bool presents);
 
   // A GPUVM fault the IH reported in `vmid`: its context, if a client's, is lost.
   void fault(uint32_t vmid, uint64_t address, uint32_t status);

@@ -2,7 +2,8 @@
 
 `libgpu.so` is the C boundary between rendering ports and the DesktopOS GPU
 service. `desktop_gpu_open` takes the protocol its caller speaks and opens the first
-GPU speaking it; see the [GPU service](../../drivers/gpu.md) for where it looks. Calls may be
+`gpu` device speaking it, which needs `devices:gpu`; see
+[GPU devices](../../drivers/gpu.md#gpu-devices). Calls may be
 made from any thread. Each `desktop_gpu` has one executor for its RPCs, driven by
 whichever thread is making a call while no other thread is, so a call nothing else
 contends with runs on its own thread with no hand-off. A call made while another
@@ -27,17 +28,21 @@ its parent context.
 `desktop_gpu_resource_export` gives a descriptor standing for a resource, as a dma-buf
 descriptor stands for a buffer on Linux: a channel to it from `GpuResource.share`,
 held as a [handle descriptor](../../services/files.md#libc-descriptors-and-concurrency).
-`desktop_gpu_resource_import` opens a resource from one, through any connection to the
-same driver; destroying the import closes only its channel. Drivers that cannot share
-resources, VirtioGpu among them, refuse the export. `desktop_gpu_resource_pages` gives the
+`desktop_gpu_resource_import` opens a resource from one through any connection to the
+same driver, with `Gpu.adopt`, so the import can do what that connection's resources can;
+destroying the import closes only its channel. Drivers that cannot share resources,
+VirtioGpu among them, refuse the export. `desktop_gpu_resource_pages` gives the
 pageset behind a mappable resource as a handle the caller owns, with its size and cache mode,
 without mapping it: this is how the compositor hands a client memory the GPU also samples
 (see [shared images](../drawing/README.md#shared-images)). The driver revokes the pageset
-when the resource is destroyed, so the resource has to outlive every mapping of it. `desktop_gpu_open_display` opens the
-GPU of `display/0` whatever it speaks, and `desktop_gpu_display_mode` reports that
-display's size, which is what window-system code presenting there needs.
+when the resource is destroyed, so the resource has to outlive every mapping of it.
+`desktop_gpu_open_display` opens the GPU of `display/0` whatever it speaks, as that
+display's accelerator, which needs `devices:display`, and `desktop_gpu_display_mode`
+reports that display's size, which is what window-system code presenting there needs.
 
-`desktop_gpu_resource_present` shows a resource on the display whose GPU it is. It
+`desktop_gpu_resource_present` shows a resource on the display whose GPU it is, if it was
+made or imported through `desktop_gpu_open_display`'s connection: a `gpu` device's
+resources cannot be presented. It
 returns the timeline its completion is on: zero when the resource is already on the
 screen, as VirtioGpu's is, and otherwise one `desktop_gpu_completed` reports, as the
 AMD driver's flips are. With `DESKTOP_GPU_PRESENT_WAIT` it returns only once the

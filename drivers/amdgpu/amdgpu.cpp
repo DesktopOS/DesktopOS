@@ -356,12 +356,12 @@ size_t alignUp(size_t value, size_t alignment) {
   return (value + alignment - 1) & ~(alignment - 1);
 }
 
-// The GPU class interface. Callers that arrive while the driver is still bringing the GPU up wait
+// Whether callers get a GPU. Callers that arrive while the driver is still bringing the GPU up wait
 // for it; if that fails, every call answers kNoCall, so a client looking for a GPU moves on to the
 // next. See drivers/gpu.md.
-class Gate : public rpc::Gpu::Service {
+class Gate {
 public:
-  explicit Gate(base::Executor &executor) : executor_(executor) {}
+  explicit Gate(base::Executor &executor) : waiting_(executor) {}
 
   // Serves callers through `server`, or, if null, turns them away.
   void open(NativeServer *server) {
@@ -378,33 +378,56 @@ public:
     co_return true;
   }
 
-  base::rpc::Handled capabilities(CapabilitiesContext context) override {
+  // The server once bring-up has decided, or null if callers are turned away.
+  base::Async<NativeServer *> server() {
     while (!decided_) {
       co_await waiting_;
     }
-    if (!server_) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server_->capabilities(std::move(context));
-  }
-
-  base::rpc::Handled createContext(CreateContextContext context) override {
-    while (!decided_) {
-      co_await waiting_;
-    }
-    if (!server_) {
-      context.fail(SystemCallError::kNoCall);
-      co_return;
-    }
-    server_->createContext(std::move(context));
+    co_return server_;
   }
 
 private:
-  base::Executor &executor_;
   NativeServer *server_ = nullptr;
   bool decided_ = false;
-  base::Waiters waiting_{executor_};
+  base::Waiters waiting_;
+};
+
+// The GPU class interface behind the gate, as one kind of caller reaches it: through the display's
+// accelerator, whose resources may be presented, or through the gpu device, whose may not.
+class GpuFront : public rpc::Gpu::Service {
+public:
+  GpuFront(Gate &gate, bool presents) : gate_(gate), presents_(presents) {}
+
+  base::rpc::Handled capabilities(CapabilitiesContext context) override {
+    auto *server = co_await gate_.server();
+    if (!server) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server->capabilities(std::move(context));
+  }
+
+  base::rpc::Handled createContext(CreateContextContext context) override {
+    auto *server = co_await gate_.server();
+    if (!server) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server->createContext(std::move(context), presents_);
+  }
+
+  base::rpc::Handled adopt(AdoptContext context) override {
+    auto *server = co_await gate_.server();
+    if (!server) {
+      context.fail(SystemCallError::kNoCall);
+      co_return;
+    }
+    server->adopt(std::move(context), presents_);
+  }
+
+private:
+  Gate &gate_;
+  const bool presents_;
 };
 
 // What suspending and resuming the device does, which the driver supplies.
@@ -417,12 +440,14 @@ protected:
   ~Suspendable() = default;
 };
 
-// Every bound device is reachable by its manager-assigned name, so the driver accepts callers and
-// answers them as a display, whose accelerator is the GPU behind the gate.
+// Every bound device is reachable by its manager-assigned names, so the driver accepts callers and
+// answers them as a display, whose accelerator is the GPU behind the gate, or, for the gpu device
+// it presents, as that GPU.
 class Callers : public rpc::DeviceProvider::Service {
 public:
   Callers(base::Executor &executor, Suspendable &device)
-      : executor_(executor), device_(device), gate_(executor) {}
+      : executor_(executor), device_(device), gate_(executor), displayGpu_(gate_, true),
+        deviceGpu_(gate_, false) {}
 
   // Refused (kNotFound) when the device cannot be brought back; see Suspend and resume in the
   // README.
@@ -443,6 +468,17 @@ public:
   }
 
   base::rpc::Handled connect(ConnectContext context) override {
+    if (std::string_view(context.params().getClass().cStr()) == "gpu") {
+      // A GPU call can wait for bring-up, so a server goes once idle too.
+      std::erase_if(gpuServers_,
+                    [](const auto &server) { return server->finished() && server->idle(); });
+      auto server = std::make_unique<rpc::Gpu::Server>(
+          executor_, context.paramHandles.client.take(), deviceGpu_);
+      server->start();
+      gpuServers_.push_back(std::move(server));
+      context.reply();
+      co_return;
+    }
     if (!display_) {
       context.fail(SystemCallError::kNotReady);
       co_return;
@@ -469,12 +505,18 @@ public:
 
   Gate &gate() { return gate_; }
 
+  // What the display's accelerator serves.
+  rpc::Gpu::Service &displayGpu() { return displayGpu_; }
+
 private:
   base::Executor &executor_;
   Suspendable &device_;
   Gate gate_;
+  GpuFront displayGpu_;
+  GpuFront deviceGpu_;
   DisplayService *display_ = nullptr;
   std::vector<std::unique_ptr<rpc::Display::Server>> servers_;
+  std::vector<std::unique_ptr<rpc::Gpu::Server>> gpuServers_;
 };
 
 // Turns callers away when the bring-up stage holding it ends early, so none waits for a GPU that
@@ -538,11 +580,14 @@ public:
       co_return;
     }
 
+    // The GPU is presented now, before bring-up decides whether it is served, so that it appears
+    // with the display; until then its callers wait at the gate.
     auto pair = base::Channel::create();
     providerServer_ =
         std::make_unique<rpc::DeviceProvider::Server>(executor_, std::move(pair.first), callers_);
     providerServer_->start();
     context.handles.provider = std::move(pair.second);
+    context.results().initPresents(1).set(0, "gpu");
     context.reply();
     executor_.spawn(bringUp());
     if (base::commandLineOption(kCycleOption) == "1") {
@@ -735,7 +780,7 @@ private:
     presenter_ = std::make_unique<Presenter>(executor_, mmio_, *scanout);
     backlight_ = Backlight::take(mmio_);
     display_ = std::make_unique<DisplayService>(
-        executor_, *presenter_, carveOut_ + (scanout->address - memory.gpu), callers_.gate(),
+        executor_, *presenter_, carveOut_ + (scanout->address - memory.gpu), callers_.displayGpu(),
         backlight_ ? &*backlight_ : nullptr);
     callers_.show(*display_);
     base::logInfo("Showing the first pipe's %ux%u surface at GPU %llx, %u pixels to a row.",

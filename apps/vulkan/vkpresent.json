@@ -1,1 +1,1 @@
-{ "program": "vkpresent", "uses": ["devices:display"] }
+{ "program": "vkpresent", "uses": ["devices:display", "devices:gpu"] }

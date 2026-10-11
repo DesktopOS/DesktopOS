@@ -3,6 +3,7 @@
   "services": ["driver.virtio-gpu"],
   "devices": ["dt:virtio,mmio", "pci:1af4:1050"],
   "class": "display",
+  "presents": ["gpu"],
   "system": ["physical-memory", "scatter-memory"],
   "priority": "above-normal"
 }

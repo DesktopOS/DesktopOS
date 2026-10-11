@@ -62,6 +62,10 @@ interface Display {
   # A channel speaking Gpu when the complete native accelerated path is available. CPU displays
   # and virtio devices without Venus, blob, context-init and host-visible-memory support answer
   # kNoCall. Callers retain frame() and flush() as an independent fallback.
+  #
+  # The same GPU is also the gpu device this display presents, which programs that only draw
+  # open instead. Only resources made or adopted through this channel can be presented on the
+  # screen; see drivers/gpu.md.
   accelerator @4 () -> (gpu :UInt32 $Rpc.handle(channel));
 
   # Turns the picture off or back on. Blanked, the screen shows black or no signal, whichever the

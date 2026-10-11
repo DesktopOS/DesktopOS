@@ -31,12 +31,12 @@ typedef struct desktop_gpu_capabilities {
   size_t present_modifier_count;
 } desktop_gpu_capabilities;
 
-// The first GPU speaking `protocol`, a DESKTOP_GPU_PROTOCOL_* value: each `gpu/*` device, then the
-// accelerator of `display/0`. Null if none does.
+// The first `gpu/*` device speaking `protocol`, a DESKTOP_GPU_PROTOCOL_* value, which the program
+// must declare `devices:gpu` to open. Its resources cannot be presented. Null if none does.
 Export desktop_gpu *desktop_gpu_open(uint32_t protocol);
 
-// The GPU of `display/0`, whatever protocol it speaks, for presenting on that display. Null if the
-// display has none.
+// The GPU of `display/0`, whatever protocol it speaks, for presenting on that display, which the
+// program must declare `devices:display` to open. Null if the display has none.
 Export desktop_gpu *desktop_gpu_open_display(void);
 
 // The mode of the display a GPU was reached through: its width and height in pixels. -1 for a GPU
@@ -90,7 +90,8 @@ Export int desktop_gpu_resource_pages(desktop_gpu_resource *resource, uint64_t *
 Export int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *descriptor);
 
 // The resource a descriptor from desktop_gpu_resource_export stands for, driven through `gpu`,
-// which must be a connection to the driver that made it. Its command ID names it only in command
+// which must be a connection to the driver that made it, and able to do what resources made
+// through `gpu` can: be presented, if `gpu` is a display's. Its command ID names it only in command
 // streams of the context that made it. The descriptor is left open. Destroying the import closes
 // only its own channel: the resource lasts while any other channel to it, or descriptor for it,
 // does. Null if it holds no GPU resource.
@@ -118,7 +119,8 @@ typedef struct desktop_gpu_presentation {
   uint64_t modifier;
 } desktop_gpu_presentation;
 
-// Shows the resource on the display whose GPU this is. The pixels must be finished. With
+// Shows the resource on the display whose GPU this is, if it was made or imported through
+// desktop_gpu_open_display's GPU rather than a gpu device. The pixels must be finished. With
 // `*timeline` zero it is on the screen on return; otherwise it is once desktop_gpu_completed says
 // `*completion` has completed on `*timeline`, and whatever was shown before it is then no longer
 // read. -1 if it cannot be shown, including while the display is blanked.

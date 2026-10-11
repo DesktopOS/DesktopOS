@@ -1028,6 +1028,10 @@ struct GpuContextState {
   bool closing = false;
   bool closed = false;
 
+  // Whether its resources may be shown on the screen: made through the display's accelerator, not
+  // the gpu device.
+  bool presents = false;
+
   // The page the client reads completions from; see <gpu/progress.h>. Owned by the context service.
   desktop_gpu_progress *progress = nullptr;
 
@@ -1193,6 +1197,10 @@ public:
     auto held = co_await lock_.lock();
     if (closed_ || context_.closing) {
       context.fail(desktop::SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!context_.presents) {
+      context.fail(desktop::SystemCallError::kAccessDenied);
       co_return;
     }
 
@@ -1374,11 +1382,12 @@ class GpuContextService : public desktop::rpc::GpuContext::Service {
 public:
   // `progress` is this context's progress page, mapped into this process at `mapping`.
   GpuContextService(desktop::base::Executor &executor, BoundDevice &device, uint32_t id,
-                    uint32_t timelines, desktop::base::Pageset progress,
+                    uint32_t timelines, bool presents, desktop::base::Pageset progress,
                     desktop::base::Vmar mapping)
       : executor_(executor), device_(device), state_(executor, id, timelines),
         progressPages_(std::move(progress)), progressMapping_(std::move(mapping)) {
     state_.progress = reinterpret_cast<desktop_gpu_progress *>(progressMapping_.start());
+    state_.presents = presents;
   }
 
   desktop::base::rpc::Handled createBlob(CreateBlobContext context) override {
@@ -1577,10 +1586,12 @@ private:
   std::vector<ResourceEntry> resources_;
 };
 
+// One caller's Gpu connection: through the display's accelerator, whose contexts' resources may be
+// presented, or through the gpu device, whose may not.
 class GpuService : public desktop::rpc::Gpu::Service {
 public:
-  GpuService(desktop::base::Executor &executor, BoundDevice &device)
-      : executor_(executor), device_(device) {}
+  GpuService(desktop::base::Executor &executor, BoundDevice &device, bool presents)
+      : executor_(executor), device_(device), presents_(presents) {}
 
   desktop::base::rpc::Handled capabilities(CapabilitiesContext context) override {
     if (closed_ || !device_.accelerated) {
@@ -1656,7 +1667,7 @@ public:
       co_return;
     }
 
-    auto service = std::make_unique<GpuContextService>(executor_, device_, id, timelines,
+    auto service = std::make_unique<GpuContextService>(executor_, device_, id, timelines, presents_,
                                                        std::move(progress), std::move(mapping));
     auto server = std::make_unique<desktop::rpc::GpuContext::Server>(
         executor_, std::move(pair.first), *service);
@@ -1668,6 +1679,12 @@ public:
     context.handles.context = std::move(pair.second);
     context.handles.progress = desktop::base::Pageset(shared);
     context.reply();
+    co_return;
+  }
+
+  // A resource here has one channel, whose end closes it, so there is never another to adopt.
+  desktop::base::rpc::Handled adopt(AdoptContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
     co_return;
   }
 
@@ -1694,6 +1711,7 @@ private:
 
   desktop::base::Executor &executor_;
   BoundDevice &device_;
+  const bool presents_;
   std::vector<ContextEntry> contexts_;
   bool closing_ = false;
   bool closed_ = false;
@@ -1843,17 +1861,21 @@ public:
     }
 
     auto pair = desktop::base::Channel::create();
-    auto service = std::make_unique<GpuService>(executor_, device_);
+    serveGpu(std::move(pair.first), true);
+    context.handles.gpu = std::move(pair.second);
+    context.reply();
+    co_return;
+  }
+
+  // Serves Gpu on `channel`, for the accelerator if `presents` and for the gpu device otherwise.
+  void serveGpu(desktop::base::Channel channel, bool presents) {
+    auto service = std::make_unique<GpuService>(executor_, device_, presents);
     auto server =
-        std::make_unique<desktop::rpc::Gpu::Server>(executor_, std::move(pair.first), *service);
+        std::make_unique<desktop::rpc::Gpu::Server>(executor_, std::move(channel), *service);
     server->onEnded([](void *opaque) { static_cast<GpuService *>(opaque)->scheduleClose(); },
                     service.get());
     server->start();
     gpuCallers_.push_back({std::move(service), std::move(server)});
-
-    context.handles.gpu = std::move(pair.second);
-    context.reply();
-    co_return;
   }
 
   // virtio-gpu has no backlight.
@@ -1937,13 +1959,24 @@ desktop::base::Task resizer(desktop::base::Executor &executor, BoundDevice &devi
 }
 } // namespace
 
-// The manager's side: one server per connecting caller.
+// The manager's side: one server per connecting caller, speaking Display for display/N and Gpu for
+// the gpu/N an accelerated device also presents.
 class DeviceServer : public desktop::rpc::DeviceProvider::Service {
 public:
   DeviceServer(desktop::base::Executor &executor, BoundDevice &device)
       : executor_(executor), device_(device), service_(executor, device) {}
 
   desktop::base::rpc::Handled connect(ConnectContext context) override {
+    if (std::string_view(context.params().getClass().cStr()) == "gpu") {
+      if (!device_.accelerated) {
+        context.fail(desktop::SystemCallError::kNotFound);
+        co_return;
+      }
+      service_.serveGpu(context.paramHandles.client.take(), false);
+      context.reply();
+      co_return;
+    }
+
     auto server = std::make_unique<desktop::rpc::Display::Server>(
         executor_, context.paramHandles.client.take(), service_);
     server->start();
@@ -2222,6 +2255,7 @@ public:
       desktop::base::logInfo("%s offers Venus capset %u and %llu MB of host-visible blob memory.",
                              name.c_str(), running.capsetVersion,
                              static_cast<unsigned long long>(running.apertureSize / (1024 * 1024)));
+      context.results().initPresents(1).set(0, "gpu");
     }
 
     context.handles.provider = std::move(pair.second);

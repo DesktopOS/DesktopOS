@@ -47,7 +47,7 @@ class ResourceService;
 class ContextService : public rpc::GpuContext::Service {
 public:
   // Both defined after ResourceService, which their members need whole.
-  ContextService(NativeServer &server, uint32_t id, uint32_t timelines,
+  ContextService(NativeServer &server, uint32_t id, uint32_t timelines, bool presents,
                  std::unique_ptr<NativeContext> native);
   ~ContextService() override;
 
@@ -80,6 +80,9 @@ public:
   // Whether nothing can reach this service any more, so it may be destroyed.
   bool reclaimable() const;
 
+  // The resource served on the channel whose object ID is `channel`, or null.
+  ResourceService *serving(uint64_t channel);
+
 private:
   friend class ResourceService;
 
@@ -92,6 +95,8 @@ private:
   NativeServer &server_;
   uint32_t id_;
   uint32_t timelines_;
+  // Whether createBlob's resources may be presented.
+  bool presents_;
   std::unique_ptr<NativeContext> native_;
   base::AsyncMutex lock_{server_.device_.executor};
   std::vector<Entry> resources_;
@@ -99,16 +104,18 @@ private:
 };
 
 // One blob: the response memory (blob ID 0) or a buffer GEM_NEW made, served on each channel it has
-// been given on: the one createBlob answered with, and any share made since. It is released when
-// the last closes, or at once by destroy.
+// been given on: the one createBlob answered with, and any share or adopt made since. It is
+// released when the last closes, or at once by destroy. Each channel may present or not, as the
+// connection it was made or adopted through could; a share is like the channel it came from.
 class ResourceService : public rpc::GpuResource::Service {
 public:
   ResourceService(ContextService &owner, NativeContext::Object *object, uint64_t blobId,
                   uint64_t size, uint32_t flags)
       : owner_(owner), object_(object), blobId_(blobId), size_(size), flags_(flags) {}
 
-  // Serves the resource on another channel.
-  void serve(base::Channel channel) {
+  // Serves the resource on another channel, which may present if `presents`.
+  void serve(base::Channel channel, bool presents) {
+    auto id = channel.id();
     auto server =
         std::make_unique<rpc::GpuResource::Server>(owner_.executor(), std::move(channel), *this);
     server->onEnded(
@@ -121,21 +128,31 @@ public:
         this);
     server->start();
     ++channels_;
-    servers_.push_back(std::move(server));
+    servers_.push_back({std::move(server), id, presents});
+  }
+
+  // Whether this resource is served on the channel whose object ID is `channel`, and can still be
+  // served on another.
+  bool serves(uint64_t channel) const {
+    return !closed_ && owner_.native() &&
+           std::any_of(servers_.begin(), servers_.end(), [channel](const auto &served) {
+             return (served.channel == channel) && !served.server->finished();
+           });
   }
 
   // Stops serving every channel, as when the context closes.
   void stop() {
-    for (auto &server : servers_) {
-      server->stop();
+    for (auto &served : servers_) {
+      served.server->stop();
     }
   }
 
   // Whether every channel has ended and no call on one is still being answered: present waits for
   // the display, using this service, after its caller may have gone.
   bool finished() const {
-    return std::all_of(servers_.begin(), servers_.end(),
-                       [](const auto &server) { return server->finished() && server->idle(); });
+    return std::all_of(servers_.begin(), servers_.end(), [](const auto &served) {
+      return served.server->finished() && served.server->idle();
+    });
   }
 
   base::rpc::Handled share(ShareContext context) override {
@@ -143,8 +160,9 @@ public:
       context.fail(SystemCallError::kCanceled);
       co_return;
     }
+    auto presents = presentsFor(context.replyTarget());
     auto pair = base::Channel::create();
-    serve(std::move(pair.first));
+    serve(std::move(pair.first), presents);
     context.handles.resource = std::move(pair.second);
     context.reply();
   }
@@ -209,6 +227,10 @@ public:
     auto *presenter = owner_.presenter();
     if (closed_ || !native) {
       context.fail(SystemCallError::kCanceled);
+      co_return;
+    }
+    if (!presentsFor(context.replyTarget())) {
+      context.fail(SystemCallError::kAccessDenied);
       co_return;
     }
     auto request = context.params();
@@ -295,6 +317,20 @@ public:
   }
 
 private:
+  struct Served {
+    std::unique_ptr<rpc::GpuResource::Server> server;
+    // The object ID of the end served, which Gpu.adopt finds the resource by.
+    uint64_t channel;
+    bool presents;
+  };
+
+  // Whether the channel a call arrived on may present.
+  bool presentsFor(const base::rpc::ReplyTarget &target) const {
+    return std::any_of(servers_.begin(), servers_.end(), [&target](const auto &served) {
+      return (&served.server->transport() == target.server) && served.presents;
+    });
+  }
+
   ContextService &owner_;
   NativeContext::Object *object_;
   uint64_t blobId_;
@@ -302,12 +338,13 @@ private:
   uint32_t flags_;
   bool closed_ = false;
   unsigned channels_ = 0;
-  std::vector<std::unique_ptr<rpc::GpuResource::Server>> servers_;
+  std::vector<Served> servers_;
 };
 
-ContextService::ContextService(NativeServer &server, uint32_t id, uint32_t timelines,
+ContextService::ContextService(NativeServer &server, uint32_t id, uint32_t timelines, bool presents,
                                std::unique_ptr<NativeContext> native)
-    : server_(server), id_(id), timelines_(timelines), native_(std::move(native)) {}
+    : server_(server), id_(id), timelines_(timelines), presents_(presents),
+      native_(std::move(native)) {}
 
 ContextService::~ContextService() = default;
 
@@ -345,7 +382,7 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
 
   auto pair = base::Channel::create();
   auto service = std::make_unique<ResourceService>(*this, object, blobId, size, flags);
-  service->serve(std::move(pair.first));
+  service->serve(std::move(pair.first), presents_);
   resources_.push_back({std::move(service)});
   context.handles.resource = std::move(pair.second);
   context.reply();
@@ -406,6 +443,15 @@ base::Async<bool> ContextService::close() {
   co_return true;
 }
 
+ResourceService *ContextService::serving(uint64_t channel) {
+  for (auto &resource : resources_) {
+    if (resource.service->serves(channel)) {
+      return resource.service.get();
+    }
+  }
+  return nullptr;
+}
+
 bool ContextService::reclaimable() const {
   if (native_ || closing_ == false) {
     return false;
@@ -436,7 +482,7 @@ base::rpc::Handled NativeServer::capabilities(CapabilitiesContext context) {
   co_return;
 }
 
-base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
+base::rpc::Handled NativeServer::createContext(CreateContextContext context, bool presents) {
   auto timelines = context.params().getTimelines();
   auto name = context.params().getName();
   if (!timelines || (timelines > DESKTOP_GPU_MAX_TIMELINES) || (name.size() > 63)) {
@@ -475,7 +521,7 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
   base::logInfo("GPU context %u for %s in VMID %u.", nextId_, name.cStr(), native->vm().vmid());
   auto pair = base::Channel::create();
   auto service = std::make_unique<ContextService>(
-      *this, nextId_++, std::min<uint32_t>(timelines, kTimelines), std::move(native));
+      *this, nextId_++, std::min<uint32_t>(timelines, kTimelines), presents, std::move(native));
   auto server =
       std::make_unique<rpc::GpuContext::Server>(device_.executor, std::move(pair.first), *service);
   server->onEnded([](void *opaque) { static_cast<ContextService *>(opaque)->scheduleClose(); },
@@ -484,6 +530,36 @@ base::rpc::Handled NativeServer::createContext(CreateContextContext context) {
   contexts_.push_back({std::move(service), std::move(server)});
   context.handles.context = std::move(pair.second);
   context.handles.progress = base::Pageset(progress);
+  context.reply();
+}
+
+// The channel given leads to one of this server's resources if its far end is one a resource is
+// served on. Any connection's resources are found, so a client can adopt through the display's
+// connection what it drew through the gpu device's.
+base::rpc::Handled NativeServer::adopt(AdoptContext context, bool presents) {
+  auto given = context.paramHandles.resource.take();
+  uint64_t peer = 0;
+  try {
+    peer = given.valid() ? given.peerId() : 0;
+  } catch (const std::exception &) {
+  }
+
+  ResourceService *resource = nullptr;
+  for (auto &entry : contexts_) {
+    if (peer && (resource = entry.service->serving(peer))) {
+      break;
+    }
+  }
+  if (!resource) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  // Served on the new channel before the given one closes, which would release the resource if
+  // it were its last.
+  auto pair = base::Channel::create();
+  resource->serve(std::move(pair.first), presents);
+  context.handles.resource = std::move(pair.second);
   context.reply();
 }
 

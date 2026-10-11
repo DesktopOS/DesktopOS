@@ -1,1 +1,1 @@
-{ "program": "graphitepresent", "uses": ["devices:display"] }
+{ "program": "graphitepresent", "uses": ["devices:display", "devices:gpu"] }

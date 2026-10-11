@@ -194,9 +194,10 @@ A driver registers one class with the Device Manager, `ethernet`, and hands out 
 control half from [`Ethernet.wireless`](ethernet.capnp), as a display hands out its
 accelerator from `Display.accelerator`. Wired drivers do not implement it, so it
 answers `kNotFound`. The wireless service finds radios by watching the `ethernet`
-class for `wireless` media. The Device Manager stays one class per driver; a
-manifest listing several classes was the alternative, and would have needed the
-registry to pair devices that are one piece of hardware.
+class for `wireless` media. A driver could also present `wireless` as a second
+class of the same device, as a display presents `gpu` (see
+[Authority and binding](README.md#authority-and-binding)); nothing needs that yet,
+since the wireless service reaches every radio through its `ethernet` device.
 
 ### A radio on both classes
 
