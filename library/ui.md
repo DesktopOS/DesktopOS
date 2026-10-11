@@ -139,13 +139,10 @@ verify playback after destroying the scene's glyph cache and FreeType faces.
 This validates retained image ownership, not GPU synchronization.
 
 GPU drawing inside clients remains a proposal. That backend must own its device/context
-and render resources, record commands without requiring CPU pixel access, and transfer a render-completion
-fence with the submitted buffer. The compositor must wait before sampling it and
-return a release fence before reuse or retirement. Buffer import/export must
-specify format, planes, stride/modifiers and access rights; configuration
-generations and damage still apply. Native contexts terminate their resources when their
-channels close, and mapped aperture views are revoked before reuse. Client GPU drawing
-and its fences between processes are not implemented. Keep GPU details out of layout
+and render resources and record commands without requiring CPU pixel access. The window
+protocol's side, a ready fence on commit and GPU buffers from `acquire`, is in
+[Buffers for GPU-drawn clients](../services/windows.md#buffers-for-gpu-drawn-clients);
+configuration generations and damage still apply. Keep GPU details out of layout
 and control state; avoid a synchronous readback or full-frame CPU copy as the default
 accelerated presentation path.
 

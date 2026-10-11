@@ -4,6 +4,8 @@
 #include "include/core/SkImage.h"
 #include "scene.h"
 #include "seat.h"
+#include <base/event.h>
+#include <base/executor.h>
 #include <base/log.h>
 #include <base/pageset.h>
 #include <base/process.h>
@@ -21,6 +23,7 @@
 #include <window.rpc.h>
 #include <window/clipboard.h>
 #include <window/cursor.h>
+#include <window/fence.h>
 #include <window/window.h>
 
 namespace desktop::compositor {
@@ -110,20 +113,33 @@ public:
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
 
-  // `buffers` makes this window's buffers and chooses which image of each the Scene draws. It must
-  // outlive the service. `clipboard`, when supplied, is shared session storage and must also
-  // outlive every service that references it.
-  WindowService(Scene &scene, Buffers &buffers, std::function<void()> wake, uint32_t identifier,
-                std::string title, Reposition reposition = {}, Recursor recursor = {},
-                Dialog dialog = {}, Resize resize = {}, Capture capture = {}, Popup popup = {},
+  // `executor` waits for commits' ready fences. `buffers` makes this window's buffers and chooses
+  // which image of each the Scene draws. Both must outlive the service. `clipboard`, when supplied,
+  // is shared session storage and must also outlive every service that references it.
+  WindowService(desktop::base::Executor &executor, Scene &scene, Buffers &buffers,
+                std::function<void()> wake, uint32_t identifier, std::string title,
+                Reposition reposition = {}, Recursor recursor = {}, Dialog dialog = {},
+                Resize resize = {}, Capture capture = {}, Popup popup = {},
                 std::string *clipboard = nullptr, std::function<void()> redecorate = {},
                 Capture keyboard = {}, Repicture repicture = {})
-      : scene_(scene), buffers_(buffers), wake_(std::move(wake)),
+      : executor_(executor), scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
         keyboard_(std::move(keyboard)), repicture_(std::move(repicture)), popup_(std::move(popup)),
         clipboard_(clipboard), identifier_(identifier), title_(std::move(title)),
         redecorate_(std::move(redecorate)) {}
+
+  // Abandons a commit still waiting for its ready fence. Closing the event ends the wait, which
+  // then finds no window to report to.
+  ~WindowService() {
+    if (fence_) {
+      fence_->owner = nullptr;
+      fence_->ready.reset();
+    }
+  }
+
+  WindowService(const WindowService &) = delete;
+  WindowService &operator=(const WindowService &) = delete;
 
   uint32_t identifier() const { return identifier_; }
   const std::string &title() const { return title_; }
@@ -170,10 +186,11 @@ public:
 
   // Marks the commits whose damage pass `pass` has taken, which no earlier pass carried. A commit
   // arriving afterward belongs to a later pass; answering it with this one would tell the client
-  // its frame is on screen before it is drawn. Passes count from 1.
+  // its frame is on screen before it is drawn. A commit waiting for its ready fence is not in the
+  // scene yet, so no pass carries it. Passes count from 1.
   void carry(uint64_t pass) {
     for (auto &pending : committing_) {
-      if (!pending.carried) {
+      if (!pending.carried && !pending.held) {
         pending.carried = pass;
       }
     }
@@ -181,8 +198,8 @@ public:
 
   // Whether a commit is waiting for a pass to carry it.
   bool waiting() const {
-    return std::ranges::any_of(committing_,
-                               [](const Pending &pending) { return !pending.carried; });
+    return std::ranges::any_of(
+        committing_, [](const Pending &pending) { return !pending.carried && !pending.held; });
   }
 
   // Asks the client to close, once. A request, not an order: the window belongs to the client until
@@ -531,7 +548,8 @@ public:
     auto width = context.params().getWidth();
     auto height = context.params().getHeight();
 
-    if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent) {
+    if (width == 0 || height == 0 || width > kMaximumExtent || height > kMaximumExtent ||
+        context.params().getFormat() != ::PixelFormat::XRGB8888) {
       context.fail(desktop::SystemCallError::kInvalid);
       co_return;
     }
@@ -587,9 +605,11 @@ public:
         continue;
       }
 
-      // Keep the displayed buffer and all buffers involved in pending presentation alive.
+      // Keep the displayed buffer and all buffers involved in pending presentation alive,
+      // including one a commit will show once its fence is ready.
       bool protectedBuffer = wanted == showing_;
       for (const auto &pending : committing_) {
+        protectedBuffer |= pending.held && pending.buffer == wanted;
         for (auto identifier : pending.released) {
           protectedBuffer |= identifier == wanted;
         }
@@ -626,15 +646,95 @@ public:
       co_return;
     }
 
-    Pending pending{std::move(context), {}, 0};
+    Pending pending{std::move(context), wanted};
+
+    // A fence already ready, as one whose producer finished before committing, is no fence.
+    if (pending.context.paramHandles.ready.valid()) {
+      desktop::base::Event ready(pending.context.paramHandles.ready.take());
+      if (!(ready.signals() & window::kFrameReady)) {
+        pending.held = true;
+        fence_ = std::make_shared<Fence>(std::move(ready), this);
+        executor_.spawn(awaitReady(executor_, fence_));
+      }
+    }
+
+    committing_.push_back(std::move(pending));
+    if (!committing_.back().held) {
+      show(committing_.back());
+    }
+    co_return;
+  }
+
+private:
+  struct Pending {
+    CommitContext context;
+    uint32_t buffer = 0;
+    std::vector<uint32_t> released;
+    // The pass that carried it, or zero before one has.
+    uint64_t carried = 0;
+    // Waiting for its ready fence, and not yet shown.
+    bool held = false;
+  };
+
+  // A commit's ready fence while it is awaited. Shared with the coroutine awaiting it, which can
+  // resume after the window is gone; the window clears `owner` and closes `ready` as it goes.
+  struct Fence {
+    Fence(desktop::base::Event event, WindowService *window)
+        : ready(std::move(event)), owner(window) {}
+
+    desktop::base::Event ready;
+    WindowService *owner;
+  };
+
+  // Not a handler: a handler suspended here would hold a context whose server the client can close.
+  // The frame holds nothing of the window's but `fence`.
+  static desktop::base::Task awaitReady(desktop::base::Executor &executor,
+                                        std::shared_ptr<Fence> fence) {
+    desktop::base::Awaitable wait(executor, fence->ready.handle(),
+                                  window::kFrameReady | kSignalPeerClosed);
+    auto status = co_await wait;
+
+    // Checked before the peer closing, which a producer that set the signal and then exited also
+    // reports.
+    auto ready = status == desktop::SystemCallError::kSuccess &&
+                 (wait.observed() & window::kFrameReady) != 0;
+    if (fence->owner) {
+      fence->owner->settle(ready);
+    }
+  }
+
+  // Ends the wait for the held commit's fence: shows it, or fails it when the producer went away
+  // without saying its buffer was drawn.
+  void settle(bool ready) {
+    fence_.reset();
+
+    auto held =
+        std::ranges::find_if(committing_, [](const Pending &pending) { return pending.held; });
+    if (held == committing_.end()) {
+      return;
+    }
+
+    if (!ready) {
+      held->context.fail(desktop::SystemCallError::kPeerClosed);
+      committing_.erase(held);
+      return;
+    }
+
+    held->held = false;
+    show(*held);
+  }
+
+  // Puts a commit's buffer in the scene and asks for a pass to draw it.
+  void show(Pending &pending) {
+    const auto *buffer = find(pending.buffer);
 
     // The replaced buffer becomes writable only after this commit completes.
-    if (showing_ != 0 && showing_ != wanted && find(showing_) != nullptr) {
+    if (showing_ != 0 && showing_ != pending.buffer && find(showing_) != nullptr) {
       pending.released.push_back(showing_);
     }
 
     auto first = showing_ == 0;
-    showing_ = wanted;
+    showing_ = pending.buffer;
 
     showingScale_ = pending.context.params().getScale();
     scene_.show(identifier_, {buffers_.drawn(buffer->memory), showingScale_, buffer->memory.keep});
@@ -650,21 +750,8 @@ public:
       }
     }
 
-    committing_.push_back(std::move(pending));
-
-    // Not awaited. A handler suspended here would hold a context whose server the client can close,
-    // and this coroutine has nothing to report that the reply does not already carry.
     wake_();
-    co_return;
   }
-
-private:
-  struct Pending {
-    CommitContext context;
-    std::vector<uint32_t> released;
-    // The pass that carried it, or zero before one has.
-    uint64_t carried = 0;
-  };
 
   const Storage *find(uint32_t identifier) const {
     for (const auto &buffer : storage_) {
@@ -719,6 +806,7 @@ private:
     context.reply();
   }
 
+  desktop::base::Executor &executor_;
   Scene &scene_;
   Buffers &buffers_;
   std::function<void()> wake_;
@@ -751,6 +839,8 @@ private:
 
   std::vector<ConfigureContext> configuring_;
   std::vector<Pending> committing_;
+  // The held commit's fence, while one is awaited.
+  std::shared_ptr<Fence> fence_;
 
   std::deque<desktop::compositor::Event> input_;
   std::vector<InputContext> reading_;

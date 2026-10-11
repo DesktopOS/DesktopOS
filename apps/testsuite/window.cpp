@@ -4,6 +4,7 @@
 #include "../shell/model.h"
 #include "../ui-demo/application.h"
 #include <base/channel.h>
+#include <base/event.h>
 #include <base/executor.h>
 #include <base/log.h>
 #include <base/process.h>
@@ -19,6 +20,7 @@
 #include <string_view>
 #include <sys/stat.h>
 #include <unistd.h>
+#include <window/fence.h>
 #include <window/window.h>
 
 namespace desktop {
@@ -52,7 +54,8 @@ struct Harness {
   unsigned redecorations = 0;
   unsigned commits = 0;
   Signal submitted{executor, false, {}};
-  compositor::WindowService service{scene,
+  compositor::WindowService service{executor,
+                                    scene,
                                     buffers,
                                     [this] {
                                       ++commits;
@@ -175,6 +178,63 @@ base::Task rawTests(Harness &test) {
   auto retired = test.raw.releaseRequest();
   retired.setBuffer(original);
   test.check((co_await retired.send()).ok(), "replaced buffer can be disposed");
+
+  auto thirdRequest = test.raw.acquireRequest();
+  thirdRequest.setWidth(40);
+  thirdRequest.setHeight(30);
+  auto third = co_await thirdRequest.send();
+  test.check(third.ok(), "third raw allocation");
+  if (!third.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::Pageset thirdPages{third.handles.pages.release()};
+  auto drawn = third.results().getBuffer();
+  auto fenced = [&](uint32_t buffer, base::Event ready) {
+    auto request = test.raw.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(1);
+    request.handles.ready = std::move(ready);
+    return request.send();
+  };
+  auto dispose = [&](uint32_t buffer) {
+    auto request = test.raw.releaseRequest();
+    request.setBuffer(buffer);
+    return request.send();
+  };
+
+  // A commit with a ready fence is held, scene untouched, until its producer signals.
+  auto commits = test.commits;
+  auto ready = base::EventRef::create();
+  auto held = fenced(drawn, std::move(ready.second));
+  auto heldRelease = co_await dispose(drawn);
+  test.check(!heldRelease.ok() && heldRelease.status() == SystemCallError::kNotReady,
+             "a buffer waiting for its fence stays allocated");
+  test.check(test.commits == commits && !held.await_ready(),
+             "a commit waits for its fence before it is shown");
+  auto heldOverlap = co_await show(1);
+  test.check(!heldOverlap.ok() && heldOverlap.status() == SystemCallError::kNotReady,
+             "a commit waiting for its fence is outstanding");
+  ready.first.signalPeer(0, window::kFrameReady);
+  co_await test.submitted;
+  test.present();
+  auto shown = co_await held;
+  test.check(shown.ok() && shown.results().getReleased().size() == 1 &&
+                 shown.results().getReleased()[0] == id,
+             "a ready fence shows its commit");
+
+  // A producer that goes away without signalling fails the commit and changes nothing.
+  auto abandoned = base::EventRef::create();
+  auto dropped = fenced(id, std::move(abandoned.second));
+  abandoned.first.reset();
+  auto failed = co_await dropped;
+  test.check(!failed.ok() && failed.status() == SystemCallError::kPeerClosed,
+             "an abandoned fence fails its commit");
+  auto stillShown = co_await dispose(drawn);
+  test.check(!stillShown.ok() && stillShown.status() == SystemCallError::kNotReady,
+             "an abandoned fence leaves the shown buffer");
+  test.check((co_await dispose(id)).ok(), "an abandoned commit's buffer can be disposed");
   test.executor.stop();
 }
 

@@ -18,7 +18,7 @@ suite also creates windows.
 
 Scene, layout, floating, workspace, frame and seat logic can be tested on the host without a display
 service. Pixel data remains in shared memory; RPC carries configuration, buffer
-identifiers and damage rectangles.
+identifiers, damage rectangles and ready fences.
 
 The compositor composes on the GPU where the display's GPU allows it, and on the CPU
 everywhere else; see [Backends](#backends). Clients draw on the CPU either way, and the
@@ -85,9 +85,9 @@ The Vulkan context and the buffers it made stay for their clients.
 
 The GPU path does not offer these, which would each be separate work:
 
-- **GPU-drawn clients.** Clients draw on the CPU into their shared images. A client drawing
-  with Graphite into its window buffer would need Vulkan import of shared memory in RADV,
-  and fences between processes.
+- **GPU-drawn clients.** Clients draw on the CPU into their shared images. The protocol
+  already carries the fence such a client would commit with; the rest is a proposal in
+  [Buffers for GPU-drawn clients](#buffers-for-gpu-drawn-clients).
 - **Direct scanout** of a full-screen client's buffer, **the display engine's hardware
   cursor**, and **a render thread** that would take drawing off the executor.
 
@@ -284,8 +284,9 @@ windows.
 the current one; otherwise it waits for a change. A resize or layout change updates
 the content dimensions and generation.
 
-`acquire(width, height)` allocates a buffer in the compositor and returns its ID,
-pageset and stride. The pages cover at least `stride * height` bytes, which is what
+`acquire(width, height, format)` allocates a buffer in the compositor and returns its ID,
+pageset and stride. The only `PixelFormat` is opaque `xrgb8888`, the default, and any
+other value is `kInvalid`. The pages cover at least `stride * height` bytes, which is what
 a client maps; a GPU allocation may extend past that. Clients must use the returned
 stride rather than assume tightly packed rows.
 
@@ -297,6 +298,37 @@ changing the scene. One commit may be outstanding per window; another returns
 or referenced by an outstanding commit, and `kNotFound` for an unknown ID.
 Recommitting the current buffer remains allowed by the raw protocol and releases
 nothing; the safe client API does not offer a writable lease on that buffer.
+
+### Ready fences
+
+A commit may carry `ready`, an event end whose peer is held by whatever is still drawing
+the buffer. The compositor makes the checks above at the call, then holds the commit
+until `window::kFrameReady` ([fence.h](../user-include/window/fence.h)) is set on that end,
+and only then puts the buffer in the scene, damages it and wakes a pass. Until then the
+previous buffer stays on screen, the commit is the window's outstanding one, so another
+returns `kNotReady`, and the committed buffer cannot be released. A configuration change
+meanwhile does not refuse it, as one after an ordinary commit does not. A fence already
+set when the commit arrives is treated as no fence.
+
+If the peer closes without setting the signal, the commit fails with `kPeerClosed` and
+changes nothing. A producer that never signals and never closes holds only its own
+window's commit; the compositor has no deadline for it. Closing the window abandons the
+wait.
+
+There is no release fence. The reply names released buffers only once nothing in the
+compositor reads them: on the CPU path after the flush, and on the GPU path after the
+present that replaced them reached the screen. Any producer, including a GPU, may
+write a released buffer as soon as the reply arrives.
+
+An event pair is the fence because it already exists, a port waits on it like anything
+else on the compositor's executor, and its `kSignalPeerClosed` tells a waiter that the
+producer is gone, which a value on a timeline would not. A commit's fence costs one
+`eventCreate` and one handle in the message. Waiting on a GPU timeline directly would
+have tied the compositor to libgpu's progress page and to futex waits outside its port.
+
+The window library passes no fence: its frames are drawn on the CPU before commit. The
+suite's raw-protocol test covers a held commit, its release once signaled and an
+abandoned fence.
 
 ### Client frames
 
@@ -362,6 +394,37 @@ an extra logical-to-pixel conversion in the receiver. On the CPU path the displa
 provides no vblank event: completion follows the device flush, not a guarantee that a
 physical panel has scanned out the frame. On the GPU path, completion follows the flip
 to the image that holds the frame.
+
+### Buffers for GPU-drawn clients
+
+*Proposal.* Ready fences are implemented; nothing else here is.
+
+The compositor goes on allocating every buffer. It knows what its sampler and, for
+direct scanout later, the display engine can read, which a client does not; and the
+protocol keeps one allocation path rather than an import path beside it.
+
+- **`acquire` gains a usage**: `cpu`, today's behavior, or `gpu`. A `gpu` buffer's reply
+  carries a channel to a GPU resource in place of the pageset, and a layout: format,
+  stride, and a modifier naming the tiling, linear at first. The client makes the channel
+  usable on its own `gpu/N` connection with `Gpu.adopt`, which recognizes the resource by
+  its far end (see [GPU devices](../drivers/gpu.md#gpu-devices)), and imports it into
+  Vulkan as a render target. `gpu` answers `kNoCall` where the compositor composes on the
+  CPU or its GPU cannot share resources, as under Venus; a client then draws offscreen and
+  copies into a `cpu` buffer.
+- **A GPU completion signals the fence.** The GPU driver needs a call that sets an event
+  end's peer signal when given completion tokens finish, in the path that raises the
+  progress page. Mesa's `export_sync_file` in [vdrm_desktop.c](../ports/mesa/vdrm_desktop.c)
+  would return that event as a descriptor, so a client exports its frame's semaphore and
+  commits the event as `ready`. `sync_file` import is not needed: a released buffer has no
+  outstanding reads, so there is nothing to wait for before writing it.
+- **Ages stay sound** only while the compositor never writes a client buffer. A `gpu`
+  buffer is sampled, never rendered to, by the compositor, as shared images are now.
+
+What this needs below the protocol, each its own work: importing another connection's
+blob into a RADV context's address space (the port's `dmabuf_to_handle` returns nothing
+today), a Graphite render target over imported memory, the fence call in the AMD driver,
+and choosing tiled layouts both sides accept. Rendering to linear images works on RADV
+but is slower than tiled; how much slower on the laptop is not measured.
 
 ## Layout and decorations
 

@@ -19,6 +19,17 @@ struct Damage {
   height @3 :UInt32;
 }
 
+# How a window buffer's pixels are laid out. The client names one in Window.acquire.
+#
+# One so far. A translucent window would add premultiplied 0xAARRGGBB; a buffer drawn on a GPU
+# would add whatever tiled layouts its renderer and the compositor's sampler share. See
+# services/windows.md, Buffers for GPU-drawn clients.
+enum PixelFormat {
+  # Opaque, four bytes a pixel in little-endian 0xXXRRGGBB, as the display takes them. The unused
+  # byte is ignored.
+  xrgb8888 @0;
+}
+
 # Keyboard and pointer events a window receives.
 enum InputKind {
   # A key went down, came up, or repeated. Sent to the focused window.
@@ -258,8 +269,7 @@ interface Window {
   configure @0 (since :UInt32)
       -> (width :UInt32, height :UInt32, scale :UInt32, generation :UInt32);
 
-  # Memory to draw into: `width` by `height` pixels in little-endian 0xXXRRGGBB, as the display
-  # takes them, mapped writable by its holder.
+  # Memory to draw into: `width` by `height` pixels in `format`, mapped writable by its holder.
   #
   # The compositor creates it rather than the client, so it can allocate memory it could later scan
   # out from directly, and so a client cannot hand it memory that would fault while it composes.
@@ -267,7 +277,10 @@ interface Window {
   # The stride is returned rather than derived from the width, as with Display.mode, since an
   # allocator may align rows. The pages cover at least `stride` times `height` bytes, which is all a
   # client maps; a GPU allocation may have more after that. `buffer` identifies it in later calls.
-  acquire @1 (width :UInt32, height :UInt32)
+  #
+  # kInvalid for a zero or oversized dimension or a format the compositor does not take, and
+  # kNoMemory past four buffers or when it cannot make one.
+  acquire @1 (width :UInt32, height :UInt32, format :PixelFormat = xrgb8888)
       -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), stride :UInt32);
 
   # Disposes of a buffer. Returns kNotReady while displayed or referenced by an
@@ -282,7 +295,16 @@ interface Window {
   #
   # Recommitting the current buffer is allowed and releases nothing. Clients using
   # this raw protocol must not modify displayed buffers if they require safe ownership.
-  commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage))
+  #
+  # `ready`, when given, is an event end whose peer the buffer's producer holds: the buffer is
+  # still being drawn, and the compositor shows it once the producer sets window::kFrameReady
+  # (window/fence.h) on this end. The checks above are made at the call; until the signal the
+  # previous buffer stays on screen, the commit is outstanding, and the committed buffer cannot be
+  # released. A peer that closes without setting it fails the commit with kPeerClosed and changes
+  # nothing. No release fence is returned: the reply already waits until the compositor has stopped
+  # reading the buffers it names. See services/windows.md, Ready fences.
+  commit @3 (buffer :UInt32, scale :UInt32, generation :UInt32, damage :List(Damage),
+             ready :UInt32 $Rpc.handle(event))
       -> (released :List(UInt32));
 
   # Events since the last call.
