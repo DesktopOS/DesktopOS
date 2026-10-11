@@ -19076,9 +19076,11 @@ static int useFutexes() {
 // Races wakes against timeouts: several threads park on one word with deadlines of a few
 // microseconds while another wakes the word as fast as it can, so a waker often takes a waiter
 // whose timeout has just expired. The waker signals after releasing the queue's lock, and by then
-// that waiter may have returned and its frame gone, so the kernel must not touch it again. A
-// failure here is mostly a panic or a hang; the checks are that every wait ends as a wake or a
-// timeout, and that a timeout never comes before its deadline.
+// that waiter may have returned and its frame gone, so the kernel must not touch it again. The same
+// race reaches the timer each thread waits with: a waiter woken while its timer is expiring arms
+// that timer for its next wait, which the old expiry must not signal. A failure here is mostly a
+// panic or a hang; the checks are that every wait ends as a wake or a timeout, and that a timeout
+// never comes before its deadline.
 static int useFutexWakeTimeoutRace() {
   constexpr int kWaiters = 4;
   constexpr int kRounds = 2000;
@@ -19106,13 +19108,16 @@ static int useFutexWakeTimeoutRace() {
             desktop::base::deadlineAfter(std::chrono::microseconds((round + i * 7) % 61));
         auto parked = desktop::base::futexWait(reinterpret_cast<int *>(&word), 0,
                                                desktop::base::systemDeadline(deadline));
+        auto ended = desktop::base::MonotonicClock::now();
         if (parked == desktop::SystemCallError::kSuccess) {
           ++woken;
-        } else if ((parked == desktop::SystemCallError::kTimedOut) &&
-                   (desktop::base::MonotonicClock::now() >= deadline)) {
+        } else if ((parked == desktop::SystemCallError::kTimedOut) && (ended >= deadline)) {
           ++timedOut;
         } else {
-          desktop::base::logError("A raced futex wait ended with %ld.", static_cast<long>(parked));
+          // Signed, since a wait that ended some other way may have ended after its deadline.
+          desktop::base::logError("A raced futex wait ended with %ld, %lld ns before its deadline.",
+                                  static_cast<long>(parked),
+                                  static_cast<long long>((deadline - ended).count()));
           ++failures;
         }
       }

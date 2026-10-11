@@ -48,9 +48,10 @@ public:
   // Disarms the timer and returns whether it was armed. Does not unsignal: a timer that fired has
   // fired, and a caller wanting it unsignalled sets it again.
   //
-  // Only queue membership matters, checked under the queue lock: processTimers removes a timer from
-  // the queues and then signals and closes it outside the lock, so one not found here is already on
-  // that path, which owns the queues' reference.
+  // An expiry processTimers has already taken off the queues but not yet signalled counts as armed,
+  // and is withdrawn: once this returns, the timer is not signalled for any earlier setting. Every
+  // wait cancels its thread's timer as it ends, and then sets the same timer for the next one, so
+  // an expiry that outlived its wait would otherwise end the next wait before its deadline.
   //
   // The caller must hold a reference, since this drops the queues'.
   bool cancel();
@@ -58,10 +59,25 @@ public:
 private:
   Timer();
 
+  // processTimers' two steps, split by releasing the queue lock, which is above the level
+  // signalling runs at. takeExpired removes the timer from the queues and returns the setting it
+  // expires; the queue lock must be held, and the queues' reference passes to the caller. expire
+  // then signals, unless the timer was set or cancelled in between.
+  uint64_t takeExpired();
+  void expire(uint64_t generation);
+
   uint64_t creationTime_;
   uint64_t maxExpiration_;
   uint64_t minExpiration_;
   Type type_;
+
+  // Counts settings and cancellations, so an expiry can tell whether it still belongs to the
+  // current setting. Changed under both the object lock and TimerQueueLock, so either is enough to
+  // read it.
+  uint64_t generation_ = 0;
+
+  // Taken off the queues by processTimers and not yet signalled. Under TimerQueueLock.
+  bool expiring_ = false;
 };
 
 struct CompareTimersMax {

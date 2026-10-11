@@ -34,7 +34,7 @@ void processTimers(void *context) {
 
   auto previous = TimerQueueLock.acquire();
   while (!TimerQueueMin.empty()) {
-    auto timer = TimerQueueMin.begin();
+    auto *timer = &*TimerQueueMin.begin();
 
     // Stop once the earliest minimum expiration is in the future, and request a deadline at the
     // earliest maximum instead.
@@ -49,23 +49,11 @@ void processTimers(void *context) {
       return;
     }
 
-    TimerQueueMin.erase(TimerQueueMin.begin());
-    auto range = TimerQueueMax.equal_range(*timer);
-    for (auto itr = range.first; itr != range.second; ++itr) {
-      if (&(*itr) == &(*timer)) {
-        TimerQueueMax.erase(itr);
-        break;
-      }
-    }
-
+    auto generation = timer->takeExpired();
     TimerQueueLock.release(previous);
 
-    // Reset the timer to its initial state.
-    timer->maxExpiration_ = 0;
-    timer->minExpiration_ = 0;
-
-    // Signal the timer, thereby awakening all waiters.
-    timer->signal();
+    // Signal the timer, thereby awakening all waiters, unless it was set again or cancelled since.
+    timer->expire(generation);
 
     // Release the reference taken when the timer was added to the queue.
     timer->close();

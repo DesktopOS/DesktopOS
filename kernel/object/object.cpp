@@ -268,11 +268,16 @@ uint32_t Object::signals() {
 }
 
 void Object::unsignal() {
+  Spinlock::Region lock(lock_);
+  unsignalLocked();
+}
+
+// Object lock must already be held when calling this function!
+void Object::unsignalLocked() {
   if (wait_ != Wait::kSignalled) {
     throw InvalidOperationException();
   }
 
-  Spinlock::Region lock(lock_);
   signals_ &= ~kSignalReady;
 }
 

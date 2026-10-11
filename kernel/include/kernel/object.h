@@ -195,6 +195,14 @@ protected:
   // Clears a signalled object's flag.
   void unsignal();
 
+  // signal() and unsignal() for a caller already inside its own critical section on this object, as
+  // Timer is so that whether to signal and the signal itself cannot be separated. The lock is not
+  // recursive, so calling signal() there would deadlock.
+  //
+  // The object lock must already be held.
+  void signalLocked(int count, int maxCount, Notifications &pending);
+  void unsignalLocked();
+
   // Clears the signals in `clear`, then sets those in `set`, and reports to every watcher that is
   // now owed a packet. Returns the signals afterwards. Not for the kSignalReady of a counting or
   // signalled object, which follows its count or flag.
@@ -224,12 +232,6 @@ protected:
   friend class Observer;
 
 private:
-  // signal() for a caller already inside its own critical section on this object. The lock is not
-  // recursive, so calling signal() there would deadlock.
-  //
-  // The object lock must already be held.
-  void signalLocked(int count, int maxCount, Notifications &pending);
-
   // Makes a counting object's kSignalReady match its count, after anything changed the count.
   //
   // The object lock must already be held.
