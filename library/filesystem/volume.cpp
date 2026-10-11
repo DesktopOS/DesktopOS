@@ -20,6 +20,7 @@
 #include <filesystem/entry.h>
 #include <filesystem/name.h>
 #include <filesystem/volume.h>
+#include <optional>
 #include <string.h>
 #include <utility>
 
@@ -81,8 +82,9 @@ struct Volume::State {
     // Format::fetch.
     bool compressed = false;
 
-    // The parent directory, needed to change the file: its length and first block are in the
-    // parent's entry, and the inode alone cannot find it.
+    // The parent directory and the name the file has there, needed to change it: for some formats
+    // its length and first block are in the parent's entry, and the inode alone cannot find it.
+    // Meaningless once the file is an orphan, which formats find by inode; see placeOf.
     Inode parent = 0;
     std::string name;
 
@@ -100,7 +102,9 @@ struct Volume::State {
     //
     // Every page the kernel holds as granted is in a run here, since writeback collects only these.
     // Dropping a run without collecting it therefore withdraws the kernel's grants as well; see
-    // resizeLocked. A removed file's runs are the exception, below in forget.
+    // resizeLocked. A released orphan's and a withdrawn volume's runs are the exception: nothing
+    // writes their pages back again, so the grants left in the kernel lead nowhere (releaseOrphan,
+    // detach).
     struct Granted {
       uint64_t offset = 0;
       uint64_t length = 0;
@@ -121,13 +125,25 @@ struct Volume::State {
     // grant must also wait, since it may change the format's allocation while writeback uses it.
     base::AsyncMutex writeLock;
 
-    // Whether the name this was opened as was removed. Marked rather than removed, since holders of
-    // its pages still have them; stale means it is not handed out again. See the note on Volume.
+    // Whether the name this was opened as was removed, or the volume withdrawn. Marked rather than
+    // removed, since holders of its pages still have them; stale means it is not handed out again
+    // and no directory hears of it.
     //
     // This matters because formats number files by location: a removed file's blocks are freed, and
     // the next file created may get the same blocks and number. Matching against this entry would
     // hand out the removed file.
     bool stale = false;
+
+    // Whether the name was removed while the format keeps the storage (Format::orphan), so the file
+    // goes on being read and written by whoever has it, as POSIX unlink requires. Released once
+    // nothing can reach it; see unreachable.
+    bool orphaned = false;
+
+    // An orphan's progress toward release: a task is waiting for the pages to go unused, a release
+    // is under way, or the storage is free and the pages closed.
+    bool watching = false;
+    bool releasing = false;
+    bool released = false;
   };
 
   std::vector<std::unique_ptr<File>> files;
@@ -189,6 +205,37 @@ struct Volume::State {
 
   ChannelHandle serveDirectory(Directory &directory);
   ChannelHandle serveFile(size_t index);
+
+  // Where the format finds a file: its directory and name, or its inode alone once it is an orphan.
+  static Place placeOf(const File &file);
+
+  // The cached file a directory's name refers to, if one is open. Not an orphan or a removed file,
+  // which no name reaches.
+  std::optional<size_t> findFile(Inode directory, const std::string &name) const;
+
+  // Removes a name from a directory. A regular file becomes an orphan the format keeps until
+  // nothing uses it, which for a file nothing has open is at once; anything else is removed
+  // outright. False if the format refused.
+  base::Async<bool> unlink(Directory &directory, const Entry &entry);
+
+  // Whether nothing can reach a file's pages any more: no File channel to it has a caller, since
+  // one could map them, and the kernel reports no handle or mapping holds them (kSignalUnused). A
+  // channel whose caller closed it counts as gone even before its server notices, since a program
+  // closes a file and then removes it, and the two channels are read independently.
+  bool unreachable(size_t index) const;
+
+  // Releases an orphan if nothing can reach it any more, and otherwise waits until nothing can.
+  // Called whenever that may have changed: when the file becomes an orphan, when one of its
+  // channels ends, and when the kernel reports its pages unused.
+  void reapOrphan(size_t index);
+  base::Task watchOrphan(size_t index);
+  base::Task releaseLater(size_t index);
+
+  // Frees an orphan's storage and closes its pages.
+  base::Async<bool> releaseOrphan(size_t index);
+
+  // A File channel's caller has gone.
+  void fileChannelEnded(size_t index);
 
   base::Task serve();
   base::Task fill(size_t index, uint64_t offset, uint64_t length);
@@ -253,9 +300,9 @@ struct Volume::State {
   // wakes sees the new state.
   void changed(Inode directory, const std::string &name, ::ChangeKind kind);
 
-  // Marks what is held for a removed name as stale: open files under it lose pending write grants
-  // and are not handed out again, and a removed directory's watchers are told it is gone.
-  void forget(Inode parent, const std::string &name, Inode removed);
+  // Marks a removed directory's cached copy stale, so it is not handed out again and its watchers
+  // are told it is gone. Files are not forgotten but orphaned; see unlink.
+  void forget(Inode removed);
 
   // The current time in seconds since the epoch, for a record being written. Zero if unknown, the
   // same as formats that record no times.
@@ -381,13 +428,12 @@ public:
         co_return;
       }
 
-      auto removed = existing->inode;
-      if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, displaced)) {
+      // Copied, since unlink suspends and a refresh can replace what this points into.
+      auto entry = *existing;
+      if (!co_await volume_.unlink(directory_, entry)) {
         context.fail(SystemCallError::kNotReady);
         co_return;
       }
-
-      volume_.forget(directory_.inode, displaced, removed);
     }
 
     Entry renamed;
@@ -447,7 +493,8 @@ public:
     auto stored = found->name;
 
     Entry updated;
-    if (!co_await volume_.format->setModified(*volume_.reader, directory_.inode, name,
+    if (!co_await volume_.format->setModified(*volume_.reader,
+                                              Place{directory_.inode, stored, found->inode},
                                               context.params().getModified(), updated)) {
       context.fail(SystemCallError::kBadFormat);
       co_return;
@@ -503,18 +550,15 @@ public:
       co_return;
     }
 
-    // Taken before removal: cached state is found by the format's number, and the entry holding it
-    // is about to go. Open files and watchers know it by its stored spelling.
-    auto removed = entry->inode;
-    auto stored = entry->name;
+    // Copied before removal, since the entry it points into is about to go. Open files and watchers
+    // know it by its stored spelling.
+    auto removed = *entry;
+    auto stored = removed.name;
 
-    // Removal frees storage immediately; open mappings do not keep POSIX unlink semantics.
-    if (!co_await volume_.format->remove(*volume_.reader, directory_.inode, name)) {
+    if (!co_await volume_.unlink(directory_, removed)) {
       context.fail(SystemCallError::kNotReady);
       co_return;
     }
-
-    volume_.forget(directory_.inode, stored, removed);
 
     auto refreshed = co_await volume_.refresh(directory_);
     directory_.changes.record(stored, ::ChangeKind::REMOVED);
@@ -670,6 +714,11 @@ private:
 class FileService : public rpc::File::Service {
 public:
   FileService(Volume::State &volume, size_t index) : volume_(volume), index_(index) {}
+
+  // The caller's channel closed, so it can no longer map the file.
+  void end() { volume_.fileChannelEnded(index_); }
+
+  size_t index() const { return index_; }
 
   base::rpc::Handled info(InfoContext context) override {
     if (!available(context)) {
@@ -860,6 +909,12 @@ void Volume::State::record(File &file, const Entry &updated) {
   file.size = updated.size;
   file.modified = updated.modified;
 
+  // No directory names an orphan, and the one it was named in may by now hold another file under
+  // the same name.
+  if (file.orphaned) {
+    return;
+  }
+
   for (auto &directory : directories) {
     if (directory->inode != file.parent) {
       continue;
@@ -887,27 +942,163 @@ void Volume::State::changed(Inode directory, const std::string &name, ::ChangeKi
   }
 }
 
-void Volume::State::forget(Inode parent, const std::string &name, Inode removed) {
-  // The file's blocks are free again, so pending writes would overwrite whatever gets them next,
-  // and its number may be reused. The kernel's grants are left: a store through a mapping still
-  // open may dirty a granted page without asking, and like the rest of a removed file's data it
-  // goes nowhere.
-  for (auto &file : files) {
-    if (((file->parent == parent) && (file->name == name)) || (file->parent == removed)) {
-      file->granted.clear();
-      file->pending.bytes.clear();
-      file->stale = true;
-    }
-  }
-
-  // For a directory, everything in it too: its entries went with it, and their numbers are free
-  // again.
+void Volume::State::forget(Inode removed) {
+  // A directory must be empty to be removed, so no file is cached under it but orphans, which no
+  // longer depend on it.
   for (auto &held : directories) {
     if (held->inode == removed) {
       held->stale = true;
       held->changes.wake();
     }
   }
+}
+
+Place Volume::State::placeOf(const File &file) {
+  if (file.orphaned) {
+    return Place{0, std::string(), file.inode};
+  }
+
+  return Place{file.parent, file.name, file.inode};
+}
+
+std::optional<size_t> Volume::State::findFile(Inode directory, const std::string &name) const {
+  for (size_t index = 0; index < files.size(); ++index) {
+    const auto &file = *files[index];
+    if (!file.stale && (file.parent == directory) && (file.name == name)) {
+      return index;
+    }
+  }
+
+  return std::nullopt;
+}
+
+base::Async<bool> Volume::State::unlink(Directory &directory, const Entry &entry) {
+  if (entry.kind != Kind::kFile) {
+    if (!co_await format->remove(*reader, directory.inode, entry.name)) {
+      co_return false;
+    }
+
+    forget(entry.inode);
+    co_return true;
+  }
+
+  // A cached copy's grants and length changes wait while the name goes, since each names the file
+  // by its record, which is about to stop existing. Its writeback goes on by inode meanwhile.
+  std::optional<base::AsyncMutex::Guard> held;
+  if (auto cached = findFile(directory.inode, entry.name)) {
+    held.emplace(co_await files[*cached]->writeLock.lock());
+  }
+
+  Inode orphan = 0;
+  if (!co_await format->orphan(*reader, directory.inode, entry.name, orphan)) {
+    co_return false;
+  }
+
+  // Looked for again: a caller may have opened the name while the format worked, and then has the
+  // file as surely as one that opened it before.
+  auto cached = findFile(directory.inode, entry.name);
+  if (!cached) {
+    if (!co_await format->release(*reader, orphan)) {
+      desktop::base::logError("Freeing the removed file %s failed.", entry.name.c_str());
+    }
+    co_return true;
+  }
+
+  auto &file = *files[*cached];
+  file.inode = orphan;
+  file.orphaned = true;
+  file.stale = true;
+  held.reset();
+
+  // Freed before answering when nothing has the file, as a file closed and then removed usually is,
+  // so the caller finds the space back as it would for a file never opened.
+  if (unreachable(*cached)) {
+    file.releasing = true;
+    (void)co_await releaseOrphan(*cached);
+  } else {
+    reapOrphan(*cached);
+  }
+
+  co_return true;
+}
+
+void Volume::State::fileChannelEnded(size_t index) { reapOrphan(index); }
+
+bool Volume::State::unreachable(size_t index) const {
+  for (const auto &served : fileChannels) {
+    if ((served.service->index() != index) || served.server->finished()) {
+      continue;
+    }
+
+    uint32_t signals = 0;
+    if ((base::objectSignals(served.server->transport().channel(), &signals) !=
+         SystemCallError::kSuccess) ||
+        !(signals & kSignalPeerClosed)) {
+      return false;
+    }
+  }
+
+  uint32_t signals = 0;
+  return (base::objectSignals(files[index]->pages.handle(), &signals) ==
+          SystemCallError::kSuccess) &&
+         (signals & kSignalUnused);
+}
+
+void Volume::State::reapOrphan(size_t index) {
+  auto &file = *files[index];
+  if (!file.orphaned || file.watching || file.releasing || file.released) {
+    return;
+  }
+
+  if (unreachable(index)) {
+    file.releasing = true;
+    executor.spawn(releaseLater(index));
+    return;
+  }
+
+  // A channel's end calls this again. Otherwise a mapping or a handle to the pages remains, and the
+  // binding fires at once if the last went since the signals were read.
+  for (const auto &served : fileChannels) {
+    if ((served.service->index() == index) && !served.server->finished()) {
+      return;
+    }
+  }
+
+  file.watching = true;
+  executor.spawn(watchOrphan(index));
+}
+
+base::Task Volume::State::watchOrphan(size_t index) {
+  (void)co_await base::Awaitable(executor, files[index]->pages.handle(), kSignalUnused);
+  files[index]->watching = false;
+  reapOrphan(index);
+}
+
+base::Task Volume::State::releaseLater(size_t index) { (void)co_await releaseOrphan(index); }
+
+base::Async<bool> Volume::State::releaseOrphan(size_t index) {
+  auto &file = *files[index];
+
+  // After any writeback or length change under way, which may be using the storage.
+  auto held = co_await file.writeLock.lock();
+
+  // Nothing can read the pages again, so what they hold is dropped rather than written: dirty pages
+  // go with the pageset, and a failed write's copy with this.
+  file.granted.clear();
+  file.pending.bytes.clear();
+
+  // A withdrawn volume's storage is not this session's to free; its device has gone.
+  auto freed = !active || co_await format->release(*reader, file.inode);
+  if (!freed) {
+    desktop::base::logError("Freeing a removed file's storage failed.");
+  }
+
+  // The last handle, so the pageset and its cached pages go with it.
+  (void)base::pagerDetachPageset(pager.handle(), file.pages.handle());
+  file.pages = base::Pageset();
+  file.released = true;
+  file.releasing = false;
+  co_return freed;
 }
 
 uint64_t Volume::State::now() const {
@@ -928,9 +1119,9 @@ base::Async<bool> Volume::State::refresh(Directory &directory) {
   directory.entries = std::move(entries);
 
   // Files learn their attributes from their parent's entry, so files in this directory may have new
-  // lengths and first blocks.
+  // lengths and first blocks. Not a file whose name was removed, which a new file may have taken.
   for (auto &file : files) {
-    if (file->parent != directory.inode) {
+    if (file->stale || (file->parent != directory.inode)) {
       continue;
     }
 
@@ -1002,6 +1193,7 @@ ChannelHandle Volume::State::serveFile(size_t index) {
   auto pair = base::Channel::create();
 
   auto server = std::make_unique<rpc::File::Server>(executor, std::move(pair.second), *service);
+  server->onEnded([](void *state) { static_cast<FileService *>(state)->end(); }, service.get());
   server->start();
 
   fileChannels.push_back({std::move(service), std::move(server)});
@@ -1050,11 +1242,11 @@ base::Task Volume::State::fill(size_t index, uint64_t offset, uint64_t length) {
   DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kFs, "fill");
   base::traceCounter(desktop::TraceCategory::kFs, "fillBytes", length);
 
-  if (!active) {
+  auto &file = *files[index];
+  if (!active || file.released) {
     co_return;
   }
 
-  auto &file = *files[index];
   auto blockSize = reader->blockSize();
 
   // A buffer from this volume, filled and then given to the kernel as the file's pages. From a
@@ -1167,6 +1359,10 @@ bool Volume::State::supplyPages(File &file, uint64_t offset, const Held &from, u
 base::Task Volume::State::permit(size_t index, uint64_t offset, uint64_t length) {
   auto &file = *files[index];
   auto held = co_await file.writeLock.lock();
+  if (file.released) {
+    co_return;
+  }
+
   auto allowed = false;
 
   // Only the part of the request inside the file. The kernel extends a request from the faulting
@@ -1221,7 +1417,7 @@ base::Async<bool> Volume::State::allocateUngranted(size_t index, uint64_t offset
     auto allocated = true;
     for (const auto &run : missing) {
       Entry updated;
-      if (!co_await format->allocate(*reader, file.parent, file.name, run.offset, run.length, now(),
+      if (!co_await format->allocate(*reader, placeOf(file), run.offset, run.length, now(),
                                      updated)) {
         allocated = false;
         break;
@@ -1293,7 +1489,7 @@ base::Async<SystemCallError> Volume::State::prepare(size_t index, uint64_t offse
                                                     uint64_t length) {
   auto &file = *files[index];
   auto held = co_await file.writeLock.lock();
-  if (!active) {
+  if (!active || file.released) {
     co_return SystemCallError::kCanceled;
   }
 
@@ -1446,7 +1642,7 @@ base::Async<bool> Volume::State::writeBackLocked(size_t index) {
   }
 
   auto &file = *files[index];
-  if (file.pending.bytes.empty() && file.granted.empty()) {
+  if (file.released || (file.pending.bytes.empty() && file.granted.empty())) {
     co_return true;
   }
 
@@ -1615,6 +1811,10 @@ base::Async<bool> Volume::State::resize(size_t index, uint64_t size) {
 
 base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   auto &file = *files[index];
+  if (file.released) {
+    co_return false;
+  }
+
   auto before = file.size;
 
   // Runs past the old or new end are no longer known to be allocated: a shorter file freed their
@@ -1648,7 +1848,7 @@ base::Async<bool> Volume::State::resizeLocked(size_t index, uint64_t size) {
   }
 
   Entry updated;
-  if (!co_await format->truncate(*reader, file.parent, file.name, size, now(), updated)) {
+  if (!co_await format->truncate(*reader, placeOf(file), size, now(), updated)) {
     co_return false;
   }
 

@@ -10343,6 +10343,20 @@ static bool holdsFatPattern(const std::string &path, size_t length, size_t zeroF
 
 static uint64_t freeBytes(const std::string &path);
 
+namespace desktop::removed_test {
+int keepsRemovedFiles(const std::string &root);
+}
+
+// Removing open files, on the build's data volume and on the boot disk's FAT volume when there is
+// one. See removed.cpp.
+static int keepsRemovedFiles() {
+  auto failures = desktop::removed_test::keepsRemovedFiles(testDataRoot);
+  if (auto boot = bootVolumeMount(); !boot.empty()) {
+    failures += desktop::removed_test::keepsRemovedFiles(boot);
+  }
+  return failures;
+}
+
 // Writing, shrinking and growing a file on the boot disk's FAT volume, the space each takes and
 // gives back, and a growth the volume cannot hold, which must change nothing. The writes are of
 // 40,000 bytes, a whole number of neither clusters nor pages, so each ends partway through both.
@@ -23209,6 +23223,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("writesFatFiles", writesFatFiles)) {
+    return result;
+  }
+
+  if (auto result = runTest("keepsRemovedFiles", keepsRemovedFiles)) {
     return result;
   }
 

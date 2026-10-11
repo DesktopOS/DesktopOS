@@ -148,9 +148,9 @@ interface Directory {
   create @4 (name :Text, directory :Bool) -> (file :UInt32 $Rpc.handle(channel));
 
   # Removes a name. Returns kNotFound if absent or kNotReady for a nonempty directory.
-  # Open cache entries become stale and lose pending write grants, but existing mappings
-  # are not revoked. A volume releases storage immediately, without POSIX unlink-while-open
-  # lifetime; /tmp keeps a file until nothing holds it open. See services/files.md.
+  # A file stays readable and writable for whoever still has it (a File channel, a handle
+  # to its pages, or a mapping) and its storage is freed once nothing does, as POSIX
+  # unlink requires. See services/files.md.
   remove @5 (name :Text) -> ();
 
   # Without `replace`, kExists if the destination exists. With it, an existing destination of the

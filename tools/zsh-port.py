@@ -525,9 +525,8 @@ desktop_execpline(Estate state, wordcode code, int how, int slflags)
         "#endif",
     )
     # Here-documents and here-strings are bytes a program reads once. Upstream writes them to a temporary file, opens
-    # and unlinks it, which needs a writable temporary directory and a removed file that stays readable;
-    # Directory.remove frees the blocks immediately. So the bytes go into their own in-memory descriptor instead; see
-    # openMemory in <base/files.h>.
+    # and unlinks it, which needs a writable temporary directory. So the bytes go into their own in-memory descriptor
+    # instead; see openMemory in <base/files.h>.
     marker = (
         "    if (!(fn->flags & REDIRF_FROM_HEREDOC))\n"
         "\tt[len++] = '\\n';\n"

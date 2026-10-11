@@ -54,16 +54,18 @@ public:
   base::Async<bool> fetch(Reader &reader, Inode file, uint64_t offset, uint64_t length,
                           uint8_t *into) override;
 
-  base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
-                             uint64_t offset, uint64_t length, uint64_t modified,
+  base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
+                             uint64_t modified, Entry &into) override;
+  base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size, uint64_t modified,
                              Entry &into) override;
-  base::Async<bool> truncate(Reader &reader, Inode directory, const std::string &name,
-                             uint64_t size, uint64_t modified, Entry &into) override;
-  base::Async<bool> setModified(Reader &reader, Inode directory, const std::string &name,
-                                uint64_t modified, Entry &into) override;
+  base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
+                                Entry &into) override;
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                            bool isDirectory, uint64_t modified, Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
+  base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
+                           Inode &into) override;
+  base::Async<bool> release(Reader &reader, Inode orphan) override;
   base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
                            const std::string &to, Entry &into) override;
   base::Async<bool> wrote(Reader &reader, Inode file, uint64_t offset, const uint8_t *bytes,
@@ -97,6 +99,12 @@ private:
     // commit then waits for: publishing the object first would leave it reachable from nothing on
     // a volume stopped before the next commit.
     bool named = true;
+
+    // A file whose record orphan() removed while the library still uses it. Kept loaded and
+    // changed (`dirty`) until release(), and published by every commit that takes it as a cleared
+    // slot with its data blocks free, so a volume stopped meanwhile has no trace of it but its
+    // tree's nodes, which no root reaches and a sweep takes back. See services/storage.md.
+    bool orphaned = false;
 
     // Tells this object from a later one given the same number, which a commit in progress must not
     // install its tree in. See install().
@@ -282,9 +290,13 @@ private:
   // the one it replaced. For a loaded object, and an index inside its block list.
   static const desktopfs::Pointer &contents(const Object &object, size_t index);
 
+  // The object a change is to: the one its record names, or for an orphan the one its inode
+  // names, which must still be an orphan. Null if there is none.
+  base::Async<Object *> objectOf(Reader &reader, const Place &place, Inode &number);
+
   // Clears an object nothing names any longer and frees its blocks, its tree and its number, the
-  // end of remove() and of a create that failed. `nodes` is the tree collected when its root was
-  // `collected`, which is collected again if a commit replaced it since.
+  // end of remove(), release() and of a create that failed. `nodes` is the tree collected when its
+  // root was `collected`, which is collected again if a commit replaced it since.
   base::Async<bool> forgetObject(Reader &reader, Inode number, Object &object, uint64_t collected,
                                  std::vector<uint64_t> nodes);
 
@@ -376,11 +388,12 @@ private:
   // the executor comes with the reader.
   std::optional<base::AsyncMutex> committing_;
 
-  // Held by create, remove and rename, each of which reads a directory's records and writes them
-  // back changed, with awaits between. Two at once in one directory would each write back what it
-  // read, and the first one's change would be lost: a created file's name, leaving its object
-  // reachable from nothing, or a removal undone with the object already freed. Made at probe, like
-  // committing_. It is held across a commit an allocation makes, which never takes it.
+  // Held by create, remove, orphan and rename, each of which reads a directory's records and writes
+  // them back changed, with awaits between. Two at once in one directory would each write back
+  // what it read, and the first one's change would be lost: a created file's name, leaving its
+  // object reachable from nothing, or a removal undone with the object already freed. Also by
+  // release, which gives an object's number back as remove does. Made at probe, like committing_.
+  // It is held across a commit an allocation makes, which never takes it.
   std::optional<base::AsyncMutex> naming_;
 
   // Every block take() returned since the last commit started, and those from the commit before.

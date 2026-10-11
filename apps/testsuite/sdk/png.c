@@ -16,24 +16,23 @@ static int fail(const char *message) {
   return 1;
 }
 
-/* Keep the file named until all descriptors close: DesktopOS does not provide
- * Unix unlink-while-open semantics. */
+/* A scratch file with no name: removed as soon as it is open, which leaves it
+ * readable and writable until it is closed. */
 static FILE *open_file(char path[64]) {
   strcpy(path, "/User/Home/libpng-XXXXXX");
   int fd = mkstemp(path);
   if (fd < 0)
     return NULL;
+  unlink(path);
   FILE *file = fdopen(fd, "w+b");
-  if (!file) {
+  if (!file)
     close(fd);
-    unlink(path);
-  }
   return file;
 }
 
 static void close_file(FILE *file, const char *path) {
+  (void)path;
   fclose(file);
-  unlink(path);
 }
 
 static int compression(void) {

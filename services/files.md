@@ -186,11 +186,13 @@ limit counts lengths, not touched pages, so a sparse file costs its whole length
 file is also limited to 1 GB, the largest pageset the kernel gives a page table
 (`Pageset::kMaxSize`).
 
-Removing a name does not free the file while anything holds it open, as POSIX
-`unlink` requires and `tmpfile` relies on. A writer's `File` channel keeps the file,
-and the limit counts it, until the descriptor closes. A reader closes its channel
-once it has mapped the file, so its mapping alone keeps the pages, which the limit no
-longer counts.
+Removing a name does not free the file while anything holds it open, as
+[on a volume](#removing-open-files) and as `tmpfile` relies on, but TmpFs needs no
+orphans or signals for it: a node is shared between the directory and each `File`
+channel, and the anonymous pageset lives as long as any handle or mapping does. A
+writer's `File` channel keeps the file, and the limit counts it, until the descriptor
+closes. A reader closes its channel once it has mapped the file, so its mapping
+alone keeps the pages, which the limit no longer counts.
 
 Shrinking a file zeroes the rest of its new last page and frees every page past it
 with `pagesetDiscard`. A mapping made while the file was longer can still store past
@@ -228,6 +230,42 @@ Names are matched with ASCII case folded, as on the volumes.
 As with `/tmp`, VFS publishes `/dev` at assembly and opens `filesystem.devfs` from the
 system volume the first time something reaches `/dev`, so DevFs is not in the boot
 archive.
+
+## Removing open files
+
+Removing a file's name does not take the file from whoever has it, as POSIX `unlink`
+requires: an open descriptor goes on reading, writing and growing it, a mapping goes
+on showing it, and its storage is freed only once nothing can reach it. The name is
+free at once, so a new file can take it, and `rename` over a file someone has open
+replaces the name while the holder keeps the old file, which is how programs save a
+file safely. This holds on every writable mount; `/tmp` does it its own way, below.
+
+On a volume, [library/filesystem](../library/filesystem/volume.cpp) removes every
+regular file by asking the format to make it an orphan (`Format::orphan`): the name
+goes, and the storage stays under an inode the format chooses. The cached copy, if
+the file is open, is marked an orphan and goes on being read and written through
+`Format::extent` and a `Place` with no name. Directories and symbolic links are
+removed outright. An orphan is released (`Format::release`) once nothing can reach
+its pages:
+
+- no `File` channel to it has a caller, since one could map it again; a channel its
+  caller has closed counts as gone before the service notices, because a program
+  closes a file and then removes it and the two channels are read independently;
+- and the kernel reports its pageset `kSignalUnused`: no handle but the volume's
+  own and no mapping holds it, including a handle on its way in a message (see
+  [Pageset holds](../kernel/object/signals.md#pageset-holds)).
+
+A file nothing has open is released before `Directory.remove` answers, so its space
+is back when `unlink` returns, as for a file never opened. Otherwise the volume
+waits on the signal and releases the file when it fires, dropping its dirty pages
+rather than writing them, since nothing can read them again. The C library closes
+the description it looks a name up with before asking for the removal, so the
+lookup is not itself a holder.
+
+Nothing on the volume records an orphan. A volume stopped before an orphan is
+released has no trace of the name; what becomes of its storage depends on the format
+(see [storage.md](storage.md#removed-open-files)). A withdrawn volume releases
+nothing, since its device has gone.
 
 ## Reverse mappings and lock order
 
@@ -457,11 +495,10 @@ USB removal withdraws mounts, cancels I/O and detaches their pager-backed mappin
 Existing operations fail with `kCanceled`; dirty state is discarded because the
 medium is gone. See [storage.md](storage.md) for essential-volume behavior.
 
-On a volume, open-file lifetime does not provide POSIX unlink-while-open semantics:
-removing a file releases its storage. Callers needing temporary open data can use
-[`/tmp`](#temporary-files), which does provide them.
 Runtime link creation, cross-directory rename, hard links, atime and file locking
-remain unsupported. Sparse holes are supported by desktopfs.
+remain unsupported. Removing a directory something has open is not deferred as a
+file's removal is: its cached copy goes stale, and a watch on it fails with
+`kNotFound`. Sparse holes are supported by desktopfs.
 
 Block I/O copies through driver DMA memory: the driver copies between it and a
 buffer it lent the volume's reader, a fill then moves that buffer's pages into the

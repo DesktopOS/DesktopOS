@@ -82,8 +82,7 @@ struct FileOperations {
   // A read-only descriptor over caller-supplied bytes, with no name.
   //
   // This is what a here-document needs. Otherwise a shell would have to write a temporary file,
-  // open it and unlink it, which needs writable storage and a removed file that stays readable,
-  // which Directory.remove does not provide.
+  // open it and unlink it, which needs writable storage.
   int (*openMemory)(const void *bytes, size_t length, int *descriptor);
 
   // Like open, resolved against a directory descriptor rather than the working directory, as

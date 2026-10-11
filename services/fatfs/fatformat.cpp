@@ -223,7 +223,7 @@ base::Async<bool> FatFormat::list(Reader &reader, Inode directory, std::vector<E
 base::Async<Extent> FatFormat::extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) {
   // FAT writes a cluster where it reads it.
   (void)use;
-  auto chain = co_await chainOf(reader, file);
+  auto chain = co_await chainOf(reader, clusterOf(file));
   if (!chain) {
     co_return Extent{};
   }
@@ -302,6 +302,63 @@ base::Async<FatFormat::Located> FatFormat::locate(Reader &reader, Inode director
   }
 
   co_return found;
+}
+
+uint32_t FatFormat::clusterOf(Inode file) const {
+  if (!(file & kOrphanInode)) {
+    return static_cast<uint32_t>(file);
+  }
+
+  auto at = orphans_.find(file);
+  return (at != orphans_.end()) ? at->second.cluster : 0;
+}
+
+base::Async<FatFormat::Target> FatFormat::target(Reader &reader, const Place &place) {
+  Target found;
+  if (place.orphan()) {
+    auto at = orphans_.find(place.inode);
+    if (at != orphans_.end()) {
+      found.entry.cluster = at->second.cluster;
+      found.entry.size = at->second.size;
+      found.entry.modified = at->second.modified;
+      found.orphan = &at->second;
+      found.found = true;
+    }
+    co_return found;
+  }
+
+  auto located = co_await locate(reader, place.directory, place.name);
+  found.entry = std::move(located.entry);
+  found.found = located.found;
+  co_return found;
+}
+
+base::Async<bool> FatFormat::store(Reader &reader, const Place &place, const Target &found,
+                                   uint32_t first, uint64_t size, uint64_t modified) {
+  if (found.orphan) {
+    found.orphan->cluster = first;
+    found.orphan->size = size;
+    found.orphan->modified = modified;
+    co_return true;
+  }
+
+  auto updated = [&](uint8_t *record, uint32_t) {
+    fat::updateRecord(record, first, size, modified);
+  };
+
+  auto records = co_await chainOf(reader, place.directory);
+  co_return records &&co_await editRecords(reader, records,
+                                           found.entry.first + found.entry.records - 1, 1, updated);
+}
+
+Entry FatFormat::entryOf(const Place &place, const Target &found, uint32_t first, uint64_t size,
+                         uint64_t modified) {
+  return Entry{.name = place.name,
+               .inode = found.orphan ? place.inode : first,
+               .size = size,
+               .kind = Kind::kFile,
+               .modified = modified,
+               .readOnly = found.entry.readOnly};
 }
 
 base::Async<bool> FatFormat::editRecords(Reader &reader, Chain chain, uint32_t first,
@@ -896,15 +953,14 @@ base::Async<bool> FatFormat::makeRoom(Reader &reader, Inode directory, unsigned 
   co_return true;
 }
 
-base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std::string &name,
-                                      uint64_t offset, uint64_t length, uint64_t modified,
-                                      Entry &into) {
+base::Async<bool> FatFormat::allocate(Reader &reader, const Place &file, uint64_t offset,
+                                      uint64_t length, uint64_t modified, Entry &into) {
   if (reader.readOnly()) {
     co_return false;
   }
 
   auto guard = co_await changing(reader).lock();
-  auto found = co_await locate(reader, directory, name);
+  auto found = co_await target(reader, file);
   if (!found.found || found.entry.directory || found.entry.readOnly) {
     co_return false;
   }
@@ -938,33 +994,22 @@ base::Async<bool> FatFormat::allocate(Reader &reader, Inode directory, const std
     co_return false;
   }
 
-  auto updated = [&](uint8_t *record, uint32_t) {
-    fat::updateRecord(record, first, size, modified);
-  };
-
-  auto records = co_await chainOf(reader, directory);
-  if (!co_await editRecords(reader, records, found.entry.first + found.entry.records - 1, 1,
-                            updated)) {
+  if (!co_await store(reader, file, found, first, size, modified)) {
     co_return false;
   }
 
-  into = Entry{.name = name,
-               .inode = first,
-               .size = size,
-               .kind = Kind::kFile,
-               .modified = modified,
-               .readOnly = found.entry.readOnly};
+  into = entryOf(file, found, first, size, modified);
   co_return true;
 }
 
-base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std::string &name,
-                                      uint64_t size, uint64_t modified, Entry &into) {
+base::Async<bool> FatFormat::truncate(Reader &reader, const Place &file, uint64_t size,
+                                      uint64_t modified, Entry &into) {
   if (reader.readOnly() || (size > 0xffffffff)) {
     co_return false;
   }
 
   auto guard = co_await changing(reader).lock();
-  auto found = co_await locate(reader, directory, name);
+  auto found = co_await target(reader, file);
   if (!found.found || found.entry.directory || found.entry.readOnly) {
     co_return false;
   }
@@ -1032,14 +1077,9 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
       }
     } else {
       // The record lets go of the chain before it is freed, as remove() does, so a crash between
-      // the two orphans the clusters rather than leaving a record that names free ones.
+      // the two loses the clusters rather than leaving a record that names free ones.
       first = fat::kFreeCluster;
-      auto released = [&](uint8_t *record, uint32_t) {
-        fat::updateRecord(record, first, size, modified);
-      };
-      auto parent = co_await chainOf(reader, directory);
-      if (!co_await editRecords(reader, parent, found.entry.first + found.entry.records - 1, 1,
-                                released)) {
+      if (!co_await store(reader, file, found, first, size, modified)) {
         co_return false;
       }
     }
@@ -1055,36 +1095,35 @@ base::Async<bool> FatFormat::truncate(Reader &reader, Inode directory, const std
     }
   }
 
-  auto updated = [&](uint8_t *record, uint32_t) {
-    fat::updateRecord(record, first, size, modified);
-  };
-
-  auto records = co_await chainOf(reader, directory);
-  if (!co_await editRecords(reader, records, found.entry.first + found.entry.records - 1, 1,
-                            updated)) {
+  if (!co_await store(reader, file, found, first, size, modified)) {
     co_return false;
   }
 
-  into = Entry{.name = name,
-               .inode = first,
-               .size = size,
-               .kind = Kind::kFile,
-               .modified = modified,
-               .readOnly = found.entry.readOnly};
+  into = entryOf(file, found, first, size, modified);
   co_return true;
 }
 
-base::Async<bool> FatFormat::setModified(Reader &reader, Inode directory, const std::string &name,
-                                         uint64_t modified, Entry &into) {
+base::Async<bool> FatFormat::setModified(Reader &reader, const Place &place, uint64_t modified,
+                                         Entry &into) {
   if (reader.readOnly()) {
     co_return false;
   }
 
   auto guard = co_await changing(reader).lock();
-  auto found = co_await locate(reader, directory, name);
+  auto found = co_await target(reader, place);
   if (!found.found || found.entry.readOnly) {
     co_return false;
   }
+
+  // An orphan's time is kept in memory, at full precision, since no record holds it.
+  if (found.orphan) {
+    found.orphan->modified = modified;
+    into = entryOf(place, found, found.entry.cluster, found.entry.size, modified);
+    co_return true;
+  }
+
+  auto directory = place.directory;
+  const auto &name = place.name;
 
   auto update = [&](uint8_t *record, uint32_t) {
     fat::updateRecord(record, found.entry.cluster, found.entry.size, modified);
@@ -1306,6 +1345,55 @@ base::Async<bool> FatFormat::remove(Reader &reader, Inode directory, const std::
     }
 
     forgetChain(found.entry.cluster);
+  }
+
+  co_return true;
+}
+
+base::Async<bool> FatFormat::orphan(Reader &reader, Inode directory, const std::string &name,
+                                    Inode &into) {
+  if (reader.readOnly()) {
+    co_return false;
+  }
+
+  auto guard = co_await changing(reader).lock();
+  auto found = co_await locate(reader, directory, name);
+  if (!found.found || found.entry.readOnly || found.entry.directory) {
+    co_return false;
+  }
+
+  auto erase = [](uint8_t *record, uint32_t) { fat::deleteRecords(record, fat::kRecordSize, 1); };
+
+  auto chain = co_await chainOf(reader, directory);
+  if (!chain ||
+      !co_await editRecords(reader, chain, found.entry.first, found.entry.records, erase)) {
+    co_return false;
+  }
+
+  into = kOrphanInode | ++orphansMade_;
+  orphans_[into] = Orphan{found.entry.cluster, found.entry.size, found.entry.modified};
+  co_return true;
+}
+
+base::Async<bool> FatFormat::release(Reader &reader, Inode orphan) {
+  if (reader.readOnly()) {
+    co_return false;
+  }
+
+  auto guard = co_await changing(reader).lock();
+  auto at = orphans_.find(orphan);
+  if (at == orphans_.end()) {
+    co_return false;
+  }
+
+  auto cluster = at->second.cluster;
+  orphans_.erase(at);
+  if (cluster) {
+    if (!co_await freeChain(reader, cluster)) {
+      co_return false;
+    }
+
+    forgetChain(cluster);
   }
 
   co_return true;

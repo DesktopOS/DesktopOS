@@ -122,8 +122,7 @@ struct FileDescription {
 // A descriptor over a fixed run of caller-supplied bytes, read once.
 //
 // This is what a here-document needs. Upstream zsh writes a temporary file, opens and unlinks it,
-// which needs a writable temporary directory and a removed file that stays readable;
-// Directory.remove frees the blocks, so that does not work here.
+// which needs a writable temporary directory; here it is given the bytes directly instead.
 struct MemoryDescription {
   std::vector<uint8_t> bytes;
 
@@ -2208,10 +2207,16 @@ int Files::remove(int directory, const char *path, bool isDirectory) {
 
   // The name's kind must match the request: rmdir() of a file and unlink() of a directory are both
   // errors, and the service removes a name regardless of kind.
-  FileDescription found;
+  //
+  // Looking maps a file, so the description is closed before the removal is asked for: a file
+  // still mapped here would be one this process holds, which the volume keeps until it is unmapped
+  // rather than freeing at once.
   auto found_directory = false;
-  if (auto error = locate(resolved.c_str(), found, found_directory)) {
-    return error;
+  {
+    FileDescription found;
+    if (auto error = locate(resolved.c_str(), found, found_directory)) {
+      return error;
+    }
   }
 
   if (found_directory != isDirectory) {

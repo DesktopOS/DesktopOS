@@ -27,6 +27,21 @@ namespace desktop::filesystem {
 // the same value.
 using Inode = uint64_t;
 
+// Which file or directory a change is to.
+//
+// The directory holding its record and the name the record has there, since that record is where
+// some formats keep what changes (FAT keeps a file's length and first block in it), and its inode,
+// for formats that keep those with the file. A file whose name was removed while something still
+// used it (an orphan; see Format::orphan) has no record: its name is empty and its directory zero,
+// and a format finds it by inode alone.
+struct Place {
+  Inode directory = 0;
+  std::string name;
+  Inode inode = 0;
+
+  bool orphan() const { return name.empty(); }
+};
+
 // What a directory entry is. An enum rather than flags, since the kinds are exclusive; matches
 // services/filesystem.capnp.
 enum class Kind : uint8_t { kFile, kDirectory, kSymlink };
@@ -305,37 +320,36 @@ public:
   // Everything below modifies the volume. A read-only format leaves the default implementations,
   // which refuse.
   //
-  // They take a parent directory and name rather than an inode because the parent's entry is what
-  // changes: a file's length, first block and modification time are recorded there, and an inode
-  // alone is not enough to find it. It also lets a file with no blocks acquire some, which for a
-  // format whose inode is its first block (FAT) changes the file's inode.
+  // A change to a file or directory takes its Place rather than its inode alone, since for some
+  // formats the parent's record is what changes: FAT records a file's length, first block and
+  // modification time there. It also lets a file with no blocks acquire some, which for a format
+  // whose inode is its first block (FAT) changes the file's inode. `into` receives the updated
+  // entry, with the inode the file is known by afterwards, and with no name for an orphan.
 
   // Ensures the volume has space for bytes [offset, offset + length) of a file, allocating it if
   // needed.
   //
   // Called before a write is allowed rather than at writeback, so running out of space is
   // discovered before the data is written. The range ends within the file's last page: the library
-  // grants nothing past the file's length. `into` receives the file's updated entry.
-  virtual base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
-                                     uint64_t offset, uint64_t length, uint64_t modified,
-                                     Entry &into) {
-    (void)reader, (void)directory, (void)name, (void)offset, (void)length, (void)modified,
-        (void)into;
+  // grants nothing past the file's length.
+  virtual base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset,
+                                     uint64_t length, uint64_t modified, Entry &into) {
+    (void)reader, (void)file, (void)offset, (void)length, (void)modified, (void)into;
     co_return false;
   }
 
-  // Sets a file's length, allocating or freeing space. `into` receives the updated entry.
-  virtual base::Async<bool> truncate(Reader &reader, Inode directory, const std::string &name,
-                                     uint64_t size, uint64_t modified, Entry &into) {
-    (void)reader, (void)directory, (void)name, (void)size, (void)modified, (void)into;
+  // Sets a file's length, allocating or freeing space.
+  virtual base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size,
+                                     uint64_t modified, Entry &into) {
+    (void)reader, (void)file, (void)size, (void)modified, (void)into;
     co_return false;
   }
 
-  // Changes only the modification time in an entry. Separate from truncate so directories and
-  // symbolic links can be timestamped without a file length.
-  virtual base::Async<bool> setModified(Reader &reader, Inode directory, const std::string &name,
-                                        uint64_t modified, Entry &into) {
-    (void)reader, (void)directory, (void)name, (void)modified, (void)into;
+  // Changes only the modification time. Separate from truncate so directories and symbolic links
+  // can be timestamped without a file length.
+  virtual base::Async<bool> setModified(Reader &reader, const Place &target, uint64_t modified,
+                                        Entry &into) {
+    (void)reader, (void)target, (void)modified, (void)into;
     co_return false;
   }
 
@@ -348,9 +362,29 @@ public:
   }
 
   // Removes a name and frees what it occupied. A non-empty directory is refused rather than
-  // emptied.
+  // emptied. The library removes regular files with orphan() and release() instead.
   virtual base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) {
     (void)reader, (void)directory, (void)name;
+    co_return false;
+  }
+
+  // Removes a regular file's name but keeps its storage, making it an orphan: a file no directory
+  // names, which is what POSIX unlink leaves while a program still has the file open. `into`
+  // receives the inode it is known by from now on. Until release(), it is read through extent()
+  // and fetch() as before, and changed through a Place with no name.
+  //
+  // Nothing on the volume records an orphan, so a volume stopped before release() keeps no trace
+  // of the file's name; what its storage becomes depends on the format (see services/storage.md).
+  virtual base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
+                                   Inode &into) {
+    (void)reader, (void)directory, (void)name, (void)into;
+    co_return false;
+  }
+
+  // Frees what an orphan occupies. Its inode means nothing afterwards, and may be given to another
+  // file.
+  virtual base::Async<bool> release(Reader &reader, Inode orphan) {
+    (void)reader, (void)orphan;
     co_return false;
   }
 

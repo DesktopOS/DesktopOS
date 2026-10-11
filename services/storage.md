@@ -229,6 +229,35 @@ It does not promise that the same number of bytes can be written: a new file's
 trees need space, deferred frees wait for commit, and snapshots can retain deleted
 contents.
 
+## Removed open files
+
+A file removed while something still has it is an orphan until nothing does; see
+[Removing open files](files.md#removing-open-files) for when the library releases
+one. Neither format records an orphan on the volume, so neither needs a pass at
+mount to find them, and they differ in what a volume stopped with one keeps.
+
+**Desktopfs.** An orphan is an object no directory record names. `orphan` loads its
+block list, removes the record, and marks the object with no await in between, so a
+commit takes either both or neither. The object then stays changed until released,
+and every commit that takes it publishes its slot cleared and clears its data blocks,
+and the blocks its unsettled replacements stand in for, in the map it writes, as for
+an object still being created; in memory they stay in use. A commit already writing
+when the file became an orphan publishes it under its old name, as the directory it
+writes still has the record. A volume stopped with an orphan therefore has no trace
+of the object or its data, but its pointer tree's nodes stay marked used and reached
+from nothing, which a sweep takes back. The sweep keeps an orphan's tree and data,
+since no committed root reaches them while the library still uses them. `release`
+frees the object as `remove` does. See `DesktopFormat::orphan` in
+[desktopformat.cpp](desktopfs/desktopformat.cpp).
+
+**FAT.** `orphan` deletes the records at once and keeps the cluster chain allocated,
+with the file's first cluster, length and time in memory. Its inode is a number with
+the top bit set, above every cluster, since a FAT inode is otherwise the first
+cluster, which an empty file lacks and which changes when it gains one. A volume
+stopped with an orphan leaves its clusters marked used and reached from nothing, as
+an interrupted growth does (see [FAT](#fat)), and `fsck.fat` reclaims them. `release`
+frees the chain. See `FatFormat::orphan` in [fatformat.cpp](fatfs/fatformat.cpp).
+
 ## Compression and sealing
 
 The host writer can compress files in chunks of sixteen blocks using LZ4. A chunk
@@ -302,6 +331,7 @@ order. In the order they are sent, a crash leaves:
 | Growing, after the link and before the record | A chain longer than the file's recorded length |
 | Shrinking, while freeing what is past the new end | Clusters marked used that no file reaches |
 | Before the hints are written | A stale free count and search start, which are advisory; this service counts from the table |
+| While a removed file is still open (an orphan) | Its clusters marked used that no file reaches |
 
 Removing a file, and truncating one to nothing, rewrites its record before freeing
 its chain, so in the order sent no record names free clusters.

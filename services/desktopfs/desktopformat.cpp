@@ -1158,25 +1158,37 @@ size_t indexOf(const std::vector<desktopfs::Record> &records, const std::string 
 }
 } // namespace
 
-base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const std::string &name,
-                                          uint64_t offset, uint64_t length, uint64_t modified,
-                                          Entry &into) {
+base::Async<DesktopFormat::Object *> DesktopFormat::objectOf(Reader &reader, const Place &place,
+                                                             Inode &number) {
+  if (place.orphan()) {
+    auto *object = co_await objectAt(reader, place.inode);
+    number = place.inode;
+    co_return (object && object->orphaned) ? object : nullptr;
+  }
+
   std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
-    co_return false;
+  if (!co_await records(reader, place.directory, held)) {
+    co_return nullptr;
   }
 
-  auto at = indexOf(held, name);
+  auto at = indexOf(held, place.name);
   if (at == held.size()) {
-    co_return false;
+    co_return nullptr;
   }
 
-  auto *object = co_await objectAt(reader, held[at].object);
+  number = held[at].object;
+  co_return co_await objectAt(reader, number);
+}
+
+base::Async<bool> DesktopFormat::allocate(Reader &reader, const Place &file, uint64_t offset,
+                                          uint64_t length, uint64_t modified, Entry &into) {
+  Inode number = 0;
+  auto *object = co_await objectOf(reader, file, number);
   if (!object || (object->header.type != desktopfs::kTypeFile)) {
     co_return false;
   }
 
-  if (!co_await load(reader, held[at].object, *object)) {
+  if (!co_await load(reader, number, *object)) {
     co_return false;
   }
 
@@ -1189,7 +1201,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
   }
 
   if (offset >= end) {
-    co_return co_await describe(reader, held[at].object, name, into);
+    co_return co_await describe(reader, number, file.name, into);
   }
 
   auto first = offset / desktopfs::kBlockSize;
@@ -1256,7 +1268,7 @@ base::Async<bool> DesktopFormat::allocate(Reader &reader, Inode directory, const
   object->header.modified = modified;
   object->dirty = true;
   dirty_ = true;
-  co_return co_await describe(reader, held[at].object, name, into);
+  co_return co_await describe(reader, number, file.name, into);
 }
 
 base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offset,
@@ -1309,24 +1321,15 @@ base::Async<bool> DesktopFormat::wrote(Reader &reader, Inode file, uint64_t offs
   co_return true;
 }
 
-base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const std::string &name,
-                                          uint64_t size, uint64_t modified, Entry &into) {
-  std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
-    co_return false;
-  }
-
-  auto at = indexOf(held, name);
-  if (at == held.size()) {
-    co_return false;
-  }
-
-  auto *object = co_await objectAt(reader, held[at].object);
+base::Async<bool> DesktopFormat::truncate(Reader &reader, const Place &file, uint64_t size,
+                                          uint64_t modified, Entry &into) {
+  Inode number = 0;
+  auto *object = co_await objectOf(reader, file, number);
   if (!object || (object->header.type == desktopfs::kTypeDirectory)) {
     co_return false;
   }
 
-  if (!co_await load(reader, held[at].object, *object)) {
+  if (!co_await load(reader, number, *object)) {
     co_return false;
   }
 
@@ -1398,23 +1401,13 @@ base::Async<bool> DesktopFormat::truncate(Reader &reader, Inode directory, const
   object->header.modified = modified;
   object->dirty = true;
   dirty_ = true;
-  co_return co_await describe(reader, held[at].object, name, into);
+  co_return co_await describe(reader, number, file.name, into);
 }
 
-base::Async<bool> DesktopFormat::setModified(Reader &reader, Inode directory,
-                                             const std::string &name, uint64_t modified,
+base::Async<bool> DesktopFormat::setModified(Reader &reader, const Place &target, uint64_t modified,
                                              Entry &into) {
-  std::vector<desktopfs::Record> held;
-  if (!co_await records(reader, directory, held)) {
-    co_return false;
-  }
-
-  auto at = indexOf(held, name);
-  if (at == held.size()) {
-    co_return false;
-  }
-
-  auto *object = co_await objectAt(reader, held[at].object);
+  Inode number = 0;
+  auto *object = co_await objectOf(reader, target, number);
   if (!object || object->header.readOnly()) {
     co_return false;
   }
@@ -1422,7 +1415,7 @@ base::Async<bool> DesktopFormat::setModified(Reader &reader, Inode directory,
   object->header.modified = modified;
   object->dirty = true;
   dirty_ = true;
-  co_return co_await describe(reader, held[at].object, name, into);
+  co_return co_await describe(reader, number, target.name, into);
 }
 
 base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const std::string &name,
@@ -1541,6 +1534,67 @@ base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const s
   }
 
   co_return co_await forgetObject(reader, number, *object, collected, std::move(nodes));
+}
+
+base::Async<bool> DesktopFormat::orphan(Reader &reader, Inode directory, const std::string &name,
+                                        Inode &into) {
+  // A directory's records are read, changed and written back with awaits between; see naming_.
+  auto naming = co_await naming_->lock();
+
+  std::vector<desktopfs::Record> held;
+  if (!co_await records(reader, directory, held)) {
+    co_return false;
+  }
+
+  auto at = indexOf(held, name);
+  if (at == held.size()) {
+    co_return false;
+  }
+
+  auto number = held[at].object;
+  auto *object = co_await objectAt(reader, number);
+  if (!object || (object->header.type != desktopfs::kTypeFile)) {
+    co_return false;
+  }
+
+  // Loaded now, since no tree will be published for it again: from here on its block list is the
+  // only description of its data, which commits clear in the map and the sweep keeps.
+  if (!co_await load(reader, number, *object)) {
+    co_return false;
+  }
+
+  held.erase(held.begin() + static_cast<long>(at));
+  if (!co_await setRecords(reader, directory, held, true)) {
+    co_return false;
+  }
+
+  // Set with the directory's change, which nothing awaits between, so a commit publishes either
+  // the record and the object or neither. One already writing publishes both as they were when it
+  // started, and the next one neither.
+  object->orphaned = true;
+  object->dirty = true;
+  dirty_ = true;
+  into = number;
+  co_return true;
+}
+
+base::Async<bool> DesktopFormat::release(Reader &reader, Inode orphan) {
+  // Gives the object's number back, as remove does; see naming_.
+  auto naming = co_await naming_->lock();
+
+  auto *object = co_await objectAt(reader, orphan);
+  if (!object || !object->orphaned) {
+    co_return false;
+  }
+
+  auto collected = object->header.root.block;
+  std::vector<uint64_t> nodes;
+  if (!co_await collectNodes(reader, object->header, nodes)) {
+    co_return false;
+  }
+
+  object->orphaned = false;
+  co_return co_await forgetObject(reader, orphan, *object, collected, std::move(nodes));
 }
 
 base::Async<bool> DesktopFormat::forgetObject(Reader &reader, Inode number, Object &object,
@@ -1998,6 +2052,10 @@ base::Async<bool> DesktopFormat::sweep(Reader &reader) {
 
   // Blocks an object holds that its committed tree does not. Normally all in taken_ too, unless
   // taken before the commit before last, which an unsettled replacement can be however long ago.
+  // An orphan's data blocks are among them, since it stays changed; its tree is kept as well, since
+  // no committed root reaches it and release() frees it. Its header is copied, since walking the
+  // tree awaits and objects_ can change meanwhile.
+  std::vector<desktopfs::ObjectHeader> orphans;
   for (const auto &[number, object] : objects_) {
     if (object->dirty || !object->unsettled.empty()) {
       for (const auto &pointer : object->blocks) {
@@ -2007,6 +2065,21 @@ base::Async<bool> DesktopFormat::sweep(Reader &reader) {
 
     for (const auto &[index, replaced] : object->unsettled) {
       keep(replaced.block);
+    }
+
+    if (object->orphaned) {
+      orphans.push_back(object->header);
+    }
+  }
+
+  for (const auto &header : orphans) {
+    std::vector<uint64_t> nodes;
+    if (!co_await collectNodes(reader, header, nodes)) {
+      co_return false;
+    }
+
+    for (auto block : nodes) {
+      keep(block);
     }
   }
 
@@ -2117,8 +2190,9 @@ base::Async<bool> DesktopFormat::commitLocked(Reader &reader) {
     }
 
     // An object being created waits for the commit that publishes its name, and stays changed for
-    // it. Until then its slot is published cleared, and its blocks free.
-    if (!object->named) {
+    // it. Until then its slot is published cleared, and its blocks free. So is an orphan, which no
+    // name will reach again, until release() clears the object itself.
+    if (!object->named || object->orphaned) {
       transaction.unnamed.push_back({number, object->identity});
       continue;
     }
@@ -2377,9 +2451,12 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
   }
 
   // And the blocks of objects this commit publishes as cleared, because no name reached them when
-  // it started, whether or not one has since.
+  // it started, whether or not one has since, and those of objects being created since. Not an
+  // object orphaned since: this commit publishes it with the name it had when it started, and its
+  // blocks with it. An orphan's blocks include those its unsettled blocks replaced, which no
+  // published tree names either.
   for (const auto &[number, object] : objects_) {
-    auto waiting = !object->named;
+    auto waiting = !object->named && !object->orphaned;
     for (const auto &unnamed : transaction.unnamed) {
       waiting |= (unnamed.number == number) && (unnamed.identity == object->identity);
     }
@@ -2387,6 +2464,10 @@ base::Async<bool> DesktopFormat::publish(Reader &reader, Transaction &transactio
     if (waiting) {
       for (const auto &pointer : object->blocks) {
         clear(pointer.block);
+      }
+
+      for (const auto &[index, replaced] : object->unsettled) {
+        clear(replaced.block);
       }
     }
   }

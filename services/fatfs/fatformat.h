@@ -45,16 +45,18 @@ public:
   base::Async<bool> space(Reader &reader, Space &into) override;
   base::Async<Extent> extent(Reader &reader, Inode file, uint64_t offset, ExtentUse use) override;
 
-  base::Async<bool> allocate(Reader &reader, Inode directory, const std::string &name,
-                             uint64_t offset, uint64_t length, uint64_t modified,
+  base::Async<bool> allocate(Reader &reader, const Place &file, uint64_t offset, uint64_t length,
+                             uint64_t modified, Entry &into) override;
+  base::Async<bool> truncate(Reader &reader, const Place &file, uint64_t size, uint64_t modified,
                              Entry &into) override;
-  base::Async<bool> truncate(Reader &reader, Inode directory, const std::string &name,
-                             uint64_t size, uint64_t modified, Entry &into) override;
-  base::Async<bool> setModified(Reader &reader, Inode directory, const std::string &name,
-                                uint64_t modified, Entry &into) override;
+  base::Async<bool> setModified(Reader &reader, const Place &place, uint64_t modified,
+                                Entry &into) override;
   base::Async<bool> create(Reader &reader, Inode directory, const std::string &name,
                            bool isDirectory, uint64_t modified, Entry &into) override;
   base::Async<bool> remove(Reader &reader, Inode directory, const std::string &name) override;
+  base::Async<bool> orphan(Reader &reader, Inode directory, const std::string &name,
+                           Inode &into) override;
+  base::Async<bool> release(Reader &reader, Inode orphan) override;
   base::Async<bool> rename(Reader &reader, Inode directory, const std::string &name,
                            const std::string &to, Entry &into) override;
 
@@ -89,6 +91,46 @@ private:
   // list(), repeated rather than cached, since a listing is a snapshot and the caller is about to
   // change it.
   base::Async<Located> locate(Reader &reader, Inode directory, const std::string &name);
+
+  // A file orphan() removed the records of. Its clusters stay allocated until release(), and its
+  // first cluster, length and time are kept here, since there is no record to keep them in.
+  //
+  // Nothing on the volume records one, so a volume stopped with one leaves its clusters marked used
+  // and reachable from nothing, which a checker such as fsck.fat reclaims.
+  struct Orphan {
+    uint32_t cluster = 0;
+    uint64_t size = 0;
+    uint64_t modified = 0;
+  };
+
+  // Orphans by inode. An orphan's inode is a number from orphansMade_ with kOrphanInode set rather
+  // than its first cluster, which a file with no clusters lacks and which changes when it gains
+  // one. The bit is above every cluster number.
+  std::map<Inode, Orphan> orphans_;
+  uint64_t orphansMade_ = 0;
+  static constexpr Inode kOrphanInode = Inode{1} << 63;
+
+  // The first cluster a file's inode stands for: itself, or an orphan's, or none for an orphan
+  // already released.
+  uint32_t clusterOf(Inode file) const;
+
+  // A file being changed, as allocate(), truncate() and setModified() find it: its record, or the
+  // orphan its inode names. `entry` holds what either says, and for a record where it is.
+  struct Target {
+    fat::Entry entry;
+    Orphan *orphan = nullptr;
+    bool found = false;
+  };
+
+  base::Async<Target> target(Reader &reader, const Place &place);
+
+  // Stores a file's first cluster, length and time where target() found them.
+  base::Async<bool> store(Reader &reader, const Place &place, const Target &found, uint32_t first,
+                          uint64_t size, uint64_t modified);
+
+  // What allocate() and truncate() report, with the inode the file is known by afterwards.
+  static Entry entryOf(const Place &place, const Target &found, uint32_t first, uint64_t size,
+                       uint64_t modified);
 
   // Reads, modifies and writes back the run of records at `first`, a block at a time, passing each
   // record to `edit`.
