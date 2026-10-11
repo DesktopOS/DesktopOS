@@ -18364,6 +18364,79 @@ static int overwritesFiles() {
 // page and every present page after it, so a store to the first page grants the second, and
 // collecting the first leaves the second's grant. Shrinking afterwards discards the page the new
 // end is in, so reading it back reads what reached the volume rather than the cached page.
+// Two threads creating files in one directory at once, then removing them at once. Each change
+// reads the directory's records and writes them back, so two interleaved would leave only the
+// second one's change: a missing name, or a removed one back again.
+static int namesFilesCreatedAtOnce() {
+  debugf("Creating and removing files in one directory from two threads:\n");
+
+  constexpr int kEach = 50;
+  const auto directory = onTestData("/created-at-once");
+  mkdir(directory.c_str(), 0755);
+  auto pathFor = [&](int thread, int index) {
+    return directory + "/" + std::to_string(thread) + "-" + std::to_string(index);
+  };
+
+  std::atomic<int> failures{0};
+  auto both = [&](auto &&each) {
+    std::thread other([&] { each(1); });
+    each(0);
+    other.join();
+  };
+
+  both([&](int thread) {
+    for (int index = 0; index < kEach; ++index) {
+      auto descriptor = open(pathFor(thread, index).c_str(), O_CREAT | O_EXCL | O_WRONLY, 0644);
+      if (descriptor < 0) {
+        ++failures;
+        continue;
+      }
+      close(descriptor);
+    }
+  });
+
+  auto listed = [&] {
+    int count = 0;
+    if (auto *opened = opendir(directory.c_str())) {
+      while (auto *entry = readdir(opened)) {
+        count += entry->d_name[0] != '.';
+      }
+      closedir(opened);
+    }
+    return count;
+  };
+
+  int missing = 0;
+  for (int thread = 0; thread < 2; ++thread) {
+    for (int index = 0; index < kEach; ++index) {
+      struct stat status{};
+      missing += stat(pathFor(thread, index).c_str(), &status) != 0;
+    }
+  }
+
+  auto created = listed();
+  if (missing || (created != 2 * kEach)) {
+    debugf("  %d of %d names are missing, and the directory lists %d.\n", missing, 2 * kEach,
+           created);
+    failures += missing + 1;
+  }
+
+  both([&](int thread) {
+    for (int index = 0; index < kEach; ++index) {
+      failures += unlink(pathFor(thread, index).c_str()) != 0;
+    }
+  });
+
+  auto left = listed();
+  if (left) {
+    debugf("  the directory still lists %d name(s) after every one was removed.\n", left);
+    failures += left;
+  }
+
+  failures += rmdir(directory.c_str()) != 0;
+  return failures;
+}
+
 // Small files written and synced while another thread keeps commits in flight, checked by the
 // next boot. A commit publishes the volume as it was when the commit started, and a change made
 // while it writes is the next commit's. If the change were forgotten instead, a file whose data
@@ -23121,6 +23194,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("overwritesOnAFullVolume", overwritesOnAFullVolume)) {
+    return result;
+  }
+
+  if (auto result = runTest("namesFilesCreatedAtOnce", namesFilesCreatedAtOnce)) {
     return result;
   }
 

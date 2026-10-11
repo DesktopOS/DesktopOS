@@ -27,7 +27,7 @@ namespace desktop::filesystem {
 // Object's block list) is changed only after the last await of whatever computes it. Commits are
 // the exception: one commit interleaved with another would publish a mix of both, so they hold
 // committing_. Nothing else waits for a commit, so a commit takes what it publishes before its
-// first await; see Transaction.
+// first await; see Transaction. Changes to directory records are serialized too; see naming_.
 //
 // Running out of space is not final while this transaction has freed blocks, since a commit makes
 // them usable. So allocation commits and retries, and the blocks a commit needs are kept back from
@@ -357,6 +357,13 @@ private:
   // Held by every commit, and by snapshot operations, which commit and sweep. Made at probe, since
   // the executor comes with the reader.
   std::optional<base::AsyncMutex> committing_;
+
+  // Held by create, remove and rename, each of which reads a directory's records and writes them
+  // back changed, with awaits between. Two at once in one directory would each write back what it
+  // read, and the first one's change would be lost: a created file's name, leaving its object
+  // reachable from nothing, or a removal undone with the object already freed. Made at probe, like
+  // committing_. It is held across a commit an allocation makes, which never takes it.
+  std::optional<base::AsyncMutex> naming_;
 
   // Every block take() returned since the last commit started, and those from the commit before.
   //

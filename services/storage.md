@@ -47,7 +47,8 @@ from a zero-length extent at end of file.
 Directories contain eight-byte-aligned variable-length records that do not cross
 block boundaries. Zero record length ends a block; zero object identity marks a
 removed record. Listings skip removed records and references to absent objects.
-Mutations rewrite packed directory contents. Lookup is a scan of a cached listing,
+Mutations rewrite packed directory contents, one at a time, since each reads the
+records and writes them back. Lookup is a scan of a cached listing,
 without an on-disk name index.
 
 Names are matched with ASCII case folded, so a directory may not hold two that

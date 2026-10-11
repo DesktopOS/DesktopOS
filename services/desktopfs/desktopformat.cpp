@@ -149,6 +149,10 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
     committing_.emplace(reader.executor());
   }
 
+  if (!naming_) {
+    naming_.emplace(reader.executor());
+  }
+
   // How many roots are kept, which decides whether any block may be freed.
   std::vector<desktopfs::Snapshot> kept;
   if (!co_await readSnapshots(reader, kept)) {
@@ -1427,6 +1431,9 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
     co_return false;
   }
 
+  // A directory's records are read, changed and written back with awaits between; see naming_.
+  auto naming = co_await naming_->lock();
+
   std::vector<desktopfs::Record> held;
   if (!co_await records(reader, directory, held)) {
     co_return false;
@@ -1469,6 +1476,9 @@ base::Async<bool> DesktopFormat::create(Reader &reader, Inode directory, const s
 }
 
 base::Async<bool> DesktopFormat::remove(Reader &reader, Inode directory, const std::string &name) {
+  // A directory's records are read, changed and written back with awaits between; see naming_.
+  auto naming = co_await naming_->lock();
+
   std::vector<desktopfs::Record> held;
   if (!co_await records(reader, directory, held)) {
     co_return false;
@@ -1560,6 +1570,9 @@ base::Async<bool> DesktopFormat::rename(Reader &reader, Inode directory, const s
   if (to.empty() || (to.size() > desktopfs::kMaximumNameLength)) {
     co_return false;
   }
+
+  // A directory's records are read, changed and written back with awaits between; see naming_.
+  auto naming = co_await naming_->lock();
 
   std::vector<desktopfs::Record> held;
   if (!co_await records(reader, directory, held)) {
