@@ -113,6 +113,9 @@ public:
 
   ObjectType type() const override { return ObjectType::kChannel; }
 
+  // The far end's ID, assigning it one if it has none yet.
+  void fillInfo(ObjectInfo &info) override;
+
   // The largest message the interface accepts. Enforced by the handler, since refusing requests is
   // the interface's job; both limits are documented in common-include/base/system/channel.h.
   static constexpr size_t kMaxMessageSize = 65536;

@@ -225,17 +225,25 @@ int checkIdentity() {
     failures += report("a received pageset was described wrongly");
   }
 
-  // The ends are distinct objects.
+  // The ends are distinct objects, and each names the other.
   ObjectInfo near;
   ObjectInfo far;
   if (!describe(ends[0], near) || !describe(ends[1], far) || (near.id == far.id) ||
       (near.type != ObjectType::kChannel)) {
     failures += report("channel ends were described wrongly");
   }
+  if ((near.channel.peerId != far.id) || (far.channel.peerId != near.id)) {
+    failures += report("channel ends did not name each other");
+  }
 
   base::handleClose(received.handle);
-  base::handleClose(ends[0]);
   base::handleClose(ends[1]);
+
+  // Once the far end is gone, there is no peer to name.
+  if (!describe(ends[0], near) || near.channel.peerId) {
+    failures += report("a channel whose far end closed still named it");
+  }
+  base::handleClose(ends[0]);
 
   failures += expect(base::objectInfo(sent, &info), SystemCallError::kBadFile,
                      "describing a handle that was sent away");

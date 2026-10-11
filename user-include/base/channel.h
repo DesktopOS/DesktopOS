@@ -61,6 +61,10 @@ public:
     return true;
   }
 
+  // The far end's object ID, or zero once it is gone. Compared with id() of an end this process
+  // holds, it says whether a channel someone handed over leads to that end.
+  uint64_t peerId() const { return info().channel.peerId; }
+
   // A new channel; both ends have every right.
   static ChannelPair create();
 };

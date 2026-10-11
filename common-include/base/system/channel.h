@@ -33,6 +33,13 @@ struct ChannelCallArguments {
   uint32_t written;
   uint32_t reserved;
 };
+
+// What objectInfo reports about a channel end beyond what every object has.
+struct ChannelInfo {
+  // The ID of the far end, or zero once that end is gone. This is how a service recognizes a
+  // channel given back to it as one whose far end it serves: the GPU drivers' Gpu.import, for one.
+  uint64_t peerId;
+};
 } // namespace desktop
 
 namespace desktop::base {

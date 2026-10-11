@@ -6,6 +6,7 @@
  *   Desktop Kernel Core Component
  **********************************************************/
 #pragma once
+#include <base/system/channel.h>
 #include <base/system/handle.h>
 #include <base/system/pageset.h>
 #include <base/system/process.h>
@@ -96,6 +97,7 @@ struct ObjectInfo {
     PagesetInfo pageset;
     ProcessInfo process;
     ThreadInfo thread;
+    ChannelInfo channel;
   };
 };
 } // namespace desktop

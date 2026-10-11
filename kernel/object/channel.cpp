@@ -89,6 +89,14 @@ Channel::~Channel() {
   tombstones.clear_and_dispose([](ChannelCaller *caller) { delete caller; });
 }
 
+void Channel::fillInfo(ObjectInfo &info) {
+  // Under the lock, the far end cannot finish being destroyed, and its ID is only an atomic; see
+  // ChannelSide::endpoint.
+  Spinlock::Region lock(core_->lock);
+  auto *peer = core_->sides[index_ ^ 1].endpoint;
+  info.channel.peerId = peer ? peer->id() : 0;
+}
+
 void Channel::create(ChannelRef &end0, ChannelRef &end1) {
   // Created before either end, since neither constructor may fail once the other exists. This is
   // the only allocation here that can throw, so running out of memory creates nothing.
