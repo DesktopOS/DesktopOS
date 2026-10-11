@@ -141,6 +141,10 @@ struct Device {
   bool hubSuperSpeed = false;
   bool hubMultiTt = false;
   unsigned hubPorts = 0;
+
+  // A hub's ports whose device failed enumeration and is still connected, by port number, as
+  // Controller::failedRootPorts_ is for the controller's own.
+  std::vector<bool> failedHubPorts;
   unsigned hubTtThink = 0;
 
   // How long the hub's ports take to have power once asked, in microseconds, from its descriptor.
@@ -200,6 +204,7 @@ constexpr uint32_t kHubPortConnected = 1 << 0;
 constexpr uint32_t kHubPortEnabled = 1 << 1;
 constexpr uint32_t kHubPortLowSpeed = 1 << 9;
 constexpr uint32_t kHubPortHighSpeed = 1 << 10;
+constexpr uint32_t kHubPortConnectionChange = 1 << 16;
 } // namespace
 
 class Controller;
@@ -326,7 +331,9 @@ public:
         name_.c_str(), restored, static_cast<unsigned long long>(settled / 1000),
         lost.empty() ? "" : "; the rest are found again as if plugged in");
 
-    // Whatever was plugged in while the machine slept, and what was behind a removed hub.
+    // Whatever was plugged in while the machine slept, and what was behind a removed hub. A device
+    // that failed before is tried once more, the controller and it having been reset since.
+    std::fill(failedRootPorts_.begin(), failedRootPorts_.end(), false);
     portChangePending_ = true;
     if (initialScanComplete_ && !rootChangeRunning_) {
       rootChangeRunning_ = true;
@@ -718,6 +725,7 @@ private:
     auto parameters1 = read32(controller_, 4);
     auto parameters2 = read32(controller_, 8);
     ports_ = parameters1 >> 24;
+    failedRootPorts_.assign(ports_ + 1, false);
     slots_ = std::min<unsigned>(parameters1 & 0xff, kMaximumSlots);
     scratchpads_ = (((parameters2 >> 27) & 0x1f) << 5) | ((parameters2 >> 21) & 0x1f);
     auto parameters = read32(controller_, kCapabilityParameters1);
@@ -1046,7 +1054,13 @@ private:
       }
     }
 
-    // Slot zero is a device lost in a suspend, whose slot the reset controller no longer has.
+    co_return co_await releaseSlot(device);
+  }
+
+  // Disables the device's slot and returns its memory to the pool, for a device removed or one
+  // that failed partway through enumeration. Slot zero is a device lost in a suspend, whose slot
+  // the reset controller no longer has.
+  base::Async<bool> releaseSlot(Device &device) {
     auto disabled = CommandResult{true, kCompletionSuccess, 0};
     if (device.slot) {
       disabled = co_await command({0, 0, trbType(kTrbDisableSlot) | (device.slot << 24)});
@@ -1082,6 +1096,11 @@ private:
     write32(operational_, kOperationalPortBase + (number - 1) * kPortStride, value);
   }
 
+  // A device need not answer for 10 ms after its port's reset ends (USB 2.0 7.1.7.5, TRSTRCY), and
+  // the address command is the first thing sent it. Linux waits 50 ms, as here.
+  static constexpr uint64_t kResetRecovery = 50000;
+
+  // Callers wait kResetRecovery before addressing the device.
   bool resetPort(unsigned number) {
     auto status = port(number);
     if (!(status & kPortConnected)) {
@@ -1225,6 +1244,7 @@ private:
       }
       if ((status & kHubPortEnabled) || (status & (1u << 20))) {
         (void)co_await clearHubChanges(hub, portNumber, status, restoring);
+        (void)co_await delay(kResetRecovery);
         if (hub.hubSuperSpeed) {
           co_return 4;
         }
@@ -1256,12 +1276,16 @@ private:
 
     auto existing = childOn(hub, portNumber);
     if (!(status & kHubPortConnected)) {
+      hub.failedHubPorts[portNumber] = false;
       if (existing) {
         (void)co_await removeDevice(*existing);
       }
       co_return true;
     }
-    if (existing) {
+    if (status & kHubPortConnectionChange) {
+      hub.failedHubPorts[portNumber] = false;
+    }
+    if (existing || hub.failedHubPorts[portNumber]) {
       co_return true;
     }
 
@@ -1274,6 +1298,7 @@ private:
     if (!child) {
       base::logError("%s could not enumerate port %u of the hub on root port %u: %s.",
                      name_.c_str(), portNumber, hub.rootPort, failure.c_str());
+      hub.failedHubPorts[portNumber] = true;
       co_return false;
     }
     co_return co_await acceptDevice(std::move(child));
@@ -1321,6 +1346,7 @@ private:
 
     hub.hub = true;
     hub.hubPorts = descriptor[2];
+    hub.failedHubPorts.assign(hub.hubPorts + 1, false);
     auto characteristics = descriptor[3] | (uint16_t{descriptor[4]} << 8);
     hub.hubTtThink = (characteristics >> 5) & 3;
     for (const auto &interface : hub.interfaces) {
@@ -1410,6 +1436,7 @@ private:
       }
     } else if (resetPort(device.rootPort)) {
       speed = (port(device.rootPort) >> 10) & 0xf;
+      (void)co_await delay(kResetRecovery);
     }
     if (!speed || (speed != device.speed)) {
       co_return false;
@@ -1518,6 +1545,7 @@ private:
         co_return nullptr;
       }
       childSpeed = (port(rootPort) >> 10) & 0xf;
+      (void)co_await delay(kResetRecovery);
     } else if (!parentPort || (parentPort > 15) || (parent->tier >= 5)) {
       failure = "the hub is too deep";
       co_return nullptr;
@@ -1554,7 +1582,7 @@ private:
     if (!device->deviceContext.memory || !device->inputContext.memory || !device->bounce.memory ||
         !device->control.ring.create(pool_)) {
       failure = "the DMA pool is full";
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
 
@@ -1568,7 +1596,7 @@ private:
         {device->inputContext.physical, 0, trbType(kTrbAddressDevice) | (device->slot << 24)});
     if (!addressed.ok) {
       failure = "addressing it failed with completion code " + std::to_string(addressed.code);
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
     device->address = static_cast<uint8_t>(deviceContext(*device, 0)[3] >> 24);
@@ -1579,7 +1607,7 @@ private:
     auto gotDevice = co_await controlTransfer(*device, getDevice, descriptor);
     if (!gotDevice.ok || (gotDevice.transferred < sizeof(descriptor)) || (descriptor[1] != 1)) {
       failure = "it did not give its device descriptor";
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
     device->deviceClass = descriptor[4];
@@ -1600,7 +1628,7 @@ private:
       if (!evaluated.ok) {
         failure =
             "setting its packet size failed with completion code " + std::to_string(evaluated.code);
-        co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+        (void)co_await releaseSlot(*device);
         co_return nullptr;
       }
     }
@@ -1613,7 +1641,7 @@ private:
     if (!gotHeader.ok || (gotHeader.transferred < sizeof(header)) || (total < sizeof(header)) ||
         (total > 4096)) {
       failure = "it did not give its configuration descriptor";
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
 
@@ -1625,7 +1653,7 @@ private:
         co_await controlTransfer(*device, getConfiguration, configuration.data());
     if (!gotConfiguration.ok || (gotConfiguration.transferred < total)) {
       failure = "it did not give its whole configuration";
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
     device->configuration = configuration[5];
@@ -1666,7 +1694,7 @@ private:
           endpoint.dci = (endpoint.address & 0xf) * 2 + ((endpoint.address & 0x80) ? 1 : 0);
           if (!endpoint.dci || (endpoint.dci >= 32) || !endpoint.ring.create(pool_)) {
             failure = "an endpoint is invalid, or the DMA pool is full";
-            co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+            (void)co_await releaseSlot(*device);
             co_return nullptr;
           }
           current->endpoints.push_back(endpoint.address);
@@ -1693,7 +1721,7 @@ private:
         endpoint.lock = std::make_unique<base::AsyncMutex>(executor_);
         if (!endpoint.bounce.memory) {
           failure = "the DMA pool is full";
-          co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+          (void)co_await releaseSlot(*device);
           co_return nullptr;
         }
       }
@@ -1707,7 +1735,7 @@ private:
     if (!configured.ok) {
       failure = "configuring its endpoints failed with completion code " +
                 std::to_string(configured.code);
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
 
@@ -1715,7 +1743,7 @@ private:
     auto selected = co_await controlTransfer(*device, select, nullptr);
     if (!selected.ok) {
       failure = "it refused its configuration";
-      co_await command({0, 0, trbType(kTrbDisableSlot) | (device->slot << 24)});
+      (void)co_await releaseSlot(*device);
       co_return nullptr;
     }
     co_return device;
@@ -1867,10 +1895,12 @@ private:
   }
 
   // A device that left while it was being enumerated is not an error: the scan finds the port
-  // empty next time, or the device on the connector's other port.
+  // empty next time, or the device on the connector's other port. One still there is not tried
+  // again until it is plugged in again (see serviceRootChanges).
   void reportEnumerationFailure(unsigned number, const std::string &failure) {
     auto status = port(number);
     if (status & kPortConnected) {
+      failedRootPorts_[number] = true;
       base::logError("%s could not enumerate root port %u (status %08x): %s.", name_.c_str(),
                      number, status, failure.c_str());
     } else {
@@ -1889,12 +1919,20 @@ private:
         }
         auto existing = rootDevice(portNumber);
         if (!(status & kPortConnected)) {
+          failedRootPorts_[portNumber] = false;
           if (existing) {
             (void)co_await removeDevice(*existing);
           }
           continue;
         }
-        if (existing || !(co_await debounceRootPort(portNumber))) {
+
+        // Resetting a port to enumerate it reports a change, so without this a device that fails
+        // enumeration would be enumerated again for as long as it fails. Only a new connection
+        // brings a second try.
+        if (status & kPortConnectChange) {
+          failedRootPorts_[portNumber] = false;
+        }
+        if (existing || failedRootPorts_[portNumber] || !(co_await debounceRootPort(portNumber))) {
           continue;
         }
         std::string failure;
@@ -2040,6 +2078,9 @@ private:
   Completion commandCompletion_;
   Endpoint *activeTransfers_[kMaximumSlots + 1][32] = {};
   bool portChangePending_ = false;
+
+  // Root ports whose device failed enumeration and is still connected, by port number.
+  std::vector<bool> failedRootPorts_;
   bool initialScanComplete_ = false;
   bool rootChangeRunning_ = false;
   uint64_t completionSerial_ = 0;
