@@ -7,7 +7,6 @@
 #include <base/timer.h>
 #include <cstdio>
 #include <ctime>
-#include <drawing/raster.h>
 #include <drawing/skia.h>
 #include <keyboard.capnp.h>
 #include <loader.rpc.h>
@@ -17,9 +16,7 @@
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
 #include <string>
-#include <ui/input.h>
-#include <ui/paint.h>
-#include <ui/popup.h>
+#include <ui/host.h>
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
@@ -46,15 +43,15 @@ class Application {
 
 public:
   Application(base::Executor &executor, char **environment, bool smoke, bool wirelessSmoke)
-      : executor_(executor), window_(executor), environment_(environment), smoke_(smoke),
-        wirelessSmoke_(wirelessSmoke),
-        popup_(
-            executor, window_, tree_,
-            [this](SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
-              return paintPopup(canvas, view, config);
-            },
-            [this] { invalidate(); }, [this] { stopIfIdle(); },
-            [this](std::string_view text) { return measurePopup(text); }) {
+      : executor_(executor), environment_(environment), smoke_(smoke),
+        wirelessSmoke_(wirelessSmoke), bar_(
+                                           executor, [this] { return model_.view(); }, fonts_,
+                                           pictures_, appearance_.current().colors, barOptions()) {
+    // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
+    model_.measure = [this](std::string_view value) {
+      auto *current = fonts_.current();
+      return current ? current->measure(value) : 0.0f;
+    };
     model_.launch = [this](std::string name) {
       status_.clear();
       invalidate();
@@ -150,20 +147,8 @@ public:
     model_.lifetime.cancel();
     model_.wireless.lifetime.cancel();
     model_.wireless.password.set("");
-    popup_.stop();
-    if (surfacePopup_) {
-      surfacePopup_->stop();
-    }
-    if (tooltip_) {
-      tooltip_->stop();
-    }
-    window_.stop();
-    if (surfaceTimer_) {
-      surfaceTimer_->close();
-    }
-    if (surface_) {
-      surface_->stop();
-    }
+    closeSurface();
+    bar_.stop();
     timer_.close();
     // These service watches wait for a change.
     if (compositorTransport_) {
@@ -175,18 +160,12 @@ public:
     if (wirelessTransport_) {
       wirelessTransport_->stop();
     }
-    if (surfaceWaiter_) {
-      executor_.ready(std::exchange(surfaceWaiter_, {}));
-    }
     releasedSurface();
 
     // Otherwise the coroutine parked in Power.watch is never answered -- that call does not return
     // until there has been an event -- and the Work it holds keeps the executor running for ever.
     if (powerTransport_) {
       powerTransport_->stop();
-    }
-    if (waiter_) {
-      executor_.ready(std::exchange(waiter_, {}));
     }
     stopIfIdle();
   }
@@ -195,12 +174,12 @@ public:
       surface_->close();
       surface_.reset();
     }
-    window_.close();
+    bar_.close();
   }
   int result = 0;
   base::Task start() {
     Work held(*this);
-    if (!co_await window_.open("Desktop", window::Role::kPanel)) {
+    if (!co_await bar_.window().open("Desktop", window::Role::kPanel)) {
       fail("Could not open desktop panel");
       co_return;
     }
@@ -209,28 +188,11 @@ public:
       co_return;
     }
     appearance_.follow(executor_, [this] { restyle(); });
-    tree_.update(model_.view());
-    tree_.layout(400, kBarHeight - kRule, kBarPadding);
-    tree_.key(ui::Key::Tab);
-    tooltip_ = std::make_unique<ui::TooltipPopup>(
-        executor_, window_, tree_,
-        [this](std::string_view text) {
-          auto *faces = fonts_.at(window_.configuration().scale);
-          return faces ? ui::tooltipSize(text, *faces) : ui::Rect{};
-        },
-        [this](SkCanvas &canvas, std::string_view text, const window::Configuration &config) {
-          auto *faces = fonts_.at(config.scale);
-          if (!faces) {
-            return false;
-          }
-          ui::paintTooltip(canvas, text, {0, 0, float(config.width), float(config.height)}, *faces,
-                           appearance_.current().colors);
-          return faces->text().valid();
-        },
-        [this] { stopIfIdle(); });
-    executor_.spawn(render());
-    executor_.spawn(input());
-    executor_.spawn(configure());
+    if (!bar_.start()) {
+      co_return;
+    }
+    // The launcher's field takes the keys at once.
+    bar_.tree().key(ui::Key::Tab);
     executor_.spawn(clock());
     executor_.spawn(power());
     executor_.spawn(followVolume());
@@ -238,19 +200,69 @@ public:
   }
 
 private:
-  float measurePopup(std::string_view text) {
-    auto *faces = fonts_.at(window_.configuration().scale);
-    return faces ? faces->measure(text) : float(text.size()) * 8;
-  }
-  bool paintPopup(SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
-    auto *faces = fonts_.at(config.scale);
-    return faces &&
-           (view.root().element.role == ui::Role::Menu
-                ? ui::paint(canvas, view, *faces, pictures_, appearance_.current().colors)
-                : ui::paintDropDown(canvas, view, *faces, pictures_, appearance_.current().colors));
+  ui::WindowHost::Options barOptions() {
+    ui::WindowHost::Options options;
+    options.name = "desktop bar";
+    // The bar is one row: the launcher on the left, a spacer, then the icons and clock at the right
+    // edge. The row is the panel less its rule, so its 22-unit controls have 3 above and below.
+    options.padding = kBarPadding;
+    options.footer = kRule;
+    options.tooltips = true;
+    options.handled = [this](const window::Event &, bool changed) {
+      if (changed) {
+        status_.clear();
+      }
+      // The clock's tooltip shows the seconds, so it ticks every second while it is pointed at.
+      auto clock = bar_.tooltipTarget() == "clock";
+      if (clock && !clockPointed_ && timer_.handle().isValid()) {
+        timer_.setAfter(std::chrono::microseconds(1000000));
+        invalidate();
+      }
+      clockPointed_ = clock;
+    };
+    options.decorate = [this](SkCanvas &canvas, ui::Faces &faces,
+                              const window::Configuration &configuration) {
+      float scale = faces.scale() / 120.0f;
+      const auto &colors = appearance_.current().colors;
+      auto rule = static_cast<float>(configuration.height) - kRule;
+      SkPaint edge;
+      edge.setColor(drawing::opaque(colors.shadow));
+      canvas.drawRect(SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale),
+                      edge);
+      // After the Launch button, which the workspace name before the field moves along.
+      if (const auto *launch = bar_.tree().find("launch");
+          launch && !status_.empty() && configuration.width > 500) {
+        auto x = static_cast<int>(launch->bounds.x + launch->bounds.width) + 8;
+        faces.text().draw(canvas, status_, x * scale, 19 * scale, drawing::opaque(colors.text));
+      }
+    };
+    options.presented = [this] {
+      if (presented_) {
+        return;
+      }
+      presented_ = true;
+      base::logInfo("Desktop shell is ready.");
+
+      // A smoke run then opens the power menu and stops once it has drawn, so it covers everything
+      // the bar does: the panel, the overlay under the icon that opens it, and both painted.
+      // Stopping at the bar would leave the overlay path untested. See apps/shell/README.md.
+      if (smoke_) {
+        executor_.spawn(openSurface(Surface::Menu));
+        return;
+      }
+      startWirelessSmoke();
+    };
+    options.ended = [this](ui::WindowHost::End end) {
+      if (end == ui::WindowHost::End::Failed) {
+        result = 1;
+      }
+      stop();
+    };
+    options.idle = [this] { stopIfIdle(); };
+    return options;
   }
   void stopIfIdle() {
-    if (!running_ && !work_ && (!tooltip_ || tooltip_->idle()) && popup_.idle()) {
+    if (!running_ && !work_ && bar_.idle()) {
       executor_.stop();
     }
   }
@@ -259,20 +271,7 @@ private:
     result = 1;
     stop();
   }
-  void invalidate() {
-    tree_.update(model_.view());
-    popup_.refresh();
-    dirty_ = true;
-    if (waiter_) {
-      executor_.ready(std::exchange(waiter_, {}));
-    }
-  }
-  struct Changed {
-    Application &app;
-    bool await_ready() const { return app.dirty_ || !app.running_; }
-    void await_suspend(std::coroutine_handle<> handle) { app.waiter_ = handle; }
-    void await_resume() const {}
-  };
+  void invalidate() { bar_.invalidate(); }
   base::Task launch(std::string name) {
     Work held(*this);
     auto opened = co_await base::openService(executor_, "loader");
@@ -311,67 +310,11 @@ private:
     }
     invalidate();
   }
-  base::Task input() {
-    Work held(*this);
-    std::vector<window::Event> events;
-    while (running_) {
-      if (!co_await window_.input(events)) {
-        stop();
-        co_return;
-      }
-      for (const auto &event : events) {
-        if (!running_) {
-          co_return;
-        }
-        if (event.kind == window::Input::kClose) {
-          stop();
-          co_return;
-        }
-        auto clockHover = tooltip_->target() == "clock";
-        tooltip_->accept(event);
-        if (surface_ || !popup_.idle()) {
-          tooltip_->dismiss();
-        }
-        if (!clockHover && tooltip_->target() == "clock" && timer_.handle().isValid()) {
-          timer_.setAfter(std::chrono::microseconds(1000000));
-          invalidate();
-        }
-        bool changed = popup_.accept(event);
-        if (popup_.clipboardPending()) {
-          changed = co_await popup_.clipboard() || changed;
-          if (!running_) {
-            co_return;
-          }
-        }
-        if (changed) {
-          status_.clear();
-          invalidate();
-        }
-      }
-
-      // The launcher's field is the only element on the bar with its own cursor. A refusal leaves
-      // the cursor unchanged, which is harmless.
-      if (auto wanted = tree_.cursor(); wanted != cursor_) {
-        cursor_ = wanted;
-        (void)co_await window_.setCursor(wanted);
-      }
-    }
-  }
-  base::Task configure() {
-    Work held(*this);
-    while (running_) {
-      if (!co_await window_.reconfigured()) {
-        stop();
-        co_return;
-      }
-      invalidate();
-    }
-  }
   base::Task clock() {
     Work held(*this);
     timer_ = base::Timer::create();
     while (running_) {
-      auto seconds = tooltip_->target() == "clock" ? 1 : 60 - std::time(nullptr) % 60;
+      auto seconds = bar_.tooltipTarget() == "clock" ? 1 : 60 - std::time(nullptr) % 60;
       timer_.setAfter(std::chrono::microseconds(seconds * 1000000));
       auto outcome = co_await base::Awaitable(executor_, timer_.handle());
       if (!running_ || outcome != SystemCallError::kSuccess) {
@@ -937,8 +880,9 @@ private:
         surfaceRevision_ == revision) {
       closeSurface();
     } else if (surface_ && surfaceKind_ == Surface::Join && surfaceRevision_ == revision &&
-               surfaceTree_.focus().empty()) {
-      surfaceTree_.key(ui::Key::Tab);
+               surface_->tree().focus().empty()) {
+      surface_->tree().key(ui::Key::Tab);
+      invalidateSurface();
     }
     if (action == WirelessAction::Toggle && wifi.available() && surface_ &&
         surfaceKind_ == Surface::Wireless) {
@@ -1093,10 +1037,10 @@ private:
   // to finish before replacing it.
   base::Task openSurface(Surface kind) {
     Work held(*this);
-    tooltip_->dismiss();
+    bar_.quietTooltips(true);
 
-    // The surface showing is released by its own loops once they see it stop, and destroying it
-    // before then would leave them a dangling window.
+    // The surface showing is released once its host is idle, and destroying it before then would
+    // leave its loops a dangling window.
     closeSurface();
     while (surface_ && running_) {
       co_await SurfaceReleased{*this};
@@ -1147,63 +1091,113 @@ private:
                          : kind == Surface::Volume                             ? "volume"
                          : kind == Surface::Wireless || kind == Surface::Saved ? "wireless"
                                                                                : "brightness";
-    if (const auto *node = tree_.find(anchor)) {
+    if (const auto *node = bar_.tree().find(anchor)) {
       x = static_cast<int32_t>(kind == Surface::Menu ? node->bounds.x + node->bounds.width - width
                                : kind == Surface::Workspaces
                                    ? node->bounds.x
                                    : std::round(node->bounds.x + (node->bounds.width - width) / 2));
     }
-    surface_ = std::make_unique<window::Window>(executor_);
+    surface_ = std::make_unique<ui::WindowHost>(
+        executor_, [this] { return surfaceView(); }, fonts_, pictures_,
+        appearance_.current().colors, surfaceOptions(kind, title));
     if (!dialog) {
-      popup_.popupTrigger(anchor);
+      bar_.popupTrigger(anchor);
     }
+    surfaceOpening_ = true;
     auto opened = dialog
-                      ? co_await window_.openDialog(*surface_, title)
-                      : co_await window_.openPopup(
-                            *surface_,
+                      ? co_await bar_.window().openDialog(surface_->window(), title)
+                      : co_await bar_.window().openPopup(
+                            surface_->window(),
                             {x, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(kBarHeight)},
                             static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-    if (opened && dialog) {
-      opened =
-          co_await surface_->setSize(static_cast<uint32_t>(width), static_cast<uint32_t>(height));
+    if (opened && dialog && surface_->running()) {
+      opened = co_await surface_->window().setSize(static_cast<uint32_t>(width),
+                                                   static_cast<uint32_t>(height));
     }
-    if (!opened) {
+    surfaceOpening_ = false;
+
+    // Closed while it was opening, or never opened. Nothing has started, so it goes at once.
+    if (!opened || !surface_->running()) {
       surface_->stop();
-      if (surfaceTimer_) {
-        surfaceTimer_->close();
-      }
       surface_->close();
       surface_.reset();
       releasedSurface();
-      status_ = std::string("Could not open the ") + title;
-      invalidate();
+      if (!opened && running_) {
+        status_ = std::string("Could not open the ") + title;
+        invalidate();
+      }
       co_return;
     }
 
     ++surfaceRevision_;
-    surfaceCursor_ = {};
-    surfaceRepeatHeld_ = surfaceRepeatWaiting_ = false;
-    surfaceTimer_ = std::make_shared<base::Timer>(base::Timer::create());
     surfaceKind_ = kind;
-    surfaceTree_.update(surfaceView());
+    if (!surface_->start()) {
+      co_return;
+    }
 
     // Sliders and the dialog's first field take the keys at once, so arrows adjust a level and
     // typing edits without a click first.
     if (kind == Surface::Brightness || kind == Surface::Volume || kind == Surface::Rename ||
         kind == Surface::Join) {
-      surfaceTree_.key(ui::Key::Tab);
+      surface_->tree().key(ui::Key::Tab);
     }
-    surfacePopup_ = std::make_unique<ui::ControlPopup>(
-        executor_, *surface_, surfaceTree_,
-        [this](SkCanvas &canvas, const ui::Tree &view, const window::Configuration &config) {
-          return paintPopup(canvas, view, config);
-        },
-        [this] { invalidateSurface(); }, std::function<void()>{},
-        [this](std::string_view text) { return measurePopup(text); });
-    surfaceDirty_ = true;
-    surfaceInputDone_ = false;
-    executor_.spawn(surfaceRender());
-    executor_.spawn(surfaceInputLoop());
+  }
+
+  ui::WindowHost::Options surfaceOptions(Surface kind, const char *title) {
+    ui::WindowHost::Options options;
+    options.name = title;
+    options.padding = Model::kPadding;
+
+    // Losing focus dismisses a menu or a slider. A press elsewhere focuses that window, which the
+    // compositor decides and reports here. A dialog stays until it is answered or its close button
+    // pressed, which is Cancel, as Escape is in the Wi-Fi one.
+    auto dialog = kind == Surface::Rename || kind == Surface::Join;
+    options.intercept = [this, kind, dialog](const window::Event &event) {
+      auto escape = kind == Surface::Join && event.kind == window::Input::kKey &&
+                    event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
+                    event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
+      if ((event.kind == window::Input::kUnfocused && !dialog) || escape) {
+        closeSurface();
+        return true;
+      }
+      return false;
+    };
+    options.ended = [this](ui::WindowHost::End) { closeSurface(); };
+
+    // An overlay draws its own edge, since overlays have no compositor frame; otherwise a slider
+    // would be an unbounded patch of the panel's color. Menus draw theirs, and the dialogs have
+    // frames.
+    options.decorate = [this, kind](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
+      if (kind == Surface::Brightness || kind == Surface::Volume) {
+        auto size = canvas.getBaseLayerSize();
+        SkPaint outline;
+        outline.setColor(drawing::opaque(appearance_.current().colors.shadow));
+        outline.setStyle(SkPaint::kStroke_Style);
+        canvas.drawRect(
+            SkRect::MakeWH(static_cast<float>(size.width()), static_cast<float>(size.height())),
+            outline);
+      }
+    };
+    options.presented = [this, kind] {
+      if (smoke_) {
+        // Both surfaces have drawn, which is all a smoke run checks.
+        base::logInfo("The power menu is drawn.");
+        stop();
+      } else if (wirelessSmoke_) {
+        if (kind == Surface::Wireless && !model_.wireless.scanning) {
+          if (!model_.wireless.scanned) {
+            fail("The Wi-Fi picker could not scan");
+          } else {
+            base::logInfo("The Wi-Fi picker is drawn after scanning.");
+            joinDialog({}, true);
+          }
+        } else if (kind == Surface::Join) {
+          base::logInfo("The Wi-Fi connection dialog is drawn.");
+          stop();
+        }
+      }
+    };
+    return options;
   }
 
   // A saved change to the appearance: a new family reopens the font, a new size resizes the face at
@@ -1212,29 +1206,35 @@ private:
   void restyle() {
     fonts_.restyle(appearance_.current());
     invalidate();
-    if (surface_) {
-      invalidateSurface();
-    }
+    invalidateSurface();
   }
 
   void closeSurface() {
-    if (!surface_) {
+    if (!surface_ || surfaceReleasing_) {
       return;
     }
     if (surfaceKind_ == Surface::Join) {
       model_.wireless.password.set("");
     }
-
-    if (surfacePopup_) {
-      surfacePopup_->stop();
-    }
     surface_->stop();
-    if (surfaceTimer_) {
-      surfaceTimer_->close();
+
+    // One still opening is released by openSurface once its open call returns.
+    if (surfaceOpening_) {
+      return;
     }
-    if (surfaceWaiter_) {
-      executor_.ready(std::exchange(surfaceWaiter_, {}));
-    }
+    surfaceReleasing_ = true;
+    executor_.spawn(releaseSurface());
+  }
+
+  // Waits for the surface's drawing, input and popups to finish, then releases its window and tree,
+  // which takes the field history with it, including a password's undo snapshots.
+  base::Task releaseSurface() {
+    Work held(*this);
+    co_await surface_->drain();
+    surface_->close();
+    surface_.reset();
+    surfaceReleasing_ = false;
+    releasedSurface();
   }
 
   ui::Element surfaceView() {
@@ -1260,18 +1260,14 @@ private:
   }
 
   void invalidateSurface() {
-    surfaceTree_.update(surfaceView());
-    if (surfacePopup_) {
-      surfacePopup_->refresh();
-    }
-    surfaceDirty_ = true;
-    if (surfaceWaiter_) {
-      executor_.ready(std::exchange(surfaceWaiter_, {}));
+    if (surface_) {
+      surface_->invalidate();
     }
   }
 
   // Wakes the openSurface calls waiting for the surface showing to go.
   void releasedSurface() {
+    bar_.quietTooltips(false);
     for (auto waiter : std::exchange(releaseWaiters_, {})) {
       executor_.ready(waiter);
     }
@@ -1284,314 +1280,6 @@ private:
     void await_resume() const {}
   };
 
-  struct SurfaceChanged {
-    Application &app;
-    bool await_ready() const { return app.surfaceDirty_ || !app.surface_ || !app.running_; }
-    void await_suspend(std::coroutine_handle<> handle) { app.surfaceWaiter_ = handle; }
-    void await_resume() const {}
-  };
-
-  base::Task surfaceRepeat(uint64_t revision, std::shared_ptr<base::Timer> timer) {
-    Work held(*this);
-    while (running_ && surface_ && revision == surfaceRevision_ && surfaceTree_.repeating()) {
-      auto status = co_await base::Awaitable(executor_, timer->handle());
-      if (!running_ || !surface_ || revision != surfaceRevision_ ||
-          status != SystemCallError::kSuccess || !surfaceTree_.repeating()) {
-        break;
-      }
-      if (surfaceTree_.repeat()) {
-        invalidateSurface();
-      }
-      timer->setAfter(std::chrono::microseconds(ui::ScrollBar::kRepeatInterval));
-    }
-    if (revision == surfaceRevision_) {
-      surfaceRepeatWaiting_ = false;
-    }
-  }
-
-  struct SurfaceInputDone {
-    Application &app;
-    ~SurfaceInputDone() {
-      app.surfaceInputDone_ = true;
-      if (app.surfaceWaiter_) {
-        app.executor_.ready(std::exchange(app.surfaceWaiter_, {}));
-      }
-    }
-  };
-  struct SurfaceInputIdle {
-    Application &app;
-    bool await_ready() const { return app.surfaceInputDone_; }
-    void await_suspend(std::coroutine_handle<> next) { app.surfaceWaiter_ = next; }
-    void await_resume() {}
-  };
-  base::Task surfaceInputLoop() {
-    Work held(*this);
-    SurfaceInputDone done{*this};
-    auto *surface = surface_.get();
-    std::vector<window::Event> events;
-    while (running_ && (surface_.get() == surface)) {
-      if (!co_await surface->input(events)) {
-        break;
-      }
-
-      for (const auto &event : events) {
-        // Losing focus dismisses a menu or the slider. A press elsewhere focuses that window, which
-        // the compositor decides and reports here. A dialog stays until it is answered or its
-        // close button pressed, which is Cancel.
-        auto dismissed = event.kind == window::Input::kClose ||
-                         (event.kind == window::Input::kUnfocused &&
-                          surfaceKind_ != Surface::Rename && surfaceKind_ != Surface::Join);
-        if (surfaceKind_ == Surface::Join && event.kind == window::Input::kKey &&
-            event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
-            event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE)) {
-          closeSurface();
-          co_return;
-        }
-        if (dismissed) {
-          closeSurface();
-          co_return;
-        }
-
-        bool changed = surfacePopup_->accept(event);
-        if (surfacePopup_->clipboardPending()) {
-          changed = co_await surfacePopup_->clipboard() || changed;
-          if (!running_ || surface_.get() != surface) {
-            co_return;
-          }
-        }
-        if (changed) {
-          invalidateSurface();
-        }
-      }
-      if (auto wanted = surfaceTree_.cursor(); wanted != surfaceCursor_) {
-        surfaceCursor_ = wanted;
-        (void)co_await surface->setCursor(wanted);
-      }
-      if (surfaceTree_.repeating() && !surfaceRepeatHeld_) {
-        surfaceTimer_->setAfter(std::chrono::microseconds(ui::ScrollBar::kRepeatDelay));
-        if (!surfaceRepeatWaiting_) {
-          surfaceRepeatWaiting_ = true;
-          executor_.spawn(surfaceRepeat(surfaceRevision_, surfaceTimer_));
-        }
-      }
-      surfaceRepeatHeld_ = surfaceTree_.repeating();
-    }
-
-    if (surface_.get() == surface) {
-      closeSurface();
-    }
-  }
-
-  base::Task surfaceRender() {
-    Work held(*this);
-    auto *surface = surface_.get();
-    while (running_ && (surface_.get() == surface)) {
-      co_await SurfaceChanged{*this};
-      if (!running_ || (surface_.get() != surface)) {
-        break;
-      }
-
-      auto frame = co_await surface->acquire();
-      if (!running_ || (surface_.get() != surface) || !frame.valid()) {
-        break;
-      }
-
-      auto configuration = frame.configuration();
-      auto *faces = sizeText(configuration.scale);
-      if (!faces) {
-        break;
-      }
-
-      surfaceDirty_ = false;
-      auto view = frame.surface();
-      {
-        auto raster = drawing::wrapRaster({view.pixels, view.width, view.height, view.stride});
-        if (!raster) {
-          break;
-        }
-
-        auto &canvas = *raster->getCanvas();
-
-        const auto &colors = appearance_.current().colors;
-        canvas.clear(drawing::opaque(colors.face));
-        surfaceTree_.layout(configuration.width, configuration.height, Model::kPadding);
-        surfacePopup_->refresh();
-        if (!ui::paint(canvas, surfaceTree_, *faces, pictures_, colors)) {
-          break;
-        }
-
-        // An overlay draws its own edge, since overlays have no compositor frame; otherwise a menu
-        // would be an unbounded patch of the panel's color. The dialogs have frames.
-        if (surfaceKind_ == Surface::Brightness || surfaceKind_ == Surface::Volume) {
-          SkPaint outline;
-          outline.setColor(drawing::opaque(colors.shadow));
-          outline.setStyle(SkPaint::kStroke_Style);
-          canvas.drawRect(
-              SkRect::MakeWH(static_cast<float>(view.width), static_cast<float>(view.height)),
-              outline);
-        }
-      }
-
-      window::Rectangle damage{0, 0, view.width, view.height};
-      auto outcome = co_await surface->commit(std::move(frame), &damage, 1);
-      if (!running_ || (surface_.get() != surface)) {
-        break;
-      }
-
-      if (outcome == window::CommitResult::kReconfigured) {
-        invalidateSurface();
-        continue;
-      }
-
-      if (outcome != window::CommitResult::kPresented) {
-        break;
-      }
-
-      if (smoke_) {
-        // Both surfaces have drawn, which is all a smoke run checks.
-        base::logInfo("The power menu is drawn.");
-        stop();
-      } else if (wirelessSmoke_) {
-        if (surfaceKind_ == Surface::Wireless && !model_.wireless.scanning) {
-          if (!model_.wireless.scanned) {
-            fail("The Wi-Fi picker could not scan");
-          } else {
-            base::logInfo("The Wi-Fi picker is drawn after scanning.");
-            joinDialog({}, true);
-          }
-        } else if (surfaceKind_ == Surface::Join) {
-          base::logInfo("The Wi-Fi connection dialog is drawn.");
-          stop();
-        }
-      }
-    }
-
-    // Input may still await a clipboard reply using this Window and its popup host. Stop both
-    // transports, then wait for the input loop and hosted work before releasing their resources.
-    if (surface_.get() == surface) {
-      closeSurface();
-      co_await SurfaceInputIdle{*this};
-      if (surfacePopup_) {
-        co_await surfacePopup_->drain();
-        surfacePopup_.reset();
-      }
-      surface_->close();
-      surface_.reset();
-      // Release field history along with the dialog, including its password's undo snapshots.
-      surfaceTree_.update(ui::column("closed", {}));
-      releasedSurface();
-    }
-  }
-
-  // The faces both windows draw with, at the compositor's scale and the appearance's size. Owned by
-  // fonts_, which restyle() makes size them again; so a frame asks for them each time it draws.
-  ui::Faces *sizeText(uint32_t scale) {
-    auto *faces = fonts_.at(scale);
-    if (!faces) {
-      fail("Could not size desktop font");
-      return nullptr;
-    }
-
-    // Buttons are as wide as their labels, measured with the faces both windows draw with.
-    auto measure = [this](std::string_view value) {
-      auto *current = fonts_.current();
-      return current ? current->measure(value) : 0.0f;
-    };
-    tree_.measure(measure);
-    surfaceTree_.measure(measure);
-    model_.measure = measure;
-    return faces;
-  }
-  base::Task render() {
-    Work held(*this);
-    while (running_) {
-      co_await Changed{*this};
-      if (!running_) {
-        break;
-      }
-      auto frame = co_await window_.acquire();
-      if (!running_) {
-        break;
-      }
-      if (!frame.valid()) {
-        fail("Could not acquire desktop frame");
-        break;
-      }
-      auto configuration = frame.configuration();
-      auto *faces = sizeText(configuration.scale);
-      if (!faces) {
-        break;
-      }
-      barWidth_ = configuration.width;
-      dirty_ = false;
-      auto surface = frame.surface();
-      {
-        auto raster =
-            drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-        if (!raster) {
-          fail("Could not paint desktop");
-          break;
-        }
-        auto &canvas = *raster->getCanvas();
-        float scale = faces->scale() / 120.0f;
-        const auto &colors = appearance_.current().colors;
-        auto label = [&](std::string_view value, int x, int y) {
-          faces->text().draw(canvas, value, x * scale, y * scale, drawing::opaque(colors.text));
-        };
-        // The whole width, since the bar is one row: the launcher on the left, a spacer, then the
-        // icons and clock at the right edge. Nothing is positioned manually, which gives the icons
-        // hit testing. The row is the panel less its rule, so its 22-unit controls have 3 above
-        // and below.
-        auto rule = static_cast<float>(configuration.height) - kRule;
-        tree_.layout(configuration.width, rule, kBarPadding);
-        popup_.refresh();
-        tooltip_->refresh();
-        if (surface_ || !popup_.idle()) {
-          tooltip_->dismiss();
-        }
-        if (!ui::paint(canvas, tree_, *faces, pictures_, colors)) {
-          fail("Could not paint the bar");
-          break;
-        }
-        SkPaint edge;
-        edge.setColor(drawing::opaque(colors.shadow));
-        canvas.drawRect(
-            SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale), edge);
-        // After the Launch button, which the workspace name before the field moves along.
-        if (const auto *launch = tree_.find("launch");
-            launch && !status_.empty() && configuration.width > 500) {
-          label(status_, static_cast<int>(launch->bounds.x + launch->bounds.width) + 8, 19);
-        }
-      }
-      window::Rectangle damage{0, 0, surface.width, surface.height};
-      auto outcome = co_await window_.commit(std::move(frame), &damage, 1);
-      if (!running_) {
-        break;
-      }
-      if (outcome == window::CommitResult::kReconfigured) {
-        invalidate();
-        continue;
-      }
-      if (outcome != window::CommitResult::kPresented) {
-        fail("Could not present desktop");
-        break;
-      }
-      if (!presented_) {
-        presented_ = true;
-        base::logInfo("Desktop shell is ready.");
-
-        // A smoke run then opens the power menu and stops once it has drawn, so it covers
-        // everything the bar does: the panel, the overlay under the icon that opens it, and both
-        // painted. Stopping at the bar would leave the overlay path untested. See
-        // apps/shell/README.md.
-        if (smoke_) {
-          executor_.spawn(openSurface(Surface::Menu));
-          continue;
-        }
-        startWirelessSmoke();
-      }
-    }
-  }
   // The panel height, the compositor's reservation; see apps/shell/README.md. The panel is 22-unit
   // controls with 3 above and below, then a one-unit rule along its bottom edge.
   static constexpr float kBarHeight = 29;
@@ -1599,29 +1287,12 @@ private:
   static constexpr float kBarPadding = 3;
 
   base::Executor &executor_;
-  window::Window window_;
   char **environment_;
-  bool smoke_, running_ = true, dirty_ = true, presented_ = false;
+  bool smoke_, running_ = true, presented_ = false;
   bool wirelessSmoke_ = false, wirelessSmokeStarted_ = false;
+  bool clockPointed_ = false;
   unsigned work_ = 0;
-  uint32_t barWidth_ = 0;
-  std::coroutine_handle<> waiter_;
   base::Timer timer_;
-
-  // The menu, slider or dialog, when one is showing. One at a time: the menus and the slider are
-  // overlays, surfaces above the tiled windows that take no space, and the dialogs are the
-  // panel's. See services/windows.md.
-  std::unique_ptr<window::Window> surface_;
-  std::shared_ptr<base::Timer> surfaceTimer_;
-  uint64_t surfaceRevision_ = 0;
-  bool surfaceRepeatHeld_ = false, surfaceRepeatWaiting_ = false;
-  ui::Tree surfaceTree_;
-  std::unique_ptr<ui::ControlPopup> surfacePopup_;
-  std::coroutine_handle<> surfaceWaiter_;
-  std::vector<std::coroutine_handle<>> releaseWaiters_;
-  Surface surfaceKind_ = Surface::Menu;
-  std::string_view surfaceCursor_;
-  bool surfaceDirty_ = true, surfaceInputDone_ = true;
 
   bool powerReached_ = false;
   std::unique_ptr<base::rpc::Client> powerTransport_;
@@ -1640,15 +1311,22 @@ private:
   std::unique_ptr<base::rpc::Client> wirelessTransport_;
   std::unique_ptr<rpc::WirelessNetworks::Client> wirelessClient_;
 
+  // What the bar and its surfaces draw, declared before them so it outlives them.
   ui::AppearanceSettings appearance_;
   ui::Fonts fonts_;
   ui::Pictures pictures_ = ui::Pictures::installed();
   Model model_;
-  ui::Tree tree_;
-  ui::ControlPopup popup_;
-  std::unique_ptr<ui::TooltipPopup> tooltip_;
-  std::string_view cursor_;
   std::string status_;
+  ui::WindowHost bar_;
+
+  // The menu, slider or dialog, when one is showing. One at a time: the menus and the slider are
+  // overlays, surfaces above the tiled windows that take no space, and the dialogs are the
+  // panel's. See services/windows.md. Declared after the bar, which it is opened from.
+  std::unique_ptr<ui::WindowHost> surface_;
+  Surface surfaceKind_ = Surface::Menu;
+  uint64_t surfaceRevision_ = 0;
+  bool surfaceOpening_ = false, surfaceReleasing_ = false;
+  std::vector<std::coroutine_handle<>> releaseWaiters_;
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **envp) {

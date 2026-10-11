@@ -381,8 +381,10 @@ exits, while a menu is dismissed. `stop` ends drawing, input and popups. The own
 `idle`, through `Options::idle` or `drain`, before closing and destroying the host, and counts
 it in its executor's shutdown condition. Callbacks must not destroy the host.
 
-[Settings](../../apps/settings/application.h) shows its window this way. Declaring popups in
-the view, and rebuilding when an action's asynchronous work completes, remain
+[Settings](../../apps/settings/application.h) shows its window this way. The
+[Shell](../../apps/shell/main.cpp) uses one host for the bar and another for whichever menu,
+slider or dialog is open, which it releases once that host drains. Declaring popups in the
+view, and rebuilding when an action's asynchronous work completes, remain
 [proposals](../ui.md#window-host).
 
 ## Drawing and shutdown
