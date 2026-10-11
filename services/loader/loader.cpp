@@ -993,7 +993,15 @@ public:
       return nullptr;
     }
 
-    return startWith(name, service, grants, catalogUses(name), image, std::move(libraries), nullptr,
+    // The declared spelling, whichever one the caller used.
+    const auto *declaration = catalogDeclaration(name);
+    std::vector<std::string> uses;
+    if (declaration) {
+      name = declaration->program.c_str();
+      uses = declaration->uses;
+    }
+
+    return startWith(name, service, grants, std::move(uses), image, std::move(libraries), nullptr,
                      std::move(streams), std::move(arguments), std::move(environment));
   }
 
@@ -1373,11 +1381,17 @@ public:
     // catalog declaration. A bundle, a directory named after its program, may carry its own
     // manifest. Anything else has the baseline, so a program elsewhere cannot borrow an installed
     // one's declaration by taking its name.
-    auto installed = (directory == kAppsDirectory) || (directory == kServicesDirectory);
+    // Names are matched ignoring case, as the file system matched them to reach the program, and an
+    // installed program takes its declared spelling.
+    auto installed = desktop::filesystem::sameName(directory, kAppsDirectory) ||
+                     desktop::filesystem::sameName(directory, kServicesDirectory);
     std::vector<std::string> uses;
     if (installed) {
-      uses = catalogUses(name);
-    } else if (directory.substr(directory.rfind('/') + 1) == name) {
+      if (const auto *declaration = catalogDeclaration(name)) {
+        name = declaration->program;
+        uses = declaration->uses;
+      }
+    } else if (desktop::filesystem::sameName(directory.substr(directory.rfind('/') + 1), name)) {
       if (!co_await bundleUsesAt(root, directory, name, uses)) {
         co_return nullptr;
       }
@@ -1850,15 +1864,15 @@ private:
     co_return librarySources_.emplace(path, std::move(source)).first->second;
   }
 
-  // The `uses` of the catalog declaration for `program`, or none for a program no manifest
-  // declares, such as a toybox command.
-  std::vector<std::string> catalogUses(const std::string &program) const {
+  // The catalog declaration for `program`, matched ignoring case as the file system matches the
+  // program's file, or null for a program no manifest declares, such as a toybox command.
+  const loader::Declaration *catalogDeclaration(std::string_view program) const {
     for (const auto &declaration : declarations_) {
-      if (declaration.program == program) {
-        return declaration.uses;
+      if (desktop::filesystem::sameName(declaration.program, program)) {
+        return &declaration;
       }
     }
-    return {};
+    return nullptr;
   }
 
   // Reads the Manifest.json of the bundle at `directory`, whose program is `name`, into `uses`. A

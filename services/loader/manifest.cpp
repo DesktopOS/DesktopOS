@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <boost/json/parse.hpp>
 #include <boost/json/value.hpp>
+#include <filesystem/name.h>
 #include <iterator>
 #include <utility>
 
@@ -524,7 +525,8 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 bool addDeclaration(Declaration declaration, std::vector<Declaration> &declarations,
                     std::string &error) {
   for (const auto &existing : declarations) {
-    if (existing.program == declaration.program) {
+    // Program names are file names, which match ignoring case.
+    if (desktop::filesystem::sameName(existing.program, declaration.program)) {
       error = "program \"" + declaration.program + "\" is already declared";
       return false;
     }
@@ -568,7 +570,7 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
 
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error) {
-  if (declaration.program != bundle) {
+  if (!desktop::filesystem::sameName(declaration.program, bundle)) {
     error = "\"program\" is \"" + declaration.program + "\" in the bundle " + std::string(bundle);
     return false;
   }

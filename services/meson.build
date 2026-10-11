@@ -320,6 +320,7 @@ manifest_test = executable(
     '-std=gnu++23',
     '-I' + meson.project_source_root() / 'common-include',
     '-I' + meson.project_build_root() / 'common-include',
+    '-I' + meson.project_source_root() / 'user-include',
   ] + boost_include + first_party_warning_flags,
 )
 test('service manifests', manifest_test)

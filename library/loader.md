@@ -55,6 +55,10 @@ life:
 | Any other path | Only the baseline |
 
 So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants.
+Program, bundle and directory names here match ignoring ASCII case, as the file
+system's do ([name.h](../user-include/filesystem/name.h)), so `settings` and
+`Settings` start the same program under the same declaration, and an installed
+program's session takes the declared spelling.
 An application's manifest declares `program` and `uses` and nothing else, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,

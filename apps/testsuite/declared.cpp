@@ -81,6 +81,11 @@ void installed(Checks &checks) {
   checks.expect(run(kProbe, {"list"}), kAllowed, "listing devices with no scope");
   checks.expect(run(kProbe, {"device", "block/0"}), kRefused, "a device of an undeclared class");
   checks.expect(run(kProbe, {"rescan"}), kRefused, "rescanning without the scope");
+
+  // Names match ignoring case, as the file system matches them, so any spelling that starts the
+  // program finds its declaration.
+  checks.expect(run("/desktop/apps/accessprobe", {"service", "stats"}), kAllowed,
+                "a declared service, with the program named in another case");
 }
 
 // Copies of the same image elsewhere, which do not borrow the system's declaration.
@@ -123,6 +128,8 @@ void elsewhere(Checks &checks, const std::string &root, const std::string &image
     checks.expect(run(program, {"service", "stats"}), kAllowed, "a service a bundle declared");
     checks.expect(run(program, {"service", "windows"}), kRefused,
                   "a service a bundle did not declare");
+    checks.expect(run(root + "/accessbundle/ACCESSBUNDLE", {"service", "stats"}), kAllowed,
+                  "a service a bundle declared, with the bundle named in another case");
   }
 
   // What only the system grants, a manifest naming another program, and one that does not parse

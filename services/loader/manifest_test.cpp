@@ -387,6 +387,7 @@ int run() {
 
     expectBundle(R"({"program":"Doom","uses":["windows","audio"]})", true, "");
     expectBundle(R"({"program":"Doom"})", true, "");
+    expectBundle(R"({"program":"DOOM"})", true, "");
     expectBundle(R"({"program":"Quake","uses":["windows"]})", false, "program");
     expectBundle(R"({"program":"Doom","services":["doom"]})", false, "services");
     expectBundle(R"({"program":"Doom","uses":["devices"]})", false, "system");
@@ -408,6 +409,12 @@ int run() {
   if (loader::addDeclaration(declaration("First", "second"), declarations, error) ||
       (error.find("program") == std::string::npos)) {
     std::fprintf(stderr, "A duplicate program was not refused.\n");
+    ++failures;
+  }
+
+  if (loader::addDeclaration(declaration("FIRST", "second"), declarations, error) ||
+      (error.find("program") == std::string::npos)) {
+    std::fprintf(stderr, "A program differing only in case was not refused.\n");
     ++failures;
   }
 
