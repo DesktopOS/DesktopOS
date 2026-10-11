@@ -173,14 +173,122 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- Separate layout, paint and semantic invalidation when consumers need incremental updates.
-- Width-dependent intrinsic measurement, richer layout and list virtualization.
+- The [framework structure](#proposed-framework-structure) below: a window host, an open
+  control protocol, scoped identity, constraint layout and incremental updates.
+- List virtualization.
 - Accessibility service integration for the existing local roles and focus state.
 - Cross-thread completion delivery to the owning UI thread.
 
 Avoid implementing CSS or a DOM just for potential Electron compatibility. Chromium
 would still use Blink. Building React-style syntax over native controls would also
 be a separate application framework, not support for existing Electron apps.
+
+## Proposed framework structure
+
+This section is a proposal. It compares the [declarative controls](ui/README.md) with Elm,
+iced, Flutter, Compose, SwiftUI, Dear ImGui, Ratatui and Bubble Tea, and describes changes
+drawn from them. The controls README remains the contract for current behavior until each
+change lands.
+
+The current model already belongs to that family. An application builds plain `Element`
+values, `Tree::update` matches them by ID against retained interaction state, application
+state lives outside the tree behind weak bindings, and painting needs only an `SkCanvas`.
+Keep that shape. Hooks, observable state and a style sheet language are not proposed;
+rebuilding the whole declaration after each event is enough until a measurement shows
+otherwise.
+
+Suggested order: the window host with declared popups, the open control protocol, scoped
+identity, constraint layout, then incremental updates once measured. The host comes first
+because it removes the most duplicated code and the hand-written invalidation. The control
+protocol should land before many more controls are added.
+
+### Window host
+
+[Settings](../apps/settings/application.h) and the [Shell](../apps/shell/main.cpp) each build
+the same runtime around a tree:
+
+- a wake flag and a render coroutine that acquires, paints and commits frames;
+- an input coroutine that routes events through popup hosts and services clipboard requests;
+- a scroll-repeat timer, since the tree has no clock;
+- cursor following and reconfiguration;
+- work counting so the executor stops only after popups and tasks drain;
+- the text-measure and popup-paint callbacks.
+
+Each application also calls `Tree::update` itself after every change, so a missed call is a
+missed repaint.
+
+A `ui` host would own the Window, Tree, Input, popup hosts, fonts, appearance following,
+timers and render loop. The application supplies a view function. The host rebuilds the
+declaration after each input event, action and timer it dispatches, and when a task returned
+by an action completes, as Elm's runtime and Bubble Tea's commands do. Changes that arrive
+from outside the host, such as settings watchers and service notifications, still request a
+rebuild explicitly. The host also owns the shutdown order: stop, drain popups and tasks, then
+release the window.
+
+Popups would become declarations in the view, as SwiftUI's `popover` and Compose's `Popup`
+are: an overlay anchored to an element, which the host turns into an
+[owner-anchored popup](../services/windows.md#anchored-popups). Applications would stop wiring
+`ControlPopup` and `TooltipPopup` themselves and stop choosing between menu and drop-down
+painting in a callback. Inline overlays such as the [color picker](ui/README.md#color-picking)
+panel would gain the same anchored host.
+
+### Open control protocol
+
+Each control is currently a `Role` value. `Element` carries every control's fields, `Tree`
+keeps every control's interaction state (open lists, the color panel, slider and selection
+drags, scroll bar holds) in its own members, and layout, hit testing, input and painting
+switch on the role. Adding a control changes all of them, and an application cannot define
+one.
+
+The proposed interface gives each control measure, arrange, paint, input and semantics
+methods, and a typed retained state that the tree keeps per node and matches by identity and
+control type, as iced's widget tag and state do. Declarations stay values. The tree keeps
+only what spans controls: focus, hover, pointer capture, Tab order, the default button and
+popup anchors. Painting still takes an `SkCanvas` and needs no pixel access. Existing controls
+move one at a time; the color picker and combo box hold the most state and would test the
+interface first.
+
+### Scoped identity
+
+Every element needs a nonempty ID that is unique across the whole tree, including labels,
+spacers and rows. Composite controls derive IDs for their parts (`colorPicker` adds `-hex` and
+`-color`), and a reusable group of controls can appear twice in one tree only if its caller
+prefixes every ID.
+
+Identity would instead be the path of local keys from the root, the way Dear ImGui's ID stack
+scopes IDs. A child's key defaults to its control type and its position among siblings of
+that type, as in React and Compose. An explicit key is needed only where children that keep
+state are inserted, removed or reordered: a conditional child such as the Shell bar's battery
+would need one so the siblings after it keep their state. Tests and `Tree::find` address
+elements by path.
+
+### Constraint layout
+
+Layout rules are local to rows and columns. A zero-width row child shares the remaining width,
+`expand` shares a column's remaining height, a `spacer` pushes later children right, `aligned`
+rows share a label column and `alignTop` keeps preferred heights. Most roles have a fixed
+height, and nothing is measured against an available width, so text cannot wrap.
+
+The proposal adopts Flutter's single pass: a parent passes minimum and maximum constraints
+down, each child returns its size, and the parent positions it. A small sizing vocabulary like
+Ratatui's covers each axis: a fixed length, a minimum, a maximum, and a fill with a weight.
+Fill replaces zero-width sharing and `expand`, and a spacer becomes an empty fill. A grid
+container replaces `aligned` for forms of labels and controls. Height-for-width measurement
+allows wrapped labels and tooltips.
+
+### Incremental updates
+
+Every change rebuilds and reconciles the whole declaration, lays out the whole tree, repaints
+the whole window and commits it as damaged, including a hover crossing. The window protocol
+already accepts damage rectangles and reports [buffer age](../services/windows.md#client-frames),
+and the Terminal uses both.
+
+After measuring a realistic Settings frame, the host would track nodes whose declaration or
+interaction state changed, repaint only their bounds and commit those bounds as damage. This
+is the window counterpart of Ratatui comparing each frame's cells with the last. Separate
+layout, paint and semantic invalidation follow from the same tracking. A later step can skip
+rebuilding and laying out views whose inputs compare equal, as Compose skips unchanged
+composables.
 
 ## Remaining work and evidence
 
@@ -194,9 +302,8 @@ remain future work.
 The next increments are proposals:
 
 1. **Extend declarative controls:** [Settings](../apps/settings/README.md) uses the
-   schema-generated form and persistent preferences. Add width-dependent measurement,
-   richer layout, incremental invalidation and a shared anchored host for inline overlays
-   such as the [color picker](ui/README.md#color-picking).
+   schema-generated form and persistent preferences. Restructure the framework as
+   [proposed](#proposed-framework-structure).
 2. **Native integration:** [native menus](ui/README.md#layout-and-interaction) use
    shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
    [text editing](ui/README.md#text-editing) uses the shared clipboard through keyboard requests
