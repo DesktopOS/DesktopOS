@@ -6023,6 +6023,30 @@ private:
   std::vector<ReadContext> held_;
 };
 
+// Run by the window tests (apps/testsuite/window.cpp) as `Terminal TestSuite --terminal`, so its
+// standard streams are a Terminal's: what the C library reports about a real terminal. Failures go
+// to the log; the count is the exit status, which Terminal passes on.
+static int terminalChild() {
+  int failures = 0;
+  struct termios attributes = {};
+  struct winsize window = {};
+  if (tcgetattr(STDIN_FILENO, &attributes) || !(attributes.c_lflag & ICANON) ||
+      ioctl(STDIN_FILENO, TIOCGWINSZ, &window) || !window.ws_col || !window.ws_row) {
+    desktop::base::logError("The canonical terminal description is unavailable (errno %d).", errno);
+    ++failures;
+  }
+  // getpass() drains the terminal before its prompt.
+  if (tcdrain(STDIN_FILENO)) {
+    desktop::base::logError("tcdrain on the terminal failed with errno %d.", errno);
+    ++failures;
+  }
+  if (!isatty(STDIN_FILENO) || !isatty(STDOUT_FILENO) || !isatty(STDERR_FILENO)) {
+    desktop::base::logError("A Terminal's streams are not all terminals.");
+    ++failures;
+  }
+  return failures;
+}
+
 // The hangup test's child. Everything it checks happens after its streams are gone, so it reports
 // failures to the log, a separate channel still open, and returns the count as its exit status.
 static int hungUpStreamsChild() {
@@ -17705,16 +17729,13 @@ static int usePosixFiles() {
     }
   }
 
+  // The suite was started with no streams, so it has no terminal: modes are refused, not answered
+  // by another program's window. terminalChild checks a real terminal's from inside one.
   struct termios attributes = {};
-  struct winsize window = {};
-  if (tcgetattr(STDIN_FILENO, &attributes) || !(attributes.c_lflag & ICANON) ||
-      ioctl(STDIN_FILENO, TIOCGWINSZ, &window) || !window.ws_col || !window.ws_row) {
-    debugf("  the canonical terminal description is unavailable.\n");
-    ++failures;
-  }
-  // getpass() drains the terminal before its prompt.
-  if (tcdrain(STDIN_FILENO)) {
-    debugf("  tcdrain on the terminal failed with errno %d.\n", errno);
+  errno = 0;
+  if ((tcgetattr(STDIN_FILENO, &attributes) != -1) || (errno != ENOTTY)) {
+    desktop::base::logError("A program with no terminal was given terminal modes (errno %d).",
+                            errno);
     ++failures;
   }
 
@@ -20635,8 +20656,9 @@ static int useObjects() {
 
 // The interactive shell left running once the tests are done.
 //
-// No stream is given and nothing is captured: a process given none opens the terminal, the keyboard
-// and screen. useZsh, by contrast, gives zsh its own channel so a script's output can be read back.
+// No stream is given and nothing is captured: the Loader starts zsh in a Terminal window of its
+// own, as the bar does. useZsh, by contrast, gives zsh its own channel so a script's output can be
+// read back.
 static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
                                          desktop::rpc::Loader::Client &loader) {
   auto request = loader.launchRequest();
@@ -20659,6 +20681,7 @@ static desktop::base::Task shellLauncher(desktop::base::Executor &executor,
   environment.set(2, "TERM=xterm-256color");
   environment.set(3, "PWD=/Home");
   environment.set(4, "COLORTERM=truecolor");
+  request.setTerminal(true);
 
   auto launched = co_await request.send();
   if (!launched.ok()) {
@@ -22603,6 +22626,9 @@ int main(int argc, char *argv[], char *[]) {
   }
   if ((argc == 2) && !strcmp(argv[1], "--kernel-limit")) {
     return kernelLimitChild();
+  }
+  if ((argc == 2) && !strcmp(argv[1], "--terminal")) {
+    return terminalChild();
   }
   if ((argc == 2) && !strcmp(argv[1], "--hung-up-streams")) {
     return hungUpStreamsChild();

@@ -297,6 +297,9 @@ private:
     for (unsigned i = 0; i < count; ++i) {
       environment.set(i, environment_[i]);
     }
+    // A command-line program gets a Terminal window of its own, since the bar has no terminal to
+    // give it.
+    request.setTerminal(true);
     auto launched = co_await request.send();
     transport.stop();
     if (launched.ok()) {

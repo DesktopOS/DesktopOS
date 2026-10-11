@@ -53,8 +53,8 @@ inline constexpr uintptr_t kAuxProvider = 0x1001;
 // these start.
 //
 // Each is a channel speaking Stream (see services/terminal/terminal.capnp), or invalid if none was
-// chosen, in which case the process opens the terminal itself. So the common case costs the creator
-// nothing, and redirection is just passing a different channel.
+// chosen, in which case the process has no terminal and writes to the debug port. Redirection is
+// just passing a different channel. See services/output.md#standard-streams.
 inline constexpr uintptr_t kAuxStandardIn = 0x1004;
 inline constexpr uintptr_t kAuxStandardOut = 0x1005;
 inline constexpr uintptr_t kAuxStandardError = 0x1006;

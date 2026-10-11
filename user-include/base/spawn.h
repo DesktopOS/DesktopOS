@@ -33,7 +33,9 @@ struct SpawnRequest {
   const char *const *environment = nullptr;
   size_t environmentCount = 0;
 
-  // Descriptors in this process, or -1 to pass on this process's corresponding stream.
+  // Descriptors in this process, or -1 to pass on this process's descriptor of the same number. One
+  // that is still the stream this process was given is passed as that stream, so a terminal stays
+  // a terminal.
   int input = -1;
   int output = -1;
   int error = -1;

@@ -34,9 +34,8 @@
 #include <keyboard.rpc.h>
 #include <loader.rpc.h>
 #include <memory>
-#include <service_registry.capnp.h>
-#include <service_registry.rpc.h>
 #include <string>
+#include <string_view>
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
 #include <ui/appearance.h>
@@ -46,8 +45,8 @@
 #include <window.rpc.h>
 #include <window/window.h>
 
-// Terminal service: parses output, handles input and draws into compositor windows.
-// Use Logger for diagnostics; printf would send output back to this service.
+// Terminal: runs one program, parses its output, handles input and draws into a compositor window.
+// Use Logger for diagnostics; printf would write to whatever started this terminal.
 namespace {
 
 using desktop::terminal::Screen;
@@ -281,6 +280,11 @@ public:
       case ViewCommand::kNone:
         break;
       }
+      // Once the program has ended, keys only move the view: there is no one to read them.
+      if (ended_) {
+        (void)input_.takeInterrupt();
+        continue;
+      }
       escape_.write(echo.data(), echo.size());
       if (input_.takeInterrupt()) {
         (void)co_await interrupted();
@@ -301,6 +305,13 @@ public:
     screen_.cancelPointer();
   }
   void appearanceChanged() { present(); }
+
+  // Shows that the program has ended, for a window kept open afterward. Typing no longer echoes.
+  void ended(std::string_view note) {
+    ended_ = true;
+    escape_.write(note.data(), note.size());
+    pace();
+  }
 
 private:
   desktop::base::Async<bool> repeatBar() {
@@ -500,6 +511,7 @@ private:
   std::deque<ReadContext> readers_;
   const desktop::base::rpc::Server *owner_ = nullptr;
   bool interruptPending_ = false;
+  bool ended_ = false;
   desktop::base::ReadinessPublisher readiness_{desktop::base::kReadinessWritable};
   bool presentQueued_ = false;
 
@@ -519,22 +531,11 @@ private:
   const desktop::base::rpc::Server *foregroundOwner_ = nullptr;
 };
 
-class ProviderImplementation : public desktop::rpc::Provider::Service {
+// The stream connections this terminal has handed out: the child's three, and any it passes on.
+class Callers {
 public:
-  ProviderImplementation(desktop::base::Executor &executor, StreamService &service)
+  Callers(desktop::base::Executor &executor, StreamService &service)
       : executor_(executor), service_(service) {}
-
-  desktop::base::rpc::Handled connect(ConnectContext context) override {
-    reap();
-
-    auto server = std::make_unique<desktop::rpc::Stream::Server>(
-        executor_, context.paramHandles.client.take(), service_);
-    server->start();
-    callers_.push_back(std::move(server));
-
-    context.reply();
-    co_return;
-  }
 
   desktop::base::Channel handout() {
     auto pair = desktop::base::Channel::create();
@@ -546,8 +547,8 @@ public:
   }
 
   // Drops callers whose channels have closed, as happens when a process exits. There are no
-  // subscriptions, so this sweeps rather than being notified: when a caller connects, and before
-  // the next key is handled, where a mode left behind would otherwise still apply.
+  // subscriptions, so this sweeps rather than being notified: before the next key is handled, where
+  // a mode left behind would otherwise still apply.
   //
   // What a caller left is forgotten at once, but its server goes only once idle, since a read can
   // still be waiting for the cursor to be shown. Forgetting again on a later sweep changes nothing.
@@ -625,7 +626,7 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // window has focus; reading the device directly would keep receiving keys after another window took
 // focus.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
-                              StreamService &streams, ProviderImplementation &callers) {
+                              StreamService &streams, Callers &callers) {
   std::vector<desktop::window::Event> events;
 
   for (;;) {
@@ -647,9 +648,13 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
     (void)co_await streams.inputEvents(events);
   }
 }
-desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplementation &streams,
-                             int argc, char **argv, char **envp, desktop::base::Process &child,
-                             int &result, const bool &stopping) {
+
+// Starts the program this terminal runs, `program` with `arguments` (the first is the name it is
+// told it was started as), and waits for it to end. Without `hold`, the terminal ends with it.
+desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers,
+                             StreamService &streams, const char *program,
+                             std::vector<const char *> arguments, char **envp, bool hold,
+                             desktop::base::Process &child, int &result, const bool &stopping) {
   using namespace desktop;
   auto opened = co_await base::openService(executor, "loader");
   if (stopping) {
@@ -668,14 +673,10 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   rpc::Loader::Client loader(transport);
   transport.start();
   auto request = loader.launchRequest();
-  request.setName(argc > 1 ? argv[1] : "/Desktop/Apps/zsh");
-  auto args = request.initArguments(argc > 1 ? argc - 1 : 1);
-  if (argc > 1) {
-    for (int i = 1; i < argc; ++i) {
-      args.set(i - 1, argv[i]);
-    }
-  } else {
-    args.set(0, "zsh");
+  request.setName(program);
+  auto args = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned i = 0; i < arguments.size(); ++i) {
+    args.set(i, arguments[i]);
   }
   unsigned count = 0;
   while (envp && envp[count]) {
@@ -685,9 +686,9 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   for (unsigned i = 0; i < count; ++i) {
     environment.set(i, envp[i]);
   }
-  request.handles.standardIn = streams.handout();
-  request.handles.standardOut = streams.handout();
-  request.handles.standardError = streams.handout();
+  request.handles.standardIn = callers.handout();
+  request.handles.standardOut = callers.handout();
+  request.handles.standardError = callers.handout();
   auto launched = co_await request.send();
   transport.stop();
   if (!launched.ok()) {
@@ -706,12 +707,28 @@ desktop::base::Task runChild(desktop::base::Executor &executor, ProviderImplemen
   long code = 1;
   child.tryExitCode(&code);
   result = static_cast<int>(code);
+  if (hold && !stopping) {
+    std::string_view name = arguments.front();
+    name = name.substr(name.rfind('/') + 1);
+    streams.ended("\r\n[" + std::string(name) + " exited with status " + std::to_string(code) +
+                  "]\r\n");
+    co_return;
+  }
   executor.stop();
 }
 } // namespace
 
+// Terminal [--hold] [program [arguments...]]
+//
+// Runs zsh, or the program named, in a new window. The terminal ends when the program does, unless
+// --hold keeps the window open until it is closed, so a program's last output can still be read.
 int main(int argc, char *argv[], char *envp[]) {
-  auto provider = desktop::base::providerChannel();
+  auto hold = (argc > 1) && (std::strcmp(argv[1], "--hold") == 0);
+  std::vector<const char *> arguments(argv + 1 + (hold ? 1 : 0), argv + argc);
+  const char *program = arguments.empty() ? "/Desktop/Apps/zsh" : arguments.front();
+  if (arguments.empty()) {
+    arguments = {"zsh"};
+  }
 
   auto bootstrap = desktop::base::bootstrapChannel();
   if (!bootstrap.isValid()) {
@@ -751,18 +768,12 @@ int main(int argc, char *argv[], char *envp[]) {
 
   desktop::terminal::Input input;
   StreamService streams(executor, screen, input);
-  ProviderImplementation answering(executor, streams);
-  std::unique_ptr<desktop::rpc::Provider::Server> server;
+  Callers callers(executor, streams);
   desktop::base::Process child;
   int result = 0;
   bool stopping = false;
-  if (provider.isValid()) {
-    server = std::make_unique<desktop::rpc::Provider::Server>(
-        executor, desktop::base::Channel(provider), answering);
-    server->start();
-  } else {
-    executor.spawn(runChild(executor, answering, argc, argv, envp, child, result, stopping));
-  }
+  executor.spawn(runChild(executor, callers, streams, program, std::move(arguments), envp, hold,
+                          child, result, stopping));
 
   executor.spawn(watchWindow(executor, window, screen, streams, stopping));
   auto font = appearance.current().monospace;
@@ -778,7 +789,7 @@ int main(int argc, char *argv[], char *envp[]) {
       streams.appearanceChanged();
     }
   });
-  executor.spawn(readInput(executor, window, streams, answering));
+  executor.spawn(readInput(executor, window, streams, callers));
   executor.run();
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either

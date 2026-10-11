@@ -525,8 +525,8 @@ private:
   //
   // zsh has already applied any redirection to its own table, so the descriptor reflects it. A
   // descriptor that is still a stream this process was given is passed as a duplicate of that
-  // channel, the common case, where an invalid handle means the child opens the terminal itself. A
-  // file is served from here. A closed descriptor is served as a stream that discards writes.
+  // channel, the common case; given none, the child has none either. A file is served from here. A
+  // closed descriptor is served as a stream that discards writes.
   bool shellStream(int descriptor, base::Channel &into) {
     int stream = -1;
     const auto *files = base::fileOperations();

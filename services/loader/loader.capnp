@@ -10,16 +10,22 @@ using Rpc = import "/base/rpc/desktop.capnp";
 interface Loader {
   # Launches an app and returns its process handle. Bare names resolve under /Desktop/Apps;
   # absolute paths use VFS. Bootstrap launches use the archive until the catalog is active.
-  # Returns kNotFound for absent apps and kBadFormat for unsupported images.
+  # Returns kNotFound for a name that is absent and for an image that cannot be started alike.
   # The returned handle permits observation and control; duplicate with fewer rights to delegate.
-  # Optional Stream channels supply stdin/stdout/stderr; absent streams use the default terminal.
+  # Optional Stream channels supply stdin/stdout/stderr. A program given none has no terminal: its
+  # output goes to the log and its input is unavailable. See services/output.md.
   # Channels are transferred, so duplicate first if the caller needs to retain a handle.
+  #
+  # `terminal` asks for a program that is given no streams and declares no use of `windows` to run
+  # in a new Terminal window, as a person launching a command-line program expects. The process is
+  # then that Terminal's, which ends with the program's status once its window is closed.
   launch @0 (name          :Text,
              standardOut   :UInt32 $Rpc.handle(channel),
              standardError :UInt32 $Rpc.handle(channel),
              standardIn    :UInt32 $Rpc.handle(channel),
              arguments     :List(Text),
-             environment   :List(Text))
+             environment   :List(Text),
+             terminal      :Bool)
          -> (process :UInt32 $Rpc.handle(process));
 
   # Loads a shared object into the calling process.

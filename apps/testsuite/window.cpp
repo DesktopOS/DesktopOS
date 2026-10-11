@@ -6,11 +6,15 @@
 #include <base/channel.h>
 #include <base/executor.h>
 #include <base/log.h>
+#include <base/process.h>
+#include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/spawn.h>
 #include <cstring>
 #include <drawing/raster.h>
 #include <fcntl.h>
+#include <loader.capnp.h>
+#include <loader.rpc.h>
 #include <string>
 #include <string_view>
 #include <sys/stat.h>
@@ -1207,6 +1211,82 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.post(event);
 }
 
+// Launches a command-line program the way the bar does, with Loader.launch's `terminal`, and checks
+// that it runs in a Terminal of its own: the process the Loader answers with is not zsh, which
+// reports its own ID from inside, and it stays open after zsh exits, since the bar's launches hold
+// the window. Returns failures.
+int terminalLaunchTests() {
+  constexpr const char *kReport = "/tmp/terminal-launch-test";
+  (void)::unlink(kReport);
+
+  auto opened = base::openService("loader");
+  if (!opened.ok()) {
+    base::logError("The Loader could not be reached to test a terminal launch.");
+    return 1;
+  }
+  base::rpc::Client transport(opened.handles.service.take(), rpc::Loader::kInterfaceId);
+  rpc::Loader::Client loader(transport);
+  auto request = loader.launchRequest();
+  request.setName("zsh");
+  auto arguments = request.initArguments(4);
+  arguments.set(0, "zsh");
+  arguments.set(1, "-f");
+  arguments.set(2, "-c");
+  arguments.set(3, std::string("print -n $$ > ") + kReport);
+  request.setTerminal(true);
+  auto launched = request.send().wait();
+  if (!launched.ok()) {
+    base::logError("zsh could not be launched in a terminal (%ld).",
+                   static_cast<long>(launched.status()));
+    return 1;
+  }
+  base::Process terminal = launched.handles.process.take();
+  ObjectInfo described{};
+  if (base::objectInfo(terminal.handle(), &described) != SystemCallError::kSuccess) {
+    base::logError("The launched terminal could not be described.");
+    terminal.terminate(1);
+    return 1;
+  }
+
+  // Polled, since nothing signals the file being written. Ten seconds is far beyond a slow TCG run.
+  std::string reported;
+  for (int tries = 0; tries < 1000 && reported.empty(); ++tries) {
+    if (int descriptor = ::open(kReport, O_RDONLY); descriptor >= 0) {
+      char buffer[32] = {};
+      auto count = ::read(descriptor, buffer, sizeof(buffer) - 1);
+      ::close(descriptor);
+      reported.assign(buffer, count > 0 ? static_cast<size_t>(count) : 0);
+    }
+    if (reported.empty()) {
+      ::usleep(10000);
+    }
+  }
+  (void)::unlink(kReport);
+
+  int failures = 0;
+  long code = 0;
+  if (reported.empty()) {
+    base::logError("zsh launched in a terminal never ran.");
+    ++failures;
+  } else if (reported == std::to_string(described.id)) {
+    base::logError("A command-line program launched with a terminal was started by itself.");
+    ++failures;
+  } else if (terminal.tryExitCode(&code)) {
+    base::logError("The terminal a launch asked for closed when its program exited (%ld).", code);
+    ++failures;
+  }
+
+  terminal.terminate(0);
+  for (int tries = 0; tries < 1000 && !terminal.tryExitCode(&code); ++tries) {
+    ::usleep(10000);
+  }
+  if (!terminal.tryExitCode(&code)) {
+    base::logError("The launched terminal did not end when terminated.");
+    ++failures;
+  }
+  transport.close();
+  return failures;
+}
 } // namespace
 
 int testWindowPresentation() {
@@ -1343,6 +1423,21 @@ int testWindowPresentation() {
       ++failures;
     }
   }
+  {
+    const char *arguments[] = {"Terminal", "TestSuite", "--terminal"};
+    base::SpawnRequest request;
+    request.name = "Terminal";
+    request.arguments = arguments;
+    request.argumentCount = 3;
+    uint64_t id = 0, ended = 0;
+    int status = -1;
+    if (base::spawn(request, &id) || base::waitFor(id, true, &ended, &status) || ended != id ||
+        status) {
+      base::logError("The C library's view of a Terminal was wrong (%d).", status);
+      ++failures;
+    }
+  }
+  failures += terminalLaunchTests();
   const char *modes[] = {nullptr, "--scene=paths"};
   for (auto mode : modes) {
     const char *arguments[] = {

@@ -22,7 +22,9 @@ executable paths also work. The field contains
 one program name, not a command line with arguments or shell expansion. Empty
 input does nothing, and launch failures appear beside the field.
 
-The shell launches every name directly through Loader without classifying apps.
+The shell launches every name through Loader with `terminal` set: a program that
+declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window
+(see [Terminal launches](#terminal-launches)), and anything else starts by itself.
 It uses the [native field editing and focus behavior](../../library/ui/README.md#text-editing)
 with an explicit 64-byte input limit. The clock wakes at minute boundaries, or every second while
 its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
@@ -175,15 +177,20 @@ for service and radio coverage.
 ## Terminal launches
 
 `Terminal` opens a new terminal with zsh running in it. From an existing command
-shell, `Terminal [program [arguments...]]` can run another terminal program instead.
-Each instance owns its screen, input discipline and stream servers. It sends three
-separate Stream connections to its child, preserves arguments and environment,
-and waits for that child. Child exit closes the window and supplies Terminal's exit
-status. Closing the window terminates the immediate child and closes its streams;
-there is no process-group or recursive descendant termination facility.
+shell, `Terminal [--hold] [program [arguments...]]` can run another terminal program
+instead. Each instance runs one program and owns its screen, input discipline and
+stream servers. It sends three separate Stream connections to its child, preserves
+arguments and environment, and waits for that child. Child exit closes the window and
+supplies Terminal's exit status. With `--hold`, the window stays open after the child
+exits, showing its status, until it is closed; keys then only move the view. Closing
+the window terminates the immediate child and closes its streams; there is no
+process-group or recursive descendant termination facility.
 
-The service named `terminal` remains a fallback for programs started without streams.
-Explicit Terminal launches do not use that shared terminal. See
+Only that child and the programs it passes its streams on to write to the window.
+A program started with no streams has no terminal (see
+[standard streams](../../services/output.md#standard-streams)), so the Loader
+starts a command-line program launched from the bar as `Terminal --hold program`, in
+a window of its own rather than one already open. See
 [terminal behavior](../../services/terminal.md) for stream and foreground contracts.
 
 ## Compositor integration

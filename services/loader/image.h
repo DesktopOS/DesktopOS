@@ -81,8 +81,7 @@ struct Bootstrap {
   uint64_t provider = 0;
   uint64_t system = 0;
 
-  // The process's standard streams, or zero if none were given, in which case it opens the terminal
-  // itself.
+  // The process's standard streams, or zero if none were given, in which case it has no terminal.
   uint64_t standardIn = 0;
   uint64_t standardOut = 0;
   uint64_t standardError = 0;

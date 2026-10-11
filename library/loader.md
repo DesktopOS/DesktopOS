@@ -23,8 +23,7 @@ warning that names the program and the service, so a missing grant shows in the
 log rather than only as a failed call.
 
 **The baseline** is what the base libraries reach on any program's behalf:
-`logger`, `vfs` (files), `terminal` (standard streams) and `loader` (starting
-programs, `dlopen`). It is `kBaseline` in
+`logger`, `vfs` (files) and `loader` (starting programs, `dlopen`). It is `kBaseline` in
 [manifest.h](../services/loader/manifest.h). Everything else, sockets included, is
 declared.
 

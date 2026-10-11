@@ -93,9 +93,8 @@ constexpr const char *kDeviceService = "devices";
 // services/output.md.
 constexpr const char *kLoggerService = "logger";
 
-// The Stream service a program without supplied streams opens as its terminal; see
-// services/output.md.
-constexpr std::string_view kTerminalService = "terminal";
+// What runs a command-line program in a window of its own; see Streams::terminal.
+constexpr std::string_view kTerminalProgram = "Terminal";
 
 // The name of a bundle's private libraries directory, beside its program. The same name as the
 // last component of kLibrariesDirectory.
@@ -566,15 +565,35 @@ struct Session {
   bool ended = false;
 };
 
-// Optional initial stream channels. Processes without redirected streams open Terminal.
-// See services/output.md.
+// Optional initial stream channels. A process given none has no terminal; see services/output.md.
 struct Streams {
   desktop::base::Channel standardIn;
   desktop::base::Channel standardOut;
   desktop::base::Channel standardError;
 
+  // Whether a program given no streams that opens no windows runs in a new Terminal instead, as
+  // Loader.launch's `terminal` asks.
+  bool terminal = false;
+
   bool any() const { return standardIn.valid() || standardOut.valid() || standardError.valid(); }
+
+  // Whether a program declaring `uses` starts in a Terminal of its own rather than by itself.
+  bool needTerminal(const std::vector<std::string> &uses) const {
+    std::vector<std::string> scopes;
+    return terminal && !any() && !loader::grants(uses, "windows", scopes);
+  }
 };
+
+// The arguments that start `program` in a Terminal of its own, given the arguments it was asked to
+// start with. Terminal names the program by its first argument, so `program` replaces that one.
+std::vector<std::string> terminalArguments(std::string program,
+                                           const std::vector<std::string> &arguments) {
+  std::vector<std::string> wrapped{std::string(kTerminalProgram), "--hold", std::move(program)};
+  if (!arguments.empty()) {
+    wrapped.insert(wrapped.end(), arguments.begin() + 1, arguments.end());
+  }
+  return wrapped;
+}
 
 // What a service's manifest grants it at launch: System rights, and a priority the Loader sets with
 // its own System handle. A program started by name gets neither.
@@ -1001,6 +1020,11 @@ public:
       uses = declaration->uses;
     }
 
+    if (!service && streams.needTerminal(uses)) {
+      return startBoot(kTerminalProgram.data(), false, {}, {}, terminalArguments(name, arguments),
+                       std::move(environment));
+    }
+
     return startWith(name, service, grants, std::move(uses), image, std::move(libraries), nullptr,
                      std::move(streams), std::move(arguments), std::move(environment));
   }
@@ -1194,24 +1218,11 @@ public:
     auto instance = running(program);
 
     // A service cannot open itself. The returned channel would lead to the caller's own server,
-    // whose loop cannot run a reply while the caller is waiting here. Terminal also uses the C
-    // library, which can query its standard streams while exiting. A program with no terminal
-    // writes to the debugWrite fallback, keeping service diagnostics independent of Terminal.
+    // whose loop cannot run a reply while the caller is waiting here.
     if (instance && requester && (instance->id == requester)) {
       desktop::base::logDebug("%s asked for %s, which it provides itself.", program.c_str(),
                               name.c_str());
       co_return desktop::base::Channel();
-    }
-
-    // Services cannot use Terminal as their terminal: Terminal draws through the Compositor, so
-    // a Compositor writing to it would wait on its own executor. Any service's output uses the
-    // debugWrite fallback, keeping Terminal's dependencies independent of its stream service.
-    if (name == kTerminalService && requester) {
-      if (const auto *asking = sessionById(requester); asking && asking->provided) {
-        desktop::base::logDebug("%s, a service, asked for %s; it writes to the log instead.",
-                                asking->name.c_str(), name.c_str());
-        co_return desktop::base::Channel();
-      }
     }
 
     if (!instance) {
@@ -1397,6 +1408,12 @@ public:
       }
     }
 
+    // Started again inside a Terminal, which launches it by the path just found.
+    if (!asService && streams.needTerminal(uses)) {
+      co_return co_await startNamed(std::string(kTerminalProgram), false, {}, {},
+                                    terminalArguments(path, arguments), std::move(environment));
+    }
+
     loader::Located image{program->payload, program->pages};
     desktop::base::traceBegin(kTrace, "startWith");
     auto *session = startWith(name.c_str(), asService, grants, std::move(uses), image,
@@ -1424,13 +1441,13 @@ public:
       environment.emplace_back(entry.cStr());
     }
 
-    // The streams the caller chose, usually none: a process given no stream opens the terminal
-    // itself. Claimed here so every exit path closes them, since they are already in this process's
-    // table and a failed launch must not leak them.
+    // The streams the caller chose, if any. Claimed here so every exit path closes them, since they
+    // are already in this process's table and a failed launch must not leak them.
     Streams streams;
     streams.standardIn = context.paramHandles.standardIn.take();
     streams.standardOut = context.paramHandles.standardOut.take();
     streams.standardError = context.paramHandles.standardError.take();
+    streams.terminal = context.params().getTerminal();
 
     // Once the installed catalog is active, bare names resolve through it as well. An absolute path
     // can still launch an image outside the catalog's Apps directory.
@@ -2211,9 +2228,9 @@ private:
   // cheaper than maintaining a map and avoids a second place that could remember a collected
   // session.
   //
-  // Only a session started as a service has a provider to open connections on. `Terminal` is both a
-  // declared service and an application, and a user-launched instance is not the declared one, so
-  // matching it would return a session that cannot accept connections.
+  // Only a session started as a service has a provider to open connections on. A service's program
+  // started by name instead is not the declared instance, so matching it would return a session
+  // that cannot accept connections.
   Session *running(const std::string &program) {
     for (const auto &session : sessions_) {
       if (!session->ended && session->provided && (session->name == program)) {

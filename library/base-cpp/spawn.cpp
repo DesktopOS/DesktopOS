@@ -204,8 +204,7 @@ base::Task launch(base::Executor &executor, const SpawnRequest &request, base::C
     environment.set(index, request.environment[index]);
   }
 
-  // An invalid stream is sent absent, which means the child opens the terminal itself, as -1
-  // requested.
+  // An invalid stream is sent absent, so the child has none and writes to the debug port.
   message.handles.standardIn = std::move(streams[0]);
   message.handles.standardOut = std::move(streams[1]);
   message.handles.standardError = std::move(streams[2]);
@@ -250,12 +249,44 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     return EINVAL;
   }
 
+  const auto *files = fileOperations();
+  if (!files || !files->duplicate) {
+    return ENOSYS;
+  }
+
+  // -1 passes on what this process's descriptor of the same number is now. Still the stream this
+  // process was given, it is passed as a duplicate of that channel, so a child of a program in a
+  // Terminal writes to that Terminal and is told it is one; none given, the child has none either.
+  // Anything else, such as a file put there by dup2, is served like a descriptor the caller named.
+  int descriptors[3] = {request.input, request.output, request.error};
+  base::Channel handouts[3];
+  for (int index = 0; index < 3; ++index) {
+    if (descriptors[index] >= 0) {
+      continue;
+    }
+
+    int stream = -1;
+    if (!files->streamIndex || files->streamIndex(index, &stream)) {
+      continue;
+    }
+    if (stream < 0) {
+      descriptors[index] = index;
+      continue;
+    }
+
+    const ChannelHandle given = (stream == 0)   ? base::standardInChannel()
+                                : (stream == 1) ? base::standardOutChannel()
+                                                : base::standardErrorChannel();
+    ChannelHandle duplicate;
+    if (given.isValid() && (base::handleDuplicate(given, ChannelRights::kAll, &duplicate) ==
+                            SystemCallError::kSuccess)) {
+      handouts[index] = base::Channel(duplicate);
+    }
+  }
+
   // A channel pair for each stream that is one of our descriptors: the far end goes to the child in
   // the launch, and this end is served once the child exists.
-  const int descriptors[3] = {request.input, request.output, request.error};
   base::Channel served[3];
-  base::Channel handouts[3];
-
   for (int index = 0; index < 3; ++index) {
     if (descriptors[index] < 0) {
       continue;
@@ -264,11 +295,6 @@ int spawn(const SpawnRequest &request, uint64_t *id) {
     auto pair = base::Channel::create();
     served[index] = std::move(pair.first);
     handouts[index] = std::move(pair.second);
-  }
-
-  const auto *files = fileOperations();
-  if (!files || !files->duplicate) {
-    return ENOSYS;
   }
 
   base::Executor executor;

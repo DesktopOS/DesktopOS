@@ -359,9 +359,8 @@ int run() {
     expectGrant("logger", true, {});
     expectGrant("vfs", true, {});
     expectGrant("loader", true, {"end"});
-    expectGrant("terminal", true, {});
 
-    if (loader::grants({}, "windows", scopes) || !loader::grants({}, "terminal", scopes)) {
+    if (loader::grants({}, "windows", scopes) || !loader::grants({}, "logger", scopes)) {
       std::fprintf(stderr, "An empty list granted more or less than the baseline.\n");
       ++failures;
     }

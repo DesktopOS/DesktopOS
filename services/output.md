@@ -2,14 +2,14 @@
 
 Services and drivers use `logInfo`, `logError` and the other logging functions.
 Applications use standard output and standard error for results intended for their
-caller. Keeping service diagnostics independent of the Terminal avoids dependency
-cycles while the display and terminal services start.
+caller.
 
 ```text
 kernel diagnostics ------------------------> debug port --> kernel log ring --> Logger --> file (keeplog=<path>)
                                                                                 \--> logview stdout
 service/driver logs --> Logger -------------> debug port
 application stdout --> descriptor --> Stream --> Terminal window --> Compositor --> Display
+                                  \--> debug port, with no stream (services, windowed applications)
 ```
 
 ## Logs
@@ -143,18 +143,28 @@ readiness and foreground control. Descriptors 0, 1 and 2 are ordinary entries in
 Streams reject seeking with `ESPIPE`, and a stream the process was given is asked
 whether it is a terminal with `Stream.mode`.
 
-The Loader passes initial stream channels through the auxiliary vector. A program
-without supplied streams connects to the default Terminal, on the first read, write
-or terminal request. Launchers can forward existing channels or serve redirected
-descriptors as streams to their children. See the
+The Loader passes initial stream channels through the auxiliary vector. Launchers
+forward the channels they were given or serve redirected descriptors as streams to
+their children; `spawn` and `posix_spawn` pass a descriptor that is still the stream
+the caller was given as a duplicate of that channel. See the
 [zsh port](../ports/zsh/README.md) for redirection and pipeline behavior.
+
+A terminal belongs to the program a Terminal started and to whatever that program
+passes its streams on to; nothing else can open it. A program started with no streams,
+such as a service or a windowed application launched from the bar, has no terminal:
+writes go to the `debugWrite` fallback and so to the log, reads fail with `EIO`, and
+terminal mode requests fail with `ENOTTY`. Such a descriptor still reports being a
+terminal to `isatty`, the debug port being a serial console, which keeps stdio's output
+line buffered there; its window size is the C library's default of 80 by 25.
+A launcher that wants a command-line program in a window of its own asks the Loader
+for that with `Loader.launch`'s `terminal`; see
+[Terminal launches](../apps/shell/README.md#terminal-launches).
 
 A stream whose far end has gone (closing a Terminal window ends that Terminal) is a
 hangup, reported in ways a program can act on:
 
-- A write fails with `EIO`. The debug port is the fallback for a terminal that
-  was never reachable, not for one that went away, so output is not diverted to
-  the log.
+- A write fails with `EIO`. The debug port is the fallback for a process given no
+  stream, not for one whose stream went away, so output is not diverted to the log.
 - A read reports end of input rather than an error, since a reader told `EIO`
   retries while a reader told the input ended stops.
 - `poll` reports both directions ready, since the read and the write both
@@ -170,23 +180,12 @@ The status distinguishes a hangup from other failures: writing to a closed
 channel returns `kPeerClosed`, and a call pending when the far end closes fails
 with `kCanceled`.
 
-Whether a descriptor is a terminal is answered without opening anything: a
-descriptor with a supplied stream asks that stream, and one without reports a
-terminal, since it would write to the Terminal or the `debugWrite` fallback,
-both of which are terminals. stdio asks this of every stream at exit to choose a
-buffering mode before flushing, whether or not anything was written, so otherwise
-a program with no output would start the Terminal service and a window as it
-exited.
-
-The Loader refuses to open a service for the program that provides it, so the
-Terminal never becomes its own terminal. It also refuses the Terminal to every other
-program started as a service, so a service's output always uses the `debugWrite`
-fallback. Both prevent a service from waiting on itself. The C library asks whether
-standard output is a terminal before flushing it at exit, and a service cannot answer
-a request from its own executor while that executor is blocked on the request. The
-Terminal draws through the Compositor, so the Compositor writing to the Terminal is
-the same cycle one step removed, including warnings from drawing libraries.
-The Logger avoids logging to itself for the same reason.
+A descriptor with a supplied stream asks that stream whether it is a terminal,
+once. Services are started with no streams, so none can wait on a Terminal drawing
+through the Compositor, or on itself: the C library asks whether standard output is
+a terminal before flushing it at exit, and a service cannot answer a request from
+its own executor while that executor is blocked on the request. The Logger avoids
+logging to itself for the same reason.
 
 ## Display path
 
