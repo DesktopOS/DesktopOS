@@ -308,5 +308,10 @@ interface DeviceRegistry {
   # with a driver that cannot yet resume; that device may not work afterwards. kNoCall also if
   # there is no firmware device, or it cannot suspend this machine. The Power service calls this
   # after flushing the volumes. Needs the scope `suspend`.
-  suspend @6 (force :Bool) -> (suspended :UInt32);
+  #
+  # Once the machine has woken the call succeeds, even if a device did not come back. `suspended`
+  # counts the devices suspended, `refused` those `force` left as they were, and `failed` those of
+  # the suspended whose resume failed, each logged by name. A device its bus removed while resuming,
+  # as xHCI does with one that is gone or different, was not asked to resume and is not counted.
+  suspend @6 (force :Bool) -> (suspended :UInt32, refused :UInt32, failed :UInt32);
 }

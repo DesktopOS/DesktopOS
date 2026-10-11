@@ -55,8 +55,18 @@ Export bool readStatus(Status &into);
 Export bool shutdown(const char *reason, long &error, bool readyToStop = false);
 Export bool restart(const char *reason, long &error, bool readyToStop = false);
 
-// Suspends the machine to RAM and returns once it has woken: true then, or false with `error` the
-// SystemCallError that kept it awake (kNoCall if this machine cannot suspend). `force` suspends
-// even if a device's driver cannot bring it back; see Power.suspend.
-Export bool suspend(const char *reason, long &error, bool force = false);
+// What a suspend left behind once the machine woke; see Power.suspend.
+struct Woken {
+  // Devices `force` left as they were, since their drivers cannot bring them back.
+  uint32_t refused = 0;
+
+  // Devices whose drivers failed to bring them back. The log names them.
+  uint32_t failed = 0;
+};
+
+// Suspends the machine to RAM and returns once it has woken: true then, even if a device did not
+// come back, which `woken` counts; or false with `error` the SystemCallError that kept it awake
+// (kNoCall if this machine cannot suspend). `force` suspends even if a device's driver cannot bring
+// it back; see Power.suspend.
+Export bool suspend(const char *reason, long &error, bool force = false, Woken *woken = nullptr);
 } // namespace desktop::power

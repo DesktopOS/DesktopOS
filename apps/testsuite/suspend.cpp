@@ -76,8 +76,9 @@ bool firmwareDisplay() {
 }
 
 // Follows the Power service until a suspend that starts after this sends its first watch has
-// finished: the stage back at idle after this has seen it suspending, with `resumed` once the
-// machine has slept and woken, or without if it could not sleep, which `refuses` says to expect.
+// finished: the stage back at idle after this has seen it suspending, with `resumed` and every
+// device back once the machine has slept and woken, or without if it could not sleep, which
+// `refuses` says to expect.
 // The first answer can be about an earlier suspend, which `resumed` alone would not tell apart;
 // the stage cannot be missed, since it lasts at least the flush. `what` names the suspend in the
 // log. Sets `settled` and calls `finish` at the end.
@@ -102,6 +103,15 @@ base::Task followSuspend(rpc::Power::Client &power, bool refuses, const char *wh
     if (suspending && (stage == ::Power::Stage::IDLE)) {
       if (told.results().getEvent() == ::Power::Event::RESUMED) {
         base::logInfo("Power: %s slept, and the machine woke.", what);
+
+        // Power never forces a suspend it starts itself, so nothing was left awake. The Device
+        // Manager has logged which device did not come back.
+        auto woken = told.results().getWoken();
+        if (woken.getFailed() || woken.getRefused()) {
+          base::logError("Power: after %s, %u device(s) did not resume and %u were left awake.",
+                         what, woken.getFailed(), woken.getRefused());
+          ++failures;
+        }
       } else if (refuses) {
         base::logInfo("Power: %s was refused, as the firmware's display does.", what);
       } else {
@@ -167,7 +177,8 @@ int useDiskAfterWaking(const std::string &dataRoot) {
 // wakes a suspended QEMU over QMP once it reads the marker below, this is the whole sequence: Power
 // flushes, the Device Manager suspends every device and the firmware puts the machine to sleep, the
 // kernel stops and restores every processor, and every driver brings back a device QEMU reset on
-// waking. Everything after this in the suite runs on the woken machine.
+// waking, which fails here if one did not. Everything after this in the suite runs on the woken
+// machine.
 //
 // Elsewhere only the refusal is checked: the virt board has no S3, and nothing would wake a
 // physical machine.
@@ -194,7 +205,8 @@ int useSuspend(const std::string &dataRoot) {
   auto realtime = microseconds(CLOCK_REALTIME);
 
   // Without the firmware's display, which refuses: every other device is still suspended and
-  // checked. Forcing only then keeps a driver that stops answering suspend from going unnoticed.
+  // checked. Forcing only then, and expecting that display to be the only device left awake, keeps
+  // a driver that stops answering suspend from going unnoticed.
   auto force = firmwareDisplay();
   if (force) {
     base::logInfo("Suspend: the display is the firmware's, which cannot resume; suspending "
@@ -204,14 +216,26 @@ int useSuspend(const std::string &dataRoot) {
   // The harness waits for QEMU to report the guest asleep, which follows this by the flush and
   // the devices suspending, then wakes it a second later.
   base::logInfo("SUSPEND requested");
-  if (!power::suspend("the suite's suspend test", error, force)) {
+  power::Woken woken;
+  if (!power::suspend("the suite's suspend test", error, force, &woken)) {
     base::logError("Suspend: suspending failed with %ld.", error);
     return 1;
   }
 
+  // The Device Manager has logged which.
+  auto failures = 0;
+  if (woken.failed) {
+    base::logError("Suspend: %u device(s) did not resume.", woken.failed);
+    ++failures;
+  }
+  if (woken.refused != (force ? 1u : 0u)) {
+    base::logError("Suspend: %u device(s) were left awake rather than %u.", woken.refused,
+                   force ? 1u : 0u);
+    ++failures;
+  }
+
   // The monotonic clock did not count the sleep; the realtime clock did, to the CMOS clock's
   // second, so it advanced by at least as much less that second.
-  auto failures = 0;
   auto awake = microseconds(CLOCK_MONOTONIC) - monotonic;
   auto passed = microseconds(CLOCK_REALTIME) - realtime;
   if (awake > 60'000'000) {

@@ -21,7 +21,9 @@ interface Power {
   # Waits for the next power event after `seen`, the count the caller last received, as in
   # Acpi.watch. The returned count lets a slow caller tell that it missed events. Callers should call
   # again immediately and read `status` for the current state; only the latest event is kept.
-  watch @2 (seen :UInt64) -> (count :UInt64, event :Event, stage :Stage);
+  # `woken` is about the most recent suspend that slept, whoever asked for it, so a caller told
+  # `resumed` learns whether every device came back; all zero before the first.
+  watch @2 (seen :UInt64) -> (count :UInt64, event :Event, stage :Stage, woken :Woken);
 
   # Current battery and AC adapter state, and the stop sequence's progress.
   #
@@ -41,8 +43,20 @@ interface Power {
   # a machine whose drivers are not all ready, and the device may not work after waking. Otherwise
   # the error from the step that failed, with the machine still running.
   #
+  # Once the machine has woken the call succeeds, even if a device did not come back; `woken`
+  # says whether one did not.
+  #
   # `reason` is logged before anything is done.
-  suspend @4 (reason :Text, force :Bool) -> ();
+  suspend @4 (reason :Text, force :Bool) -> (woken :Woken);
+
+  # What a suspend left behind once the machine woke. See DeviceRegistry.suspend.
+  struct Woken {
+    # Devices `force` left as they were, since their drivers cannot bring them back.
+    refused @0 :UInt32;
+
+    # Devices whose drivers failed to bring them back, which the Device Manager logs by name.
+    failed @1 :UInt32;
+  }
 
   enum Event {
     none @0;

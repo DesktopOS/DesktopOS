@@ -106,7 +106,7 @@ Nothing is ended: programs keep running up to the sleep and carry on after it.
    final register write to the kernel. See [acpi/acpi.md](acpi/acpi.md#suspending)
    and [kernel/suspend.md](../kernel/suspend.md).
 4. On waking the stage returns to `idle`, watchers are told `resumed`, and Power
-   logs how long the machine slept.
+   logs how long the machine slept and how many devices did not come back.
 
 **The device half runs in the Device Manager, not here, because the manager is
 in the boot archive.** While the disks are suspended, any program that pages code
@@ -139,6 +139,22 @@ BIOS, and refuses only where it could not learn the panel that way; see
 [drivers/amdgpu/README.md](../drivers/amdgpu/README.md#suspend-and-resume). `force`
 suspends anyway, leaving a refusing device as it is, to test the rest on such a
 machine; the device may not work afterwards.
+
+**A device that does not come back is counted, not fatal.** Once the machine has
+woken, a driver whose `DeviceProvider.resume` fails is logged by name and left as
+it is, the other devices are still resumed, and `suspend` succeeds: the machine
+is running, and failing the call would say it never slept. The reply's `woken`
+counts those devices in `failed`, and the devices `force` left awake in
+`refused`; neither counts a device its bus removed while resuming, as xHCI does
+with one that is gone, since an unplug while asleep looks the same. `watch`
+returns the same counts for the most recent suspend that slept, so a suspend
+Power starts itself (the lid, a button, idleness) is reported to watchers along
+with `resumed`. `shutdown -s` exits 1 when `failed` is not zero, and the shell
+shows "A device did not wake". The suite's suspend tests
+([apps/testsuite/suspend.cpp](../apps/testsuite/suspend.cpp)) fail on it, for
+their own suspend and for the power button's and idle sleep's, and expect
+`refused` to be one on the hardware device set, whose firmware framebuffer the
+suite's own suspend forces past, and zero otherwise.
 
 A machine with no firmware device (every aarch64 board) or no `\_S3_` answers
 `kNoCall` without suspending anything.

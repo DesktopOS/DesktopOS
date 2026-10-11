@@ -38,8 +38,14 @@ int sleepMachine(const std::string &reason, bool force) {
   fflush(stdout);
 
   long error = 0;
-  if (desktop::power::suspend(reason.c_str(), error, force)) {
+  desktop::power::Woken woken;
+  if (desktop::power::suspend(reason.c_str(), error, force, &woken)) {
     printf("Awake.\n");
+    if (woken.failed) {
+      fprintf(stderr, "shutdown: %u device(s) did not come back; the log says which.\n",
+              woken.failed);
+      return 1;
+    }
     return 0;
   }
 

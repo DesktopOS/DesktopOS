@@ -42,7 +42,8 @@ requests and displays, and makes no shutdown decisions itself.
 
 The power icon opens a menu offering Sleep, Shut Down and Restart. Sleep suspends the machine
 and returns once it wakes; a machine that cannot suspend leaves "This machine cannot sleep" in
-the status line, and the log says which device kept it awake. The menu is an
+the status line, and the log says which device kept it awake; one that wakes with a device its
+driver could not bring back leaves "A device did not wake", and the log names it. The menu is an
 [anchored popup](../../services/windows.md#anchored-popups) anchored under the icon, and it
 closes when it loses focus, which pressing anywhere else causes. Both menus use the
 [shared menu controls](../../library/ui/README.md#layout-and-interaction): hover selects a row;

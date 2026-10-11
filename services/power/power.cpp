@@ -80,6 +80,13 @@ uint64_t monotonicNow() {
 uint64_t EventCount = 0;
 ::Power::Event LastEvent = ::Power::Event::NONE;
 
+// What the most recent suspend that slept left behind; see Power.Woken.
+struct Woken {
+  uint32_t refused = 0;
+  uint32_t failed = 0;
+};
+Woken LastWoken;
+
 std::vector<std::coroutine_handle<>> Watchers;
 base::Executor *Executor = nullptr;
 
@@ -153,13 +160,16 @@ public:
   }
 
   base::rpc::Handled suspend(SuspendContext context) override {
-    auto error =
+    auto slept =
         co_await suspendMachine(context.params().getReason().cStr(), context.params().getForce());
-    if (error != SystemCallError::kSuccess) {
-      context.fail(error);
+    if (slept.error != SystemCallError::kSuccess) {
+      context.fail(slept.error);
       co_return;
     }
 
+    auto woken = context.results().initWoken();
+    woken.setRefused(slept.woken.refused);
+    woken.setFailed(slept.woken.failed);
     context.reply();
     co_return;
   }
@@ -175,6 +185,9 @@ public:
     context.results().setCount(EventCount);
     context.results().setEvent(LastEvent);
     context.results().setStage(StageNow);
+    auto woken = context.results().initWoken();
+    woken.setRefused(LastWoken.refused);
+    woken.setFailed(LastWoken.failed);
     context.reply();
     co_return;
   }
@@ -232,13 +245,21 @@ public:
     executor_.spawn(poll());
   }
 
+  // How a suspend ended: kSuccess once the machine has woken, or why it did not sleep.
+  struct Slept {
+    SystemCallError error = SystemCallError::kUnexpected;
+    Woken woken;
+  };
+
   // Suspends the machine and returns once it is awake, or why it did not sleep. The volumes are
   // flushed first, so a battery that runs out while it sleeps loses nothing written. The rest is
   // the Device Manager's, which is in the boot archive and so never waits on a disk it suspended;
   // see DeviceRegistry.suspend.
-  base::Async<SystemCallError> suspendMachine(std::string reason, bool force) {
+  base::Async<Slept> suspendMachine(std::string reason, bool force) {
+    Slept slept;
     if (StageNow != ::Power::Stage::IDLE) {
-      co_return SystemCallError::kNotReady;
+      slept.error = SystemCallError::kNotReady;
+      co_return slept;
     }
 
     DESKTOP_TRACE_SCOPE(desktop::TraceCategory::kApp, "Power.suspend");
@@ -250,7 +271,7 @@ public:
       base::logInfo("Flushed %u volume(s); %u failed.", flushed->count, flushed->failed);
     }
 
-    auto error = SystemCallError::kUnexpected;
+    auto &error = slept.error;
     if (devicesClient_ || co_await open("devices", rpc::DeviceRegistry::kInterfaceId,
                                         devicesTransport_, devicesClient_)) {
       // Realtime, which the kernel advances by what the machine's clock counted asleep; the
@@ -265,9 +286,12 @@ public:
       if (answered.ok()) {
         uint64_t awake = 0;
         (void)base::clockGet(Clock::kRealtime, &awake);
-        base::logInfo("Woke after %llu s; %u device(s) slept.",
+        auto results = answered.results();
+        slept.woken = {.refused = results.getRefused(), .failed = results.getFailed()};
+        LastWoken = slept.woken;
+        base::logInfo("Woke after %llu s; %u device(s) slept, %u left awake, %u did not resume.",
                       static_cast<unsigned long long>((awake - asleep) / 1000000000),
-                      answered.results().getSuspended());
+                      results.getSuspended(), slept.woken.refused, slept.woken.failed);
       } else if (error == SystemCallError::kNoCall) {
         base::logInfo("This machine cannot suspend.");
       } else {
@@ -286,7 +310,7 @@ public:
 
     report(error == SystemCallError::kSuccess ? ::Power::Event::RESUMED
                                               : ::Power::Event::STAGE_CHANGED);
-    co_return error;
+    co_return slept;
   }
 
 private:
@@ -370,8 +394,8 @@ private:
   }
 
   base::Task suspendForLid() {
-    auto error = co_await suspendMachine("the lid was closed", false);
-    if (error == SystemCallError::kNoCall) {
+    auto slept = co_await suspendMachine("the lid was closed", false);
+    if (slept.error == SystemCallError::kNoCall) {
       base::logInfo("The lid was closed, and the screen is off instead.");
     }
   }
@@ -380,8 +404,8 @@ private:
   // one that woke the machine if the firmware reports it before the devices have resumed, finds the
   // stage not idle and is dropped.
   base::Task sleepForButton(const char *reason) {
-    auto error = co_await suspendMachine(reason, false);
-    if (error == SystemCallError::kNotReady) {
+    auto slept = co_await suspendMachine(reason, false);
+    if (slept.error == SystemCallError::kNotReady) {
       base::logInfo("Ignoring a button pressed while the machine is stopping or suspending.");
     }
   }

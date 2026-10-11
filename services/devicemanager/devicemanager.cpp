@@ -1194,6 +1194,7 @@ public:
 
     // Children before the buses they are on, as prepareToStop.
     std::vector<Bound *> suspended;
+    uint32_t forced = 0;
     auto refused = false;
     for (auto at = devices.rbegin(); at != devices.rend(); ++at) {
       auto &device = **at;
@@ -1211,6 +1212,7 @@ public:
         if (force) {
           desktop::base::logWarning("%s cannot suspend (%s cannot resume it); suspending anyway.",
                                     device.name.c_str(), device.driver.c_str());
+          ++forced;
           continue;
         }
 
@@ -1235,6 +1237,7 @@ public:
 
     // Buses before the children they published, so a child's bus state is back before its driver
     // is asked.
+    uint32_t failed = 0;
     for (auto at = suspended.rbegin(); at != suspended.rend(); ++at) {
       // A bus resumed before it may have removed it, as a USB controller does with a device that
       // did not come back.
@@ -1247,6 +1250,7 @@ public:
       if (!response.ok()) {
         desktop::base::logError("Resuming %s failed with %ld.", device.name.c_str(),
                                 static_cast<long>(response.status()));
+        ++failed;
       }
     }
 
@@ -1257,6 +1261,8 @@ public:
     }
 
     context.results().setSuspended(static_cast<uint32_t>(suspended.size()));
+    context.results().setRefused(forced);
+    context.results().setFailed(failed);
     context.reply();
     co_return;
   }

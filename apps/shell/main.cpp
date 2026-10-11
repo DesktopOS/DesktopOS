@@ -1068,8 +1068,16 @@ private:
 
     auto request = power->suspendRequest();
     request.setReason("requested from the desktop");
-    auto error = (co_await request.send()).status();
-    if (!running_ || (error == SystemCallError::kSuccess)) {
+    auto answered = co_await request.send();
+    auto error = answered.status();
+    if (!running_) {
+      co_return;
+    }
+    if (error == SystemCallError::kSuccess) {
+      if (answered.results().getWoken().getFailed()) {
+        status_ = "A device did not wake";
+        invalidate();
+      }
       co_return;
     }
 

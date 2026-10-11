@@ -166,7 +166,9 @@ work in progress, stops the device's DMA and interrupts and keeps what resume ne
 until resume, requests are held, not failed; resume brings the device back to how
 suspend left it and lets the held work through. The default answer, `kNotFound`, says
 the driver cannot bring its device back, and refuses the suspend for the whole
-machine.
+machine. A resume that fails is logged and counted in the suspend's reply, and the
+suite's suspend tests fail on it; see
+[services/power.md](../services/power.md#suspending).
 
 PciBus keeps every bridge's and published function's 64-byte header and the control
 registers of its PCI Express capability, after the drivers behind it have suspended,
@@ -205,11 +207,12 @@ The firmware framebuffer refuses because waking leaves the display engine unprog
 and FirmwareFb knows only the framebuffer's memory. AmdGpu lights its panel again
 through the video BIOS (see [amdgpu/README.md](amdgpu/README.md#suspend-and-resume)),
 and refuses on a machine whose display it could not learn that way. Under QEMU every
-resume runs, since QEMU resets every device on waking; on the hardware device set the
-suite forces the suspend past the framebuffer. QEMU's HDA controller is in the device
-set only with `--audio none --audio-device hda`, so HDA's resume runs under QEMU only
-then. On the laptop a suspend to RAM wakes with the display, Ethernet, the PCI
-functions, sound and Wi-Fi back.
+resume runs, since QEMU resets every device on waking, and must succeed for the suite
+to pass; on the hardware device set the suite forces the suspend past the framebuffer,
+the only device it lets refuse. QEMU's HDA controller is in the device set only with
+`--audio none --audio-device hda`, so HDA's resume runs under QEMU only then. On the
+laptop a suspend to RAM wakes with the display, Ethernet, the PCI functions, sound and
+Wi-Fi back.
 
 ## Authority and binding
 
