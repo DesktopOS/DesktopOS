@@ -58,7 +58,7 @@ So a program copied to `/tmp/curl` does not borrow the installed `curl`'s grants
 An application's manifest declares `program` and `uses` and nothing else, and is
 installed in `/Desktop/Manifests/Packages` beside the services'; `services` is what
 makes a manifest a service's, and the keys only a service can use (`system`,
-`devices`, `class`, `bus`, `dma`, `filesystems`, `start`, `priority`) require it.
+`devices`, `class`, `presents`, `bus`, `dma`, `filesystems`, `start`, `priority`) require it.
 `priority` is the level the Loader sets the service's process to, with its own
 System handle, before its first thread starts; see
 [Priority](../kernel/scheduling.md#who-runs-above-normal). A program that
@@ -80,8 +80,10 @@ The Loader's own opens are not checked, and carry the scopes they need: its open
 
 The device scopes are enforced by the Device Manager, which holds each caller's
 scopes beside its connection; see
-[device.capnp](../services/devicemanager/device.capnp). A driver may not declare a
-class named `rescan` or `suspend`.
+[device.capnp](../services/devicemanager/device.capnp). A device that presents
+several classes has a name in each, and opening one needs that name's class, not
+the driver's. A driver may not declare or present a class named `rescan` or
+`suspend`.
 
 ### Limitations
 

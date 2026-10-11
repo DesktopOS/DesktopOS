@@ -43,7 +43,9 @@ struct Declaration {
   desktop::SystemRights system = desktop::SystemRights::kNone;
 
   // The device identifiers this program drives, as <desktop/device_table.h> spells them, and the
-  // device class it presents. Both empty for a program that is not a driver.
+  // device class it presents. Both empty for a program that is not a driver. `presents` names the
+  // classes a bound device may also present under names of its own, such as a display with an
+  // accelerator presenting `gpu`; the driver says at each bind which of them that device has.
   //
   // Read by the Device Manager rather than the Loader. They are in the same manifest because a
   // program's permissions belong in one place and each reader takes the keys it needs. Both readers
@@ -54,6 +56,7 @@ struct Declaration {
   // `driver.*` grant reaches it.
   std::vector<std::string> devices;
   std::string deviceClass;
+  std::vector<std::string> presents;
 
   // The file system formats this program can read, empty for one that reads none.
   //

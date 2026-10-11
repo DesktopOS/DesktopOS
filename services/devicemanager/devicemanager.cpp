@@ -97,6 +97,9 @@ struct Driver {
   std::string deviceClass;
   std::vector<std::string> identifiers;
 
+  // The classes a device this driver binds may also present; see DriverProvider.bind.
+  std::vector<std::string> presents;
+
   // Whether the boot archive contains this driver's program. This alone decides which drivers the
   // boot pass may offer devices to, since the Loader has nowhere to read other drivers from before
   // the system volume is mounted. Archive membership is the policy, so there is no second place for
@@ -113,6 +116,10 @@ struct Driver {
   // running.
   std::unique_ptr<desktop::base::rpc::Client> transport;
   std::unique_ptr<desktop::rpc::DriverProvider::Client> provider;
+
+  bool mayPresent(std::string_view presented) const {
+    return std::find(presents.begin(), presents.end(), presented) != presents.end();
+  }
 
   bool claims(std::string_view identifier) const {
     for (const auto &claimed : identifiers) {
@@ -177,11 +184,21 @@ struct Pending {
   }
 };
 
+// One more class a bound device presents, under a name of its own.
+struct Presented {
+  std::string name;
+  std::string deviceClass;
+};
+
 // One device a driver took, and the channel callers reach it through.
 struct Bound {
   uint64_t deviceId = 0;
   std::string name;
   std::string deviceClass;
+
+  // The names of the other classes its driver said it presents, which reach the same provider.
+  // They are the device's, so they are listed, opened and withdrawn with it.
+  std::vector<Presented> presented;
 
   // The service name of the driver that took it. Everything else about the device is in the queue
   // entry deviceId names, so this is the only new fact binding produces.
@@ -406,11 +423,19 @@ public:
                               declaration.deviceClass.c_str());
       return std::nullopt;
     }
+    for (const auto &presented : declaration.presents) {
+      if (isControlScope(presented)) {
+        desktop::base::logError("%.*s presents the class %s, which is reserved.",
+                                static_cast<int>(path.size()), path.data(), presented.c_str());
+        return std::nullopt;
+      }
+    }
 
     Driver driver;
     driver.service = declaration.services.front();
     driver.program = declaration.program;
     driver.deviceClass = declaration.deviceClass;
+    driver.presents = std::move(declaration.presents);
     driver.bus = declaration.bus;
     driver.dmaSize = declaration.dmaSize;
     driver.identifiers = std::move(declaration.devices);
@@ -740,6 +765,25 @@ public:
                 std::make_unique<desktop::rpc::DeviceProvider::Client>(*bound->transport);
             bound->transport->start();
 
+            for (auto presented : response.results().getPresents()) {
+              std::string presentedClass = presented.cStr();
+              auto repeated = std::any_of(
+                  bound->presented.begin(), bound->presented.end(),
+                  [&](const auto &earlier) { return earlier.deviceClass == presentedClass; });
+              if (!driver.mayPresent(presentedClass) || repeated) {
+                desktop::base::logError("%s presented %s as %s, which its manifest does not "
+                                        "present or it already did.",
+                                        driver.service.c_str(), bound->name.c_str(),
+                                        presentedClass.c_str());
+                continue;
+              }
+              bound->presented.push_back(
+                  {presentedClass + "/" + std::to_string(nextClassIndex_[presentedClass]++),
+                   presentedClass});
+              desktop::base::logDebug("%s presents %s as %s too.", bound->name.c_str(),
+                                      presentedClass.c_str(), bound->presented.back().name.c_str());
+            }
+
             // Logs the pool address too, since the 4 GB bound is only observable here: a machine
             // with all its memory below 4 GB satisfies it trivially, so only a boot with memory
             // above that checks it.
@@ -961,29 +1005,51 @@ public:
   // The manager's end of one driver's connection about one device; see Conversation.
   desktop::base::Channel openDeviceChannel(const Pending &device, bool bus);
 
-  // The class of the bound device called `name`, or null if no device has that name.
-  const std::string *classOf(const std::string &name) const {
-    for (const auto &candidate : bound_) {
-      if (candidate->active && (candidate->name == name)) {
-        return &candidate->deviceClass;
+  // One name of an active bound device: its own, or one of a class it presents.
+  struct Named {
+    Bound *device = nullptr;
+    const std::string *name = nullptr;
+    const std::string *deviceClass = nullptr;
+  };
+
+  // The names of class `wanted`, or every name if it is empty, each device's own before those it
+  // presents.
+  std::vector<Named> named(std::string_view wanted) const {
+    std::vector<Named> matched;
+    for (const auto &device : bound_) {
+      if (!device->active) {
+        continue;
+      }
+      if (wanted.empty() || (device->deviceClass == wanted)) {
+        matched.push_back({device.get(), &device->name, &device->deviceClass});
+      }
+      for (const auto &presented : device->presented) {
+        if (wanted.empty() || (presented.deviceClass == wanted)) {
+          matched.push_back({device.get(), &presented.name, &presented.deviceClass});
+        }
       }
     }
-    return nullptr;
+    return matched;
   }
 
-  desktop::base::rpc::Handled list(ListContext context) override {
-    std::string wanted = context.params().getClass().cStr();
-
-    std::vector<const Bound *> matched;
-    for (const auto &device : bound_) {
-      if (device->active && (wanted.empty() || (device->deviceClass == wanted))) {
-        matched.push_back(device.get());
+  // The active bound device called `name`, with its class by that name, or no device.
+  Named find(std::string_view name) const {
+    for (const auto &candidate : named({})) {
+      if (*candidate.name == name) {
+        return candidate;
       }
     }
+    return {};
+  }
 
+  // The class of the bound device called `name`, or null if no device has that name.
+  const std::string *classOf(const std::string &name) const { return find(name).deviceClass; }
+
+  desktop::base::rpc::Handled list(ListContext context) override {
+    auto matched = named(context.params().getClass().cStr());
     auto names = context.results().initDevices(static_cast<unsigned>(matched.size()));
     for (unsigned i = 0; i < matched.size(); ++i) {
-      names.set(i, matched[i]->name.c_str());
+      names.set(i, matched[i].name->c_str());
     }
 
     context.reply();
@@ -991,20 +1057,12 @@ public:
   }
 
   desktop::base::rpc::Handled describe(DescribeContext context) override {
-    std::string wanted = context.params().getClass().cStr();
-
-    std::vector<const Bound *> matched;
-    for (const auto &device : bound_) {
-      if (device->active && (wanted.empty() || (device->deviceClass == wanted))) {
-        matched.push_back(device.get());
-      }
-    }
-
+    auto matched = named(context.params().getClass().cStr());
     auto listed = context.results().initDevices(static_cast<unsigned>(matched.size()));
     for (unsigned i = 0; i < matched.size(); ++i) {
-      const auto &bound = *matched[i];
-      listed[i].setName(bound.name.c_str());
-      listed[i].setClass(bound.deviceClass.c_str());
+      const auto &bound = *matched[i].device;
+      listed[i].setName(matched[i].name->c_str());
+      listed[i].setClass(matched[i].deviceClass->c_str());
       listed[i].setDriver(bound.driver.c_str());
 
       // The rest is in the queue entry the binding came from, found by identity rather than copied:
@@ -1046,14 +1104,8 @@ public:
   desktop::base::rpc::Handled open(OpenContext context) override {
     std::string wanted = context.params().getName().cStr();
 
-    Bound *device = nullptr;
-    for (auto &candidate : bound_) {
-      if (candidate->active && candidate->accepting && (candidate->name == wanted)) {
-        device = candidate.get();
-        break;
-      }
-    }
-
+    auto found = find(wanted);
+    Bound *device = (found.device && found.device->accepting) ? found.device : nullptr;
     if (!device) {
       desktop::base::logDebug("No device is named %s.", wanted.c_str());
       context.fail(desktop::SystemCallError::kNotFound);
@@ -1066,10 +1118,11 @@ public:
     // indicates the driver accepted the caller, not just that a message was written.
     auto request = device->connect->connectRequest();
     request.handles.client = std::move(pair.second);
+    request.setClass(*found.deviceClass);
 
     auto response = co_await request.send();
     if (!response.ok()) {
-      desktop::base::logWarning("%s refused a connection: %ld.", device->name.c_str(),
+      desktop::base::logWarning("%s refused a connection: %ld.", wanted.c_str(),
                                 static_cast<long>(response.status()));
       context.fail(response.status());
       co_return;
@@ -1117,17 +1170,11 @@ public:
       (void)co_await desktop::base::Awaitable(executor_, signal.second.handle());
     }
 
-    std::vector<const Bound *> matched;
-    for (const auto &device : bound_) {
-      if (device->active && (wanted.empty() || (device->deviceClass == wanted))) {
-        matched.push_back(device.get());
-      }
-    }
-
+    auto matched = named(wanted);
     context.results().setGeneration(generation_);
     auto names = context.results().initDevices(static_cast<unsigned>(matched.size()));
     for (unsigned i = 0; i < matched.size(); ++i) {
-      names.set(i, matched[i]->name.c_str());
+      names.set(i, matched[i].name->c_str());
     }
 
     context.reply();
@@ -1294,6 +1341,7 @@ private:
     auto pair = desktop::base::Channel::create();
     auto request = (*device)->connect->connectRequest();
     request.handles.client = std::move(pair.second);
+    request.setClass((*device)->deviceClass);
     auto response = co_await request.send();
     if (!response.ok() || firmware_) {
       co_return firmware_.get();

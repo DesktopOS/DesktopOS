@@ -89,8 +89,8 @@ struct DeviceSummary {
   # The manager's name for it, which DeviceRegistry.open takes: "block/0", "keyboard/0".
   name @0 :Text;
 
-  # The class its driver's manifest declared, and the firmware's name for the device. The class
-  # groups devices; the name is for diagnostics.
+  # The name's class, and the firmware's name for the device. The class groups devices; the name is
+  # for diagnostics. A device that presents several classes is described once under each name.
   class @1 :Text;
   firmwareName @2 :Text;
 
@@ -183,6 +183,13 @@ interface DriverProvider {
   # DeviceProvider and is retained by the manager. Bus drivers receive a `manager` channel granting
   # permission to publish devices.
   #
+  # `presents` names the classes, beyond the manifest's `class`, that this device also has, each
+  # one from the manifest's `presents`: a display with an accelerator presents `gpu`. The manager
+  # gives each a name of its own ("display/0" and "gpu/0") and opens either through the one
+  # provider, telling connect which class the caller asked for. A class the manifest does not
+  # present is logged and given no name. The names come and go with the device, and the provider
+  # alone receives its lifecycle calls.
+  #
   # Called once for every device the driver's manifest matches, on the one channel to its one
   # process, so a driver keeps its state per bind. Declining a device because another is bound
   # leaves the second with no driver.
@@ -192,7 +199,7 @@ interface DriverProvider {
            dma        :UInt32 $Rpc.handle(pageset),
            manager    :UInt32 $Rpc.handle(channel),
            transport  :UInt32 $Rpc.handle(channel))
-       -> (provider :UInt32 $Rpc.handle(channel));
+       -> (provider :UInt32 $Rpc.handle(channel), presents :List(Text));
 }
 
 # Called by the Device Manager when someone opens one of the driver's devices.
@@ -200,7 +207,9 @@ interface DriverProvider {
 # The same shape as the Loader's Provider, for the same reason: channels are point to point, so a
 # driver does not listen for callers but is handed the end each caller uses.
 interface DeviceProvider {
-  connect @0 (client :UInt32 $Rpc.handle(channel)) -> ();
+  # A caller opened one of this device's names. `class` is that name's class, which decides the
+  # interface `client` speaks: the manifest's `class`, or one of the classes bind presented.
+  connect @0 (client :UInt32 $Rpc.handle(channel), class :Text) -> ();
 
   # The device disappeared. Stop new work, cancel outstanding work, and reply once no operation can
   # still touch it.

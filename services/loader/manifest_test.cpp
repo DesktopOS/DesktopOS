@@ -157,6 +157,35 @@ int run() {
   failures +=
       expectRefused(R"({"program":"Program","services":["driver.service"],"dma":0})", "driver");
 
+  // A driver may present more classes than its own, which each device it binds may or may not
+  // have; a class it presents is named once, and not as its own class again.
+  {
+    loader::Declaration driver;
+    std::string presentsError;
+    if (!loader::parseManifest(
+            R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"display","presents":["gpu"]})",
+            driver, presentsError) ||
+        (driver.presents.size() != 1) || (driver.presents.front() != "gpu")) {
+      std::fprintf(stderr, "A presented class was not preserved: %s.\n", presentsError.c_str());
+      ++failures;
+    }
+  }
+
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","presents":"gpu"})",
+      "array");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","presents":[""]})",
+      "empty");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","presents":["c"]})",
+      "repeated");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"devices":["dt:x"],"class":"c","presents":["g","g"]})",
+      "repeated");
+  failures += expectRefused(
+      R"({"program":"Program","services":["driver.service"],"presents":["gpu"]})", "driver");
+
   failures += expectRefused(
       R"({"program":"Program","services":["driver.service"],"devices":"dt:x"})", "array");
   failures += expectRefused(

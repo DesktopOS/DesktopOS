@@ -251,6 +251,15 @@ The Device Registry lists and opens names such as `block/0` and `entropy/0`.
 A class interface is one Cap'n Proto interface per channel. See
 [devicemanager.capnp](../services/devicemanager/device.capnp).
 
+A bound device can present more than its manifest's `class`. The manifest lists the
+other classes its devices may have under `presents`, and `bind` answers with those
+this device has; each gets a name of its own, so a display with an accelerator is both
+`display/0` and `gpu/0`. Both names reach the
+one `DeviceProvider`, whose `connect` is told the class of the name the caller opened,
+and they are withdrawn together. Lifecycle calls, such as `suspend`, go to the device
+once, whatever its names. Callers need the scope of the class they open, so a program
+can be given the GPU without the display.
+
 ## Interrupts
 
 Interrupt objects are waitable through ports. Wired interrupts mask the line in the

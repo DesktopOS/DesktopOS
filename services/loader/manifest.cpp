@@ -21,7 +21,7 @@ namespace {
 bool isKnownKey(std::string_view key) {
   return (key == "program") || (key == "services") || (key == "system") || (key == "devices") ||
          (key == "class") || (key == "bus") || (key == "filesystems") || (key == "dma") ||
-         (key == "start") || (key == "uses") || (key == "priority");
+         (key == "start") || (key == "uses") || (key == "priority") || (key == "presents");
 }
 
 // The manifest's names for the priorities a service may be given.
@@ -382,6 +382,34 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
     }
   }
 
+  auto presents = object->if_contains("presents");
+  if (presents) {
+    if (!presents->is_array()) {
+      error = "\"presents\" is an array of device classes";
+      return false;
+    }
+
+    for (const auto &entry : presents->get_array()) {
+      if (!entry.is_string()) {
+        error = "\"presents\" holds device classes, which are strings";
+        return false;
+      }
+
+      declaration.presents.emplace_back(entry.get_string().c_str());
+      if (declaration.presents.back().empty()) {
+        error = "a presented class is empty";
+        return false;
+      }
+
+      if ((declaration.presents.back() == declaration.deviceClass) ||
+          (std::find(declaration.presents.begin(), declaration.presents.end() - 1,
+                     declaration.presents.back()) != declaration.presents.end() - 1)) {
+        error = "class \"" + declaration.presents.back() + "\" is repeated";
+        return false;
+      }
+    }
+  }
+
   auto bus = object->if_contains("bus");
   if (bus) {
     if (!bus->is_bool()) {
@@ -445,8 +473,8 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
   // What a program may be given or started for belongs to a program the Loader starts as a service.
   // An application is started by name, with no system rights and nothing routed to it.
   if (declaration.services.empty()) {
-    for (const char *key :
-         {"system", "devices", "class", "bus", "filesystems", "dma", "start", "priority"}) {
+    for (const char *key : {"system", "devices", "class", "presents", "bus", "filesystems", "dma",
+                            "start", "priority"}) {
       if (object->contains(key)) {
         error = "\"" + std::string(key) + "\" belongs to a program that declares services";
         return false;
@@ -469,6 +497,11 @@ bool parseManifest(std::string_view text, Declaration &declaration, std::string 
 
   if (declaration.bus && declaration.devices.empty()) {
     error = "\"bus\" belongs to a driver, which is a program that declares devices";
+    return false;
+  }
+
+  if (presents && declaration.devices.empty()) {
+    error = "\"presents\" belongs to a driver, which is a program that declares devices";
     return false;
   }
 
