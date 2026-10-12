@@ -250,6 +250,13 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
       queued; the progress page reports completion. `CREATE_CTX`, `SET_METADATA`,
       `BO_QUERY_INFO`, `RESERVE_VMID`, `SET_PSTATE` (reporting no stable power state) and
       `CS_QUERY_FENCE_STATUS` (answered without waiting out its timeout) complete the set.
+    - `GpuContext.attach` gives another context's buffer a resource ID in this one, which
+      `BO_VA_OP` then maps into this context's space and `BO_QUERY_INFO` describes with what
+      the owner's `GEM_NEW` and `SET_METADATA` said. The memory is shared, not copied: each
+      context that holds it releases it as it releases its own buffers, unmapping it and
+      waiting for its own submissions, and the memory is freed when the last lets go,
+      whether or not the context that made it still exists. It leaves that context's quota
+      when that context releases it.
 
     A `GpuResource`'s `present` flips the display to a frame buffer blob that holds the
     display's mode (its size, 32-bit B8G8R8X8 or B8G8R8A8) at the next vertical sync:

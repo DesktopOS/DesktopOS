@@ -63,6 +63,15 @@ interface GpuContext {
   # Permanently closes the context and every resource made through it. Closing the channel has the
   # same effect.
   destroy @2 () -> ();
+
+  # Makes a resource of another context one of this context's too, so this context's command streams
+  # can name it by the new channel's commandId and use its memory: how a compositor samples what a
+  # client drew. `resource` is a channel to it made through any connection to this driver, and is
+  # consumed. The memory lasts until every context holding it has let it go, whatever becomes of
+  # the context that made it, and counts against that context's memory only. The new channel cannot
+  # map the memory. kNotFound if `resource` does not lead to one of this driver's buffers, and
+  # kNoCall where the driver cannot share resources.
+  attach @3 (resource :UInt32 $Rpc.handle(channel)) -> (resource :UInt32 $Rpc.handle(channel));
 }
 
 interface GpuResource {

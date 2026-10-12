@@ -333,6 +333,21 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         "      r = os_munmap(bo->host_blob->cpu_addr, bo->host_blob->alloc_size);",
         "      r = vdrm_bo_unmap(dev->vdev, bo->host_blob->handle);",
     )
+    # An imported blob's size comes from its driver: the descriptor standing for it is a channel,
+    # which has no end to seek to.
+    replace_once(
+        vdrm / "vdrm.h",
+        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);",
+        "int vdrm_bo_unmap(struct vdrm_device *vdev, uint32_t handle);\n"
+        "int64_t vdrm_bo_size(struct vdrm_device *vdev, uint32_t handle);",
+    )
+    replace_once(
+        bo,
+        "   off_t size = lseek(handle, 0, SEEK_END);\n   if (size == (off_t) -1) {\n"
+        '      mesa_loge("lseek failed (%s)\\n", strerror(errno));\n      return -1;\n   }\n'
+        "   lseek(handle, 0, SEEK_CUR);",
+        "   int64_t size = vdrm_bo_size(dev->vdev, kms_handle);\n   if (size < 0)\n      return -1;",
+    )
 
     # vdrm's protocol headers include libdrm's amdgpu.h, which the subproject exposes only
     # through libdrm_amdgpu.

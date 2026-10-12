@@ -34,13 +34,21 @@ private:
   uint32_t used_ = 1;
 };
 
-// Memory a context owns, in one of amdgpu's two heaps: VRAM, from the carve-out, or GTT, system
-// memory the GPU reaches by physical address. Either arrives zeroed. The driver reaches it through
-// cpu(): the carve-out's write-combining mapping, or a write-back mapping of the GTT pages, which
-// the GPU snoops.
+// Memory a context allocated, in one of amdgpu's two heaps: VRAM, from the carve-out, or GTT,
+// system memory the GPU reaches by physical address. Either arrives zeroed. The driver reaches it
+// through cpu(): the carve-out's write-combining mapping, or a write-back mapping of the GTT pages,
+// which the GPU snoops.
+//
+// Other contexts may hold it too (Context::adopt), so it is freed when the last holder releases it:
+// VRAM goes back to the heap, and GTT pages are revoked, which ends every client's view of them.
 class Buffer {
 public:
   enum class Heap { kVram, kGtt };
+
+  Buffer() = default;
+  ~Buffer();
+  Buffer(const Buffer &) = delete;
+  Buffer &operator=(const Buffer &) = delete;
 
   Heap heap() const { return heap_; }
   size_t size() const { return size_; }
@@ -65,7 +73,8 @@ private:
   Heap heap_ = Heap::kVram;
   size_t size_ = 0;
   volatile uint8_t *cpu_ = nullptr;
-  // kVram: the heap's range.
+  // kVram: the heap's range, which goes back to `heap_` when the buffer is freed.
+  CarveOutHeap *vramHeap_ = nullptr;
   CarveOutRange vram_;
   // kGtt: the pages, their physical addresses in order, and the driver's mapping of them.
   base::Pageset pages_;
@@ -73,9 +82,10 @@ private:
   base::Vmar mapping_;
 };
 
-// One client's GPU address space: its page tables, the VMID it runs in, and the buffers it has
-// allocated, each heap within a quota; and its progress page, where the driver reports its
-// submissions' completion by timeline. See drivers/gpu.md, The AMD native context.
+// One client's GPU address space: its page tables, the VMID it runs in, the buffers it has
+// allocated, each heap within a quota, and those of other contexts it has adopted; and its
+// progress page, where the driver reports its submissions' completion by timeline. See
+// drivers/gpu.md, The AMD native context.
 //
 // Nothing here waits for the GPU. Unmapping, releasing a buffer or destroying the context while
 // the GPU may still use the memory is the caller's to prevent.
@@ -117,8 +127,16 @@ public:
   // the context's quota for the heap would be exceeded or the memory is not there.
   Buffer *allocate(Buffer::Heap heap, size_t size, size_t alignment = PageTables::kPageSize);
 
-  // Unmaps every mapping of `buffer`, flushes the VMID if there were any, and frees it.
+  // Unmaps every mapping of `buffer`, flushes the VMID if there were any, and lets it go: an
+  // allocation leaves the quota at once, and the memory is freed once no other context holds it.
   void release(Buffer *buffer);
+
+  // The buffer as something another context can hold, or null if this context does not hold it.
+  std::shared_ptr<Buffer> share(const Buffer *buffer) const;
+
+  // Holds another context's buffer, so this context can map it, until release. It counts against
+  // the quota of the context that allocated it, not this one's.
+  Buffer *adopt(std::shared_ptr<Buffer> buffer);
 
   // Maps `size` bytes of `buffer` from `offset` at `address`, all page-aligned, with the page table
   // entry bits `flags`, or the heap's usual ones if zero (PageTables::kReadWrite for frame buffer
@@ -181,13 +199,19 @@ private:
 
   Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits);
 
+  // A buffer this context holds, and whether it allocated it, so it counts against the quota.
+  struct Held {
+    std::shared_ptr<Buffer> buffer;
+    bool allocated;
+  };
+
   MemoryHub &hub_;
   CarveOutHeap &heap_;
   VmidPool &vmids_;
   Limits limits_;
   uint32_t vmid_ = 0;
   PageTables tables_;
-  std::list<Buffer> buffers_;
+  std::list<Held> buffers_;
   std::vector<Mapping> mappings_;
   uint64_t vramUsed_ = 0;
   uint64_t gttUsed_ = 0;

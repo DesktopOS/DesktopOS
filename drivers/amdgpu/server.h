@@ -17,6 +17,7 @@
 namespace desktop::amdgpu {
 
 class ContextService;
+class ResourceService;
 
 // The Gpu interface over the amdgpu native-context protocol: the capset libdrm would describe the
 // device with, and a NativeContext for each GpuContext. See drivers/gpu.md. Every caller's
@@ -59,6 +60,10 @@ public:
 
 private:
   friend class ContextService;
+
+  // The resource served on the channel whose object ID is `channel`, through any connection, or
+  // null.
+  ResourceService *serving(uint64_t channel);
 
   struct Entry {
     std::unique_ptr<ContextService> service;

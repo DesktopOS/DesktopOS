@@ -53,6 +53,7 @@ public:
 
   base::rpc::Handled createBlob(CreateBlobContext context) override;
   base::rpc::Handled submit(SubmitContext context) override;
+  base::rpc::Handled attach(AttachContext context) override;
   base::rpc::Handled destroy(DestroyContext context) override {
     co_await close();
     context.reply();
@@ -130,6 +131,11 @@ public:
     ++channels_;
     servers_.push_back({std::move(server), id, presents});
   }
+
+  ContextService &owner() { return owner_; }
+
+  // The buffer, or null for the response memory.
+  NativeContext::Object *object() { return object_; }
 
   // Whether this resource is served on the channel whose object ID is `channel`, and can still be
   // served on another.
@@ -388,6 +394,49 @@ base::rpc::Handled ContextService::createBlob(CreateBlobContext context) {
   context.reply();
 }
 
+// The given channel is found as Gpu.adopt finds one. The new resource is this context's, as if it
+// had made it, so its command ID names it here.
+base::rpc::Handled ContextService::attach(AttachContext context) {
+  auto given = context.paramHandles.resource.take();
+  uint64_t peer = 0;
+  try {
+    peer = given.valid() ? given.peerId() : 0;
+  } catch (const std::exception &) {
+  }
+  if (closing_ || !native_) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+
+  // Found with the lock held, and attached without suspending, so the owner cannot release the
+  // buffer in between.
+  co_await device().untilAwake();
+  auto held = co_await lock_.lock();
+  if (closing_ || !native_) {
+    context.fail(SystemCallError::kCanceled);
+    co_return;
+  }
+  auto *resource = peer ? server_.serving(peer) : nullptr;
+  auto *foreign = resource ? resource->object() : nullptr;
+  auto *owner = resource ? resource->owner().native() : nullptr;
+  if (!foreign || !owner) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+  auto *object = native_->attach(*owner, *foreign);
+  if (!object) {
+    context.fail(SystemCallError::kNotFound);
+    co_return;
+  }
+
+  auto pair = base::Channel::create();
+  auto service = std::make_unique<ResourceService>(*this, object, 0, object->buffer->size(), 0);
+  service->serve(std::move(pair.first), presents_);
+  resources_.push_back({std::move(service)});
+  context.handles.resource = std::move(pair.second);
+  context.reply();
+}
+
 base::rpc::Handled ContextService::submit(SubmitContext context) {
   auto timeline = context.params().getTimeline();
   auto command = context.params().getCommand();
@@ -544,12 +593,7 @@ base::rpc::Handled NativeServer::adopt(AdoptContext context, bool presents) {
   } catch (const std::exception &) {
   }
 
-  ResourceService *resource = nullptr;
-  for (auto &entry : contexts_) {
-    if (peer && (resource = entry.service->serving(peer))) {
-      break;
-    }
-  }
+  auto *resource = peer ? serving(peer) : nullptr;
   if (!resource) {
     context.fail(SystemCallError::kNotFound);
     co_return;
@@ -561,6 +605,15 @@ base::rpc::Handled NativeServer::adopt(AdoptContext context, bool presents) {
   resource->serve(std::move(pair.first), presents);
   context.handles.resource = std::move(pair.second);
   context.reply();
+}
+
+ResourceService *NativeServer::serving(uint64_t channel) {
+  for (auto &entry : contexts_) {
+    if (auto *resource = entry.service->serving(channel)) {
+      return resource;
+    }
+  }
+  return nullptr;
 }
 
 void NativeServer::fault(uint32_t vmid, uint64_t address, uint32_t status) {

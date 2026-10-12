@@ -46,6 +46,23 @@ them, so Venus and RADV each find their own device on a machine that has both.
 `desktop_gpu_open_display` opens the accelerator of `display/0` instead, whatever it
 speaks, for code presenting on that display.
 
+## Sharing memory between contexts
+
+`Gpu.adopt` and `GpuResource.share` give more channels to one resource, but its command ID
+still names it only in the context that made it. `GpuContext.attach` makes it a resource of
+another context too: the new channel's `commandId` names it in that context's command
+streams, which can map and use its memory. This is how one process's GPU work reads what
+another's drew, as a dma-buf imported into another process's address space does on Linux;
+the compositor samples [buffers clients draw on the GPU](../services/windows.md#buffers-drawn-on-a-gpu)
+this way. Mesa's import path reaches it through `vdrm`'s `dmabuf_to_handle` in the
+[port](../ports/mesa/README.md#radv).
+
+The memory lasts until every context holding it has let it go, so a client that exits does
+not free memory the compositor's submissions still read, and counts against the memory of
+the context that made it until that context releases its own resource. An attached
+resource cannot be mapped by the CPU. The AMD driver attaches its buffers; VirtioGpu
+answers `kNoCall`, since it shares nothing between contexts.
+
 ## The AMD native context
 
 The AMD driver speaks the protocol Mesa's `amdgpu_virtio` layer sends

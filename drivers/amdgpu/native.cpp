@@ -401,6 +401,28 @@ NativeContext::Object *NativeContext::claim(uint64_t blobId, uint64_t size) {
   return claimed;
 }
 
+NativeContext::Object *NativeContext::attach(const NativeContext &owner, const Object &foreign) {
+  auto buffer = owner.context_->share(foreign.buffer);
+  if (!buffer) {
+    return nullptr;
+  }
+  auto object = std::make_unique<Object>();
+  object->resourceId = nextResourceId_++;
+  object->buffer = context_->adopt(std::move(buffer));
+  object->attached = true;
+  object->allocSize = foreign.allocSize;
+  object->alignment = foreign.alignment;
+  object->preferredHeap = foreign.preferredHeap;
+  object->flags = foreign.flags;
+  object->metadataFlags = foreign.metadataFlags;
+  object->tilingInfo = foreign.tilingInfo;
+  object->metadataSize = foreign.metadataSize;
+  memcpy(object->metadata, foreign.metadata, sizeof(object->metadata));
+  auto *attached = object.get();
+  objects_[attached->resourceId] = std::move(object);
+  return attached;
+}
+
 NativeContext::Object *NativeContext::object(uint32_t resourceId) {
   auto found = objects_.find(resourceId);
   return (found == objects_.end()) ? nullptr : found->second.get();
@@ -754,20 +776,13 @@ base::Async<bool> NativeContext::waitForIssued(std::array<uint32_t, kTimelines> 
 }
 
 void NativeContext::free(Object &object) {
-  // The client's views go, then the memory. System memory's pages are the client's view, and the
-  // driver maps them too, so they are revoked once the driver's own mapping has gone.
+  // The client's view of frame buffer memory goes, then the memory, once no other context holds it.
+  // System memory's pages are the client's view, and the Buffer revokes them as it is freed.
   if (object.view.valid()) {
     object.view.revoke();
   }
-  base::Pageset pages;
-  if (object.buffer->heap() == Buffer::Heap::kGtt) {
-    pages = object.buffer->pages().duplicate(PagesetRights::kRevoke);
-  }
   context_->release(object.buffer);
   object.buffer = nullptr;
-  if (pages.valid()) {
-    pages.revoke();
-  }
 }
 
 void NativeContext::release(uint32_t resourceId) {

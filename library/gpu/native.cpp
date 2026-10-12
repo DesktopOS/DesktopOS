@@ -377,6 +377,23 @@ desktop::base::Task importResource(desktop_gpu &gpu, desktop::ChannelHandle chan
   done.signal();
 }
 
+desktop::base::Task attachResource(desktop_gpu_context &context, desktop::ChannelHandle channel,
+                                   desktop_gpu_resource *&result, Completion &done) {
+  auto request = context.client->attachRequest();
+  request.handles.resource = desktop::base::Channel(channel);
+  auto attached = co_await request.send();
+  if (attached.ok()) {
+    result = co_await adoptResource(*context.gpu, attached.handles.resource.take());
+  } else if (attached.status() != desktop::SystemCallError::kNoCall) {
+    desktop::base::logWarning("Attaching a GPU blob failed with %ld.",
+                              static_cast<long>(attached.status()));
+  }
+  if (result) {
+    result->context = &context;
+  }
+  done.signal();
+}
+
 desktop::base::Task shareResource(desktop_gpu_resource &resource, desktop::ChannelHandle &shared,
                                   Completion &done) {
   auto answer = co_await resource.client->shareRequest().send();
@@ -750,6 +767,10 @@ uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *resource) {
   return resource ? resource->commandId : 0;
 }
 
+uint64_t desktop_gpu_resource_size(const desktop_gpu_resource *resource) {
+  return resource ? resource->size : 0;
+}
+
 void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size) {
   if (!resource || resource->address) {
     return nullptr;
@@ -819,6 +840,24 @@ desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu *gpu, int descript
   desktop_gpu_resource *resource = nullptr;
   call(*gpu, [&](Completion &done) {
     return importResource(*gpu, desktop::ChannelHandle(static_cast<uint64_t>(held)), resource,
+                          done);
+  });
+  return resource;
+}
+
+desktop_gpu_resource *desktop_gpu_resource_attach(desktop_gpu_context *context, int descriptor) {
+  const auto *files = desktop::base::fileOperations();
+  if (!context || !files || !files->readHandle) {
+    return nullptr;
+  }
+  desktop::Handle held;
+  desktop::HandleRights rights;
+  if (files->readHandle(descriptor, &held, &rights)) {
+    return nullptr;
+  }
+  desktop_gpu_resource *resource = nullptr;
+  call(*context->gpu, [&](Completion &done) {
+    return attachResource(*context, desktop::ChannelHandle(static_cast<uint64_t>(held)), resource,
                           done);
   });
   return resource;

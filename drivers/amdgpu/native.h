@@ -88,11 +88,13 @@ public:
   // Empty if a command could not be carried out; those before it have taken effect.
   base::Async<std::optional<uint32_t>> execute(std::span<const uint8_t> bytes, uint32_t timeline);
 
-  // A buffer GEM_NEW made and createBlob has claimed.
+  // A buffer GEM_NEW made and createBlob has claimed, or another context's buffer attached here.
   struct Object {
     uint32_t blobId = 0;
     uint32_t resourceId = 0;
     Buffer *buffer = nullptr;
+    // Attached from another context, which allocated it. The client cannot map it.
+    bool attached = false;
     // GEM_NEW's request, which BO_QUERY_INFO reports.
     uint64_t allocSize = 0;
     uint64_t alignment = 0;
@@ -110,6 +112,12 @@ public:
   // Gives the buffer GEM_NEW made under `blobId` a resource ID. Null if there is none, or it is
   // smaller than `size`.
   Object *claim(uint64_t blobId, uint64_t size);
+
+  // Gives `foreign`, a buffer of `owner`'s, a resource ID in this context too, so commands here can
+  // map it and name it, as amdgpu_bo_import makes a dma-buf a buffer of another process's address
+  // space. It reports what the owner's GEM_NEW and SET_METADATA said. The memory lasts until both
+  // contexts have released it, and counts against the owner's quota.
+  Object *attach(const NativeContext &owner, const Object &foreign);
 
   // The client's view of `object`'s memory, which it maps with `cache`: frame buffer memory
   // write-combining through a physical view, and system memory through its own pages, write-back

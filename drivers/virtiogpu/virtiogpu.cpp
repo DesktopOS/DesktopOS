@@ -1390,6 +1390,12 @@ public:
     state_.presents = presents;
   }
 
+  // Nothing is shared between contexts or processes here.
+  desktop::base::rpc::Handled attach(AttachContext context) override {
+    context.fail(desktop::SystemCallError::kNoCall);
+    co_return;
+  }
+
   desktop::base::rpc::Handled createBlob(CreateBlobContext context) override {
     if (state_.closing || state_.closed) {
       context.fail(desktop::SystemCallError::kCanceled);

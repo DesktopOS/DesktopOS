@@ -74,6 +74,8 @@ Export desktop_gpu_resource *desktop_gpu_resource_create(desktop_gpu_context *co
                                                          uint64_t blob_id, uint64_t size);
 Export void desktop_gpu_resource_destroy(desktop_gpu_resource *resource);
 Export uint32_t desktop_gpu_resource_command_id(const desktop_gpu_resource *resource);
+// The resource's size in bytes, as its driver gives it.
+Export uint64_t desktop_gpu_resource_size(const desktop_gpu_resource *resource);
 Export void *desktop_gpu_resource_map(desktop_gpu_resource *resource, void *address, size_t *size);
 Export int desktop_gpu_resource_unmap(desktop_gpu_resource *resource);
 
@@ -96,6 +98,15 @@ Export int desktop_gpu_resource_export(desktop_gpu_resource *resource, int *desc
 // only its own channel: the resource lasts while any other channel to it, or descriptor for it,
 // does. Null if it holds no GPU resource.
 Export desktop_gpu_resource *desktop_gpu_resource_import(desktop_gpu *gpu, int descriptor);
+
+// The resource a descriptor from desktop_gpu_resource_export stands for, made a resource of
+// `context` too, so its command ID names it in that context's command streams and they can use its
+// memory, as a dma-buf imported into another process's GPU address space. The descriptor is left
+// open. The memory lasts until every context holding it has destroyed its resource, and counts
+// against the memory of the context that made it. The result cannot be mapped. Null if the
+// descriptor holds no resource of this context's driver, or the driver cannot share resources.
+Export desktop_gpu_resource *desktop_gpu_resource_attach(desktop_gpu_context *context,
+                                                         int descriptor);
 
 // Pixel formats for presentation, as virtio-gpu numbers them: 32 bits a pixel, blue in the lowest
 // byte, with alpha or an unused byte on top.

@@ -56,7 +56,12 @@ describes the design.
   response memory is the context's first blob. A buffer is made by running its
   `GEM_NEW` and then creating the blob it names. `vdrm_bo_unmap`, which the port adds,
   undoes a mapping through `libgpu`, since amdvgpu would otherwise `munmap` a region
-  `libgpu` owns.
+  `libgpu` owns. A buffer is exported as the descriptor `libgpu` gives in place of a
+  dma-buf, and imported from one by attaching its blob to the context
+  ([Sharing memory between contexts](../../drivers/gpu.md#sharing-memory-between-contexts)):
+  `dmabuf_to_handle` gives each import a handle of its own, and `vdrm_bo_size`, which
+  the port adds, gives amdvgpu the blob's size, which it would otherwise seek a dma-buf
+  for.
 - The same file keeps DRM syncobjs in the process as chains of points, binary syncobjs as
   point 0, each point waiting for the submissions still running. It offers everything
   the Vulkan runtime's syncobj type uses, including timelines and `WAIT_AVAILABLE`, but no

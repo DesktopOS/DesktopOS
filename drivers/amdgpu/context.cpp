@@ -82,16 +82,34 @@ std::unique_ptr<Context> Context::create(MemoryHub &hub, CarveOutHeap &heap, Vmi
   return context;
 }
 
+Buffer::~Buffer() {
+  if (heap_ == Heap::kVram) {
+    if (vramHeap_) {
+      vramHeap_->free(vram_);
+    }
+    return;
+  }
+
+  // The pages are every client's view too. They are revoked once the driver's own mapping has gone.
+  try {
+    base::Pageset revoking;
+    if (pages_.valid()) {
+      revoking = pages_.duplicate(PagesetRights::kRevoke);
+    }
+    mapping_ = {};
+    pages_ = {};
+    if (revoking.valid()) {
+      revoking.revoke();
+    }
+  } catch (const std::exception &) {
+  }
+}
+
 Context::~Context() {
   if (vmid_) {
     hub_.disableContext(vmid_);
     (void)hub_.flush(vmid_);
     vmids_.give(vmid_);
-  }
-  for (auto &buffer : buffers_) {
-    if (buffer.heap_ == Buffer::Heap::kVram) {
-      heap_.free(buffer.vram_);
-    }
   }
 }
 
@@ -106,9 +124,9 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
     return nullptr;
   }
 
-  Buffer buffer;
-  buffer.heap_ = heap;
-  buffer.size_ = size;
+  auto buffer = std::make_shared<Buffer>();
+  buffer->heap_ = heap;
+  buffer->size_ = size;
   if (heap == Buffer::Heap::kVram) {
     auto range = heap_.allocate(size, std::max<size_t>(alignment, PageTables::kPageSize));
     if (!range) {
@@ -116,27 +134,40 @@ Buffer *Context::allocate(Buffer::Heap heap, size_t size, size_t alignment) {
     }
     memset(const_cast<uint8_t *>(range->cpu), 0, size);
     publish();
-    buffer.vram_ = *range;
-    buffer.cpu_ = range->cpu;
+    buffer->vramHeap_ = &heap_;
+    buffer->vram_ = *range;
+    buffer->cpu_ = range->cpu;
   } else {
     // Scatter pages are resident at fixed addresses for their lifetime, and come zeroed.
     try {
       std::vector<uintptr_t> addresses(size / PageTables::kPageSize);
-      buffer.pages_ = base::PagesetRef::createScatter(base::systemHandle(), size, 0,
-                                                      addresses.data(), kPagesetRevocable);
-      buffer.frames_.assign(addresses.begin(), addresses.end());
-      buffer.mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
-      buffer.cpu_ = reinterpret_cast<volatile uint8_t *>(
-          buffer.mapping_.map(buffer.pages_, size, MemoryPermissions::kReadWrite,
-                              MemoryCache::kWriteBack, 0, buffer.mapping_.start()));
+      buffer->pages_ = base::PagesetRef::createScatter(base::systemHandle(), size, 0,
+                                                       addresses.data(), kPagesetRevocable);
+      buffer->frames_.assign(addresses.begin(), addresses.end());
+      buffer->mapping_ = base::Vmar::reserve(kCurrentAddressSpace, size);
+      buffer->cpu_ = reinterpret_cast<volatile uint8_t *>(
+          buffer->mapping_.map(buffer->pages_, size, MemoryPermissions::kReadWrite,
+                               MemoryCache::kWriteBack, 0, buffer->mapping_.start()));
     } catch (const std::exception &) {
       return nullptr;
     }
   }
 
   used += size;
-  buffers_.push_back(std::move(buffer));
-  return &buffers_.back();
+  buffers_.push_back({std::move(buffer), true});
+  return buffers_.back().buffer.get();
+}
+
+std::shared_ptr<Buffer> Context::share(const Buffer *buffer) const {
+  auto found = std::find_if(buffers_.begin(), buffers_.end(),
+                            [buffer](const Held &held) { return held.buffer.get() == buffer; });
+  return (found == buffers_.end()) ? nullptr : found->buffer;
+}
+
+Buffer *Context::adopt(std::shared_ptr<Buffer> buffer) {
+  auto *adopted = buffer.get();
+  buffers_.push_back({std::move(buffer), false});
+  return adopted;
 }
 
 size_t Context::unmapAll(const Buffer &buffer) {
@@ -170,15 +201,12 @@ void Context::release(Buffer *buffer) {
   }
 
   auto found = std::find_if(buffers_.begin(), buffers_.end(),
-                            [buffer](const Buffer &candidate) { return &candidate == buffer; });
+                            [buffer](const Held &held) { return held.buffer.get() == buffer; });
   if (found == buffers_.end()) {
     return;
   }
-  if (found->heap_ == Buffer::Heap::kVram) {
-    heap_.free(found->vram_);
-    vramUsed_ -= found->size_;
-  } else {
-    gttUsed_ -= found->size_;
+  if (found->allocated) {
+    (buffer->heap_ == Buffer::Heap::kVram ? vramUsed_ : gttUsed_) -= buffer->size_;
   }
   buffers_.erase(found);
 }

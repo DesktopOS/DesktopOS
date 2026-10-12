@@ -570,8 +570,30 @@ static desktop_gpu_resource *desktop_resource(struct desktop_device *device, uin
   return resource;
 }
 
-/* Nothing is imported: a blob's command ID names it only in the context that made it. */
-static uint32_t desktop_dmabuf_to_handle(struct vdrm_device *vdev, int fd) { return 0; }
+static uint32_t desktop_add_handle(struct desktop_device *device, desktop_gpu_resource *resource) {
+  simple_mtx_lock(&device->handles_lock);
+  uint32_t handle = ++device->next_handle;
+  _mesa_hash_table_u64_insert(device->handles, handle, resource);
+  simple_mtx_unlock(&device->handles_lock);
+  return handle;
+}
+
+/* The blob a descriptor from desktop_bo_export_dmabuf stands for, in this process or another,
+ * attached to this context so its command ID names it here, as a dma-buf becomes a GEM handle.
+ * Each import is a new handle, even for a blob already here. */
+static uint32_t desktop_dmabuf_to_handle(struct vdrm_device *vdev, int fd) {
+  struct desktop_device *device = to_desktop_device(vdev);
+  desktop_gpu_resource *resource = desktop_gpu_resource_attach(device->context, fd);
+  if (!resource)
+    return 0;
+  return desktop_add_handle(device, resource);
+}
+
+/* What lseek(SEEK_END) on a dma-buf gives amdgpu_bo_import: the blob's size. */
+int64_t vdrm_bo_size(struct vdrm_device *vdev, uint32_t handle) {
+  desktop_gpu_resource *resource = desktop_resource(to_desktop_device(vdev), handle);
+  return resource ? (int64_t)desktop_gpu_resource_size(resource) : -1;
+}
 
 /* A descriptor standing for the blob, which DesktopOS gives in place of a dma-buf (see libgpu's
  * desktop_gpu_resource_export), for the window-system code to present it. */
@@ -608,11 +630,7 @@ static uint32_t desktop_bo_create(struct vdrm_device *vdev, size_t size, uint32_
     return 0;
   }
 
-  simple_mtx_lock(&device->handles_lock);
-  uint32_t handle = ++device->next_handle;
-  _mesa_hash_table_u64_insert(device->handles, handle, resource);
-  simple_mtx_unlock(&device->handles_lock);
-  return handle;
+  return desktop_add_handle(device, resource);
 }
 
 /* The blob's use by the GPU is not tracked, so this waits for everything submitted so far. */
