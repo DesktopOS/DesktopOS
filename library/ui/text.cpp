@@ -165,11 +165,8 @@ public:
     }
   }
 
-  // Up, Down and the page keys scroll the region around it; the rest edit and move.
+  // The keys that edit and move; Up, Down and the page keys go on to the region around it.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
-    if (!press.control && tree.scrollFocused(press.key)) {
-      return true;
-    }
     return edit(tree, node, press.key, press.shift, press.control);
   }
   void interrupted(Tree &, Node &node) const override {

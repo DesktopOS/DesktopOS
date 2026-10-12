@@ -17,7 +17,8 @@ and separators belong directly to them.
 `Tree::update` rejects duplicate IDs, duplicate radio choices within a shared binding,
 ambiguous checkbox bindings and invalid container declarations
 without replacing the current tree. It replaces declarations and callbacks while
-preserving caret and scroll positions for matching IDs and roles. Focus remains
+preserving each matching ID's [control state](#controls), such as a caret or a scroll
+position, while its control's type matches. Focus remains
 on an enabled control with the same ID and role; removing, disabling or changing
 its role clears focus. Reusing a removed ID starts with new interaction state.
 
@@ -78,8 +79,10 @@ sizes that column, but a label's width fills unless it declares otherwise.
 
 A scroll region is 240 units tall unless declared otherwise, clamps its offset after
 changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit
-scroll bar at its right edge (`ScrollBar::of` gives its parts): pressing an arrow moves a row,
-pressing the channel either side of the thumb moves a page, and the thumb drags. A held arrow
+scroll bar at its right edge (`ScrollBar::of` gives its parts, and `ScrollRegion` its offset,
+content height and held part): pressing an arrow moves a row, pressing the channel either side
+of the thumb moves a page, and the thumb drags. A press on the bar captures the pointer without
+moving focus, so a thumb drag continues outside the window until the release. A held arrow
 keeps moving while the pointer stays on it, and a held channel until the thumb reaches the
 pointer. Custom cell-based surfaces such as the Terminal use `ScrollBar::in` and
 `paintScrollBar` to share geometry and appearance while owning their scroll position
@@ -277,10 +280,14 @@ keeps it while its control is of the same type, and the control's `updated` then
 line with the new declaration.
 
 The tree keeps what spans controls: focus, hover, held presses, Tab order, the default button,
-scroll regions, the wheel's carried distance, and one overlay. It sends a key to the focused
-control and a press to the control under the pointer, which takes it, holds the control until
-the release activates it, or captures the pointer for a drag. The wheel goes to the control under
-the pointer before the scroll region around it. A control can open an overlay with
+the wheel's carried distance, and one overlay. It sends a key to the focused control, and a key
+without Control that the control has no use for to its containers in turn, innermost first. A
+press goes to the enabled control under the pointer (`Control::hits`), which takes it, holds the
+control until the release activates it, or captures the pointer for a drag; a control that is not
+`focusable`, such as a scroll region taking a press on its bar, does so without moving focus.
+The wheel goes to the innermost enabled control under the pointer that takes it, and revealing
+focus asks each container around it to show it (`Control::reveal`). A held part of an overlay or
+a capture repeats on the scroll bar's schedule (`Control::repeating`). A control can open an overlay with
 `Tree::openOverlay`, drawn over everything and taking every key, press and motion, and the wheel
 over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
 `Painter` draws boxes, rules, bevels and text in the framework's look for any control.
@@ -291,9 +298,11 @@ slider, text field, combo box and color picker. `ColorPicker` and `ComboBox` ans
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
 `Control::tabStop`. `Tree::text`, `textTarget`, `replace` and `contextText` remain the way typed
-text and clipboard edits reach the focused field. Rows, columns, scroll regions and menus are
-controls that place their children ([layout](#layout)); scrolling a region or menu is still
-`Tree`'s, by role, and moving it is [proposed](../ui.md#open-control-protocol).
+text and clipboard edits reach the focused field. Rows, columns, grids, scroll regions and menus
+are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
+themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
+the protocol, so an application's own container can scroll the same way. Menu navigation, the
+menu items' keys and the root menu's dismissal, remains `Tree`'s.
 
 ## Icons and alignment
 

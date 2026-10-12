@@ -295,7 +295,7 @@ void menus() {
         "keyboard menu navigation reveals the entire row");
   tree.key(ui::Key::Home);
   tree.wheel(10, 10, 40);
-  check(tree.root().offset == 40, "wheel input scrolls menu content");
+  check(ui::ScrollRegion::offset(tree.root()) == 40, "wheel input scrolls menu content");
   auto invalid = ui::menu("bad", {ui::button("button", "Button", {owner.token(), [] {}})});
   check(!tree.update(std::move(invalid)) && tree.root().element.id == "menu",
         "invalid menu children preserve the current view");
@@ -849,14 +849,15 @@ void controls() {
   tree.update(form.view());
   while (tree.focus() != "apps.example.flags-7" && tree.key(ui::Key::Tab)) {
   }
-  check(tree.focus() == "apps.example.flags-7" && tree.find("apps.example.flags-items")->offset > 0,
+  check(tree.focus() == "apps.example.flags-7" &&
+            ui::ScrollRegion::offset(*tree.find("apps.example.flags-items")) > 0,
         "Tab reveals clipped array items");
   tree.key(ui::Key::Tab, true);
   check(tree.focus() == "apps.example.flags-6", "reverse traversal");
   auto flags = tree.find("apps.example.flags-items")->clip;
   tree.wheel(flags.x + 2, flags.y + 2, -10000);
   tree.update(form.view());
-  check(tree.find("apps.example.flags-items")->offset == 0,
+  check(ui::ScrollRegion::offset(*tree.find("apps.example.flags-items")) == 0,
         "declaration refresh preserves wheel position");
   tree.focusWindow(false);
   check(!tree.key(ui::Key::Space), "unfocused window rejects keys");
@@ -1453,7 +1454,7 @@ void fixedFooter() {
             footer.y + footer.height <= 212,
         "a short Settings window reserves its selector and footer around the scroll viewport");
   tree.wheel(viewport.x + 1, viewport.y + 1, 10000);
-  check(tree.find("settings")->offset > 0, "the settings body scrolls");
+  check(ui::ScrollRegion::offset(*tree.find("settings")) > 0, "the settings body scrolls");
   tree.update(form.view());
   auto same = [](ui::Rect a, ui::Rect b) {
     return a.x == b.x && a.y == b.y && a.width == b.width && a.height == b.height;
@@ -2133,8 +2134,7 @@ int tests(const char *output) {
               ui::ComboBox::list(tree).first == 2,
           "a press in the channel below the thumb scrolls a page");
     tree.key(ui::Key::Escape);
-    check(tree.scrollPointed().empty() && tree.scrollHeld().empty() &&
-              ui::ComboBox::barPart(tree) == ui::ScrollPart::None &&
+    check(tree.captured().empty() && ui::ComboBox::barPart(tree) == ui::ScrollPart::None &&
               !ui::ComboBox::barPointed(tree),
           "closing the list lets go of its bar");
 
@@ -2186,30 +2186,33 @@ int tests(const char *output) {
     ui::Tree tree;
     tree.update(view());
     tree.layout(300, 216);
+    auto held = [&] { return ui::ScrollRegion::held(tree, *tree.find("list")); };
+    auto sunk = [&] { return ui::ScrollRegion::sunk(tree, *tree.find("list")); };
     auto bar = ui::ScrollBar::of(*tree.find("list"));
     check(bar.shown && bar.bar.width == 15 && bar.thumb.width == 13 && bar.thumb.height >= 8,
           "overflowing content has a 15-unit bar with a thumb inset one unit");
 
-    check(tree.press(bar.down.x + 2, bar.down.y + 2) && tree.find("list")->offset == 18 &&
-              tree.scrollPart() == ui::ScrollPart::Down,
+    check(tree.press(bar.down.x + 2, bar.down.y + 2) &&
+              ui::ScrollRegion::offset(*tree.find("list")) == 18 && held() == ui::ScrollPart::Down,
           "the down arrow moves a row and is held");
-    check(tree.repeating() && tree.arrowSunk() && tree.repeat() && tree.find("list")->offset == 36,
+    check(tree.repeating() && sunk() && tree.repeat() &&
+              ui::ScrollRegion::offset(*tree.find("list")) == 36,
           "a held arrow repeats");
     tree.update(view());
     check(tree.repeating(), "an update keeps the arrow held");
-    check(tree.hover(bar.channel.x + 2, bar.channel.y + 30) && !tree.arrowSunk() &&
-              !tree.repeat() && tree.find("list")->offset == 36,
+    check(tree.hover(bar.channel.x + 2, bar.channel.y + 30) && !sunk() && !tree.repeat() &&
+              ui::ScrollRegion::offset(*tree.find("list")) == 36,
           "off the arrow, it rises and pauses");
     check(tree.hover(bar.down.x + 2, bar.down.y + 2) && tree.repeat() &&
-              tree.find("list")->offset == 54,
+              ui::ScrollRegion::offset(*tree.find("list")) == 54,
           "and back on it, carries on");
-    check(tree.release(bar.down.x + 2, bar.down.y + 2) && tree.scrollHeld().empty() &&
+    check(tree.release(bar.down.x + 2, bar.down.y + 2) && tree.captured().empty() &&
               !tree.repeating(),
           "and lets go on release");
     tree.press(bar.up.x + 2, bar.up.y + 2);
     while (tree.repeat()) {
     }
-    check(tree.find("list")->offset == 0 && tree.repeating(),
+    check(ui::ScrollRegion::offset(*tree.find("list")) == 0 && tree.repeating(),
           "repeating stops moving at the end, while still held");
     tree.release(bar.up.x + 2, bar.up.y + 2);
     tree.press(bar.down.x + 2, bar.down.y + 2);
@@ -2217,27 +2220,29 @@ int tests(const char *output) {
 
     bar = ui::ScrollBar::of(*tree.find("list"));
     float grab = bar.thumb.y + 2;
-    check(tree.press(bar.thumb.x + 2, grab) && tree.scrollPart() == ui::ScrollPart::Thumb,
+    check(tree.press(bar.thumb.x + 2, grab) && held() == ui::ScrollPart::Thumb,
           "a press on the thumb takes hold of it");
     tree.update(view());
-    check(tree.scrollPart() == ui::ScrollPart::Thumb, "an update keeps the drag");
-    check(tree.hover(bar.thumb.x + 2, grab + 40) && tree.find("list")->offset > 18,
+    check(held() == ui::ScrollPart::Thumb, "an update keeps the drag");
+    check(tree.hover(bar.thumb.x + 2, grab + 40) &&
+              ui::ScrollRegion::offset(*tree.find("list")) > 18,
           "and moving the pointer drags the content");
     tree.release(bar.thumb.x + 2, grab + 40);
 
     tree.hover(bar.bar.x + 2, bar.channel.y + bar.channel.height / 2);
-    check(tree.scrollPointed() == "list", "the pointer anywhere on the bar marks it pointed at");
-    check(tree.unhover() && tree.scrollPointed().empty(), "and leaving the window clears it");
+    check(tree.hovered() == "list", "the pointer anywhere on the bar marks it pointed at");
+    check(tree.unhover() && tree.hovered().empty(), "and leaving the window clears it");
 
     bar = ui::ScrollBar::of(*tree.find("list"));
     float bottom = bar.channel.y + bar.channel.height - 2;
-    float before = tree.find("list")->offset;
-    check(tree.press(bar.channel.x + 2, bottom) && tree.find("list")->offset > before &&
-              tree.scrollPart() == ui::ScrollPart::PageDown && tree.repeating(),
+    float before = ui::ScrollRegion::offset(*tree.find("list"));
+    check(tree.press(bar.channel.x + 2, bottom) &&
+              ui::ScrollRegion::offset(*tree.find("list")) > before &&
+              held() == ui::ScrollPart::PageDown && tree.repeating(),
           "a press in the channel moves a page and is held");
     tree.hover(bar.channel.x + 2, bar.channel.y + 1);
-    before = tree.find("list")->offset;
-    check(!tree.repeat() && tree.find("list")->offset == before,
+    before = ui::ScrollRegion::offset(*tree.find("list"));
+    check(!tree.repeat() && ui::ScrollRegion::offset(*tree.find("list")) == before,
           "with the pointer above the thumb, a channel press held below it pauses");
     tree.hover(bar.channel.x + 2, bottom);
     int pages = 0;
@@ -2248,6 +2253,37 @@ int tests(const char *output) {
     check(pages > 0 && pages < 100 && moved.thumb.y + moved.thumb.height > bottom,
           "and back below it, pages until the thumb reaches the pointer");
     check(tree.release(bar.channel.x + 2, bottom) && !tree.repeating(), "releasing lets go");
+  }
+  {
+    // Scrolling is the region's own: its bar takes presses without moving focus, the keys a focused
+    // control has no use for go on to it, and the wheel passes over what does not take it.
+    ui::Lifetime owner;
+    ui::State<std::string> text("");
+    ui::State<float> level(0);
+    std::vector<ui::Element> rows;
+    rows.push_back(ui::field("name", "Name", text.bind(), true));
+    auto off = ui::slider("off", "Off", level.bind(), 0, 10, 1, 1);
+    off.enabled = false;
+    rows.push_back(std::move(off));
+    for (int index = 0; index < 40; ++index) {
+      rows.push_back(ui::button("row" + std::to_string(index), "Row", {owner.token(), [] {}}));
+    }
+    ui::Tree tree;
+    tree.update(ui::scroll("list", rows, 200));
+    tree.layout(300, 216);
+    auto offset = [&] { return ui::ScrollRegion::offset(*tree.find("list")); };
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "name" && tree.key(ui::Key::Down) && offset() == 18,
+          "Down in a field scrolls the region around it");
+    check(tree.key(ui::Key::Up) && offset() == 0 && tree.key(ui::Key::Up) && offset() == 0,
+          "and the region takes Up at its end too");
+    auto bar = ui::ScrollBar::of(*tree.find("list"));
+    tree.press(bar.down.x + 2, bar.down.y + 2);
+    tree.release(bar.down.x + 2, bar.down.y + 2);
+    check(tree.focus() == "name" && offset() == 18, "a press on the bar leaves focus where it was");
+    auto slider = tree.find("off")->bounds;
+    check(tree.wheel(slider.x + 4, slider.y + 4, 40) && offset() == 58 && level.get() == 0,
+          "the wheel over a disabled slider scrolls the region");
   }
   {
     // A slider from 0 to 100 in whole steps, operated by keys, pointer and wheel.

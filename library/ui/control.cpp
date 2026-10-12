@@ -9,6 +9,8 @@ Control::~Control() = default;
 bool Control::enabled(const Element &element) const {
   return element.enabled && element.action.valid();
 }
+bool Control::focusable() const { return true; }
+bool Control::hits(const Tree &, const Node &, float, float) const { return true; }
 std::unique_ptr<ControlState> Control::created(const Node &) const { return nullptr; }
 void Control::updated(Tree &, Node &, const Element &) const {}
 Size Control::measure(const Tree &, const Node &, Constraints) const { return {0, 22}; }
@@ -17,6 +19,7 @@ void Control::arrange(Tree &, Node &) const {}
 void Control::arranged(Tree &, Node &) const {}
 Id Control::tabStop(Tree &, Node &node) const { return node.element.id; }
 bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }
+bool Control::reveal(Tree &, Node &, Rect) const { return false; }
 void Control::interrupted(Tree &, Node &) const {}
 Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::Hold; }
 bool Control::drag(Tree &, Node &, float, float) const { return false; }
@@ -26,6 +29,8 @@ void Control::activate(Tree &, Node &node) const {
   action.invoke();
 }
 std::optional<bool> Control::wheel(Tree &, Node &, float) const { return {}; }
+bool Control::repeating(const Tree &, const Node &) const { return false; }
+bool Control::repeat(Tree &, Node &) const { return false; }
 std::string_view Control::cursor() const { return icons::cursors::kArrow; }
 
 void Control::paintOverlay(Painter &, const Tree &, const Node &) const {}
@@ -39,7 +44,5 @@ bool Control::overlayRelease(Tree &, Node &, float, float) const { return false;
 std::optional<bool> Control::overlayWheel(Tree &, Node &, float, float, float) const { return {}; }
 bool Control::overlayHolds(const Tree &, const Node &) const { return false; }
 bool Control::overlayLeave(Tree &, Node &) const { return false; }
-bool Control::overlayRepeating(const Tree &, const Node &) const { return false; }
-bool Control::overlayRepeat(Tree &, Node &) const { return false; }
 void Control::closed(Tree &, Node &) const {}
 } // namespace desktop::ui

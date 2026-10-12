@@ -174,7 +174,7 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 The remaining framework contracts are proposals:
 
 - The [framework structure](#proposed-framework-structure) below: rebuilding after asynchronous
-  work, scrolling as a control's own, scoped identity and incremental updates.
+  work, slimming `Element`, scoped identity and incremental updates.
 - List virtualization.
 - Accessibility service integration for the existing local roles and focus state.
 - Cross-thread completion delivery to the owning UI thread.
@@ -226,9 +226,8 @@ its kind of element, keeps typed state on its node while its type stays the same
 an overlay the tree routes input to. Every element is a control.
 
 The containers are controls too: rows, columns, scroll regions and menus measure and place their
-children through it. What remains is that scrolling itself (the bar's presses, the wheel, keys
-and revealing focus) is still `Tree`'s, keyed on the scroll region and menu roles, so an
-application cannot define a container that scrolls. Then the fields only one control uses can
+children through it, and scroll regions and menus scroll themselves through it, so an application
+can define a container that scrolls. What remains is that the fields only one control uses can
 leave `Element` for that control's declaration, and `Role` keeps only its accessibility meaning.
 Semantics for an accessibility provider are not yet part of the interface.
 

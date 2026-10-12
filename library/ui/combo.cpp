@@ -119,7 +119,7 @@ public:
     case Key::End:
       return choose(tree, node, choices.size() - 1);
     default:
-      return tree.scrollFocused(press.key);
+      return false;
     }
   }
   Grip press(Tree &tree, Node &node, const PointerPress &) const override {
@@ -270,13 +270,13 @@ public:
   bool overlayLeave(Tree &, Node &node) const override {
     return std::exchange(stateOf<ComboState>(node)->pointed, false);
   }
-  bool overlayRepeating(const Tree &, const Node &node) const override {
+  bool repeating(const Tree &, const Node &node) const override {
     auto part = stateOf<ComboState>(node)->part;
     return part != ScrollPart::None && part != ScrollPart::Thumb;
   }
   // A held arrow moves while the pointer is on it, and the channel while the pointer is in it on
   // the side of the thumb the press was.
-  bool overlayRepeat(Tree &tree, Node &node) const override {
+  bool repeat(Tree &tree, Node &node) const override {
     auto &state = *stateOf<ComboState>(node);
     auto shown = list(tree, node);
     if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {

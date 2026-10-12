@@ -60,6 +60,10 @@ bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
 bool enabled(const Element &e) { return e.control && e.control->enabled(e); }
+namespace {
+// Whether input can move keyboard focus to it.
+bool focusable(const Element &e) { return enabled(e) && e.control->focusable(); }
+} // namespace
 std::vector<std::string_view> wrapLines(std::string_view text, float width,
                                         const std::function<float(std::string_view)> &measure) {
   std::vector<std::string_view> lines;
@@ -103,9 +107,6 @@ std::vector<std::string_view> wrapLines(std::string_view text, float width,
   return lines;
 }
 namespace {
-// How far an arrow, a key or a line of text scrolls: one 18-unit row.
-constexpr float kLine = 18;
-
 using Measure = std::function<float(std::string_view)>;
 Rect intersect(Rect a, Rect b) {
   float x = std::max(a.x, b.x), y = std::max(a.y, b.y);
@@ -129,50 +130,30 @@ template <typename N> N *lookup(N &node, const Id &id) {
   }
   return nullptr;
 }
-Node *hit(Node &node, float x, float y, bool scrolling) {
+// The innermost enabled control a point is on (Control::hits).
+Node *hit(const Tree &tree, Node &node, float x, float y) {
   if (!node.clip.contains(x, y)) {
     return nullptr;
   }
   for (auto &child : node.children) {
-    if (auto found = hit(child, x, y, scrolling)) {
+    if (auto found = hit(tree, child, x, y)) {
       return found;
     }
   }
-  return (scrolling ? node.element.role == Role::Scroll || node.element.role == Role::Menu
-                    : enabled(node.element))
-             ? &node
-             : nullptr;
+  return enabled(node.element) && node.element.control->hits(tree, node, x, y) ? &node : nullptr;
 }
-// Which part of a scroll bar a point on it is.
-} // namespace
-ScrollPart ScrollBar::at(float x, float y) const {
-  if (up.contains(x, y)) {
-    return ScrollPart::Up;
-  }
-  if (down.contains(x, y)) {
-    return ScrollPart::Down;
-  }
-  if (thumb.contains(x, y)) {
-    return ScrollPart::Thumb;
-  }
-  return y < thumb.y ? ScrollPart::PageUp : ScrollPart::PageDown;
-}
-namespace {
-// The innermost scroll region whose bar holds a point.
-Node *barAt(Node &node, float x, float y) {
+// The nodes whose clips hold a point, from the root in.
+void under(Node &node, float x, float y, std::vector<Node *> &nodes) {
   if (!node.clip.contains(x, y)) {
-    return nullptr;
+    return;
   }
+  nodes.push_back(&node);
   for (auto &child : node.children) {
-    if (auto found = barAt(child, x, y)) {
-      return found;
+    if (child.clip.contains(x, y)) {
+      under(child, x, y, nodes);
+      return;
     }
   }
-  if (node.element.role != Role::Scroll && node.element.role != Role::Menu) {
-    return nullptr;
-  }
-  auto bar = ScrollBar::of(node);
-  return bar.shown && bar.bar.contains(x, y) ? &node : nullptr;
 }
 bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
   parents.push_back(&node);
@@ -260,9 +241,6 @@ bool Tree::update(Element root) {
         node.state = control->created(node);
       }
     }
-    if (previous != kept.end() && previous->second->element.role == node.element.role) {
-      node.offset = previous->second->offset;
-    }
     for (auto &child : children) {
       node.children.push_back(self(self, std::move(child)));
     }
@@ -274,7 +252,7 @@ bool Tree::update(Element root) {
   auto pressedRole = pressed == kept.end() ? Role::Label : pressed->second->element.role;
   root_ = build(build, std::move(root));
   auto focused = findMutable(focus_);
-  if (!focused || !enabled(focused->element) || previous == kept.end() ||
+  if (!focused || !focusable(focused->element) || previous == kept.end() ||
       previousRole != focused->element.role) {
     focus_.clear();
   }
@@ -282,20 +260,13 @@ bool Tree::update(Element root) {
   if (!pointed || !enabled(pointed->element)) {
     hovered_.clear();
   }
-  // A press requires the same enabled role. A scroll drag belongs to other controls and outlives an
-  // update that keeps them.
+  // A press requires the same enabled role.
   if (!pressed_.empty()) {
     if (auto held = findMutable(pressed_);
         !held || !enabled(held->element) || held->element.role != pressedRole) {
       pressed_.clear();
       pressedByKey_ = false;
     }
-  }
-  if (!findMutable(scrollHeld_)) {
-    dropScroll();
-  }
-  if (!findMutable(scrollPointed_)) {
-    scrollPointed_.clear();
   }
   // A capture and an overlay go with their node, or with the state its control kept for them.
   auto keptState = [&](const Id &id) {
@@ -335,10 +306,6 @@ void Tree::layout(float width, float height, float padding) {
 void Tree::bound(Node &node, Rect bounds, Rect clip) {
   node.bounds = bounds;
   node.clip = intersect(bounds, clip);
-  if (node.children.empty()) {
-    node.contentHeight = 0;
-    node.offset = 0;
-  }
 }
 void Tree::place(Node &node, Rect bounds, Rect clip) {
   bound(node, bounds, clip);
@@ -362,19 +329,15 @@ void Tree::revealFocus() {
   if (focus_.empty() || !path(root_, focus_, parents)) {
     return;
   }
+  // Innermost first, each shows as much of the focused control as the container inside it does.
+  // Laying out again moves nodes but keeps them where they are in memory.
+  const auto &focused = *parents.back();
   for (size_t i = parents.size(); i > 1; --i) {
     auto &parent = *parents[i - 2];
-    if (parent.element.role != Role::Scroll && parent.element.role != Role::Menu) {
-      continue;
+    if (parent.element.control) {
+      parent.element.control->reveal(*this, parent,
+                                     intersect(focused.bounds, parents[i - 1]->bounds));
     }
-    auto focused = findMutable(focus_);
-    auto visible = intersect(focused->bounds, parents[i - 1]->bounds);
-    float delta =
-        visible.y < parent.bounds.y
-            ? visible.y - parent.bounds.y
-            : std::max(0.0f, visible.y + visible.height - parent.bounds.y - parent.bounds.height);
-    parent.offset += delta;
-    layout(width_, height_, padding_);
   }
 }
 void Tree::focusWindow(bool focused) {
@@ -404,7 +367,7 @@ bool Tree::menuKey(Key key, bool repeat) {
   }
   std::vector<Id> order;
   for (auto &child : root_.children) {
-    if (enabled(child.element)) {
+    if (focusable(child.element)) {
       order.push_back(child.element.id);
     }
   }
@@ -461,7 +424,7 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     // Each stop once, where it first appears in declaration order.
     std::vector<Id> order;
     visit(root_, [&](Node &n) {
-      if (!enabled(n.element)) {
+      if (!focusable(n.element)) {
         return;
       }
       auto stop = n.element.control->tabStop(*this, n);
@@ -497,7 +460,20 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   if (!node || !enabled(node->element)) {
     return false;
   }
-  return node->element.control->key(*this, *node, {key, shift, control, repeat});
+  KeyPress press{key, shift, control, repeat};
+  if (node->element.control->key(*this, *node, press)) {
+    return true;
+  }
+  // A key it had no use for goes to its containers, innermost first.
+  std::vector<Node *> parents;
+  path(root_, focus_, parents);
+  parents.pop_back();
+  for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+    if ((*it)->element.control && (*it)->element.control->key(*this, **it, press)) {
+      return true;
+    }
+  }
+  return false;
 }
 void Tree::interrupt(const Id &id) {
   if (auto *node = findMutable(id); node && node->element.control) {
@@ -505,25 +481,8 @@ void Tree::interrupt(const Id &id) {
   }
 }
 Id Tree::hitAt(float x, float y) {
-  auto *node = hit(root_, x, y, false);
+  auto *node = hit(*this, root_, x, y);
   return node ? node->element.id : Id{};
-}
-bool Tree::scrollFocused(Key key) {
-  if (key != Key::Up && key != Key::Down && key != Key::PageUp && key != Key::PageDown) {
-    return false;
-  }
-  std::vector<Node *> parents;
-  path(root_, focus_, parents);
-  for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
-    if ((*it)->element.role != Role::Scroll) {
-      continue;
-    }
-    float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : kLine;
-    (*it)->offset += key == Key::Up || key == Key::PageUp ? -distance : distance;
-    layout(width_, height_, padding_);
-    return true;
-  }
-  return false;
 }
 void Tree::activateNode(Node &node) {
   if (const auto *control = node.element.control.get()) {
@@ -597,106 +556,23 @@ bool Tree::keyUp(Key key) {
   }
   return true;
 }
-ScrollBar ScrollBar::of(const Node &region) {
-  if (region.element.role != Role::Scroll && region.element.role != Role::Menu) {
-    return {};
-  }
-  return in(region.bounds, region.contentHeight, region.offset);
-}
-ScrollBar ScrollBar::in(Rect b, float content, float offset) {
-  ScrollBar result;
-  if (content <= b.height || b.height <= 0 || b.width < kWidth) {
-    return result;
-  }
-  result.shown = true;
-  result.bar = {b.x + b.width - kWidth, b.y, kWidth, b.height};
-  result.up = {result.bar.x, b.y, kWidth, std::min(kArrow, b.height / 2)};
-  result.down = {result.bar.x, b.y + b.height - result.up.height, kWidth, result.up.height};
-  result.channel = {result.bar.x, result.up.y + result.up.height, kWidth,
-                    std::max(0.0f, b.height - 2 * result.up.height)};
-  float length =
-      std::min(result.channel.height,
-               std::max(kMinimumThumb, std::round(result.channel.height * b.height / content)));
-  float travel = result.channel.height - length;
-  float top = result.channel.y + std::round(travel * offset / (content - b.height));
-  result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
-  return result;
-}
-// A press on a scroll bar: an arrow moves a row and the channel either side of the thumb a page,
-// each held so repeat() can move more, and the thumb is held for dragging.
-bool Tree::pressBar(float x, float y) {
-  auto node = barAt(root_, x, y);
-  if (!node) {
-    return false;
-  }
-  auto bar = ScrollBar::of(*node);
-  scrollHeld_ = node->element.id;
-  scrollPart_ = bar.at(x, y);
-  if (scrollPart_ == ScrollPart::Thumb) {
-    grab_ = y - bar.thumb.y;
-  } else {
-    step();
-  }
-  return true;
-}
-// The scroll region bar a press is holding.
-ScrollBar Tree::heldBar() const {
-  const auto *node = find(scrollHeld_);
-  return node ? ScrollBar::of(*node) : ScrollBar{};
-}
-// Moves the region the held arrow or channel scrolls by kLine units or a page. Returns whether it
-// moved, which it does not at either end.
-bool Tree::step() {
-  bool up = scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::PageUp;
-  bool page = scrollPart_ == ScrollPart::PageUp || scrollPart_ == ScrollPart::PageDown;
-  auto node = findMutable(scrollHeld_);
-  if (!node) {
-    return false;
-  }
-  float by = page ? std::max(kLine, node->bounds.height - kLine) : kLine;
-  float before = node->offset;
-  node->offset += up ? -by : by;
-  layout(width_, height_, padding_);
-  return node->offset != before;
-}
-bool Tree::arrowSunk() const {
-  if (scrollPart_ != ScrollPart::Up && scrollPart_ != ScrollPart::Down) {
-    return false;
-  }
-  auto bar = heldBar();
-  return (scrollPart_ == ScrollPart::Up ? bar.up : bar.down).contains(pointerX_, pointerY_);
-}
 bool Tree::repeating() const {
-  if (const auto *open = overlay_.empty() ? nullptr : find(overlay_);
-      open && open->element.control && open->element.control->overlayRepeating(*this, *open)) {
-    return true;
+  for (const auto *id : {&overlay_, &captured_}) {
+    const auto *node = id->empty() ? nullptr : find(*id);
+    if (node && node->element.control->repeating(*this, *node)) {
+      return true;
+    }
   }
-  return scrollPart_ != ScrollPart::None && scrollPart_ != ScrollPart::Thumb;
+  return false;
 }
-// A held arrow repeats while the pointer is on it; a held channel while the pointer is in the
-// channel on the same side of the thumb, so the thumb stops when it reaches the pointer.
 bool Tree::repeat() {
-  if (auto *open = findMutable(overlay_);
-      open && open->element.control && open->element.control->overlayRepeating(*this, *open)) {
-    return open->element.control->overlayRepeat(*this, *open);
+  for (const auto *id : {&overlay_, &captured_}) {
+    auto *node = id->empty() ? nullptr : findMutable(*id);
+    if (node && node->element.control->repeating(*this, *node)) {
+      return node->element.control->repeat(*this, *node);
+    }
   }
-  if (scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::Down) {
-    return arrowSunk() && step();
-  }
-  if (scrollPart_ == ScrollPart::None || scrollPart_ == ScrollPart::Thumb) {
-    return false;
-  }
-  auto bar = heldBar();
-  return bar.channel.contains(pointerX_, pointerY_) &&
-         bar.at(pointerX_, pointerY_) == scrollPart_ && step();
-}
-bool Tree::dropScroll() {
-  if (scrollHeld_.empty()) {
-    return false;
-  }
-  scrollHeld_.clear();
-  scrollPart_ = ScrollPart::None;
-  return true;
+  return false;
 }
 bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   pointerX_ = x;
@@ -706,10 +582,11 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
     return open->element.control->overlayPress(*this, *open, x, y);
   }
   cancel();
-  if (pressBar(x, y)) {
-    return true;
+  auto node = hit(*this, root_, x, y);
+  // A container's own part, such as a scroll bar, takes the press without focus.
+  if (node && !node->element.control->focusable()) {
+    return grip(*node, {x, y, extend, clicks, false});
   }
-  auto node = hit(root_, x, y, false);
   if (root_.element.role == Role::Menu) {
     menuDrag_ = root_.bounds.contains(x, y);
     focus_ = node ? node->element.id : Id{};
@@ -722,26 +599,23 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   bool sameFocus = focus_ == node->element.id;
   interrupt(focus_);
   focus_ = node->element.id;
-  if (const auto *control = node->element.control.get()) {
-    auto id = node->element.id;
-    switch (control->press(*this, *node, {x, y, extend, clicks, sameFocus})) {
-    case Grip::Taken:
-      break;
-    case Grip::Hold:
-      pressed_ = id;
-      pressedByKey_ = false;
-      hovered_ = pressed_;
-      break;
-    case Grip::Capture:
-      captured_ = id;
-      hovered_ = captured_;
-      break;
-    }
-    return true;
+  return grip(*node, {x, y, extend, clicks, sameFocus});
+}
+bool Tree::grip(Node &node, const PointerPress &press) {
+  auto id = node.element.id;
+  switch (node.element.control->press(*this, node, press)) {
+  case Grip::Taken:
+    break;
+  case Grip::Hold:
+    pressed_ = id;
+    pressedByKey_ = false;
+    hovered_ = pressed_;
+    break;
+  case Grip::Capture:
+    captured_ = id;
+    hovered_ = captured_;
+    break;
   }
-  pressed_ = node->element.id;
-  pressedByKey_ = false;
-  hovered_ = pressed_;
   return true;
 }
 bool Tree::release(float x, float y) {
@@ -756,11 +630,8 @@ bool Tree::release(float x, float y) {
     hover(x, y);
     return true;
   }
-  if (dropScroll()) {
-    return true;
-  }
   if (std::exchange(menuDrag_, false)) {
-    if (auto node = hit(root_, x, y, false)) {
+    if (auto node = hit(*this, root_, x, y); node && focusable(node->element)) {
       activateNode(*node);
     }
     hover(x, y);
@@ -771,7 +642,7 @@ bool Tree::release(float x, float y) {
   }
   auto held = std::move(pressed_);
   pressed_.clear();
-  auto node = hit(root_, x, y, false);
+  auto node = hit(*this, root_, x, y);
   if (node && node->element.id == held) {
     activateNode(*node);
   }
@@ -782,7 +653,6 @@ bool Tree::release(float x, float y) {
 bool Tree::cancel() {
   bool dropped = !std::exchange(captured_, {}).empty();
   dropped = std::exchange(menuDrag_, false) || dropped;
-  dropped = dropScroll() || dropped;
   dropped = closeOverlay() || dropped;
   if (pressed_.empty()) {
     return dropped;
@@ -792,57 +662,29 @@ bool Tree::cancel() {
   return true;
 }
 bool Tree::hover(float x, float y) {
-  // An open overlay follows the pointer itself; no scroll region's bar is pointed at under it.
+  pointerX_ = x;
+  pointerY_ = y;
+  // An open overlay follows the pointer itself, and a capture's control drags.
   if (auto *open = findMutable(overlay_); open && open->element.control) {
-    pointerX_ = x;
-    pointerY_ = y;
-    bool barChanged = !std::exchange(scrollPointed_, {}).empty();
-    return open->element.control->overlayHover(*this, *open, x, y) || barChanged;
+    return open->element.control->overlayHover(*this, *open, x, y);
   }
   if (!captured_.empty()) {
-    pointerX_ = x;
-    pointerY_ = y;
     auto *node = findMutable(captured_);
     return node && node->element.control && node->element.control->drag(*this, *node, x, y);
   }
-  // A held arrow sinks and repeats only while the pointer is over it, so moving on or off it
-  // repaints.
-  bool wasSunk = arrowSunk();
-  pointerX_ = x;
-  pointerY_ = y;
-  bool sunkChanged = arrowSunk() != wasSunk;
-  // A dragged region thumb follows the pointer, keeping the point it was taken by under it.
-  if (scrollPart_ == ScrollPart::Thumb) {
-    if (auto node = findMutable(scrollHeld_)) {
-      auto bar = ScrollBar::of(*node);
-      float travel = bar.channel.height - bar.thumb.height;
-      if (travel > 0) {
-        float along = std::clamp(y - grab_ - bar.channel.y, 0.0f, travel);
-        node->offset = along / travel * (node->contentHeight - node->bounds.height);
-        layout(width_, height_, padding_);
-      }
-    }
-    return true;
-  }
-
-  auto region = barAt(root_, x, y);
-  auto pointed = region ? region->element.id : Id{};
-  bool barChanged = false;
-  if (pointed != scrollPointed_) {
-    scrollPointed_ = std::move(pointed);
-    barChanged = true;
-  }
-
-  auto node = hit(root_, x, y, false);
+  auto node = hit(*this, root_, x, y);
   auto id = node ? node->element.id : Id{};
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  bool menuChanged = root_.element.role == Role::Menu && focus_ != id;
-  if (menuChanged) {
-    focus_ = id;
+  // A menu selects the row under the pointer, and none on its bar.
+  bool menuChanged = false;
+  if (root_.element.role == Role::Menu) {
+    auto selected = node && focusable(node->element) ? id : Id{};
+    menuChanged = focus_ != selected;
+    focus_ = std::move(selected);
   }
-  return exchangeHover(std::move(id)) || menuChanged || barChanged || sunkChanged;
+  return exchangeHover(std::move(id)) || menuChanged;
 }
 bool Tree::unhover() {
   bool menuChanged = root_.element.role == Role::Menu && !focus_.empty();
@@ -855,9 +697,7 @@ bool Tree::unhover() {
   bool holds = control && control->overlayHolds(*this, *open);
   bool dropped =
       root_.element.role != Role::Menu && !holds && !pressedByKey_ && captured_.empty() && cancel();
-  bool barChanged = !scrollPointed_.empty();
-  scrollPointed_.clear();
-  return exchangeHover({}) || menuChanged || dropped || barChanged || overlayChanged;
+  return exchangeHover({}) || menuChanged || dropped || overlayChanged;
 }
 const Node *Tree::tooltipAt(float x, float y) const {
   if (!pressed_.empty() || !captured_.empty() || !overlay_.empty()) {
@@ -894,19 +734,25 @@ bool Tree::wheel(float x, float y, float distance) {
       return *changed;
     }
   }
-  if (auto *target = hit(root_, x, y, false); target && target->element.control) {
-    if (auto changed = target->element.control->wheel(*this, *target, distance)) {
+  // The innermost enabled control that takes it. Its action may replace the tree, so nothing the
+  // walk found is used after it.
+  std::vector<Node *> nodes;
+  under(root_, x, y, nodes);
+  for (auto it = nodes.rbegin(); it != nodes.rend(); ++it) {
+    auto &node = **it;
+    if (!enabled(node.element)) {
+      continue;
+    }
+    auto id = node.element.id;
+    if (auto changed = node.element.control->wheel(*this, node, distance)) {
+      // What one control carried is not another's.
+      if (wheeled_ != id) {
+        wheeled_.clear();
+        wheelCarried_ = 0;
+      }
       return *changed;
     }
   }
-  wheeled_ = {};
-  wheelCarried_ = 0;
-  auto node = hit(root_, x, y, true);
-  if (!node) {
-    return false;
-  }
-  node->offset += distance;
-  layout(width_, height_, padding_);
-  return true;
+  return false;
 }
 } // namespace desktop::ui

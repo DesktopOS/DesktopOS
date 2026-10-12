@@ -113,8 +113,16 @@ public:
   // What it is, for accessibility and for the code that still dispatches on roles.
   virtual Role role() const = 0;
 
-  // Whether it can take focus and input: it is enabled and its bindings are live.
+  // Whether it can take input: it is enabled and its bindings are live.
   virtual bool enabled(const Element &element) const;
+
+  // Whether input it takes moves keyboard focus to it. A scroll region takes presses on its bar
+  // without taking focus from the control inside it.
+  virtual bool focusable() const;
+
+  // Whether a point in its clip, and in none of its children, is its: everywhere for a control,
+  // and only on the bar for a scroll region. Only an enabled control is asked.
+  virtual bool hits(const Tree &tree, const Node &node, float x, float y) const;
 
   // The node's state when it is first declared, or null for none.
   virtual std::unique_ptr<ControlState> created(const Node &node) const;
@@ -144,8 +152,14 @@ public:
   // members share the selected member's. Tab visits each stop once, where it first appears.
   virtual Id tabStop(Tree &tree, Node &node) const;
 
-  // A key while it has focus, Control included: most controls have no use for those.
+  // A key while it has focus, Control included: most controls have no use for those. A key without
+  // Control that the focused control has no use for goes to its containers in turn, innermost
+  // first, as Up and Down scroll the region around a button.
   virtual bool key(Tree &tree, Node &node, const KeyPress &press) const;
+
+  // Scrolls the least that shows `area` of a descendant, in the tree's coordinates, as Tab and the
+  // arrows reveal what they focus. Whether it moved.
+  virtual bool reveal(Tree &tree, Node &node, Rect area) const;
 
   // Focus moved off it, the window lost focus, or Tab was pressed on it: whatever run of input it
   // was gathering, such as typing into one undo step, is over.
@@ -161,8 +175,14 @@ public:
   virtual void activate(Tree &tree, Node &node) const;
 
   // The wheel over it, in logical units, down for positive: whether that changed anything, or empty
-  // to leave it to the scroll region around it.
+  // to leave it to the enabled control around it, as a slider takes the wheel and a label leaves it
+  // to the scroll region it is in.
   virtual std::optional<bool> wheel(Tree &tree, Node &node, float distance) const;
+
+  // A held part of its overlay or of a pointer capture repeats while this says so, as a held
+  // scroll arrow does: see Tree::repeat.
+  virtual bool repeating(const Tree &tree, const Node &node) const;
+  virtual bool repeat(Tree &tree, Node &node) const;
 
   // The cursor it wants under the pointer, by name in the Cursors icon set.
   virtual std::string_view cursor() const;
@@ -181,9 +201,6 @@ public:
   // under way in it, or a popup hosts it and has the pointer.
   virtual bool overlayHolds(const Tree &tree, const Node &node) const;
   virtual bool overlayLeave(Tree &tree, Node &node) const;
-  // A held part of it repeats while repeating() says so: see Tree::repeat.
-  virtual bool overlayRepeating(const Tree &tree, const Node &node) const;
-  virtual bool overlayRepeat(Tree &tree, Node &node) const;
   // The tree closed it: a cancel, a lost focus, or the node removed or disabled.
   virtual void closed(Tree &tree, Node &node) const;
 };

@@ -55,8 +55,7 @@ private:
   static constexpr float kLine = 18;
 };
 
-// What Space does on the controls a press holds: holds it too, for its release to activate. The
-// keys it has no use for scroll the region around it.
+// What Space does on the controls a press holds: holds it too, for its release to activate.
 class HeldControl : public Control {
 public:
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
@@ -70,7 +69,7 @@ public:
       tree.hold(node.element.id);
       return true;
     }
-    return tree.scrollFocused(press.key);
+    return false;
   }
 };
 

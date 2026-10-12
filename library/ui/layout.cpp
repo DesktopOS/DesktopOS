@@ -1,13 +1,17 @@
 #include <algorithm>
 #include <cmath>
 #include <ui/control.h>
+#include <utility>
 
-// The containers: rows, columns, scroll regions and menus, which place their children by the
-// lengths they declare. See library/ui/README.md#layout.
+// The containers: rows, columns, grids, scroll regions and menus, which place their children by the
+// lengths they declare, and the scrolling of regions and menus. See library/ui/README.md#layout.
 namespace desktop::ui {
 namespace {
 // Between scroll content and its bar.
 constexpr float kBarGap = 4;
+
+// How far an arrow or a key scrolls: one 18-unit row.
+constexpr float kLine = 18;
 
 // What rows and columns share: they hold children, take no focus, and paint their children.
 class BoxControl : public Control {
@@ -79,8 +83,6 @@ public:
       tree.place(child, {x, bounds.y, given[i], height}, node.clip);
       x += given[i] + node.element.gap;
     }
-    node.offset = 0;
-    node.contentHeight = 0;
   }
 };
 
@@ -90,6 +92,16 @@ float childWidth(const Tree &tree, const Node &child, float width) {
   auto own = tree.preferred(child, width).width;
   return own ? std::min(own, width) : child.element.width.clamp(width);
 }
+
+struct ScrollState : ControlState {
+  float offset = 0;  // how far the content is scrolled
+  float content = 0; // how tall the content is
+  // What a press on the bar holds, how far along the thumb it took hold, and whether a held arrow
+  // is under the pointer. Read only while the region has the pointer captured.
+  ScrollPart part = ScrollPart::None;
+  float grab = 0;
+  bool sunk = false;
+};
 
 // A column, a scroll region or a menu: children stacked downward. A column shares its height among
 // the children whose height fills; a scroll region and a menu keep every child's preferred height
@@ -156,12 +168,15 @@ public:
         heights[i] = height.clamp(share * std::max(0.0f, height.value));
       }
     }
-    node.contentHeight = fixed + share * weights;
-    node.offset =
-        scrolls ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
-                : 0;
+    float offset = 0;
+    if (auto *state = stateOf<ScrollState>(node)) {
+      state->content = fixed + share * weights;
+      state->offset =
+          std::clamp(state->offset, 0.0f, std::max(0.0f, state->content - bounds.height));
+      offset = state->offset;
+    }
 
-    float y = bounds.y - node.offset;
+    float y = bounds.y - offset;
     for (size_t i = 0; i < node.children.size(); ++i) {
       auto &child = node.children[i];
       tree.place(child, {bounds.x, y, childWidth(tree, child, width), heights[i]}, node.clip);
@@ -169,18 +184,157 @@ public:
     }
   }
 
-  // A region's and a menu's bar, over its children.
-  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
-    BoxControl::paint(p, tree, node, shown);
-    if (kind_ != Role::Column) {
-      const auto &id = node.element.id;
-      p.scrollBar(ScrollBar::of(node), tree.scrollPointed() == id,
-                  tree.scrollHeld() == id ? tree.scrollPart() : ScrollPart::None, tree.arrowSunk());
+protected:
+  Role kind_;
+};
+
+// A scroll region or a menu: a stack whose content scrolls. Its bar's arrows move a row and its
+// channel a page, held to repeat, and its thumb drags; the pointer on the bar makes it hovered. The
+// wheel over anything in it that does not take the wheel, and Up, Down, Page Up and Page Down that
+// the control focused in it has no use for, scroll it too.
+class ScrollControl : public ColumnControl {
+public:
+  using ColumnControl::ColumnControl;
+
+  // It takes the pointer on its bar, but never focus.
+  bool enabled(const Element &e) const override { return e.enabled; }
+  bool focusable() const override { return false; }
+  bool hits(const Tree &, const Node &node, float x, float y) const override {
+    auto bar = ScrollBar::of(node);
+    return bar.shown && bar.bar.contains(x, y);
+  }
+  std::unique_ptr<ControlState> created(const Node &) const override {
+    return std::make_unique<ScrollState>();
+  }
+  // A region that becomes a menu, or a menu a region, starts at the top.
+  void updated(Tree &, Node &node, const Element &previous) const override {
+    if (previous.control && previous.control->role() != kind_) {
+      *stateOf<ScrollState>(node) = {};
     }
+  }
+  // A menu's dismissal is its action, which nothing here activates.
+  void activate(Tree &, Node &) const override {}
+
+  // Its bar, over its children.
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    ColumnControl::paint(p, tree, node, shown);
+    p.scrollBar(ScrollBar::of(node), shown.pointed, ScrollRegion::held(tree, node),
+                ScrollRegion::sunk(tree, node));
+  }
+
+  bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (press.control) {
+      return false;
+    }
+    float distance = 0;
+    switch (press.key) {
+    case Key::Up:
+      distance = -kLine;
+      break;
+    case Key::Down:
+      distance = kLine;
+      break;
+    case Key::PageUp:
+      distance = -node.bounds.height;
+      break;
+    case Key::PageDown:
+      distance = node.bounds.height;
+      break;
+    default:
+      return false;
+    }
+    // Taken at either end too, so a region around this one does not scroll instead.
+    by(tree, node, distance);
+    return true;
+  }
+  bool reveal(Tree &tree, Node &node, Rect area) const override {
+    const auto b = node.bounds;
+    float delta =
+        area.y < b.y ? area.y - b.y : std::max(0.0f, area.y + area.height - b.y - b.height);
+    return delta != 0 && by(tree, node, delta);
+  }
+  std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
+    return by(tree, node, distance);
+  }
+
+  // A press on an arrow moves a row and on the channel a page, and is held for repeat to move more;
+  // a press on the thumb takes hold of it to drag.
+  Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
+    auto &state = *stateOf<ScrollState>(node);
+    auto bar = ScrollBar::of(node);
+    state.part = bar.at(press.x, press.y);
+    state.sunk = false;
+    if (state.part == ScrollPart::Thumb) {
+      state.grab = press.y - bar.thumb.y;
+    } else {
+      state.sunk = state.part == ScrollPart::Up || state.part == ScrollPart::Down;
+      step(tree, node);
+    }
+    return Grip::Capture;
+  }
+  // The thumb follows the pointer, keeping the point it was taken by under it. A held arrow sinks
+  // only while the pointer is over it, so moving on or off it repaints.
+  bool drag(Tree &tree, Node &node, float, float y) const override {
+    auto &state = *stateOf<ScrollState>(node);
+    auto bar = ScrollBar::of(node);
+    if (state.part == ScrollPart::Thumb) {
+      float travel = bar.channel.height - bar.thumb.height;
+      if (travel > 0) {
+        float along = std::clamp(y - state.grab - bar.channel.y, 0.0f, travel);
+        state.offset = along / travel * (state.content - node.bounds.height);
+        tree.relayout();
+      }
+      return true;
+    }
+    bool sunk = onArrow(tree, node, bar);
+    return std::exchange(state.sunk, sunk) != sunk;
+  }
+  bool release(Tree &, Node &node, float, float) const override {
+    auto &state = *stateOf<ScrollState>(node);
+    state.part = ScrollPart::None;
+    state.sunk = false;
+    return true;
+  }
+  bool repeating(const Tree &, const Node &node) const override {
+    auto part = stateOf<ScrollState>(node)->part;
+    return part != ScrollPart::None && part != ScrollPart::Thumb;
+  }
+  // A held arrow repeats while the pointer is on it; a held channel while the pointer is in the
+  // channel on the same side of the thumb, so the thumb stops when it reaches the pointer.
+  bool repeat(Tree &tree, Node &node) const override {
+    const auto &state = *stateOf<ScrollState>(node);
+    auto bar = ScrollBar::of(node);
+    if (state.part == ScrollPart::Up || state.part == ScrollPart::Down) {
+      return onArrow(tree, node, bar) && step(tree, node);
+    }
+    return bar.channel.contains(tree.pointerX(), tree.pointerY()) &&
+           bar.at(tree.pointerX(), tree.pointerY()) == state.part && step(tree, node);
   }
 
 private:
-  Role kind_;
+  // Scrolls `distance` units, kept to the content, and lays out again. Whether it moved.
+  static bool by(Tree &tree, Node &node, float distance) {
+    auto &state = *stateOf<ScrollState>(node);
+    float before = state.offset;
+    state.offset += distance;
+    tree.relayout();
+    return state.offset != before;
+  }
+  // Moves a row for a held arrow, or a page for the channel. False at either end.
+  static bool step(Tree &tree, Node &node) {
+    auto part = stateOf<ScrollState>(node)->part;
+    bool up = part == ScrollPart::Up || part == ScrollPart::PageUp;
+    bool page = part == ScrollPart::PageUp || part == ScrollPart::PageDown;
+    float distance = page ? std::max(kLine, node.bounds.height - kLine) : kLine;
+    return by(tree, node, up ? -distance : distance);
+  }
+  static bool onArrow(const Tree &tree, const Node &node, const ScrollBar &bar) {
+    auto part = stateOf<ScrollState>(node)->part;
+    if (part != ScrollPart::Up && part != ScrollPart::Down) {
+      return false;
+    }
+    return (part == ScrollPart::Up ? bar.up : bar.down).contains(tree.pointerX(), tree.pointerY());
+  }
 };
 
 // A grid: rows whose first children line up in one column, as wide as the widest of them plus 4,
@@ -227,8 +381,6 @@ public:
       }
       y += height + node.element.gap;
     }
-    node.offset = 0;
-    node.contentHeight = 0;
   }
 
 private:
@@ -270,7 +422,10 @@ private:
 };
 
 template <Role kind> const std::shared_ptr<const Control> &stack() {
-  static const std::shared_ptr<const Control> made = std::make_shared<const ColumnControl>(kind);
+  static const std::shared_ptr<const Control> made =
+      kind == Role::Column
+          ? std::shared_ptr<const Control>(std::make_shared<const ColumnControl>(kind))
+          : std::make_shared<const ScrollControl>(kind);
   return made;
 }
 const std::shared_ptr<const Control> &rowControl() {
@@ -278,6 +433,59 @@ const std::shared_ptr<const Control> &rowControl() {
   return made;
 }
 } // namespace
+
+ScrollPart ScrollBar::at(float x, float y) const {
+  if (up.contains(x, y)) {
+    return ScrollPart::Up;
+  }
+  if (down.contains(x, y)) {
+    return ScrollPart::Down;
+  }
+  if (thumb.contains(x, y)) {
+    return ScrollPart::Thumb;
+  }
+  return y < thumb.y ? ScrollPart::PageUp : ScrollPart::PageDown;
+}
+ScrollBar ScrollBar::of(const Node &region) {
+  const auto *state = stateOf<ScrollState>(region);
+  return state ? in(region.bounds, state->content, state->offset) : ScrollBar{};
+}
+ScrollBar ScrollBar::in(Rect b, float content, float offset) {
+  ScrollBar result;
+  if (content <= b.height || b.height <= 0 || b.width < kWidth) {
+    return result;
+  }
+  result.shown = true;
+  result.bar = {b.x + b.width - kWidth, b.y, kWidth, b.height};
+  result.up = {result.bar.x, b.y, kWidth, std::min(kArrow, b.height / 2)};
+  result.down = {result.bar.x, b.y + b.height - result.up.height, kWidth, result.up.height};
+  result.channel = {result.bar.x, result.up.y + result.up.height, kWidth,
+                    std::max(0.0f, b.height - 2 * result.up.height)};
+  float length =
+      std::min(result.channel.height,
+               std::max(kMinimumThumb, std::round(result.channel.height * b.height / content)));
+  float travel = result.channel.height - length;
+  float top = result.channel.y + std::round(travel * offset / (content - b.height));
+  result.thumb = {result.channel.x + 1, top, kWidth - 2, length};
+  return result;
+}
+
+float ScrollRegion::offset(const Node &region) {
+  const auto *state = stateOf<ScrollState>(region);
+  return state ? state->offset : 0;
+}
+float ScrollRegion::content(const Node &region) {
+  const auto *state = stateOf<ScrollState>(region);
+  return state ? state->content : 0;
+}
+ScrollPart ScrollRegion::held(const Tree &tree, const Node &region) {
+  const auto *state = stateOf<ScrollState>(region);
+  return state && tree.captured() == region.element.id ? state->part : ScrollPart::None;
+}
+bool ScrollRegion::sunk(const Tree &tree, const Node &region) {
+  const auto *state = stateOf<ScrollState>(region);
+  return state && tree.captured() == region.element.id && state->sunk;
+}
 
 Element column(Id id, std::vector<Element> children) {
   Element result;

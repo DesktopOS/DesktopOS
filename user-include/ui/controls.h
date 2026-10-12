@@ -190,6 +190,8 @@ enum class Supply : uint8_t { Battery, Charging, Mains };
 class Control;
 class Faces;
 struct Popup;
+struct PointerPress;
+class Tree;
 
 // What a node keeps between declarations for its control: an open list's highlighted row, a drag
 // in progress. Each control derives its own; see Control::created in ui/control.h.
@@ -442,7 +444,6 @@ struct Node {
   Element element;
   std::unique_ptr<ControlState> state; // Its control's, kept while the control's type is.
   Rect bounds, clip;
-  float offset = 0, contentHeight = 0; // a scroll region's
   std::vector<Node> children;
 };
 
@@ -471,11 +472,23 @@ struct Export ScrollBar {
   // Which part a point on the bar is: an arrow, the thumb, or the channel on one side of it.
   ScrollPart at(float x, float y) const;
 
+  // A scroll region's or a menu's, or none for anything else.
   static ScrollBar of(const Node &region);
 
   // The bar at the right edge of `area` for `content` units scrolled `offset` into it, which is
   // how a scroll region's and an open combo box's lists are both laid out.
   static ScrollBar in(Rect area, float content, float offset);
+};
+
+// What a scroll region or a menu keeps: how far its content is scrolled, how tall that content is,
+// and what a press on its bar holds: an arrow, the thumb or the channel on one side of it, for as
+// long as the region has the pointer captured.
+struct Export ScrollRegion {
+  static float offset(const Node &region);
+  static float content(const Node &region);
+  static ScrollPart held(const Tree &tree, const Node &region);
+  // Whether its held arrow is drawn sunken: the pointer is still over it.
+  static bool sunk(const Tree &tree, const Node &region);
 };
 
 // A slider's parts in its bounds' coordinates. The thumb is 11 along its travel and 17 across it;
@@ -543,7 +556,7 @@ enum class Key {
   Redo
 };
 
-// Global IDs preserve caret, focus and scroll state only while the role also matches.
+// Global IDs preserve focus while the role matches, and a control's state while its type does.
 // Declarations own callbacks; bindings weakly reference application-owned state.
 class Export Tree {
 public:
@@ -571,20 +584,21 @@ public:
   // Focus the enabled text field at the point, retaining a selection clicked inside it. Otherwise
   // place the caret at the nearest boundary. Does not start a selection drag.
   std::optional<TextTarget> contextText(float x, float y);
-  // Scrolls the innermost region under the pointer by `distance` units, up for a negative distance.
-  // A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region moves by
-  // exactly. What moves in steps adds them up first: an open list a row for each row's height, and
-  // a slider a step for each detent. Distance left over is kept for the next call on the same
-  // control and dropped when the pointer reaches another.
+  // The wheel, `distance` units down, or up for a negative distance, given to the innermost enabled
+  // control under the pointer that takes it (Control::wheel): a slider, or the scroll region around
+  // what does not. A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region
+  // moves by exactly. What moves in steps adds them up first: an open list a row for each row's
+  // height, and a slider a step for each detent. Distance left over is kept for the next call on
+  // the same control and dropped when the pointer reaches another.
   bool wheel(float x, float y, float distance);
 
   // The left button. A press focuses the control under it; a text field places its caret by
   // measured glyph widths, Shift extends selection, and dragging keeps selecting until release. A
-  // slider's thumb is taken hold of, jumping to the pointer if the press was beside it, and any
-  // other control is held. A held thumb follows the pointer's motion through hover() until the
-  // release. The release activates the held control only if it is over that same
-  // control, so a press dragged off a button and released elsewhere does nothing. Each returns
-  // whether anything changed, as the other input methods do.
+  // slider's thumb is taken hold of, jumping to the pointer if the press was beside it, a scroll
+  // bar's part is held without moving focus, and any other control is held. A held thumb follows
+  // the pointer's motion through hover() until the release. The release activates the held control
+  // only if it is over that same control, so a press dragged off a button and released elsewhere
+  // does nothing. Each returns whether anything changed, as the other input methods do.
   //
   // The compositor keeps sending a window the pointer's motion and the release after a press that
   // began in it, including outside it, so a release is not lost by leaving the window mid-press.
@@ -652,13 +666,10 @@ public:
   // Adds `distance` to what the wheel gave `target` before, and returns how many whole `step`s
   // that makes, keeping the rest for the next call on the same target.
   long wheelSteps(const Id &target, float distance, float step);
-  // Scrolls the scroll region around the focused control a line for Up or Down, or a page for Page
-  // Up or Page Down, as a control does with the keys it has no use for. False for other keys or
-  // with no region.
-  bool scrollFocused(Key key);
   Node *node(const Id &id) { return findMutable(id); }
-  // The control a press captured the pointer for (Grip::Capture), and letting it go without its
-  // release, as when a new declaration no longer suits the drag.
+  // The control a press captured the pointer for (Grip::Capture), such as a slider or a scroll
+  // region whose bar was pressed, and letting it go without its release, as when a new declaration
+  // no longer suits the drag.
   const Id &captured() const { return captured_; }
   bool dropCapture() { return !std::exchange(captured_, {}).empty(); }
   // Holds the focused control as Space does, for its release to activate.
@@ -668,7 +679,7 @@ public:
   }
   // Every node, parents before their children.
   void each(const std::function<void(Node &)> &visit);
-  // Scrolls the regions around the focused control until it shows.
+  // Has the containers around the focused control scroll until it shows (Control::reveal).
   void revealFocus();
   // For containers: sets a child's bounds and clip and has its control place its own children, or
   // with bound, only sets them, for a container that places its grandchildren itself.
@@ -679,26 +690,16 @@ public:
   // it has none of its own and fills.
   Size preferred(const Node &node, float width) const;
 
-  // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
-  // and its thumb darkens, wherever on the bar the pointer is.
-  const Id &scrollPointed() const { return scrollPointed_; }
-
-  // The scroll region a press on its bar is holding, and which part: an arrow drawn sunken, the
-  // channel either side of the thumb, or the thumb being dragged.
-  const Id &scrollHeld() const { return scrollHeld_; }
-  ScrollPart scrollPart() const { return scrollPart_; }
-
-  // A held arrow or channel keeps scrolling until it is released. The tree has no clock, so its
-  // owner calls repeat() on ScrollBar's schedule for as long as repeating() says one is held. Each
-  // call moves one more row or page if the pointer is still over the arrow, or still in the
-  // channel on the side of the thumb the press was, and returns whether anything moved. Off the
-  // arrow, the arrow is drawn raised; either way repeating pauses until the pointer returns, and a
-  // channel press stops once the thumb reaches the pointer. An open overlay's bar, such as a combo
-  // list's, repeats the same way.
+  // A held scroll arrow or channel keeps scrolling until it is released. The tree has no clock, so
+  // its owner calls repeat() on ScrollBar's schedule for as long as repeating() says one is held,
+  // which it asks the overlay's control and the capturing control (Control::repeating). Each call
+  // moves one more row or page if the pointer is still over the arrow, or still in the channel on
+  // the side of the thumb the press was, and returns whether anything moved. Off the arrow, the
+  // arrow is drawn raised; either way repeating pauses until the pointer returns, and a channel
+  // press stops once the thumb reaches the pointer. The pointer on a region's bar makes the region
+  // hovered(), which raises the bar's arrows and darkens its thumb.
   bool repeating() const;
   bool repeat();
-  // Whether a scroll region's held arrow is drawn sunken: the pointer is still over it.
-  bool arrowSunk() const;
 
   // The cursor the control under the pointer wants, by name in the Cursors icon set: the I-beam
   // over a text field, the arrow elsewhere. Pass it to window::Window::setCursor when it changes.
@@ -716,14 +717,11 @@ public:
 
 private:
   Node *findMutable(const Id &id);
-  bool pressBar(float x, float y);
-  ScrollBar heldBar() const;
-  bool step();
+  bool grip(Node &node, const PointerPress &press);
   bool menuKey(Key key, bool repeat);
   void activateNode(Node &node);
   Id hitAt(float x, float y);
   void interrupt(const Id &id);
-  bool dropScroll();
   bool exchangeHover(Id id);
   Node root_;
   Id focus_;
@@ -737,10 +735,6 @@ private:
   bool listHosted_ = false;
   Id wheeled_; // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
-  Id scrollPointed_;
-  Id scrollHeld_;
-  ScrollPart scrollPart_ = ScrollPart::None;
-  float grab_ = 0;                    // how far along a region's thumb the drag took hold
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
   float width_ = 0, height_ = 0, padding_ = 8;

@@ -75,7 +75,7 @@ public:
     if (press.key == Key::Space) {
       return !press.repeat && open(tree, node);
     }
-    return tree.scrollFocused(press.key);
+    return false;
   }
   Grip press(Tree &tree, Node &node, const PointerPress &) const override {
     open(tree, node);
