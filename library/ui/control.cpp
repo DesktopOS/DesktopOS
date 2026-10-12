@@ -17,7 +17,9 @@ float Control::height(const Node &node) const {
 float Control::width(const Element &, const std::function<float(std::string_view)> &) const {
   return 0;
 }
+void Control::arranged(Tree &, Node &) const {}
 bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }
+void Control::interrupted(Tree &, Node &) const {}
 Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::Hold; }
 bool Control::drag(Tree &, Node &, float, float) const { return false; }
 bool Control::release(Tree &, Node &, float, float) const { return false; }
@@ -25,7 +27,7 @@ void Control::activate(Tree &, Node &node) const {
   auto action = node.element.action;
   action.invoke();
 }
-bool Control::wheel(Tree &, Node &, float) const { return false; }
+std::optional<bool> Control::wheel(Tree &, Node &, float) const { return {}; }
 std::string_view Control::cursor() const { return icons::cursors::kArrow; }
 
 void Control::paintOverlay(Painter &, const Tree &, const Node &) const {}

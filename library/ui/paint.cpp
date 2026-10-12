@@ -343,49 +343,6 @@ void drawNode(Painter &painter, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
-  case Role::TextField: {
-    if (!e.compact) {
-      writer.write(e.label, b.x, b.y, 18, true);
-    }
-    // 22 tall: a two-unit ring of face around the white field, so at rest no rule shows. Under the
-    // pointer or with the caret, the ring's outer unit sinks.
-    Rect field = Tree::textBox(node);
-    box(canvas, field, colors.face);
-    box(canvas, inset(field, 2), colors.window);
-    if (pointed || focused) {
-      sink(canvas, field, colors);
-    }
-    SkAutoCanvasRestore fieldRestore(&canvas, true);
-    canvas.clipRect(rect(inset(field, 2)));
-    auto value = e.displayText();
-    float caret = writer.width(std::string_view(value).substr(0, node.caret));
-    // Text starts 4 in. An empty compact field shows its label as a grey hint.
-    float x = field.x + 4 - node.textOffset;
-    size_t first = std::min(node.caret, node.anchor), last = std::max(node.caret, node.anchor);
-    Rect selection{x + writer.width(std::string_view(value).substr(0, first)), field.y + 4,
-                   writer.width(std::string_view(value).substr(0, last)) -
-                       writer.width(std::string_view(value).substr(0, first)),
-                   14};
-    bool selected = first != last && tree.focus() == e.id && available;
-    if (selected) {
-      box(canvas, selection, focused ? colors.selection : colors.inactiveSelectionRow);
-    }
-    if (e.compact && value.empty()) {
-      writer.draw(e.label, x, field.y, field.height, colors.grayText);
-    } else {
-      writer.draw(value, x, field.y, field.height, available ? colors.text : colors.grayText);
-    }
-    if (selected && focused) {
-      SkAutoCanvasRestore selectionRestore(&canvas, true);
-      canvas.clipRect(rect(selection));
-      writer.draw(value, x, field.y, field.height, colors.selectionText);
-    }
-    if (focused) {
-      drawing::PixelGrid grid(canvas);
-      box(canvas, {grid.x(x + caret), field.y + 4, grid.width(), 14}, colors.text);
-    }
-    break;
-  }
   case Role::Icon: {
     // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink
     // while held. An icon with no action is a reading, drawn in the normal color, since greying it
@@ -423,32 +380,10 @@ void drawNode(Painter &painter, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
-  case Role::Slider: {
-    // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule
-    // at rest that raises while the pointer is on the slider or holds it. With no ticks on either
-    // side, the thumb is square-ended, as Windows draws such a trackbar. Focus is a dotted
-    // rectangle around the thumb's row or column.
-    auto bar = Trackbar::of(node);
-    box(canvas, bar.channel, colors.latched);
-    sink(canvas, bar.channel, colors);
-    box(canvas, bar.thumb, colors.face);
-    if (!available) {
-      ring(canvas, bar.thumb, colors.shadow, colors.shadow);
-    } else if (pointed || tree.pressed() == e.id) {
-      raise(canvas, bar.thumb, colors);
-    } else {
-      ring(canvas, bar.thumb, colors.shadow, colors.shadow);
-    }
-    if (focused) {
-      auto focus = e.orientation == Orientation::Horizontal
-                       ? Rect{b.x, bar.thumb.y - 2, b.width, bar.thumb.height + 4}
-                       : Rect{bar.thumb.x - 2, b.y, bar.thumb.width + 4, b.height};
-      dotted(canvas, focus, colors.text);
-    }
-    break;
-  }
   case Role::ComboBox:
   case Role::ColorPicker:
+  case Role::Slider:
+  case Role::TextField:
     break; // Controls paint themselves.
   case Role::Row:
   case Role::Column:

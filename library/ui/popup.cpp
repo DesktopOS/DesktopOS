@@ -90,7 +90,7 @@ void TooltipPopup::refresh() {
   if (stopped_) {
     return;
   }
-  if (!tree_.pressed().empty() || !tree_.overlay().empty()) {
+  if (!tree_.pressed().empty() || !tree_.captured().empty() || !tree_.overlay().empty()) {
     target_.clear();
     close();
     return;

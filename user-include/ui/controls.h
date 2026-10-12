@@ -7,6 +7,7 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <utility>
 #include <vector>
 
 class SkCanvas;
@@ -384,10 +385,7 @@ struct Node {
   Element element;
   std::unique_ptr<ControlState> state; // Its control's, kept while the control's type is.
   Rect bounds, clip;
-  size_t caret = 0, anchor = 0;
-  float textOffset = 0;
-  TextHistory editing;
-  float offset = 0, contentHeight = 0;
+  float offset = 0, contentHeight = 0; // a scroll region's
   float assigned = 0; // a width layout gave an aligned row's label; see Element::aligned
   std::vector<Node> children;
 };
@@ -517,7 +515,6 @@ public:
   // Focus the enabled text field at the point, retaining a selection clicked inside it. Otherwise
   // place the caret at the nearest boundary. Does not start a selection drag.
   std::optional<TextTarget> contextText(float x, float y);
-  static Rect textBox(const Node &node);
   // Scrolls the innermost region under the pointer by `distance` units, up for a negative distance.
   // A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region moves by
   // exactly. What moves in steps adds them up first: an open list a row for each row's height, and
@@ -542,7 +539,7 @@ public:
   // at, or queued input was lost and the release may be among it.
   bool cancel();
 
-  // The control a press is holding, or empty.
+  // The control a press is holding, or empty. See captured() for a press that captured the pointer.
   const Id &pressed() const { return pressed_; }
 
   // Whether a control is drawn pressed: held by Space, or held by the pointer while the pointer is
@@ -604,6 +601,10 @@ public:
   // with no region.
   bool scrollFocused(Key key);
   Node *node(const Id &id) { return findMutable(id); }
+  // The control a press captured the pointer for (Grip::Capture), and letting it go without its
+  // release, as when a new declaration no longer suits the drag.
+  const Id &captured() const { return captured_; }
+  bool dropCapture() { return !std::exchange(captured_, {}).empty(); }
 
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
@@ -642,27 +643,18 @@ public:
 
 private:
   Node *findMutable(const Id &id);
-  void syncText(Node &node);
-  void revealCaret(Node &node);
-  size_t caretAt(const Node &node, float x) const;
-  bool edit(Node &node, size_t first, size_t last, std::string value, TextEdit kind);
-  bool textKey(Node &node, Key key, bool shift, bool control);
-  bool dragText(float x);
-  bool slide(Node &slider, float value);
   void revealFocus();
   bool pressBar(float x, float y);
   ScrollBar heldBar() const;
   bool step();
   bool menuKey(Key key, bool repeat);
   void activateNode(Node &node);
+  Id hitAt(float x, float y);
+  void interrupt(const Id &id);
   bool dropScroll();
   bool exchangeHover(Id id);
   Node root_;
   Id focus_;
-  Id textDrag_;
-  unsigned textClicks_ = 1;
-  size_t textFirst_ = 0, textLast_ = 0;
-  uint64_t nextTextIdentity_ = 1;
   Id hovered_;
   Id pressed_;
   bool pressedByKey_ = false;
@@ -676,7 +668,7 @@ private:
   Id scrollPointed_;
   Id scrollHeld_;
   ScrollPart scrollPart_ = ScrollPart::None;
-  float grab_ = 0;                    // how far along the thumb the drag took hold
+  float grab_ = 0;                    // how far along a region's thumb the drag took hold
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
   float width_ = 0, height_ = 0, padding_ = 8;
@@ -698,6 +690,14 @@ struct Export ComboBox {
   // Which part of the open list's scroll bar a press holds, and whether the pointer is on the bar.
   static ScrollPart barPart(const Tree &tree);
   static bool barPointed(const Tree &tree);
+};
+
+// A single-line text field's caret and the other end of its selection, as byte offsets into its
+// value, and how far its value is scrolled left to keep the caret in view.
+struct Export TextField {
+  static size_t caret(const Node &field);
+  static size_t anchor(const Node &field);
+  static float offset(const Node &field);
 };
 
 // An inline color panel, the tree's overlay while it is open. Space or a pointer press opens it;

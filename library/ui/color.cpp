@@ -19,7 +19,7 @@ struct ColorState : ControlState {
   enum class Drag { None, Spectrum, Hue } drag = Drag::None;
 };
 
-class Picker : public Control {
+class PickerControl : public Control {
 public:
   Role role() const override { return Role::ColorPicker; }
   bool enabled(const Element &e) const override { return e.enabled && e.text.valid(); }
@@ -69,6 +69,9 @@ public:
   }
 
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (press.control) {
+      return false;
+    }
     if (press.key == Key::Space) {
       return !press.repeat && open(tree, node);
     }
@@ -302,8 +305,8 @@ private:
   }
 };
 
-const std::shared_ptr<const Picker> &picker() {
-  static const auto made = std::make_shared<const Picker>();
+const std::shared_ptr<const PickerControl> &pickerControl() {
+  static const auto made = std::make_shared<const PickerControl>();
   return made;
 }
 } // namespace
@@ -315,13 +318,13 @@ const Id &ColorPicker::opened(const Tree &tree) {
 }
 ColorPanel ColorPicker::panel(const Tree &tree) {
   const auto *node = opened(tree).empty() ? nullptr : tree.find(tree.overlay());
-  return node ? Picker::panel(tree, *node) : ColorPanel{};
+  return node ? PickerControl::panel(tree, *node) : ColorPanel{};
 }
 
 Element colorPicker(Id id, std::string name, Binding<std::string> value, Action changed) {
   auto swatch = label(id, name);
   swatch.role = Role::ColorPicker;
-  swatch.control = picker();
+  swatch.control = pickerControl();
   swatch.text = value;
   swatch.action = std::move(changed);
   swatch.width = 44;

@@ -18,6 +18,8 @@ ui_library = static_library(
     'paint.cpp',
     'pictures.cpp',
     'popup.cpp',
+    'slider.cpp',
+    'text.cpp',
   ),
   sources: icon_headers + system_call_generated_headers + [
     capnp_generated['keyboard'][0],

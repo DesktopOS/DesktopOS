@@ -72,8 +72,9 @@ struct KeyPress {
 
 struct PointerPress {
   float x = 0, y = 0;
-  bool extend = false; // Shift is held.
-  unsigned clicks = 1; // One, two or three, for a run of presses close in time and place.
+  bool extend = false;  // Shift is held.
+  unsigned clicks = 1;  // One, two or three, for a run of presses close in time and place.
+  bool focused = false; // It had keyboard focus before the press.
 };
 
 // What a press on a control did.
@@ -116,11 +117,18 @@ public:
   virtual float width(const Element &element,
                       const std::function<float(std::string_view)> &measure) const;
 
+  // Layout gave the node its bounds, or changed them.
+  virtual void arranged(Tree &tree, Node &node) const;
+
   virtual void paint(Painter &painter, const Tree &tree, const Node &node,
                      const Shown &shown) const = 0;
 
-  // A key while it has focus.
+  // A key while it has focus, Control included: most controls have no use for those.
   virtual bool key(Tree &tree, Node &node, const KeyPress &press) const;
+
+  // Focus moved off it, the window lost focus, or Tab was pressed on it: whatever run of input it
+  // was gathering, such as typing into one undo step, is over.
+  virtual void interrupted(Tree &tree, Node &node) const;
 
   // Pointer input. The tree has already focused it.
   virtual Grip press(Tree &tree, Node &node, const PointerPress &press) const;
@@ -131,8 +139,9 @@ public:
   // declaration's action unless overridden.
   virtual void activate(Tree &tree, Node &node) const;
 
-  // The wheel over it, in logical units, down for positive. False leaves it to the region under it.
-  virtual bool wheel(Tree &tree, Node &node, float distance) const;
+  // The wheel over it, in logical units, down for positive: whether that changed anything, or empty
+  // to leave it to the scroll region around it.
+  virtual std::optional<bool> wheel(Tree &tree, Node &node, float distance) const;
 
   // The cursor it wants under the pointer, by name in the Cursors icon set.
   virtual std::string_view cursor() const;

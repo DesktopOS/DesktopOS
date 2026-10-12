@@ -1,0 +1,198 @@
+#include <algorithm>
+#include <cmath>
+#include <ui/control.h>
+
+// The slider: a trackbar in whole steps whose thumb a press captures the pointer for. See
+// library/ui/README.md#sliders.
+namespace desktop::ui {
+namespace {
+// A slider's value kept to its range and to whole steps from its minimum.
+float kept(const Element &slider, float value) {
+  if (!std::isfinite(value)) {
+    value = slider.minimum;
+  }
+  if (value <= slider.minimum || value >= slider.maximum) {
+    return std::clamp(value, slider.minimum, slider.maximum);
+  }
+  auto steps = std::round((value - slider.minimum) / slider.step);
+  return std::clamp(slider.minimum + steps * slider.step, slider.minimum, slider.maximum);
+}
+
+struct SliderState : ControlState {
+  float grab = 0; // how far along the thumb a press took hold of it
+};
+
+class SliderControl : public Control {
+public:
+  Role role() const override { return Role::Slider; }
+  bool enabled(const Element &e) const override { return e.enabled && e.number.valid(); }
+  std::unique_ptr<ControlState> created(const Node &) const override {
+    return std::make_unique<SliderState>();
+  }
+  // A drag goes on through a declaration with the same binding and axis, and stops otherwise.
+  void updated(Tree &tree, Node &node, const Element &previous) const override {
+    if (tree.captured() == node.element.id && (node.element.orientation != previous.orientation ||
+                                               !node.element.number.same(previous.number))) {
+      tree.dropCapture();
+    }
+  }
+  float height(const Node &node) const override {
+    return node.element.height > 0                               ? node.element.height
+           : node.element.orientation == Orientation::Horizontal ? 22
+                                                                 : 100;
+  }
+
+  // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule at
+  // rest that raises while the pointer is on the slider or holds it. With no ticks on either side,
+  // the thumb is square-ended, as Windows draws such a trackbar. Focus is a dotted rectangle
+  // around the thumb's row or column.
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
+    const auto &e = node.element;
+    const auto b = node.bounds;
+    const auto &colors = p.colors;
+    auto bar = Trackbar::of(node);
+    p.box(bar.channel, colors.latched);
+    p.sink(bar.channel);
+    p.box(bar.thumb, colors.face);
+    if (!shown.available) {
+      p.ring(bar.thumb, colors.shadow, colors.shadow);
+    } else if (shown.pointed || tree.captured() == e.id) {
+      p.raise(bar.thumb);
+    } else {
+      p.ring(bar.thumb, colors.shadow, colors.shadow);
+    }
+    if (shown.focused) {
+      auto focus = e.orientation == Orientation::Horizontal
+                       ? Rect{b.x, bar.thumb.y - 2, b.width, bar.thumb.height + 4}
+                       : Rect{bar.thumb.x - 2, b.y, bar.thumb.width + 4, b.height};
+      p.dotted(focus, colors.text);
+    }
+  }
+
+  // Up and Right move a step up, Down and Left a step down, Page Up and Page Down a page, and Home
+  // and End go to the ends. Space does nothing.
+  bool key(Tree &, Node &node, const KeyPress &press) const override {
+    if (press.control) {
+      return false;
+    }
+    const auto &e = node.element;
+    auto value = e.number.get();
+    switch (press.key) {
+    case Key::Up:
+    case Key::Right:
+      return slide(node, value + e.step);
+    case Key::Down:
+    case Key::Left:
+      return slide(node, value - e.step);
+    case Key::PageUp:
+      return slide(node, value + e.page);
+    case Key::PageDown:
+      return slide(node, value - e.page);
+    case Key::Home:
+      return slide(node, e.minimum);
+    case Key::End:
+      return slide(node, e.maximum);
+    default:
+      return false;
+    }
+  }
+
+  // Held by the point it was taken by, or by its middle after jumping to a press beside it.
+  Grip press(Tree &, Node &node, const PointerPress &press) const override {
+    auto &state = *stateOf<SliderState>(node);
+    auto bar = Trackbar::of(node);
+    bool horizontal = node.element.orientation == Orientation::Horizontal;
+    float position = horizontal ? press.x : press.y;
+    if (bar.thumb.contains(press.x, press.y)) {
+      state.grab = position - (horizontal ? bar.thumb.x : bar.thumb.y);
+    } else {
+      state.grab = Trackbar::kThumbHeight / 2;
+      slide(node, Trackbar::valueAt(node.element, bar, position - state.grab));
+    }
+    return Grip::Capture;
+  }
+  // The thumb follows the pointer, keeping the point it was taken by under it, wherever the
+  // pointer goes; the compositor keeps sending the motion while the button is down.
+  bool drag(Tree &, Node &node, float x, float y) const override {
+    float position = node.element.orientation == Orientation::Horizontal ? x : y;
+    return slide(node, Trackbar::valueAt(node.element, Trackbar::of(node),
+                                         position - stateOf<SliderState>(node)->grab));
+  }
+  // Each detent is a step: away from the user is up.
+  std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
+    auto &e = node.element;
+    auto moved = tree.wheelSteps(e.id, distance, kWheelDetent);
+    return moved != 0 && slide(node, e.number.get() - static_cast<float>(moved) * e.step);
+  }
+
+private:
+  // Moves to `value`, kept to the range and steps, and runs the action if that changed it. The
+  // action runs last, since it may replace the tree.
+  static bool slide(Node &node, float value) {
+    auto &e = node.element;
+    auto next = kept(e, value);
+    if (next == e.number.get()) {
+      return false;
+    }
+    auto action = e.action;
+    e.number.set(next);
+    action.invoke();
+    return true;
+  }
+};
+
+const std::shared_ptr<const SliderControl> &sliderControl() {
+  static const auto made = std::make_shared<const SliderControl>();
+  return made;
+}
+} // namespace
+
+Trackbar Trackbar::of(const Node &slider) {
+  Trackbar result;
+  const auto &e = slider.element;
+  const auto b = slider.bounds;
+  float range = e.maximum - e.minimum;
+  float fraction = range > 0 ? (kept(e, e.number.get()) - e.minimum) / range : 0;
+  bool horizontal = e.orientation == Orientation::Horizontal;
+  result.start = horizontal ? b.x : b.y;
+  result.travel = std::max(0.0f, (horizontal ? b.width : b.height) - kThumbHeight);
+  float position =
+      result.start + std::round((horizontal ? fraction : 1 - fraction) * result.travel);
+  if (horizontal) {
+    result.thumb = {position, b.y + std::floor((b.height - kThumbWidth) / 2), kThumbHeight,
+                    kThumbWidth};
+    result.channel = {b.x + 5, result.thumb.y + std::floor((kThumbWidth - kChannelWidth) / 2),
+                      std::max(0.0f, b.width - 10), kChannelWidth};
+  } else {
+    result.thumb = {b.x + std::floor((b.width - kThumbWidth) / 2), position, kThumbWidth,
+                    kThumbHeight};
+    result.channel = {result.thumb.x + std::floor((kThumbWidth - kChannelWidth) / 2), b.y + 5,
+                      kChannelWidth, std::max(0.0f, b.height - 10)};
+  }
+  return result;
+}
+float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float position) {
+  if (bar.travel <= 0) {
+    return slider.minimum;
+  }
+  float fraction = std::clamp((position - bar.start) / bar.travel, 0.0f, 1.0f);
+  if (slider.orientation == Orientation::Vertical) {
+    fraction = 1 - fraction;
+  }
+  return kept(slider, slider.minimum + fraction * (slider.maximum - slider.minimum));
+}
+
+Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
+               float step, float page, Action changed) {
+  auto result = label(std::move(id), std::move(name));
+  result.role = Role::Slider;
+  result.control = sliderControl();
+  result.number = std::move(value);
+  result.minimum = minimum;
+  result.maximum = std::max(minimum, maximum);
+  result.step = step > 0 ? step : 1;
+  result.page = page > 0 ? page : result.step;
+  result.action = std::move(changed);
+  return result;
+}
+} // namespace desktop::ui

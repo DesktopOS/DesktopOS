@@ -222,12 +222,11 @@ let the color panel leave its window and leave one popup mechanism.
 
 The [control protocol](ui/README.md#controls) exists: a control measures, paints and operates
 its kind of element, keeps typed state on its node while its type stays the same, and can open
-an overlay the tree routes input to. The color picker and combo box use it. The other roles are
-still dispatched by `Tree` and `paint` on `Element::role`, with their interaction state (slider
-and selection drags, text editing) in `Tree`'s members.
+an overlay the tree routes input to. The color picker, combo box, slider and text field use it.
+The other roles are still dispatched by `Tree` and `paint` on `Element::role`.
 
-What remains is moving them: the slider and text field, whose drags become pointer captures;
-the buttons, check boxes, radio buttons, icons, labels and menu items; then the containers,
+What remains is moving them: the buttons, check boxes, radio buttons, icons, labels and menu
+items, whose presses are holds and whose radio groups share one Tab stop; then the containers,
 whose layout becomes the control's arrangement of its children. Once no role is dispatched by
 the tree, the fields only one control uses can leave `Element` for that control's declaration,
 and `Role` keeps only its accessibility meaning. Semantics for an accessibility provider are

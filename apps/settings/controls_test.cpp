@@ -39,14 +39,16 @@ void editing() {
   tree.layout(240, 40, 4);
   auto x = [](size_t at) { return 8 + float(at) * 8; };
   click(tree, x(2), 12);
-  check(tree.find("edit")->caret == 2, "pointer places caret by measured glyph advances");
+  check(ui::TextField::caret(*tree.find("edit")) == 2,
+        "pointer places caret by measured glyph advances");
   tree.press(x(1), 12);
   tree.hover(x(3), 12);
   tree.unhover();
   tree.release(x(3), 12);
   check(tree.textTarget()->selected() == "ne", "selection drag survives leaving the window");
   tree.key(ui::Key::Right);
-  check(tree.find("edit")->caret == 3 && tree.find("edit")->anchor == 3,
+  check(ui::TextField::caret(*tree.find("edit")) == 3 &&
+            ui::TextField::anchor(*tree.find("edit")) == 3,
         "an arrow collapses selection toward its direction");
   tree.key(ui::Key::Right, true, false, true);
   check(tree.textTarget()->selected() == " ", "Ctrl Shift moves the active end by a word");
@@ -94,7 +96,7 @@ void editing() {
   tree.release(x(8), 12);
   check(tree.textTarget()->selected() == "one", "context click does not begin a selection drag");
   context = tree.contextText(x(5), 12);
-  check(context && context->selected().empty() && tree.find("edit")->caret == 5,
+  check(context && context->selected().empty() && ui::TextField::caret(*tree.find("edit")) == 5,
         "context click outside selection places the caret");
   tree.key(ui::Key::Home);
   tree.key(ui::Key::Right, true);
@@ -112,11 +114,13 @@ void editing() {
   tree.key(ui::Key::SelectAll);
   tree.text("01234567890123456789");
   tree.layout(60, 40, 4);
-  float offset = tree.find("edit")->textOffset;
+  float offset = ui::TextField::offset(*tree.find("edit"));
   tree.key(ui::Key::Left);
-  check(tree.find("edit")->textOffset == offset, "moving inside the viewport keeps it stable");
+  check(ui::TextField::offset(*tree.find("edit")) == offset,
+        "moving inside the viewport keeps it stable");
   tree.key(ui::Key::Home);
-  check(tree.find("edit")->textOffset == 0, "Home reveals the beginning of a long value");
+  check(ui::TextField::offset(*tree.find("edit")) == 0,
+        "Home reveals the beginning of a long value");
   tree.key(ui::Key::End, true);
   auto limited = view();
   limited.maxLength = 3;
@@ -483,11 +487,11 @@ void horizontalSliders() {
   check(tree.press(bounds.x + 5.5f, bounds.y + 10) && value.get() == -1,
         "pressing the horizontal track jumps to the pointer and holds the thumb");
   tree.hover(bounds.x + 55.5f, bounds.y + 10);
-  check(value.get() == 0 && tree.pressed() == "level",
+  check(value.get() == 0 && tree.captured() == "level",
         "a horizontal drag survives a callback rebuilding the declarations");
   tree.unhover();
   tree.hover(1000, -1000);
-  check(value.get() == 1 && tree.pressed() == "level",
+  check(value.get() == 1 && tree.captured() == "level",
         "a slider drag survives leaving the window and clamps beyond the right end");
   tree.hover(-1000, 1000);
   check(value.get() == -1, "a horizontal drag clamps beyond the left end");
@@ -818,7 +822,8 @@ void controls() {
   tree.text("A");
   check(name->content.get() == "AMy Desktop", "field writes the bound value");
   tree.update(form.view());
-  check(tree.focus() == "apps.example.name" && tree.find("apps.example.name")->caret == 1,
+  check(tree.focus() == "apps.example.name" &&
+            ui::TextField::caret(*tree.find("apps.example.name")) == 1,
         "rebuild preserves focus and caret");
   tree.text("B");
   tree.key(ui::Key::Delete);
@@ -960,7 +965,7 @@ void controls() {
   tree.key(ui::Key::Home);
   tree.update(ui::column("root", {}));
   tree.update(ui::column("root", {ui::field("edit", "Name", value.bind())}));
-  check(tree.find("edit")->caret == 64 && tree.focus().empty(),
+  check(ui::TextField::caret(*tree.find("edit")) == 64 && tree.focus().empty(),
         "removed IDs lose interaction state");
   {
     ui::Lifetime lifetime;
@@ -1509,7 +1514,8 @@ int tests(const char *output) {
     });
     tree.layout(80, 30, 4);
     click(tree, 20, 12);
-    check(tree.find("password")->caret == 2, "secret caret hit testing measures mask glyphs");
+    check(ui::TextField::caret(*tree.find("password")) == 2,
+          "secret caret hit testing measures mask glyphs");
     tree.key(ui::Key::SelectAll);
     auto target = tree.textTarget();
     check(target && target->selected().empty(), "secret selections expose no clipboard text");
@@ -2207,7 +2213,7 @@ int tests(const char *output) {
 
     // A press beside the thumb jumps it there, and the drag carries on from the middle.
     auto top = node->bounds.y;
-    check(tree.press(20, top + 5.5f) && value.get() == 100 && tree.pressed() == "level",
+    check(tree.press(20, top + 5.5f) && value.get() == 100 && tree.captured() == "level",
           "a press at the top jumps the thumb to the maximum and holds it");
     check(tree.hover(20, top + 5.5f + 25) && value.get() == 75, "dragging down lowers it");
     check(tree.hover(300, top + 1000) && value.get() == 0,

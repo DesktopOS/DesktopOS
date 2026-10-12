@@ -22,7 +22,7 @@ struct ComboState : ControlState {
   bool pointed = false; // the pointer is on the list's bar
 };
 
-class Box : public Control {
+class ComboControl : public Control {
 public:
   Role role() const override { return Role::ComboBox; }
   bool enabled(const Element &e) const override {
@@ -96,6 +96,9 @@ public:
 
   // On a closed box, Space opens the list and the arrows, Home and End choose at once.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (press.control) {
+      return false;
+    }
     const auto &choices = node.element.choices;
     auto found = std::find(choices.begin(), choices.end(), node.element.text.get());
     size_t at = static_cast<size_t>(found - choices.begin());
@@ -422,8 +425,8 @@ private:
   }
 };
 
-const std::shared_ptr<const Box> &box() {
-  static const auto made = std::make_shared<const Box>();
+const std::shared_ptr<const ComboControl> &comboControl() {
+  static const auto made = std::make_shared<const ComboControl>();
   return made;
 }
 const Node *openList(const Tree &tree) {
@@ -450,7 +453,7 @@ bool ComboBox::barPointed(const Tree &tree) {
 }
 DropDown ComboBox::list(const Tree &tree) {
   const auto *node = openList(tree);
-  return node ? Box::list(tree, *node) : DropDown{};
+  return node ? ComboControl::list(tree, *node) : DropDown{};
 }
 
 // Reveals the highlighted row in the viewport a popup host grants.
@@ -458,7 +461,7 @@ void Tree::listViewport(Rect area) {
   listArea_ = area;
   if (auto *node = overlay_.empty() ? nullptr : findMutable(overlay_);
       node && stateOf<ComboState>(*node)) {
-    Box::reveal(*this, *node);
+    ComboControl::reveal(*this, *node);
   }
 }
 
@@ -466,14 +469,14 @@ bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictu
                    const Colors &colors) {
   const auto *node = openList(tree);
   float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
-  if (!node || !Box::list(tree, *node).shown || scale <= 0) {
+  if (!node || !ComboControl::list(tree, *node).shown || scale <= 0) {
     return false;
   }
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clear(drawing::opaque(colors.window));
   canvas.scale(scale, scale);
   Painter painter(canvas, faces, pictures, colors);
-  Box::drawList(painter, tree, *node, true);
+  ComboControl::drawList(painter, tree, *node, true);
   return faces.text().valid();
 }
 
@@ -482,7 +485,7 @@ Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> v
   Element result;
   result.id = std::move(id);
   result.role = Role::ComboBox;
-  result.control = box();
+  result.control = comboControl();
   result.choices = std::move(choices);
   result.text = std::move(value);
   result.action = std::move(changed);
