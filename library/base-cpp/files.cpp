@@ -625,7 +625,16 @@ private:
     // stream is always ready: the service gave none, or it had already gone.
     bool readinessAsked = false;
     base::Event readiness;
+
+    // O_NONBLOCK, which the descriptor's duplicates share. A read then fails with EAGAIN rather
+    // than waiting when the readiness event says nothing is buffered. It is this process's: the
+    // stream's other holders, such as the shell that started it, never see it.
+    std::atomic<bool> nonblocking = false;
   };
+
+  // The readiness event of standard stream `stream`, asked for on first use; invalid if it is
+  // always ready.
+  int streamReadiness(int stream, base::EventRef &source);
 
   Stream streams_[kStandardStreams];
 };
@@ -1612,6 +1621,19 @@ int Files::read(int descriptor, void *buffer, size_t count, long *transferred, i
   rpc::Stream::Client *client = nullptr;
   const base::rpc::Client *transport = nullptr;
   if (entry->stream >= 0) {
+    // Nothing to read now is EAGAIN for a nonblocking stream. Readable covers end of input, and a
+    // service that has gone takes the read below to report it.
+    if (streams_[entry->stream].nonblocking) {
+      base::EventRef source;
+      if (auto error = streamReadiness(entry->stream, source)) {
+        return error;
+      }
+      if (source.valid() && !(source.signals() & (base::kReadinessReadable |
+                                                  base::kReadinessHangup | kSignalPeerClosed))) {
+        return EAGAIN;
+      }
+    }
+
     // Any of the three, in either direction: a terminal is one object read and written through the
     // same channel (zsh takes its tty from a duplicate of descriptor 0 and draws on it), so
     // direction is the caller's choice. A failed read reports the failure; a stream that has gone
@@ -2688,7 +2710,7 @@ int Files::statusFlags(int descriptor, int *flags) {
   if (stream >= 0) {
     // Read and write for all three: a terminal is read and written through one channel, and zsh
     // only takes its tty from descriptor 0 when this says so. See services/terminal.md.
-    *flags = O_RDWR;
+    *flags = O_RDWR | (streams_[stream].nonblocking ? O_NONBLOCK : 0);
     return 0;
   }
   auto entry = find(descriptor);
@@ -2711,7 +2733,8 @@ int Files::statusFlags(int descriptor, int *flags) {
 }
 
 int Files::setStatusFlags(int descriptor, int flags) {
-  if (streamOf(descriptor) >= 0) {
+  if (auto stream = streamOf(descriptor); stream >= 0) {
+    streams_[stream].nonblocking = (flags & O_NONBLOCK) != 0;
     return 0;
   }
   auto entry = find(descriptor);
@@ -2865,28 +2888,35 @@ int Files::releaseTerminalForeground(int descriptor) {
   return releaseForegroundOfStream(*client);
 }
 
+int Files::streamReadiness(int stream, base::EventRef &source) {
+  std::lock_guard held(connectLock_);
+  auto &record = streams_[stream];
+  if (!record.readinessAsked) {
+    auto *client = streamFor(stream);
+    auto *transport = transportFor(stream);
+    if (!client || !transport) {
+      return EIO;
+    }
+
+    if (auto error = readinessEventOfStream(*client, *transport, record.readiness)) {
+      return error;
+    }
+    record.readinessAsked = true;
+  }
+
+  source = record.readiness;
+  return 0;
+}
+
 int Files::readinessEvent(int descriptor, EventHandle *event) {
   *event = EventHandle();
   base::EventRef source;
 
   auto stream = streamOf(descriptor);
   if (stream >= 0) {
-    std::lock_guard held(connectLock_);
-    auto &record = streams_[stream];
-    if (!record.readinessAsked) {
-      auto *client = streamFor(stream);
-      auto *transport = transportFor(stream);
-      if (!client || !transport) {
-        return EIO;
-      }
-
-      if (auto error = readinessEventOfStream(*client, *transport, record.readiness)) {
-        return error;
-      }
-      record.readinessAsked = true;
+    if (auto error = streamReadiness(stream, source)) {
+      return error;
     }
-
-    source = record.readiness;
   } else {
     auto entry = find(descriptor);
     if (!entry) {

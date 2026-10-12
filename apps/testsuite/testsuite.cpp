@@ -6099,6 +6099,48 @@ static int hungUpStreamsChild() {
   return failures;
 }
 
+// The nonblocking stream test's child, given a scripted terminal holding "ab": with O_NONBLOCK set,
+// standard input reads what is buffered and then fails with EAGAIN rather than waiting. Returns the
+// number of failures as its exit status, reporting them to the log.
+static int nonblockingStreamChild() {
+  int failures = 0;
+  auto flags = fcntl(STDIN_FILENO, F_GETFL);
+  if ((flags == -1) || (flags & O_NONBLOCK) || fcntl(STDIN_FILENO, F_SETFL, flags | O_NONBLOCK) ||
+      !(fcntl(STDIN_FILENO, F_GETFL) & O_NONBLOCK)) {
+    desktop::base::logError("O_NONBLOCK could not be set on a stream (errno %d).", errno);
+    return 1;
+  }
+
+  std::string received;
+  char bytes[2];
+  while (received.size() < 2) {
+    auto count = read(STDIN_FILENO, bytes, sizeof(bytes));
+    if (count <= 0) {
+      desktop::base::logError("A nonblocking read of buffered input answered %ld, errno %d.",
+                              static_cast<long>(count), errno);
+      return failures + 1;
+    }
+    received.append(bytes, static_cast<size_t>(count));
+  }
+  if (received != "ab") {
+    desktop::base::logError("A nonblocking stream read \"%s\".", received.c_str());
+    ++failures;
+  }
+
+  auto empty = read(STDIN_FILENO, bytes, 1);
+  if ((empty != -1) || (errno != EAGAIN)) {
+    desktop::base::logError("A nonblocking read with nothing buffered answered %ld, errno %d.",
+                            static_cast<long>(empty), errno);
+    ++failures;
+  }
+
+  if (fcntl(STDIN_FILENO, F_SETFL, flags) || (fcntl(STDIN_FILENO, F_GETFL) & O_NONBLOCK)) {
+    desktop::base::logError("O_NONBLOCK could not be cleared on a stream.");
+    ++failures;
+  }
+  return failures;
+}
+
 static desktop::base::Task hungUpStreamsLauncher(desktop::base::Executor &executor,
                                                  desktop::rpc::Loader::Client &loader,
                                                  desktop::ChannelHandle input,
@@ -8659,6 +8701,19 @@ static std::string runToyboxTerminal(const std::vector<std::string> &command, st
   executor.run();
   transport.close();
   return terminal.captured();
+}
+
+// A standard stream set O_NONBLOCK fails a read with EAGAIN when its readiness says nothing is
+// buffered, as Quake3e's console expects; see services/files.md. The child does the checking.
+static int useNonblockingStream() {
+  int failures = 0;
+  long code = -1;
+  runToyboxTerminal({"TestSuite", "--nonblocking-stream"}, "ab", code, failures);
+  if (code != 0) {
+    desktop::base::logError("The nonblocking stream child reported %ld failures.", code);
+    ++failures;
+  }
+  return failures;
 }
 
 // Runs a toybox command as a shell pipeline does: standard input from something that is not a
@@ -22788,6 +22843,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--held-stream-read")) {
     return heldStreamReadChild();
   }
+  if ((argc == 2) && !strcmp(argv[1], "--nonblocking-stream")) {
+    return nonblockingStreamChild();
+  }
   if ((argc == 2) && !strcmp(argv[1], "--concurrent-fills")) {
     return concurrentFillsChild();
   }
@@ -23104,6 +23162,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useHeldStreamRead", useHeldStreamRead)) {
+    return result;
+  }
+
+  if (auto result = runTest("useNonblockingStream", useNonblockingStream)) {
     return result;
   }
 

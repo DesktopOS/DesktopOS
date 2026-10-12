@@ -446,8 +446,13 @@ descriptor zero, or fail with `ENXIO` without one. They are not names in the
 [device file system](#devices), which serves every process alike and so cannot know
 whose terminal is meant. See `Files::openAt` in [files.cpp](../library/base-cpp/files.cpp).
 
-`fcntl(F_SETFL)` changes only `O_NONBLOCK`, and only on sockets and pipe ends;
-other descriptors accept and ignore it, and none but those can be nonblocking.
+`fcntl(F_SETFL)` changes only `O_NONBLOCK`, and only on sockets, pipe ends and
+standard streams; other descriptors accept and ignore it. A nonblocking standard
+stream's read fails with `EAGAIN` when its [readiness](#readiness-and-poll) event
+says nothing is buffered, and otherwise reads as a blocking one does. The flag is
+the process's own, shared by the descriptor's duplicates: the stream's other
+holders, such as the shell that started the program, never see it, unlike POSIX's
+flag on a terminal's open file description. Writes to a standard stream still wait.
 
 ## Readiness and poll
 
