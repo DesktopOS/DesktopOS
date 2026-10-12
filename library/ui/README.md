@@ -173,9 +173,9 @@ A popup trigger passed to [`Input::accept`](../../user-include/ui/input.h) consu
 left-button press on that control when the compositor marks it as dismissing the owner's
 popup. Retain the most recently opened trigger ID after closing the popup: input on the
 owner and popup arrives on separate channels. Other controls receive the dismissing click
-normally. `ControlPopup` manages the trigger ID for hosted combo lists, and a window host
-records each anchored [declared popup's](#declared-popups) element as one, which is how the
-Shell's menu and slider buttons close their popups.
+normally. A window host records the node of an overlay its control opens and closes, such as a
+combo box's, and each anchored [declared popup's](#declared-popups) element, as the trigger,
+which is how a combo box and the Shell's menu and slider buttons close their popups.
 
 A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
 optional action when a choice changes it. A press on the box opens its list, and a press
@@ -184,17 +184,12 @@ it, so a press dragged from the box to a row and released there chooses in one g
 as in Windows. The row under the pointer is highlighted. From the keyboard, Space opens
 the list; Up, Down, Page Up, Page Down, Home and End move the highlight; Enter or Space
 chooses it; Escape closes the list without choosing; and Tab closes it and moves on. On
-a closed, focused box, the arrows, Home and End choose at once. The list is drawn over
-the rest of the window for clients using inline lists. A client may instead host it through
-[`ControlPopup`](../../user-include/ui/popup.h), as Settings does. The host uses the compositor's
-[owner-anchored popup](../../services/windows.md#anchored-popups), requesting up to twelve
-18-unit rows beyond the parent window; longer lists scroll. `Tree::listViewport` supplies the
-owner-relative granted area, `ComboBox::list` lays out the visible rows, and `paintDropDown`
-paints them at the popup's local origin. The host claims the list with `Tree::hostList` before
-starting asynchronous opening and releases it after popup work drains. Parent painting omits
-the hosted list throughout opening and closing; a hosted list without a viewport has no visible
-or selectable rows. The tree reveals
-the highlighted choice in either viewport. When some choices do not fit,
+a closed, focused box, the arrows, Home and End choose at once. The list is the box's overlay. A
+[window host](#window-host) shows it in a [popup](#popups) hanging below the box, as wide as it,
+with room for up to twelve 18-unit rows; longer lists scroll. A tree with no host draws it over
+the rest of the window below the box. `ComboBox::list` lays out the visible rows, in the popup's
+area while one is hosting the list, and none until the popup has an area. The tree reveals
+the highlighted choice in either. When some choices do not fit,
 the list has a scroll bar inside its rule that works as a scroll region's does, a row at a
 time, without moving the highlight or closing the list; the wheel scrolls it too. Losing popup
 focus or input closes a hosted list; the owner yielding focus to its popup keeps it open. Losing
@@ -272,8 +267,10 @@ panel; replacing its binding, removing or disabling its swatch dismisses it.
 
 Enter, Space, Escape, an outside press, window focus loss and input reset dismiss the
 panel, retaining edits. Tab dismisses it and advances to the hex field. Wheel input
-dismisses it without scrolling. The panel fits within the client window; it does not
-use the combo box's anchored popup host, and small windows clip the panel's help.
+dismisses it without scrolling. The panel is the swatch's overlay: a [window host](#window-host)
+shows it in a [popup](#popups) hanging below the swatch, 220 by 206 units, which may leave the
+window; a tree with no host draws it inside the window, below the swatch or above it when there
+is no room, and small windows clip its help.
 
 Picker gestures write the binding before the optional guarded change action runs;
 changing hue at black only moves the marker until brightness changes. Direct hex
@@ -316,7 +313,7 @@ buttons, icons, check boxes, radio buttons and menu items, whose presses are hol
 slider, text field, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
-`Control::tabStop`. `Tree::text`, `textTarget`, `replace` and `contextText` remain the way typed
+`Control::tabStop`. `Tree::text`, `textTarget` and `replace` remain the way typed
 text and clipboard edits reach the focused field. Rows, columns, grids, scroll regions and menus
 are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
 themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
@@ -389,15 +386,18 @@ focus loss or input reset. Motion past an edge reveals the active end; there is 
 stationary-pointer auto-scroll timer. The retained horizontal viewport moves only
 when needed to reveal the caret or accommodate layout/text changes.
 
-Right-clicking an enabled text field through [`ControlPopup`](../../user-include/ui/popup.h)
-opens Cut, Copy and Paste at the pointer. A click within the selected text preserves the
-selection; elsewhere it places the caret without starting a drag. Cut and Copy are disabled
-without a selection. Paste remains enabled and an empty or unavailable clipboard leaves the
-field unchanged. Menu commands use the same clipboard normalization, validation and undo
-rules as keyboard editing. The parent field retains its selection while its owned popup has
-focus. Escape, Tab, a click outside, owner placement changes, or input/focus loss dismiss the
-menu. A changed or removed field invalidates its captured edit target. Settings, the Shell
-launcher and workspace rename dialog use this host.
+Right-clicking an enabled text field (`Tree::context`) opens Cut, Copy and Paste at the pointer
+as the field's overlay, a [menu](#interaction) in a tree of its own that a
+[window host](#window-host) shows in a [popup](#popups). A click within the selected text
+preserves the selection; elsewhere it places the caret without starting a drag. Cut and Copy are
+disabled without a selection. Paste remains enabled and an empty or unavailable clipboard leaves
+the field unchanged. A command asks for its edit with `Tree::requestEdit`, which whatever reads
+the window's input carries out as it would the window's own editing request, with the same
+normalization, validation and undo rules as keyboard editing. The field keeps its selection while
+the menu's popup has focus, and typing goes to the menu. Escape, Tab, a click outside, owner
+placement changes, or input/focus loss dismiss the menu. A change to the field's value or
+selection closes it. Settings, the Shell launcher and workspace rename dialog have it through
+their window hosts.
 
 `Tree::measure` must use the same face as painting for accurate pointer placement;
 without a measure, interaction assumes eight logical units per character. Selection
@@ -417,8 +417,9 @@ focus transitions. Cut and paste are separate undo steps.
 
 Whatever reads the window's input calls `Input::clipboard` whenever `clipboardPending()` is
 true after an event, as the [window host](#window-host) does; its result reports whether
-editing changed. This uses the existing Window lifetime rather than spawning detached tasks.
-A `ControlPopup` host exposes the same methods for its parent input.
+editing changed. It also takes `Tree::takeEdit` after each event and passes it to `Input::accept`
+as the matching editing request. This uses the existing Window lifetime rather than spawning
+detached tasks.
 There is no composition protocol, grapheme editing or international layout support.
 
 The adapter clears modifier state on focus transitions and on the window
@@ -459,9 +460,9 @@ whatever role it needs, such as a tiled window, the desktop panel, or another wi
 popup or dialog, then calls `start`, which builds the first declaration so the owner can move
 focus into it.
 
-The host reads the window's input and passes each event through a `ControlPopup`, which hosts
-combo lists and text menus, and first through a `TooltipPopup` when `Options::tooltips` is set.
-After an event that changed the tree, it calls the view function again and updates the tree. It
+The host reads the window's input into the tree through an `Input`, first passing each event to
+a `TooltipPopup` when `Options::tooltips` is set, and shows the tree's overlay and declared
+popups in [popups](#popups) of its own. After an event that changed the tree, it calls the view function again and updates the tree. It
 services clipboard requests, sets the cursor the tree asks for, and repeats a held scroll arrow
 or channel on the scroll bar's schedule. A changed configuration drops a held press and
 rebuilds. Each frame measures text with the faces sized for the window's scale, lays the tree
@@ -541,15 +542,29 @@ list when nothing changed. Host tests check that drawing only the damage gives t
 as drawing everything, with one buffer and with two, through hover, presses, typing, toggling,
 scrolling and an overlay.
 
-`ControlPopup` and `TooltipPopup` are hosted alongside `Input`. The owner sends parent events through `accept` and calls `refresh` after declaration/layout
-updates. `ControlPopup`'s paint callback supplies faces/colors to `paint` for a menu tree or
-`paintDropDown` for a combo list; its measure callback sizes menu text, and its changed callback
-schedules the parent redraw. The host owns its window, input/render/edit coroutines and
-scroll-repeat timer, counts scheduled work before spawning it, and retains resources until
-that work finishes. `stop` cancels interaction, hosted edits and popup transport. Owners wait
-for `idle`/the idle callback before destruction; `ControlPopup::drain` stops the host and awaits
-idle with one waiter. A window host hosts one and counts its work in its own `idle`. Popup
-placement changes dismiss the popup.
+### Popups
+
+A window host shows everything a window opens above itself through one mechanism: an
+[owner-anchored popup](../../services/windows.md#anchored-popups) with a window host of its own,
+counted in the owner's `idle` until it drains. A [declared popup](#declared-popups) shows a
+declaration of its own. An overlay shows itself when its control asks, through
+`Control::overlayPopup`, for a popup hanging from an anchor at a size: the combo box's list, the
+color picker's panel and a text field's menu do. The host claims the overlay with
+`Tree::hostOverlay` before the popup opens, so the window's painting leaves it out, gives it the
+area the popup was granted with `Tree::overlayViewport`, which the overlay lays itself out in
+(`Control::overlayPlaced`), and paints it there with `paintOverlay`. The popup's input goes to the
+owner's tree in the owner's coordinates, through an `Input` of the popup's own, so a press on a
+combo box dragged into its list and released on a row chooses it, as the grab sends the owner the
+release. The popup takes the focus: the owner losing it, or the pointer leaving the owner for it,
+closes nothing, and the owner taking the focus back, as a click on it does, closes the overlay
+first. The popup's closing, focus loss or lost input closes the overlay, and the overlay closing
+closes the popup and gives the overlay back to the window. A popup that cannot open, as when the
+owner is not focused, closes its overlay. Owner placement changes dismiss popups.
+
+Tooltips keep a host of their own, `TooltipPopup`, since they are passive and timed: hosted
+alongside `Input`, the owner sends it parent events through `accept` and calls `refresh` after
+declaration and layout updates. It owns its window, coroutines and delay timer, counts scheduled
+work before spawning it, and retains resources until that work finishes.
 
 ## Tooltips
 

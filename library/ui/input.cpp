@@ -50,10 +50,13 @@ bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigge
   if (event.kind == window::Input::kLeave) {
     return tree.unhover();
   }
+  // The right button is a secondary press, as for a text field's context menu. It ends a run of
+  // left clicks.
   if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::RIGHT)) {
     clicks_ = 0;
-    return false;
+    return event.buttonAction == static_cast<uint8_t>(::ButtonAction::PRESS) &&
+           tree.context(static_cast<float>(event.x), static_cast<float>(event.y));
   }
   if (event.kind == window::Input::kButton &&
       event.button == static_cast<uint16_t>(::Button::LEFT)) {

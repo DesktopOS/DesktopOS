@@ -7,6 +7,7 @@
 #include <string_view>
 #include <ui/controls.h>
 #include <ui/fonts.h>
+#include <ui/input.h>
 #include <ui/paint.h>
 #include <ui/popup.h>
 #include <utility>
@@ -15,11 +16,11 @@
 
 namespace desktop::ui {
 // Shows a declared control tree in a window and keeps it current: it routes the window's input to
-// the tree through a ControlPopup, rebuilds the declaration from `view` after every event that
-// changed anything, follows the cursor the tree wants, repeats held scroll bar parts, lays out and
-// paints each frame at the window's scale, and presents it. Popups the declaration attaches to its
-// elements (Element::popups) are shown by hosts of their own, opened, updated and closed as the
-// declarations change. See library/ui/README.md#window-host.
+// the tree, shows an overlay in a popup when its control asks, rebuilds the declaration from `view`
+// after every event that changed anything, follows the cursor the tree wants, repeats held scroll
+// bar parts, lays out and paints each frame at the window's scale, and presents it. Popups the
+// declaration attaches to its elements (Element::popups) are shown by hosts of their own, opened,
+// updated and closed as the declarations change. See library/ui/README.md#window-host.
 //
 // The owner opens window() however that window is shown (open, or attach), then calls start.
 // Asynchronous work an action starts goes to perform, which rebuilds when it finishes. Other
@@ -142,7 +143,18 @@ private:
   void end(End reason, const char *what);
   void checkIdle();
   void quiet();
-  float measure(std::string_view text);
+  void redraw();
+  void armRepeat();
+  void edited();
+  Session *overlaySession();
+  void syncOverlay();
+  void closeOverlay(Session &session);
+  void overlayLost(bool focus);
+  void overlayInput(bool changed);
+  base::Task openOverlay(Session &session);
+  base::Task forward();
+  base::Task clipboard();
+  base::Async<bool> renderOverlay();
   base::Task input();
   base::Task render();
   base::Task configure();
@@ -173,8 +185,11 @@ private:
   window::Window window_;
   Tree tree_;
   Damage damage_;
-  // Declared after the window and tree they hold, so they are destroyed first.
-  ControlPopup popup_;
+  // Reads the window's input into the tree, with the most recently opened popup's anchor as the
+  // trigger whose dismissing press it consumes.
+  Input input_;
+  Id trigger_;
+  // Declared after the window and tree it holds, so it is destroyed first.
   std::unique_ptr<TooltipPopup> tooltip_;
   base::Timer repeatTimer_;
 
@@ -189,5 +204,11 @@ private:
   unsigned work_ = 0, frames_ = 0;
   bool running_ = true, started_ = false, dirty_ = true;
   bool repeatHeld_ = false, repeatWaiting_ = false, idled_ = false;
+
+  // This host's window shows its parent's overlay, granted this owner-relative area.
+  bool showsOverlay_ = false;
+  window::PopupArea placed_{};
+  // Whether the window last heard it has the focus, which the overlay's popup takes from it.
+  bool ownerFocused_ = true;
 };
 } // namespace desktop::ui

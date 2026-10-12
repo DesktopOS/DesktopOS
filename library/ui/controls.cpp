@@ -488,6 +488,29 @@ void Tree::activateNode(Node &node) {
   }
 }
 void Tree::each(const std::function<void(Node &)> &visitor) { visit(root_, visitor); }
+void Tree::overlayViewport(Rect area) {
+  overlayArea_ = area;
+  if (auto *node = overlay_.empty() ? nullptr : findMutable(overlay_); node && node->state) {
+    node->element.control->overlayPlaced(*this, *node);
+  }
+}
+bool Tree::context(float x, float y) {
+  if (!active_ || !overlay_.empty()) {
+    return false;
+  }
+  pointerX_ = x;
+  pointerY_ = y;
+  cancel();
+  auto *node = hit(*this, root_, x, y);
+  if (!node) {
+    return false;
+  }
+  if (node->element.control->focusable() && focus_ != node->id) {
+    interrupt(focus_);
+    focus_ = node->id;
+  }
+  return node->element.control->context(*this, *node, x, y);
+}
 void Tree::openOverlay(const Id &id) {
   if (overlay_ != id) {
     closeOverlay();

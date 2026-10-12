@@ -552,7 +552,7 @@ struct Export Trackbar {
 };
 
 // An open combo list: a one-unit rule around 18-unit rows, `count` from choice `first`.
-// Inline lists fit below the field; hosted lists use listViewport in owner-relative coordinates.
+// Inline lists fit below the field; a hosted list fills the tree's overlay area.
 // When that is fewer than there are choices, a scroll bar inside the rule scrolls them, a row at a
 // time. Drawn over everything else in the window.
 struct DropDown {
@@ -623,9 +623,17 @@ public:
   std::optional<TextTarget> textTarget();
   bool matches(const TextTarget &target);
   bool replace(const TextTarget &target, std::string value);
-  // Focus the enabled text field at the point, retaining a selection clicked inside it. Otherwise
-  // place the caret at the nearest boundary. Does not start a selection drag.
-  std::optional<TextTarget> contextText(float x, float y);
+  // A secondary press, as the right button makes: it focuses the enabled control under it, which
+  // may open a context menu as its overlay, as a text field does (Control::context). Whether that
+  // changed anything.
+  bool context(float x, float y);
+
+  // An edit a control asks of whatever reads the window's input, which has the clipboard: a text
+  // field's context menu asks for Cut, Copy or Paste on the field it was opened for. The reader
+  // takes it after each event and carries it out as it would the window's editing request.
+  enum class Edit : uint8_t { Cut, Copy, Paste };
+  void requestEdit(Edit edit) { edit_ = edit; }
+  std::optional<Edit> takeEdit() { return std::exchange(edit_, std::nullopt); }
   // The wheel, `distance` units down, or up for a negative distance, given to the innermost enabled
   // control under the pointer that takes it (Control::wheel): a slider, or the scroll region around
   // what does not. A touchpad scrolls by fractions of a detent (kWheelDetent units), which a region
@@ -675,15 +683,16 @@ public:
   // color panels and held presses suppress tooltips without changing ordinary control hover.
   const Node *tooltipAt(float x, float y) const;
 
-  // A popup host claims combo lists before opening its window, so parent painting omits them while
-  // waiting for a viewport. Release the claim after closing the list and draining popup work. See
-  // ComboBox.
-  void hostList(bool hosted) { listHosted_ = hosted; }
-  bool listInPopup() const { return listHosted_; }
-  // The host supplies an open list's owner-relative viewport. An empty area leaves a hosted list
-  // without visible rows. Input uses owner-relative coordinates; popup painting translates them.
-  void listViewport(Rect area);
-  Rect listArea() const { return listArea_; }
+  // A window host shows the open overlay in a popup when its control asks for one
+  // (Control::overlayPopup): it claims the overlay before opening the popup, so painting leaves it
+  // out of the window, gives it the area the popup was granted, in the tree's coordinates, and
+  // releases it once the popup closes. An empty area leaves a hosted overlay nothing to show or
+  // take input in. Input from the popup arrives in the tree's coordinates, and the popup's painting
+  // translates them (paintOverlay).
+  void hostOverlay(bool hosted) { overlayHosted_ = hosted; }
+  bool overlayHosted() const { return overlayHosted_; }
+  void overlayViewport(Rect area);
+  Rect overlayArea() const { return overlayArea_; }
 
   // What the tree does for its controls (ui/control.h).
   //
@@ -785,8 +794,9 @@ private:
   bool pressedByKey_ = false;
   Id overlay_;
   Id captured_; // the control a Grip::Capture press gave the pointer to
-  Rect listArea_;
-  bool listHosted_ = false;
+  Rect overlayArea_;
+  bool overlayHosted_ = false;
+  std::optional<Edit> edit_;
   Id wheeled_; // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved

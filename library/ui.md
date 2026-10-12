@@ -173,8 +173,8 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: one popup mechanism, and
-  skipping work for what did not change.
+- The [framework structure](#proposed-framework-structure) below: skipping work for what did not
+  change.
 - List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
@@ -201,23 +201,18 @@ named by the [path of keys](ui/README.md#state-and-identity) from the root. Keep
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: the rest of the window host, then skipping rebuilds, layout and fingerprints
-for what did not change, once a measurement shows they matter. [Layout](ui/README.md#layout) follows the constraint
+Suggested order: skipping rebuilds, layout and fingerprints for what did not change, once a
+measurement shows they matter. [Layout](ui/README.md#layout) follows the constraint
 model described here: containers offer room, controls answer with content sizes that may depend
 on width, and lengths are content, fixed or weighted fills.
 
 ### Window host
 
-The [window host](ui/README.md#window-host) owns a window's tree, input routing, popup hosts,
+The [window host](ui/README.md#window-host) owns a window's tree, input routing, popups,
 scroll repeat, cursor and render loop, rebuilds the declaration after input that changed it and
 after asynchronous work an action hands it, as Elm's runtime and Bubble Tea's commands do, and
-shows the [popups a declaration attaches](ui/README.md#declared-popups) to its elements. One
-part remains a proposal.
-
-The [color picker](ui/README.md#color-picking) panel is drawn inline, confined to its window,
-and the combo box's list and text fields' menus are hosted by a `ControlPopup` the host wires
-up. Each could instead be a declared popup the control's own declaration attaches, which would
-let the color panel leave its window and leave one popup mechanism.
+shows [one kind of popup](ui/README.md#popups) for the popups a declaration attaches to its
+elements and for the overlays controls open, such as the color panel, which can leave its window.
 
 ### Incremental updates
 

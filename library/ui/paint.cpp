@@ -236,12 +236,29 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
     control->paintPadding(painter, tree, tree.root());
   }
   painter.node(tree, tree.root());
+  // A popup showing the overlay paints it instead.
   if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
-      open && open->element.control) {
+      open && open->element.control && !tree.overlayHosted()) {
     open->element.control->paintOverlay(painter, tree, *open);
   }
   return faces.text().valid() && faces.heading().valid() &&
          (!faces.figures() || faces.figures()->valid());
+}
+bool paintOverlay(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
+                  const Colors &colors) {
+  const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
+  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
+  auto area = tree.overlayArea();
+  if (!open || !open->element.control || scale <= 0) {
+    return false;
+  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clear(drawing::opaque(colors.window));
+  canvas.scale(scale, scale);
+  canvas.translate(-area.x, -area.y);
+  Painter painter(canvas, faces, pictures, colors);
+  open->element.control->paintOverlay(painter, tree, *open);
+  return faces.text().valid();
 }
 namespace {
 // A canvas that draws nothing, keeping instead a hash of each drawing operation, with the matrix
@@ -476,7 +493,7 @@ SkRegion Damage::changed(const Tree &tree, Faces &faces, const Pictures &picture
   visit(visit, root);
   painter.alone_ = nullptr;
   if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
-      open && open->element.control) {
+      open && open->element.control && !tree.overlayHosted()) {
     piece("/overlay", true, [&] { open->element.control->paintOverlay(painter, tree, *open); });
   }
   if (decorate) {

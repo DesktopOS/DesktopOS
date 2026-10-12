@@ -16,6 +16,18 @@ struct TextState : ControlState {
   // range the press selected, which a word drag extends from.
   unsigned clicks = 1;
   size_t first = 0, last = 0;
+
+  // An open context menu: a tree of its own holding the menu, where it was opened and how big it
+  // is, what its items or dismissal asked for, and the edit target it was opened for.
+  struct Menu {
+    Tree tree;
+    Rect at;
+    std::optional<Tree::Edit> chosen;
+    bool dismissed = false;
+    TextTarget target;
+    Lifetime lifetime;
+  };
+  std::unique_ptr<Menu> menu;
 };
 
 // Gives each value a field has an identity, so a clipboard edit captured for one can tell it has
@@ -97,7 +109,7 @@ public:
   }
   // The caret and scroll stay; the undo history stays only for the same binding, length limit and
   // masking.
-  void updated(Tree &, Node &node, const Element &previous) const override {
+  void updated(Tree &tree, Node &node, const Element &previous) const override {
     auto &state = *stateOf<TextState>(node);
     const auto &before = static_cast<const FieldControl &>(*previous.control);
     if (!before.value_.same(value_) || before.options_.maxLength != options_.maxLength ||
@@ -105,6 +117,10 @@ public:
       state.editing = {};
     }
     sync(state);
+    // A menu opened for a value or selection that has since changed would act on the wrong text.
+    if (state.menu && tree.overlay() == node.id && !tree.matches(state.menu->target)) {
+      tree.closeOverlay();
+    }
   }
   // A compact field is its box; a captioned one is its caption, a gap and the box.
   Size measure(const Tree &, const Node &, Constraints) const override {
@@ -231,6 +247,180 @@ public:
     return drag(tree, node, x, y);
   }
   std::string_view cursor() const override { return icons::cursors::kText; }
+
+  // A secondary press places the caret as a click does, keeping a selection it lands in, without
+  // starting a drag, and opens Cut, Copy and Paste at the pointer. Cut and Copy need a selection.
+  bool context(Tree &tree, Node &node, float x, float y) const override {
+    auto &state = *stateOf<TextState>(node);
+    sync(state);
+    state.editing.group = TextEdit::None;
+    auto at = caretAt(tree, node, x);
+    auto first = std::min(state.caret, state.anchor);
+    auto last = std::max(state.caret, state.anchor);
+    auto width = [&](size_t count) {
+      return tree.measureText(std::string_view(state.editing.value).substr(0, count));
+    };
+    float along = x - box(node).x - 4 + state.offset;
+    if (first == last || along < width(first) || along >= width(last)) {
+      state.caret = state.anchor = at;
+    }
+    tree.hoverOn(node.id);
+    reveal(tree, node);
+    auto target = tree.textTarget();
+    if (!target) {
+      return true;
+    }
+    auto menu = std::make_unique<TextState::Menu>();
+    auto *open = menu.get();
+    auto choose = [open](Tree::Edit edit) {
+      return Action{open->lifetime.token(), [open, edit] { open->chosen = edit; }};
+    };
+    bool selected = !target->selected().empty();
+    auto items = ui::menu(
+        "text-menu",
+        {menuItem("cut", "Cut", choose(Tree::Edit::Cut), selected, MenuMark::None, "Super+X"),
+         menuItem("copy", "Copy", choose(Tree::Edit::Copy), selected, MenuMark::None, "Super+C"),
+         menuItem("paste", "Paste", choose(Tree::Edit::Paste), true, MenuMark::None, "Super+V")},
+        {open->lifetime.token(), [open] { open->dismissed = true; }});
+    open->target = std::move(*target);
+    open->at = {x, y, menuWidth(items, tree.measurer()), menuHeight(items)};
+    open->tree.measure(tree.measurer());
+    open->tree.update(std::move(items));
+    state.menu = std::move(menu);
+    tree.openOverlay(node.id);
+    place(tree, node);
+    return true;
+  }
+
+  // The menu hangs from the pointer, and is not a toggle: a press on the field that dismisses it
+  // reaches the field.
+  std::optional<OverlayPopup> overlayPopup(const Tree &, const Node &node) const override {
+    const auto *state = stateOf<TextState>(node);
+    if (!state || !state->menu) {
+      return {};
+    }
+    const auto &at = state->menu->at;
+    return OverlayPopup{{at.x, at.y, 1, 1}, at.width, at.height, false};
+  }
+  void overlayPlaced(Tree &tree, Node &node) const override { place(tree, node); }
+  void paintOverlay(Painter &p, const Tree &tree, const Node &node) const override {
+    const auto *state = stateOf<TextState>(node);
+    auto area = menuArea(tree, node);
+    if (!state || !state->menu || area.width <= 0 || area.height <= 0) {
+      return;
+    }
+    const auto &menu = state->menu->tree;
+    const auto &root = menu.root();
+    SkAutoCanvasRestore restore(&p.canvas, true);
+    p.canvas.clipRect(rect(area));
+    p.canvas.translate(area.x, area.y);
+    p.box({0, 0, area.width, area.height}, p.colors.face);
+    Painter inside(p.canvas, p.faces, p.pictures, p.colors);
+    root.element.control->paintPadding(inside, menu, root);
+    inside.node(menu, root);
+  }
+  // The menu takes every key; what its items or dismissal asked for is done once it returns.
+  bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (auto *menu = menuOf(node)) {
+      menu->tree.key(press.key, press.shift, press.repeat, press.control);
+    }
+    return settle(tree, node);
+  }
+  // A press outside the menu dismisses it.
+  bool overlayPress(Tree &tree, Node &node, float x, float y) const override {
+    auto *menu = menuOf(node);
+    auto area = menuArea(tree, node);
+    if (!menu || !area.contains(x, y)) {
+      tree.closeOverlay();
+      return true;
+    }
+    menu->tree.press(x - area.x, y - area.y);
+    return settle(tree, node);
+  }
+  bool overlayHover(Tree &tree, Node &node, float x, float y) const override {
+    auto *menu = menuOf(node);
+    if (!menu) {
+      return false;
+    }
+    auto area = menuArea(tree, node);
+    return area.contains(x, y) || !menu->tree.captured().empty()
+               ? menu->tree.hover(x - area.x, y - area.y)
+               : menu->tree.unhover();
+  }
+  bool overlayRelease(Tree &tree, Node &node, float x, float y) const override {
+    auto *menu = menuOf(node);
+    if (!menu) {
+      return false;
+    }
+    auto area = menuArea(tree, node);
+    bool changed = menu->tree.release(x - area.x, y - area.y);
+    return settle(tree, node) || changed;
+  }
+  std::optional<bool> overlayWheel(Tree &tree, Node &node, float x, float y,
+                                   float distance) const override {
+    auto *menu = menuOf(node);
+    auto area = menuArea(tree, node);
+    if (!menu || !area.contains(x, y)) {
+      return {};
+    }
+    return menu->tree.wheel(x - area.x, y - area.y, distance);
+  }
+  // A popup showing the menu has the pointer.
+  bool overlayHolds(const Tree &tree, const Node &) const override { return tree.overlayHosted(); }
+  bool overlayLeave(Tree &, Node &node) const override {
+    auto *menu = menuOf(node);
+    return menu && menu->tree.unhover();
+  }
+  bool repeating(const Tree &, const Node &node) const override {
+    const auto *state = stateOf<TextState>(node);
+    return state && state->menu && state->menu->tree.repeating();
+  }
+  bool repeat(Tree &, Node &node) const override {
+    auto *menu = menuOf(node);
+    return menu && menu->tree.repeat();
+  }
+  void closed(Tree &, Node &node) const override { stateOf<TextState>(node)->menu.reset(); }
+
+  static TextState::Menu *menuOf(Node &node) {
+    auto *state = stateOf<TextState>(node);
+    return state ? state->menu.get() : nullptr;
+  }
+  // Where the menu is: the area a popup was granted, or at the pointer, inside the window.
+  static Rect menuArea(const Tree &tree, const Node &node) {
+    const auto *state = stateOf<TextState>(node);
+    if (!state || !state->menu) {
+      return {};
+    }
+    if (tree.overlayHosted()) {
+      return tree.overlayArea();
+    }
+    auto at = state->menu->at;
+    auto window = tree.area();
+    at.x = std::clamp(at.x, 0.0f, std::max(0.0f, window.width - at.width));
+    at.y = std::clamp(at.y, 0.0f, std::max(0.0f, window.height - at.height));
+    return at;
+  }
+  static void place(Tree &tree, Node &node) {
+    if (auto *menu = menuOf(node)) {
+      auto area = menuArea(tree, node);
+      menu->tree.layout(area.width, area.height);
+    }
+  }
+  // Does what the menu's items or dismissal asked for, now that the menu is not running: closes
+  // it, and asks for the edit chosen.
+  static bool settle(Tree &tree, Node &node) {
+    auto *menu = menuOf(node);
+    if (!menu) {
+      return true;
+    }
+    if (auto edit = menu->chosen) {
+      tree.closeOverlay();
+      tree.requestEdit(*edit);
+    } else if (menu->dismissed) {
+      tree.closeOverlay();
+    }
+    return true;
+  }
 
   // The field a node with text state declares.
   static const FieldControl &of(const Node &node) {
@@ -455,7 +645,8 @@ bool Tree::replace(const TextTarget &target, std::string value) {
                                TextEdit::None);
 }
 bool Tree::text(std::string value) {
-  auto target = textTarget();
+  // An open overlay takes the keys, typing included.
+  auto target = overlay_.empty() ? textTarget() : std::nullopt;
   if (!target || value.empty()) {
     return false;
   }
@@ -466,38 +657,6 @@ bool Tree::text(std::string value) {
                                std::max(state.caret, state.anchor), std::move(value),
                                TextEdit::Insert);
 }
-// A click within the selection keeps it; elsewhere it places the caret, without starting a drag.
-std::optional<TextTarget> Tree::contextText(float x, float y) {
-  if (!active_ || !overlay_.empty()) {
-    return {};
-  }
-  auto *node = findMutable(hitAt(x, y));
-  auto *state = node ? stateOf<TextState>(*node) : nullptr;
-  if (!state) {
-    return {};
-  }
-  cancel();
-  FieldControl::of(*node).sync(*state);
-  if (auto *previous = findMutable(focus_); previous && previous->element.control) {
-    previous->element.control->interrupted(*this, *previous);
-  }
-  focus_ = node->id;
-  state->editing.group = TextEdit::None;
-  auto at = FieldControl::caretAt(*this, *node, x);
-  auto first = std::min(state->caret, state->anchor);
-  auto last = std::max(state->caret, state->anchor);
-  auto width = [&](size_t count) {
-    return measureText(std::string_view(state->editing.value).substr(0, count));
-  };
-  float along = x - FieldControl::box(*node).x - 4 + state->offset;
-  if (first == last || along < width(first) || along >= width(last)) {
-    state->caret = state->anchor = at;
-  }
-  hovered_ = focus_;
-  FieldControl::reveal(*this, *node);
-  return textTarget();
-}
-
 Element field(std::string key, std::string name, Binding<std::string> value, FieldOptions options) {
   Element result;
   result.key = std::move(key);

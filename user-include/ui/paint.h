@@ -80,10 +80,11 @@ private:
   uint32_t scale_ = 0, pendingScale_ = 0;
 };
 
-// Paints only the open combo list at its viewport's local origin. The host owns its window,
-// scale and presentation, as for paint(). listViewport supplies the owner-relative placement.
-Export bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces,
-                          const Pictures &pictures, const Colors &colors);
+// Paints only the open overlay, as a popup showing it does: its area (Tree::overlayArea) at the
+// canvas's origin, over the window color. The popup's host owns its window, scale and
+// presentation, as for paint(). False with no overlay open.
+Export bool paintOverlay(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
+                         const Colors &colors);
 // Paints shared scrollbar geometry in logical coordinates without a control tree. The caller
 // scales the canvas and supplies hover, held-part and arrow-press state.
 Export void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors,

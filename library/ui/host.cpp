@@ -4,6 +4,7 @@
 #include <cmath>
 #include <drawing/raster.h>
 #include <keyboard.capnp.h>
+#include <ui/control.h>
 #include <ui/host.h>
 #include <unordered_set>
 #include <utility>
@@ -32,13 +33,16 @@ struct WindowHost::Presented {
   void await_suspend(std::coroutine_handle<> next) { host.presentWaiters_.push_back(next); }
   void await_resume() const {}
 };
-// A declared popup and the host showing it. The popup keeps the latest declaration's settings, but
-// not its content, which goes to the host.
+// A popup and the host showing it: a declared popup, which keeps the latest declaration's settings
+// but not its content, which goes to the host; or the tree's overlay, where its control asked for
+// it to be shown.
 struct WindowHost::Session {
   Id anchor;
   Popup popup;
   std::unique_ptr<WindowHost> host;
   bool opening = true, closing = false;
+  bool overlay = false;
+  Control::OverlayPopup request;
 };
 struct WindowHost::Declared {
   Id anchor;
@@ -52,17 +56,7 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
                        const Pictures &pictures, const Colors &colors, Options options,
                        WindowHost *parent)
     : executor_(executor), view_(std::move(view)), fonts_(fonts), pictures_(pictures),
-      colors_(colors), options_(std::move(options)), parent_(parent), window_(executor),
-      popup_(
-          executor, window_, tree_,
-          [this](SkCanvas &canvas, const Tree &shown, const window::Configuration &config) {
-            auto *faces = fonts_.at(config.scale);
-            return faces && (shown.root().element.role() == Role::Menu
-                                 ? paint(canvas, shown, *faces, pictures_, colors_)
-                                 : paintDropDown(canvas, shown, *faces, pictures_, colors_));
-          },
-          [this] { invalidate(); }, [this] { checkIdle(); },
-          [this](std::string_view text) { return measure(text); }) {
+      colors_(colors), options_(std::move(options)), parent_(parent), window_(executor) {
   if (options_.tooltips) {
     tooltip_ = std::make_unique<TooltipPopup>(
         executor, window_, tree_,
@@ -84,16 +78,19 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
 }
 WindowHost::~WindowHost() = default;
 
-float WindowHost::measure(std::string_view text) {
-  auto *faces = fonts_.at(window_.configuration().scale);
-  return faces ? faces->measure(text) : float(text.size()) * 8;
-}
-
 bool WindowHost::start() {
   if (!running_ || started_) {
     return false;
   }
   started_ = true;
+  // A popup showing its parent's overlay draws it and passes input back.
+  if (showsOverlay_) {
+    work_ += 3;
+    executor_.spawn(render());
+    executor_.spawn(forward());
+    executor_.spawn(configure());
+    return true;
+  }
   if (!apply(parent_ ? std::move(*content_) : view_())) {
     return false;
   }
@@ -156,13 +153,30 @@ bool WindowHost::apply(Element root) {
     }
     node.element.popups.clear();
   });
-  popup_.refresh();
+  redraw();
+  reconcile(std::move(declared));
+  syncOverlay();
+  // An edit asked for outside this window's input, as through Tree::act, is carried out too.
+  edited();
+  if (input_.clipboardPending()) {
+    ++work_;
+    executor_.spawn(clipboard());
+  }
+  return true;
+}
+
+base::Task WindowHost::clipboard() {
+  Work held(*this);
+  if (co_await input_.clipboard(tree_, window_)) {
+    invalidate();
+  }
+}
+
+void WindowHost::redraw() {
   dirty_ = true;
   if (waiter_) {
     executor_.ready(std::exchange(waiter_, {}));
   }
-  reconcile(std::move(declared));
-  return true;
 }
 
 // A popup's declaration, from its parent's rebuild: kept until the popup starts, then applied.
@@ -184,8 +198,12 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
     return nullptr;
   };
 
-  // Close what the declaration left out, or now shows another way.
+  // Close what the declaration left out, or now shows another way. The overlay's popup is not the
+  // declaration's.
   for (auto &session : sessions_) {
+    if (session->overlay) {
+      continue;
+    }
     auto *entry = named(session->popup.id);
     if (!entry || entry->popup.kind != session->popup.kind) {
       closePopup(*session);
@@ -196,7 +214,7 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
   for (auto &entry : declared) {
     auto content = std::move(entry.popup.content);
     auto shown = std::find_if(sessions_.begin(), sessions_.end(), [&](const auto &session) {
-      return !session->closing && session->popup.id == entry.popup.id;
+      return !session->closing && !session->overlay && session->popup.id == entry.popup.id;
     });
     if (shown != sessions_.end()) {
       (*shown)->anchor = std::move(entry.anchor);
@@ -305,7 +323,7 @@ base::Task WindowHost::openPopup(Session &session) {
       window::PopupArea area{static_cast<int32_t>(x),
                              static_cast<int32_t>(popup.belowWindow ? 0 : anchor.y), width,
                              static_cast<uint32_t>(popup.belowWindow ? window : anchor.height)};
-      popup_.popupTrigger(session.anchor);
+      trigger_ = session.anchor;
       opened = co_await window_.openPopup(shown.window(), area, width, height);
     }
   }
@@ -343,7 +361,7 @@ base::Task WindowHost::releasePopup(Session &session) {
 
 WindowHost *WindowHost::popup(const Id &id) {
   for (auto &session : sessions_) {
-    if (!session->closing && !session->opening && session->popup.id == id) {
+    if (!session->closing && !session->opening && !session->overlay && session->popup.id == id) {
       return session->host.get();
     }
   }
@@ -358,7 +376,9 @@ void WindowHost::stop() {
   for (auto &session : sessions_) {
     closePopup(*session);
   }
-  popup_.stop();
+  tree_.cancel();
+  tree_.hostOverlay(false);
+  tree_.overlayViewport({});
   if (tooltip_) {
     tooltip_->stop();
   }
@@ -374,7 +394,7 @@ void WindowHost::stop() {
 }
 
 bool WindowHost::idle() const {
-  return work_ == 0 && sessions_.empty() && popup_.idle() && (!tooltip_ || tooltip_->idle());
+  return work_ == 0 && sessions_.empty() && (!tooltip_ || tooltip_->idle());
 }
 
 void WindowHost::checkIdle() {
@@ -409,7 +429,7 @@ const Id &WindowHost::tooltipTarget() const {
 
 // A tooltip gives way to this window's popups, declared or hosted.
 void WindowHost::quiet() {
-  if (tooltip_ && (!sessions_.empty() || !popup_.idle())) {
+  if (tooltip_ && !sessions_.empty()) {
     tooltip_->dismiss();
   }
 }
@@ -450,9 +470,28 @@ base::Task WindowHost::input() {
         tooltip_->accept(event);
         quiet();
       }
-      bool changed = popup_.accept(event);
-      if (popup_.clipboardPending()) {
-        changed = co_await popup_.clipboard() || changed;
+      if (event.kind == window::Input::kFocused || event.kind == window::Input::kUnfocused) {
+        ownerFocused_ = event.kind == window::Input::kFocused;
+      }
+      // A popup showing the overlay takes the focus and the pointer, which closes nothing; the
+      // owner taking the focus back is a press outside it, which does.
+      bool changed = false;
+      if (const auto *shown = overlaySession()) {
+        if (event.kind == window::Input::kUnfocused || event.kind == window::Input::kLeave) {
+          if (options_.handled) {
+            options_.handled(event, false);
+          }
+          continue;
+        }
+        if (event.kind == window::Input::kFocused && !shown->opening) {
+          changed = tree_.cancel();
+        }
+      }
+      changed = input_.accept(tree_, event, trigger_) || changed;
+      edited();
+      syncOverlay();
+      if (input_.clipboardPending()) {
+        changed = co_await input_.clipboard(tree_, window_) || changed;
         if (!running_) {
           co_return;
         }
@@ -468,16 +507,7 @@ base::Task WindowHost::input() {
       co_return;
     }
 
-    // A newly held scroll arrow or channel starts the repeat's first, longer delay.
-    if (tree_.repeating() && !repeatHeld_) {
-      repeatTimer_.setAfter(std::chrono::microseconds(ScrollBar::kRepeatDelay));
-      if (!repeatWaiting_) {
-        repeatWaiting_ = true;
-        ++work_;
-        executor_.spawn(repeat());
-      }
-    }
-    repeatHeld_ = tree_.repeating();
+    armRepeat();
 
     // A refusal leaves the cursor as it was, which is harmless.
     if (auto wanted = tree_.cursor(); wanted != cursor_) {
@@ -485,6 +515,33 @@ base::Task WindowHost::input() {
       (void)co_await window_.setCursor(wanted);
     }
   }
+}
+
+// A newly held scroll arrow or channel starts the repeat's first, longer delay.
+void WindowHost::armRepeat() {
+  if (tree_.repeating() && !repeatHeld_) {
+    repeatTimer_.setAfter(std::chrono::microseconds(ScrollBar::kRepeatDelay));
+    if (!repeatWaiting_) {
+      repeatWaiting_ = true;
+      ++work_;
+      executor_.spawn(repeat());
+    }
+  }
+  repeatHeld_ = tree_.repeating();
+}
+
+// An edit the tree asks for, as a text field's context menu does, goes to the clipboard as the
+// window's own editing request would.
+void WindowHost::edited() {
+  auto edit = tree_.takeEdit();
+  if (!edit) {
+    return;
+  }
+  window::Event event;
+  event.kind = *edit == Tree::Edit::Cut    ? window::Input::kCut
+               : *edit == Tree::Edit::Copy ? window::Input::kCopy
+                                           : window::Input::kPaste;
+  input_.accept(tree_, event);
 }
 
 // Scrolls again on ScrollBar's schedule while an arrow or channel is held. Only one runs at a time;
@@ -511,7 +568,12 @@ base::Task WindowHost::configure() {
       end(End::Disconnected, "its configuration ended");
       co_return;
     }
-    if (running_) {
+    if (!running_) {
+      break;
+    }
+    if (showsOverlay_) {
+      redraw();
+    } else {
       tree_.cancel();
       invalidate();
     }
@@ -520,6 +582,10 @@ base::Task WindowHost::configure() {
 
 base::Task WindowHost::render() {
   Work held(*this);
+  if (showsOverlay_) {
+    co_await renderOverlay();
+    co_return;
+  }
   while (running_) {
     co_await Changed{*this};
     if (!running_) {
@@ -550,7 +616,6 @@ base::Task WindowHost::render() {
                    std::max(0.0f, static_cast<float>(configuration.height) - options_.footer),
                    options_.padding);
     }
-    popup_.refresh();
     if (tooltip_) {
       tooltip_->refresh();
       quiet();
@@ -626,5 +691,219 @@ base::Task WindowHost::render() {
       options_.presented();
     }
   }
+}
+} // namespace desktop::ui
+
+namespace desktop::ui {
+// The overlay's popup, unless it is closing.
+WindowHost::Session *WindowHost::overlaySession() {
+  for (auto &session : sessions_) {
+    if (session->overlay && !session->closing) {
+      return session.get();
+    }
+  }
+  return nullptr;
+}
+
+// Shows the tree's overlay in a popup while its control asks for one, closing the popup when the
+// overlay closes or another opens.
+void WindowHost::syncOverlay() {
+  if (showsOverlay_) {
+    return;
+  }
+  const auto *open = tree_.overlay().empty() ? nullptr : tree_.find(tree_.overlay());
+  std::optional<Control::OverlayPopup> wanted;
+  if (open && open->element.control) {
+    wanted = open->element.control->overlayPopup(tree_, *open);
+  }
+  auto *shown = overlaySession();
+  if (shown && (!wanted || shown->anchor != tree_.overlay())) {
+    closeOverlay(*shown);
+    shown = nullptr;
+  }
+  if (shown) {
+    shown->host->redraw();
+    return;
+  }
+  if (!wanted || !running_ || !started_) {
+    return;
+  }
+  tree_.hostOverlay(true);
+  trigger_ = wanted->toggles ? tree_.overlay() : Id{};
+  auto &session = *sessions_.emplace_back(std::make_unique<Session>());
+  session.overlay = true;
+  session.anchor = tree_.overlay();
+  session.request = *wanted;
+  Options options;
+  options.name = options_.name + " popup";
+  session.host = std::unique_ptr<WindowHost>(
+      new WindowHost(executor_, {}, fonts_, pictures_, colors_, std::move(options), this));
+  session.host->showsOverlay_ = true;
+  ++work_;
+  executor_.spawn(openOverlay(session));
+  quiet();
+}
+
+// Gives the overlay back to the window, which no popup shows it in now, and closes the popup.
+void WindowHost::closeOverlay(Session &session) {
+  tree_.overlayViewport({});
+  tree_.hostOverlay(false);
+  closePopup(session);
+}
+
+base::Task WindowHost::openOverlay(Session &session) {
+  Work held(*this);
+  co_await Presented{*this};
+  auto &shown = *session.host;
+  bool opened = false;
+  if (running_ && !session.closing) {
+    const auto &request = session.request;
+    window::PopupArea anchor{static_cast<int32_t>(std::floor(request.anchor.x)),
+                             static_cast<int32_t>(std::floor(request.anchor.y)),
+                             static_cast<uint32_t>(std::ceil(request.anchor.width)),
+                             static_cast<uint32_t>(std::ceil(request.anchor.height))};
+    opened = co_await window_.openPopup(
+        shown.window(), anchor, static_cast<uint32_t>(std::ceil(request.width)),
+        static_cast<uint32_t>(std::ceil(request.height)), &shown.placed_);
+  }
+  session.opening = false;
+  if (!opened || session.closing || !running_) {
+    // A popup that could not open takes its overlay with it.
+    bool failed = !opened && !session.closing && running_;
+    shown.stop();
+    shown.close();
+    forget(session);
+    if (failed) {
+      base::logWarning("A popup of the %s window could not be opened.", options_.name.c_str());
+      tree_.overlayViewport({});
+      tree_.hostOverlay(false);
+      tree_.cancel();
+      invalidate();
+    }
+    quiet();
+    co_return;
+  }
+  const auto &placed = shown.placed_;
+  tree_.overlayViewport({static_cast<float>(placed.x), static_cast<float>(placed.y),
+                         static_cast<float>(placed.width), static_cast<float>(placed.height)});
+  shown.start();
+  invalidate();
+}
+
+// The overlay's popup closed, lost the focus or lost its input: the overlay closes too. Where the
+// focus went, the owner's last word on it says.
+void WindowHost::overlayLost(bool focus) {
+  tree_.cancel();
+  if (focus) {
+    tree_.focusWindow(ownerFocused_);
+  }
+  syncOverlay();
+  invalidate();
+}
+
+// Input the overlay's popup passed to the tree.
+void WindowHost::overlayInput(bool changed) {
+  edited();
+  syncOverlay();
+  armRepeat();
+  if (changed) {
+    invalidate();
+  }
+  if (input_.clipboardPending()) {
+    ++work_;
+    executor_.spawn(clipboard());
+  }
+}
+
+// A popup showing its parent's overlay passes its input to the parent's tree, in the tree's
+// coordinates, through an Input of its own, which keeps this window's modifiers and clicks. The
+// window's editing requests go to the parent's, which has the field they edit.
+base::Task WindowHost::forward() {
+  Work held(*this);
+  auto &owner = *parent_;
+  std::vector<window::Event> events;
+  while (running_) {
+    if (!co_await window_.input(events)) {
+      if (running_) {
+        owner.overlayLost(false);
+      }
+      co_return;
+    }
+    for (auto event : events) {
+      if (!running_) {
+        co_return;
+      }
+      if (event.kind == window::Input::kClose || event.kind == window::Input::kUnfocused ||
+          event.kind == window::Input::kReset) {
+        owner.overlayLost(event.kind == window::Input::kUnfocused);
+        co_return;
+      }
+      bool changed = false;
+      if (event.kind == window::Input::kCut || event.kind == window::Input::kCopy ||
+          event.kind == window::Input::kPaste) {
+        changed = owner.input_.accept(owner.tree_, event);
+      } else {
+        event.x += placed_.x;
+        event.y += placed_.y;
+        changed = input_.accept(owner.tree_, event);
+      }
+      owner.overlayInput(changed);
+    }
+  }
+}
+
+// Draws the parent's overlay at the area the popup was granted, whole each frame, since it is
+// small.
+base::Async<bool> WindowHost::renderOverlay() {
+  auto &owner = *parent_;
+  while (running_) {
+    co_await Changed{*this};
+    if (!running_) {
+      break;
+    }
+    auto frame = co_await window_.acquire();
+    if (!running_ || !frame.valid()) {
+      break;
+    }
+    auto configuration = frame.configuration();
+    auto *faces = fonts_.at(configuration.scale);
+    if (!faces) {
+      break;
+    }
+    Rect area{static_cast<float>(placed_.x), static_cast<float>(placed_.y),
+              static_cast<float>(configuration.width), static_cast<float>(configuration.height)};
+    auto current = owner.tree_.overlayArea();
+    if (current.x != area.x || current.y != area.y || current.width != area.width ||
+        current.height != area.height) {
+      owner.tree_.overlayViewport(area);
+    }
+    dirty_ = false;
+    auto surface = frame.surface();
+    {
+      auto raster =
+          drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
+      if (!raster) {
+        break;
+      }
+      if (!paintOverlay(*raster->getCanvas(), owner.tree_, *faces, pictures_, colors_)) {
+        raster->getCanvas()->clear(drawing::opaque(colors_.window));
+      }
+    }
+    window::Rectangle damage{0, 0, surface.width, surface.height};
+    auto outcome = co_await window_.commit(std::move(frame), &damage, 1);
+    if (!running_) {
+      break;
+    }
+    if (outcome == window::CommitResult::kReconfigured) {
+      redraw();
+    } else if (outcome != window::CommitResult::kPresented) {
+      break;
+    }
+    ++frames_;
+  }
+  if (running_) {
+    owner.overlayLost(false);
+  }
+  co_return true;
 }
 } // namespace desktop::ui

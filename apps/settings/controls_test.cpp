@@ -89,15 +89,30 @@ void editing() {
   tree.press(x(3), 12, true);
   tree.release(x(3), 12);
   check(tree.textTarget()->selected() == "one", "Shift click extends the existing anchor");
-  auto context = tree.contextText(x(3) - 1, 12);
-  check(context && context->selected() == "one",
-        "context click preserves selection through the last selected glyph");
-  tree.hover(x(8), 12);
-  tree.release(x(8), 12);
+  auto before = value.get();
+  check(tree.context(x(3) - 1, 12) && tree.textTarget()->selected() == "one" &&
+            ui::names(tree.overlay(), "edit"),
+        "context click preserves selection through the last selected glyph and opens a menu");
+  // The menu opens at the pointer: Cut, Copy and Paste, chosen by the arrows or the pointer.
+  check(tree.key(ui::Key::Down) && tree.key(ui::Key::Enter) && tree.overlay().empty() &&
+            tree.takeEdit() == ui::Tree::Edit::Cut && value.get() == before,
+        "the menu's Cut asks for the edit, leaving the clipboard to whoever reads the input");
+  tree.context(x(3) - 1, 12);
+  check(!tree.text("z") && value.get() == before, "an open menu takes typing");
+  check(tree.key(ui::Key::Escape) && tree.overlay().empty() && !tree.takeEdit(),
+        "Escape dismisses the menu without an edit");
+  tree.context(x(3) - 1, 12);
+  tree.press(230, 12);
+  check(tree.overlay().empty(), "a press outside the menu dismisses it");
+  tree.release(230, 12);
   check(tree.textTarget()->selected() == "one", "context click does not begin a selection drag");
-  context = tree.contextText(x(5), 12);
-  check(context && context->selected().empty() && ui::TextField::caret(*tree.find("edit")) == 5,
+  check(tree.context(x(5), 12) && tree.textTarget()->selected().empty() &&
+            ui::TextField::caret(*tree.find("edit")) == 5,
         "context click outside selection places the caret");
+  tree.key(ui::Key::Down);
+  tree.key(ui::Key::Enter);
+  check(tree.takeEdit() == ui::Tree::Edit::Paste,
+        "without a selection, Cut and Copy are disabled and Down reaches Paste");
   tree.key(ui::Key::Home);
   tree.key(ui::Key::Right, true);
   tree.key(ui::Key::Right, true);
@@ -132,15 +147,15 @@ void editing() {
   tree.focusWindow(false);
   check(!tree.textTarget() && !tree.text("x"),
         "inactive fields reject editing and clipboard capture");
-  check(!tree.contextText(x(1), 12), "inactive fields reject context menus");
+  check(!tree.context(x(1), 12) && tree.overlay().empty(), "inactive fields reject context menus");
   tree.focusWindow(true);
   auto disabled = view();
   disabled.enabled = false;
   tree.update(std::move(disabled));
-  check(!tree.contextText(x(1), 12), "disabled fields reject context menus");
+  check(!tree.context(x(1), 12) && tree.overlay().empty(), "disabled fields reject context menus");
   tree.update(ui::button("button", "Button", {}));
   tree.layout(240, 40, 4);
-  check(!tree.contextText(12, 12), "other controls do not capture text context targets");
+  check(!tree.context(12, 12) && tree.overlay().empty(), "other controls open no context menu");
 }
 
 void choices() {
@@ -315,14 +330,14 @@ void popupLists() {
   tree.layout(100, 32);
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Space);
-  tree.hostList(true);
-  check(tree.listInPopup() && !ui::ComboBox::list(tree).shown,
+  tree.hostOverlay(true);
+  check(tree.overlayHosted() && !ui::ComboBox::list(tree).shown,
         "a pending popup list has no inline rows before its viewport arrives");
   tree.release(5, 45);
   tree.unhover();
   check(value.get() == "First" && ui::names(ui::ComboBox::opened(tree), "combo"),
         "pending popup rows cannot be selected and owner leave preserves the list");
-  tree.listViewport({-20, -58, 100, 56});
+  tree.overlayViewport({-20, -58, 100, 56});
   auto list = ui::ComboBox::list(tree);
   check(list.shown && list.count == 3 && list.list.x == -20 && list.list.y == -58,
         "popup lists use the granted viewport beyond the parent bounds");
@@ -338,18 +353,18 @@ void popupLists() {
   check(value.get() == "Third" && ui::ComboBox::opened(tree).empty(),
         "a release outside the owner chooses a popup row");
   tree.key(ui::Key::Space);
-  tree.listViewport({0, 30, 100, 10});
+  tree.overlayViewport({0, 30, 100, 10});
   check(ui::ComboBox::list(tree).row(0).height == 8,
         "a tiny popup clips its row's hit area inside the border");
   tree.release(5, 45);
   check(!ui::ComboBox::opened(tree).empty(),
         "a release below a tiny popup never chooses its clipped row");
   tree.cancel();
-  tree.listViewport({});
-  check(tree.listInPopup() && !ui::ComboBox::list(tree).shown,
+  tree.overlayViewport({});
+  check(tree.overlayHosted() && !ui::ComboBox::list(tree).shown,
         "clearing a popup viewport keeps inline painting suppressed until release");
-  tree.hostList(false);
-  check(!tree.listInPopup(), "closing the host restores inline list layout");
+  tree.hostOverlay(false);
+  check(!tree.overlayHosted(), "closing the host restores inline list layout");
 }
 
 // A schema tree this test owns. Its domains are fixtures, not proposed settings: what is being
@@ -1284,15 +1299,15 @@ void popupPainting(const std::vector<unsigned char> &regular,
     auto viewport = ui::ComboBox::list(tree).list;
     paint();
     check(!preserved(), "an inline list covers the owner's content");
-    tree.hostList(true);
+    tree.hostOverlay(true);
     paint();
     check(preserved(), "a pending popup leaves the owner's covered content visible");
-    tree.listViewport(viewport);
+    tree.overlayViewport(viewport);
     paint();
     check(preserved(), "a granted popup keeps the list out of the owner's pixels");
     tree.cancel();
-    tree.listViewport({});
-    tree.hostList(false);
+    tree.overlayViewport({});
+    tree.hostOverlay(false);
     paint();
     check(preserved(), "popup closure preserves the owner's covered content");
   }

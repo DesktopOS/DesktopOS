@@ -211,8 +211,26 @@ public:
   // the rest do nothing.
   virtual bool act(Tree &tree, Node &node, Act act) const;
 
-  // An overlay the control opened with Tree::openOverlay: drawn over everything else, and taking
-  // every key, press and motion while it is open. Tab is offered and then closes it.
+  // A secondary press on it, the tree having focused it if it takes focus: whether that did
+  // anything, such as opening a context menu as its overlay.
+  virtual bool context(Tree &tree, Node &node, float x, float y) const;
+
+  // Where a popup showing its open overlay hangs from, in the tree's logical units, and the size it
+  // asks for, or empty to draw the overlay in its window. With `toggles`, the anchor's own control
+  // opens and closes it, so a press there that dismisses the popup is consumed rather than
+  // reopening it (Input::accept's popup trigger).
+  struct OverlayPopup {
+    Rect anchor;
+    float width = 0, height = 0;
+    bool toggles = true;
+  };
+  virtual std::optional<OverlayPopup> overlayPopup(const Tree &tree, const Node &node) const;
+  // A popup host gave its overlay an area, or took it away (Tree::overlayArea).
+  virtual void overlayPlaced(Tree &tree, Node &node) const;
+
+  // An overlay the control opened with Tree::openOverlay: drawn over everything else, or in a popup
+  // a window host opens for it, and taking every key, press and motion while it is open. Tab is
+  // offered and then closes it.
   virtual void paintOverlay(Painter &painter, const Tree &tree, const Node &node) const;
   virtual bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const;
   virtual bool overlayPress(Tree &tree, Node &node, float x, float y) const;

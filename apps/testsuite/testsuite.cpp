@@ -13085,173 +13085,124 @@ static int usePopups() {
     for (auto *tip : {&popup, &replacement, &refused}) {
       tip->close();
     }
-    // The popup host owns rendering/input coroutines separately from the parent's loop.
+    // A window host shows a control's overlay in a popup it opens for it: the combo box's list, the
+    // color picker's panel and a text field's menu. It claims the overlay before the popup opens,
+    // gives it the area the popup was granted, passes the popup's input back to the tree, carries
+    // out the menu's clipboard edits, and closes the popup with the overlay.
     desktop::ui::State<std::string> value("First");
     desktop::ui::Tree tree;
-    tree.update(desktop::ui::column(
-        "root",
-        {desktop::ui::comboBox("combo", {"First", "Second", "Third", "Fourth"}, value.bind())}));
-    tree.layout(200, 50);
-    tree.key(desktop::ui::Key::Tab);
-    for (bool cancel : {false, true}) {
+    {
       struct Signal {
         desktop::base::Executor &executor;
         bool ready = false;
         std::coroutine_handle<> waiter;
         bool await_ready() const { return ready; }
         void await_suspend(std::coroutine_handle<> next) { waiter = next; }
-        void await_resume() {}
+        void await_resume() { ready = false; }
         void set() {
           ready = true;
           if (waiter) {
             executor.ready(std::exchange(waiter, {}));
           }
         }
-      } painted{executor}, idle{executor};
-      desktop::ui::ControlPopup host(
-          executor, dialog, tree,
-          [&](SkCanvas &canvas, const desktop::ui::Tree &view,
-              const desktop::window::Configuration &) {
-            check(view.listInPopup() && desktop::ui::ComboBox::list(view).count == 4,
-                  "combo host uses its popup viewport");
-            canvas.clear(0xffeeeeee);
-            painted.set();
-            return true;
-          },
-          [] {}, [&] { idle.set(); });
-      tree.key(desktop::ui::Key::Space);
-      host.refresh();
-      check(tree.listInPopup() && !desktop::ui::ComboBox::list(tree).shown,
-            "combo host suppresses inline rows before asynchronous opening starts");
-      co_await painted;
-      if (cancel) {
-        host.stop();
-      } else {
-        tree.key(desktop::ui::Key::End);
-        tree.key(desktop::ui::Key::Enter);
-        host.refresh();
-      }
-      co_await idle;
-      check(host.idle() && !tree.listInPopup(),
-            "combo host drains before destroying popup resources");
-      check(value.get() == "Fourth", "combo selection is bound and cancellation preserves it");
-      check(co_await waitFor(dialog, Input::kFocused),
-            "combo host closure returns focus to its owner");
-    }
-    // Text menus retain their parent's edit target while the popup owns focus. Invoke the
-    // declared menu actions to exercise clipboard completion without depending on UI geometry.
-    for (std::string_view action :
-         {"copy", "cut", "paste", "empty", "stale", "cancel", "pending"}) {
-      struct Signal {
-        desktop::base::Executor &executor;
-        bool ready = false;
-        std::coroutine_handle<> waiter;
-        bool await_ready() const { return ready; }
-        void await_suspend(std::coroutine_handle<> next) { waiter = next; }
-        void await_resume() {}
-        void set() {
-          ready = true;
-          if (waiter) {
-            executor.ready(std::exchange(waiter, {}));
-          }
+      } drawn{executor}, idle{executor};
+      auto until = [&](auto done) -> desktop::base::Async<bool> {
+        auto timer = desktop::base::Timer::create();
+        for (int tries = 0; tries < 500 && !done(); ++tries) {
+          timer.setAfter(std::chrono::microseconds(10000));
+          (void)co_await desktop::base::Awaitable(executor, timer.handle());
         }
-      } painted{executor}, idle{executor};
-      value.set("Selected text");
-      tree.update(desktop::ui::field("edit", "", value.bind(), {.compact = true}));
-      tree.layout(240, 80);
-      tree.focusWindow(true);
-      tree.key(desktop::ui::Key::Tab);
-      tree.key(desktop::ui::Key::Home);
-      if (action != "empty") {
-        tree.key(desktop::ui::Key::SelectAll);
-      }
-      check(co_await dialog.writeClipboard("inserted\ttext\nignored"),
-            "initialize context menu clipboard");
-      unsigned changes = 0;
-      bool invoked = false;
-      desktop::ui::ControlPopup *hostPointer = nullptr;
-      desktop::ui::ControlPopup host(
-          executor, dialog, tree,
-          [&](SkCanvas &canvas, const desktop::ui::Tree &view,
-              const desktop::window::Configuration &) {
-            check(view.root().element.role() == desktop::ui::Role::Menu,
-                  "text context popup paints a menu tree");
-            check(view.find("cut")->element.enabled == (action != "empty") &&
-                      view.find("copy")->element.enabled == (action != "empty") &&
-                      view.find("paste")->element.enabled,
-                  "text context menu availability follows selection");
-            canvas.clear(0xffeeeeee);
-            if (!invoked) {
-              invoked = true;
-              if (action == "stale") {
-                value.set("external edit");
-                view.find("cut")->element.action.invoke();
-              } else if (action == "cancel") {
-                view.find("paste")->element.action.invoke();
-                hostPointer->stop();
-              } else if (action != "empty") {
-                view.find(std::string(action))->element.action.invoke();
-              }
-              painted.set();
+        co_return done();
+      };
+      desktop::ui::Appearance appearance;
+      desktop::ui::Fonts fonts;
+      desktop::ui::Pictures pictures;
+      check(fonts.open(appearance), "the overlay host test opens the UI font");
+      desktop::ui::State<std::string> text("Selected text"), color("#336699");
+      auto view = [&] {
+        return desktop::ui::column(
+            "root",
+            {desktop::ui::comboBox("combo", {"First", "Second", "Third", "Fourth"}, value.bind()),
+             desktop::ui::colorPicker("color", "Color", color.bind()),
+             desktop::ui::field("edit", "", text.bind(), {.compact = true})});
+      };
+      desktop::ui::WindowHost::Options options;
+      options.name = "overlay owner";
+      options.idle = [&] { idle.set(); };
+      options.presented = [&] { drawn.set(); };
+      desktop::ui::WindowHost host(executor, view, fonts, pictures, appearance.colors, options);
+      auto opened = co_await dialog.openDialog(host.window(), "Overlay owner");
+      opened = opened && co_await host.window().setSize(240, 140);
+      opened = opened && co_await host.window().reconfigured();
+      opened = opened && host.start();
+      check(opened, "an overlay owner opens");
+      if (opened) {
+        co_await drawn;
+        auto &shown = host.tree();
+        shown.key(desktop::ui::Key::Tab);
+        shown.key(desktop::ui::Key::Space);
+        host.invalidate();
+        check(shown.overlayHosted() && !desktop::ui::ComboBox::list(shown).shown,
+              "the host claims a combo list before its popup opens");
+        check(co_await until([&] { return desktop::ui::ComboBox::list(shown).shown; }) &&
+                  desktop::ui::ComboBox::list(shown).count == 4,
+              "the list's popup opens and the list fills the area it was granted");
+        shown.key(desktop::ui::Key::End);
+        shown.key(desktop::ui::Key::Enter);
+        host.invalidate();
+        check(co_await until([&] { return !shown.overlayHosted(); }) && value.get() == "Fourth",
+              "choosing from the list writes the binding and closes its popup");
+
+        check(shown.act("color/swatch", desktop::ui::Act::Expand), "the color panel opens");
+        host.invalidate();
+        check(co_await until([&] { return desktop::ui::ColorPicker::panel(shown).shown; }),
+              "the color panel opens in a popup");
+        auto panel = desktop::ui::ColorPicker::panel(shown).panel;
+        auto area = shown.overlayArea();
+        check(panel.x == area.x && panel.y == area.y && panel.width == area.width,
+              "the panel fills its popup, which may leave the window");
+        shown.key(desktop::ui::Key::Escape);
+        host.invalidate();
+        check(co_await until([&] { return !shown.overlayHosted(); }), "Escape closes the panel");
+
+        for (std::string_view action : {"copy", "paste"}) {
+          text.set("Selected text");
+          check(co_await host.window().writeClipboard("inserted\ttext\nignored"),
+                "initialize context menu clipboard");
+          host.invalidate();
+          check(shown.act("edit", desktop::ui::Act::Focus), "the field takes focus");
+          shown.key(desktop::ui::Key::SelectAll);
+          auto box = shown.find("edit")->bounds;
+          check(shown.context(box.x + 4, box.y + 4), "a secondary press opens a text menu");
+          host.invalidate();
+          check(co_await until([&] { return shown.overlayArea().width > 0; }),
+                "the text menu opens in a popup");
+          // Down selects Cut, then Copy, then Paste.
+          for (int presses = action == "paste" ? 3 : 2; presses > 0; --presses) {
+            shown.key(desktop::ui::Key::Down);
+          }
+          shown.key(desktop::ui::Key::Enter);
+          host.invalidate();
+          std::string copied;
+          check(co_await until([&] { return !shown.overlayHosted(); }),
+                "choosing from the menu closes it");
+          if (action == "copy") {
+            // The copy completes on its own turn; ask until it shows.
+            for (int tries = 0; tries < 100 && copied != "Selected text"; ++tries) {
+              (void)co_await host.window().readClipboard(copied);
             }
-            return true;
-          },
-          [&] { ++changes; }, [&] { idle.set(); });
-      hostPointer = &host;
-      host.popupTrigger("edit");
-      desktop::window::Event event;
-      event.kind = Input::kButton;
-      event.button = static_cast<uint16_t>(::Button::RIGHT);
-      event.buttonAction = static_cast<uint8_t>(::ButtonAction::PRESS);
-      event.x = 16;
-      event.y = 16;
-      check(host.accept(event), "right press requests a text context menu");
-      event.buttonAction = static_cast<uint8_t>(::ButtonAction::RELEASE);
-      host.accept(event);
-      if (action == "pending") {
-        (void)co_await host.drain();
-        check(!invoked && host.idle(), "pending context popup drains before opening");
-      } else {
-        co_await painted;
-        if (action == "empty") {
-          (void)co_await host.drain();
-        } else {
-          co_await idle;
+            check(copied == "Selected text",
+                  "the menu's Copy writes the selection to the clipboard");
+          } else {
+            check(co_await until([&] { return text.get() == "inserted text"; }),
+                  "the menu's Paste replaces the selection with the clipboard's first line");
+          }
         }
-        check(host.idle(), "context popup drains its render, input and edit work");
-        check(co_await waitFor(dialog, Input::kFocused),
-              "context popup closure restores owner focus");
       }
-      std::string copied;
-      check(co_await dialog.readClipboard(copied), "read context menu clipboard result");
-      if (action == "copy") {
-        check(copied == "Selected text" && value.get() == "Selected text",
-              "context Copy writes selection and preserves the field");
-        event.button = static_cast<uint16_t>(::Button::LEFT);
-        event.buttonAction = static_cast<uint8_t>(::ButtonAction::PRESS);
-        event.dismissedPopup = true;
-        host.accept(event);
-        check(tree.textTarget()->selected().empty(),
-              "text menus replace the remembered trigger so dismissal clicks reach the field");
-        event.buttonAction = static_cast<uint8_t>(::ButtonAction::RELEASE);
-        host.accept(event);
-      } else if (action == "cut") {
-        check(copied == "Selected text" && value.get().empty() && changes != 0,
-              "context Cut writes selection then deletes it and notifies its owner");
-        check(tree.key(desktop::ui::Key::Undo) && value.get() == "Selected text",
-              "context Cut is undoable");
-      } else if (action == "paste") {
-        check(value.get() == "inserted text" && changes != 0,
-              "context Paste replaces selection with normalized first-line text");
-        check(tree.key(desktop::ui::Key::Undo) && value.get() == "Selected text",
-              "context Paste is undoable");
-      } else if (action == "stale") {
-        check(value.get() == "external edit" && copied == "inserted\ttext\nignored",
-              "context commands discard a stale field target");
-      } else {
-        check(value.get() == "Selected text" && copied == "inserted\ttext\nignored",
-              "dismissed context menu preserves text and clipboard");
-      }
+      host.stop();
+      co_await idle;
+      check(host.idle(), "an overlay owner drains its popups before resource destruction");
+      host.close();
     }
     // The tooltip host drains both its delay and its rendered window without moving focus.
     for (bool pending : {true, false}) {

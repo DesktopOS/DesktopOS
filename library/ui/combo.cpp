@@ -5,7 +5,7 @@
 #include <window/geometry.h>
 
 // The combo box: a field showing a binding's value, whose list of choices drops below it as the
-// tree's overlay, or into a popup a ControlPopup hosts. See library/ui/README.md#checkboxes-and-
+// tree's overlay, which a window host shows in a popup. See library/ui/README.md#checkboxes-and-
 // radio-groups for how it is operated.
 namespace desktop::ui {
 namespace {
@@ -154,10 +154,16 @@ public:
   // An open list's: a one-unit rule in the text color around 18-unit rows, the highlighted one in
   // the selection colors, drawn over everything else unless a popup hosts it.
   void paintOverlay(Painter &p, const Tree &tree, const Node &node) const override {
-    if (!tree.listInPopup()) {
-      drawList(p, tree, node, false);
-    }
+    drawList(p, tree, node);
   }
+  // A popup hangs below the box, as wide as it, with room for up to twelve rows; longer lists
+  // scroll.
+  std::optional<OverlayPopup> overlayPopup(const Tree &, const Node &node) const override {
+    auto rows = static_cast<float>(std::min<size_t>(12, of(node).choices_.size()));
+    return OverlayPopup{node.bounds, node.bounds.width, rows * DropDown::kRow + 2};
+  }
+  // Shows the highlighted row in the area the popup was granted.
+  void overlayPlaced(Tree &tree, Node &node) const override { reveal(tree, node); }
   bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const override {
     if (press.control || (press.repeat && (press.key == Key::Enter || press.key == Key::Space))) {
       return false;
@@ -290,7 +296,7 @@ public:
     state.first = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
     return rows != 0;
   }
-  bool overlayHolds(const Tree &tree, const Node &) const override { return tree.listInPopup(); }
+  bool overlayHolds(const Tree &tree, const Node &) const override { return tree.overlayHosted(); }
   bool overlayLeave(Tree &, Node &node) const override {
     return std::exchange(stateOf<ComboState>(node)->pointed, false);
   }
@@ -319,8 +325,8 @@ public:
   static DropDown list(const Tree &tree, const Node &node) {
     DropDown result;
     const auto *state = stateOf<ComboState>(node);
-    bool hosted = tree.listInPopup();
-    auto area = tree.listArea();
+    bool hosted = tree.overlayHosted();
+    auto area = tree.overlayArea();
     if (!state || tree.overlay() != node.id || of(node).choices_.empty() ||
         (hosted && (area.width <= 0 || area.height <= 0))) {
       return result;
@@ -358,21 +364,12 @@ public:
     }
   }
 
-  static void drawList(Painter &p, const Tree &tree, const Node &node, bool local) {
+  static void drawList(Painter &p, const Tree &tree, const Node &node) {
     auto shown = list(tree, node);
     if (!shown.shown) {
       return;
     }
     const auto &state = *stateOf<ComboState>(node);
-    if (local) {
-      float x = shown.list.x, y = shown.list.y;
-      shown.list.x = shown.list.y = 0;
-      for (auto *part :
-           {&shown.bar.bar, &shown.bar.up, &shown.bar.down, &shown.bar.channel, &shown.bar.thumb}) {
-        part->x -= x;
-        part->y -= y;
-      }
-    }
     const auto &colors = p.colors;
     const auto &choices = of(node).choices_;
     p.box(shown.list, colors.window);
@@ -491,30 +488,6 @@ bool ComboBox::barPointed(const Tree &tree) {
 DropDown ComboBox::list(const Tree &tree) {
   const auto *node = openList(tree);
   return node ? ComboControl::list(tree, *node) : DropDown{};
-}
-
-// Reveals the highlighted row in the viewport a popup host grants.
-void Tree::listViewport(Rect area) {
-  listArea_ = area;
-  if (auto *node = overlay_.empty() ? nullptr : findMutable(overlay_);
-      node && stateOf<ComboState>(*node)) {
-    ComboControl::reveal(*this, *node);
-  }
-}
-
-bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
-                   const Colors &colors) {
-  const auto *node = openList(tree);
-  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
-  if (!node || !ComboControl::list(tree, *node).shown || scale <= 0) {
-    return false;
-  }
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clear(drawing::opaque(colors.window));
-  canvas.scale(scale, scale);
-  Painter painter(canvas, faces, pictures, colors);
-  ComboControl::drawList(painter, tree, *node, true);
-  return faces.text().valid();
 }
 
 Element comboBox(std::string key, std::vector<std::string> choices, Binding<std::string> value,

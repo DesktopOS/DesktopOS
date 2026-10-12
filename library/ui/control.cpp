@@ -59,6 +59,11 @@ bool Control::act(Tree &tree, Node &node, Act act) const {
   return true;
 }
 
+bool Control::context(Tree &, Node &, float, float) const { return false; }
+std::optional<Control::OverlayPopup> Control::overlayPopup(const Tree &, const Node &) const {
+  return {};
+}
+void Control::overlayPlaced(Tree &, Node &) const {}
 void Control::paintOverlay(Painter &, const Tree &, const Node &) const {}
 bool Control::overlayKey(Tree &, Node &, const KeyPress &) const { return false; }
 bool Control::overlayPress(Tree &tree, Node &, float, float) const {

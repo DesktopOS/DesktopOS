@@ -232,8 +232,13 @@ public:
   std::optional<bool> overlayWheel(Tree &tree, Node &, float, float, float) const override {
     return tree.closeOverlay();
   }
-  bool overlayHolds(const Tree &, const Node &node) const override {
-    return stateOf<ColorState>(node)->drag != ColorState::Drag::None;
+  // A drag in the panel goes on outside it, and a popup showing it has the pointer.
+  bool overlayHolds(const Tree &tree, const Node &node) const override {
+    return tree.overlayHosted() || stateOf<ColorState>(node)->drag != ColorState::Drag::None;
+  }
+  // A popup hangs below the swatch, the panel's size, so the panel can leave the window.
+  std::optional<OverlayPopup> overlayPopup(const Tree &, const Node &node) const override {
+    return OverlayPopup{node.bounds, kWidth, kHeight};
   }
   void closed(Tree &tree, Node &node) const override {
     auto &state = *stateOf<ColorState>(node);
@@ -242,19 +247,33 @@ public:
     tree.hoverOn({});
   }
 
-  // The panel, below the swatch or above it when there is no room, inside the window.
+  // The panel: the area a popup was granted, or else below the swatch, or above it when there is
+  // no room, inside the window.
   static ColorPanel panel(const Tree &tree, const Node &node) {
     ColorPanel result;
     const auto *state = stateOf<ColorState>(node);
     if (!state || tree.overlay() != node.id || !ui::enabled(node.element)) {
       return result;
     }
-    auto window = tree.area();
-    float width = std::min(220.0f, window.width), height = std::min(206.0f, window.height);
-    float x = std::clamp(node.bounds.x, 0.0f, window.width - width);
-    float below = node.bounds.y + node.bounds.height;
-    float y = below + height <= window.height ? below : node.bounds.y - height;
-    y = std::clamp(y, 0.0f, window.height - height);
+    float x = 0, y = 0, width = 0, height = 0;
+    if (tree.overlayHosted()) {
+      auto area = tree.overlayArea();
+      if (area.width <= 0 || area.height <= 0) {
+        return result;
+      }
+      x = area.x;
+      y = area.y;
+      width = area.width;
+      height = area.height;
+    } else {
+      auto window = tree.area();
+      width = std::min(kWidth, window.width);
+      height = std::min(kHeight, window.height);
+      x = std::clamp(node.bounds.x, 0.0f, window.width - width);
+      float below = node.bounds.y + node.bounds.height;
+      y = below + height <= window.height ? below : node.bounds.y - height;
+      y = std::clamp(y, 0.0f, window.height - height);
+    }
     result.shown = true;
     result.panel = {x, y, width, height};
     float inside = std::max(0.0f, width - 16), spectrumHeight = std::max(0.0f, height - 78);
@@ -266,6 +285,8 @@ public:
   }
 
 private:
+  static constexpr float kWidth = 220, kHeight = 206;
+
   static bool moved(const ColorHSV &before, const ColorHSV &after) {
     return before.hue != after.hue || before.saturation != after.saturation ||
            before.brightness != after.brightness;
