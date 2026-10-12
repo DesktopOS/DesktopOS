@@ -42,7 +42,8 @@ Export bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces,
 Export void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors,
                            bool pointed = false, ScrollPart part = ScrollPart::None,
                            bool arrowSunk = false);
-// Multiline hover text with a flat border. Size includes padding and uses the current face.
+// Hover text with a flat border: its lines, wrapped to keep the tooltip at most 320 logical units
+// wide. Size includes padding and uses the current face.
 Export Rect tooltipSize(std::string_view text, Faces &faces);
 Export void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &faces,
                          const Colors &colors);

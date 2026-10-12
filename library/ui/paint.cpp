@@ -242,22 +242,19 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   return faces.text().valid() && faces.heading().valid() &&
          (!faces.figures() || faces.figures()->valid());
 }
+// Tooltip text wraps to keep a tooltip at most this wide, in logical units, borders included.
+constexpr float kTooltipWidth = 320;
 Rect tooltipSize(std::string_view text, Faces &faces) {
+  auto measure = [&](std::string_view line) { return faces.measure(line); };
   float width = 0;
-  unsigned rows = 0;
-  while (true) {
-    auto end = text.find('\n');
-    width = std::max(width, faces.measure(text.substr(0, end)));
-    ++rows;
-    if (end == std::string_view::npos) {
-      break;
-    }
-    text.remove_prefix(end + 1);
+  auto lines = wrapLines(text, kTooltipWidth - 12, measure);
+  for (auto line : lines) {
+    width = std::max(width, measure(line));
   }
   auto &metrics = faces.text().metrics();
   float line =
       std::ceil(float(metrics.ascent + metrics.descent) * window::kUnitScale / faces.scale()) + 4;
-  return {0, 0, std::ceil(width) + 12, rows * line + 8};
+  return {0, 0, std::ceil(width) + 12, static_cast<float>(lines.size()) * line + 8};
 }
 void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &faces,
                   const Colors &colors) {
@@ -271,13 +268,10 @@ void paintTooltip(SkCanvas &canvas, std::string_view text, Rect area, Faces &fac
   auto &metrics = faces.text().metrics();
   float line = std::ceil(float(metrics.ascent + metrics.descent) / scale) + 4;
   float top = area.y + 4;
-  while (true) {
-    auto end = text.find('\n');
-    writer.draw(text.substr(0, end), area.x + 6, top, line, colors.text);
-    if (end == std::string_view::npos) {
-      break;
-    }
-    text.remove_prefix(end + 1);
+  // Wrapped as tooltipSize wrapped it: at its width, which no line it made is wider than.
+  for (auto row : wrapLines(text, std::min(area.width, kTooltipWidth) - 12,
+                            [&](std::string_view part) { return faces.measure(part); })) {
+    writer.draw(row, area.x + 6, top, line, colors.text);
     top += line;
   }
 }

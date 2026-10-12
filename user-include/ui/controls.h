@@ -212,6 +212,9 @@ struct Element {
   bool compact = false; // Text fields use the label as a hint instead of a caption.
   bool secret = false;  // Text fields draw asterisks and allow paste, but neither copy nor cut.
   LabelStyle labelStyle = LabelStyle::Normal;
+  // A label breaks its text into lines to fit its width, and is 18 units tall for each line. See
+  // wrapLines.
+  bool wrap = false;
 
   // A push button Enter activates when focus is not on another push button. See Tree::key.
   bool isDefault = false;
@@ -388,6 +391,13 @@ Export Element labelled(Id id, Element caption, std::vector<Element> controls);
 // rest of each row after it, as a form's captions and controls do. Anything that is not a row spans
 // the grid, as a heading does. With no text measure the first column is two fifths of the grid.
 Export Element grid(Id id, std::vector<Element> rows);
+
+// `text` broken into lines no wider than `width` by `measure`: at its newlines, and at the spaces
+// where a line would grow wider. A word wider than `width` is a line of its own, and the spaces a
+// line breaks at belong to neither line.
+Export std::vector<std::string_view>
+wrapLines(std::string_view text, float width,
+          const std::function<float(std::string_view)> &measure);
 
 // Empty space taking the remaining width.
 //

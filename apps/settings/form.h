@@ -271,13 +271,13 @@ public:
     auto settings = scroll("settings", {grid("fields", std::move(body))});
     settings.height = fill();
     header.push_back(std::move(settings));
+    auto help = label(
+        "help", "Tab / Shift+Tab: focus. Space: toggle/select. Arrows: choose, edit or scroll.",
+        LabelStyle::Secondary);
+    help.wrap = true;
     header.push_back(column(
-        "footer",
-        {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
-         label("status", status),
-         label("help",
-               "Tab / Shift+Tab: focus. Space: toggle/select. Arrows: choose, edit or scroll.",
-               LabelStyle::Secondary)}));
+        "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
+                   label("status", status), std::move(help)}));
     auto root = column("window", std::move(header));
     root.gap = 8;
     return root;

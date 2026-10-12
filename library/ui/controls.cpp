@@ -60,6 +60,48 @@ bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
 bool enabled(const Element &e) { return e.control && e.control->enabled(e); }
+std::vector<std::string_view> wrapLines(std::string_view text, float width,
+                                        const std::function<float(std::string_view)> &measure) {
+  std::vector<std::string_view> lines;
+  while (true) {
+    auto end = text.find('\n');
+    auto paragraph = text.substr(0, end);
+    // Greedily, a word at a time: a line takes the next word while it still fits.
+    size_t start = 0;
+    while (true) {
+      size_t stop = paragraph.find(' ', start);
+      size_t fits = stop;
+      while (stop != std::string_view::npos) {
+        auto next = paragraph.find_first_not_of(' ', stop);
+        if (next == std::string_view::npos) {
+          break;
+        }
+        auto after = paragraph.find(' ', next);
+        if (measure(paragraph.substr(
+                start, (after == std::string_view::npos ? paragraph.size() : after) - start)) >
+            width) {
+          break;
+        }
+        stop = after;
+        fits = stop;
+      }
+      if (fits == std::string_view::npos) {
+        lines.push_back(paragraph.substr(start));
+        break;
+      }
+      lines.push_back(paragraph.substr(start, fits - start));
+      start = paragraph.find_first_not_of(' ', fits);
+      if (start == std::string_view::npos) {
+        break;
+      }
+    }
+    if (end == std::string_view::npos) {
+      break;
+    }
+    text.remove_prefix(end + 1);
+  }
+  return lines;
+}
 namespace {
 // How far an arrow, a key or a line of text scrolls: one 18-unit row.
 constexpr float kLine = 18;

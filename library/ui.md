@@ -174,7 +174,7 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 The remaining framework contracts are proposals:
 
 - The [framework structure](#proposed-framework-structure) below: rebuilding after asynchronous
-  work, an open control protocol, scoped identity, constraint layout and incremental updates.
+  work, scrolling as a control's own, scoped identity and incremental updates.
 - List virtualization.
 - Accessibility service integration for the existing local roles and focus state.
 - Cross-thread completion delivery to the owning UI thread.
@@ -197,9 +197,10 @@ Keep that shape. Hooks, observable state and a style sheet language are not prop
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: the rest of the window host, the open control protocol, scoped identity,
-constraint layout, then incremental updates once measured. The control protocol should land
-before many more controls are added.
+Suggested order: the rest of the window host, the rest of the control protocol, scoped identity,
+then incremental updates once measured. [Layout](ui/README.md#layout) follows the constraint
+model described here: containers offer room, controls answer with content sizes that may depend
+on width, and lengths are content, fixed or weighted fills.
 
 ### Window host
 
@@ -222,7 +223,7 @@ let the color panel leave its window and leave one popup mechanism.
 
 The [control protocol](ui/README.md#controls) exists: a control measures, paints and operates
 its kind of element, keeps typed state on its node while its type stays the same, and can open
-an overlay the tree routes input to. Every element but the containers is a control.
+an overlay the tree routes input to. Every element is a control.
 
 The containers are controls too: rows, columns, scroll regions and menus measure and place their
 children through it. What remains is that scrolling itself (the bar's presses, the wheel, keys
@@ -244,16 +245,6 @@ that type, as in React and Compose. An explicit key is needed only where childre
 state are inserted, removed or reordered: a conditional child such as the Shell bar's battery
 would need one so the siblings after it keep their state. Tests and `Tree::find` address
 elements by path.
-
-### Constraint layout
-
-The [layout pass and lengths](ui/README.md#layout) exist: containers offer room down the tree,
-controls answer with their content size, and `Length` (content, fixed, or a weighted fill, each
-with a minimum and a maximum) replaces zero-width sharing and `expand`.
-
-A [grid](ui/README.md#layout) lines up its rows' captions. What remains is wrapping: labels,
-then tooltips, would wrap using the height a control can already report for the width it is
-offered.
 
 ### Incremental updates
 

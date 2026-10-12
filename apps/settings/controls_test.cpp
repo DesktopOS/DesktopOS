@@ -998,6 +998,16 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
     return;
   }
 
+  // A tooltip's text wraps to keep it at most 320 wide, and a short one keeps one line.
+  auto shortTip = ui::tooltipSize("Help", *faces);
+  std::string long_;
+  for (int i = 0; i < 40; ++i) {
+    long_ += "word ";
+  }
+  auto longTip = ui::tooltipSize(long_, *faces);
+  check(longTip.width <= 320 && longTip.height > 2 * shortTip.height,
+        "long tooltip text wraps within the tooltip's width");
+
   // The body and its fill alone, without anything in the middle, to measure the fill by.
   auto plain = ui::Faces::open({regular.data(), regular.size()}, {}, 14, 120);
   auto bare = controlPictures();
@@ -1502,6 +1512,25 @@ void lengths() {
   tree.measure([](std::string_view value) { return float(value.size()) * 6; });
   tree.layout(300, 100);
   check(tree.find("wide")->bounds.width == 120, "a content length grows to its minimum");
+
+  // Eight units a letter, so "one two" is 56 wide.
+  auto eight = [](std::string_view text) { return 8.0f * static_cast<float>(text.size()); };
+  auto lines = ui::wrapLines("one two three\nfour", 60, eight);
+  check(lines.size() == 3 && lines[0] == "one two" && lines[1] == "three" && lines[2] == "four",
+        "text wraps at the spaces where a line would grow too wide, and at newlines");
+  lines = ui::wrapLines("unbreakable", 40, eight);
+  check(lines.size() == 1 && lines[0] == "unbreakable", "a word too wide is a line of its own");
+
+  auto note = ui::label("note", "one two three four five");
+  note.wrap = true;
+  tree.update(ui::column("column", {note, ui::label("after", "After")}));
+  tree.measure(eight);
+  tree.layout(80 + 2 * 8, 200);
+  check(tree.find("note")->bounds.height == 3 * 18 &&
+            tree.find("after")->bounds.y == 8 + 3 * 18 + 4,
+        "a wrapping label is a line tall for each line at its width, and pushes what follows");
+  tree.layout(400, 200);
+  check(tree.find("note")->bounds.height == 18, "and one line when it fits");
 
   ui::Element bad = ui::label("bad", "Bad");
   bad.width = ui::fill().atLeast(20).atMost(10);

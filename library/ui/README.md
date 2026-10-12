@@ -62,7 +62,10 @@ space is insufficient; that lets a scroll viewport fill the space between a head
 In a column, a child is its own width up to the column's, and fills the column's otherwise.
 Scroll regions and menus stack as a column does, but keep every child's preferred height and
 scroll instead. A fill gets its share and keeps to its limits; what a limit holds back is not
-given to the others. Labels clip rather than wrap. `ui::label` accepts a `LabelStyle`: normal
+given to the others. A label clips its text unless it sets `Element::wrap`; then it breaks its
+text at spaces with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for
+each line, which the rows, columns and grids around it make room for. `ui::label` accepts a
+`LabelStyle`: normal
 text, a same-sized bold heading, or secondary text in `colors.secondaryText`. Headings fall back
 to regular text when bold is unavailable.
 
@@ -491,8 +494,9 @@ layout change. Leaving or lost input cancels the hover. Buttons, keys, scrolling
 focus loss dismiss the tooltip and suppress that element until a pointer crossing. Text updates
 redraw an existing tooltip; increased preferred size or changed anchor bounds close it and
 start a new delay. The size and paint callbacks can use `tooltipSize` and `paintTooltip`, which
-measure with the current face and draw multiline text with padding and a flat border. Text is
-clipped to the granted area; wrapping and interactive tooltip contents are not implemented.
+measure with the current face and draw text with padding and a flat border, breaking it at
+newlines and at spaces to keep the tooltip at most 320 units wide. Text is clipped to the granted
+area; interactive tooltip contents are not implemented.
 
 The host retains its timer, popup and scheduled coroutines until they finish. Call `stop`, then
 wait for `idle`/the idle callback or drain before destroying it, its tree, drawing resources or

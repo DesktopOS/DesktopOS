@@ -22,17 +22,37 @@ public:
   Role role() const override { return Role::Label; }
   bool enabled(const Element &) const override { return false; }
   // Its text's width, which a grid's first column is sized by; a label's width fills unless it
-  // declares otherwise.
-  Size measure(const Tree &tree, const Node &node, Constraints) const override {
-    const auto &measure = tree.measurer();
-    return {measure ? std::ceil(measure(node.element.label)) : 0, 18};
-  }
-  void paint(Painter &p, const Tree &, const Node &node, const Shown &) const override {
+  // declares otherwise. A wrapping label is a line tall for each line its text takes at the width
+  // it is offered.
+  Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
     const auto &e = node.element;
-    p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height,
-             e.labelStyle == LabelStyle::Secondary ? p.colors.secondaryText : p.colors.text,
-             e.labelStyle);
+    const auto &measure = tree.measurer();
+    float width = measure ? std::ceil(measure(e.label)) : 0;
+    if (!e.wrap || !std::isfinite(constraints.maxWidth)) {
+      return {width, kLine};
+    }
+    auto lines = wrapLines(e.label, constraints.maxWidth,
+                           [&](std::string_view text) { return tree.measureText(text); });
+    return {width, kLine * static_cast<float>(std::max<size_t>(1, lines.size()))};
   }
+  void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
+    const auto &e = node.element;
+    auto color = e.labelStyle == LabelStyle::Secondary ? p.colors.secondaryText : p.colors.text;
+    if (!e.wrap) {
+      p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height, color, e.labelStyle);
+      return;
+    }
+    // Broken with the tree's measure, as measure broke it, so the lines are the ones it counted.
+    float top = node.bounds.y;
+    for (auto line : wrapLines(e.label, node.bounds.width,
+                               [&](std::string_view text) { return tree.measureText(text); })) {
+      p.styled(line, node.bounds.x, top, kLine, color, e.labelStyle);
+      top += kLine;
+    }
+  }
+
+private:
+  static constexpr float kLine = 18;
 };
 
 // What Space does on the controls a press holds: holds it too, for its release to activate. The
