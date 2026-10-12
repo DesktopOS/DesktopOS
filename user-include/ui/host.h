@@ -9,6 +9,7 @@
 #include <ui/fonts.h>
 #include <ui/paint.h>
 #include <ui/popup.h>
+#include <utility>
 #include <vector>
 #include <window/window.h>
 
@@ -21,10 +22,11 @@ namespace desktop::ui {
 // declarations change. See library/ui/README.md#window-host.
 //
 // The owner opens window() however that window is shown (open, or attach), then calls start.
-// Changes that do not come through this window's input, such as a service's notification or the end
-// of an asynchronous action, call invalidate. To close, call stop, wait for idle() (the idle
-// callback, or drain), then close and destroy it. Nothing passed to a callback may destroy the
-// host. Everything belongs to the executor's thread.
+// Asynchronous work an action starts goes to perform, which rebuilds when it finishes. Other
+// changes that do not come through this window's input, such as a service's notification, call
+// invalidate. To close, call stop, wait for idle() (the idle callback, or drain), then close and
+// destroy it. Nothing passed to a callback may destroy the host. Everything belongs to the
+// executor's thread.
 class Export WindowHost {
 public:
   // Why the window stopped showing: the compositor asked it to close, its input or configuration
@@ -86,6 +88,20 @@ public:
   // Rebuilds the declaration from `view` and draws it at the next frame. Does nothing once stopped.
   void invalidate();
 
+  // Runs asynchronous work an action starts, such as saving what a form edited, and rebuilds the
+  // declaration when it finishes, so the view shows what the work changed. `start` makes the work:
+  // anything a coroutine can await, such as a base::Async, which the host awaits where it is made,
+  // on a later turn of the executor. The work counts toward idle until it finishes, so an owner
+  // draining the host waits for it, and should end promptly once the owner stops, as a closed timer
+  // ends a wait on it. Does nothing once stopped. See library/ui/README.md#window-host.
+  template <typename Start> void perform(Start start) {
+    if (!running_) {
+      return;
+    }
+    ++work_;
+    executor_.spawn(performing(std::move(start)));
+  }
+
   // Stops drawing, input and every popup. Idempotent.
   void stop();
   bool running() const { return running_; }
@@ -133,6 +149,11 @@ private:
   base::Task repeat();
   base::Task openPopup(Session &session);
   base::Task releasePopup(Session &session);
+  template <typename Start> base::Task performing(Start start) {
+    co_await start();
+    performed();
+  }
+  void performed();
 
   base::Executor &executor_;
   std::function<Element()> view_;

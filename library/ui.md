@@ -173,8 +173,8 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: rebuilding after asynchronous
-  work, scoped identity and incremental updates.
+- The [framework structure](#proposed-framework-structure) below: one popup mechanism, scoped
+  identity and incremental updates.
 - List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
@@ -209,14 +209,10 @@ on width, and lengths are content, fixed or weighted fills.
 ### Window host
 
 The [window host](ui/README.md#window-host) owns a window's tree, input routing, popup hosts,
-scroll repeat, cursor and render loop, rebuilds the declaration after input that changed it,
-and shows the [popups a declaration attaches](ui/README.md#declared-popups) to its elements.
-Two parts remain proposals.
-
-An action that starts asynchronous work still calls `invalidate` when the work finishes. As
-Elm's runtime and Bubble Tea's commands do, an action could instead hand its work to the host,
-which would count it toward `idle` and rebuild when it completes. `base::Task` is detached and
-cannot be awaited, so the host needs an awaitable form of the work to wrap.
+scroll repeat, cursor and render loop, rebuilds the declaration after input that changed it and
+after asynchronous work an action hands it, as Elm's runtime and Bubble Tea's commands do, and
+shows the [popups a declaration attaches](ui/README.md#declared-popups) to its elements. One
+part remains a proposal.
 
 The [color picker](ui/README.md#color-picking) panel is drawn inline, confined to its window,
 and the combo box's list and text fields' menus are hosted by a `ControlPopup` the host wires

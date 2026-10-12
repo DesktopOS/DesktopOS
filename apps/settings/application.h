@@ -1,5 +1,6 @@
 #pragma once
 #include "form.h"
+#include <base/async.h>
 #include <base/log.h>
 #include <base/timer.h>
 #include <settings/registry.h>
@@ -32,7 +33,7 @@ public:
       }
       form.busy = true;
       form.status = "Updating the preview...";
-      executor_.spawn(apply(form.lifetime.token()));
+      host.perform([this, lifetime = form.lifetime.token()] { return apply(lifetime); });
       host.invalidate();
     };
   }
@@ -99,18 +100,19 @@ private:
     result = 1;
     stop();
   }
-  base::Task apply(std::weak_ptr<bool> lifetime) {
-    Work held(*this);
+  // Saves the form half a second after Apply, as the preview it updates, and reports how that went.
+  // The host draws the result once this finishes; stopping closes the timer, which ends it.
+  base::Async<bool> apply(std::weak_ptr<bool> lifetime) {
     auto live = lifetime.lock();
     if (!running_ || !live || !*live) {
-      co_return;
+      co_return false;
     }
     timer_ = base::Timer::create();
     timer_.setAfter(std::chrono::microseconds(500000));
     auto status = co_await base::Awaitable(executor_, timer_.handle());
     timer_.close();
     if (!running_ || !*live || status != SystemCallError::kSuccess) {
-      co_return;
+      co_return false;
     }
     // Reread every file first, so a change another writer made since the watcher last checked is
     // loaded into the form rather than overwritten. A file that fails to read leaves its store
@@ -124,12 +126,11 @@ private:
     if (!form.apply(registry_, error)) {
       form.busy = false;
       form.status = "Could not save settings: " + error.format();
-      host.invalidate();
-      co_return;
+      co_return false;
     }
     form.busy = false;
     form.status = "Preview updated; preferences saved.";
-    host.invalidate();
+    co_return true;
   }
   void loadModel() {
     form.build(registry_);

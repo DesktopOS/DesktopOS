@@ -116,6 +116,13 @@ void WindowHost::invalidate() {
   }
 }
 
+// Work perform ran has finished: what it changed is drawn, and it no longer keeps the host busy.
+void WindowHost::performed() {
+  invalidate();
+  --work_;
+  checkIdle();
+}
+
 // Takes the declared popups off a declaration, updates the tree from the rest, and brings the
 // popups' hosts into line with them.
 bool WindowHost::apply(Element root) {

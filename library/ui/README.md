@@ -459,8 +459,12 @@ out at the window's size less `Options::footer`, paints the whole window, lets
 `Options::decorate` draw over it, and commits it with full damage. Nothing is drawn while
 nothing has changed.
 
-Changes that do not arrive as this window's input, such as a service notification, a settings
-watcher or an asynchronous action finishing, call `invalidate`. `Options::intercept` sees each
+An action that starts asynchronous work, such as saving what a form edited, hands it to
+`perform`, as an awaitable such as a `base::Async` that the host makes and awaits on a later
+executor turn. The host rebuilds the declaration when the work finishes, as it does after input,
+and counts the work toward `idle` until then, so draining the host waits for it; the work should
+end promptly once its owner stops. Settings saves this way. Other changes that do not arrive as
+this window's input, such as a service notification or a settings watcher, call `invalidate`. `Options::intercept` sees each
 event before the host does and can consume it, and `Options::handled` hears each one after.
 
 When the compositor asks the window to close, its input or configuration connection ends, or a
@@ -472,8 +476,7 @@ it in its executor's shutdown condition. Callbacks must not destroy the host.
 
 [Settings](../../apps/settings/application.h) shows its window this way, and the
 [Shell](../../apps/shell/main.cpp) its bar, whose menus, sliders and dialogs are
-[declared popups](#declared-popups). Rebuilding when an action's asynchronous work completes
-remains a [proposal](../ui.md#window-host).
+[declared popups](#declared-popups).
 
 ### Declared popups
 

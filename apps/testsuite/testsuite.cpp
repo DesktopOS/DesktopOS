@@ -13253,7 +13253,8 @@ static int usePopups() {
       check(!pending || !painted.ready, "a canceled hover delay creates no rendered tooltip");
     }
     // A window host shows the popup its view declares while the view declares it. One the
-    // compositor withdraws stays closed until a declaration leaves it out.
+    // compositor withdraws stays closed until a declaration leaves it out. Work an action hands
+    // the host rebuilds the declaration when it finishes, and keeps the host busy until it does.
     {
       struct Signal {
         desktop::base::Executor &executor;
@@ -13268,13 +13269,14 @@ static int usePopups() {
             executor.ready(std::exchange(waiter, {}));
           }
         }
-      } drawn{executor}, dismissed{executor}, idle{executor};
+      } drawn{executor}, dismissed{executor}, idle{executor}, gate{executor}, done{executor};
       desktop::ui::Appearance appearance;
       desktop::ui::Fonts fonts;
       desktop::ui::Pictures pictures;
       desktop::ui::Lifetime lifetime;
       check(fonts.open(appearance), "the window host test opens the UI font");
       bool declared = true;
+      std::string status = "Idle";
       auto view = [&] {
         auto anchor = desktop::ui::button("anchor", "Open", {});
         if (declared) {
@@ -13284,7 +13286,7 @@ static int usePopups() {
           shown.presented = [&] { drawn.set(); };
           anchor.popups.push_back(std::move(shown));
         }
-        return desktop::ui::column("root", {anchor});
+        return desktop::ui::column("root", {anchor, desktop::ui::label("status", status)});
       };
       desktop::ui::WindowHost::Options options;
       options.name = "popup owner";
@@ -13312,8 +13314,27 @@ static int usePopups() {
         declared = false;
         host.invalidate();
         check(host.popup("menu") == nullptr, "a popup closes when the declaration leaves it out");
+
+        host.perform([&]() -> desktop::base::Async<bool> {
+          co_await gate;
+          status = "Done";
+          done.set();
+          co_return true;
+        });
+        gate.set();
+        co_await done;
+        const auto *shown = host.tree().find("status");
+        check(shown && shown->element.label == "Done", "finished work rebuilds the declaration");
+        host.perform([&]() -> desktop::base::Async<bool> {
+          co_await gate;
+          co_return true;
+        });
       }
       host.stop();
+      if (opened) {
+        check(!host.idle(), "unfinished work keeps a stopped host busy");
+        gate.set();
+      }
       co_await idle;
       check(host.idle(), "a window host drains its popups before resource destruction");
       host.close();

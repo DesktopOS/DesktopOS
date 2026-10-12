@@ -1263,8 +1263,8 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   application.form.save();
   if (cancel) {
     co_await test.submitted;
-    test.check(application.form.busy && application.work == 1 && !application.host.idle(),
-               "Settings has async work during held presentation");
+    test.check(application.form.busy && !application.host.idle(),
+               "Settings' window host holds its async work during held presentation");
   } else {
     test.check(co_await eventually(test, [&] { return !application.form.busy; }) &&
                    application.form.status.starts_with("Preview updated"),
