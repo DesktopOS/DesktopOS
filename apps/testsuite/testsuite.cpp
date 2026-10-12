@@ -17874,6 +17874,49 @@ static desktop::base::Task snapshotCaller(desktop::base::Executor &executor,
     failures += unlink(path.c_str()) != 0;
   }
 
+  // What is written after the snapshot cannot be in it, so removing it frees its space at the next
+  // commit rather than at the next sweep, with the root still held.
+  {
+    constexpr size_t kLength = 256 * 1024;
+    auto root = onTestData("");
+    auto before = freeBytes(root);
+    auto large = onTestData("/AfterTheSnapshot.bin");
+    auto probe = onTestData("/AfterTheSnapshot.probe");
+    auto contents = std::string(kLength, 'n');
+
+    auto descriptor = open(large.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    auto wrote = (descriptor >= 0) &&
+                 (write(descriptor, contents.data(), kLength) == static_cast<ssize_t>(kLength)) &&
+                 !fsync(descriptor);
+    if (descriptor >= 0) {
+      close(descriptor);
+    }
+    auto held = freeBytes(root);
+    unlink(large.c_str());
+
+    // A commit makes the removal's blocks reusable, and an fsync on the volume starts one.
+    auto back = freeBytes(root);
+    auto committing = open(probe.c_str(), O_CREAT | O_WRONLY | O_TRUNC, 0644);
+    for (int attempt = 0; (attempt < 10) && (back + kLength / 2 < before); ++attempt) {
+      if (committing >= 0) {
+        (void)write(committing, "x", 1);
+        (void)fsync(committing);
+      }
+      back = freeBytes(root);
+    }
+    if (committing >= 0) {
+      close(committing);
+    }
+    unlink(probe.c_str());
+
+    debugf("  a file written with a root held took %lld bytes and gave back %lld.\n",
+           static_cast<long long>(before - held), static_cast<long long>(back - held));
+    if (!wrote || (held + kLength / 2 > before) || (back + kLength / 2 < before)) {
+      debugf("  removing a file written after the snapshot did not free its space.\n");
+      ++failures;
+    }
+  }
+
   // Forgetting it is what sweeps, and the volume has to still be readable afterwards.
   auto dropped = fileSystem.forgetRequest();
   dropped.setSource(source.c_str());

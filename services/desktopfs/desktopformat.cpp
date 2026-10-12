@@ -139,6 +139,7 @@ base::Async<bool> DesktopFormat::probe(Reader &reader) {
   }
 
   freeMap_.assign(bytes.begin(), bytes.begin() + static_cast<long>(wanted));
+  takenSinceSnapshot_.assign(freeMap_.size(), 0);
   cursor_ = 0;
   free_ = 0;
   for (uint64_t block = 0; block < superblock_.blockCount; ++block) {
@@ -417,6 +418,7 @@ uint64_t DesktopFormat::take() {
 
     // No committed root reaches this block yet, so a sweep would otherwise find it unused.
     taken_.push_back(block);
+    takenSinceSnapshot_[block / 8] |= static_cast<uint8_t>(1u << (block % 8));
     return block;
   }
 
@@ -604,10 +606,10 @@ void DesktopFormat::give(uint64_t block) {
     return;
   }
 
-  // Nothing is freed while a snapshot exists. Blocks this transaction stopped using may be held by
-  // the snapshot, and there is no per-block way to tell, so accounting stops being incremental and
-  // only the sweep frees blocks. That is the full cost of a snapshot.
-  if (snapshots_) {
+  // A block older than the newest snapshot may be held by one, and there is no per-block way to
+  // tell, so for those accounting stops being incremental and only the sweep frees them. That is
+  // the full cost of a snapshot.
+  if (mayBeKept(block)) {
     return;
   }
 
@@ -615,6 +617,12 @@ void DesktopFormat::give(uint64_t block) {
   // The map written in that commit has it clear, since the new checkpoint does not reference it;
   // the allocator cannot use it yet, since the previous checkpoint still does.
   pendingFree_.push_back(block);
+}
+
+bool DesktopFormat::mayBeKept(uint64_t block) const {
+  // A snapshot's root is a committed checkpoint, written whole before the snapshot is taken, so a
+  // block allocated after that was free when the root was written and cannot be in it.
+  return snapshots_ && !(takenSinceSnapshot_[block / 8] & (1u << (block % 8)));
 }
 
 bool DesktopFormat::reserve(uint64_t count, std::vector<uint64_t> &into) {
@@ -1894,11 +1902,20 @@ base::Async<bool> DesktopFormat::snapshot(Reader &reader, const std::string &nam
       .name = name,
   });
 
+  // Everything taken so far may be in the kept root. Cleared before the awaits below, which can
+  // only make blocks taken meanwhile look older than they are.
+  std::fill(takenSinceSnapshot_.begin(), takenSinceSnapshot_.end(), 0);
+
+  // Blocks freed with no snapshot held, while the commit above wrote or since the one before it,
+  // which the kept root may still name. They stay marked used, and the next sweep frees those no
+  // root reaches.
+  pendingFree_.clear();
+
   if (!co_await writeSnapshots(reader, kept)) {
     co_return false;
   }
 
-  // Counted before the following commit, so its allocation already knows nothing may be freed.
+  // Counted before the following commit, so its allocation already knows what may be freed.
   snapshots_ = kept.size();
   co_return co_await commitLocked(reader);
 }
@@ -2149,8 +2166,8 @@ base::Async<bool> DesktopFormat::commit(Reader &reader) {
 }
 
 void DesktopFormat::stopUsing(Transaction &transaction, uint64_t block) const {
-  // As give(): nothing is freed while a snapshot exists, since the snapshot may hold the block.
-  if (block && (block < superblock_.blockCount) && !snapshots_) {
+  // As give(): a block a snapshot may hold is left to the sweep.
+  if (block && (block < superblock_.blockCount) && !mayBeKept(block)) {
     transaction.stopped.push_back(block);
   }
 }

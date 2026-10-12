@@ -189,7 +189,7 @@ private:
 
   // takeData, committing first when nothing is left. A commit is what makes the blocks this
   // transaction freed reusable, and with a snapshot held it is followed by a sweep, which is the
-  // only way anything is freed then. Zero if the volume is full even so.
+  // only way blocks older than the snapshot are freed then. Zero if the volume is full even so.
   base::Async<uint64_t> obtain(Reader &reader, const Object *changing, bool freeing);
 
   // The blocks a commit could allocate if it ran now and `changing` had one more block: a tree for
@@ -258,8 +258,12 @@ private:
   // Frees a block the commit in progress stopped using, as give() does for every other change.
   void stopUsing(Transaction &transaction, uint64_t block) const;
 
-  // Frees a block once the commit replacing it has been written.
+  // Frees a block once the commit replacing it has been written. With a snapshot held, only one
+  // taken since the newest snapshot; the sweep frees the rest.
   void give(uint64_t block);
+
+  // Whether a snapshot may reach a block, which give() must then leave to the sweep.
+  bool mayBeKept(uint64_t block) const;
 
   // Allocates `count` blocks without writing them, for the two objects whose contents depend on the
   // allocation itself. See commit(). Takes nothing if it cannot take them all.
@@ -316,10 +320,11 @@ private:
 
   // Marks every block reachable from a live root and updates the free map to match.
   //
-  // This replaces incremental accounting once a snapshot exists, since a block this transaction
-  // stopped using may belong to a snapshot and only a full walk can tell. Reference counts are the
-  // alternative, and have been the hardest part of btrfs to get right; this is O(volume size) and
-  // runs when a snapshot is dropped, or when the volume is full while one is held.
+  // This replaces incremental accounting once a snapshot exists for blocks allocated before it,
+  // since one of those this transaction stopped using may belong to a snapshot and only a full walk
+  // can tell. Reference counts are the alternative, and have been the hardest part of btrfs to get
+  // right; this is O(volume size) and runs when a snapshot is dropped, or when the volume is full
+  // while one is held.
   //
   // Only with committing_ held, and best straight after a commit: the roots are the committed ones,
   // so whatever this transaction allocated is kept only through taken_.
@@ -424,9 +429,15 @@ private:
   // front is what a trim at commit can remove.
   std::vector<Inode> freeObjects_;
 
-  // The number of snapshots on the volume. While any exist nothing is freed: a block this
-  // transaction stopped using may belong to a snapshot, and only the sweep can tell.
+  // The number of snapshots on the volume. While any exist, a block this transaction stopped using
+  // may belong to one, and only the sweep can tell, unless it is in takenSinceSnapshot_.
   size_t snapshots_ = 0;
+
+  // One bit per block, set by take() and cleared when a snapshot is taken: blocks allocated since
+  // the newest snapshot, or since mount, which no snapshot can reach, so give() frees them as it
+  // would with none held. In memory only, so blocks taken before mount are kept until a sweep. The
+  // same size as freeMap_.
+  std::vector<uint8_t> takenSinceSnapshot_;
 
   // The last leaf walked to and its object. One entry, since sequential reading asks about one leaf
   // per megabyte and anything else walks the tree.

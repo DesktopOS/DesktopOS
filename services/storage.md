@@ -207,7 +207,10 @@ as a separate read-only filesystem and making a writable clone are not implement
 
 While snapshots exist, overwritten blocks may still belong to a retained root.
 The allocator conservatively retains them until a mark-and-sweep walk determines
-which blocks current and snapshot roots reach. Allocation commits and then sweeps
+which blocks current and snapshot roots reach. Blocks allocated since the newest
+snapshot was taken are the exception: no snapshot can reach them, so they are freed
+at commit as with no snapshot held. The format records which blocks those are in
+memory only, so after a mount every block allocated before it waits for a sweep. Allocation commits and then sweeps
 before reporting full. Committing first matters: the sweep marks what committed
 roots reach, so it must also preserve every block allocated since the last two
 commits began, including while it yielded, and blocks deferred by the current
@@ -220,9 +223,11 @@ first is what a snapshot retains, the second is what a sweep has yet to take bac
 Retained snapshots increase storage and write costs, so performance comparisons need
 equivalent volume state.
 
-Because `give` returns nothing while a snapshot is held, a volume that keeps one
-across a whole workload reclaims nothing until that snapshot is forgotten or the
-allocator runs out and sweeps.
+Because `give` returns nothing older than the newest snapshot while one is held, a
+volume that keeps one across a whole workload reclaims none of what it held when
+the snapshot was taken (or, after a remount, when it was mounted) until that
+snapshot is forgotten or the allocator runs out and sweeps. What the workload itself
+writes and then removes or overwrites is reclaimed as usual.
 
 `df` reports the free map's available blocks, less what is kept back for commits.
 It does not promise that the same number of bytes can be written: a new file's
