@@ -5971,6 +5971,12 @@ static int useVulkanPresentation() { return runPresenter("vkpresent"); }
 // drawing::VulkanDisplay.
 static int useGraphitePresentation() { return runPresenter("graphitepresent"); }
 
+// vkwindow: 240 swapchain images cleared to a new color each, presented into a window through
+// VK_DESKTOP_window_surface, which the compositor samples where it composes on the AMD GPU. It
+// exits 2 where Vulkan cannot present into windows, as runPresenter's programs do where there is no
+// display. See services/windows.md, Buffers drawn on a GPU.
+static int useVulkanWindow() { return runPresenter("vkwindow"); }
+
 // Both ends of the child's streams, closed from their own task rather than inside the handler
 // requesting it, since the read that requested it is still unwinding there.
 struct StreamHangup {
@@ -23129,6 +23135,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useGraphitePresentation", useGraphitePresentation)) {
+    return result;
+  }
+  if (auto result = runTest("useVulkanWindow", useVulkanWindow)) {
     return result;
   }
   if (auto result = runTest("amdgpu presentation", presentOnAmdGpu)) {

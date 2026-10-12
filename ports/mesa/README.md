@@ -119,6 +119,36 @@ nodes, so the patch in [mesa-port.py](../../tools/mesa-port.py) skips that.
 suite's run, it presented 120 frames at 1920x1080 in 1989 ms, 16.6 to 16.7 ms apart after
 the first, one a frame at 60 Hz.
 
+## Windows
+
+[wsi_window_desktop.c](wsi_window_desktop.c) adds `VK_DESKTOP_window_surface`, DesktopOS's
+own platform, so a Vulkan program presents into a window as one on Wayland presents into a
+surface. The extension is declared in [vulkan_desktop.h](../../user-include/vulkan/vulkan_desktop.h)
+rather than the Khronos registry, with private numbers: [mesa-port.py](../../tools/mesa-port.py)
+adds it to the registry Mesa generates its entry points and extension tables from, defines
+`VK_USE_PLATFORM_DESKTOP` with the header forced into everything built with it, gives the WSI
+an interface for the platform, and has RADV advertise it. Venus does not, since VirtioGpu
+cannot share memory with the compositor. The loader needs it too; see
+[the loader port](../vulkan-loader/README.md).
+
+`vkCreateWindowSurfaceDESKTOP` takes a channel to the window, which the application gets from
+`window::Window::connect` and keeps, unused, until it destroys the surface. Each driver's
+surface makes its own connection through it, and each swapchain another through the surface's,
+with [`<window/surface.h>`](../../user-include/window/surface.h)'s blocking calls. The surface
+reports the window's size in pixels as its only extent, three to four images, `B8G8R8A8`
+formats and FIFO presentation. Swapchain images are made as the display backend's are, in the
+GPU's scan-out layouts or linear, exported, and attached to the window as its buffers
+([Buffers drawn on a GPU](../../services/windows.md#buffers-drawn-on-a-gpu)). The present thread
+waits for each frame's rendering on the CPU, commits the image, and waits for the compositor to
+show it, which frees the image the frame replaced. A commit refused because the window's
+configuration changed since the swapchain was made puts the swapchain out of date, and a
+swapchain made for a size the window no longer has starts out of date, so the application
+makes another at the new size. Closing a swapchain's connection releases its buffers once
+nothing shows them.
+
+[vkwindow](../../apps/vulkan/vkwindow.cpp) presents through it; it has not yet run on the
+laptop.
+
 ## C library
 
 Mesa reads `program_invocation_name` while creating an instance, so the C

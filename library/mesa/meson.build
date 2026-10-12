@@ -5,6 +5,16 @@ mesa_ports = files(
   '../../ports/mesa/radv_desktop.c',
   '../../ports/mesa/futex_desktop.cpp',
   '../../ports/mesa/wsi_display_desktop.c',
+  '../../ports/mesa/wsi_window_desktop.c',
+)
+# What the port patches in, and the DesktopOS headers the replaced backends include, which the
+# script's own build does not track.
+mesa_port_depends = files(
+  '../../tools/mesa-port.py',
+  '../../user-include/gpu/native.h',
+  '../../user-include/vulkan/vk_icd_desktop.h',
+  '../../user-include/vulkan/vulkan_desktop.h',
+  '../../user-include/window/surface.h',
 )
 
 # RADV is built for the PC alone, whose AMD GPU the amdgpu driver serves. It compiles its BVH and
@@ -26,8 +36,10 @@ mesa_icds = custom_target(
   'mesa-icds',
   output: mesa_outputs,
   input: mesa_ports,
+  depend_files: mesa_port_depends,
   depends: [
     gpu_shared_library,
+    window_shared_library,
     base_cpp_shared_library,
     cxx_shared_library,
     base_shared_library,

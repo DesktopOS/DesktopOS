@@ -7,7 +7,6 @@ vulkan_loader_sources = files(
   '../../external/vulkan-loader/loader/debug_utils.c',
   '../../external/vulkan-loader/loader/extension_manual.c',
   '../../external/vulkan-loader/loader/gpa_helper.c',
-  '../../external/vulkan-loader/loader/loader.c',
   '../../external/vulkan-loader/loader/loader_environment.c',
   '../../external/vulkan-loader/loader/loader_json.c',
   '../../external/vulkan-loader/loader/log.c',
@@ -15,7 +14,24 @@ vulkan_loader_sources = files(
   '../../external/vulkan-loader/loader/terminator.c',
   '../../external/vulkan-loader/loader/trampoline.c',
   '../../external/vulkan-loader/loader/unknown_function_handling.c',
-  '../../external/vulkan-loader/loader/wsi.c',
+)
+
+# loader.c and wsi.c with VK_DESKTOP_window_surface added; see README.md.
+vulkan_loader_port_tool = find_program(src_root / 'tools' / 'vulkan-loader-port.py')
+vulkan_loader_sources += custom_target(
+  'vulkan-loader-desktop',
+  input: files(
+    '../../external/vulkan-loader/loader/loader.c',
+    '../../external/vulkan-loader/loader/generated/vk_loader_extensions.c',
+    '../../external/vulkan-loader/loader/wsi.c',
+  ),
+  output: ['loader.c', 'wsi.c'],
+  command: [vulkan_loader_port_tool, vulkan_loader_root / 'loader', '@OUTPUT0@', '@OUTPUT1@'],
+  depend_files: files(
+    '../../tools/vulkan-loader-port.py',
+    '../../user-include/vulkan/vk_icd_desktop.h',
+    '../../user-include/vulkan/vulkan_desktop.h',
+  ),
 )
 
 # DesktopOS supplies the POSIX, pthread and dynamic-loader interfaces used by

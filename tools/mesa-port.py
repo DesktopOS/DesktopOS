@@ -238,9 +238,148 @@ def copy_source(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pa
         "  )\n"
         "endif\n",
     )
+    patch_window_wsi(destination, ports)
     patch_libdrm(root, destination)
     if radv:
         patch_radv(root, destination, ports)
+
+
+def patch_window_wsi(destination: pathlib.Path, ports: pathlib.Path) -> None:
+    """VK_DESKTOP_window_surface, DesktopOS's own platform: declared in the registry Mesa generates
+    its entry points and extension tables from, with its types from <vulkan/vulkan_desktop.h>, and
+    served by wsi_window_desktop.c."""
+    registry = destination / "src/vulkan/registry/vk.xml"
+    replace_once(
+        registry,
+        '        <tag name="QNX"',
+        '        <tag name="DESKTOP" author="DesktopOS" contact="Andrew Harper" />\n        <tag name="QNX"',
+    )
+    ohos = '        <platform name="ohos" protect="VK_USE_PLATFORM_OHOS" comment="Open Harmony OS" />'
+    replace_once(
+        registry,
+        ohos,
+        ohos + '\n        <platform name="desktop" protect="VK_USE_PLATFORM_DESKTOP" comment="DesktopOS windows" />',
+    )
+    qnx_flags = (
+        '        <type category="bitmask">typedef <type>VkFlags</type> '
+        "<name>VkScreenSurfaceCreateFlagsQNX</name>;</type>"
+    )
+    replace_once(
+        registry,
+        qnx_flags,
+        qnx_flags + "\n"
+        '        <type category="bitmask">typedef <type>VkFlags</type> '
+        "<name>VkWindowSurfaceCreateFlagsDESKTOP</name>;</type>",
+    )
+    qnx_struct = '        <type category="struct" name="VkScreenSurfaceCreateInfoQNX">'
+    replace_once(
+        registry,
+        qnx_struct,
+        '        <type category="struct" name="VkWindowSurfaceCreateInfoDESKTOP">\n'
+        '            <member values="VK_STRUCTURE_TYPE_WINDOW_SURFACE_CREATE_INFO_DESKTOP">'
+        "<type>VkStructureType</type> <name>sType</name></member>\n"
+        '            <member optional="true">const <type>void</type>* <name>pNext</name></member>\n'
+        '            <member optional="true"><type>VkWindowSurfaceCreateFlagsDESKTOP</type> '
+        "<name>flags</name></member>\n"
+        '            <member noautovalidity="true"><type>uint32_t</type> <name>window</name></member>\n'
+        "        </type>\n" + qnx_struct,
+    )
+    qnx_command = (
+        '        <command successcodes="VK_SUCCESS" errorcodes="VK_ERROR_OUT_OF_HOST_MEMORY,'
+        'VK_ERROR_OUT_OF_DEVICE_MEMORY,VK_ERROR_UNKNOWN,VK_ERROR_VALIDATION_FAILED">\n'
+        "            <proto><type>VkResult</type> <name>vkCreateScreenSurfaceQNX</name></proto>"
+    )
+    replace_once(
+        registry,
+        qnx_command,
+        '        <command successcodes="VK_SUCCESS" '
+        'errorcodes="VK_ERROR_OUT_OF_HOST_MEMORY,VK_ERROR_INITIALIZATION_FAILED">\n'
+        "            <proto><type>VkResult</type> <name>vkCreateWindowSurfaceDESKTOP</name></proto>\n"
+        "            <param><type>VkInstance</type> <name>instance</name></param>\n"
+        "            <param>const <type>VkWindowSurfaceCreateInfoDESKTOP</type>* <name>pCreateInfo</name></param>\n"
+        '            <param optional="true">const <type>VkAllocationCallbacks</type>* '
+        "<name>pAllocator</name></param>\n"
+        "            <param><type>VkSurfaceKHR</type>* <name>pSurface</name></param>\n"
+        "        </command>\n" + qnx_command,
+    )
+    replace_once(
+        registry,
+        "    </extensions>",
+        '        <extension name="VK_DESKTOP_window_surface" number="1000" type="instance" '
+        'depends="VK_KHR_surface" platform="desktop" author="DESKTOP" contact="Andrew Harper" '
+        'supported="vulkan" nofeatures="true">\n'
+        "            <require>\n"
+        '                <enum value="1" name="VK_DESKTOP_WINDOW_SURFACE_SPEC_VERSION" />\n'
+        '                <enum value="&quot;VK_DESKTOP_window_surface&quot;" '
+        'name="VK_DESKTOP_WINDOW_SURFACE_EXTENSION_NAME" />\n'
+        '                <enum offset="0" extends="VkStructureType" '
+        'name="VK_STRUCTURE_TYPE_WINDOW_SURFACE_CREATE_INFO_DESKTOP" />\n'
+        '                <type name="VkWindowSurfaceCreateFlagsDESKTOP" />\n'
+        '                <type name="VkWindowSurfaceCreateInfoDESKTOP" />\n'
+        '                <command name="vkCreateWindowSurfaceDESKTOP" />\n'
+        "            </require>\n"
+        "        </extension>\n"
+        "    </extensions>",
+    )
+
+    # The platform's types are in a header of DesktopOS's rather than vulkan.h, given to everything
+    # built with the platform's define, as generated code guarded by it may use them.
+    replace_once(
+        destination / "src/vulkan/meson.build",
+        "if with_xlib_lease\n",
+        "if host_machine.system() == 'managarm'\n"
+        "  vulkan_wsi_list += ['-DVK_USE_PLATFORM_DESKTOP', '-include', 'vulkan/vulkan_desktop.h']\n"
+        "endif\n"
+        "if with_xlib_lease\n",
+    )
+
+    # The WSI keeps one interface per platform in an array indexed by platform, which must reach
+    # DesktopOS's whatever the including file defines, so struct wsi_device is the same everywhere.
+    wsi = destination / "src/vulkan/wsi"
+    replace_once(
+        wsi / "wsi_common.h",
+        "#define VK_ICD_WSI_PLATFORM_MAX (VK_ICD_WSI_PLATFORM_METAL + 1)",
+        "#include <vulkan/vk_icd_desktop.h>\n#define VK_ICD_WSI_PLATFORM_MAX (VK_ICD_WSI_PLATFORM_DESKTOP + 1)",
+    )
+    replace_once(
+        wsi / "wsi_common_private.h",
+        "VkResult wsi_headless_init_wsi(struct wsi_device *wsi_device,",
+        "VkResult wsi_window_init_wsi(struct wsi_device *wsi_device,\n"
+        "                             const VkAllocationCallbacks *alloc);\n"
+        "void wsi_window_finish_wsi(struct wsi_device *wsi_device,\n"
+        "                           const VkAllocationCallbacks *alloc);\n"
+        "void wsi_window_surface_destroy(VkIcdSurfaceBase *icd_surface, VkInstance _instance,\n"
+        "                                const VkAllocationCallbacks *pAllocator);\n\n"
+        "VkResult wsi_headless_init_wsi(struct wsi_device *wsi_device,",
+    )
+    common = wsi / "wsi_common.c"
+    replace_once(
+        common,
+        "#ifdef VK_USE_PLATFORM_METAL_EXT\n   result = wsi_metal_init_wsi(wsi, alloc, pdevice);",
+        "#ifdef VK_USE_PLATFORM_DESKTOP\n   result = wsi_window_init_wsi(wsi, alloc);\n"
+        "   if (result != VK_SUCCESS)\n      goto fail;\n#endif\n\n"
+        "#ifdef VK_USE_PLATFORM_METAL_EXT\n   result = wsi_metal_init_wsi(wsi, alloc, pdevice);",
+    )
+    replace_once(
+        common,
+        "#ifdef VK_USE_PLATFORM_DISPLAY_KHR\n   wsi_display_finish_wsi(wsi, alloc);\n#endif",
+        "#ifdef VK_USE_PLATFORM_DISPLAY_KHR\n   wsi_display_finish_wsi(wsi, alloc);\n#endif\n"
+        "#ifdef VK_USE_PLATFORM_DESKTOP\n   wsi_window_finish_wsi(wsi, alloc);\n#endif",
+    )
+    replace_once(
+        common,
+        "#ifdef VK_USE_PLATFORM_WIN32_KHR\n   if (surface->platform == VK_ICD_WSI_PLATFORM_WIN32) {",
+        "#ifdef VK_USE_PLATFORM_DESKTOP\n   if (surface->platform == VK_ICD_WSI_PLATFORM_DESKTOP) {\n"
+        "      wsi_window_surface_destroy(surface, _instance, pAllocator);\n      return;\n   }\n#endif\n"
+        "#ifdef VK_USE_PLATFORM_WIN32_KHR\n   if (surface->platform == VK_ICD_WSI_PLATFORM_WIN32) {",
+    )
+    shutil.copyfile(ports / "wsi_window_desktop.c", wsi / "wsi_window_desktop.c")
+    replace_once(
+        wsi / "meson.build",
+        "if with_platform_macos\n  files_vulkan_wsi += files('wsi_common_metal.c'",
+        "if host_machine.system() == 'managarm'\n  files_vulkan_wsi += files('wsi_window_desktop.c')\nendif\n\n"
+        "if with_platform_macos\n  files_vulkan_wsi += files('wsi_common_metal.c'",
+    )
 
 
 def patch_libdrm(root: pathlib.Path, destination: pathlib.Path) -> None:
@@ -379,6 +518,13 @@ def patch_radv(root: pathlib.Path, destination: pathlib.Path, ports: pathlib.Pat
         "   instance->vk.physical_devices.try_create_for_drm = create_drm_physical_device;",
         "   instance->vk.physical_devices.enumerate = radv_desktop_enumerate;",
     )
+    # RADV presents into windows; Venus cannot share memory with the compositor, so it does not.
+    replace_once(
+        radv / "radv_instance.c",
+        "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface = true,\n#endif\n};",
+        "#ifndef VK_USE_PLATFORM_WIN32_KHR\n   .EXT_headless_surface = true,\n#endif\n"
+        "#ifdef VK_USE_PLATFORM_DESKTOP\n   .DESKTOP_window_surface = true,\n#endif\n};",
+    )
     replace_once(
         radv / "radv_physical_device.h",
         "VkResult create_drm_physical_device(",
@@ -469,6 +615,7 @@ def write_cross_file(path: pathlib.Path, root: pathlib.Path, root_build: pathlib
     flags = cross_flags(root, root_build, arch)
     libraries = [
         root_build / "library/gpu/libgpu.so",
+        root_build / "library/window/libwindow.so",
         root_build / "library/base-cpp/libbase-cpp.so",
         root_build / "library/cxx/libc++.so",
         root_build / "library/base/libbase.so",

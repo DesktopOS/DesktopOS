@@ -1,0 +1,642 @@
+/*
+ * Copyright (C) 2026 Andrew Harper
+ * SPDX-License-Identifier: MIT
+ */
+
+/* VK_DESKTOP_window_surface: presenting into a DesktopOS window. See ports/mesa/README.md,
+ * Windows, and services/windows.md, Buffers drawn on a GPU.
+ *
+ * A surface has its own connection to the window, made through the channel the application gave.
+ * Each swapchain makes another through the surface's, so the buffers it attaches go with it.
+ * Swapchain images are allocated as the display backend's are, through Mesa's DRM image path with
+ * the layouts the GPU can scan out and then DRM_FORMAT_MOD_LINEAR, exported as the descriptor
+ * DesktopOS gives in place of a dma-buf, and attached to the window as its buffers, which the
+ * compositor samples in place.
+ *
+ * vkQueuePresentKHR queues the image and returns. The swapchain's present thread takes queued
+ * images in order, waits for each frame's rendering on the CPU, then commits the image and waits
+ * until the compositor has shown it, which is when it says which buffer that frame replaced and so
+ * may be drawn again. Presenting is FIFO, paced by the compositor. A commit refused because the
+ * window's configuration changed since the swapchain was made puts the swapchain out of date. */
+
+#include <stdlib.h>
+#include <string.h>
+#include <threads.h>
+
+#include "util/cnd_monotonic.h"
+#include "util/macros.h"
+#include "util/os_time.h"
+#include "util/simple_mtx.h"
+#include "vk_device.h"
+#include "vk_instance.h"
+#include "vk_physical_device.h"
+#include "vk_util.h"
+#include "wsi_common_entrypoints.h"
+#include "wsi_common_private.h"
+
+#include "drm-uapi/drm_fourcc.h"
+
+#include <gpu/native.h>
+#include <vulkan/vk_icd_desktop.h>
+#include <window/surface.h>
+
+/* What vkCreateWindowSurfaceDESKTOP makes: the loader's surface fields, then this driver's own
+ * connection to the window. */
+struct wsi_window_surface {
+  VkIcdSurfaceWindowDESKTOP base;
+  desktop_window_surface *connection;
+};
+
+struct wsi_window {
+  struct wsi_interface base;
+
+  /* The GPU, opened on first use to learn the layouts it can scan out. Guarded by lock. Only a GPU
+   * speaking the amdgpu native protocol shares memory, which a window's buffers need. */
+  simple_mtx_t lock;
+  bool looked;
+  desktop_gpu *gpu;
+};
+
+static struct wsi_window *wsi_window_of(struct wsi_device *wsi_device) {
+  return (struct wsi_window *)wsi_device->wsi[VK_ICD_WSI_PLATFORM_DESKTOP];
+}
+
+static desktop_gpu *wsi_window_gpu(struct wsi_window *wsi) {
+  simple_mtx_lock(&wsi->lock);
+  if (!wsi->looked) {
+    wsi->looked = true;
+    wsi->gpu = desktop_gpu_open(DESKTOP_GPU_PROTOCOL_AMDGPU_NATIVE);
+  }
+  desktop_gpu *gpu = wsi->gpu;
+  simple_mtx_unlock(&wsi->lock);
+  return gpu;
+}
+
+static struct wsi_window_surface *wsi_window_surface_of(VkIcdSurfaceBase *surface) {
+  return (struct wsi_window_surface *)surface;
+}
+
+VKAPI_ATTR VkResult VKAPI_CALL wsi_CreateWindowSurfaceDESKTOP(
+    VkInstance _instance, const VkWindowSurfaceCreateInfoDESKTOP *pCreateInfo,
+    const VkAllocationCallbacks *pAllocator, VkSurfaceKHR *pSurface) {
+  VK_FROM_HANDLE(vk_instance, instance, _instance);
+  struct wsi_window_surface *surface = vk_zalloc2(&instance->alloc, pAllocator, sizeof(*surface), 8,
+                                                  VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+  if (!surface)
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  surface->base.base.platform = VK_ICD_WSI_PLATFORM_DESKTOP;
+  surface->base.window = pCreateInfo->window;
+  surface->connection = desktop_window_surface_connect(pCreateInfo->window);
+  if (!surface->connection) {
+    vk_free2(&instance->alloc, pAllocator, surface);
+    return VK_ERROR_INITIALIZATION_FAILED;
+  }
+  *pSurface = VkIcdSurfaceBase_to_handle(&surface->base.base);
+  return VK_SUCCESS;
+}
+
+/* Called by wsi_DestroySurfaceKHR for a window surface. */
+void wsi_window_surface_destroy(VkIcdSurfaceBase *icd_surface, VkInstance _instance,
+                                const VkAllocationCallbacks *pAllocator) {
+  VK_FROM_HANDLE(vk_instance, instance, _instance);
+  struct wsi_window_surface *surface = wsi_window_surface_of(icd_surface);
+  desktop_window_surface_close(surface->connection);
+  vk_free2(&instance->alloc, pAllocator, surface);
+}
+
+static VkResult wsi_window_surface_get_support(VkIcdSurfaceBase *surface,
+                                               struct wsi_device *wsi_device,
+                                               uint32_t queueFamilyIndex, VkBool32 *pSupported) {
+  *pSupported = wsi_window_gpu(wsi_window_of(wsi_device)) != NULL;
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_window_surface_get_capabilities2(VkIcdSurfaceBase *icd_surface,
+                                                     struct wsi_device *wsi_device,
+                                                     const void *info_next,
+                                                     VkSurfaceCapabilities2KHR *caps) {
+  struct wsi_window_surface *surface = wsi_window_surface_of(icd_surface);
+  desktop_window_configuration configuration;
+  if (desktop_window_surface_configuration(surface->connection, &configuration))
+    return VK_ERROR_SURFACE_LOST_KHR;
+
+  /* Images are the window's size in pixels, which the compositor chooses, as X11's are. Three at
+   * least: one shown, one waiting to be, and one being drawn. Four at most, so that a swapchain
+   * replacing another stays within the buffers a window may have while the old one's last frame
+   * is still shown. */
+  VkSurfaceCapabilitiesKHR *capabilities = &caps->surfaceCapabilities;
+  VkExtent2D extent = {configuration.width, configuration.height};
+  capabilities->minImageCount = 3;
+  capabilities->maxImageCount = 4;
+  capabilities->currentExtent = extent;
+  capabilities->minImageExtent = extent;
+  capabilities->maxImageExtent = extent;
+  capabilities->maxImageArrayLayers = 1;
+  capabilities->supportedTransforms = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  capabilities->currentTransform = VK_SURFACE_TRANSFORM_IDENTITY_BIT_KHR;
+  capabilities->supportedCompositeAlpha = VK_COMPOSITE_ALPHA_OPAQUE_BIT_KHR;
+
+  VkImageUsageFlags usage = wsi_caps_get_image_usage();
+  VkImageUsageFlags2CreateInfoKHR *usage2 =
+      vk_find_struct(caps->pNext, IMAGE_USAGE_FLAGS_2_CREATE_INFO_KHR);
+  if (usage2)
+    usage2->usage = usage;
+  else
+    capabilities->supportedUsageFlags = usage;
+
+  vk_foreach_struct(ext, caps->pNext) {
+    switch (ext->sType) {
+    case VK_STRUCTURE_TYPE_SURFACE_PROTECTED_CAPABILITIES_KHR:
+      ((VkSurfaceProtectedCapabilitiesKHR *)ext)->supportsProtected = VK_FALSE;
+      break;
+    case VK_STRUCTURE_TYPE_SURFACE_PRESENT_SCALING_CAPABILITIES_KHR: {
+      VkSurfacePresentScalingCapabilitiesKHR *scaling = (void *)ext;
+      scaling->supportedPresentScaling = 0;
+      scaling->supportedPresentGravityX = 0;
+      scaling->supportedPresentGravityY = 0;
+      scaling->minScaledImageExtent = extent;
+      scaling->maxScaledImageExtent = extent;
+      break;
+    }
+    case VK_STRUCTURE_TYPE_SURFACE_PRESENT_MODE_COMPATIBILITY_KHR: {
+      VkSurfacePresentModeCompatibilityKHR *compatible = (void *)ext;
+      if (compatible->pPresentModes && compatible->presentModeCount)
+        compatible->pPresentModes[0] = VK_PRESENT_MODE_FIFO_KHR;
+      compatible->presentModeCount = 1;
+      break;
+    }
+    default:
+      break;
+    }
+  }
+  return VK_SUCCESS;
+}
+
+/* A window buffer's 32-bit pixels, blue in the lowest byte; the compositor ignores alpha. */
+static const VkFormat surface_formats[] = {
+    VK_FORMAT_B8G8R8A8_SRGB,
+    VK_FORMAT_B8G8R8A8_UNORM,
+};
+
+static VkResult wsi_window_surface_get_formats(VkIcdSurfaceBase *surface,
+                                               struct wsi_device *wsi_device,
+                                               uint32_t *pSurfaceFormatCount,
+                                               VkSurfaceFormatKHR *pSurfaceFormats) {
+  VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormatKHR, out, pSurfaceFormats, pSurfaceFormatCount);
+  for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
+    vk_outarray_append_typed(VkSurfaceFormatKHR, &out, format) {
+      format->format = surface_formats[i];
+      format->colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+static VkResult wsi_window_surface_get_formats2(VkIcdSurfaceBase *surface,
+                                                struct wsi_device *wsi_device,
+                                                const void *info_next,
+                                                uint32_t *pSurfaceFormatCount,
+                                                VkSurfaceFormat2KHR *pSurfaceFormats) {
+  VK_OUTARRAY_MAKE_TYPED(VkSurfaceFormat2KHR, out, pSurfaceFormats, pSurfaceFormatCount);
+  for (unsigned i = 0; i < ARRAY_SIZE(surface_formats); i++) {
+    vk_outarray_append_typed(VkSurfaceFormat2KHR, &out, format) {
+      format->surfaceFormat.format = surface_formats[i];
+      format->surfaceFormat.colorSpace = VK_COLOR_SPACE_SRGB_NONLINEAR_KHR;
+    }
+  }
+  return vk_outarray_status(&out);
+}
+
+static VkResult wsi_window_surface_get_present_modes(VkIcdSurfaceBase *surface,
+                                                     struct wsi_device *wsi_device,
+                                                     uint32_t *pPresentModeCount,
+                                                     VkPresentModeKHR *pPresentModes) {
+  VK_OUTARRAY_MAKE_TYPED(VkPresentModeKHR, out, pPresentModes, pPresentModeCount);
+  vk_outarray_append_typed(VkPresentModeKHR, &out, mode) { *mode = VK_PRESENT_MODE_FIFO_KHR; }
+  return vk_outarray_status(&out);
+}
+
+static VkResult wsi_window_surface_get_present_rectangles(VkIcdSurfaceBase *icd_surface,
+                                                          struct wsi_device *wsi_device,
+                                                          uint32_t *pRectCount, VkRect2D *pRects) {
+  struct wsi_window_surface *surface = wsi_window_surface_of(icd_surface);
+  desktop_window_configuration configuration;
+  if (desktop_window_surface_configuration(surface->connection, &configuration))
+    return VK_ERROR_SURFACE_LOST_KHR;
+  VK_OUTARRAY_MAKE_TYPED(VkRect2D, out, pRects, pRectCount);
+  vk_outarray_append_typed(VkRect2D, &out, rect) {
+    *rect = (VkRect2D){.offset = {0, 0}, .extent = {configuration.width, configuration.height}};
+  }
+  return vk_outarray_status(&out);
+}
+
+struct wsi_window_image {
+  struct wsi_image base;
+  /* The window's identifier for it, once attached. */
+  uint32_t buffer;
+  bool attached;
+  /* Held by the application between acquire and present. */
+  bool acquired;
+  /* Presented, and not yet committed. */
+  bool queued;
+  /* Committed, and not yet reported released by the commit that replaced it. */
+  bool shown;
+};
+
+/* One present waiting for the present thread. */
+struct wsi_window_present {
+  uint32_t image;
+  uint64_t id;
+};
+
+struct wsi_window_swapchain {
+  struct wsi_swapchain base;
+  desktop_window_surface *connection;
+
+  /* What the images were made for: their size in pixels, and the configuration they are committed
+   * as. */
+  uint32_t width;
+  uint32_t height;
+  uint32_t scale;
+  uint32_t generation;
+
+  /* Everything below is guarded by lock, and changed is broadcast whenever an image comes free, a
+   * present is committed, a present is queued, or the thread is to stop. */
+  mtx_t lock;
+  struct u_cnd_monotonic changed;
+  thrd_t thread;
+  bool started;
+  bool stopping;
+
+  /* The highest present ID the compositor has shown. */
+  uint64_t displayed;
+  /* VK_SUCCESS, or why the swapchain can present no more, which later calls return. */
+  VkResult status;
+
+  /* Queued presents, oldest at head, in a ring of image_count entries: an image is queued at most
+   * once. */
+  uint32_t head;
+  uint32_t count;
+  struct wsi_window_present *queue;
+
+  struct wsi_window_image images[0];
+};
+
+static struct wsi_image *wsi_window_get_wsi_image(struct wsi_swapchain *drv_chain,
+                                                  uint32_t image_index) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  return &chain->images[image_index].base;
+}
+
+/* An absolute CLOCK_MONOTONIC deadline `timeout` nanoseconds from now, or none for UINT64_MAX. */
+static bool wsi_window_deadline(uint64_t timeout, struct timespec *deadline) {
+  if (timeout == UINT64_MAX)
+    return false;
+  uint64_t at = os_time_get_absolute_timeout(timeout);
+  deadline->tv_sec = (time_t)(at / 1000000000ull);
+  deadline->tv_nsec = (long)(at % 1000000000ull);
+  return true;
+}
+
+/* Waits on changed, with lock held, until the deadline if there is one. False on timeout. */
+static bool wsi_window_wait(struct wsi_window_swapchain *chain, bool bounded,
+                            const struct timespec *deadline) {
+  if (!bounded)
+    return u_cnd_monotonic_wait(&chain->changed, &chain->lock) == thrd_success;
+  return u_cnd_monotonic_timedwait(&chain->changed, &chain->lock, deadline) == thrd_success;
+}
+
+/* Any image the application does not hold, the present thread has not been given, and the
+ * compositor does not read. Waits for one up to the timeout, since each commit the compositor
+ * shows frees the image it replaced. */
+static VkResult wsi_window_acquire_next_image(struct wsi_swapchain *drv_chain,
+                                              const VkAcquireNextImageInfoKHR *info,
+                                              uint32_t *image_index) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  struct timespec deadline;
+  bool bounded = wsi_window_deadline(info->timeout, &deadline);
+
+  mtx_lock(&chain->lock);
+  for (;;) {
+    if (chain->status != VK_SUCCESS) {
+      VkResult status = chain->status;
+      mtx_unlock(&chain->lock);
+      return status;
+    }
+    for (uint32_t i = 0; i < chain->base.image_count; i++) {
+      struct wsi_window_image *image = &chain->images[i];
+      if (!image->acquired && !image->queued && !image->shown) {
+        image->acquired = true;
+        *image_index = i;
+        mtx_unlock(&chain->lock);
+        return VK_SUCCESS;
+      }
+    }
+    if (!info->timeout) {
+      mtx_unlock(&chain->lock);
+      return VK_NOT_READY;
+    }
+    if (!wsi_window_wait(chain, bounded, &deadline)) {
+      mtx_unlock(&chain->lock);
+      return VK_TIMEOUT;
+    }
+  }
+}
+
+static VkResult wsi_window_release_images(struct wsi_swapchain *drv_chain, uint32_t count,
+                                          const uint32_t *indices) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  mtx_lock(&chain->lock);
+  for (uint32_t i = 0; i < count; i++)
+    chain->images[indices[i]].acquired = false;
+  u_cnd_monotonic_broadcast(&chain->changed);
+  mtx_unlock(&chain->lock);
+  return VK_SUCCESS;
+}
+
+/* wsi_common_queue_present has submitted work that waits for the frame's rendering and signals
+ * fences[image_index]. This hands the image to the present thread and returns. */
+static VkResult wsi_window_queue_present(struct wsi_swapchain *drv_chain, uint32_t image_index,
+                                         uint64_t present_id, const VkPresentRegionKHR *damage) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  mtx_lock(&chain->lock);
+  VkResult status = chain->status;
+  struct wsi_window_image *image = &chain->images[image_index];
+  image->acquired = false;
+  if (status == VK_SUCCESS) {
+    image->queued = true;
+    chain->queue[(chain->head + chain->count) % chain->base.image_count] =
+        (struct wsi_window_present){.image = image_index, .id = present_id};
+    chain->count++;
+  }
+  u_cnd_monotonic_broadcast(&chain->changed);
+  mtx_unlock(&chain->lock);
+  return status;
+}
+
+/* The image whose buffer this is, or null. */
+static struct wsi_window_image *wsi_window_image_for(struct wsi_window_swapchain *chain,
+                                                     uint32_t buffer) {
+  for (uint32_t i = 0; i < chain->base.image_count; i++) {
+    if (chain->images[i].attached && chain->images[i].buffer == buffer)
+      return &chain->images[i];
+  }
+  return NULL;
+}
+
+/* Commits queued images in order, each once its rendering has finished, and returns from each once
+ * the compositor has shown it. Stops at the first failure, which every later call then reports. */
+static int wsi_window_present_thread(void *argument) {
+  struct wsi_window_swapchain *chain = argument;
+  mtx_lock(&chain->lock);
+  for (;;) {
+    while (!chain->count && !chain->stopping)
+      u_cnd_monotonic_wait(&chain->changed, &chain->lock);
+    if (!chain->count)
+      break;
+    struct wsi_window_present present = chain->queue[chain->head];
+    struct wsi_window_image *image = &chain->images[present.image];
+    mtx_unlock(&chain->lock);
+
+    uint32_t released[4];
+    size_t released_count = 0;
+    VkResult result = chain->base.wsi->WaitForFences(
+        chain->base.device, 1, &chain->base.fences[present.image], VK_TRUE, UINT64_MAX);
+    if (result == VK_SUCCESS) {
+      int committed = desktop_window_surface_commit(
+          chain->connection, image->buffer, chain->scale, chain->generation, chain->width,
+          chain->height, released, ARRAY_SIZE(released), &released_count);
+      if (committed == DESKTOP_WINDOW_RECONFIGURED)
+        result = VK_ERROR_OUT_OF_DATE_KHR;
+      else if (committed)
+        result = VK_ERROR_SURFACE_LOST_KHR;
+    }
+
+    mtx_lock(&chain->lock);
+    chain->head = (chain->head + 1) % chain->base.image_count;
+    chain->count--;
+    image->queued = false;
+    if (result == VK_SUCCESS) {
+      image->shown = true;
+      for (size_t i = 0; i < released_count; i++) {
+        struct wsi_window_image *freed = wsi_window_image_for(chain, released[i]);
+        if (freed)
+          freed->shown = false;
+      }
+      if (present.id > chain->displayed)
+        chain->displayed = present.id;
+    } else if (chain->status == VK_SUCCESS) {
+      chain->status = result;
+    }
+    u_cnd_monotonic_broadcast(&chain->changed);
+  }
+  mtx_unlock(&chain->lock);
+  return 0;
+}
+
+/* Waits for the present with this ID to be shown, rather than for its rendering. */
+static VkResult wsi_window_wait_for_present(struct wsi_swapchain *drv_chain, uint64_t waitValue,
+                                            uint64_t timeout) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  struct timespec deadline;
+  bool bounded = wsi_window_deadline(timeout, &deadline);
+  VkResult result = VK_SUCCESS;
+
+  mtx_lock(&chain->lock);
+  while ((chain->displayed < waitValue) && (chain->status == VK_SUCCESS)) {
+    if (!timeout) {
+      result = VK_TIMEOUT;
+      break;
+    }
+    if (!wsi_window_wait(chain, bounded, &deadline)) {
+      result = VK_TIMEOUT;
+      break;
+    }
+  }
+  if ((result == VK_SUCCESS) && (chain->displayed < waitValue))
+    result = chain->status;
+  mtx_unlock(&chain->lock);
+  return result;
+}
+
+/* Stops the present thread once it has committed everything queued. */
+static void wsi_window_stop(struct wsi_window_swapchain *chain) {
+  if (!chain->started)
+    return;
+  mtx_lock(&chain->lock);
+  chain->stopping = true;
+  u_cnd_monotonic_broadcast(&chain->changed);
+  mtx_unlock(&chain->lock);
+  thrd_join(chain->thread, NULL);
+  chain->started = false;
+}
+
+/* Releases what the window will release now, and closes the connection, which releases the rest
+ * once nothing shows them; then the images go. The compositor's own hold on their memory keeps any
+ * still shown valid. */
+static void wsi_window_free(struct wsi_window_swapchain *chain, uint32_t made,
+                            const VkAllocationCallbacks *pAllocator) {
+  for (uint32_t i = 0; i < made; i++) {
+    if (chain->images[i].attached && !chain->images[i].shown)
+      desktop_window_surface_release(chain->connection, chain->images[i].buffer);
+  }
+  desktop_window_surface_close(chain->connection);
+  for (uint32_t i = 0; i < made; i++) {
+    if (chain->images[i].base.image != VK_NULL_HANDLE)
+      wsi_destroy_image(&chain->base, &chain->images[i].base);
+  }
+  wsi_swapchain_finish(&chain->base);
+  u_cnd_monotonic_destroy(&chain->changed);
+  mtx_destroy(&chain->lock);
+  vk_free(pAllocator, chain->queue);
+  vk_free(pAllocator, chain);
+}
+
+static VkResult wsi_window_swapchain_destroy(struct wsi_swapchain *drv_chain,
+                                             const VkAllocationCallbacks *pAllocator) {
+  struct wsi_window_swapchain *chain = (struct wsi_window_swapchain *)drv_chain;
+  wsi_window_stop(chain);
+  wsi_window_free(chain, chain->base.image_count, pAllocator);
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_window_image_init(struct wsi_window_swapchain *chain,
+                                      struct wsi_window_image *image) {
+  VkResult result = wsi_create_image(&chain->base, &chain->base.image_info, &image->base);
+  if (result != VK_SUCCESS) {
+    /* It has destroyed what it made, and leaves nothing for wsi_window_free to destroy again. */
+    image->base.image = VK_NULL_HANDLE;
+    return result;
+  }
+
+  /* One plane, in a layout the swapchain offered, which the compositor samples in place. */
+  if ((image->base.num_planes != 1) || (image->base.dma_buf_fd < 0) ||
+      desktop_window_surface_attach(chain->connection, image->base.dma_buf_fd, chain->width,
+                                    chain->height, image->base.row_pitches[0],
+                                    image->base.offsets[0], image->base.drm_modifier,
+                                    &image->buffer))
+    return VK_ERROR_INITIALIZATION_FAILED;
+  image->attached = true;
+  return VK_SUCCESS;
+}
+
+static VkResult wsi_window_surface_create_swapchain(VkIcdSurfaceBase *icd_surface, VkDevice device,
+                                                    struct wsi_device *wsi_device,
+                                                    const VkSwapchainCreateInfoKHR *pCreateInfo,
+                                                    const VkAllocationCallbacks *pAllocator,
+                                                    struct wsi_swapchain **swapchain_out) {
+  struct wsi_window *wsi = wsi_window_of(wsi_device);
+  struct wsi_window_surface *surface = wsi_window_surface_of(icd_surface);
+  desktop_gpu *gpu = wsi_window_gpu(wsi);
+  desktop_window_configuration configuration;
+  if (!gpu || desktop_window_surface_configuration(surface->connection, &configuration))
+    return VK_ERROR_SURFACE_LOST_KHR;
+  if (!wsi_device->supports_modifiers)
+    return VK_ERROR_INITIALIZATION_FAILED;
+
+  /* At least the three the surface reports as its minimum, and at most its four. */
+  uint32_t count = CLAMP(pCreateInfo->minImageCount, 3, 4);
+  struct wsi_window_swapchain *chain =
+      vk_zalloc(pAllocator, sizeof(*chain) + count * sizeof(chain->images[0]), 8,
+                VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+  if (!chain)
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  /* The GPU's scan-out layouts, which render faster, then linear: the layouts without compression
+   * metadata the compositor samples. wsi_configure_native_image copies the list. */
+  desktop_gpu_capabilities capabilities = {0};
+  desktop_gpu_get_capabilities(gpu, &capabilities);
+  uint64_t offered[8];
+  uint32_t modifier_count = 0;
+  for (size_t i = 0;
+       (i < capabilities.present_modifier_count) && (modifier_count < ARRAY_SIZE(offered) - 1); i++)
+    offered[modifier_count++] = capabilities.present_modifiers[i];
+  offered[modifier_count++] = DRM_FORMAT_MOD_LINEAR;
+  const uint64_t *modifiers = offered;
+  struct wsi_drm_image_params params = {
+      .base.image_type = WSI_IMAGE_TYPE_DRM,
+      .same_gpu = true,
+      .num_modifier_lists = 1,
+      .num_modifiers = &modifier_count,
+      .modifiers = &modifiers,
+  };
+  VkResult result =
+      wsi_swapchain_init(wsi_device, &chain->base, device, pCreateInfo, &params.base, pAllocator);
+  if (result != VK_SUCCESS) {
+    vk_free(pAllocator, chain);
+    return result;
+  }
+
+  chain->base.destroy = wsi_window_swapchain_destroy;
+  chain->base.get_wsi_image = wsi_window_get_wsi_image;
+  chain->base.acquire_next_image = wsi_window_acquire_next_image;
+  chain->base.release_images = wsi_window_release_images;
+  chain->base.queue_present = wsi_window_queue_present;
+  chain->base.wait_for_present = wsi_window_wait_for_present;
+  chain->base.present_mode = VK_PRESENT_MODE_FIFO_KHR;
+  chain->base.image_count = count;
+  chain->width = pCreateInfo->imageExtent.width;
+  chain->height = pCreateInfo->imageExtent.height;
+  chain->scale = configuration.scale;
+  chain->generation = configuration.generation;
+  /* Made for a size the window no longer has: the application makes another. */
+  chain->status = ((chain->width != configuration.width) || (chain->height != configuration.height))
+                      ? VK_ERROR_OUT_OF_DATE_KHR
+                      : VK_SUCCESS;
+  mtx_init(&chain->lock, mtx_plain);
+  u_cnd_monotonic_init(&chain->changed);
+  chain->queue =
+      vk_zalloc(pAllocator, count * sizeof(chain->queue[0]), 8, VK_SYSTEM_ALLOCATION_SCOPE_OBJECT);
+  chain->connection = desktop_window_surface_duplicate(surface->connection);
+  result = !chain->queue        ? VK_ERROR_OUT_OF_HOST_MEMORY
+           : !chain->connection ? VK_ERROR_SURFACE_LOST_KHR
+                                : VK_SUCCESS;
+
+  uint32_t made = 0;
+  for (; (result == VK_SUCCESS) && (made < count); made++) {
+    result = wsi_window_image_init(chain, &chain->images[made]);
+    if (result != VK_SUCCESS) {
+      made++;
+      break;
+    }
+  }
+  if ((result == VK_SUCCESS) &&
+      (thrd_create(&chain->thread, wsi_window_present_thread, chain) != thrd_success))
+    result = VK_ERROR_INITIALIZATION_FAILED;
+
+  if (result != VK_SUCCESS) {
+    wsi_window_free(chain, made, pAllocator);
+    return result;
+  }
+  chain->started = true;
+
+  *swapchain_out = &chain->base;
+  return VK_SUCCESS;
+}
+
+VkResult wsi_window_init_wsi(struct wsi_device *wsi_device, const VkAllocationCallbacks *alloc) {
+  struct wsi_window *wsi = vk_zalloc(alloc, sizeof(*wsi), 8, VK_SYSTEM_ALLOCATION_SCOPE_INSTANCE);
+  if (!wsi)
+    return VK_ERROR_OUT_OF_HOST_MEMORY;
+
+  simple_mtx_init(&wsi->lock, mtx_plain);
+  wsi->base.get_support = wsi_window_surface_get_support;
+  wsi->base.get_capabilities2 = wsi_window_surface_get_capabilities2;
+  wsi->base.get_formats = wsi_window_surface_get_formats;
+  wsi->base.get_formats2 = wsi_window_surface_get_formats2;
+  wsi->base.get_present_modes = wsi_window_surface_get_present_modes;
+  wsi->base.get_present_rectangles = wsi_window_surface_get_present_rectangles;
+  wsi->base.create_swapchain = wsi_window_surface_create_swapchain;
+  wsi_device->wsi[VK_ICD_WSI_PLATFORM_DESKTOP] = &wsi->base;
+  return VK_SUCCESS;
+}
+
+void wsi_window_finish_wsi(struct wsi_device *wsi_device, const VkAllocationCallbacks *alloc) {
+  struct wsi_window *wsi = wsi_window_of(wsi_device);
+  if (!wsi)
+    return;
+  desktop_gpu_close(wsi->gpu);
+  simple_mtx_destroy(&wsi->lock);
+  vk_free(alloc, wsi);
+}

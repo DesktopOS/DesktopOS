@@ -13,3 +13,13 @@ extension entry points remain available. Driver manifests are discovered under
 
 The loader is installed as `libvulkan.so.1`. Drawing code opens it dynamically,
 so its absence cannot prevent raster applications or the compositor from starting.
+
+[vulkan-loader-port.py](../../tools/vulkan-loader-port.py) writes the loader's `loader.c` and
+`wsi.c` into the build directory with `VK_DESKTOP_window_surface` added, DesktopOS's window
+surface (see [the Mesa port](../mesa/README.md#windows)); the submodule stays unmodified. The
+loader refuses instance extensions missing from a list generated from the registry, creates a
+surface itself for each platform it knows, and treats any other instance-level function as one
+taking a physical device, so it must know the platform. The patch adds the extension to that
+list, `vkCreateWindowSurfaceDESKTOP` and its terminator, and the driver surface each driver
+makes when first asked about one, looked up by name since the dispatch tables are generated.
+Layers never see `vkCreateWindowSurfaceDESKTOP`: its trampoline calls the terminator directly.

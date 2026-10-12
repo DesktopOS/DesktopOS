@@ -387,6 +387,16 @@ program_extra_flags += {'vkpresent': ['-I' + src_root / 'external' / 'mesa' / 'i
 app_programs += ['vkpresent']
 package_manifests += files('vulkan/vkpresent.json')
 
+# Opens a window and presents a cleared swapchain image into it each frame through
+# VK_DESKTOP_window_surface, timed. Like vkinfo, it opens the loader at run time and says so where
+# Vulkan cannot present into windows.
+program_sources += {'vkwindow': files('vulkan/vkwindow.cpp')}
+program_schemas += {'vkwindow': ['service_registry', 'terminal', 'logger']}
+program_libraries += {'vkwindow': ['window']}
+program_extra_flags += {'vkwindow': ['-I' + src_root / 'external' / 'mesa' / 'include']}
+app_programs += ['vkwindow']
+package_manifests += files('vulkan/vkwindow.json')
+
 # Takes the screen through drawing::VulkanDisplay and presents a compositor-shaped frame drawn with
 # Skia Graphite each frame, timing each part.
 program_sources += {'graphitepresent': files('vulkan/graphitepresent.cpp')}
