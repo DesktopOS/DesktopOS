@@ -222,15 +222,14 @@ let the color panel leave its window and leave one popup mechanism.
 
 The [control protocol](ui/README.md#controls) exists: a control measures, paints and operates
 its kind of element, keeps typed state on its node while its type stays the same, and can open
-an overlay the tree routes input to. The color picker, combo box, slider and text field use it.
-The other roles are still dispatched by `Tree` and `paint` on `Element::role`.
+an overlay the tree routes input to. Every element but the containers is a control.
 
-What remains is moving them: the buttons, check boxes, radio buttons, icons, labels and menu
-items, whose presses are holds and whose radio groups share one Tab stop; then the containers,
-whose layout becomes the control's arrangement of its children. Once no role is dispatched by
-the tree, the fields only one control uses can leave `Element` for that control's declaration,
-and `Role` keeps only its accessibility meaning. Semantics for an accessibility provider are
-not yet part of the interface.
+What remains is the containers: rows, columns, scroll regions and menus are laid out, scrolled
+and painted by `Tree` and `paint` on `Element::role`, so an application cannot define one. Their
+layout would become the control's arrangement of its children, which the
+[constraint layout](#constraint-layout) proposal reshapes anyway. Then the fields only one control
+uses can leave `Element` for that control's declaration, and `Role` keeps only its
+accessibility meaning. Semantics for an accessibility provider are not yet part of the interface.
 
 ### Scoped identity
 

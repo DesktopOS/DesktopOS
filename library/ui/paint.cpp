@@ -106,71 +106,6 @@ void blockArrow(SkCanvas &canvas, float x, float y, bool up, uint32_t color) {
   polygon(canvas, x, y, outline, !up, 7, color);
 }
 
-// What a battery shows in its middle, centred on the rectangle its picture reserves for the level:
-// the percentage in the figures face, or a bolt or a plug drawn in the battery's own cell. Nothing
-// for a percentage when there is no reading or no figures face.
-void supply(SkCanvas &canvas, const Pictures &pictures, Faces &faces, SkRect area, float level,
-            Supply shown, uint32_t ink, const Colors &theme) {
-  if (shown == Supply::Charging || shown == Supply::Mains) {
-    const auto &glyph = (shown == Supply::Charging) ? pictures.charging : pictures.plug;
-    if (glyph) {
-      glyph->draw(canvas, palette(ink, theme));
-    }
-    return;
-  }
-  auto *figures = faces.figures();
-  if (level < 0 || !figures) {
-    return;
-  }
-
-  auto percent = std::to_string(static_cast<int>(std::lround(std::min(level, 1.0f) * 100)));
-  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.scale(1 / scale, 1 / scale);
-  auto left =
-      std::lround(area.x() * scale + (area.width() * scale - figures->measure(percent)) / 2);
-  auto baseline = std::lround(area.y() * scale + (area.height() * scale + faces.figureTop()) / 2);
-  figures->draw(canvas, percent, static_cast<int32_t>(left), static_cast<int32_t>(baseline),
-                drawing::opaque(ink));
-}
-
-// A battery, filled in proportion to `level` across the rectangle its picture reserves, with
-// `shown` in its middle. A negative level leaves it empty: the firmware did not report a level,
-// which must not look like a flat battery. What is in the middle is drawn in the fill's color
-// over the empty part and the background's over the filled part, so it reads across both.
-void battery(SkCanvas &canvas, const Pictures &pictures, Faces &faces, Rect r, float level,
-             Supply shown, uint32_t color, const Colors &theme) {
-  if (!pictures.battery) {
-    return;
-  }
-  SkAutoCanvasRestore restore(&canvas, true);
-  centre(canvas, *pictures.battery, r);
-  pictures.battery->draw(canvas, palette(color, theme));
-
-  auto area = pictures.battery->anchor(icons::controls::anchors::kLevel);
-  if (!area) {
-    return;
-  }
-  auto filled = *area;
-  filled.fRight = filled.fLeft + std::clamp(level, 0.0f, 1.0f) * area->width();
-  if (!filled.isEmpty()) {
-    SkPaint p;
-    p.setColor(drawing::opaque(color));
-    canvas.drawRect(filled, p);
-  }
-
-  {
-    SkAutoCanvasRestore empty(&canvas, true);
-    canvas.clipRect(filled, SkClipOp::kDifference);
-    supply(canvas, pictures, faces, *area, level, shown, color, theme);
-  }
-  if (!filled.isEmpty()) {
-    SkAutoCanvasRestore full(&canvas, true);
-    canvas.clipRect(filled);
-    supply(canvas, pictures, faces, *area, level, shown, theme.window, theme);
-  }
-}
-
 // One line of text in a row `height` tall at `top`, centred on the face's ink and starting at `x`.
 // A disabled label is grey over a one-unit highlight, so it reads as embossed.
 struct Writer {
@@ -208,194 +143,24 @@ void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, con
                  tree.arrowSunk());
 }
 
-void drawNode(Painter &painter, const Tree &tree, const Node &node, Writer &writer,
-              const Id &entered) {
+void drawNode(Painter &painter, const Tree &tree, const Node &node, const Id &entered) {
   auto &canvas = painter.canvas;
-  const auto &pictures = painter.pictures;
-  const auto &colors = painter.colors;
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));
   const auto &e = node.element;
-  const auto b = node.bounds;
-  bool available = enabled(e);
-  bool focused = tree.active() && tree.focus() == e.id;
-  bool pointed = available && tree.hovered() == e.id;
-  bool held = available && tree.held(e.id);
   if (e.control) {
+    bool available = enabled(e);
+    bool focused = tree.active() && tree.focus() == e.id;
+    bool pointed = available && tree.hovered() == e.id;
+    bool held = available && tree.held(e.id);
     e.control->paint(painter, tree, node, {available, focused, pointed, held, entered == e.id});
     return;
   }
-  // A held control's contents move one unit down and right, so it reads as pushed in.
-  float shift = held ? 1 : 0;
-  switch (e.role) {
-  case Role::MenuItem: {
-    bool selected = available && focused;
-    auto ink = selected ? colors.selectionText : available ? colors.text : colors.grayText;
-    if (selected) {
-      box(canvas, b, colors.selection);
-    }
-    Rect mark{b.x + 3, b.y + (b.height - 14) / 2, 14, 14};
-    if (e.mark == MenuMark::Check && pictures.check) {
-      picture(canvas, *pictures.check, mark, palette(ink, colors));
-    } else if (e.mark == MenuMark::Radio) {
-      SkPaint dot;
-      dot.setColor(drawing::opaque(ink));
-      dot.setAntiAlias(true);
-      canvas.drawCircle(mark.x + 7, mark.y + 7, 2.5f, dot);
-    }
-    auto textRight = b.x + b.width - 4;
-    if (!e.shortcut.empty()) {
-      auto x = textRight - writer.width(e.shortcut);
-      writer.draw(e.shortcut, x, b.y, b.height, ink);
-      textRight = x - 20;
-    }
-    SkAutoCanvasRestore labelRestore(&canvas, true);
-    canvas.clipRect(rect({b.x + MenuMetrics::kGutter, b.y,
-                          std::max(0.0f, textRight - b.x - MenuMetrics::kGutter), b.height}));
-    writer.draw(e.label, b.x + MenuMetrics::kGutter, b.y, b.height, ink);
-    break;
+  for (const auto &child : node.children) {
+    drawNode(painter, tree, child, entered);
   }
-  case Role::Separator: {
-    Rect rule{b.x + MenuMetrics::kGutter, b.y + std::floor(b.height / 2),
-              std::max(0.0f, b.width - MenuMetrics::kGutter - 4), 1};
-    drawing::PixelGrid grid(canvas);
-    rule.height = grid.height();
-    box(canvas, rule, colors.shadow);
-    break;
-  }
-  case Role::Label: {
-    auto &text = e.labelStyle == LabelStyle::Heading ? writer.faces.heading() : writer.text;
-    Writer labelWriter{canvas, text, writer.faces, colors, writer.scale};
-    labelWriter.draw(e.label, b.x, b.y, b.height,
-                     e.labelStyle == LabelStyle::Secondary ? colors.secondaryText : colors.text);
-    break;
-  }
-  case Role::Button: {
-    // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press
-    // has a darkShadow rule instead, with the raise or sink one unit inside it.
-    box(canvas, b, colors.face);
-    auto edge = b;
-    if (entered == e.id) {
-      ring(canvas, b, colors.darkShadow, colors.darkShadow);
-      drawing::PixelGrid grid(canvas);
-      auto inner = grid.rect(rect(b));
-      inner.inset(grid.width(), grid.height());
-      edge = {inner.x(), inner.y(), inner.width(), inner.height()};
-    }
-    if (held) {
-      sink(canvas, edge, colors);
-    } else if (pointed) {
-      raise(canvas, edge, colors);
-    } else if (edge.width == b.width) {
-      ring(canvas, b, colors.shadow, colors.shadow);
-    }
-    float x = b.x + (b.width - writer.width(e.label)) / 2;
-    writer.write(e.label, x + shift, b.y + shift, b.height, available);
-    if (focused) {
-      dotted(canvas, inset(b, 4), colors.text);
-    }
-    break;
-  }
-  case Role::Checkbox:
-  case Role::RadioButton: {
-    // A 14-unit indicator on an 18-unit row; its label starts six units after it.
-    Rect indicator{b.x, b.y + std::floor((b.height - 14) / 2), 14, 14};
-    auto fill = held || !available ? colors.face : colors.window;
-    auto rule = pointed ? colors.pointedRule : colors.shadow;
-    auto ink = available ? colors.text : colors.grayText;
-    if (e.role == Role::RadioButton) {
-      drawing::PixelGrid grid(canvas);
-      // Filled nested ovals keep the ring inside its bounds with the shared pixel-snapped rule.
-      // All radio indicators use the same rounded diameter, independent of their position.
-      auto outer = SkRect::MakeXYWH(grid.x(indicator.x), grid.y(indicator.y), grid.width(14),
-                                    grid.height(14));
-      SkPaint paint;
-      paint.setAntiAlias(true);
-      paint.setColor(drawing::opaque(rule));
-      canvas.drawOval(outer, paint);
-      auto inner = outer;
-      inner.inset(grid.width(), grid.height());
-      paint.setColor(drawing::opaque(fill));
-      canvas.drawOval(inner, paint);
-      if (e.text.get() == e.choice) {
-        auto dot =
-            SkRect::MakeXYWH(outer.centerX() - grid.width(6) / 2,
-                             outer.centerY() - grid.height(6) / 2, grid.width(6), grid.height(6));
-        paint.setColor(drawing::opaque(ink));
-        canvas.drawOval(dot, paint);
-      }
-    } else {
-      box(canvas, indicator, fill);
-      ring(canvas, indicator, rule, rule);
-      auto state = checkboxState(e);
-      if (state == CheckState::On && pictures.check) {
-        picture(canvas, *pictures.check, indicator, palette(ink, colors));
-      } else if (state == CheckState::Mixed) {
-        drawing::PixelGrid grid(canvas);
-        box(canvas,
-            {grid.x(indicator.x + 3), grid.y(indicator.y + 6), grid.width(8), grid.height(2)}, ink);
-      }
-    }
-    float x = b.x + 20;
-    writer.write(e.label, x, b.y, b.height, available);
-    if (focused) {
-      dotted(canvas, {x - 2, b.y + 1, writer.width(e.label) + 4, b.height - 2}, colors.text);
-    }
-    break;
-  }
-  case Role::Icon: {
-    // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink
-    // while held. An icon with no action is a reading, drawn in the normal color, since greying it
-    // would suggest the reading is not valid.
-    if (e.action.valid()) {
-      if (held) {
-        sink(canvas, b, colors);
-      } else if (pointed) {
-        raise(canvas, b, colors);
-      }
-    }
-    {
-      SkAutoCanvasRestore pushed(&canvas, true);
-      canvas.translate(shift, shift);
-      auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
-      if (e.icon == Icon::Battery) {
-        battery(canvas, pictures, writer.faces, b, e.value, e.supply, tint, colors);
-      } else if (e.icon == Icon::Power && pictures.power) {
-        picture(canvas, *pictures.power, b, palette(tint, colors));
-      } else if (e.icon == Icon::Volume && pictures.volume) {
-        picture(canvas, *pictures.volume, b, palette(tint, colors));
-      } else if (e.icon == Icon::Brightness && pictures.brightness) {
-        picture(canvas, *pictures.brightness, b, palette(tint, colors));
-      } else if (e.icon == Icon::Wireless && pictures.wireless) {
-        picture(canvas, *pictures.wireless, b,
-                palette(e.value > 0 ? tint : colors.grayText, colors));
-      } else if (e.icon == Icon::WirelessOff && pictures.wirelessOff) {
-        picture(canvas, *pictures.wirelessOff, b, palette(tint, colors));
-      } else if (e.icon == Icon::WirelessJoining && pictures.wirelessJoining) {
-        picture(canvas, *pictures.wirelessJoining, b, palette(tint, colors));
-      }
-    }
-    if (focused) {
-      dotted(canvas, inset(b, 3), colors.text);
-    }
-    break;
-  }
-  case Role::ComboBox:
-  case Role::ColorPicker:
-  case Role::Slider:
-  case Role::TextField:
-    break; // Controls paint themselves.
-  case Role::Row:
-  case Role::Column:
-  case Role::Scroll:
-  case Role::Menu:
-    for (const auto &child : node.children) {
-      drawNode(painter, tree, child, writer, entered);
-    }
-    if (e.role == Role::Scroll || e.role == Role::Menu) {
-      drawScrollBar(canvas, tree, ScrollBar::of(node), e.id, colors);
-    }
-    break;
+  if (e.role == Role::Scroll || e.role == Role::Menu) {
+    drawScrollBar(canvas, tree, ScrollBar::of(node), e.id, painter.colors);
   }
 }
 } // namespace
@@ -417,6 +182,15 @@ void Painter::ring(Rect r, uint32_t light, uint32_t dark) { ui::ring(canvas, r, 
 void Painter::raise(Rect r) { ui::raise(canvas, r, colors); }
 void Painter::sink(Rect r) { ui::sink(canvas, r, colors); }
 void Painter::dotted(Rect r, uint32_t color) { ui::dotted(canvas, r, color); }
+void Painter::styled(std::string_view value, float x, float top, float height, uint32_t color,
+                     LabelStyle style) {
+  auto &face = style == LabelStyle::Heading ? faces.heading() : faces.text();
+  Writer{canvas, face, faces, colors, scale_}.draw(value, x, top, height, color);
+}
+drawing::Palette Painter::palette(uint32_t ink) const { return ui::palette(ink, colors); }
+void Painter::picture(const drawing::Icon &icon, Rect r, uint32_t ink) {
+  ui::picture(canvas, icon, r, ui::palette(ink, colors));
+}
 void Painter::dropArrow(float x, float y, uint32_t color) { ui::dropArrow(canvas, x, y, color); }
 void Painter::scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk) {
   paintScrollBar(canvas, bar, colors, pointed, part, arrowSunk);
@@ -464,7 +238,6 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
-  Writer writer{canvas, faces.text(), faces, colors, scale};
   Painter painter(canvas, faces, pictures, colors);
   if (tree.root().element.role == Role::Menu) {
     ring(canvas,
@@ -472,7 +245,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
           tree.root().bounds.height + 2 * MenuMetrics::kInset},
          colors.shadow, colors.shadow);
   }
-  drawNode(painter, tree, tree.root(), writer, tree.entered());
+  drawNode(painter, tree, tree.root(), tree.entered());
   if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
       open && open->element.control) {
     open->element.control->paintOverlay(painter, tree, *open);

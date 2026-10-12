@@ -46,6 +46,14 @@ public:
   // A focus rectangle of dots.
   void dotted(Rect r, uint32_t color);
 
+  // One line of text in a label's style: regular, the same-sized bold heading, or secondary.
+  void styled(std::string_view value, float x, float top, float height, uint32_t color,
+              LabelStyle style);
+
+  // The colors for an icon set's roles, with `ink` for its text role, and a picture centred in `r`.
+  drawing::Palette palette(uint32_t ink) const;
+  void picture(const drawing::Icon &icon, Rect r, uint32_t ink);
+
   // A triangle 7 wide and 4 tall pointing down, with its top-left corner at `x`, `y`.
   void dropArrow(float x, float y, uint32_t color);
 
@@ -111,8 +119,8 @@ public:
   // bring into line with the new declaration or reset.
   virtual void updated(Tree &tree, Node &node, const Element &previous) const;
 
-  // Its preferred height, and its width when the declaration gives none: zero takes what it is
-  // given. `measure` may be empty.
+  // Its preferred height, 22 unless it says otherwise, and its width when the declaration gives
+  // none: zero takes what it is given. Width is asked only with a measure.
   virtual float height(const Node &node) const;
   virtual float width(const Element &element,
                       const std::function<float(std::string_view)> &measure) const;
@@ -122,6 +130,10 @@ public:
 
   virtual void paint(Painter &painter, const Tree &tree, const Node &node,
                      const Shown &shown) const = 0;
+
+  // The Tab stop it stands at: its own ID, unless it shares one with others, as a radio group's
+  // members share the selected member's. Tab visits each stop once, where it first appears.
+  virtual Id tabStop(Tree &tree, Node &node) const;
 
   // A key while it has focus, Control included: most controls have no use for those.
   virtual bool key(Tree &tree, Node &node, const KeyPress &press) const;

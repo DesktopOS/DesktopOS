@@ -265,12 +265,15 @@ the pointer before the scroll region around it. A control can open an overlay wi
 over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
 `Painter` draws boxes, rules, bevels and text in the framework's look for any control.
 
-The color picker, combo box, slider and text field are controls. `ColorPicker` and `ComboBox`
-answer what their overlays show, and `TextField` a field's caret, selection and scroll. A
-slider's drag and a field's selection drag are pointer captures. `Tree::text`, `textTarget`,
-`replace` and `contextText` remain the way typed text and clipboard edits reach the focused
-field. The other roles are still dispatched by `Tree` and `paint` on `Element::role`; moving them
-is [proposed](../ui.md#open-control-protocol).
+Every element that is not a container is a control: labels and separators, which only show;
+buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
+slider, text field, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
+overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
+field's selection drag are pointer captures. A radio group's members share one Tab stop through
+`Control::tabStop`. `Tree::text`, `textTarget`, `replace` and `contextText` remain the way typed
+text and clipboard edits reach the focused field. Rows, columns, scroll regions and menus are
+still laid out and scrolled by `Tree` on `Element::role`; moving them is
+[proposed](../ui.md#open-control-protocol).
 
 ## Icons and alignment
 

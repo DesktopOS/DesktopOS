@@ -605,6 +605,15 @@ public:
   // release, as when a new declaration no longer suits the drag.
   const Id &captured() const { return captured_; }
   bool dropCapture() { return !std::exchange(captured_, {}).empty(); }
+  // Holds the focused control as Space does, for its release to activate.
+  void hold(const Id &id) {
+    pressed_ = id;
+    pressedByKey_ = true;
+  }
+  // Every node, parents before their children.
+  void each(const std::function<void(Node &)> &visit);
+  // Scrolls the regions around the focused control until it shows.
+  void revealFocus();
 
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
@@ -643,7 +652,6 @@ public:
 
 private:
   Node *findMutable(const Id &id);
-  void revealFocus();
   bool pressBar(float x, float y);
   ScrollBar heldBar() const;
   bool step();
