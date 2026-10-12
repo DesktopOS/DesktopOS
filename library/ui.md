@@ -173,8 +173,8 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: skipping work for what did not
-  change.
+- The [framework structure](#proposed-framework-structure) below: knowing which nodes changed,
+  so fingerprinting and painting can skip the rest.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
 
@@ -199,8 +199,7 @@ named by the [path of keys](ui/README.md#state-and-identity) from the root. Keep
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: skipping rebuilds, layout and fingerprints for what did not change, once a
-measurement shows they matter. [Layout](ui/README.md#layout) follows the constraint
+Suggested order: tracking which nodes changed, once a measurement shows fingerprinting matters. [Layout](ui/README.md#layout) follows the constraint
 model described here: containers offer room, controls answer with content sizes that may depend
 on width, and lengths are content, fixed or weighted fills.
 
@@ -225,11 +224,23 @@ finds by fingerprinting each node's drawing: over the same tests, fingerprinting
 frame, painting 10.8 ms and committing 2.8 ms, about 19 ms against 32. This is the window
 counterpart of Ratatui comparing each frame's cells with the last.
 
+Measuring the host's steps for a Settings frame on the build machine (the host tests' Settings
+form at 480 x 660 units and a scale of 1.5, 59 nodes) then showed layout costing more than
+fingerprinting: containers ask their children's sizes again at each level, which measured text
+1371 times a layout. The tree now keeps each width it measures until its measure is set again,
+which a window host does only when its faces are sized again, and a layout pass keeps each node's
+preferred size at each width it was asked for. A layout went from 99 to 12 microseconds there, and
+an update, which lays out too, from 131 to 47. Fingerprinting hashes the matrix and clip only when
+they change, rather than for every glyph: 58 to 43 microseconds. The same test-suite measurement
+on 2026-10-12, whose window tests now include a window host's popups, gave per frame 3.2 ms to
+fingerprint, 9.5 ms to paint, 0.8 ms to lay out and 0.4 ms to update the tree.
+
 Every change still rebuilds and reconciles the whole declaration and lays out the whole tree, and
-`Damage` draws every node to fingerprint it. A later step can skip rebuilding and laying out
-views whose inputs compare equal, as Compose skips unchanged composables. Knowing which nodes'
-declarations or interaction state changed would also let fingerprinting skip the rest, and give
-separate layout, paint and semantic invalidation.
+`Damage` draws every node to fingerprint it. Building the Settings declaration takes about 10
+microseconds on the build machine, so skipping views whose inputs compare equal, as Compose skips
+unchanged composables, would save little now. Knowing which nodes' declarations or interaction
+state changed would let fingerprinting skip the rest, and give separate layout, paint and semantic
+invalidation; fingerprinting is now the larger cost of the two.
 
 ## Remaining work and evidence
 

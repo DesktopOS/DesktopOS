@@ -73,6 +73,9 @@ public:
   // The faces at() last returned, without sizing them. Null before the first and after a restyle.
   Faces *current() { return faces_.get(); }
 
+  // Counts the faces at() has sized, so a caller can tell when text measures differently.
+  uint64_t generation() const { return generation_; }
+
 private:
   std::string file_;
   uint32_t size_ = 0;
@@ -81,5 +84,6 @@ private:
 
   // Declared after the fonts it reads, so it is destroyed first.
   std::unique_ptr<Faces> faces_;
+  uint64_t generation_ = 0;
 };
 } // namespace desktop::ui

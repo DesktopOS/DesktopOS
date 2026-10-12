@@ -275,7 +275,10 @@ public:
 
   Fingerprint(int width, int height) : SkNoDrawCanvas(width, height) {}
 
-  void begin() { piece_ = {kSeed, SkIRect::MakeEmpty(), true}; }
+  void begin() {
+    piece_ = {kSeed, SkIRect::MakeEmpty(), true};
+    placed_ = false;
+  }
   const Piece &end() const { return piece_; }
 
 protected:
@@ -365,20 +368,38 @@ protected:
                              SrcRectConstraint) override {
     unknown();
   }
+  // The matrix and clip change rarely between operations, so they are hashed again only then.
+  void willRestore() override { placed_ = false; }
+  void didConcat44(const SkM44 &) override { placed_ = false; }
+  void didSetM44(const SkM44 &) override { placed_ = false; }
+  void didTranslate(SkScalar, SkScalar) override { placed_ = false; }
+  void didScale(SkScalar, SkScalar) override { placed_ = false; }
+  void onClipRect(const SkRect &rect, SkClipOp op, ClipEdgeStyle style) override {
+    placed_ = false;
+    SkNoDrawCanvas::onClipRect(rect, op, style);
+  }
+  void onResetClip() override {
+    placed_ = false;
+    SkNoDrawCanvas::onResetClip();
+  }
   // Only rectangles are clips the device clip's bounds describe.
   void onClipRRect(const SkRRect &rrect, SkClipOp op, ClipEdgeStyle style) override {
+    placed_ = false;
     piece_.comparable = false;
     SkNoDrawCanvas::onClipRRect(rrect, op, style);
   }
   void onClipPath(const SkPath &path, SkClipOp op, ClipEdgeStyle style) override {
+    placed_ = false;
     piece_.comparable = false;
     SkNoDrawCanvas::onClipPath(path, op, style);
   }
   void onClipShader(sk_sp<SkShader> shader, SkClipOp op) override {
+    placed_ = false;
     piece_.comparable = false;
     SkNoDrawCanvas::onClipShader(std::move(shader), op);
   }
   void onClipRegion(const SkRegion &region, SkClipOp op) override {
+    placed_ = false;
     piece_.comparable = false;
     SkNoDrawCanvas::onClipRegion(region, op);
   }
@@ -404,14 +425,21 @@ private:
   // An operation of kind `op` with `paint`, covering `area` before the matrix, or the whole clip.
   void draw(uint64_t op, const SkPaint &paint, const SkRect *area) {
     add(op);
-    auto matrix = getTotalMatrix();
-    for (int index = 0; index < 9; ++index) {
-      add(matrix[index]);
+    // The matrix and clip, hashed when they changed since the last operation in the piece. Each
+    // change is hashed where it happened, which is all a piece's hash needs.
+    if (!placed_) {
+      placed_ = true;
+      matrix_ = getTotalMatrix();
+      clip_ = getDeviceClipBounds();
+      for (int index = 0; index < 9; ++index) {
+        add(matrix_[index]);
+      }
+      for (auto edge : {clip_.fLeft, clip_.fTop, clip_.fRight, clip_.fBottom}) {
+        add(static_cast<uint64_t>(static_cast<uint32_t>(edge)));
+      }
     }
-    auto clip = getDeviceClipBounds();
-    for (auto edge : {clip.fLeft, clip.fTop, clip.fRight, clip.fBottom}) {
-      add(static_cast<uint64_t>(static_cast<uint32_t>(edge)));
-    }
+    const auto &matrix = matrix_;
+    const auto &clip = clip_;
     auto color = paint.getColor4f();
     for (auto channel : {color.fR, color.fG, color.fB, color.fA}) {
       add(channel);
@@ -445,6 +473,9 @@ private:
   }
 
   Piece piece_;
+  bool placed_ = false;
+  SkMatrix matrix_;
+  SkIRect clip_ = SkIRect::MakeEmpty();
 };
 } // namespace
 

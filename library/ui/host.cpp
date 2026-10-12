@@ -605,11 +605,15 @@ base::Task WindowHost::render() {
       end(End::Failed, "its font could not be sized");
       break;
     }
-    // Buttons are as wide as their labels, measured with the faces the window draws with.
-    tree_.measure([this](std::string_view value) {
-      auto *current = fonts_.current();
-      return current ? current->measure(value) : 0.0f;
-    });
+    // Buttons are as wide as their labels, measured with the faces the window draws with, whose
+    // widths the tree keeps until they are sized again.
+    if (fonts_.generation() != measured_) {
+      measured_ = fonts_.generation();
+      tree_.measure([this](std::string_view value) {
+        auto *current = fonts_.current();
+        return current ? current->measure(value) : 0.0f;
+      });
+    }
     {
       base::TraceScope span(TraceCategory::kUi, "ui layout");
       tree_.layout(configuration.width,

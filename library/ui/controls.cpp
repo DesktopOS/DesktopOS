@@ -337,6 +337,8 @@ bool Tree::adopt(Node &parent, std::vector<Element> children) {
     made.push_back(build(std::move(child), std::move(id), building));
   }
   parent.children = std::move(made);
+  // Nodes it dropped may be at the addresses of those it made.
+  preferred_.clear();
 
   // What named a node no longer made, or one whose control's state went, lets it go.
   auto under = parent.id + "/";
@@ -375,7 +377,12 @@ void Tree::layout(float width, float height, float padding) {
   height_ = std::max(0.0f, height);
   Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
               std::max(0.0f, height_ - 2 * padding_)};
+  bool outer = !std::exchange(laying_, true);
   place(root_, bounds, bounds);
+  if (outer) {
+    laying_ = false;
+    preferred_.clear();
+  }
   visit(root_, [&](Node &node) {
     if (node.element.control) {
       node.element.control->arranged(*this, node);
@@ -393,6 +400,20 @@ void Tree::place(Node &node, Rect bounds, Rect clip) {
   }
 }
 Size Tree::preferred(const Node &node, float width) const {
+  // Containers ask their children again at each level of a layout, so a pass keeps the answers.
+  std::pair<const Node *, float> asked{&node, width};
+  if (laying_) {
+    if (auto found = preferred_.find(asked); found != preferred_.end()) {
+      return found->second;
+    }
+  }
+  auto answer = measured(node, width);
+  if (laying_) {
+    preferred_.emplace(asked, answer);
+  }
+  return answer;
+}
+Size Tree::measured(const Node &node, float width) const {
   const auto &e = node.element;
   auto content = e.control ? e.control->measure(*this, node, {0, width, 0, kUnbounded}) : Size{};
   float own = e.width.kind == Length::Kind::Fixed     ? e.width.value
@@ -599,6 +620,33 @@ bool Tree::closeOverlay() {
     node->element.control->closed(*this, *node);
   }
   return true;
+}
+void Tree::measure(std::function<float(std::string_view)> width) {
+  if (!width) {
+    measure_ = {};
+    return;
+  }
+  // Shared by the function, so a copy of the tree keeps a cache that is right for it.
+  struct Kept {
+    std::function<float(std::string_view)> width;
+    std::unordered_map<std::string, float> widths;
+  };
+  auto kept = std::make_shared<Kept>();
+  kept->width = std::move(width);
+  measure_ = [kept](std::string_view text) {
+    // Editing measures a field's every prefix, so the cache starts again rather than growing.
+    constexpr size_t kMostKept = 2048;
+    std::string key(text);
+    if (auto found = kept->widths.find(key); found != kept->widths.end()) {
+      return found->second;
+    }
+    if (kept->widths.size() >= kMostKept) {
+      kept->widths.clear();
+    }
+    auto measured = kept->width(text);
+    kept->widths.emplace(std::move(key), measured);
+    return measured;
+  };
 }
 float Tree::measureText(std::string_view text) const {
   return measure_ ? measure_(text) : static_cast<float>(text.size()) * 8;

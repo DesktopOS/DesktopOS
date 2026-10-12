@@ -620,7 +620,9 @@ public:
   // How wide a string is in logical units, from the face the tree is drawn with. With it, a button
   // whose declared width is zero is as wide as its label plus 8 either side, and at least 72,
   // instead of taking the remaining width. Laid out again on the next layout().
-  void measure(std::function<float(std::string_view)> width) { measure_ = std::move(width); }
+  // Widths are kept as they are measured, since layout asks for the same text many times, until the
+  // measure is set again; set it again when what it measures with changes.
+  void measure(std::function<float(std::string_view)> width);
   // A key press on the focused control. Space holds a button, checkbox, radio button or icon, which
   // the matching keyUp activates, as Windows does. On a slider, Up and Right move a step up and
   // Down and Left a step down, Page Up and Page Down a page, and Home and End go to the minimum and
@@ -807,6 +809,12 @@ private:
     std::vector<std::pair<Id, Element>> replaced;
   };
   bool validate(const Element &element, Kinds &kinds) const;
+  Size measured(const Node &node, float width) const;
+  struct Asked {
+    size_t operator()(const std::pair<const Node *, float> &asked) const {
+      return std::hash<const void *>()(asked.first) ^ std::hash<float>()(asked.second) * 31;
+    }
+  };
   Node build(Element element, Id id, Building &building);
   Node *findMutable(const Id &id);
   bool grip(Node &node, const PointerPress &press);
@@ -829,6 +837,9 @@ private:
   float pointerX_ = 0, pointerY_ = 0; // where the pointer last pressed or moved
   std::function<float(std::string_view)> measure_;
   float width_ = 0, height_ = 0, padding_ = 8;
+  // While a layout runs, what each node's preferred size was at each width asked.
+  bool laying_ = false;
+  mutable std::unordered_map<std::pair<const Node *, float>, Size, Asked> preferred_;
   bool active_ = true;
 };
 Export bool enabled(const Element &element);

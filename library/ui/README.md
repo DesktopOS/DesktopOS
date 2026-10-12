@@ -56,7 +56,9 @@ Declaration updates preserve it.
 
 Layout is one pass down the tree. A container offers each child some room, the child's control
 answers with its content size through `Control::measure`, and the container places it with
-`Tree::place`, which has the child's control place its own children in turn. The content size is
+`Tree::place`, which has the child's control place its own children in turn. During a pass the
+tree keeps each node's answer for each width asked (`Tree::preferred`), since containers ask
+again at each level, and it keeps the widths its measure gives until the measure is set again. The content size is
 a natural width, or none, and a preferred height at the width the child is offered, so a height
 can depend on width.
 

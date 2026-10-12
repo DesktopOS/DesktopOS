@@ -71,6 +71,7 @@ Faces *Fonts::at(uint32_t scale) {
     return nullptr;
   }
   faces_ = Faces::open(text_->bytes(), figures_ ? figures_->bytes() : font::Bytes{}, size_, scale);
+  ++generation_;
   return faces_.get();
 }
 } // namespace desktop::ui

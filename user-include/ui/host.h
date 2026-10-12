@@ -210,5 +210,7 @@ private:
   window::PopupArea placed_{};
   // Whether the window last heard it has the focus, which the overlay's popup takes from it.
   bool ownerFocused_ = true;
+  // The faces' generation the tree's measure was set for.
+  uint64_t measured_ = 0;
 };
 } // namespace desktop::ui
