@@ -465,9 +465,11 @@ After an event that changed the tree, it calls the view function again and updat
 services clipboard requests, sets the cursor the tree asks for, and repeats a held scroll arrow
 or channel on the scroll bar's schedule. A changed configuration drops a held press and
 rebuilds. Each frame measures text with the faces sized for the window's scale, lays the tree
-out at the window's size less `Options::footer`, paints the whole window, lets
-`Options::decorate` draw over it, and commits it with full damage. Nothing is drawn while
-nothing has changed.
+out at the window's size less `Options::footer`, finds what changed with a
+[`Damage`](#drawing-and-shutdown), paints that and what the acquired buffer lacks, lets
+`Options::decorate` draw over it, and commits the changed pixels as damage. Nothing is drawn while
+nothing has changed. The `ui` [trace category](../trace.md) records each rebuild, update, layout,
+damage pass, paint and commit.
 
 An action that starts asynchronous work, such as saving what a form edited, hands it to
 `perform`, as an awaitable such as a `base::Async` that the host makes and awaits on a later
@@ -520,7 +522,24 @@ does not reopen it. Tooltips stay hidden while the window shows a popup.
 figures with, which also fix the scale it draws at, the `ui::Pictures` it draws icons with, and the colors
 to draw in. It requires no pixel mapping or
 presentation API. The [window host](#window-host) separately wraps an acquired CPU frame, paints
-the entire image, destroys the raster wrapper and commits the lease with full damage.
+what changed, destroys the raster wrapper and commits the lease with those pixels as damage.
+
+[`ui::Damage`](../../user-include/ui/paint.h) finds what changed. Each frame it draws the tree on a
+canvas that keeps, instead of pixels, a hash of every drawing operation, with the matrix and clip
+it is drawn under, and the pixels it could cover: piece by piece, for each node's own drawing
+without its children, the window's background, the root's padding, the overlay and the owner's
+decoration. A piece that is new, gone, or hashes differently from the frame last presented
+damages what it covered then and covers now; a new size or scale damages everything. Paths are
+hashed by their geometry and images by identity, since glyph masks and icons are kept between
+frames. An operation it cannot hash, such as one with a shader as the color panel's gradients
+have, or a clip that is not a rectangle, makes its piece count as changed every frame, so its
+pixels are always drawn. `stale` adds what the commits since an acquired buffer was shown changed,
+from its [age](../../services/windows.md#client-frames), remembering four; an older or new buffer
+is drawn whole. The host clips painting to that region, so whatever overlaps it is drawn again
+over it, and commits the changes, or the box around them past sixteen rectangles, and an empty
+list when nothing changed. Host tests check that drawing only the damage gives the same pixels
+as drawing everything, with one buffer and with two, through hover, presses, typing, toggling,
+scrolling and an overlay.
 
 `ControlPopup` and `TooltipPopup` are hosted alongside `Input`. The owner sends parent events through `accept` and calls `refresh` after declaration/layout
 updates. `ControlPopup`'s paint callback supplies faces/colors to `paint` for a menu tree or
@@ -580,8 +599,8 @@ provide cross-thread posting or a worker pool.
 ## Validation
 
 `meson test -C build-aarch64 'declarative controls' --print-errorlogs` runs host
-checks for bindings, owner cancellation, identity, focus, hover, editing, scrolling
-and raster clipping at narrow widths and multiple scales. Recorded pictures are
+checks for bindings, owner cancellation, identity, focus, hover, editing, scrolling,
+accessibility, damage and raster clipping at narrow widths and multiple scales. Recorded pictures are
 replayed after destroying the font face and glyph cache and compared with direct
 painting. The host executable also accepts a PPM output path for visual inspection,
 with a color panel preview at `<path>.color.ppm`.

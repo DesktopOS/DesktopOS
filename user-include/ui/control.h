@@ -65,8 +65,10 @@ public:
   void node(const Tree &tree, const Node &node);
 
 private:
+  friend class Damage;
   float scale_;
-  std::optional<Id> entered_; // the button Enter would press, found once a paint
+  std::optional<Id> entered_;   // the button Enter would press, found once a paint
+  const Node *alone_ = nullptr; // the only node to paint, without its children
 };
 
 // How the tree shows one node as it paints it.

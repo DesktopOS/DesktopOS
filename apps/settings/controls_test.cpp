@@ -1298,6 +1298,111 @@ void popupPainting(const std::vector<unsigned char> &regular,
   }
 }
 
+// Drawing only what Damage says changed, and what an older buffer lacks, gives the same pixels as
+// drawing everything, through hover, presses, typing, toggling, scrolling and an overlay, with
+// one buffer and with two in turn.
+void damage(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold) {
+  constexpr uint32_t scale = 150, width = 320, height = 300;
+  auto pw = static_cast<int>(window::pixelsFor(width, scale));
+  auto ph = static_cast<int>(window::pixelsFor(height, scale));
+  auto faces =
+      ui::Faces::open({regular.data(), regular.size()}, {bold.data(), bold.size()}, 14, scale);
+  check(bool(faces), "damage test font loaded");
+  if (!faces) {
+    return;
+  }
+  ui::Lifetime owner;
+  ui::State<std::string> text("text"), chosen("One");
+  ui::State<bool> ticked(false);
+  ui::State<float> level(3);
+  auto view = [&] {
+    std::vector<ui::Element> rows;
+    for (int index = 0; index < 12; ++index) {
+      rows.push_back(ui::label({}, "Row " + std::to_string(index)));
+    }
+    return ui::column("root",
+                      {ui::row("buttons", {ui::button("one", "One", {owner.token(), [] {}}),
+                                           ui::button("two", "Two", {owner.token(), [] {}})}),
+                       ui::field("text", "Text", text.bind(), {.compact = true}),
+                       ui::checkbox("tick", "Tick", ticked.bind()),
+                       ui::comboBox("pick", {"One", "Two", "Three"}, chosen.bind()),
+                       ui::slider("level", "Level", level.bind(), 0, 10, 1, 5),
+                       ui::scroll("rows", std::move(rows), 90)});
+  };
+  ui::Tree tree;
+  tree.update(view());
+  tree.measure([&](std::string_view value) { return faces->measure(value); });
+  tree.layout(width, height);
+
+  for (int buffers : {1, 2}) {
+    std::vector<std::vector<uint32_t>> stored(buffers, std::vector<uint32_t>(size_t(pw) * ph, 0));
+    std::vector<uint32_t> expected(size_t(pw) * ph);
+    ui::Damage damage;
+    int frame = 0;
+    bool same = true, small = true;
+    auto present = [&](bool whole) {
+      auto &pixels = stored[frame % buffers];
+      // The first use of each buffer has no contents to keep.
+      uint32_t age = frame < buffers ? 0 : static_cast<uint32_t>(buffers);
+      auto changed = damage.changed(tree, *faces, controlPictures(), ui::Colors{}, pw, ph);
+      auto stale = damage.stale(changed, age);
+      {
+        auto target =
+            drawing::wrapRaster({pixels.data(), uint32_t(pw), uint32_t(ph), uint32_t(pw) * 4});
+        target->getCanvas()->clipRegion(stale);
+        ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{});
+      }
+      {
+        auto target =
+            drawing::wrapRaster({expected.data(), uint32_t(pw), uint32_t(ph), uint32_t(pw) * 4});
+        ui::paint(*target->getCanvas(), tree, *faces, controlPictures(), ui::Colors{});
+      }
+      same = same && pixels == expected;
+      int64_t area = 0;
+      for (SkRegion::Iterator part(changed); !part.done(); part.next()) {
+        area += int64_t(part.rect().width()) * part.rect().height();
+      }
+      small = small && (whole || area < int64_t(pw) * ph / 4);
+      damage.presented(changed);
+      ++frame;
+    };
+    present(true);
+    present(true);
+    auto bounds = [&](const char *path) { return tree.find(path)->bounds; };
+    auto one = bounds("one"), two = bounds("two");
+    tree.hover(one.x + 2, one.y + 2);
+    present(false);
+    tree.hover(two.x + 2, two.y + 2);
+    present(false);
+    tree.press(two.x + 2, two.y + 2);
+    present(false);
+    tree.release(two.x + 2, two.y + 2);
+    present(false);
+    tree.act("text", ui::Act::Focus);
+    tree.text("s");
+    tree.update(view());
+    present(false);
+    tree.act("tick", ui::Act::Activate);
+    tree.update(view());
+    present(false);
+    tree.act("level", ui::Act::Increment);
+    tree.update(view());
+    present(false);
+    auto rows = bounds("rows");
+    tree.wheel(rows.x + 4, rows.y + 4, 40);
+    present(false);
+    tree.act("pick", ui::Act::Expand);
+    present(false);
+    tree.act("pick", ui::Act::Collapse);
+    present(false);
+    tree.unhover();
+    present(false);
+    check(same, buffers == 1 ? "drawing what changed matches drawing everything"
+                             : "and so does drawing what two alternating buffers lack");
+    check(small, "a change draws less than a quarter of the window");
+  }
+}
+
 void raster(const std::vector<unsigned char> &regular, const std::vector<unsigned char> &bold,
             const char *output) {
   const auto root = scratchRoot();
@@ -2486,6 +2591,7 @@ int tests(const char *output) {
     secretPainting(regular, bold);
     popupPainting(regular, bold);
     colorPainting(regular, bold, output);
+    damage(regular, bold);
     raster(regular, bold, output);
   }
   std::printf("Declarative controls: %d failures\n", failures);

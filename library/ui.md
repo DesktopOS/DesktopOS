@@ -173,8 +173,8 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: one popup mechanism and
-  incremental updates.
+- The [framework structure](#proposed-framework-structure) below: one popup mechanism, and
+  skipping work for what did not change.
 - List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
@@ -201,7 +201,8 @@ named by the [path of keys](ui/README.md#state-and-identity) from the root. Keep
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: the rest of the window host, then incremental updates once measured. [Layout](ui/README.md#layout) follows the constraint
+Suggested order: the rest of the window host, then skipping rebuilds, layout and fingerprints
+for what did not change, once a measurement shows they matter. [Layout](ui/README.md#layout) follows the constraint
 model described here: containers offer room, controls answer with content sizes that may depend
 on width, and lengths are content, fixed or weighted fills.
 
@@ -220,17 +221,22 @@ let the color panel leave its window and leave one popup mechanism.
 
 ### Incremental updates
 
-Every change rebuilds and reconciles the whole declaration, lays out the whole tree, repaints
-the whole window and commits it as damaged, including a hover crossing. The window protocol
-already accepts damage rectangles and reports [buffer age](../services/windows.md#client-frames),
-and the Terminal uses both.
+A Settings frame was measured with `tools/run.py test aarch64 --headless --trace=ui` on
+2026-10-11, under QEMU's interpreter, over the test suite's window tests: about 40 frames, most of
+Settings at 720 x 990 and then 576 x 756 pixels, the rest of the window host tests' small windows.
+Times are the guest's, weighted by emulated instructions.
+Painting the whole window took 24.4 ms a frame and committing it 7.8 ms, against 1.0 ms to
+update the tree, 1.7 ms to lay it out and about 0.2 ms to build the declaration. The window host
+now paints and commits only the pixels that changed, which a [`Damage`](ui/README.md#drawing-and-shutdown)
+finds by fingerprinting each node's drawing: over the same tests, fingerprinting took 5.6 ms a
+frame, painting 10.8 ms and committing 2.8 ms, about 19 ms against 32. This is the window
+counterpart of Ratatui comparing each frame's cells with the last.
 
-After measuring a realistic Settings frame, the host would track nodes whose declaration or
-interaction state changed, repaint only their bounds and commit those bounds as damage. This
-is the window counterpart of Ratatui comparing each frame's cells with the last. Separate
-layout, paint and semantic invalidation follow from the same tracking. A later step can skip
-rebuilding and laying out views whose inputs compare equal, as Compose skips unchanged
-composables.
+Every change still rebuilds and reconciles the whole declaration and lays out the whole tree, and
+`Damage` draws every node to fingerprint it. A later step can skip rebuilding and laying out
+views whose inputs compare equal, as Compose skips unchanged composables. Knowing which nodes'
+declarations or interaction state changed would also let fingerprinting skip the rest, and give
+separate layout, paint and semantic invalidation.
 
 ## Remaining work and evidence
 

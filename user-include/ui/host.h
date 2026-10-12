@@ -167,8 +167,12 @@ private:
   WindowHost *parent_;
   std::unique_ptr<Element> content_; // A popup's declaration, until it starts.
 
+  // Damage rectangles a commit lists before it lists the one around them instead.
+  static constexpr size_t kDamageRectangles = 16;
+
   window::Window window_;
   Tree tree_;
+  Damage damage_;
   // Declared after the window and tree they hold, so they are destroyed first.
   ControlPopup popup_;
   std::unique_ptr<TooltipPopup> tooltip_;

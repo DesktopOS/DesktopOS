@@ -1,10 +1,14 @@
 #pragma once
+#include "include/core/SkRegion.h"
+#include <deque>
 #include <drawing/icons.h>
 #include <drawing/skia.h>
+#include <functional>
 #include <optional>
 #include <ui/appearance.h>
 #include <ui/controls.h>
 #include <ui/fonts.h>
+#include <unordered_map>
 
 namespace desktop::ui {
 
@@ -33,6 +37,49 @@ struct Export Pictures {
 // caller-owned.
 Export bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pictures,
                   const Colors &colors);
+// Which pixels of a window differ from the frame last presented. It fingerprints what each node
+// draws by itself, and the window's background, the root's padding, the overlay and the owner's
+// decoration, by drawing them on a canvas that keeps a hash of each drawing operation and the
+// pixels it covers rather than pixels, then compares each with what it drew last frame. An
+// operation it cannot hash, such as one with a shader, makes its piece count as changed every
+// frame. See library/ui/README.md#drawing-and-shutdown.
+class Export Damage {
+public:
+  // Draws in pixels over what paint draws, as WindowHost::Options::decorate does.
+  using Decorate = std::function<void(SkCanvas &)>;
+
+  // The pixels that painting `tree` and `decorate` into a `width` x `height` window would change
+  // since the frame last presented: all of them for the first frame, after reset, or when the size
+  // or scale changed.
+  SkRegion changed(const Tree &tree, Faces &faces, const Pictures &pictures, const Colors &colors,
+                   int width, int height, const Decorate &decorate = {});
+
+  // What to draw into a buffer `age` commits old (window::Frame::age) for it to show the frame
+  // changed() fingerprinted: those changes and what the commits since the buffer was presented
+  // changed, or every pixel when the age is 0 or older than what is remembered.
+  SkRegion stale(const SkRegion &changed, uint32_t age) const;
+
+  // The frame changed() last fingerprinted was presented, with `changed` as its damage.
+  void presented(SkRegion changed);
+
+  // Forgets the frames presented, so the next is drawn whole.
+  void reset();
+
+private:
+  struct Piece {
+    uint64_t fingerprint = 0;
+    SkIRect bounds = SkIRect::MakeEmpty();
+    bool comparable = true;
+  };
+  // Commits remembered for stale(), beyond which a buffer is drawn whole.
+  static constexpr size_t kHistory = 4;
+
+  std::unordered_map<Id, Piece> shown_, pending_;
+  std::deque<SkRegion> history_; // the damage of the latest commits, newest first
+  int width_ = 0, height_ = 0, pendingWidth_ = 0, pendingHeight_ = 0;
+  uint32_t scale_ = 0, pendingScale_ = 0;
+};
+
 // Paints only the open combo list at its viewport's local origin. The host owns its window,
 // scale and presentation, as for paint(). listViewport supplies the owner-relative placement.
 Export bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces,

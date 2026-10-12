@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <base/log.h>
+#include <base/trace.h>
 #include <cmath>
 #include <drawing/raster.h>
 #include <keyboard.capnp.h>
@@ -112,6 +113,7 @@ void WindowHost::invalidate() {
     return;
   }
   if (running_ && started_) {
+    base::TraceScope span(TraceCategory::kUi, "ui rebuild");
     apply(view_());
   }
 }
@@ -137,7 +139,12 @@ bool WindowHost::apply(Element root) {
     }
   };
   check(check, root);
-  if (!unique || !tree_.update(std::move(root))) {
+  bool updated = false;
+  {
+    base::TraceScope span(TraceCategory::kUi, "ui update");
+    updated = unique && tree_.update(std::move(root));
+  }
+  if (!updated) {
     end(End::Failed, "the declaration is invalid");
     return false;
   }
@@ -537,9 +544,12 @@ base::Task WindowHost::render() {
       auto *current = fonts_.current();
       return current ? current->measure(value) : 0.0f;
     });
-    tree_.layout(configuration.width,
-                 std::max(0.0f, static_cast<float>(configuration.height) - options_.footer),
-                 options_.padding);
+    {
+      base::TraceScope span(TraceCategory::kUi, "ui layout");
+      tree_.layout(configuration.width,
+                   std::max(0.0f, static_cast<float>(configuration.height) - options_.footer),
+                   options_.padding);
+    }
     popup_.refresh();
     if (tooltip_) {
       tooltip_->refresh();
@@ -547,23 +557,59 @@ base::Task WindowHost::render() {
     }
     dirty_ = false;
     auto surface = frame.surface();
+    Damage::Decorate decorate;
+    if (options_.decorate) {
+      decorate = [&](SkCanvas &canvas) { options_.decorate(canvas, *faces, configuration); };
+    }
+
+    // Only the pixels that changed since the last frame are damaged, and only those and what this
+    // buffer missed of the frames since it was shown are drawn.
+    SkRegion changed, stale;
     {
+      base::TraceScope span(TraceCategory::kUi, "ui damage");
+      changed = damage_.changed(tree_, *faces, pictures_, colors_, static_cast<int>(surface.width),
+                                static_cast<int>(surface.height), decorate);
+      stale = damage_.stale(changed, frame.age());
+    }
+    if (!stale.isEmpty()) {
+      base::TraceScope span(TraceCategory::kUi, "ui paint");
       auto raster =
           drawing::wrapRaster({surface.pixels, surface.width, surface.height, surface.stride});
-      if (!raster || !paint(*raster->getCanvas(), tree_, *faces, pictures_, colors_)) {
+      if (!raster) {
         end(End::Failed, "a frame could not be painted");
         break;
       }
-      if (options_.decorate) {
-        options_.decorate(*raster->getCanvas(), *faces, configuration);
+      auto &canvas = *raster->getCanvas();
+      canvas.clipRegion(stale);
+      if (!paint(canvas, tree_, *faces, pictures_, colors_)) {
+        end(End::Failed, "a frame could not be painted");
+        break;
+      }
+      if (decorate) {
+        decorate(canvas);
       }
     }
-    window::Rectangle damage{0, 0, surface.width, surface.height};
-    auto outcome = co_await window_.commit(std::move(frame), &damage, 1);
+    // Many small rectangles cost the compositor more than the one around them.
+    std::vector<window::Rectangle> damage;
+    for (SkRegion::Iterator part(changed); !part.done(); part.next()) {
+      const auto &r = part.rect();
+      damage.push_back({static_cast<uint32_t>(r.x()), static_cast<uint32_t>(r.y()),
+                        static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
+    }
+    if (damage.size() > kDamageRectangles) {
+      const auto &r = changed.getBounds();
+      damage.assign(1, {static_cast<uint32_t>(r.x()), static_cast<uint32_t>(r.y()),
+                        static_cast<uint32_t>(r.width()), static_cast<uint32_t>(r.height())});
+    }
+    base::traceCounter(TraceCategory::kUi, "ui damaged rectangles", damage.size());
+    auto committing = base::traceAsyncBegin(TraceCategory::kUi, "ui commit");
+    auto outcome = co_await window_.commit(std::move(frame), damage.data(), damage.size());
+    base::traceAsyncEnd(TraceCategory::kUi, "ui commit", committing);
     if (!running_) {
       break;
     }
     if (outcome == window::CommitResult::kReconfigured) {
+      damage_.reset();
       invalidate();
       continue;
     }
@@ -571,6 +617,7 @@ base::Task WindowHost::render() {
       end(End::Failed, "a frame could not be presented");
       break;
     }
+    damage_.presented(std::move(changed));
     ++frames_;
     for (auto next : std::exchange(presentWaiters_, {})) {
       executor_.ready(next);

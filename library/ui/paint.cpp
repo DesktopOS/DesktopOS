@@ -1,7 +1,11 @@
+#include "include/core/SkImage.h"
 #include "include/core/SkPathBuilder.h"
+#include "include/core/SkRRect.h"
 #include "include/effects/SkGradient.h"
+#include "include/utils/SkNoDrawCanvas.h"
 #include <algorithm>
 #include <cmath>
+#include <cstring>
 #include <drawing/pixels.h>
 #include <icons/controls.h>
 #include <span>
@@ -170,7 +174,7 @@ void Painter::scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, boo
 }
 void Painter::node(const Tree &tree, const Node &node) {
   const auto &e = node.element;
-  if (!e.control) {
+  if (!e.control || (alone_ && alone_ != &node)) {
     return;
   }
   if (!entered_) {
@@ -239,6 +243,309 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   return faces.text().valid() && faces.heading().valid() &&
          (!faces.figures() || faces.figures()->valid());
 }
+namespace {
+// A canvas that draws nothing, keeping instead a hash of each drawing operation, with the matrix
+// and clip it is drawn under, and the pixels it could cover. An operation the controls do not draw
+// with, or a paint whose effect the hash cannot see, such as a shader, makes the piece
+// incomparable.
+class Fingerprint final : public SkNoDrawCanvas {
+public:
+  struct Piece {
+    uint64_t hash = 0;
+    SkIRect bounds = SkIRect::MakeEmpty();
+    bool comparable = true;
+  };
+
+  Fingerprint(int width, int height) : SkNoDrawCanvas(width, height) {}
+
+  void begin() { piece_ = {kSeed, SkIRect::MakeEmpty(), true}; }
+  const Piece &end() const { return piece_; }
+
+protected:
+  void onDrawPaint(const SkPaint &paint) override { draw(1, paint, nullptr); }
+  void onDrawRect(const SkRect &rect, const SkPaint &paint) override {
+    add(rect);
+    draw(2, paint, &rect);
+  }
+  void onDrawOval(const SkRect &rect, const SkPaint &paint) override {
+    add(rect);
+    draw(3, paint, &rect);
+  }
+  void onDrawRRect(const SkRRect &rrect, const SkPaint &paint) override {
+    add(rrect.rect());
+    for (auto corner : {SkRRect::kUpperLeft_Corner, SkRRect::kUpperRight_Corner,
+                        SkRRect::kLowerRight_Corner, SkRRect::kLowerLeft_Corner}) {
+      add(rrect.radii(corner).fX);
+      add(rrect.radii(corner).fY);
+    }
+    draw(4, paint, &rrect.rect());
+  }
+  // By its geometry, since the controls build their arrows' paths afresh each frame.
+  void onDrawPath(const SkPath &path, const SkPaint &paint) override {
+    add(static_cast<uint64_t>(path.getFillType()));
+    for (const auto &point : path.points()) {
+      add(point.fX);
+      add(point.fY);
+    }
+    for (auto verb : path.verbs()) {
+      add(static_cast<uint64_t>(verb));
+    }
+    auto bounds = path.getBounds();
+    draw(5, paint, &bounds);
+  }
+  // By identity, since glyph masks and pictures are kept between frames.
+  void onDrawImage2(const SkImage *image, SkScalar x, SkScalar y, const SkSamplingOptions &,
+                    const SkPaint *paint) override {
+    add(static_cast<uint64_t>(image->uniqueID()));
+    add(x);
+    add(y);
+    auto area = SkRect::MakeXYWH(x, y, static_cast<float>(image->width()),
+                                 static_cast<float>(image->height()));
+    draw(6, paint ? *paint : SkPaint(), &area);
+  }
+  void onDrawImageRect2(const SkImage *image, const SkRect &source, const SkRect &area,
+                        const SkSamplingOptions &, const SkPaint *paint,
+                        SrcRectConstraint) override {
+    add(static_cast<uint64_t>(image->uniqueID()));
+    add(source);
+    add(area);
+    draw(7, paint ? *paint : SkPaint(), &area);
+  }
+
+  void onDrawBehind(const SkPaint &) override { unknown(); }
+  void onDrawDRRect(const SkRRect &, const SkRRect &, const SkPaint &) override { unknown(); }
+  void onDrawArc(const SkRect &, SkScalar, SkScalar, bool, const SkPaint &) override { unknown(); }
+  void onDrawRegion(const SkRegion &, const SkPaint &) override { unknown(); }
+  void onDrawTextBlob(const SkTextBlob *, SkScalar, SkScalar, const SkPaint &) override {
+    unknown();
+  }
+  void onDrawPatch(const SkPoint[12], const SkColor[4], const SkPoint[4], SkBlendMode,
+                   const SkPaint &) override {
+    unknown();
+  }
+  void onDrawPoints(PointMode, size_t, const SkPoint[], const SkPaint &) override { unknown(); }
+  void onDrawImageLattice2(const SkImage *, const Lattice &, const SkRect &, SkFilterMode,
+                           const SkPaint *) override {
+    unknown();
+  }
+  void onDrawAtlas2(const SkImage *, const SkRSXform[], const SkRect[], const SkColor[], int,
+                    SkBlendMode, const SkSamplingOptions &, const SkRect *,
+                    const SkPaint *) override {
+    unknown();
+  }
+  void onDrawVerticesObject(const SkVertices *, SkBlendMode, const SkPaint &) override {
+    unknown();
+  }
+  void onDrawShadowRec(const SkPath &, const SkDrawShadowRec &) override { unknown(); }
+  void onDrawDrawable(SkDrawable *, const SkMatrix *) override { unknown(); }
+  void onDrawPicture(const SkPicture *, const SkMatrix *, const SkPaint *) override { unknown(); }
+  void onDrawEdgeAAQuad(const SkRect &, const SkPoint[4], QuadAAFlags, const SkColor4f &,
+                        SkBlendMode) override {
+    unknown();
+  }
+  void onDrawEdgeAAImageSet2(const ImageSetEntry[], int, const SkPoint[], const SkMatrix[],
+                             const SkSamplingOptions &, const SkPaint *,
+                             SrcRectConstraint) override {
+    unknown();
+  }
+  // Only rectangles are clips the device clip's bounds describe.
+  void onClipRRect(const SkRRect &rrect, SkClipOp op, ClipEdgeStyle style) override {
+    piece_.comparable = false;
+    SkNoDrawCanvas::onClipRRect(rrect, op, style);
+  }
+  void onClipPath(const SkPath &path, SkClipOp op, ClipEdgeStyle style) override {
+    piece_.comparable = false;
+    SkNoDrawCanvas::onClipPath(path, op, style);
+  }
+  void onClipShader(sk_sp<SkShader> shader, SkClipOp op) override {
+    piece_.comparable = false;
+    SkNoDrawCanvas::onClipShader(std::move(shader), op);
+  }
+  void onClipRegion(const SkRegion &region, SkClipOp op) override {
+    piece_.comparable = false;
+    SkNoDrawCanvas::onClipRegion(region, op);
+  }
+
+private:
+  static constexpr uint64_t kSeed = 0xcbf29ce484222325;
+
+  void add(uint64_t value) {
+    piece_.hash = (piece_.hash ^ value) * 0x100000001b3;
+    piece_.hash ^= piece_.hash >> 29;
+  }
+  void add(float value) {
+    uint32_t bits = 0;
+    std::memcpy(&bits, &value, sizeof bits);
+    add(static_cast<uint64_t>(bits));
+  }
+  void add(const SkRect &rect) {
+    add(rect.fLeft);
+    add(rect.fTop);
+    add(rect.fRight);
+    add(rect.fBottom);
+  }
+  // An operation of kind `op` with `paint`, covering `area` before the matrix, or the whole clip.
+  void draw(uint64_t op, const SkPaint &paint, const SkRect *area) {
+    add(op);
+    auto matrix = getTotalMatrix();
+    for (int index = 0; index < 9; ++index) {
+      add(matrix[index]);
+    }
+    auto clip = getDeviceClipBounds();
+    for (auto edge : {clip.fLeft, clip.fTop, clip.fRight, clip.fBottom}) {
+      add(static_cast<uint64_t>(static_cast<uint32_t>(edge)));
+    }
+    auto color = paint.getColor4f();
+    for (auto channel : {color.fR, color.fG, color.fB, color.fA}) {
+      add(channel);
+    }
+    add(static_cast<uint64_t>(paint.getStyle()));
+    add(paint.getStrokeWidth());
+    add(paint.getStrokeMiter());
+    add(static_cast<uint64_t>(paint.getStrokeCap()));
+    add(static_cast<uint64_t>(paint.getStrokeJoin()));
+    add(static_cast<uint64_t>(paint.isAntiAlias()) | static_cast<uint64_t>(paint.isDither()) << 1);
+    auto mode = paint.asBlendMode();
+    add(mode ? static_cast<uint64_t>(*mode) + 1 : 0);
+    if (!mode || paint.getShader() || paint.getColorFilter() || paint.getImageFilter() ||
+        paint.getMaskFilter() || paint.getPathEffect()) {
+      piece_.comparable = false;
+    }
+    auto covered = clip;
+    if (area && paint.canComputeFastBounds()) {
+      SkRect storage;
+      covered =
+          matrix.mapRect(paint.computeFastBounds(*area, &storage)).roundOut().makeOutset(1, 1);
+      if (!covered.intersect(clip)) {
+        covered.setEmpty();
+      }
+    }
+    piece_.bounds.join(covered);
+  }
+  void unknown() {
+    piece_.comparable = false;
+    piece_.bounds.join(getDeviceClipBounds());
+  }
+
+  Piece piece_;
+};
+} // namespace
+
+SkRegion Damage::changed(const Tree &tree, Faces &faces, const Pictures &pictures,
+                         const Colors &colors, int width, int height, const Decorate &decorate) {
+  pending_.clear();
+  pendingWidth_ = width;
+  pendingHeight_ = height;
+  pendingScale_ = faces.scale();
+  auto whole = SkIRect::MakeWH(width, height);
+  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
+  if (width <= 0 || height <= 0 || scale <= 0) {
+    return SkRegion(whole);
+  }
+
+  // Each piece as paint draws it, from a fresh save, with what it draws in logical units scaled.
+  Fingerprint canvas(width, height);
+  Painter painter(canvas, faces, pictures, colors);
+  auto piece = [&](const Id &id, bool scaled, const auto &draw) {
+    canvas.begin();
+    {
+      SkAutoCanvasRestore restore(&canvas, true);
+      if (scaled) {
+        canvas.scale(scale, scale);
+      }
+      draw();
+    }
+    const auto &drawn = canvas.end();
+    pending_[id] = {drawn.hash, drawn.bounds, drawn.comparable};
+  };
+  // A slash starts no node's path, so these names are no node's.
+  piece("/background", false, [&] { canvas.clear(drawing::opaque(colors.face)); });
+  const auto &root = tree.root();
+  if (root.element.control) {
+    piece("/padding", true, [&] { root.element.control->paintPadding(painter, tree, root); });
+  }
+  auto visit = [&](auto &&self, const Node &node) -> void {
+    piece(node.id, true, [&] {
+      painter.alone_ = &node;
+      painter.node(tree, node);
+    });
+    for (const auto &child : node.children) {
+      self(self, child);
+    }
+  };
+  visit(visit, root);
+  painter.alone_ = nullptr;
+  if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
+      open && open->element.control) {
+    piece("/overlay", true, [&] { open->element.control->paintOverlay(painter, tree, *open); });
+  }
+  if (decorate) {
+    piece("/decoration", false, [&] { decorate(canvas); });
+  }
+
+  if (shown_.empty() || width != width_ || height != height_ || pendingScale_ != scale_) {
+    return SkRegion(whole);
+  }
+  SkRegion result;
+  auto mark = [&](const SkIRect &area) { result.op(area, SkRegion::kUnion_Op); };
+  for (const auto &[id, now] : pending_) {
+    auto before = shown_.find(id);
+    if (before == shown_.end()) {
+      mark(now.bounds);
+      continue;
+    }
+    const auto &was = before->second;
+    if (!now.comparable || !was.comparable || now.fingerprint != was.fingerprint ||
+        now.bounds != was.bounds) {
+      mark(now.bounds);
+      mark(was.bounds);
+    }
+  }
+  for (const auto &[id, was] : shown_) {
+    if (!pending_.contains(id)) {
+      mark(was.bounds);
+    }
+  }
+  result.op(whole, SkRegion::kIntersect_Op);
+  return result;
+}
+
+SkRegion Damage::stale(const SkRegion &changed, uint32_t age) const {
+  auto whole = SkIRect::MakeWH(pendingWidth_, pendingHeight_);
+  if (age == 0 || age - 1 > history_.size() || pendingWidth_ != width_ ||
+      pendingHeight_ != height_ || pendingScale_ != scale_) {
+    return SkRegion(whole);
+  }
+  auto result = changed;
+  for (size_t index = 0; index + 1 < age; ++index) {
+    result.op(history_[index], SkRegion::kUnion_Op);
+  }
+  return result;
+}
+
+void Damage::presented(SkRegion changed) {
+  if (pendingWidth_ != width_ || pendingHeight_ != height_ || pendingScale_ != scale_) {
+    history_.clear();
+  }
+  shown_ = std::move(pending_);
+  pending_.clear();
+  width_ = pendingWidth_;
+  height_ = pendingHeight_;
+  scale_ = pendingScale_;
+  history_.push_front(std::move(changed));
+  if (history_.size() > kHistory) {
+    history_.pop_back();
+  }
+}
+
+void Damage::reset() {
+  shown_.clear();
+  pending_.clear();
+  history_.clear();
+  width_ = height_ = 0;
+  scale_ = 0;
+}
+
 // Tooltip text wraps to keep a tooltip at most this wide, in logical units, borders included.
 constexpr float kTooltipWidth = 320;
 Rect tooltipSize(std::string_view text, Faces &faces) {
