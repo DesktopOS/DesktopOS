@@ -9,19 +9,22 @@
 #include <ui/fonts.h>
 #include <ui/paint.h>
 #include <ui/popup.h>
+#include <vector>
 #include <window/window.h>
 
 namespace desktop::ui {
 // Shows a declared control tree in a window and keeps it current: it routes the window's input to
 // the tree through a ControlPopup, rebuilds the declaration from `view` after every event that
 // changed anything, follows the cursor the tree wants, repeats held scroll bar parts, lays out and
-// paints each frame at the window's scale, and presents it. See library/ui/README.md#window-host.
+// paints each frame at the window's scale, and presents it. Popups the declaration attaches to its
+// elements (Element::popups) are shown by hosts of their own, opened, updated and closed as the
+// declarations change. See library/ui/README.md#window-host.
 //
-// The owner opens window() however that window is shown (open, attach, or as another window's
-// popup or dialog), then calls start. Changes that do not come through this window's input, such as
-// a service's notification or the end of an asynchronous action, call invalidate. To close, call
-// stop, wait for idle() (the idle callback, or drain), then close and destroy it. Nothing passed to
-// a callback may destroy the host. Everything belongs to the executor's thread.
+// The owner opens window() however that window is shown (open, or attach), then calls start.
+// Changes that do not come through this window's input, such as a service's notification or the end
+// of an asynchronous action, call invalidate. To close, call stop, wait for idle() (the idle
+// callback, or drain), then close and destroy it. Nothing passed to a callback may destroy the
+// host. Everything belongs to the executor's thread.
 class Export WindowHost {
 public:
   // Why the window stopped showing: the compositor asked it to close, its input or configuration
@@ -99,20 +102,27 @@ public:
   // Frames presented since start.
   unsigned frames() const { return frames_; }
 
-  // Records a popup the owner opened itself, anchored on element `id`, so the press that dismisses
-  // it does not reopen it. See ControlPopup::popupTrigger.
-  void popupTrigger(const Id &id) { popup_.popupTrigger(id); }
-
   // The element a tooltip is showing or waiting to show for, or empty.
   const Id &tooltipTarget() const;
 
-  // While quiet, tooltips are dismissed as they would appear, as while another window of the
-  // owner's has the pointer's attention.
-  void quietTooltips(bool quiet);
+  // The host showing declared popup `id` once its window has opened, or null. Its tree is current
+  // as of the last declaration; a change to it is drawn once invalidate is called.
+  WindowHost *popup(const Id &id);
 
 private:
   struct Work;
   struct Changed;
+  struct Presented;
+  struct Session;
+  struct Declared;
+  WindowHost(base::Executor &executor, std::function<Element()> view, Fonts &fonts,
+             const Pictures &pictures, const Colors &colors, Options options, WindowHost *parent);
+  bool apply(Element root);
+  void offer(Element content);
+  void reconcile(std::vector<Declared> declared);
+  void closePopup(Session &session);
+  void dismissPopup(Session &session);
+  void forget(Session &session);
   void end(End reason, const char *what);
   void checkIdle();
   void quiet();
@@ -121,6 +131,8 @@ private:
   base::Task render();
   base::Task configure();
   base::Task repeat();
+  base::Task openPopup(Session &session);
+  base::Task releasePopup(Session &session);
 
   base::Executor &executor_;
   std::function<Element()> view_;
@@ -128,16 +140,29 @@ private:
   const Pictures &pictures_;
   const Colors &colors_;
   Options options_;
+
+  // The host whose declaration declares this one's popup, which every rebuild goes through. Null
+  // for a window the owner shows itself.
+  WindowHost *parent_;
+  std::unique_ptr<Element> content_; // A popup's declaration, until it starts.
+
   window::Window window_;
   Tree tree_;
   // Declared after the window and tree they hold, so they are destroyed first.
   ControlPopup popup_;
   std::unique_ptr<TooltipPopup> tooltip_;
   base::Timer repeatTimer_;
+
+  // Declared popups being shown, opened or released, and the IDs of those dismissed while their
+  // declarations still name them.
+  std::vector<std::unique_ptr<Session>> sessions_;
+  std::vector<Id> dismissed_;
+
   std::coroutine_handle<> waiter_, drainWaiter_;
+  std::vector<std::coroutine_handle<>> presentWaiters_;
   std::string_view cursor_;
   unsigned work_ = 0, frames_ = 0;
-  bool running_ = true, started_ = false, dirty_ = true, quiet_ = false;
+  bool running_ = true, started_ = false, dirty_ = true;
   bool repeatHeld_ = false, repeatWaiting_ = false, idled_ = false;
 };
 } // namespace desktop::ui

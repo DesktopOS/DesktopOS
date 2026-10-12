@@ -136,6 +136,7 @@
 #include <time.h>
 #include <typeinfo>
 #include <ui/fonts.h>
+#include <ui/host.h>
 #include <ui/popup.h>
 #include <unistd.h>
 #include <utility>
@@ -13250,6 +13251,72 @@ static int usePopups() {
       co_await idle;
       check(host.idle(), "tooltip host drains before resource destruction");
       check(!pending || !painted.ready, "a canceled hover delay creates no rendered tooltip");
+    }
+    // A window host shows the popup its view declares while the view declares it. One the
+    // compositor withdraws stays closed until a declaration leaves it out.
+    {
+      struct Signal {
+        desktop::base::Executor &executor;
+        bool ready = false;
+        std::coroutine_handle<> waiter;
+        bool await_ready() const { return ready; }
+        void await_suspend(std::coroutine_handle<> next) { waiter = next; }
+        void await_resume() { ready = false; }
+        void set() {
+          ready = true;
+          if (waiter) {
+            executor.ready(std::exchange(waiter, {}));
+          }
+        }
+      } drawn{executor}, dismissed{executor}, idle{executor};
+      desktop::ui::Appearance appearance;
+      desktop::ui::Fonts fonts;
+      desktop::ui::Pictures pictures;
+      desktop::ui::Lifetime lifetime;
+      check(fonts.open(appearance), "the window host test opens the UI font");
+      bool declared = true;
+      auto view = [&] {
+        auto anchor = desktop::ui::button("anchor", "Open", {});
+        if (declared) {
+          auto shown = desktop::ui::popup(
+              "menu", desktop::ui::menu("items", {desktop::ui::menuItem("item", "Item", {})}), 100,
+              40, {lifetime.token(), [&] { dismissed.set(); }});
+          shown.presented = [&] { drawn.set(); };
+          anchor.popups.push_back(std::move(shown));
+        }
+        return desktop::ui::column("root", {anchor});
+      };
+      desktop::ui::WindowHost::Options options;
+      options.name = "popup owner";
+      options.idle = [&] { idle.set(); };
+      desktop::ui::WindowHost host(executor, view, fonts, pictures, appearance.colors, options);
+      auto opened = co_await dialog.openDialog(host.window(), "Popup owner");
+      opened = opened && co_await host.window().setSize(200, 80);
+      opened = opened && co_await host.window().reconfigured();
+      opened = opened && host.start();
+      check(opened, "a window host's owner opens");
+      if (opened) {
+        co_await drawn;
+        check(host.popup("menu") != nullptr, "a declared popup opens and draws");
+        check(co_await host.window().setSize(240, 90), "the owner resizes under its popup");
+        co_await dismissed;
+        check(host.popup("menu") == nullptr, "a withdrawn popup is dismissed");
+        host.invalidate();
+        check(host.popup("menu") == nullptr, "a dismissed popup stays closed while declared");
+        declared = false;
+        host.invalidate();
+        declared = true;
+        host.invalidate();
+        co_await drawn;
+        check(host.popup("menu") != nullptr, "a popup reopens once a declaration leaves it out");
+        declared = false;
+        host.invalidate();
+        check(host.popup("menu") == nullptr, "a popup closes when the declaration leaves it out");
+      }
+      host.stop();
+      co_await idle;
+      check(host.idle(), "a window host drains its popups before resource destruction");
+      host.close();
     }
     executor.stop();
   }(executor, parent, popup, replacement, dialog, refused, failures));

@@ -138,8 +138,9 @@ A popup trigger passed to [`Input::accept`](../../user-include/ui/input.h) consu
 left-button press on that control when the compositor marks it as dismissing the owner's
 popup. Retain the most recently opened trigger ID after closing the popup: input on the
 owner and popup arrives on separate channels. Other controls receive the dismissing click
-normally. The shell uses this for its menu and slider buttons, and `ControlPopup` manages
-the trigger ID for hosted combo lists.
+normally. `ControlPopup` manages the trigger ID for hosted combo lists, and a window host
+records each anchored [declared popup's](#declared-popups) element as one, which is how the
+Shell's menu and slider buttons close their popups.
 
 A combo box (`ui::comboBox`) binds a string to one of a list of choices, and runs an
 optional action when a choice changes it. A press on the box opens its list, and a press
@@ -381,11 +382,36 @@ exits, while a menu is dismissed. `stop` ends drawing, input and popups. The own
 `idle`, through `Options::idle` or `drain`, before closing and destroying the host, and counts
 it in its executor's shutdown condition. Callbacks must not destroy the host.
 
-[Settings](../../apps/settings/application.h) shows its window this way. The
-[Shell](../../apps/shell/main.cpp) uses one host for the bar and another for whichever menu,
-slider or dialog is open, which it releases once that host drains. Declaring popups in the
-view, and rebuilding when an action's asynchronous work completes, remain
-[proposals](../ui.md#window-host).
+[Settings](../../apps/settings/application.h) shows its window this way, and the
+[Shell](../../apps/shell/main.cpp) its bar, whose menus, sliders and dialogs are
+[declared popups](#declared-popups). Rebuilding when an action's asynchronous work completes
+remains a [proposal](../ui.md#window-host).
+
+### Declared popups
+
+A view shows a window on an element's behalf by adding a [`Popup`](../../user-include/ui/controls.h)
+to its `Element::popups`: `ui::popup` hangs below the element as an
+[owner-anchored popup](../../services/windows.md#anchored-popups), lined up with its start,
+center or end, or below the bottom of the element's window with `belowWindow`, and `ui::dialog`
+opens a dialog of the element's window. The popup's `content` is an ordinary declaration, which
+may declare popups of its own. Popup IDs are unique within a declaration.
+
+The host opens a popup when a declaration first includes it, once its window has presented a
+frame to place it by, and gives it a window host of its own that draws with the same fonts,
+pictures and colors. Each later declaration updates the popup's tree; a size change waits until
+it is opened again. Input that changes a popup's tree, or any other rebuild of it, runs the
+top-level view again, so the whole family of windows is declared from one place. When a
+declaration leaves a popup out, the host stops its host and releases its window once the work
+drains. A popup that has opened is reachable through `WindowHost::popup`.
+
+The person or the compositor can also close one: an anchored popup that loses focus, one whose
+close button is pressed or that the compositor withdraws, one with `escape` set when Escape is
+pressed, or one whose window ends. The host then invokes its `dismissed` action and rebuilds,
+and it stays closed while declarations still include it, so a view that ignores the dismissal
+does not reopen it at once. The `failed` action, or `dismissed` without one, hears a popup that
+could not open, such as an anchored popup of an unfocused window. An anchored popup's element is
+the [popup trigger](#checkboxes-and-radio-groups) for the press that dismisses it, so that press
+does not reopen it. Tooltips stay hidden while the window shows a popup.
 
 ## Drawing and shutdown
 

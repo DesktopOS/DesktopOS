@@ -9,6 +9,12 @@
 #include <string_view>
 #include <vector>
 
+class SkCanvas;
+
+namespace desktop::window {
+struct Configuration;
+}
+
 namespace desktop::ui {
 // How far one wheel detent scrolls, in logical units: three lines of text, as Windows scrolls.
 inline constexpr float kWheelDetent = 40;
@@ -134,6 +140,9 @@ enum class Icon : uint8_t {
 // or a mains-power plug. The caller selects which to show independently of the charge level.
 enum class Supply : uint8_t { Battery, Charging, Mains };
 
+class Faces;
+struct Popup;
+
 using Id = std::string;
 struct Element {
   Id id;
@@ -195,6 +204,55 @@ struct Element {
   float maximum = 1;
   float step = 1;
   float page = 1;
+
+  // Windows shown on this element's behalf while the declaration includes them. See Popup.
+  std::vector<Popup> popups;
+};
+
+// How a declared popup is shown: hanging below its anchor element, as a menu or a slider is, or as
+// a dialog that the compositor centers and frames, owned by the anchor's window.
+enum class PopupKind : uint8_t { Anchored, Dialog };
+
+// Which edges an anchored popup lines up with its anchor's: the left, the center or the right.
+enum class PopupAlign : uint8_t { Start, Center, End };
+
+// A window declared on an element. The window host showing the element's tree opens it when a
+// declaration first includes it, updates its tree from each later declaration, and closes it when
+// one leaves it out, so a popup is shown for as long as the state the view reads says it is. See
+// library/ui/README.md#declared-popups.
+struct Popup {
+  Id id; // Unique among the popups a tree declares.
+  PopupKind kind = PopupKind::Anchored;
+  std::string title; // A dialog's caption; also names the popup in logged failures.
+
+  // The size it opens at, in logical units. Later declarations do not resize it.
+  float width = 0, height = 0;
+
+  PopupAlign align = PopupAlign::Start;
+
+  // Hangs from the bottom of the anchor's window rather than the anchor, as the desktop bar's
+  // menus do.
+  bool belowWindow = false;
+
+  float padding = 8;   // Tree::layout's outer padding.
+  bool focus = false;  // Focuses its first control when it opens, so keys reach it at once.
+  bool escape = false; // Escape dismisses it.
+
+  Element content;
+
+  // It was closed other than by the declaration leaving it out: an anchored popup lost focus, its
+  // close button or Escape was pressed, the compositor withdrew it, or its window ended. The host
+  // rebuilds the declaration after invoking it. A dismissed popup stays closed until a
+  // declaration leaves it out.
+  Action dismissed;
+
+  // It could not be opened, as when its owner is not focused. Dismissed is invoked when empty.
+  Action failed;
+
+  // Draws over the painted content in pixels, and hears each frame presented. See
+  // WindowHost::Options.
+  std::function<void(SkCanvas &, Faces &, const window::Configuration &)> decorate;
+  std::function<void()> presented;
 };
 Export Element row(Id id, std::vector<Element> children);
 Export Element column(Id id, std::vector<Element> children);
@@ -276,6 +334,11 @@ Export Element labelled(Id id, Element caption, std::vector<Element> controls);
 // A row divides remaining width among zero-width children, so a spacer between two groups pushes
 // the second to the right edge. This is why there is no alignment property.
 Export Element spacer(Id id);
+
+// A popup hanging below its anchor, and a dialog the anchor's window owns, showing `content`.
+Export Popup popup(Id id, Element content, float width, float height, Action dismissed = {});
+Export Popup dialog(Id id, std::string title, Element content, float width, float height,
+                    Action dismissed = {});
 
 struct Export Rect {
   float x = 0, y = 0, width = 0, height = 0;

@@ -239,6 +239,22 @@ Element slider(Id id, std::string name, Binding<float> value, float minimum, flo
   return result;
 }
 Element spacer(Id id) { return label(std::move(id), {}); }
+Popup popup(Id id, Element content, float width, float height, Action dismissed) {
+  Popup made;
+  made.id = std::move(id);
+  made.content = std::move(content);
+  made.width = width;
+  made.height = height;
+  made.dismissed = std::move(dismissed);
+  return made;
+}
+Popup dialog(Id id, std::string title, Element content, float width, float height,
+             Action dismissed) {
+  auto made = popup(std::move(id), std::move(content), width, height, std::move(dismissed));
+  made.kind = PopupKind::Dialog;
+  made.title = std::move(title);
+  return made;
+}
 Element labelled(Id id, Element caption, std::vector<Element> controls) {
   std::vector<Element> children{std::move(caption)};
   for (auto &control : controls) {
@@ -602,6 +618,8 @@ bool Tree::update(Element root) {
     Node node;
     auto children = std::move(e.children);
     e.children.clear();
+    // A window host shows declared popups; the tree keeps none of their content.
+    e.popups.clear();
     node.element = std::move(e);
     auto previous = kept.find(node.element.id);
     if (previous != kept.end() && previous->second->element.role == node.element.role) {

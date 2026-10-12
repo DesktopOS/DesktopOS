@@ -1,7 +1,10 @@
 #include <algorithm>
 #include <base/log.h>
+#include <cmath>
 #include <drawing/raster.h>
+#include <keyboard.capnp.h>
 #include <ui/host.h>
+#include <unordered_set>
 #include <utility>
 
 namespace desktop::ui {
@@ -21,11 +24,34 @@ struct WindowHost::Changed {
   void await_suspend(std::coroutine_handle<> next) { host.waiter_ = next; }
   void await_resume() const {}
 };
+// Waits for a frame to be presented, which lays out the anchors popups are placed by.
+struct WindowHost::Presented {
+  WindowHost &host;
+  bool await_ready() const { return host.frames_ > 0 || !host.running_; }
+  void await_suspend(std::coroutine_handle<> next) { host.presentWaiters_.push_back(next); }
+  void await_resume() const {}
+};
+// A declared popup and the host showing it. The popup keeps the latest declaration's settings, but
+// not its content, which goes to the host.
+struct WindowHost::Session {
+  Id anchor;
+  Popup popup;
+  std::unique_ptr<WindowHost> host;
+  bool opening = true, closing = false;
+};
+struct WindowHost::Declared {
+  Id anchor;
+  Popup popup;
+};
 
 WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, Fonts &fonts,
                        const Pictures &pictures, const Colors &colors, Options options)
+    : WindowHost(executor, std::move(view), fonts, pictures, colors, std::move(options), nullptr) {}
+WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, Fonts &fonts,
+                       const Pictures &pictures, const Colors &colors, Options options,
+                       WindowHost *parent)
     : executor_(executor), view_(std::move(view)), fonts_(fonts), pictures_(pictures),
-      colors_(colors), options_(std::move(options)), window_(executor),
+      colors_(colors), options_(std::move(options)), parent_(parent), window_(executor),
       popup_(
           executor, window_, tree_,
           [this](SkCanvas &canvas, const Tree &shown, const window::Configuration &config) {
@@ -67,10 +93,10 @@ bool WindowHost::start() {
     return false;
   }
   started_ = true;
-  if (!tree_.update(view_())) {
-    end(End::Failed, "the declaration is invalid");
+  if (!apply(parent_ ? std::move(*content_) : view_())) {
     return false;
   }
+  content_.reset();
   repeatTimer_ = base::Timer::create();
   work_ += 3;
   executor_.spawn(render());
@@ -79,19 +105,230 @@ bool WindowHost::start() {
   return true;
 }
 
+// A popup's content comes from the declaration that declares it, so every rebuild starts there.
 void WindowHost::invalidate() {
-  if (!running_ || !started_) {
+  if (parent_) {
+    parent_->invalidate();
     return;
   }
-  if (!tree_.update(view_())) {
+  if (running_ && started_) {
+    apply(view_());
+  }
+}
+
+// Takes the declared popups off a declaration, updates the tree from the rest, and brings the
+// popups' hosts into line with them.
+bool WindowHost::apply(Element root) {
+  std::vector<Declared> declared;
+  std::unordered_set<Id> ids;
+  bool unique = true;
+  auto collect = [&](auto &&self, Element &element) -> void {
+    for (auto &popup : element.popups) {
+      unique = unique && !popup.id.empty() && ids.insert(popup.id).second;
+      declared.push_back({element.id, std::move(popup)});
+    }
+    element.popups.clear();
+    for (auto &child : element.children) {
+      self(self, child);
+    }
+  };
+  collect(collect, root);
+  if (!unique || !tree_.update(std::move(root))) {
     end(End::Failed, "the declaration is invalid");
-    return;
+    return false;
   }
   popup_.refresh();
   dirty_ = true;
   if (waiter_) {
     executor_.ready(std::exchange(waiter_, {}));
   }
+  reconcile(std::move(declared));
+  return true;
+}
+
+// A popup's declaration, from its parent's rebuild: kept until the popup starts, then applied.
+void WindowHost::offer(Element content) {
+  if (!started_) {
+    content_ = std::make_unique<Element>(std::move(content));
+  } else if (running_) {
+    apply(std::move(content));
+  }
+}
+
+void WindowHost::reconcile(std::vector<Declared> declared) {
+  auto named = [&](const Id &id) -> Declared * {
+    for (auto &entry : declared) {
+      if (entry.popup.id == id) {
+        return &entry;
+      }
+    }
+    return nullptr;
+  };
+
+  // Close what the declaration left out, or now shows another way.
+  for (auto &session : sessions_) {
+    auto *entry = named(session->popup.id);
+    if (!entry || entry->popup.kind != session->popup.kind) {
+      closePopup(*session);
+    }
+  }
+  std::erase_if(dismissed_, [&](const Id &id) { return !named(id); });
+
+  for (auto &entry : declared) {
+    auto content = std::move(entry.popup.content);
+    auto shown = std::find_if(sessions_.begin(), sessions_.end(), [&](const auto &session) {
+      return !session->closing && session->popup.id == entry.popup.id;
+    });
+    if (shown != sessions_.end()) {
+      (*shown)->anchor = std::move(entry.anchor);
+      (*shown)->popup = std::move(entry.popup);
+      (*shown)->host->offer(std::move(content));
+      continue;
+    }
+    if (!running_ ||
+        std::find(dismissed_.begin(), dismissed_.end(), entry.popup.id) != dismissed_.end()) {
+      continue;
+    }
+
+    auto &session = *sessions_.emplace_back(std::make_unique<Session>());
+    session.anchor = std::move(entry.anchor);
+    session.popup = std::move(entry.popup);
+    Options options;
+    options.name = session.popup.title.empty() ? session.popup.id : session.popup.title;
+    options.padding = session.popup.padding;
+    // Losing focus dismisses an anchored popup, as a press elsewhere does through the focus it
+    // moves. A dialog stays until it is answered or closed.
+    options.intercept = [this, &session](const window::Event &event) {
+      auto escape = session.popup.escape && event.kind == window::Input::kKey &&
+                    event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
+                    event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
+      if (escape ||
+          (event.kind == window::Input::kUnfocused && session.popup.kind == PopupKind::Anchored)) {
+        dismissPopup(session);
+        return true;
+      }
+      return false;
+    };
+    options.ended = [this, &session](End) { dismissPopup(session); };
+    options.decorate = [&session](SkCanvas &canvas, Faces &faces,
+                                  const window::Configuration &configuration) {
+      if (session.popup.decorate) {
+        session.popup.decorate(canvas, faces, configuration);
+      }
+    };
+    options.presented = [&session] {
+      if (session.popup.presented) {
+        session.popup.presented();
+      }
+    };
+    session.host = std::unique_ptr<WindowHost>(
+        new WindowHost(executor_, {}, fonts_, pictures_, colors_, std::move(options), this));
+    session.host->offer(std::move(content));
+    ++work_;
+    executor_.spawn(openPopup(session));
+  }
+  quiet();
+}
+
+// Stops a popup's host and releases it once it drains. One still opening is released by its open.
+void WindowHost::closePopup(Session &session) {
+  if (session.closing) {
+    return;
+  }
+  session.closing = true;
+  session.host->stop();
+  if (!session.opening) {
+    ++work_;
+    executor_.spawn(releasePopup(session));
+  }
+}
+
+// The person or the compositor closed a popup. It stays closed until a declaration leaves it out.
+void WindowHost::dismissPopup(Session &session) {
+  if (session.closing) {
+    return;
+  }
+  dismissed_.push_back(session.popup.id);
+  auto dismissed = session.popup.dismissed;
+  closePopup(session);
+  dismissed.invoke();
+  invalidate();
+}
+
+void WindowHost::forget(Session &session) {
+  std::erase_if(sessions_, [&](const auto &held) { return held.get() == &session; });
+}
+
+base::Task WindowHost::openPopup(Session &session) {
+  Work held(*this);
+  co_await Presented{*this};
+  auto &popup = session.popup;
+  auto &shown = *session.host;
+  bool opened = false;
+  if (running_ && !session.closing) {
+    auto width = static_cast<uint32_t>(std::ceil(popup.width));
+    auto height = static_cast<uint32_t>(std::ceil(popup.height));
+    if (popup.kind == PopupKind::Dialog) {
+      opened = co_await window_.openDialog(shown.window(), popup.title.c_str());
+      if (opened && !session.closing) {
+        opened = co_await shown.window().setSize(width, height);
+      }
+    } else {
+      Rect anchor;
+      if (const auto *node = tree_.find(session.anchor)) {
+        anchor = node->bounds;
+      }
+      float x = popup.align == PopupAlign::Start ? anchor.x
+                : popup.align == PopupAlign::End
+                    ? anchor.x + anchor.width - popup.width
+                    : std::round(anchor.x + (anchor.width - popup.width) / 2);
+      auto window = static_cast<float>(window_.configuration().height);
+      window::PopupArea area{static_cast<int32_t>(x),
+                             static_cast<int32_t>(popup.belowWindow ? 0 : anchor.y), width,
+                             static_cast<uint32_t>(popup.belowWindow ? window : anchor.height)};
+      popup_.popupTrigger(session.anchor);
+      opened = co_await window_.openPopup(shown.window(), area, width, height);
+    }
+  }
+  session.opening = false;
+
+  // Closed while it was opening, or never opened. Nothing has started, so it goes at once.
+  if (!opened || session.closing || !running_) {
+    auto failed = !opened && !session.closing && running_;
+    auto action = failed ? (popup.failed.valid() ? popup.failed : popup.dismissed) : Action{};
+    if (failed) {
+      base::logWarning("The %s popup could not be opened.", popup.id.c_str());
+      dismissed_.push_back(popup.id);
+    }
+    shown.stop();
+    shown.close();
+    forget(session);
+    if (failed) {
+      action.invoke();
+      invalidate();
+    }
+    co_return;
+  }
+  if (shown.start() && popup.focus) {
+    shown.tree().key(Key::Tab);
+  }
+}
+
+base::Task WindowHost::releasePopup(Session &session) {
+  Work held(*this);
+  co_await session.host->drain();
+  session.host->close();
+  forget(session);
+  quiet();
+}
+
+WindowHost *WindowHost::popup(const Id &id) {
+  for (auto &session : sessions_) {
+    if (!session->closing && !session->opening && session->popup.id == id) {
+      return session->host.get();
+    }
+  }
+  return nullptr;
 }
 
 void WindowHost::stop() {
@@ -99,6 +336,9 @@ void WindowHost::stop() {
     return;
   }
   running_ = false;
+  for (auto &session : sessions_) {
+    closePopup(*session);
+  }
   popup_.stop();
   if (tooltip_) {
     tooltip_->stop();
@@ -108,11 +348,14 @@ void WindowHost::stop() {
   if (waiter_) {
     executor_.ready(std::exchange(waiter_, {}));
   }
+  for (auto next : std::exchange(presentWaiters_, {})) {
+    executor_.ready(next);
+  }
   checkIdle();
 }
 
 bool WindowHost::idle() const {
-  return work_ == 0 && popup_.idle() && (!tooltip_ || tooltip_->idle());
+  return work_ == 0 && sessions_.empty() && popup_.idle() && (!tooltip_ || tooltip_->idle());
 }
 
 void WindowHost::checkIdle() {
@@ -145,14 +388,9 @@ const Id &WindowHost::tooltipTarget() const {
   return tooltip_ ? tooltip_->target() : none;
 }
 
-void WindowHost::quietTooltips(bool quiet) {
-  quiet_ = quiet;
-  this->quiet();
-}
-
-// A tooltip gives way to the owner's other windows and to this one's own popups.
+// A tooltip gives way to this window's popups, declared or hosted.
 void WindowHost::quiet() {
-  if (tooltip_ && (quiet_ || !popup_.idle())) {
+  if (tooltip_ && (!sessions_.empty() || !popup_.idle())) {
     tooltip_->dismiss();
   }
 }
@@ -322,6 +560,9 @@ base::Task WindowHost::render() {
       break;
     }
     ++frames_;
+    for (auto next : std::exchange(presentWaiters_, {})) {
+      executor_.ready(next);
+    }
     if (options_.presented) {
       options_.presented();
     }

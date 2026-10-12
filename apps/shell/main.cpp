@@ -45,8 +45,8 @@ public:
   Application(base::Executor &executor, char **environment, bool smoke, bool wirelessSmoke)
       : executor_(executor), environment_(environment), smoke_(smoke),
         wirelessSmoke_(wirelessSmoke), bar_(
-                                           executor, [this] { return model_.view(); }, fonts_,
-                                           pictures_, appearance_.current().colors, barOptions()) {
+                                           executor, [this] { return view(); }, fonts_, pictures_,
+                                           appearance_.current().colors, barOptions()) {
     // Buttons and menus are as wide as their labels, measured with the faces the windows draw with.
     model_.measure = [this](std::string_view value) {
       auto *current = fonts_.current();
@@ -57,16 +57,16 @@ public:
       invalidate();
       executor_.spawn(launch(std::move(name)));
     };
-    model_.menu = [this] { executor_.spawn(openSurface(Surface::Menu)); };
-    model_.brightnessMenu = [this] { executor_.spawn(openSurface(Surface::Brightness)); };
+    model_.menu = [this] { openSurface(Surface::Menu); };
+    model_.brightnessMenu = [this] { openSurface(Surface::Brightness); };
     model_.brightened = [this] { brightened(); };
-    model_.volumeMenu = [this] { executor_.spawn(openSurface(Surface::Volume)); };
+    model_.volumeMenu = [this] { openSurface(Surface::Volume); };
     model_.volumeChanged = [this] { volumeChanged(); };
     model_.dismiss = [this] { closeSurface(); };
     model_.sleep = [this] { executor_.spawn(suspendMachine()); };
     model_.shutdown = [this] { executor_.spawn(stopMachine(false)); };
     model_.restart = [this] { executor_.spawn(stopMachine(true)); };
-    model_.workspaceMenu = [this] { executor_.spawn(openSurface(Surface::Workspaces)); };
+    model_.workspaceMenu = [this] { openSurface(Surface::Workspaces); };
     model_.showWorkspace = [this](uint32_t identifier) {
       closeSurface();
       executor_.spawn(changeWorkspace(Change::kShow, identifier));
@@ -85,7 +85,7 @@ public:
     };
     model_.renameWorkspace = [this] {
       model_.draft.set(model_.shownName());
-      executor_.spawn(openSurface(Surface::Rename));
+      openSurface(Surface::Rename);
     };
     model_.renamed = [this] {
       closeSurface();
@@ -95,14 +95,14 @@ public:
     };
     auto &wifi = model_.wireless;
     wifi.open = [this] {
-      executor_.spawn(openSurface(Surface::Wireless));
+      openSurface(Surface::Wireless);
       executor_.spawn(scanWireless());
     };
     wifi.dismiss = [this] { closeSurface(); };
     wifi.toggle = [this] { beginWireless(WirelessAction::Toggle); };
     wifi.scan = [this] { executor_.spawn(scanWireless()); };
     wifi.leave = [this] { beginWireless(WirelessAction::Leave); };
-    wifi.saved = [this] { executor_.spawn(openSurface(Surface::Saved)); };
+    wifi.saved = [this] { openSurface(Surface::Saved); };
     wifi.other = [this] { joinDialog({}, true); };
     wifi.selectRadio = [this](std::string name) {
       model_.wireless.selected = std::move(name);
@@ -160,7 +160,6 @@ public:
     if (wirelessTransport_) {
       wirelessTransport_->stop();
     }
-    releasedSurface();
 
     // Otherwise the coroutine parked in Power.watch is never answered -- that call does not return
     // until there has been an event -- and the Work it holds keeps the executor running for ever.
@@ -169,13 +168,7 @@ public:
     }
     stopIfIdle();
   }
-  void close() {
-    if (surface_) {
-      surface_->close();
-      surface_.reset();
-    }
-    bar_.close();
-  }
+  void close() { bar_.close(); }
   int result = 0;
   base::Task start() {
     Work held(*this);
@@ -247,7 +240,7 @@ private:
       // the bar does: the panel, the overlay under the icon that opens it, and both painted.
       // Stopping at the bar would leave the overlay path untested. See apps/shell/README.md.
       if (smoke_) {
-        executor_.spawn(openSurface(Surface::Menu));
+        openSurface(Surface::Menu);
         return;
       }
       startWirelessSmoke();
@@ -490,9 +483,6 @@ private:
       model_.brightness.set(static_cast<float>(answered.results().getPercent()));
       model_.backlight = true;
       invalidate();
-      if (surface_ && (surfaceKind_ == Surface::Brightness)) {
-        invalidateSurface();
-      }
     }
   }
 
@@ -564,9 +554,6 @@ private:
     model_.volume.set(static_cast<float>(percent));
     model_.audio = true;
     invalidate();
-    if (surface_ && surfaceKind_ == Surface::Volume) {
-      invalidateSurface();
-    }
   }
 
   void volumeChanged() {
@@ -647,13 +634,7 @@ private:
     }
     return "Could not connect";
   }
-  void invalidateWireless() {
-    invalidate();
-    if (surface_ && (surfaceKind_ == Surface::Wireless || surfaceKind_ == Surface::Saved ||
-                     surfaceKind_ == Surface::Join)) {
-      invalidateSurface();
-    }
-  }
+  void invalidateWireless() { invalidate(); }
   void showWireless(::WirelessNetworks::StatusResults::Reader status) {
     auto &wifi = model_.wireless;
     auto previous = wifi.selected;
@@ -791,7 +772,7 @@ private:
     wifi.unprotected.set(false);
     wifi.hidden.set(manual);
     wifi.message.clear();
-    executor_.spawn(openSurface(Surface::Join));
+    openSurface(Surface::Join);
   }
   enum class WirelessAction { Toggle, Leave, Forget, JoinKnown, Join };
   void beginWireless(WirelessAction action, WirelessModel::Network network = {},
@@ -876,16 +857,15 @@ private:
     }
     wifi.busy = false;
     invalidateWireless();
-    if (action == WirelessAction::Join && wifi.message.empty() && surfaceKind_ == Surface::Join &&
-        surfaceRevision_ == revision) {
+    auto joining = shown_ == Surface::Join && surfaceRevision_ == revision;
+    if (action == WirelessAction::Join && wifi.message.empty() && joining) {
       closeSurface();
-    } else if (surface_ && surfaceKind_ == Surface::Join && surfaceRevision_ == revision &&
-               surface_->tree().focus().empty()) {
-      surface_->tree().key(ui::Key::Tab);
-      invalidateSurface();
+    } else if (auto *dialog = bar_.popup("join");
+               dialog && joining && dialog->tree().focus().empty()) {
+      dialog->tree().key(ui::Key::Tab);
+      invalidate();
     }
-    if (action == WirelessAction::Toggle && wifi.available() && surface_ &&
-        surfaceKind_ == Surface::Wireless) {
+    if (action == WirelessAction::Toggle && wifi.available() && shown_ == Surface::Wireless) {
       executor_.spawn(scanWireless());
     }
   }
@@ -914,9 +894,6 @@ private:
       }
       model_.shownWorkspace = answered.results().getShown();
       invalidate();
-      if (surface_ && (surfaceKind_ == Surface::Workspaces)) {
-        invalidateSurface();
-      }
     }
   }
 
@@ -1033,142 +1010,145 @@ private:
     invalidate();
   }
 
-  // One surface at a time. A second request waits for the showing surface's input and render loops
-  // to finish before replacing it.
-  base::Task openSurface(Surface kind) {
-    Work held(*this);
-    bar_.quietTooltips(true);
-
-    // The surface showing is released once its host is idle, and destroying it before then would
-    // leave its loops a dangling window.
-    closeSurface();
-    while (surface_ && running_) {
-      co_await SurfaceReleased{*this};
+  // Shows a surface, in place of any other: the bar's view declares it as a popup for as long as it
+  // is shown.
+  void openSurface(Surface kind) {
+    if (shown_ == Surface::Join) {
+      model_.wireless.password.set("");
     }
-    if (!running_) {
-      co_return;
-    }
-
-    float width = Model::kMenuWidth;
-    float height = Model::kMenuHeight;
-    const char *title = "Power menu";
-    if (kind == Surface::Brightness || kind == Surface::Volume) {
-      width = Model::kLevelWidth;
-      height = Model::kLevelHeight;
-      title = kind == Surface::Volume ? "Volume" : "Brightness";
-    } else if (kind == Surface::Workspaces) {
-      width = Model::kWorkspacesWidth;
-      height = Model::workspacesHeight(model_.workspaces.size());
-      title = "Workspaces";
-    } else if (kind == Surface::Rename) {
-      width = Model::kRenameWidth;
-      height = Model::kRenameHeight;
-      title = "Rename Workspace";
-    } else if (kind == Surface::Wireless || kind == Surface::Saved) {
-      width = WirelessModel::kWidth;
-      height = kind == Surface::Wireless
-                   ? 360
-                   : std::min(360.0f, ui::menuHeight(model_.wireless.savedView()));
-      title = kind == Surface::Wireless ? "Wi-Fi" : "Saved Networks";
-    } else if (kind == Surface::Join) {
-      width = WirelessModel::kWidth;
-      height = WirelessModel::joinHeight(model_.wireless.manual);
-      title = "Connect to Wi-Fi";
-    }
-
-    // The dialogs are the panel's, which the compositor centers over the screen and frames; the
-    // menus and sliders are anchored popups whose contents draw their own edges.
-    auto dialog = kind == Surface::Rename || kind == Surface::Join;
-    if (kind == Surface::Menu || kind == Surface::Workspaces) {
-      auto menu = kind == Surface::Menu ? model_.menuView() : model_.workspacesView();
-      width = std::max(width, ui::menuWidth(menu, model_.measure));
-    }
-    // Owner-relative anchors keep popups attached to the panel and give dismissal/focus
-    // restoration the same compositor contract as combo lists.
-    int32_t x = 0;
-    const char *anchor = kind == Surface::Menu                                 ? "power"
-                         : kind == Surface::Workspaces                         ? "workspace"
-                         : kind == Surface::Volume                             ? "volume"
-                         : kind == Surface::Wireless || kind == Surface::Saved ? "wireless"
-                                                                               : "brightness";
-    if (const auto *node = bar_.tree().find(anchor)) {
-      x = static_cast<int32_t>(kind == Surface::Menu ? node->bounds.x + node->bounds.width - width
-                               : kind == Surface::Workspaces
-                                   ? node->bounds.x
-                                   : std::round(node->bounds.x + (node->bounds.width - width) / 2));
-    }
-    surface_ = std::make_unique<ui::WindowHost>(
-        executor_, [this] { return surfaceView(); }, fonts_, pictures_,
-        appearance_.current().colors, surfaceOptions(kind, title));
-    if (!dialog) {
-      bar_.popupTrigger(anchor);
-    }
-    surfaceOpening_ = true;
-    auto opened = dialog
-                      ? co_await bar_.window().openDialog(surface_->window(), title)
-                      : co_await bar_.window().openPopup(
-                            surface_->window(),
-                            {x, 0, static_cast<uint32_t>(width), static_cast<uint32_t>(kBarHeight)},
-                            static_cast<uint32_t>(width), static_cast<uint32_t>(height));
-    if (opened && dialog && surface_->running()) {
-      opened = co_await surface_->window().setSize(static_cast<uint32_t>(width),
-                                                   static_cast<uint32_t>(height));
-    }
-    surfaceOpening_ = false;
-
-    // Closed while it was opening, or never opened. Nothing has started, so it goes at once.
-    if (!opened || !surface_->running()) {
-      surface_->stop();
-      surface_->close();
-      surface_.reset();
-      releasedSurface();
-      if (!opened && running_) {
-        status_ = std::string("Could not open the ") + title;
-        invalidate();
-      }
-      co_return;
-    }
-
+    shown_ = kind;
     ++surfaceRevision_;
-    surfaceKind_ = kind;
-    if (!surface_->start()) {
-      co_return;
-    }
-
-    // Sliders and the dialog's first field take the keys at once, so arrows adjust a level and
-    // typing edits without a click first.
-    if (kind == Surface::Brightness || kind == Surface::Volume || kind == Surface::Rename ||
-        kind == Surface::Join) {
-      surface_->tree().key(ui::Key::Tab);
-    }
+    invalidate();
   }
 
-  ui::WindowHost::Options surfaceOptions(Surface kind, const char *title) {
-    ui::WindowHost::Options options;
-    options.name = title;
-    options.padding = Model::kPadding;
+  void closeSurface() {
+    if (!shown_) {
+      return;
+    }
+    if (shown_ == Surface::Join) {
+      model_.wireless.password.set("");
+    }
+    shown_.reset();
+    invalidate();
+  }
 
-    // Losing focus dismisses a menu or a slider. A press elsewhere focuses that window, which the
-    // compositor decides and reports here. A dialog stays until it is answered or its close button
-    // pressed, which is Cancel, as Escape is in the Wi-Fi one.
-    auto dialog = kind == Surface::Rename || kind == Surface::Join;
-    options.intercept = [this, kind, dialog](const window::Event &event) {
-      auto escape = kind == Surface::Join && event.kind == window::Input::kKey &&
-                    event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
-                    event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
-      if ((event.kind == window::Input::kUnfocused && !dialog) || escape) {
-        closeSurface();
+  // The bar, with the surface showing declared on the element it hangs from. Closing the surface
+  // releases its window and tree, which takes the field history with it, including a password's
+  // undo snapshots.
+  ui::Element view() {
+    auto bar = model_.view();
+    if (!shown_) {
+      return bar;
+    }
+    auto [anchor, popup] = surface(*shown_);
+    auto attach = [&](auto &&self, ui::Element &element) -> bool {
+      if (element.id == anchor) {
+        element.popups.push_back(std::move(popup));
         return true;
+      }
+      for (auto &child : element.children) {
+        if (self(self, child)) {
+          return true;
+        }
       }
       return false;
     };
-    options.ended = [this](ui::WindowHost::End) { closeSurface(); };
+    attach(attach, bar);
+    return bar;
+  }
+
+  // A surface's popup, and the element it is declared on.
+  std::pair<ui::Id, ui::Popup> surface(Surface kind) {
+    float width = Model::kMenuWidth;
+    float height = Model::kMenuHeight;
+    const char *title = "Power menu";
+    ui::Element content;
+    switch (kind) {
+    case Surface::Menu:
+      content = model_.menuView();
+      break;
+    case Surface::Brightness:
+    case Surface::Volume:
+      width = Model::kLevelWidth;
+      height = Model::kLevelHeight;
+      title = kind == Surface::Volume ? "Volume" : "Brightness";
+      content = kind == Surface::Volume ? model_.volumeView() : model_.brightnessView();
+      break;
+    case Surface::Workspaces:
+      width = Model::kWorkspacesWidth;
+      height = Model::workspacesHeight(model_.workspaces.size());
+      title = "Workspaces";
+      content = model_.workspacesView();
+      break;
+    case Surface::Rename:
+      width = Model::kRenameWidth;
+      height = Model::kRenameHeight;
+      title = "Rename Workspace";
+      content = model_.renameView();
+      break;
+    case Surface::Wireless:
+      width = WirelessModel::kWidth;
+      height = 360;
+      title = "Wi-Fi";
+      content = model_.wireless.menuView();
+      break;
+    case Surface::Saved:
+      width = WirelessModel::kWidth;
+      content = model_.wireless.savedView();
+      height = std::min(360.0f, ui::menuHeight(content));
+      title = "Saved Networks";
+      break;
+    case Surface::Join:
+      width = WirelessModel::kWidth;
+      height = WirelessModel::joinHeight(model_.wireless.manual);
+      title = "Connect to Wi-Fi";
+      content = model_.wireless.joinView();
+      break;
+    }
+    if (kind == Surface::Menu || kind == Surface::Workspaces) {
+      width = std::max(width, ui::menuWidth(content, model_.measure));
+    }
+
+    // Closing a surface some other way leaves the bar's state saying it is shown, unless this
+    // forgets it. A newer surface has replaced it if the kind no longer matches.
+    ui::Action dismissed{model_.lifetime.token(), [this, kind] {
+                           if (shown_ == kind) {
+                             closeSurface();
+                           }
+                         }};
+
+    // The dialogs are the panel's, which the compositor centers over the screen and frames; the
+    // menus and sliders hang from the bar below the icon that opened them. A dialog's close button
+    // is Cancel, as Escape is in the Wi-Fi one.
+    auto dialog = kind == Surface::Rename || kind == Surface::Join;
+    auto popup = dialog ? ui::dialog(surfaceId(kind), title, std::move(content), width, height,
+                                     std::move(dismissed))
+                        : ui::popup(surfaceId(kind), std::move(content), width, height,
+                                    std::move(dismissed));
+    popup.title = title;
+    popup.padding = Model::kPadding;
+    popup.belowWindow = true;
+    popup.align = kind == Surface::Menu         ? ui::PopupAlign::End
+                  : kind == Surface::Workspaces ? ui::PopupAlign::Start
+                                                : ui::PopupAlign::Center;
+    popup.escape = kind == Surface::Join;
+
+    // Sliders and the dialog's first field take the keys at once, so arrows adjust a level and
+    // typing edits without a click first.
+    popup.focus = kind == Surface::Brightness || kind == Surface::Volume ||
+                  kind == Surface::Rename || kind == Surface::Join;
+    popup.failed = {model_.lifetime.token(), [this, kind, title] {
+                      if (shown_ == kind) {
+                        shown_.reset();
+                      }
+                      status_ = std::string("Could not open the ") + title;
+                    }};
 
     // An overlay draws its own edge, since overlays have no compositor frame; otherwise a slider
     // would be an unbounded patch of the panel's color. Menus draw theirs, and the dialogs have
     // frames.
-    options.decorate = [this, kind](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
-      if (kind == Surface::Brightness || kind == Surface::Volume) {
+    if (kind == Surface::Brightness || kind == Surface::Volume) {
+      popup.decorate = [this](SkCanvas &canvas, ui::Faces &, const window::Configuration &) {
         auto size = canvas.getBaseLayerSize();
         SkPaint outline;
         outline.setColor(drawing::opaque(appearance_.current().colors.shadow));
@@ -1176,109 +1156,67 @@ private:
         canvas.drawRect(
             SkRect::MakeWH(static_cast<float>(size.width()), static_cast<float>(size.height())),
             outline);
+      };
+    }
+    if (smoke_ || wirelessSmoke_) {
+      popup.presented = [this, kind] { surfaceDrawn(kind); };
+    }
+    const char *anchor = dialog                                                ? "bar"
+                         : kind == Surface::Menu                               ? "power"
+                         : kind == Surface::Workspaces                         ? "workspace"
+                         : kind == Surface::Volume                             ? "volume"
+                         : kind == Surface::Wireless || kind == Surface::Saved ? "wireless"
+                                                                               : "brightness";
+    return {anchor, std::move(popup)};
+  }
+
+  static const char *surfaceId(Surface kind) {
+    switch (kind) {
+    case Surface::Menu:
+      return "power-menu";
+    case Surface::Brightness:
+      return "brightness-level";
+    case Surface::Volume:
+      return "volume-level";
+    case Surface::Workspaces:
+      return "workspace-menu";
+    case Surface::Rename:
+      return "rename";
+    case Surface::Wireless:
+      return "wireless-menu";
+    case Surface::Saved:
+      return "saved-networks";
+    case Surface::Join:
+      return "join";
+    }
+    return "surface";
+  }
+
+  // A smoke run checks only that the surfaces it opens are drawn.
+  void surfaceDrawn(Surface kind) {
+    if (smoke_) {
+      base::logInfo("The power menu is drawn.");
+      stop();
+    } else if (kind == Surface::Wireless && !model_.wireless.scanning) {
+      if (!model_.wireless.scanned) {
+        fail("The Wi-Fi picker could not scan");
+      } else {
+        base::logInfo("The Wi-Fi picker is drawn after scanning.");
+        joinDialog({}, true);
       }
-    };
-    options.presented = [this, kind] {
-      if (smoke_) {
-        // Both surfaces have drawn, which is all a smoke run checks.
-        base::logInfo("The power menu is drawn.");
-        stop();
-      } else if (wirelessSmoke_) {
-        if (kind == Surface::Wireless && !model_.wireless.scanning) {
-          if (!model_.wireless.scanned) {
-            fail("The Wi-Fi picker could not scan");
-          } else {
-            base::logInfo("The Wi-Fi picker is drawn after scanning.");
-            joinDialog({}, true);
-          }
-        } else if (kind == Surface::Join) {
-          base::logInfo("The Wi-Fi connection dialog is drawn.");
-          stop();
-        }
-      }
-    };
-    return options;
+    } else if (kind == Surface::Join) {
+      base::logInfo("The Wi-Fi connection dialog is drawn.");
+      stop();
+    }
   }
 
   // A saved change to the appearance: a new family reopens the font, a new size resizes the face at
-  // the next frame, and both windows redraw in the new colors. A family that will not open keeps
-  // the old one.
+  // the next frame, and the bar and its surface redraw in the new colors. A family that will not
+  // open keeps the old one.
   void restyle() {
     fonts_.restyle(appearance_.current());
     invalidate();
-    invalidateSurface();
   }
-
-  void closeSurface() {
-    if (!surface_ || surfaceReleasing_) {
-      return;
-    }
-    if (surfaceKind_ == Surface::Join) {
-      model_.wireless.password.set("");
-    }
-    surface_->stop();
-
-    // One still opening is released by openSurface once its open call returns.
-    if (surfaceOpening_) {
-      return;
-    }
-    surfaceReleasing_ = true;
-    executor_.spawn(releaseSurface());
-  }
-
-  // Waits for the surface's drawing, input and popups to finish, then releases its window and tree,
-  // which takes the field history with it, including a password's undo snapshots.
-  base::Task releaseSurface() {
-    Work held(*this);
-    co_await surface_->drain();
-    surface_->close();
-    surface_.reset();
-    surfaceReleasing_ = false;
-    releasedSurface();
-  }
-
-  ui::Element surfaceView() {
-    switch (surfaceKind_) {
-    case Surface::Volume:
-      return model_.volumeView();
-    case Surface::Brightness:
-      return model_.brightnessView();
-    case Surface::Workspaces:
-      return model_.workspacesView();
-    case Surface::Rename:
-      return model_.renameView();
-    case Surface::Wireless:
-      return model_.wireless.menuView();
-    case Surface::Saved:
-      return model_.wireless.savedView();
-    case Surface::Join:
-      return model_.wireless.joinView();
-    case Surface::Menu:
-      break;
-    }
-    return model_.menuView();
-  }
-
-  void invalidateSurface() {
-    if (surface_) {
-      surface_->invalidate();
-    }
-  }
-
-  // Wakes the openSurface calls waiting for the surface showing to go.
-  void releasedSurface() {
-    bar_.quietTooltips(false);
-    for (auto waiter : std::exchange(releaseWaiters_, {})) {
-      executor_.ready(waiter);
-    }
-  }
-
-  struct SurfaceReleased {
-    Application &app;
-    bool await_ready() const { return !app.surface_ || !app.running_; }
-    void await_suspend(std::coroutine_handle<> handle) { app.releaseWaiters_.push_back(handle); }
-    void await_resume() const {}
-  };
 
   // The panel height, the compositor's reservation; see apps/shell/README.md. The panel is 22-unit
   // controls with 3 above and below, then a one-unit rule along its bottom edge.
@@ -1319,14 +1257,11 @@ private:
   std::string status_;
   ui::WindowHost bar_;
 
-  // The menu, slider or dialog, when one is showing. One at a time: the menus and the slider are
-  // overlays, surfaces above the tiled windows that take no space, and the dialogs are the
-  // panel's. See services/windows.md. Declared after the bar, which it is opened from.
-  std::unique_ptr<ui::WindowHost> surface_;
-  Surface surfaceKind_ = Surface::Menu;
+  // The menu, slider or dialog showing, if any, and how many have been shown. One at a time: the
+  // menus and the slider are overlays, surfaces above the tiled windows that take no space, and the
+  // dialogs are the panel's. See services/windows.md.
+  std::optional<Surface> shown_;
   uint64_t surfaceRevision_ = 0;
-  bool surfaceOpening_ = false, surfaceReleasing_ = false;
-  std::vector<std::coroutine_handle<>> releaseWaiters_;
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **envp) {

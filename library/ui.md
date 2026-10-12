@@ -173,8 +173,8 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: declared popups, an open
-  control protocol, scoped identity, constraint layout and incremental updates.
+- The [framework structure](#proposed-framework-structure) below: rebuilding after asynchronous
+  work, an open control protocol, scoped identity, constraint layout and incremental updates.
 - List virtualization.
 - Accessibility service integration for the existing local roles and focus state.
 - Cross-thread completion delivery to the owning UI thread.
@@ -204,20 +204,19 @@ before many more controls are added.
 ### Window host
 
 The [window host](ui/README.md#window-host) owns a window's tree, input routing, popup hosts,
-scroll repeat, cursor and render loop, and rebuilds the declaration after input that changed
-it. Two parts remain proposals.
+scroll repeat, cursor and render loop, rebuilds the declaration after input that changed it,
+and shows the [popups a declaration attaches](ui/README.md#declared-popups) to its elements.
+Two parts remain proposals.
 
 An action that starts asynchronous work still calls `invalidate` when the work finishes. As
 Elm's runtime and Bubble Tea's commands do, an action could instead hand its work to the host,
 which would count it toward `idle` and rebuild when it completes. `base::Task` is detached and
 cannot be awaited, so the host needs an awaitable form of the work to wrap.
 
-Popups would become declarations in the view, as SwiftUI's `popover` and Compose's `Popup`
-are: an overlay anchored to an element, which the host turns into an
-[owner-anchored popup](../services/windows.md#anchored-popups) with a host of its own. An
-application that shows its own menus, sliders or dialogs would stop opening a window and host
-for each, anchoring it, and releasing it after it drains. Inline overlays such as the
-[color picker](ui/README.md#color-picking) panel would gain the same anchored host.
+The [color picker](ui/README.md#color-picking) panel is drawn inline, confined to its window,
+and the combo box's list and text fields' menus are hosted by a `ControlPopup` the host wires
+up. Each could instead be a declared popup the control's own declaration attaches, which would
+let the color panel leave its window and leave one popup mechanism.
 
 ### Open control protocol
 
