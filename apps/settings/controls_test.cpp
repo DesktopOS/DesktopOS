@@ -2426,6 +2426,57 @@ int tests(const char *output) {
           "keys are unique among siblings, have no slash and are not made ones");
   }
   {
+    // A list makes only the rows it shows, and those input is on, keyed by index.
+    ui::Lifetime owner;
+    size_t count = 1000, built = 0;
+    std::vector<int> pressed(count, 0);
+    auto view = [&] {
+      return ui::column("root",
+                        {ui::list(
+                            "list", count, 20,
+                            [&](size_t index) {
+                              ++built;
+                              return ui::button({}, "Row " + std::to_string(index),
+                                                {owner.token(), [&, index] { ++pressed[index]; }});
+                            },
+                            180)});
+    };
+    ui::Tree tree;
+    tree.update(view());
+    tree.layout(300, 200);
+    auto rows = [&] { return tree.find("list")->children.size(); };
+    check(rows() == 9 && built == 9 && tree.find("list/8") && !tree.find("list/9"),
+          "a list makes only the rows in view, keyed by index");
+    check(tree.semantics("list")->value == "1000 rows" &&
+              tree.semantics("list")->maximum == 1000 * 20 - 180,
+          "it reports how many rows it has and how far it scrolls");
+    tree.layout(300, 200);
+    check(built == 9, "laying out again makes no rows while the same ones show");
+    tree.key(ui::Key::Tab);
+    check(tree.focus() == "root/list/0/#button0" || tree.focus() == "root/list/0",
+          "Tab reaches the first row");
+    for (int presses = 0; presses < 12; ++presses) {
+      tree.key(ui::Key::Down);
+    }
+    check(ui::names(tree.focus(), "list/12") && tree.find("list/12") &&
+              ui::ScrollRegion::offset(*tree.find("list")) == 13 * 20 - 180,
+          "Down moves focus through the rows, scrolling the next into view");
+    tree.key(ui::Key::End);
+    check(ui::names(tree.focus(), "list/999") && rows() <= 10,
+          "End reaches the last row, making only the rows then in view");
+    tree.key(ui::Key::Enter);
+    check(pressed[999] == 1, "the row's button works");
+    auto box = tree.find("list")->bounds;
+    tree.wheel(box.x + 4, box.y + 4, -100000);
+    check(tree.find("list/0") && tree.find("list/999") && ui::names(tree.focus(), "list/999"),
+          "a focused row scrolled out of view is kept");
+    tree.update(view());
+    check(ui::names(tree.focus(), "list/999"), "a rebuild keeps focus on a row out of view");
+    count = 5;
+    tree.update(view());
+    check(tree.focus().empty() && rows() == 5, "focus on a row the list no longer has goes");
+  }
+  {
     // What an accessibility provider sees of a tree, and what it can ask of it.
     ui::Lifetime owner;
     ui::State<bool> ticked(true);

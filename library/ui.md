@@ -175,7 +175,6 @@ The remaining framework contracts are proposals:
 
 - The [framework structure](#proposed-framework-structure) below: skipping work for what did not
   change.
-- List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
 

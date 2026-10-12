@@ -148,6 +148,11 @@ public:
   // Whether its declaration may have `child` among its children, which it places in arrange.
   virtual bool accepts(const Element &child) const;
 
+  // Whether it makes its children itself as it lays them out (Tree::adopt), as a list makes the
+  // rows in view, rather than taking them from its declaration. A new declaration keeps the nodes
+  // it made.
+  virtual bool makesChildren() const;
+
   // Places its children inside node.bounds with Tree::place. The tree has set its bounds and clip.
   virtual void arrange(Tree &tree, Node &node) const;
 

@@ -1,6 +1,8 @@
 #include <algorithm>
 #include <cmath>
+#include <optional>
 #include <span>
+#include <string>
 #include <ui/control.h>
 #include <utility>
 
@@ -369,6 +371,175 @@ private:
   }
 };
 
+struct ListState : ScrollState {
+  std::vector<size_t> rows; // the index each child shows
+  bool stale = true;        // the declaration changed since the rows were made
+};
+
+// A list: a scroll region whose rows it makes as they come into view (see ui::list).
+class ListControl : public ScrollControl {
+public:
+  ListControl(size_t count, float rowHeight, std::function<Element(size_t)> row)
+      : ScrollControl(Role::List, {0, false}), count_(count),
+        rowHeight_(std::isfinite(rowHeight) && rowHeight > 0 ? rowHeight : kLine),
+        row_(std::move(row)) {}
+
+  bool makesChildren() const override { return true; }
+  std::unique_ptr<ControlState> created(const Node &) const override {
+    return std::make_unique<ListState>();
+  }
+  // Its rows are made again from the new declaration.
+  void updated(Tree &tree, Node &node, const Element &previous) const override {
+    ScrollControl::updated(tree, node, previous);
+    stateOf<ListState>(node)->stale = true;
+  }
+  Size measure(const Tree &, const Node &, Constraints) const override { return {0, content()}; }
+
+  void arrange(Tree &tree, Node &node) const override {
+    auto &state = *stateOf<ListState>(node);
+    const auto bounds = node.bounds;
+    float width = std::max(0.0f, bounds.width - ScrollBar::kWidth - kBarGap);
+    state.content = content();
+    state.offset = std::clamp(state.offset, 0.0f, std::max(0.0f, state.content - bounds.height));
+
+    // The rows in view, and those input is on.
+    std::vector<size_t> wanted;
+    if (count_ > 0 && bounds.height > 0) {
+      auto first = static_cast<size_t>(state.offset / rowHeight_);
+      auto last = std::min(
+          count_, static_cast<size_t>(std::ceil((state.offset + bounds.height) / rowHeight_)));
+      for (auto index = first; index < last; ++index) {
+        wanted.push_back(index);
+      }
+    }
+    for (const auto *id :
+         {&tree.focus(), &tree.hovered(), &tree.pressed(), &tree.captured(), &tree.overlay()}) {
+      if (auto index = rowOf(node, state, *id); index && *index < count_) {
+        wanted.push_back(*index);
+      }
+    }
+    std::sort(wanted.begin(), wanted.end());
+    wanted.erase(std::unique(wanted.begin(), wanted.end()), wanted.end());
+
+    if (state.stale || wanted != state.rows) {
+      std::vector<Element> rows;
+      for (auto index : wanted) {
+        auto element = row_(index);
+        if (element.key.empty()) {
+          element.key = std::to_string(index);
+        }
+        rows.push_back(std::move(element));
+      }
+      state.stale = false;
+      state.rows = tree.adopt(node, std::move(rows)) ? std::move(wanted) : std::vector<size_t>{};
+      if (state.rows.empty()) {
+        node.children.clear();
+      }
+    }
+    for (size_t index = 0; index < node.children.size(); ++index) {
+      float y = bounds.y - state.offset + static_cast<float>(state.rows[index]) * rowHeight_;
+      tree.place(node.children[index], {bounds.x, y, width, rowHeight_}, node.clip);
+    }
+  }
+
+  // Moves focus through the rows for the keys the focused row has no use for, scrolling the row it
+  // reaches into view, which makes it, and focusing the first control in it that takes focus.
+  bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    auto &state = *stateOf<ListState>(node);
+    auto at = rowOf(node, state, tree.focus());
+    if (press.control || !at || count_ == 0) {
+      return ScrollControl::key(tree, node, press);
+    }
+    auto page = std::max<size_t>(1, static_cast<size_t>(node.bounds.height / rowHeight_) - 1);
+    size_t target = *at;
+    switch (press.key) {
+    case Key::Up:
+      target = target ? target - 1 : 0;
+      break;
+    case Key::Down:
+      target = std::min(count_ - 1, target + 1);
+      break;
+    case Key::PageUp:
+      target -= std::min(target, page);
+      break;
+    case Key::PageDown:
+      target = std::min(count_ - 1, target + page);
+      break;
+    case Key::Home:
+      target = 0;
+      break;
+    case Key::End:
+      target = count_ - 1;
+      break;
+    default:
+      return false;
+    }
+    auto id = node.id;
+    float top = static_cast<float>(target) * rowHeight_;
+    if (top < state.offset) {
+      state.offset = top;
+    } else if (top + rowHeight_ > state.offset + node.bounds.height) {
+      state.offset = top + rowHeight_ - node.bounds.height;
+    }
+    tree.relayout();
+    // Laying out made the row, and may have made the list's children anew.
+    const auto *list = tree.node(id);
+    const auto *made = list ? stateOf<ListState>(*list) : nullptr;
+    if (!made) {
+      return true;
+    }
+    for (size_t index = 0; index < list->children.size(); ++index) {
+      if (made->rows[index] == target) {
+        if (auto first = focusable(tree, list->children[index])) {
+          tree.focusOn(*first);
+          tree.revealFocus();
+        }
+        break;
+      }
+    }
+    return true;
+  }
+
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = ScrollControl::semantics(tree, node);
+    result.value = std::to_string(count_) + (count_ == 1 ? " row" : " rows");
+    return result;
+  }
+
+private:
+  float content() const { return static_cast<float>(count_) * rowHeight_; }
+  // The index of the row a path is in, if it is in one of this list's.
+  static std::optional<size_t> rowOf(const Node &node, const ListState &state, const Id &id) {
+    auto under = node.id + "/";
+    if (!id.starts_with(under)) {
+      return {};
+    }
+    for (size_t index = 0; index < node.children.size() && index < state.rows.size(); ++index) {
+      const auto &child = node.children[index].id;
+      if (id == child || id.starts_with(child + "/")) {
+        return state.rows[index];
+      }
+    }
+    return {};
+  }
+  // The first node in a row, the row included, that takes focus.
+  static std::optional<Id> focusable(const Tree &tree, const Node &node) {
+    if (ui::enabled(node.element) && node.element.control->focusable()) {
+      return node.id;
+    }
+    for (const auto &child : node.children) {
+      if (auto found = focusable(tree, child)) {
+        return found;
+      }
+    }
+    return {};
+  }
+
+  size_t count_;
+  float rowHeight_;
+  std::function<Element(size_t)> row_;
+};
+
 // A popup menu, which is always a tree's root: its items stacked without gaps inside an inset with
 // a rule around it, scrolling when they do not fit. The pointer over an enabled item selects it,
 // and a press dragged between items activates the one under its release. Up and Down wrap through
@@ -656,6 +827,13 @@ Element scroll(std::string key, std::vector<Element> children, float height,
                Arrangement arrangement) {
   auto result = container(std::move(key), std::move(children),
                           std::make_shared<const ScrollControl>(Role::Scroll, arrangement));
+  result.height = height > 0 ? height : 240;
+  return result;
+}
+Element list(std::string key, size_t count, float rowHeight, std::function<Element(size_t)> row,
+             float height) {
+  auto result = container(std::move(key), {},
+                          std::make_shared<const ListControl>(count, rowHeight, std::move(row)));
   result.height = height > 0 ? height : 240;
   return result;
 }

@@ -17,6 +17,7 @@ std::unique_ptr<ControlState> Control::created(const Node &) const { return null
 void Control::updated(Tree &, Node &, const Element &) const {}
 Size Control::measure(const Tree &, const Node &, Constraints) const { return {0, 22}; }
 bool Control::accepts(const Element &) const { return false; }
+bool Control::makesChildren() const { return false; }
 void Control::arrange(Tree &, Node &) const {}
 void Control::arranged(Tree &, Node &) const {}
 Id Control::tabStop(Tree &, Node &node) const { return node.id; }

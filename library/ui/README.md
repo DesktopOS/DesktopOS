@@ -102,7 +102,17 @@ and interaction. The caller supplies a canvas scaled to logical units. The tree 
 no clock, so its owner calls `Tree::repeat` on `ScrollBar::kRepeatDelay` and
 `kRepeatInterval` while `Tree::repeating` is true, as the [window host](#window-host) does.
 The content always leaves room for the bar, so it does not reflow when the bar appears.
-Virtualization remains future work.
+
+A list (`ui::list`) is a scroll region of a given number of rows of one height that declares only
+the rows it shows. As it lays out it calls its row function for each index in view, and keeps a
+row while focus, the pointer, a press, a capture or an overlay is on it, even scrolled out of
+view; `Tree::adopt` reconciles the rows it makes with the ones it had, keeping each row's state by
+its path. A row with no key of its own is keyed by its index. Rows are made again only when a new
+declaration replaces the list or the rows to show change, so laying out with nothing scrolled
+makes none. Up, Down, Page Up, Page Down, Home and End that a row has no use for move focus to the
+first control in the row they reach, scrolling it into view, which makes it. Tab visits only the
+rows made. A list reports how many rows it has to an [accessibility provider](#accessibility),
+whose tree holds only the rows made.
 
 ## Interaction
 

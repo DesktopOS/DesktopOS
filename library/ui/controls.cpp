@@ -134,6 +134,8 @@ std::string_view roleKey(Role role) {
     return "grid";
   case Role::Scroll:
     return "scroll";
+  case Role::List:
+    return "list";
   case Role::Label:
     return "label";
   case Role::TextField:
@@ -194,77 +196,88 @@ bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
 }
 } // namespace
 
+namespace {
+bool validLength(const Length &length) {
+  return std::isfinite(length.value) && length.value >= 0 && std::isfinite(length.minimum) &&
+         length.minimum >= 0 && !std::isnan(length.maximum) && length.minimum <= length.maximum;
+}
+} // namespace
+
+// A declaration is sound when every element has a control that accepts its children, a key of its
+// own has no slash, does not look like a made one and is its siblings' only one, and its control
+// finds it valid beside the earlier declarations of its type.
+bool Tree::validate(const Element &e, Kinds &kinds) const {
+  if (!e.control || e.key.find('/') != std::string::npos || e.key.starts_with('#') ||
+      !validLength(e.width) || !validLength(e.height)) {
+    return false;
+  }
+  const auto &control = *e.control;
+  auto &earlier = kinds[std::type_index(typeid(control))];
+  if (!e.control->valid(e, earlier)) {
+    return false;
+  }
+  earlier.push_back(&e);
+  std::unordered_set<std::string_view> keys;
+  for (const auto &child : e.children) {
+    if (!child.control || !e.control->accepts(child) ||
+        (!child.key.empty() && !keys.insert(child.key).second) || !validate(child, kinds)) {
+      return false;
+    }
+  }
+  return true;
+}
+
+// A node for a declaration at `id`, keeping the state of the node the last tree had there while its
+// control is of the same type, and the nodes a control that makes its children made.
+Node Tree::build(Element e, Id id, Building &building) {
+  Node node;
+  node.id = std::move(id);
+  auto children = std::move(e.children);
+  e.children.clear();
+  node.element = std::move(e);
+  auto previous = building.kept.find(node.id);
+  auto *old = previous == building.kept.end() ? nullptr : previous->second;
+  const auto *control = node.element.control.get();
+  const auto *before = old ? old->element.control.get() : nullptr;
+  bool same = before && typeid(*before) == typeid(*control);
+  if (same && old->state) {
+    node.state = std::move(old->state);
+    building.replaced.emplace_back(node.id, old->element);
+  } else {
+    node.state = control->created(node);
+  }
+  if (control->makesChildren()) {
+    if (same) {
+      node.children = std::move(old->children);
+    }
+    return node;
+  }
+  auto keys = keysOf(children);
+  for (size_t i = 0; i < children.size(); ++i) {
+    node.children.push_back(build(std::move(children[i]), within(node.id, keys[i]), building));
+  }
+  return node;
+}
+
 bool Tree::update(Element root) {
   // A menu's items belong to a menu, which every container but a menu turns away.
   if (!root.control || root.role() == Role::MenuItem || root.role() == Role::Separator) {
     return false;
   }
-  // The declarations so far, by the type of their controls, for Control::valid.
-  std::unordered_map<std::type_index, std::vector<const Element *>> kinds;
-  auto valid = [](const Length &length) {
-    return std::isfinite(length.value) && length.value >= 0 && std::isfinite(length.minimum) &&
-           length.minimum >= 0 && !std::isnan(length.maximum) && length.minimum <= length.maximum;
-  };
-  // A key of its own has no slash, does not look like a made one, and is its siblings' only one.
-  auto keyed = [](const Element &e) {
-    return e.key.find('/') == std::string::npos && !e.key.starts_with('#');
-  };
-  auto validate = [&](auto &&self, const Element &e) -> bool {
-    if (!e.control || !keyed(e) || !valid(e.width) || !valid(e.height)) {
-      return false;
-    }
-    const auto &control = *e.control;
-    auto &earlier = kinds[std::type_index(typeid(control))];
-    if (!e.control->valid(e, earlier)) {
-      return false;
-    }
-    earlier.push_back(&e);
-    std::unordered_set<std::string_view> keys;
-    for (const auto &child : e.children) {
-      if (!child.control || !e.control->accepts(child) ||
-          (!child.key.empty() && !keys.insert(child.key).second) || !self(self, child)) {
-        return false;
-      }
-    }
-    return true;
-  };
-  if (!validate(validate, root)) {
+  Kinds kinds;
+  if (!validate(root, kinds)) {
     return false;
   }
-  std::unordered_map<Id, Node *> kept;
+  Building building;
+  auto &kept = building.kept;
+  auto &replaced = building.replaced;
   visit(root_, [&](Node &n) { kept.emplace(n.id, &n); });
-  // The declarations controls replaced, by ID, for their updated() once the new tree is in place.
-  std::vector<std::pair<Id, Element>> replaced;
-  auto build = [&](auto &&self, Element e, Id id) -> Node {
-    Node node;
-    node.id = std::move(id);
-    auto children = std::move(e.children);
-    e.children.clear();
-    node.element = std::move(e);
-    auto previous = kept.find(node.id);
-    // A control's state stays with its node while the control is the same type.
-    if (const auto *control = node.element.control.get()) {
-      const auto *old = previous == kept.end() ? nullptr : previous->second;
-      const auto *before = old ? old->element.control.get() : nullptr;
-      if (before && old->state && typeid(*before) == typeid(*control)) {
-        node.state = std::move(previous->second->state);
-        replaced.emplace_back(node.id, old->element);
-      } else {
-        node.state = control->created(node);
-      }
-    }
-    auto keys = keysOf(children);
-    for (size_t i = 0; i < children.size(); ++i) {
-      node.children.push_back(self(self, std::move(children[i]), within(node.id, keys[i])));
-    }
-    return node;
-  };
   auto previous = kept.find(focus_);
   auto previousRole = previous == kept.end() ? Role::Label : previous->second->element.role();
   auto pressed = kept.find(pressed_);
   auto pressedRole = pressed == kept.end() ? Role::Label : pressed->second->element.role();
   auto key = keyOf(root, 0);
-  root_ = build(build, std::move(root), std::move(key));
+  root_ = build(std::move(root), std::move(key), building);
   auto focused = findMutable(focus_);
   if (!focused || !focusable(focused->element) || previous == kept.end() ||
       previousRole != focused->element.role()) {
@@ -302,6 +315,58 @@ bool Tree::update(Element root) {
     }
   }
   layout(width_, height_, padding_);
+  return true;
+}
+bool Tree::adopt(Node &parent, std::vector<Element> children) {
+  Kinds kinds;
+  std::unordered_set<std::string_view> keys;
+  for (const auto &child : children) {
+    if (!child.control || !parent.element.control->accepts(child) || child.key.empty() ||
+        !keys.insert(child.key).second || !validate(child, kinds)) {
+      return false;
+    }
+  }
+  Building building;
+  for (auto &child : parent.children) {
+    visit(child, [&](Node &n) { building.kept.emplace(n.id, &n); });
+  }
+  std::vector<Node> made;
+  made.reserve(children.size());
+  for (auto &child : children) {
+    auto id = within(parent.id, child.key);
+    made.push_back(build(std::move(child), std::move(id), building));
+  }
+  parent.children = std::move(made);
+
+  // What named a node no longer made, or one whose control's state went, lets it go.
+  auto under = parent.id + "/";
+  auto gone = [&](const Id &id) { return id.starts_with(under) && !findMutable(id); };
+  auto lost = [&](const Id &id) {
+    return id.starts_with(under) &&
+           std::none_of(building.replaced.begin(), building.replaced.end(),
+                        [&](const auto &entry) { return entry.first == id; });
+  };
+  if (gone(focus_)) {
+    focus_.clear();
+  }
+  if (gone(hovered_)) {
+    hovered_.clear();
+  }
+  if (gone(pressed_)) {
+    pressed_.clear();
+    pressedByKey_ = false;
+  }
+  if (lost(captured_)) {
+    captured_.clear();
+  }
+  if (lost(overlay_)) {
+    overlay_.clear();
+  }
+  for (auto &[id, previous] : building.replaced) {
+    if (auto *node = findMutable(id)) {
+      node->element.control->updated(*this, *node, previous);
+    }
+  }
   return true;
 }
 void Tree::layout(float width, float height, float padding) {
@@ -367,13 +432,21 @@ void Tree::revealFocus() {
     return;
   }
   // Innermost first, each shows as much of the focused control as the container inside it does.
-  // Laying out again moves nodes but keeps them where they are in memory.
-  const auto &focused = *parents.back();
-  for (size_t i = parents.size(); i > 1; --i) {
-    auto &parent = *parents[i - 2];
-    if (parent.element.control) {
-      parent.element.control->reveal(*this, parent,
-                                     intersect(focused.bounds, parents[i - 1]->bounds));
+  // Revealing lays the tree out again, and a container that makes its children may make them anew,
+  // so each node is found again by its ID every time.
+  std::vector<Id> ids;
+  for (const auto *node : parents) {
+    ids.push_back(node->id);
+  }
+  for (size_t i = ids.size(); i > 1; --i) {
+    auto *focused = findMutable(focus_);
+    auto *inner = findMutable(ids[i - 1]);
+    auto *parent = findMutable(ids[i - 2]);
+    if (!focused || !inner || !parent) {
+      return;
+    }
+    if (parent->element.control) {
+      parent->element.control->reveal(*this, *parent, intersect(focused->bounds, inner->bounds));
     }
   }
 }

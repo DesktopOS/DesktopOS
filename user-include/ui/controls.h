@@ -8,6 +8,8 @@
 #include <optional>
 #include <string>
 #include <string_view>
+#include <typeindex>
+#include <unordered_map>
 #include <utility>
 #include <vector>
 
@@ -133,6 +135,7 @@ enum class Role {
   Column,
   Grid,
   Scroll,
+  List,
   Label,
   TextField,
   Button,
@@ -295,6 +298,15 @@ Export Element row(std::string key, std::vector<Element> children, Arrangement a
 Export Element column(std::string key, std::vector<Element> children, Arrangement arrangement = {});
 Export Element scroll(std::string key, std::vector<Element> children, float height = 0,
                       Arrangement arrangement = {});
+
+// A scroll region of `count` rows, each `rowHeight` tall, of which it declares only those it shows:
+// as it lays out, it calls `row` for each index in view, and keeps a row while focus, the pointer,
+// a press, a capture or an overlay is on it. A row with no key of its own is keyed by its index, so
+// its state stays with the index; a key of its own keeps it with the item as rows come and go. Up,
+// Down, Page Up, Page Down, Home and End that a row has no use for move focus through the rows,
+// making the one they reach. 240 units tall unless `height` says otherwise.
+Export Element list(std::string key, size_t count, float rowHeight,
+                    std::function<Element(size_t)> row, float height = 0);
 
 // One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
 Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
@@ -735,6 +747,12 @@ public:
   void each(const std::function<void(Node &)> &visit);
   // Has the containers around the focused control scroll until it shows (Control::reveal).
   void revealFocus();
+  // For a container that makes its own children as it lays them out (Control::makesChildren), as a
+  // list makes the rows in view: replaces its children with nodes for these declarations, each with
+  // a key, keeping the state of the children at the same paths and calling their controls' updated.
+  // Focus, hover, a press, a capture or the overlay on a child it no longer has lets go of it, so a
+  // container keeps the children they are on. False, changing nothing, if a declaration is invalid.
+  bool adopt(Node &parent, std::vector<Element> children);
   // For containers: sets a child's bounds and clip and has its control place its own children, or
   // with bound, only sets them, for a container that places its grandchildren itself.
   void place(Node &node, Rect bounds, Rect clip);
@@ -781,6 +799,15 @@ public:
   bool active() const { return active_; }
 
 private:
+  using Kinds = std::unordered_map<std::type_index, std::vector<const Element *>>;
+  // While nodes are built: the nodes they replace, by ID, and the declarations controls replaced,
+  // for their updated() once the new nodes are in place.
+  struct Building {
+    std::unordered_map<Id, Node *> kept;
+    std::vector<std::pair<Id, Element>> replaced;
+  };
+  bool validate(const Element &element, Kinds &kinds) const;
+  Node build(Element element, Id id, Building &building);
   Node *findMutable(const Id &id);
   bool grip(Node &node, const PointerPress &press);
   void activateNode(Node &node);
