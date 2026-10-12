@@ -21,7 +21,7 @@ that a test build builds its in-tree consumer (below).
 | Path | Contents |
 |---|---|
 | `include/<root>/` | One directory per root of the user-space include path, in the same order, named after where it came from (`user-include`, `external.llvm-project.libcxx.include`, `build.common-include`, ...). They stay separate because libc++ reaches mlibc's headers with `#include_next`. |
-| `include/build-generated/` | Generated headers outside those roots: every interface's `<schema>.capnp.h` and `<schema>.rpc.h`, and the icon names as `icons/<set>.h` |
+| `include/build-generated/` | Generated headers outside those roots: every interface's `<schema>.capnp.h` and `<schema>.rpc.h`, and the icon names as `icons/<set>.h`; and third-party public headers on the global path, among them Khronos's `vulkan/vulkan_core.h` and `vk_video/`, which [`<vulkan/vulkan_desktop.h>`](../user-include/vulkan/vulkan_desktop.h) includes |
 | `include/skia/include/` | Skia's public headers, found as `"include/core/..."` through the `skia` package |
 | `lib/` | The shared libraries a program can link (`libbase.so`, `libc++.so`, `libbase-cpp.so`, `libvulkan.so.1` and every library in `user_libraries`), `libbase-dynamic.a`, `libclang_rt.builtins.a`, and `libcapnp-<schema>.a` for each interface no shared library carries |
 | `lib/pkgconfig/` | A package per library and per interface; see below |

@@ -1044,6 +1044,30 @@ endforeach
 # Skia's public headers, which are found as "include/core/...", so they keep that directory.
 sdk_command += '--tree=skia/include=' + skia_root / 'include'
 
+# Khronos's Vulkan headers, the version Mesa and the loader are built with, which
+# <vulkan/vulkan_desktop.h> includes. vulkan_core.h finds the video codec headers as "vk_video/...",
+# beside its own directory. Other window systems' headers are left out: vulkan.h includes them only
+# for the platforms a program asks for with VK_USE_PLATFORM_*.
+foreach header : ['vk_platform.h', 'vulkan.h', 'vulkan_core.h']
+  sdk_command += '--header=vulkan/' + header + '=' + src_root / 'external' / 'mesa' / 'include' / 'vulkan' / header
+endforeach
+foreach header : [
+  'vulkan_video_codec_av1std.h',
+  'vulkan_video_codec_av1std_decode.h',
+  'vulkan_video_codec_av1std_encode.h',
+  'vulkan_video_codec_h264std.h',
+  'vulkan_video_codec_h264std_decode.h',
+  'vulkan_video_codec_h264std_encode.h',
+  'vulkan_video_codec_h265std.h',
+  'vulkan_video_codec_h265std_decode.h',
+  'vulkan_video_codec_h265std_encode.h',
+  'vulkan_video_codec_vp9std.h',
+  'vulkan_video_codec_vp9std_decode.h',
+  'vulkan_video_codecs_common.h',
+]
+  sdk_command += '--header=vk_video/' + header + '=' + src_root / 'external' / 'mesa' / 'include' / 'vk_video' / header
+endforeach
+
 # The program and shared-library links, in the order the program loop below uses.
 foreach argument : [
   '-z',
