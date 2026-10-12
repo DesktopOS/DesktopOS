@@ -251,9 +251,9 @@ The [layout pass and lengths](ui/README.md#layout) exist: containers offer room 
 controls answer with their content size, and `Length` (content, fixed, or a weighted fill, each
 with a minimum and a maximum) replaces zero-width sharing and `expand`.
 
-Two parts remain proposals. A grid container would replace `aligned`, which today has a column
-or scroll region give its labelled rows one label column. And labels, then tooltips, would wrap
-using the height a control can already report for the width it is offered.
+A [grid](ui/README.md#layout) lines up its rows' captions. What remains is wrapping: labels,
+then tooltips, would wrap using the height a control can already report for the width it is
+offered.
 
 ### Incremental updates
 

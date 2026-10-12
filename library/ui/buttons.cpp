@@ -21,7 +21,12 @@ class LabelControl : public Control {
 public:
   Role role() const override { return Role::Label; }
   bool enabled(const Element &) const override { return false; }
-  Size measure(const Tree &, const Node &, Constraints) const override { return {0, 18}; }
+  // Its text's width, which a grid's first column is sized by; a label's width fills unless it
+  // declares otherwise.
+  Size measure(const Tree &tree, const Node &node, Constraints) const override {
+    const auto &measure = tree.measurer();
+    return {measure ? std::ceil(measure(node.element.label)) : 0, 18};
+  }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &) const override {
     const auto &e = node.element;
     p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height,
@@ -415,12 +420,14 @@ Element label(Id id, std::string text, LabelStyle style) {
   Element result;
   result.id = std::move(id);
   result.control = shared<LabelControl>();
+  result.width = fill();
   result.label = std::move(text);
   result.labelStyle = style;
   return result;
 }
 Element button(Id id, std::string name, Action action, bool available) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::Button;
   result.control = shared<ButtonControl>();
   result.action = std::move(action);
@@ -438,12 +445,14 @@ Element menuItem(Id id, std::string name, Action action, bool available, MenuMar
 }
 Element separator(Id id) {
   auto result = label(std::move(id), {});
+  result.width = content();
   result.role = Role::Separator;
   result.control = shared<SeparatorControl>();
   return result;
 }
 Element checkbox(Id id, std::string name, Binding<bool> value, Action changed) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::Checkbox;
   result.control = shared<CheckControl>();
   result.checked = std::move(value);
@@ -452,6 +461,7 @@ Element checkbox(Id id, std::string name, Binding<bool> value, Action changed) {
 }
 Element checkbox(Id id, std::string name, Binding<CheckState> value, Action changed) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::Checkbox;
   result.control = shared<CheckControl>();
   result.checkState = std::move(value);
@@ -461,6 +471,7 @@ Element checkbox(Id id, std::string name, Binding<CheckState> value, Action chan
 Element radioButton(Id id, std::string name, std::string choice, Binding<std::string> value,
                     Action changed) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::RadioButton;
   result.control = shared<RadioControl>();
   result.choice = std::move(choice);
@@ -470,6 +481,7 @@ Element radioButton(Id id, std::string name, std::string choice, Binding<std::st
 }
 Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::Icon;
   result.control = shared<IconControl>();
   result.icon = glyph;

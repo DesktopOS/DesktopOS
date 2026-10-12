@@ -131,6 +131,7 @@ struct Action {
 enum class Role {
   Row,
   Column,
+  Grid,
   Scroll,
   Label,
   TextField,
@@ -215,9 +216,6 @@ struct Element {
   // A push button Enter activates when focus is not on another push button. See Tree::key.
   bool isDefault = false;
 
-  // A row whose first child is a label, aligned with the other such rows in its column: every
-  // aligned row's label takes the width of the widest of them. See labelled().
-  bool aligned = false;
   // A row can keep its children at their preferred heights, aligned at the top, when one
   // contains several rows (such as a column of radio options).
   bool alignTop = false;
@@ -382,10 +380,14 @@ Export Element slider(Id id, std::string name, Binding<float> value, float minim
 // control.
 Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0);
 
-// A label and the controls it names, on one line: the label in a column shared by the aligned
-// rows around it, as wide as the widest of their labels plus 4, and the controls after it. With no
-// text measure the label column is two fifths of the row.
+// A label and the controls it names, on one line: a row whose caption lines up with the others in
+// a grid.
 Export Element labelled(Id id, Element caption, std::vector<Element> controls);
+
+// Rows whose first children line up in one column, as wide as the widest of them plus 4, with the
+// rest of each row after it, as a form's captions and controls do. Anything that is not a row spans
+// the grid, as a heading does. With no text measure the first column is two fifths of the grid.
+Export Element grid(Id id, std::vector<Element> rows);
 
 // Empty space taking the remaining width.
 //
@@ -431,7 +433,6 @@ struct Node {
   std::unique_ptr<ControlState> state; // Its control's, kept while the control's type is.
   Rect bounds, clip;
   float offset = 0, contentHeight = 0; // a scroll region's
-  float assigned = 0; // a width layout gave an aligned row's label; see Element::aligned
   std::vector<Node> children;
 };
 
@@ -659,8 +660,10 @@ public:
   void each(const std::function<void(Node &)> &visit);
   // Scrolls the regions around the focused control until it shows.
   void revealFocus();
-  // For containers: sets a child's bounds and clip and has its control place its own children.
+  // For containers: sets a child's bounds and clip and has its control place its own children, or
+  // with bound, only sets them, for a container that places its grandchildren itself.
   void place(Node &node, Rect bounds, Rect clip);
+  void bound(Node &node, Rect bounds, Rect clip);
   // A node's length along each axis as a container deciding its children's sees it: its fixed
   // length, or its content's at `width`, kept within its minimum and maximum. A width of zero means
   // it has none of its own and fills.

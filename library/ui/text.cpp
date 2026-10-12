@@ -469,6 +469,7 @@ std::optional<TextTarget> Tree::contextText(float x, float y) {
 
 Element field(Id id, std::string name, Binding<std::string> value, bool compact) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::TextField;
   result.control = fieldControl();
   result.text = std::move(value);

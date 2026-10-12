@@ -183,6 +183,7 @@ float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float positi
 Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
                float step, float page, Action changed) {
   auto result = label(std::move(id), std::move(name));
+  result.width = content();
   result.role = Role::Slider;
   result.control = sliderControl();
   result.number = std::move(value);

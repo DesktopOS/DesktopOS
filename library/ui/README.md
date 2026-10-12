@@ -66,10 +66,12 @@ given to the others. Labels clip rather than wrap. `ui::label` accepts a `LabelS
 text, a same-sized bold heading, or secondary text in `colors.secondaryText`. Headings fall back
 to regular text when bold is unavailable.
 
-`ui::labelled` makes a row of a label and the controls it names. The labelled rows in one
-column or scroll region share a label column, as wide as the widest of their labels plus 4
-(two fifths of the row with no text measure), so their controls line up; the controls then
-lay out as any row's children do.
+`ui::labelled` makes a row of a label and the controls it names. In a `ui::grid`, the first
+children of its rows share one column, as wide as the widest of their content plus 4 (two fifths
+of the grid with no text measure), so the controls after them line up and lay out as any row's
+children do. Anything in a grid that is not a row spans it, as a heading does, and a grid
+stacks its children at their preferred heights. A label's content is its text's width, which
+sizes that column, but a label's width fills unless it declares otherwise.
 
 A scroll region is 240 units tall unless declared otherwise, clamps its offset after
 changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit

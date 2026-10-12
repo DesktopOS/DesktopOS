@@ -232,8 +232,9 @@ public:
       for (const auto &group : groups_) {
         headings.push_back(group.heading);
       }
-      header.push_back(labelled("domain-row", label("domain-label", "Settings for"),
-                                {comboBox("domain", std::move(headings), shown_.bind())}));
+      header.push_back(grid("domain-grid",
+                            {labelled("domain-row", label("domain-label", "Settings for"),
+                                      {comboBox("domain", std::move(headings), shown_.bind())})}));
     }
     if (const auto *shown = shownGroup()) {
       const auto &group = *shown;
@@ -248,7 +249,7 @@ public:
             control(index, items);
             ++index;
           }
-          body.push_back(scroll(key + "-items", std::move(items), 160));
+          body.push_back(scroll(key + "-items", {grid(key + "-grid", std::move(items))}, 160));
           continue;
         }
         control(index, body);
@@ -266,7 +267,8 @@ public:
                                !busy && complete());
     auto reset = button("reset", "Restore defaults",
                         {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
-    auto settings = scroll("settings", std::move(body));
+    // The fields' labels share one column, so their controls line up.
+    auto settings = scroll("settings", {grid("fields", std::move(body))});
     settings.height = fill();
     header.push_back(std::move(settings));
     header.push_back(column(

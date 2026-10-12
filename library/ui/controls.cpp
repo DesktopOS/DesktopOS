@@ -290,13 +290,16 @@ void Tree::layout(float width, float height, float padding) {
     }
   });
 }
-void Tree::place(Node &node, Rect bounds, Rect clip) {
+void Tree::bound(Node &node, Rect bounds, Rect clip) {
   node.bounds = bounds;
   node.clip = intersect(bounds, clip);
   if (node.children.empty()) {
     node.contentHeight = 0;
     node.offset = 0;
   }
+}
+void Tree::place(Node &node, Rect bounds, Rect clip) {
+  bound(node, bounds, clip);
   if (node.element.control) {
     node.element.control->arrange(*this, node);
   }

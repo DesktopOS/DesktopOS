@@ -21,17 +21,17 @@ public:
   }
 };
 
-// The width a row gives each child: a definite one, kept to the row when they overflow it, or a
-// share of what is left, by weight, for the children with none.
-std::vector<float> widths(const Tree &tree, const Node &row, float width) {
+// The width a row gives each of its children from `first` on, in `width`: a definite one, kept to
+// the row when they overflow it, or a share of what is left, by weight, for the children with none.
+std::vector<float> widths(const Tree &tree, const Node &row, float width, size_t first = 0) {
   auto gap = row.element.gap;
-  auto count = row.children.size();
+  auto count = row.children.size() - std::min(first, row.children.size());
   float available = std::max(0.0f, width - gap * static_cast<float>(count ? count - 1 : 0));
   std::vector<float> definite(count), weight(count);
   float fixed = 0, weights = 0;
   for (size_t i = 0; i < count; ++i) {
-    const auto &child = row.children[i];
-    definite[i] = child.assigned ? child.assigned : tree.preferred(child, available).width;
+    const auto &child = row.children[first + i];
+    definite[i] = tree.preferred(child, available).width;
     if (definite[i] == 0) {
       weight[i] = child.element.width.kind == Length::Kind::Fill
                       ? std::max(0.0f, child.element.width.value)
@@ -45,7 +45,7 @@ std::vector<float> widths(const Tree &tree, const Node &row, float width) {
   std::vector<float> result(count);
   for (size_t i = 0; i < count; ++i) {
     result[i] = definite[i] ? definite[i] * squeeze
-                            : row.children[i].element.width.clamp(share * weight[i]);
+                            : row.children[first + i].element.width.clamp(share * weight[i]);
   }
   return result;
 }
@@ -83,6 +83,13 @@ public:
     node.contentHeight = 0;
   }
 };
+
+// A child's width in a column: its own, up to the column's, or the column's when it fills or has
+// none.
+float childWidth(const Tree &tree, const Node &child, float width) {
+  auto own = tree.preferred(child, width).width;
+  return own ? std::min(own, width) : child.element.width.clamp(width);
+}
 
 // A column, a scroll region or a menu: children stacked downward. A column shares its height among
 // the children whose height fills; a scroll region and a menu keep every child's preferred height
@@ -154,25 +161,6 @@ public:
         scrolls ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
                 : 0;
 
-    // The aligned rows share one label column: the widest of their labels, plus 4.
-    auto isAligned = [](const Node &child) {
-      return child.element.role == Role::Row && child.element.aligned && !child.children.empty() &&
-             child.children.front().element.role == Role::Label;
-    };
-    const auto &measure = tree.measurer();
-    float column = 0;
-    for (const auto &child : node.children) {
-      if (isAligned(child)) {
-        const auto &caption = child.children.front().element.label;
-        column = std::max(column, measure ? std::ceil(measure(caption)) + 4 : width * 2 / 5);
-      }
-    }
-    for (auto &child : node.children) {
-      if (isAligned(child)) {
-        child.children.front().assigned = column;
-      }
-    }
-
     float y = bounds.y - node.offset;
     for (size_t i = 0; i < node.children.size(); ++i) {
       auto &child = node.children[i];
@@ -192,14 +180,93 @@ public:
   }
 
 private:
-  // A child's width in a column: its own, up to the column's, or the column's when it fills or has
-  // none.
-  static float childWidth(const Tree &tree, const Node &child, float width) {
-    auto own = tree.preferred(child, width).width;
-    return own ? std::min(own, width) : child.element.width.clamp(width);
+  Role kind_;
+};
+
+// A grid: rows whose first children line up in one column, as wide as the widest of them plus 4,
+// with the rest of each row after it; anything else spans the grid, as a heading does. With no text
+// measure to find their widths, the first column is two fifths of the grid. It stacks as a column
+// does, at preferred heights.
+class GridControl : public BoxControl {
+public:
+  Role role() const override { return Role::Grid; }
+
+  Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
+    float width = std::isfinite(constraints.maxWidth) ? constraints.maxWidth : 0;
+    float column = first(tree, node, width);
+    float height = 0;
+    for (const auto &child : node.children) {
+      height += this->height(tree, child, width, column) + node.element.gap;
+    }
+    return {0, std::max(0.0f, height - node.element.gap)};
   }
 
-  Role kind_;
+  void arrange(Tree &tree, Node &node) const override {
+    const auto bounds = node.bounds;
+    float column = first(tree, node, bounds.width);
+    float y = bounds.y;
+    for (auto &child : node.children) {
+      float height = this->height(tree, child, bounds.width, column);
+      Rect area{bounds.x, y, bounds.width, height};
+      if (!lined(child)) {
+        area.width = childWidth(tree, child, bounds.width);
+        tree.place(child, area, node.clip);
+      } else {
+        // The row's own bounds span the grid; the grid places its cells.
+        tree.bound(child, area, node.clip);
+        auto cells = this->cells(tree, child, bounds.width, column);
+        float x = bounds.x;
+        for (size_t i = 0; i < child.children.size(); ++i) {
+          auto &cell = child.children[i];
+          float tall = child.element.alignTop
+                           ? std::min(tree.preferred(cell, cells[i]).height, height)
+                           : height;
+          tree.place(cell, {x, y, cells[i], tall}, child.clip);
+          x += cells[i] + child.element.gap;
+        }
+      }
+      y += height + node.element.gap;
+    }
+    node.offset = 0;
+    node.contentHeight = 0;
+  }
+
+private:
+  // A row lines up in the grid; anything else spans it.
+  static bool lined(const Node &child) {
+    return child.element.role == Role::Row && !child.children.empty();
+  }
+  // The first column: the widest first child's content, plus 4.
+  static float first(const Tree &tree, const Node &grid, float width) {
+    float widest = 0;
+    for (const auto &child : grid.children) {
+      if (lined(child)) {
+        const auto &cell = child.children.front();
+        if (cell.element.control) {
+          widest = std::max(
+              widest, cell.element.control->measure(tree, cell, {0, width, 0, kUnbounded}).width);
+        }
+      }
+    }
+    return widest > 0 ? std::min(width, std::ceil(widest) + 4) : width * 2 / 5;
+  }
+  // A lined row's cells: the first column, then the rest of the row as a row lays it out.
+  static std::vector<float> cells(const Tree &tree, const Node &row, float width, float column) {
+    auto rest = widths(tree, row, std::max(0.0f, width - column - row.element.gap), 1);
+    rest.insert(rest.begin(), column);
+    return rest;
+  }
+  float height(const Tree &tree, const Node &child, float width, float column) const {
+    if (!lined(child)) {
+      return tree.preferred(child, childWidth(tree, child, width)).height;
+    }
+    auto given = cells(tree, child, width, column);
+    float tallest = 0;
+    for (size_t i = 0; i < child.children.size(); ++i) {
+      tallest = std::max(tallest, tree.preferred(child.children[i], given[i]).height);
+    }
+    return tallest;
+  }
 };
 
 template <Role kind> const std::shared_ptr<const Control> &stack() {
@@ -246,8 +313,13 @@ Element labelled(Id id, Element caption, std::vector<Element> controls) {
   for (auto &control : controls) {
     children.push_back(std::move(control));
   }
-  auto result = row(std::move(id), std::move(children));
-  result.aligned = true;
+  return row(std::move(id), std::move(children));
+}
+Element grid(Id id, std::vector<Element> rows) {
+  auto result = column(std::move(id), std::move(rows));
+  result.role = Role::Grid;
+  static const std::shared_ptr<const Control> made = std::make_shared<const GridControl>();
+  result.control = made;
   return result;
 }
 } // namespace desktop::ui
