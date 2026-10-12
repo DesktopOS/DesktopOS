@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <cstdio>
 #include <ui/control.h>
 
 // The slider: a trackbar in whole steps whose thumb a press captures the pointer for. See
@@ -38,6 +39,29 @@ public:
   }
   Size measure(const Tree &, const Node &node, Constraints) const override {
     return {0, node.element.orientation == Orientation::Horizontal ? 22.0f : 100.0f};
+  }
+
+  // Its range and value, and that it can be moved a step either way.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    const auto &e = node.element;
+    result.minimum = e.minimum;
+    result.maximum = e.maximum;
+    result.current = e.number.get();
+    char text[32];
+    std::snprintf(text, sizeof text, "%g", result.current);
+    result.value = text;
+    if (result.focusable) {
+      result.actions = {Act::Focus, Act::Increment, Act::Decrement};
+    }
+    return result;
+  }
+  bool act(Tree &, Node &node, Act act) const override {
+    const auto &e = node.element;
+    if (!enabled(e) || (act != Act::Increment && act != Act::Decrement)) {
+      return false;
+    }
+    return slide(node, e.number.get() + (act == Act::Increment ? e.step : -e.step));
   }
 
   // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule at

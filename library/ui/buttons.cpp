@@ -76,6 +76,11 @@ public:
 class ButtonControl : public HeldControl {
 public:
   Role role() const override { return Role::Button; }
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = HeldControl::semantics(tree, node);
+    result.isDefault = node.element.isDefault;
+    return result;
+  }
   // As wide as its label plus 8 either side, and at least 72, once there is a text measure.
   Size measure(const Tree &tree, const Node &node, Constraints) const override {
     const auto &measure = tree.measurer();
@@ -182,6 +187,25 @@ void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
 class IconControl : public HeldControl {
 public:
   Role role() const override { return Role::Icon; }
+  // A battery's reading is its value: its percentage, when there is one, and whether it is
+  // charging or on mains power.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = HeldControl::semantics(tree, node);
+    const auto &e = node.element;
+    if (e.icon == Icon::Battery) {
+      if (e.value >= 0) {
+        result.value =
+            std::to_string(static_cast<int>(std::lround(std::min(e.value, 1.0f) * 100))) + "%";
+      }
+      auto supplied = e.supply == Supply::Charging ? "charging"
+                      : e.supply == Supply::Mains  ? "plugged in"
+                                                   : "";
+      if (*supplied) {
+        result.value += result.value.empty() ? supplied : std::string(", ") + supplied;
+      }
+    }
+    return result;
+  }
   // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink while
   // held. An icon with no action is a reading, drawn in the normal color, since greying it would
   // suggest the reading is not valid.
@@ -257,6 +281,11 @@ protected:
 class CheckControl : public IndicatorControl {
 public:
   Role role() const override { return Role::Checkbox; }
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = IndicatorControl::semantics(tree, node);
+    result.checked = checkboxState(node.element);
+    return result;
+  }
   bool enabled(const Element &e) const override {
     return e.enabled && (e.checked.valid() || e.checkState.valid());
   }
@@ -290,6 +319,12 @@ protected:
 class RadioControl : public IndicatorControl {
 public:
   Role role() const override { return Role::RadioButton; }
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = IndicatorControl::semantics(tree, node);
+    const auto &e = node.element;
+    result.checked = e.text.get() == e.choice ? CheckState::On : CheckState::Off;
+    return result;
+  }
   bool enabled(const Element &e) const override { return e.enabled && e.text.valid(); }
 
   // A group shares one stop: its selected enabled member, or its first enabled one.
@@ -377,6 +412,14 @@ private:
 class MenuItemControl : public Control {
 public:
   Role role() const override { return Role::MenuItem; }
+  // A check or radio mark is its checked state.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    if (node.element.mark != MenuMark::None) {
+      result.checked = CheckState::On;
+    }
+    return result;
+  }
   Size measure(const Tree &, const Node &, Constraints) const override {
     return {0, MenuMetrics::kRow};
   }

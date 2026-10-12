@@ -447,6 +447,50 @@ struct Node {
   std::vector<Node> children;
 };
 
+// What an accessibility provider can ask of a node (Tree::act): to focus it, to activate it as a
+// press, Space or Enter would, to move a slider or a scroll region a step either way, or to open or
+// close a combo box's list or a color picker's panel.
+enum class Act : uint8_t { Focus, Activate, Increment, Decrement, Expand, Collapse };
+
+// What a node is to an accessibility provider: what kind of thing it is, what it is called and
+// holds, the state it is in, and what can be asked of it. See library/ui/README.md#accessibility.
+struct Semantics {
+  Role role = Role::Label;
+  std::string name;        // What it is called: its text, or the name of an icon or slider.
+  std::string description; // More about it: its tooltip.
+
+  // What it holds, as text: a field's value (asterisks when secret), a combo box's choice, a
+  // slider's value, a color picker's color, or a battery's reading.
+  std::string value;
+  std::vector<std::string> options; // A combo box's choices.
+
+  // A slider's range and value, or how far a scroll region can scroll and has.
+  float minimum = 0, maximum = 0, current = 0;
+
+  // A check box's state, whether a radio button is the one selected, or whether a menu item has
+  // its mark. Empty for anything else.
+  std::optional<CheckState> checked;
+
+  bool enabled = false;   // It takes input.
+  bool focusable = false; // Tab or a press can focus it.
+  bool focused = false;   // It has keyboard focus, which the window may not.
+  bool pressed = false;   // A press or Space is holding it.
+  bool expanded = false;  // Its list or panel is open.
+  bool secret = false;    // Its value is masked.
+  bool isDefault = false; // Enter presses it when focus is on something Enter does not press.
+
+  std::vector<Act> actions; // What Tree::act can do to it.
+};
+
+// A node and its descendants as an accessibility provider sees them (Tree::accessible), in
+// declaration order.
+struct Accessible {
+  Id id;
+  Rect bounds;
+  Semantics semantics;
+  std::vector<Accessible> children;
+};
+
 // What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
 enum class ScrollPart : uint8_t { None, Up, Down, Thumb, PageUp, PageDown };
 
@@ -711,6 +755,14 @@ public:
   // The push button Enter would activate: the focused push button or pressable icon, or else the
   // enabled default button, or empty. A push button it names is drawn with the default rule.
   Id entered() const;
+
+  // The tree as an accessibility provider sees it, or one node of it (Control::semantics), and
+  // what a provider asks of a node: Act::Focus moves focus to anything focusable, and the node's
+  // control does the rest (Control::act). Whether it did anything. An activation runs the
+  // node's action, which may replace the tree. See library/ui/README.md#accessibility.
+  Accessible accessible() const;
+  std::optional<Semantics> semantics(const Id &id) const;
+  bool act(const Id &id, Act act);
   const Node &root() const { return root_; }
   const Node *find(const Id &id) const;
   bool active() const { return active_; }

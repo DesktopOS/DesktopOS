@@ -582,7 +582,7 @@ void sliderForm() {
             form.refresh(*registry, "apps.sliders"),
         "an external slider value refreshes the form");
   tree.update(form.view());
-  check(tree.find("apps.sliders.speed")->element.number.get() == 2.037f &&
+  check(tree.semantics("apps.sliders.speed")->current == 2.037f &&
             tree.find("apps.sliders.speed-value")->element.label == "2.037",
         "refresh updates both the thumb and exact readout without quantizing the stored value");
   click(tree, bounds.x + 5.5f, bounds.y + 10);
@@ -598,7 +598,7 @@ void sliderForm() {
   form.restoreDefaults();
   tree.update(form.view());
   check(tree.find("apps.sliders.speed-value")->element.label == "1.037" &&
-            tree.find("apps.sliders.speed")->element.number.get() == 1.037f,
+            tree.semantics("apps.sliders.speed")->current == 1.037f,
         "Restore defaults restores the slider thumb and readout");
   removeTree(root);
 }
@@ -766,7 +766,8 @@ void controls() {
   // A drop-down lists every domain, system ones first, and the form shows one domain at a time,
   // opening on the first.
   const auto *picker = tree.find("domain");
-  check(picker && picker->element.choices.size() == 3 && form.selected() == "system.boot",
+  check(picker && tree.semantics(picker->element.id)->options.size() == 3 &&
+            form.selected() == "system.boot",
         "the drop-down lists each domain and the form opens on the first");
   check(tree.find("system.boot.traceCategories") && !tree.find("system.display.scale") &&
             !tree.find("apps.example.name"),
@@ -810,7 +811,7 @@ void controls() {
   check(tree.find("apps.example.rotation-90")->element.role == ui::Role::RadioButton,
         "an enum property produces a radio button per choice");
   check(ui::enabled(tree.find("apps.example.rotation-0")->element) &&
-            tree.find("apps.example.rotation-0")->element.text.get() == "0",
+            tree.semantics("apps.example.rotation-0")->checked == ui::CheckState::On,
         "the selected enum choice remains enabled");
   check(tree.find("apps.example.rotation-name")->bounds.y ==
                 tree.find("apps.example.rotation-0")->bounds.y &&
@@ -1621,7 +1622,7 @@ int tests(const char *output) {
     wifi.scanned = true;
     tree.update(wifi.menuView());
     tree.layout(420, 360);
-    check(tree.find("network-0")->element.mark == ui::MenuMark::Radio &&
+    check(tree.semantics("network-0")->checked == ui::CheckState::On &&
               !tree.find("network-1")->element.enabled && !tree.find("network-2")->element.enabled,
           "picker marks the connection and disables unsupported and unnamed networks");
     wifi.off = true;
@@ -1649,7 +1650,7 @@ int tests(const char *output) {
     tree.key(ui::Key::Tab);
     check(tree.key(ui::Key::Enter) && submitted,
           "Enter submits an open hidden network without a key");
-    check(tree.find("password")->element.secret && !tree.find("password")->element.enabled,
+    check(tree.semantics("password")->secret && !tree.find("password")->element.enabled,
           "password field is masked and disabled for an open network");
     auto buttons = tree.find("buttons")->bounds;
     check(buttons.y + buttons.height <= shell::WirelessModel::joinHeight(true) - 8,
@@ -1803,7 +1804,7 @@ int tests(const char *output) {
     model.reading.percent = 90;
     model.mains = true;
     tree.update(model.view());
-    check(tree.find("battery")->element.supply == ui::Supply::Mains,
+    check(tree.semantics("battery")->value == "90%, plugged in",
           "a battery short of full on mains power shows the plug");
     check(model.batteryName() == "Battery: 90%, plugged in",
           "the battery label reports mains power below full charge");
@@ -2253,6 +2254,54 @@ int tests(const char *output) {
     check(pages > 0 && pages < 100 && moved.thumb.y + moved.thumb.height > bottom,
           "and back below it, pages until the thumb reaches the pointer");
     check(tree.release(bar.channel.x + 2, bottom) && !tree.repeating(), "releasing lets go");
+  }
+  {
+    // What an accessibility provider sees of a tree, and what it can ask of it.
+    ui::Lifetime owner;
+    ui::State<bool> ticked(true);
+    ui::State<float> level(5);
+    ui::State<std::string> chosen("One"), secret("abc");
+    int pressed = 0;
+    auto view = [&] {
+      auto name = ui::field("secret", "Password", secret.bind(), true);
+      name.secret = true;
+      auto ok = ui::defaultButton("ok", "OK", {owner.token(), [&] { ++pressed; }});
+      ok.tooltip = "Saves it";
+      return ui::column("root", {ui::label("heading", "Heading"),
+                                 ui::checkbox("tick", "Tick", ticked.bind()),
+                                 ui::slider("level", "Level", level.bind(), 0, 10, 1, 5),
+                                 ui::comboBox("pick", {"One", "Two"}, chosen.bind()),
+                                 std::move(name), std::move(ok)});
+    };
+    ui::Tree tree;
+    tree.update(view());
+    tree.layout(300, 300);
+    auto all = tree.accessible();
+    check(all.id == "root" && all.semantics.role == ui::Role::Column && all.children.size() == 6 &&
+              all.children[0].semantics.name == "Heading" && !all.children[0].semantics.focusable,
+          "the accessible tree follows the declaration, with each node's role and name");
+    check(tree.semantics("tick")->checked == ui::CheckState::On &&
+              tree.semantics("level")->current == 5 && tree.semantics("level")->maximum == 10 &&
+              tree.semantics("level")->value == "5" && tree.semantics("pick")->value == "One" &&
+              tree.semantics("pick")->options.size() == 2,
+          "values and states come from the bindings");
+    check(tree.semantics("secret")->secret && tree.semantics("secret")->value == "***",
+          "a secret field's value stays masked");
+    check(tree.semantics("ok")->isDefault && tree.semantics("ok")->description == "Saves it",
+          "the default button says so, and a tooltip describes it");
+    check(!tree.act("heading", ui::Act::Focus) && tree.act("level", ui::Act::Focus) &&
+              tree.focus() == "level" && tree.semantics("level")->focused,
+          "Focus moves focus to what can take it");
+    check(tree.act("level", ui::Act::Increment) && level.get() == 6 &&
+              tree.act("level", ui::Act::Decrement) && level.get() == 5,
+          "a slider moves a step either way");
+    check(tree.act("pick", ui::Act::Expand) && tree.semantics("pick")->expanded &&
+              tree.act("pick", ui::Act::Collapse) && !tree.semantics("pick")->expanded &&
+              chosen.get() == "One",
+          "a combo box's list opens and closes without choosing");
+    check(tree.act("ok", ui::Act::Activate) && pressed == 1 &&
+              !tree.act("heading", ui::Act::Activate),
+          "Activate presses a button, and does nothing to a label");
   }
   {
     // Scrolling is the region's own: its bar takes presses without moving focus, the keys a focused

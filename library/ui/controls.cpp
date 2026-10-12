@@ -543,6 +543,44 @@ Id Tree::entered() const {
   search(search, root_);
   return found && enabled(found->element) ? found->element.id : Id{};
 }
+namespace {
+Accessible accessibleOf(const Tree &tree, const Node &node) {
+  Accessible result{node.element.id, node.bounds, {}, {}};
+  if (node.element.control) {
+    result.semantics = node.element.control->semantics(tree, node);
+  }
+  for (const auto &child : node.children) {
+    result.children.push_back(accessibleOf(tree, child));
+  }
+  return result;
+}
+} // namespace
+Accessible Tree::accessible() const { return accessibleOf(*this, root_); }
+std::optional<Semantics> Tree::semantics(const Id &id) const {
+  const auto *node = find(id);
+  if (!node || !node->element.control) {
+    return {};
+  }
+  return node->element.control->semantics(*this, *node);
+}
+bool Tree::act(const Id &id, Act act) {
+  auto *node = findMutable(id);
+  if (!node || !node->element.control) {
+    return false;
+  }
+  if (act != Act::Focus) {
+    return node->element.control->act(*this, *node, act);
+  }
+  if (!focusable(node->element)) {
+    return false;
+  }
+  if (focus_ != id) {
+    interrupt(focus_);
+    focus_ = id;
+  }
+  revealFocus();
+  return true;
+}
 bool Tree::keyUp(Key key) {
   if (key != Key::Space || !pressedByKey_) {
     return false;

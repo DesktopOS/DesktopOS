@@ -64,7 +64,7 @@ contracts rather than adding a separate display path for each toolkit.
 | Input and text composition | [Relative pointer capture](../services/windows.md#relative-pointer-capture) and [keyboard capture](../services/windows.md#keyboard-capture) exist. [Single-line ASCII editing](ui/README.md#text-editing) supports measured pointer placement, selection, word navigation and undo. Layout-aware text and IME composition remain framework work. | Chromium event and input-method adapters. |
 | Font resources | Family/style lookup, fallback, installed fonts and locale data. | Native font discovery and access for Chromium's own text stack. |
 | Clipboard and drag-and-drop | [Session plain-text clipboard](../services/windows.md#clipboard) is shared through Window capabilities. Typed formats and drag-and-drop remain proposals. | Browser clipboard and drag adapters with permission policy. |
-| Accessibility | Semantic roles, names, values, states, actions and focus changes. | Export Chromium's accessibility tree through the same OS protocol. |
+| Accessibility | Controls report [roles, names, values, states and actions](ui/README.md#accessibility) in the process; an OS protocol for them and for focus changes remains. | Export Chromium's accessibility tree through the same OS protocol. |
 | Desktop services and preferences | File dialogs, notifications, URL launching, theme metrics, contrast, text scale and reduced motion. | Electron/Chromium platform integration with consistent OS behavior. |
 
 Some existing limits affect the first native framework:
@@ -176,7 +176,8 @@ The remaining framework contracts are proposals:
 - The [framework structure](#proposed-framework-structure) below: rebuilding after asynchronous
   work, slimming `Element`, scoped identity and incremental updates.
 - List virtualization.
-- Accessibility service integration for the existing local roles and focus state.
+- Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
+  delivering their changes.
 - Cross-thread completion delivery to the owning UI thread.
 
 Avoid implementing CSS or a DOM just for potential Electron compatibility. Chromium
@@ -229,7 +230,8 @@ The containers are controls too: rows, columns, scroll regions and menus measure
 children through it, and scroll regions and menus scroll themselves through it, so an application
 can define a container that scrolls. What remains is that the fields only one control uses can
 leave `Element` for that control's declaration, and `Role` keeps only its accessibility meaning.
-Semantics for an accessibility provider are not yet part of the interface.
+Each control reports its [accessibility semantics](ui/README.md#accessibility) and carries out a
+provider's requests through the interface.
 
 ### Scoped identity
 

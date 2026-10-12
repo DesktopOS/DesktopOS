@@ -40,6 +40,28 @@ public:
     }
   }
 
+  // Its color, and whether its panel is open.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    result.value = node.element.text.get();
+    result.expanded = tree.overlay() == node.element.id;
+    if (result.focusable) {
+      result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
+    }
+    return result;
+  }
+  // Activate and Expand open its panel, and Collapse closes it, keeping what it chose.
+  bool act(Tree &tree, Node &node, Act act) const override {
+    bool opened = tree.overlay() == node.element.id;
+    if (!enabled(node.element)) {
+      return false;
+    }
+    if ((act == Act::Activate || act == Act::Expand) && !opened) {
+      return open(tree, node);
+    }
+    return act == Act::Collapse && opened && tree.closeOverlay();
+  }
+
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
     const auto b = node.bounds;

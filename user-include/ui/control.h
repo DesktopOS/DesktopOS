@@ -187,6 +187,16 @@ public:
   // The cursor it wants under the pointer, by name in the Cursors icon set.
   virtual std::string_view cursor() const;
 
+  // What it is to an accessibility provider. Unless overridden: its role, its label as its name and
+  // its tooltip as its description, whether it is enabled, focusable and focused, and that it can
+  // be focused and activated when it is focusable.
+  virtual Semantics semantics(const Tree &tree, const Node &node) const;
+
+  // An accessibility provider's request (Tree::act), other than Focus, which the tree handles.
+  // Whether it did anything. Unless overridden, Activate activates it when it can take focus and
+  // the rest do nothing.
+  virtual bool act(Tree &tree, Node &node, Act act) const;
+
   // An overlay the control opened with Tree::openOverlay: drawn over everything else, and taking
   // every key, press and motion while it is open. Tab is offered and then closes it.
   virtual void paintOverlay(Painter &painter, const Tree &tree, const Node &node) const;

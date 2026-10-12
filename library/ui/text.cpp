@@ -165,6 +165,18 @@ public:
     }
   }
 
+  // Its value, masked when secret. Activating it does nothing; a provider focuses it instead.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    result.value = node.element.displayText();
+    result.secret = node.element.secret;
+    if (result.focusable) {
+      result.actions = {Act::Focus};
+    }
+    return result;
+  }
+  bool act(Tree &, Node &, Act) const override { return false; }
+
   // The keys that edit and move; Up, Down and the page keys go on to the region around it.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     return edit(tree, node, press.key, press.shift, press.control);

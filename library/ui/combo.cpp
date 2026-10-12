@@ -43,6 +43,30 @@ public:
     }
   }
 
+  // Its choice and choices, and whether its list is open.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = Control::semantics(tree, node);
+    const auto &e = node.element;
+    result.value = e.text.get();
+    result.options = e.choices;
+    result.expanded = tree.overlay() == e.id;
+    if (result.focusable) {
+      result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
+    }
+    return result;
+  }
+  // Activate and Expand open its list, and Collapse closes it without choosing.
+  bool act(Tree &tree, Node &node, Act act) const override {
+    bool opened = tree.overlay() == node.element.id;
+    if (!enabled(node.element)) {
+      return false;
+    }
+    if ((act == Act::Activate || act == Act::Expand) && !opened) {
+      return open(tree, node);
+    }
+    return act == Act::Collapse && opened && tree.closeOverlay();
+  }
+
   // Its widest choice with room for its text inset, its drop button and its ring, at least 72,
   // once there is a text measure.
   Size measure(const Tree &tree, const Node &node, Constraints) const override {

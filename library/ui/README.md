@@ -406,8 +406,29 @@ protocol's [input reset](../../services/windows.md#input-and-current-limits).
 Control focus survives window focus changes, while keyboard dispatch and its
 visual focus indicator are inactive while the window is unfocused.
 
-Nodes expose roles, labels, bound values, enabled state and focus locally. An OS
-accessibility provider and semantic change delivery remain future work.
+## Accessibility
+
+`Tree::accessible` gives the tree as an accessibility provider would see it: a node for each
+element, in declaration order, with its bounds and the [`Semantics`](../../user-include/ui/controls.h)
+its control reports through `Control::semantics`, and `Tree::semantics` gives one node's. Every
+node has a role and is enabled, focusable, focused or held as input sees it; its name is its
+text, or the description an icon or slider gives instead of drawing one, and its tooltip is its
+description. A text field's value is its text, in asterisks when it is secret; a combo box's is
+its choice, with its choices as options; a slider's its value, with its range; a color picker's
+its color; and a battery's its percentage, and whether it is charging or plugged in. Check boxes,
+radio buttons and marked menu items report whether they are checked, combo boxes and color
+pickers whether they are open, a scroll region how far it can scroll and has, and the default
+button that it is.
+
+A provider asks for something with `Tree::act`. `Act::Focus` moves focus to anything focusable
+and reveals it. `Activate` does what Space or a press would: presses a button or icon, toggles a
+check box, selects a radio button, activates a menu item, or opens a combo box's list or a color
+picker's panel; it does nothing to a text field. `Increment` and `Decrement` move a slider a step
+and a scroll region a line, and `Expand` and `Collapse` open and close a list or panel. Each
+node's `actions` say which it takes.
+
+These are local: no accessibility service carries them out of the process yet, and nothing reports
+a change as it happens, so a provider would have to ask again after each frame.
 
 ## Window host
 

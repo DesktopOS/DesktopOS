@@ -33,6 +33,29 @@ bool Control::repeating(const Tree &, const Node &) const { return false; }
 bool Control::repeat(Tree &, Node &) const { return false; }
 std::string_view Control::cursor() const { return icons::cursors::kArrow; }
 
+Semantics Control::semantics(const Tree &tree, const Node &node) const {
+  const auto &e = node.element;
+  Semantics result;
+  result.role = role();
+  result.name = e.label;
+  result.description = e.tooltip;
+  result.enabled = enabled(e);
+  result.focusable = result.enabled && focusable();
+  result.focused = tree.focus() == e.id;
+  result.pressed = tree.pressed() == e.id;
+  if (result.focusable) {
+    result.actions = {Act::Focus, Act::Activate};
+  }
+  return result;
+}
+bool Control::act(Tree &tree, Node &node, Act act) const {
+  if (act != Act::Activate || !enabled(node.element) || !focusable()) {
+    return false;
+  }
+  activate(tree, node);
+  return true;
+}
+
 void Control::paintOverlay(Painter &, const Tree &, const Node &) const {}
 bool Control::overlayKey(Tree &, Node &, const KeyPress &) const { return false; }
 bool Control::overlayPress(Tree &tree, Node &, float, float) const {

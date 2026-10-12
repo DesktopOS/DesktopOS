@@ -257,6 +257,22 @@ public:
     return by(tree, node, distance);
   }
 
+  // How far it can scroll and has, and that it can scroll a line either way: Increment is down.
+  Semantics semantics(const Tree &tree, const Node &node) const override {
+    auto result = ColumnControl::semantics(tree, node);
+    const auto &state = *stateOf<ScrollState>(node);
+    result.maximum = std::max(0.0f, state.content - node.bounds.height);
+    result.current = state.offset;
+    result.actions = {Act::Increment, Act::Decrement};
+    return result;
+  }
+  bool act(Tree &tree, Node &node, Act act) const override {
+    if (act != Act::Increment && act != Act::Decrement) {
+      return false;
+    }
+    return by(tree, node, act == Act::Increment ? kLine : -kLine);
+  }
+
   // A press on an arrow moves a row and on the channel a page, and is held for repeat to move more;
   // a press on the thumb takes hold of it to drag.
   Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
