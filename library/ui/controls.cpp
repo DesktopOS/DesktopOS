@@ -87,7 +87,7 @@ template <typename F> void visit(Node &node, F &&fn) {
   }
 }
 template <typename N> N *lookup(N &node, const Id &id) {
-  if (node.element.id == id) {
+  if (node.id == id) {
     return &node;
   }
   for (auto &child : node.children) {
@@ -122,9 +122,66 @@ void under(Node &node, float x, float y, std::vector<Node *> &nodes) {
     }
   }
 }
+// How a role names the elements of it that have no key of their own: "#" and this, then their
+// place among such siblings.
+std::string_view roleKey(Role role) {
+  switch (role) {
+  case Role::Row:
+    return "row";
+  case Role::Column:
+    return "column";
+  case Role::Grid:
+    return "grid";
+  case Role::Scroll:
+    return "scroll";
+  case Role::Label:
+    return "label";
+  case Role::TextField:
+    return "field";
+  case Role::Button:
+    return "button";
+  case Role::Checkbox:
+    return "checkbox";
+  case Role::RadioButton:
+    return "radio";
+  case Role::Icon:
+    return "icon";
+  case Role::ComboBox:
+    return "combo";
+  case Role::ColorPicker:
+    return "color";
+  case Role::Slider:
+    return "slider";
+  case Role::Menu:
+    return "menu";
+  case Role::MenuItem:
+    return "item";
+  case Role::Separator:
+    return "separator";
+  }
+  return "element";
+}
+// An element's key: its own, or one made from its role and its place among the siblings of that
+// role with none.
+std::string keyOf(const Element &element, size_t place) {
+  return element.key.empty() ? "#" + std::string(roleKey(element.role())) + std::to_string(place)
+                             : element.key;
+}
+std::vector<std::string> keysOf(const std::vector<Element> &elements) {
+  std::unordered_map<Role, size_t> unkeyed;
+  std::vector<std::string> keys;
+  keys.reserve(elements.size());
+  for (const auto &element : elements) {
+    keys.push_back(keyOf(element, element.key.empty() ? unkeyed[element.role()]++ : 0));
+  }
+  return keys;
+}
+Id within(const Id &parent, const std::string &key) {
+  return parent.empty() ? key : parent + "/" + key;
+}
 bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
   parents.push_back(&node);
-  if (node.element.id == id) {
+  if (node.id == id) {
     return true;
   }
   for (auto &child : node.children) {
@@ -142,16 +199,18 @@ bool Tree::update(Element root) {
   if (!root.control || root.role() == Role::MenuItem || root.role() == Role::Separator) {
     return false;
   }
-  std::unordered_set<Id> ids;
   // The declarations so far, by the type of their controls, for Control::valid.
   std::unordered_map<std::type_index, std::vector<const Element *>> kinds;
   auto valid = [](const Length &length) {
     return std::isfinite(length.value) && length.value >= 0 && std::isfinite(length.minimum) &&
            length.minimum >= 0 && !std::isnan(length.maximum) && length.minimum <= length.maximum;
   };
+  // A key of its own has no slash, does not look like a made one, and is its siblings' only one.
+  auto keyed = [](const Element &e) {
+    return e.key.find('/') == std::string::npos && !e.key.starts_with('#');
+  };
   auto validate = [&](auto &&self, const Element &e) -> bool {
-    if (e.id.empty() || !e.control || !ids.insert(e.id).second || !valid(e.width) ||
-        !valid(e.height)) {
+    if (!e.control || !keyed(e) || !valid(e.width) || !valid(e.height)) {
       return false;
     }
     const auto &control = *e.control;
@@ -160,8 +219,10 @@ bool Tree::update(Element root) {
       return false;
     }
     earlier.push_back(&e);
+    std::unordered_set<std::string_view> keys;
     for (const auto &child : e.children) {
-      if (!child.control || !e.control->accepts(child) || !self(self, child)) {
+      if (!child.control || !e.control->accepts(child) ||
+          (!child.key.empty() && !keys.insert(child.key).second) || !self(self, child)) {
         return false;
       }
     }
@@ -171,30 +232,30 @@ bool Tree::update(Element root) {
     return false;
   }
   std::unordered_map<Id, Node *> kept;
-  visit(root_, [&](Node &n) { kept.emplace(n.element.id, &n); });
+  visit(root_, [&](Node &n) { kept.emplace(n.id, &n); });
   // The declarations controls replaced, by ID, for their updated() once the new tree is in place.
   std::vector<std::pair<Id, Element>> replaced;
-  auto build = [&](auto &&self, Element e) -> Node {
+  auto build = [&](auto &&self, Element e, Id id) -> Node {
     Node node;
+    node.id = std::move(id);
     auto children = std::move(e.children);
     e.children.clear();
-    // A window host shows declared popups; the tree keeps none of their content.
-    e.popups.clear();
     node.element = std::move(e);
-    auto previous = kept.find(node.element.id);
+    auto previous = kept.find(node.id);
     // A control's state stays with its node while the control is the same type.
     if (const auto *control = node.element.control.get()) {
       const auto *old = previous == kept.end() ? nullptr : previous->second;
       const auto *before = old ? old->element.control.get() : nullptr;
       if (before && old->state && typeid(*before) == typeid(*control)) {
         node.state = std::move(previous->second->state);
-        replaced.emplace_back(node.element.id, old->element);
+        replaced.emplace_back(node.id, old->element);
       } else {
         node.state = control->created(node);
       }
     }
-    for (auto &child : children) {
-      node.children.push_back(self(self, std::move(child)));
+    auto keys = keysOf(children);
+    for (size_t i = 0; i < children.size(); ++i) {
+      node.children.push_back(self(self, std::move(children[i]), within(node.id, keys[i])));
     }
     return node;
   };
@@ -202,7 +263,8 @@ bool Tree::update(Element root) {
   auto previousRole = previous == kept.end() ? Role::Label : previous->second->element.role();
   auto pressed = kept.find(pressed_);
   auto pressedRole = pressed == kept.end() ? Role::Label : pressed->second->element.role();
-  root_ = build(build, std::move(root));
+  auto key = keyOf(root, 0);
+  root_ = build(build, std::move(root), std::move(key));
   auto focused = findMutable(focus_);
   if (!focused || !focusable(focused->element) || previous == kept.end() ||
       previousRole != focused->element.role()) {
@@ -275,7 +337,30 @@ Size Tree::preferred(const Node &node, float width) const {
   return {own ? e.width.clamp(own) : 0, e.height.clamp(tall)};
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
-const Node *Tree::find(const Id &id) const { return lookup(root_, id); }
+const Node *Tree::find(std::string_view path) const {
+  if (const auto *exact = lookup(root_, Id(path))) {
+    return exact;
+  }
+  const Node *found = nullptr;
+  auto search = [&](auto &&self, const Node &node) -> void {
+    if (found) {
+      return;
+    }
+    if (names(node.id, path)) {
+      found = &node;
+      return;
+    }
+    for (const auto &child : node.children) {
+      self(self, child);
+    }
+  };
+  search(search, root_);
+  return found;
+}
+bool names(std::string_view path, std::string_view name) {
+  return !name.empty() && path.ends_with(name) &&
+         (path.size() == name.size() || path[path.size() - name.size() - 1] == '/');
+}
 void Tree::revealFocus() {
   std::vector<Node *> parents;
   if (focus_.empty() || !path(root_, focus_, parents)) {
@@ -395,7 +480,7 @@ void Tree::interrupt(const Id &id) {
 Node *Tree::at(float x, float y) { return hit(*this, root_, x, y); }
 Id Tree::hitAt(float x, float y) {
   auto *node = hit(*this, root_, x, y);
-  return node ? node->element.id : Id{};
+  return node ? node->id : Id{};
 }
 void Tree::activateNode(Node &node) {
   if (const auto *control = node.element.control.get()) {
@@ -452,11 +537,11 @@ Id Tree::entered() const {
     }
   };
   search(search, root_);
-  return found && enabled(found->element) ? found->element.id : Id{};
+  return found && enabled(found->element) ? found->id : Id{};
 }
 namespace {
 Accessible accessibleOf(const Tree &tree, const Node &node) {
-  Accessible result{node.element.id, node.bounds, {}, {}};
+  Accessible result{node.id, node.bounds, {}, {}};
   if (node.element.control) {
     result.semantics = node.element.control->semantics(tree, node);
   }
@@ -467,18 +552,20 @@ Accessible accessibleOf(const Tree &tree, const Node &node) {
 }
 } // namespace
 Accessible Tree::accessible() const { return accessibleOf(*this, root_); }
-std::optional<Semantics> Tree::semantics(const Id &id) const {
-  const auto *node = find(id);
+std::optional<Semantics> Tree::semantics(std::string_view path) const {
+  const auto *node = find(path);
   if (!node || !node->element.control) {
     return {};
   }
   return node->element.control->semantics(*this, *node);
 }
-bool Tree::act(const Id &id, Act act) {
-  auto *node = findMutable(id);
+bool Tree::act(std::string_view path, Act act) {
+  // The tree's own node, found as a provider names it.
+  auto *node = const_cast<Node *>(std::as_const(*this).find(path));
   if (!node || !node->element.control) {
     return false;
   }
+  const auto &id = node->id;
   if (act != Act::Focus) {
     return node->element.control->act(*this, *node, act);
   }
@@ -536,10 +623,10 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   if (root_.element.control) {
     if (auto taken = root_.element.control->rootPress(*this, root_, {x, y, extend, clicks})) {
       if (*taken == Grip::Hold) {
-        pressed_ = root_.element.id;
+        pressed_ = root_.id;
         pressedByKey_ = false;
       } else if (*taken == Grip::Capture) {
-        captured_ = root_.element.id;
+        captured_ = root_.id;
       }
       return true;
     }
@@ -552,13 +639,13 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   if (!node) {
     return cancel();
   }
-  bool sameFocus = focus_ == node->element.id;
+  bool sameFocus = focus_ == node->id;
   interrupt(focus_);
-  focus_ = node->element.id;
+  focus_ = node->id;
   return grip(*node, {x, y, extend, clicks, sameFocus});
 }
 bool Tree::grip(Node &node, const PointerPress &press) {
-  auto id = node.element.id;
+  auto id = node.id;
   switch (node.element.control->press(*this, node, press)) {
   case Grip::Taken:
     break;
@@ -592,7 +679,7 @@ bool Tree::release(float x, float y) {
   auto held = std::move(pressed_);
   pressed_.clear();
   auto node = hit(*this, root_, x, y);
-  if (node && node->element.id == held) {
+  if (node && node->id == held) {
     activateNode(*node);
   }
   // Hover follows the pointer again, over whatever the action left in the tree.
@@ -626,7 +713,7 @@ bool Tree::hover(float x, float y) {
     }
   }
   auto node = hit(*this, root_, x, y);
-  auto id = node ? node->element.id : Id{};
+  auto id = node ? node->id : Id{};
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
@@ -689,7 +776,7 @@ bool Tree::wheel(float x, float y, float distance) {
     if (!enabled(node.element)) {
       continue;
     }
-    auto id = node.element.id;
+    auto id = node.id;
     if (auto changed = node.element.control->wheel(*this, node, distance)) {
       // What one control carried is not another's.
       if (wheeled_ != id) {

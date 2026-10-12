@@ -12,18 +12,28 @@ package.
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
 checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using typed
 C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
-has: its ID, text, tooltip, whether it is enabled, its lengths, its action, its children and its
+has: its key, text, tooltip, whether it is enabled, its lengths, its action, its children and its
 popups. What only one kind uses, such as a field's binding and length limit, a slider's range
 or a row's spacing, goes to its builder, which keeps it in the element's [control](#controls).
-Every element has a nonempty ID unique within the tree. Menus are roots; menu items
-and separators belong directly to them.
-`Tree::update` rejects duplicate IDs, duplicate radio choices within a shared binding,
-ambiguous checkbox bindings and invalid container declarations
-without replacing the current tree. It replaces declarations and callbacks while
-preserving each matching ID's [control state](#controls), such as a caret or a scroll
-position, while its control's type matches. Focus remains
-on an enabled control with the same ID and role; removing, disabling or changing
-its role clears focus. Reusing a removed ID starts with new interaction state.
+Menus are roots; menu items and separators belong directly to them.
+
+A node's ID is the path of keys from the root to it, joined by slashes, as Dear ImGui's ID stack
+scopes its IDs: `window/footer/apply`. A key only has to tell an element from its siblings, so a
+group of controls a function builds can appear twice under different keys. An element with an
+empty key takes one made from its role and its place among the siblings of that role with no key
+of their own, as in React and Compose: the third such label is `#label2`. Only a child that keeps
+state, such as focus or a caret, while siblings of its role before it come and go needs a key of
+its own. `Tree::find` takes a whole path, or the end of one, which finds the first node in
+declaration order whose path ends with it, and `names` compares a path with a key or the end of a
+path the same way. Focus, hover, presses, captures, the overlay, text targets, popup anchors,
+tooltip targets and accessibility nodes all name nodes by their paths.
+
+`Tree::update` rejects keys repeated among siblings, keys with a slash or starting with `#`,
+duplicate radio choices within a shared binding and invalid container declarations without
+replacing the current tree. It replaces declarations and callbacks while preserving each matching
+path's [control state](#controls), such as a caret or a scroll position, while its control's type
+matches. Focus remains on an enabled control with the same path and role; removing, disabling or
+changing its role clears focus. Reusing a removed path starts with new interaction state.
 
 `State<T>` owns a value. `Binding<T>` holds a weak reference: expired bindings
 return a default value, ignore writes and disable their controls. State does not
@@ -249,8 +259,8 @@ orientation, removing or disabling it, or canceling input drops it.
 
 `ui::colorPicker` builds a compact swatch and an ordinary hex field sharing one string
 binding. It edits opaque colors written as `#RRGGBB`; both cases of hex digits are
-accepted, and picker gestures write uppercase. The swatch uses the supplied ID, the
-field adds `-hex`, and their row adds `-color`, so those IDs must also be unique.
+accepted, and picker gestures write uppercase. The two are a row with the supplied key,
+holding `swatch` and `hex`.
 
 Pressing the swatch or Space on its keyboard focus opens a panel over the window's
 controls. Drag the hue strip to choose a hue, and the spectrum to choose saturation
@@ -419,7 +429,7 @@ visual focus indicator are inactive while the window is unfocused.
 ## Accessibility
 
 `Tree::accessible` gives the tree as an accessibility provider would see it: a node for each
-element, in declaration order, with its bounds and the [`Semantics`](../../user-include/ui/controls.h)
+element, in declaration order, with its path, its bounds and the [`Semantics`](../../user-include/ui/controls.h)
 its control reports through `Control::semantics`, and `Tree::semantics` gives one node's. Every
 node has a role and is enabled, focusable, focused or held as input sees it; its name is its
 text, or the description an icon or slider gives instead of drawing one, and its tooltip is its

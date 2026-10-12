@@ -1183,7 +1183,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
              "Settings processes input following overflow");
   test.check(desktopName(application) == "aMy Desktop",
              "input loss clears held Shift before editing");
-  test.check(application.host.tree().focus() == "apps.example.name",
+  test.check(ui::names(application.host.tree().focus(), "apps.example.name"),
              "Settings binding refresh preserves focus");
   auto seed = test.raw.writeClipboardRequest();
   seed.setText("Pasted name");
@@ -1244,9 +1244,10 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
   test.service.post(event);
   event.action = static_cast<uint8_t>(::ButtonAction::RELEASE);
   test.service.post(event);
-  test.check(co_await eventually(
-                 test, [&] { return application.host.tree().focus() == "apps.example.name"; }),
-             "Settings returns focus to the field after operating choice controls");
+  test.check(
+      co_await eventually(
+          test, [&] { return ui::names(application.host.tree().focus(), "apps.example.name"); }),
+      "Settings returns focus to the field after operating choice controls");
   frames = application.host.frames();
   test.service.reconfigure(320, 420, 180);
   test.check(co_await eventually(test,
@@ -1256,7 +1257,7 @@ base::Task settingsTests(Harness &test, settings::Application &application, bool
                                           application.host.frames() > frames;
                                  }),
              "Settings presents the resized declaration");
-  test.check(application.host.tree().focus() == "apps.example.name",
+  test.check(ui::names(application.host.tree().focus(), "apps.example.name"),
              "Settings resize preserves focus");
   test.hold = cancel;
   test.submitted.signaled = false;

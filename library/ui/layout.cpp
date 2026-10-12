@@ -459,8 +459,8 @@ private:
   // is hovered while the pointer is on its bar. Whether either changed.
   static bool select(Tree &tree, float x, float y, bool bar) {
     auto *under = tree.at(x, y);
-    Id item = under && under->element.control->focusable() ? under->element.id : Id{};
-    Id pointed = bar && under ? under->element.id : item;
+    Id item = under && under->element.control->focusable() ? under->id : Id{};
+    Id pointed = bar && under ? under->id : item;
     bool changed = tree.focus() != item;
     tree.focusOn(item);
     return tree.hoverOn(std::move(pointed)) || changed;
@@ -470,7 +470,7 @@ private:
     std::vector<Id> order;
     for (auto &child : node.children) {
       if (ui::enabled(child.element)) {
-        order.push_back(child.element.id);
+        order.push_back(child.id);
       }
     }
     if (order.empty()) {
@@ -626,52 +626,55 @@ float ScrollRegion::content(const Node &region) {
 }
 ScrollPart ScrollRegion::held(const Tree &tree, const Node &region) {
   const auto *state = stateOf<ScrollState>(region);
-  return state && tree.captured() == region.element.id ? state->part : ScrollPart::None;
+  return state && tree.captured() == region.id ? state->part : ScrollPart::None;
 }
 bool ScrollRegion::sunk(const Tree &tree, const Node &region) {
   const auto *state = stateOf<ScrollState>(region);
-  return state && tree.captured() == region.element.id && state->sunk;
+  return state && tree.captured() == region.id && state->sunk;
 }
 
 namespace {
-Element container(Id id, std::vector<Element> children, std::shared_ptr<const Control> control) {
+Element container(std::string key, std::vector<Element> children,
+                  std::shared_ptr<const Control> control) {
   Element result;
-  result.id = std::move(id);
+  result.key = std::move(key);
   result.control = std::move(control);
   result.children = std::move(children);
   return result;
 }
 } // namespace
 
-Element column(Id id, std::vector<Element> children, Arrangement arrangement) {
-  return container(std::move(id), std::move(children),
+Element column(std::string key, std::vector<Element> children, Arrangement arrangement) {
+  return container(std::move(key), std::move(children),
                    std::make_shared<const ColumnControl>(Role::Column, arrangement));
 }
-Element row(Id id, std::vector<Element> children, Arrangement arrangement) {
-  return container(std::move(id), std::move(children),
+Element row(std::string key, std::vector<Element> children, Arrangement arrangement) {
+  return container(std::move(key), std::move(children),
                    std::make_shared<const RowControl>(arrangement));
 }
-Element scroll(Id id, std::vector<Element> children, float height, Arrangement arrangement) {
-  auto result = container(std::move(id), std::move(children),
+Element scroll(std::string key, std::vector<Element> children, float height,
+               Arrangement arrangement) {
+  auto result = container(std::move(key), std::move(children),
                           std::make_shared<const ScrollControl>(Role::Scroll, arrangement));
   result.height = height > 0 ? height : 240;
   return result;
 }
-Element menu(Id id, std::vector<Element> items, Action dismiss) {
+Element menu(std::string key, std::vector<Element> items, Action dismiss) {
   static const auto made = std::make_shared<const MenuControl>();
-  auto result = container(std::move(id), std::move(items), made);
+  auto result = container(std::move(key), std::move(items), made);
   result.action = std::move(dismiss);
   return result;
 }
-Element labelled(Id id, Element caption, std::vector<Element> controls, Arrangement arrangement) {
+Element labelled(std::string key, Element caption, std::vector<Element> controls,
+                 Arrangement arrangement) {
   std::vector<Element> children{std::move(caption)};
   for (auto &control : controls) {
     children.push_back(std::move(control));
   }
-  return row(std::move(id), std::move(children), arrangement);
+  return row(std::move(key), std::move(children), arrangement);
 }
-Element grid(Id id, std::vector<Element> rows, Arrangement arrangement) {
-  return container(std::move(id), std::move(rows),
+Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement) {
+  return container(std::move(key), std::move(rows),
                    std::make_shared<const GridControl>(arrangement));
 }
 } // namespace desktop::ui

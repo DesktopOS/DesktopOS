@@ -71,7 +71,7 @@ public:
       if (press.repeat) {
         return false;
       }
-      tree.hold(node.element.id);
+      tree.hold(node.id);
       return true;
     }
     return false;
@@ -369,10 +369,10 @@ public:
     auto members = group(tree);
     for (auto *member : members) {
       if (of(*member).selected()) {
-        return member->element.id;
+        return member->id;
       }
     }
-    return members.empty() ? node.element.id : members.front()->element.id;
+    return members.empty() ? node.id : members.front()->id;
   }
   // The arrows move through the group's enabled members, wrapping, and select as they go.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
@@ -383,7 +383,7 @@ public:
       bool previous = press.key == Key::Left || press.key == Key::Up;
       auto index =
           (size_t(found - members.begin()) + (previous ? members.size() - 1 : 1)) % members.size();
-      auto id = members[index]->element.id;
+      auto id = members[index]->id;
       tree.focusOn(id);
       tree.revealFocus();
       // Activation runs last: its callback can replace the tree.
@@ -532,18 +532,19 @@ const std::shared_ptr<const Control> &labelControl(LabelStyle style, bool wrap) 
        std::make_shared<const LabelControl>(LabelStyle::Secondary, true)}};
   return made[static_cast<size_t>(style)][wrap ? 1 : 0];
 }
-Element text(Id id, std::string text, LabelStyle style, bool wrap) {
+Element text(std::string key, std::string text, LabelStyle style, bool wrap) {
   Element result;
-  result.id = std::move(id);
+  result.key = std::move(key);
   result.control = labelControl(style, wrap);
   result.width = fill();
   result.label = std::move(text);
   return result;
 }
 // An element of `control` named `name`, as wide as its content.
-Element named(Id id, std::string name, std::shared_ptr<const Control> control, Action action = {}) {
+Element named(std::string key, std::string name, std::shared_ptr<const Control> control,
+              Action action = {}) {
   Element result;
-  result.id = std::move(id);
+  result.key = std::move(key);
   result.control = std::move(control);
   result.label = std::move(name);
   result.action = std::move(action);
@@ -551,36 +552,36 @@ Element named(Id id, std::string name, std::shared_ptr<const Control> control, A
 }
 } // namespace
 
-Element label(Id id, std::string text, LabelStyle style) {
-  return ui::text(std::move(id), std::move(text), style, false);
+Element label(std::string key, std::string text, LabelStyle style) {
+  return ui::text(std::move(key), std::move(text), style, false);
 }
-Element paragraph(Id id, std::string text, LabelStyle style) {
-  return ui::text(std::move(id), std::move(text), style, true);
+Element paragraph(std::string key, std::string text, LabelStyle style) {
+  return ui::text(std::move(key), std::move(text), style, true);
 }
-Element spacer(Id id) { return label(std::move(id), {}); }
-Element button(Id id, std::string name, Action action, bool available) {
+Element spacer(std::string key) { return label(std::move(key), {}); }
+Element button(std::string key, std::string name, Action action, bool available) {
   static const auto made = std::make_shared<const ButtonControl>(false);
-  auto result = named(std::move(id), std::move(name), made, std::move(action));
+  auto result = named(std::move(key), std::move(name), made, std::move(action));
   result.enabled = available;
   return result;
 }
-Element defaultButton(Id id, std::string name, Action action, bool available) {
+Element defaultButton(std::string key, std::string name, Action action, bool available) {
   static const auto made = std::make_shared<const ButtonControl>(true);
-  auto result = named(std::move(id), std::move(name), made, std::move(action));
+  auto result = named(std::move(key), std::move(name), made, std::move(action));
   result.enabled = available;
   return result;
 }
-Element menuItem(Id id, std::string name, Action action, bool available, MenuMark mark,
+Element menuItem(std::string key, std::string name, Action action, bool available, MenuMark mark,
                  std::string shortcut) {
   auto result =
-      named(std::move(id), std::move(name),
+      named(std::move(key), std::move(name),
             std::make_shared<const MenuItemControl>(mark, std::move(shortcut)), std::move(action));
   result.enabled = available;
   return result;
 }
-Element separator(Id id) {
+Element separator(std::string key) {
   static const auto made = std::make_shared<const SeparatorControl>();
-  return named(std::move(id), {}, made);
+  return named(std::move(key), {}, made);
 }
 float menuHeight(const Element &menu) {
   float height = 2 * MenuMetrics::kInset;
@@ -601,26 +602,27 @@ float menuWidth(const Element &menu, const std::function<float(std::string_view)
   }
   return std::ceil(width) + MenuMetrics::kGutter + 8 + 2 * MenuMetrics::kInset;
 }
-Element checkbox(Id id, std::string name, Binding<bool> value, Action changed) {
-  return named(std::move(id), std::move(name),
+Element checkbox(std::string key, std::string name, Binding<bool> value, Action changed) {
+  return named(std::move(key), std::move(name),
                std::make_shared<const CheckControl>(std::move(value)), std::move(changed));
 }
-Element checkbox(Id id, std::string name, Binding<CheckState> value, Action changed) {
-  return named(std::move(id), std::move(name),
+Element checkbox(std::string key, std::string name, Binding<CheckState> value, Action changed) {
+  return named(std::move(key), std::move(name),
                std::make_shared<const CheckControl>(std::move(value)), std::move(changed));
 }
 CheckState checkboxState(const Element &element) {
   const auto *control = dynamic_cast<const CheckControl *>(element.control.get());
   return control ? control->state() : CheckState::Off;
 }
-Element radioButton(Id id, std::string name, std::string choice, Binding<std::string> value,
-                    Action changed) {
-  return named(std::move(id), std::move(name),
+Element radioButton(std::string key, std::string name, std::string choice,
+                    Binding<std::string> value, Action changed) {
+  return named(std::move(key), std::move(name),
                std::make_shared<const RadioControl>(std::move(choice), std::move(value)),
                std::move(changed));
 }
-Element icon(Id id, Icon glyph, std::string name, Action action, float value, Supply supply) {
-  auto result = named(std::move(id), std::move(name),
+Element icon(std::string key, Icon glyph, std::string name, Action action, float value,
+             Supply supply) {
+  auto result = named(std::move(key), std::move(name),
                       std::make_shared<const IconControl>(glyph, value, supply), std::move(action));
   // The battery lies on its side, so it is wider than the square the other pictures fit.
   result.width = (glyph == Icon::Battery) ? 30 : 22;

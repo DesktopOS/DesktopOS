@@ -123,27 +123,32 @@ void WindowHost::performed() {
   checkIdle();
 }
 
-// Takes the declared popups off a declaration, updates the tree from the rest, and brings the
+// Updates the tree from a declaration, takes the popups it declares off its nodes, and brings the
 // popups' hosts into line with them.
 bool WindowHost::apply(Element root) {
-  std::vector<Declared> declared;
   std::unordered_set<Id> ids;
   bool unique = true;
-  auto collect = [&](auto &&self, Element &element) -> void {
-    for (auto &popup : element.popups) {
+  auto check = [&](auto &&self, const Element &element) -> void {
+    for (const auto &popup : element.popups) {
       unique = unique && !popup.id.empty() && ids.insert(popup.id).second;
-      declared.push_back({element.id, std::move(popup)});
     }
-    element.popups.clear();
-    for (auto &child : element.children) {
+    for (const auto &child : element.children) {
       self(self, child);
     }
   };
-  collect(collect, root);
+  check(check, root);
   if (!unique || !tree_.update(std::move(root))) {
     end(End::Failed, "the declaration is invalid");
     return false;
   }
+  // Each popup hangs from its element's node, which names it by path.
+  std::vector<Declared> declared;
+  tree_.each([&](Node &node) {
+    for (auto &popup : node.element.popups) {
+      declared.push_back({node.id, std::move(popup)});
+    }
+    node.element.popups.clear();
+  });
   popup_.refresh();
   dirty_ = true;
   if (waiter_) {

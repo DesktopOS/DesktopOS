@@ -141,7 +141,7 @@ public:
     size_t first = std::min(state.caret, state.anchor), last = std::max(state.caret, state.anchor);
     Rect selection{x + p.width(shownValue.substr(0, first)), field.y + 4,
                    p.width(shownValue.substr(0, last)) - p.width(shownValue.substr(0, first)), 14};
-    bool selected = first != last && tree.focus() == e.id && shown.available;
+    bool selected = first != last && tree.focus() == node.id && shown.available;
     if (selected) {
       p.box(selection, shown.focused ? colors.selection : colors.inactiveSelectionRow);
     }
@@ -176,13 +176,13 @@ public:
   // The keys that edit and move; Up, Down and the page keys go on to the region around it. A key
   // ends a selection drag.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
-    if (tree.captured() == node.element.id) {
+    if (tree.captured() == node.id) {
       tree.dropCapture();
     }
     return edit(tree, node, press.key, press.shift, press.control);
   }
   void interrupted(Tree &tree, Node &node) const override {
-    if (tree.captured() == node.element.id) {
+    if (tree.captured() == node.id) {
       tree.dropCapture();
     }
     stateOf<TextState>(node)->editing.group = TextEdit::None;
@@ -481,7 +481,7 @@ std::optional<TextTarget> Tree::contextText(float x, float y) {
   if (auto *previous = findMutable(focus_); previous && previous->element.control) {
     previous->element.control->interrupted(*this, *previous);
   }
-  focus_ = node->element.id;
+  focus_ = node->id;
   state->editing.group = TextEdit::None;
   auto at = FieldControl::caretAt(*this, *node, x);
   auto first = std::min(state->caret, state->anchor);
@@ -498,9 +498,9 @@ std::optional<TextTarget> Tree::contextText(float x, float y) {
   return textTarget();
 }
 
-Element field(Id id, std::string name, Binding<std::string> value, FieldOptions options) {
+Element field(std::string key, std::string name, Binding<std::string> value, FieldOptions options) {
   Element result;
-  result.id = std::move(id);
+  result.key = std::move(key);
   result.control = std::make_shared<const FieldControl>(std::move(value), options);
   result.label = std::move(name);
   return result;

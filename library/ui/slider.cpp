@@ -40,7 +40,7 @@ public:
   // A drag goes on through a declaration with the same binding and axis, and stops otherwise.
   void updated(Tree &tree, Node &node, const Element &previous) const override {
     const auto &before = *of(previous);
-    if (tree.captured() == node.element.id &&
+    if (tree.captured() == node.id &&
         (track_.orientation != before.track_.orientation || !value_.same(before.value_))) {
       tree.dropCapture();
     }
@@ -75,7 +75,6 @@ public:
   // the thumb is square-ended, as Windows draws such a trackbar. Focus is a dotted rectangle
   // around the thumb's row or column.
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
-    const auto &e = node.element;
     const auto b = node.bounds;
     const auto &colors = p.colors;
     auto bar = Trackbar::of(node);
@@ -84,7 +83,7 @@ public:
     p.box(bar.thumb, colors.face);
     if (!shown.available) {
       p.ring(bar.thumb, colors.shadow, colors.shadow);
-    } else if (shown.pointed || tree.captured() == e.id) {
+    } else if (shown.pointed || tree.captured() == node.id) {
       p.raise(bar.thumb);
     } else {
       p.ring(bar.thumb, colors.shadow, colors.shadow);
@@ -147,7 +146,7 @@ public:
   }
   // Each detent is a step: away from the user is up.
   std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
-    auto moved = tree.wheelSteps(node.element.id, distance, kWheelDetent);
+    auto moved = tree.wheelSteps(node.id, distance, kWheelDetent);
     return moved != 0 && slide(node, value_.get() - static_cast<float>(moved) * track_.step);
   }
 
@@ -221,10 +220,10 @@ float Trackbar::valueAt(const Element &element, const Trackbar &bar, float posit
   return kept(slider, slider.minimum + fraction * (slider.maximum - slider.minimum));
 }
 
-Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
-               float step, float page, Action changed, Orientation orientation) {
+Element slider(std::string key, std::string name, Binding<float> value, float minimum,
+               float maximum, float step, float page, Action changed, Orientation orientation) {
   Element result;
-  result.id = std::move(id);
+  result.key = std::move(key);
   result.label = std::move(name);
   step = step > 0 ? step : 1;
   result.control = std::make_shared<const SliderControl>(

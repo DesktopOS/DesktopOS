@@ -199,13 +199,19 @@ struct Export ControlState {
   virtual ~ControlState();
 };
 
+// A node's identity: the keys of the elements from the root to it, separated by slashes, such as
+// "window/footer/apply". See library/ui/README.md#state-and-identity.
 using Id = std::string;
 
 // What an application declares: a tree of these, which Tree::update keeps its interaction state
 // against. What only one kind of element uses, such as a field's binding or a slider's range, is
 // its control's, which the builders below make from their arguments.
 struct Element {
-  Id id;
+  // What tells it from its siblings: unique among them, without a slash, and not starting with #.
+  // Empty takes its role and its place among the siblings of that role with no key of their own,
+  // such as "#label2" for the third, so only a child that keeps state while siblings before it of
+  // its role come and go needs one.
+  std::string key;
 
   // What it is: how it is measured, painted and operated, holding what its declaration said that
   // only it uses (ui/control.h). Shared and immutable; the builders make it.
@@ -285,16 +291,16 @@ struct Arrangement {
   float gap = 4;
   bool alignTop = false;
 };
-Export Element row(Id id, std::vector<Element> children, Arrangement arrangement = {});
-Export Element column(Id id, std::vector<Element> children, Arrangement arrangement = {});
-Export Element scroll(Id id, std::vector<Element> children, float height = 0,
+Export Element row(std::string key, std::vector<Element> children, Arrangement arrangement = {});
+Export Element column(std::string key, std::vector<Element> children, Arrangement arrangement = {});
+Export Element scroll(std::string key, std::vector<Element> children, float height = 0,
                       Arrangement arrangement = {});
 
 // One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
-Export Element label(Id id, std::string text, LabelStyle style = LabelStyle::Normal);
+Export Element label(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
 // Text broken into lines to fit its width (wrapLines), 18 units tall for each line.
-Export Element paragraph(Id id, std::string text, LabelStyle style = LabelStyle::Normal);
+Export Element paragraph(std::string key, std::string text, LabelStyle style = LabelStyle::Normal);
 
 // A single-line text field. A compact one uses its name as a hint instead of a caption above it. A
 // secret one draws asterisks and allows paste, but neither copy nor cut. It accepts at most
@@ -304,49 +310,51 @@ struct FieldOptions {
   bool secret = false;
   size_t maxLength = 4096;
 };
-Export Element field(Id id, std::string name, Binding<std::string> value,
+Export Element field(std::string key, std::string name, Binding<std::string> value,
                      FieldOptions options = {});
-Export Element button(Id id, std::string name, Action action, bool enabled = true);
+Export Element button(std::string key, std::string name, Action action, bool enabled = true);
 
 // The window's default push button: Enter activates it from a text field, a check box or anywhere
 // else that is not another push button, and it is drawn with the darker rule until focus moves to
 // another push button. If a tree declares several, the first in declaration order is the default.
-Export Element defaultButton(Id id, std::string name, Action action, bool enabled = true);
+Export Element defaultButton(std::string key, std::string name, Action action, bool enabled = true);
 // A flat popup menu used as the tree root. Only MenuItem and Separator children are accepted.
 // Escape or Tab invokes `dismiss`; Up/Down wrap through enabled items, Home/End select the ends,
 // Enter/Space activate. Pointer hover selects a row, and dragging a press between rows activates
 // the release row. A root menu uses MenuMetrics::kInset instead of layout's padding and scrolls
 // when constrained.
-Export Element menu(Id id, std::vector<Element> items, Action dismiss = {});
-Export Element menuItem(Id id, std::string name, Action action, bool enabled = true,
+Export Element menu(std::string key, std::vector<Element> items, Action dismiss = {});
+Export Element menuItem(std::string key, std::string name, Action action, bool enabled = true,
                         MenuMark mark = MenuMark::None, std::string shortcut = {});
-Export Element separator(Id id);
+Export Element separator(std::string key);
 // Preferred popup dimensions, including its border/inset, from the declared rows and text measure.
 Export float menuHeight(const Element &menu);
 Export float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure);
 // Checkboxes toggle on release and invoke changed after writing the binding. A mixed checkbox
 // becomes On when activated; subsequent activations toggle On/Off.
-Export Element checkbox(Id id, std::string name, Binding<bool> value, Action changed = {});
-Export Element checkbox(Id id, std::string name, Binding<CheckState> value, Action changed = {});
+Export Element checkbox(std::string key, std::string name, Binding<bool> value,
+                        Action changed = {});
+Export Element checkbox(std::string key, std::string name, Binding<CheckState> value,
+                        Action changed = {});
 Export CheckState checkboxState(const Element &element);
 // Radio buttons with the same binding form one group, in declaration order. Choices must be
 // unique within a group. Activation selects choice, never deselects, and invokes changed only
 // when the value changes. Tab visits the selected enabled member (or first enabled member);
 // arrows wrap through enabled members and select immediately, Space selects on release.
-Export Element radioButton(Id id, std::string name, std::string choice, Binding<std::string> value,
-                           Action changed = {});
+Export Element radioButton(std::string key, std::string name, std::string choice,
+                           Binding<std::string> value, Action changed = {});
 
 // A drop-down list: a field showing `value`, which is one of `choices`, and a button that drops the
 // list below it to choose another. `changed` runs after a choice changes the value, whether from
 // the list or from Up and Down on the closed box. See Tree for how it is operated.
-Export Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
-                        Action changed = {});
+Export Element comboBox(std::string key, std::vector<std::string> choices,
+                        Binding<std::string> value, Action changed = {});
 
 // A compact swatch and hex field sharing a #RRGGBB binding. The swatch opens an inline HSV
-// panel confined to the window. The picker has `id`, its field `id + "-hex"`, and the row
-// `id + "-color"`. Picker gestures write uppercase hex before invoking changed; direct hex
-// editing uses the ordinary text-field contract. Alpha is not supported.
-Export Element colorPicker(Id id, std::string name, Binding<std::string> value,
+// panel confined to the window. The two are a row with `key`, holding "swatch" and "hex". Picker
+// gestures write uppercase hex before invoking changed; direct hex editing uses the ordinary
+// text-field contract. Alpha is not supported.
+Export Element colorPicker(std::string key, std::string name, Binding<std::string> value,
                            Action changed = {});
 
 // Opaque RGB expressed as hue (0..1), saturation (0..1) and brightness (0..1).
@@ -363,25 +371,25 @@ Export std::string formatColor(uint32_t rgb);
 // Up and Down a page. Horizontal sliders are 22 units tall and fill the available width; vertical
 // ones are 100 tall by default. Element::height overrides either height. `name` describes it but is
 // not drawn. `changed` runs after each value change, whether by pointer, keyboard or wheel.
-Export Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
-                      float step, float page, Action changed = {},
+Export Element slider(std::string key, std::string name, Binding<float> value, float minimum,
+                      float maximum, float step, float page, Action changed = {},
                       Orientation orientation = Orientation::Horizontal);
 
 // A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
 // room for text. An Icon without an action is drawn but not pressable: a reading rather than a
 // control. `value` and `supply` are a battery's level and what it shows in its middle; see Icon.
-Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0,
-                    Supply supply = Supply::Battery);
+Export Element icon(std::string key, Icon glyph, std::string name, Action action = {},
+                    float value = 0, Supply supply = Supply::Battery);
 
 // A label and the controls it names, on one line: a row whose caption lines up with the others in
 // a grid.
-Export Element labelled(Id id, Element caption, std::vector<Element> controls,
+Export Element labelled(std::string key, Element caption, std::vector<Element> controls,
                         Arrangement arrangement = {});
 
 // Rows whose first children line up in one column, as wide as the widest of them plus 4, with the
 // rest of each row after it, as a form's captions and controls do. Anything that is not a row spans
 // the grid, as a heading does. With no text measure the first column is two fifths of the grid.
-Export Element grid(Id id, std::vector<Element> rows, Arrangement arrangement = {});
+Export Element grid(std::string key, std::vector<Element> rows, Arrangement arrangement = {});
 
 // `text` broken into lines no wider than `width` by `measure`: at its newlines, and at the spaces
 // where a line would grow wider. A word wider than `width` is a line of its own, and the spaces a
@@ -394,7 +402,7 @@ wrapLines(std::string_view text, float width,
 //
 // A row divides remaining width among zero-width children, so a spacer between two groups pushes
 // the second to the right edge. This is why there is no alignment property.
-Export Element spacer(Id id);
+Export Element spacer(std::string key);
 
 // A popup hanging below its anchor, and a dialog the anchor's window owns, showing `content`.
 Export Popup popup(Id id, Element content, float width, float height, Action dismissed = {});
@@ -430,6 +438,7 @@ struct TextTarget {
   }
 };
 struct Node {
+  Id id; // The path of keys from the root to it.
   Element element;
   std::unique_ptr<ControlState> state; // Its control's, kept while the control's type is.
   Rect bounds, clip;
@@ -474,7 +483,7 @@ struct Semantics {
 // A node and its descendants as an accessibility provider sees them (Tree::accessible), in
 // declaration order.
 struct Accessible {
-  Id id;
+  Id id; // Its path.
   Rect bounds;
   Semantics semantics;
   std::vector<Accessible> children;
@@ -589,7 +598,7 @@ enum class Key {
   Redo
 };
 
-// Global IDs preserve focus while the role matches, and a control's state while its type does.
+// Matching paths preserve focus while the role matches, and a control's state while its type does.
 // Declarations own callbacks; bindings weakly reference application-owned state.
 class Export Tree {
 public:
@@ -699,6 +708,7 @@ public:
   // Adds `distance` to what the wheel gave `target` before, and returns how many whole `step`s
   // that makes, keeping the rest for the next call on the same target.
   long wheelSteps(const Id &target, float distance, float step);
+  // The node at exactly this path, as the tree's own IDs name it.
   Node *node(const Id &id) { return findMutable(id); }
   // The innermost enabled control a point is on (Control::hits), or null.
   Node *at(float x, float y);
@@ -752,10 +762,13 @@ public:
   // control does the rest (Control::act). Whether it did anything. An activation runs the
   // node's action, which may replace the tree. See library/ui/README.md#accessibility.
   Accessible accessible() const;
-  std::optional<Semantics> semantics(const Id &id) const;
-  bool act(const Id &id, Act act);
+  std::optional<Semantics> semantics(std::string_view path) const;
+  bool act(std::string_view path, Act act);
   const Node &root() const { return root_; }
-  const Node *find(const Id &id) const;
+  // The node at a path, or else the first, in declaration order, whose path ends with it after a
+  // slash, so "apply" finds "window/footer/apply" while no other node's key is "apply". Null for
+  // none. See names.
+  const Node *find(std::string_view path) const;
   bool active() const { return active_; }
 
 private:
@@ -782,6 +795,10 @@ private:
   bool active_ = true;
 };
 Export bool enabled(const Element &element);
+
+// Whether `path` names what `name` does: it is `name`, or ends with it after a slash, as Tree::find
+// matches. For comparing the tree's IDs, such as its focus, with a key or the end of a path.
+Export bool names(std::string_view path, std::string_view name);
 
 // A combo box's list. A press on the box opens it or closes it again, and while it is open the
 // pointer highlights a row and a release on a row chooses it; a press elsewhere closes it. Up,

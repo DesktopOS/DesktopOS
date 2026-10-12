@@ -19,7 +19,7 @@ Size Control::measure(const Tree &, const Node &, Constraints) const { return {0
 bool Control::accepts(const Element &) const { return false; }
 void Control::arrange(Tree &, Node &) const {}
 void Control::arranged(Tree &, Node &) const {}
-Id Control::tabStop(Tree &, Node &node) const { return node.element.id; }
+Id Control::tabStop(Tree &, Node &node) const { return node.id; }
 bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }
 bool Control::reveal(Tree &, Node &, Rect) const { return false; }
 void Control::interrupted(Tree &, Node &) const {}
@@ -44,8 +44,8 @@ Semantics Control::semantics(const Tree &tree, const Node &node) const {
   result.description = e.tooltip;
   result.enabled = enabled(e);
   result.focusable = result.enabled && focusable();
-  result.focused = tree.focus() == e.id;
-  result.pressed = tree.pressed() == e.id;
+  result.focused = tree.focus() == node.id;
+  result.pressed = tree.pressed() == node.id;
   if (result.focusable) {
     result.actions = {Act::Focus, Act::Activate};
   }

@@ -30,7 +30,7 @@ public:
 
   // A changed binding closes the panel; an external change to the same one moves its markers.
   void updated(Tree &tree, Node &node, const Element &) const override {
-    if (tree.overlay() != node.element.id) {
+    if (tree.overlay() != node.id) {
       return;
     }
     auto &state = *stateOf<ColorState>(node);
@@ -45,7 +45,7 @@ public:
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     result.value = value_.get();
-    result.expanded = tree.overlay() == node.element.id;
+    result.expanded = tree.overlay() == node.id;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
     }
@@ -53,7 +53,7 @@ public:
   }
   // Activate and Expand open its panel, and Collapse closes it, keeping what it chose.
   bool act(Tree &tree, Node &node, Act act) const override {
-    bool opened = tree.overlay() == node.element.id;
+    bool opened = tree.overlay() == node.id;
     if (!enabled(node.element)) {
       return false;
     }
@@ -64,10 +64,9 @@ public:
   }
 
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
-    const auto &e = node.element;
     const auto b = node.bounds;
     const auto &colors = p.colors;
-    bool open = tree.overlay() == e.id;
+    bool open = tree.overlay() == node.id;
     p.box(b, colors.face);
     if (open) {
       p.sink(b);
@@ -214,7 +213,7 @@ public:
     return true;
   }
   bool overlayHover(Tree &tree, Node &node, float x, float y) const override {
-    auto id = node.element.id;
+    auto id = node.id;
     auto inside = node.clip.contains(x, y);
     bool changed = dragPanel(tree, node, x, y);
     // The drag's action may have replaced the tree, so the swatch is found again by its ID.
@@ -247,7 +246,7 @@ public:
   static ColorPanel panel(const Tree &tree, const Node &node) {
     ColorPanel result;
     const auto *state = stateOf<ColorState>(node);
-    if (!state || tree.overlay() != node.element.id || !ui::enabled(node.element)) {
+    if (!state || tree.overlay() != node.id || !ui::enabled(node.element)) {
       return result;
     }
     auto window = tree.area();
@@ -280,13 +279,13 @@ private:
   }
   bool open(Tree &tree, Node &node) const {
     auto &state = *stateOf<ColorState>(node);
-    tree.openOverlay(node.element.id);
+    tree.openOverlay(node.id);
     state.binding = value_;
     state.value.clear();
     state.color = {};
     state.drag = ColorState::Drag::None;
     sync(state);
-    tree.hoverOn(node.element.id);
+    tree.hoverOn(node.id);
     return true;
   }
   // Writes the panel's color to the binding and runs the action, last, if that changed it.
@@ -342,16 +341,16 @@ ColorPanel ColorPicker::panel(const Tree &tree) {
   return node ? PickerControl::panel(tree, *node) : ColorPanel{};
 }
 
-Element colorPicker(Id id, std::string name, Binding<std::string> value, Action changed) {
+Element colorPicker(std::string key, std::string name, Binding<std::string> value, Action changed) {
   Element swatch;
-  swatch.id = id;
+  swatch.key = "swatch";
   swatch.label = name;
   swatch.control = std::make_shared<const PickerControl>(value);
   swatch.action = std::move(changed);
   swatch.width = 44;
-  auto hex = field(id + "-hex", std::move(name), value, {.compact = true, .maxLength = 7});
+  auto hex = field("hex", std::move(name), value, {.compact = true, .maxLength = 7});
   hex.width = 90;
-  return row(id + "-color", {std::move(swatch), std::move(hex)});
+  return row(std::move(key), {std::move(swatch), std::move(hex)});
 }
 std::optional<uint32_t> parseColor(std::string_view hex) {
   if (hex.size() != 7 || hex.front() != '#') {

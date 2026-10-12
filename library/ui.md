@@ -173,8 +173,8 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 
 The remaining framework contracts are proposals:
 
-- The [framework structure](#proposed-framework-structure) below: one popup mechanism, scoped
-  identity and incremental updates.
+- The [framework structure](#proposed-framework-structure) below: one popup mechanism and
+  incremental updates.
 - List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
@@ -196,13 +196,12 @@ values, `Tree::update` matches them by ID against retained interaction state, ap
 state lives outside the tree behind weak bindings, and painting needs only an `SkCanvas`.
 Every element, containers included, is a [control](ui/README.md#controls) that measures, paints
 and operates its kind, holds what only its kind declares, keeps typed state on its node and
-reports its accessibility semantics; Tree routes input but dispatches on no role. Keep that
-shape. Hooks, observable state and a style sheet language are not proposed;
+reports its accessibility semantics; Tree routes input but dispatches on no role. A node is
+named by the [path of keys](ui/README.md#state-and-identity) from the root. Keep that shape. Hooks, observable state and a style sheet language are not proposed;
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: the rest of the window host, scoped identity, then incremental updates once
-measured. [Layout](ui/README.md#layout) follows the constraint
+Suggested order: the rest of the window host, then incremental updates once measured. [Layout](ui/README.md#layout) follows the constraint
 model described here: containers offer room, controls answer with content sizes that may depend
 on width, and lengths are content, fixed or weighted fills.
 
@@ -218,20 +217,6 @@ The [color picker](ui/README.md#color-picking) panel is drawn inline, confined t
 and the combo box's list and text fields' menus are hosted by a `ControlPopup` the host wires
 up. Each could instead be a declared popup the control's own declaration attaches, which would
 let the color panel leave its window and leave one popup mechanism.
-
-### Scoped identity
-
-Every element needs a nonempty ID that is unique across the whole tree, including labels,
-spacers and rows. Composite controls derive IDs for their parts (`colorPicker` adds `-hex` and
-`-color`), and a reusable group of controls can appear twice in one tree only if its caller
-prefixes every ID.
-
-Identity would instead be the path of local keys from the root, the way Dear ImGui's ID stack
-scopes IDs. A child's key defaults to its control type and its position among siblings of
-that type, as in React and Compose. An explicit key is needed only where children that keep
-state are inserted, removed or reordered: a conditional child such as the Shell bar's battery
-would need one so the siblings after it keep their state. Tests and `Tree::find` address
-elements by path.
 
 ### Incremental updates
 

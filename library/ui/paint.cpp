@@ -179,10 +179,10 @@ void Painter::node(const Tree &tree, const Node &node) {
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));
   bool available = enabled(e);
-  bool focused = tree.active() && tree.focus() == e.id;
-  bool pointed = available && tree.hovered() == e.id;
-  bool held = available && tree.held(e.id);
-  e.control->paint(*this, tree, node, {available, focused, pointed, held, *entered_ == e.id});
+  bool focused = tree.active() && tree.focus() == node.id;
+  bool pointed = available && tree.hovered() == node.id;
+  bool held = available && tree.held(node.id);
+  e.control->paint(*this, tree, node, {available, focused, pointed, held, *entered_ == node.id});
 }
 
 // Arrow buttons and a flat thumb on the latched channel, in logical coordinates.

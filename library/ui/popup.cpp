@@ -17,8 +17,8 @@ struct TooltipPopup::Session {
   bool running = true, dirty = true;
   std::coroutine_handle<> waiter;
   Session(base::Executor &executor, const Node &node, Rect size)
-      : executor(executor), window(executor), target(node.element.id), anchor(node.bounds),
-        size(size), text(node.element.tooltip) {}
+      : executor(executor), window(executor), target(node.id), anchor(node.bounds), size(size),
+        text(node.element.tooltip) {}
   void wake() {
     dirty = true;
     if (waiter) {
@@ -96,7 +96,7 @@ void TooltipPopup::refresh() {
     return;
   }
   auto *node = inside_ ? tree_.tooltipAt(x_, y_) : nullptr;
-  Id pointed = node ? node->element.id : Id{};
+  Id pointed = node ? node->id : Id{};
   if (pointed != suppressed_) {
     suppressed_.clear();
   }

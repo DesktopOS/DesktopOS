@@ -206,7 +206,7 @@ private:
         status_.clear();
       }
       // The clock's tooltip shows the seconds, so it ticks every second while it is pointed at.
-      auto clock = bar_.tooltipTarget() == "clock";
+      auto clock = ui::names(bar_.tooltipTarget(), "clock");
       if (clock && !clockPointed_ && timer_.handle().isValid()) {
         timer_.setAfter(std::chrono::microseconds(1000000));
         invalidate();
@@ -307,7 +307,7 @@ private:
     Work held(*this);
     timer_ = base::Timer::create();
     while (running_) {
-      auto seconds = bar_.tooltipTarget() == "clock" ? 1 : 60 - std::time(nullptr) % 60;
+      auto seconds = ui::names(bar_.tooltipTarget(), "clock") ? 1 : 60 - std::time(nullptr) % 60;
       timer_.setAfter(std::chrono::microseconds(seconds * 1000000));
       auto outcome = co_await base::Awaitable(executor_, timer_.handle());
       if (!running_ || outcome != SystemCallError::kSuccess) {
@@ -1042,7 +1042,7 @@ private:
     }
     auto [anchor, popup] = surface(*shown_);
     auto attach = [&](auto &&self, ui::Element &element) -> bool {
-      if (element.id == anchor) {
+      if (element.key == anchor) {
         element.popups.push_back(std::move(popup));
         return true;
       }

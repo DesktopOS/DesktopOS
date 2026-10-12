@@ -34,7 +34,7 @@ public:
     return std::make_unique<ComboState>();
   }
   void updated(Tree &tree, Node &node, const Element &) const override {
-    if (tree.overlay() != node.element.id) {
+    if (tree.overlay() != node.id) {
       return;
     }
     if (!enabled(node.element)) {
@@ -48,10 +48,9 @@ public:
   // Its choice and choices, and whether its list is open.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
-    const auto &e = node.element;
     result.value = value_.get();
     result.options = choices_;
-    result.expanded = tree.overlay() == e.id;
+    result.expanded = tree.overlay() == node.id;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
     }
@@ -59,7 +58,7 @@ public:
   }
   // Activate and Expand open its list, and Collapse closes it without choosing.
   bool act(Tree &tree, Node &node, Act act) const override {
-    bool opened = tree.overlay() == node.element.id;
+    bool opened = tree.overlay() == node.id;
     if (!enabled(node.element)) {
       return false;
     }
@@ -88,10 +87,9 @@ public:
   // while the list is open; and an 11 x 18 drop button flush inside it, whose one-unit edge is the
   // field's white at rest, raises under the pointer and sinks while the list is open.
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &shown) const override {
-    const auto &e = node.element;
     const auto b = node.bounds;
     const auto &colors = p.colors;
-    bool open = tree.overlay() == e.id;
+    bool open = tree.overlay() == node.id;
     p.box(b, colors.face);
     p.box(inset(b, 2), colors.window);
     if (shown.pointed || shown.focused || open) {
@@ -260,7 +258,7 @@ public:
     // The list covers what is under it and a press anywhere else only closes it, so only the box
     // can be hovered.
     bool over = node.clip.contains(x, y) && enabled(node.element);
-    return tree.hoverOn(over ? node.element.id : Id{}) || barChanged || listChanged || sunkChanged;
+    return tree.hoverOn(over ? node.id : Id{}) || barChanged || listChanged || sunkChanged;
   }
   // Letting go of the bar ends its hold. A release on a row chooses it, including one ending a drag
   // from the box, as in Windows; anywhere else leaves the list open.
@@ -287,7 +285,7 @@ public:
       return {};
     }
     auto &state = *stateOf<ComboState>(node);
-    auto rows = tree.wheelSteps(node.element.id, distance, DropDown::kRow);
+    auto rows = tree.wheelSteps(node.id, distance, DropDown::kRow);
     auto limit = static_cast<long>(of(node).choices_.size() - shown.count);
     state.first = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
     return rows != 0;
@@ -323,7 +321,7 @@ public:
     const auto *state = stateOf<ComboState>(node);
     bool hosted = tree.listInPopup();
     auto area = tree.listArea();
-    if (!state || tree.overlay() != node.element.id || of(node).choices_.empty() ||
+    if (!state || tree.overlay() != node.id || of(node).choices_.empty() ||
         (hosted && (area.width <= 0 || area.height <= 0))) {
       return result;
     }
@@ -419,9 +417,9 @@ private:
       return false;
     }
     auto &state = *stateOf<ComboState>(node);
-    tree.focusOn(node.element.id);
-    tree.openOverlay(node.element.id);
-    if (tree.hovered() != node.element.id) {
+    tree.focusOn(node.id);
+    tree.openOverlay(node.id);
+    if (tree.hovered() != node.id) {
       tree.hoverOn({});
     }
     auto found = std::find(choices.begin(), choices.end(), of(node).value_.get());
@@ -440,7 +438,7 @@ private:
     bool changed = value_.get() != choices_[index];
     auto action = e.action;
     value_.set(choices_[index]);
-    if (tree.overlay() == e.id) {
+    if (tree.overlay() == node.id) {
       tree.closeOverlay();
     }
     if (changed) {
@@ -519,10 +517,10 @@ bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictu
   return faces.text().valid();
 }
 
-Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
+Element comboBox(std::string key, std::vector<std::string> choices, Binding<std::string> value,
                  Action changed) {
   Element result;
-  result.id = std::move(id);
+  result.key = std::move(key);
   result.control = std::make_shared<const ComboControl>(std::move(choices), std::move(value));
   result.action = std::move(changed);
   return result;

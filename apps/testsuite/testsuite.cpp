@@ -13236,12 +13236,13 @@ static int usePopups() {
         host.refresh();
         co_await painted;
         painted.ready = false;
-        label.id = "next";
+        label.key = "next";
         label.tooltip = "Next";
         tree.update(label);
         host.refresh();
         co_await painted;
-        check(host.target() == "next", "a tooltip replacement drains its predecessor");
+        check(desktop::ui::names(host.target(), "next"),
+              "a tooltip replacement drains its predecessor");
         host.dismiss();
         host.dismiss();
         host.accept(event);

@@ -172,24 +172,24 @@ void choices() {
   tree.update(view());
   tree.layout(200, 160);
   tree.key(ui::Key::Tab);
-  check(tree.focus() == "before", "Tab visits an independent checkbox");
+  check(ui::names(tree.focus(), "before"), "Tab visits an independent checkbox");
   tree.key(ui::Key::Space);
   check(!flag.get() && toggles == 0, "checkbox press does not change its binding");
   tree.keyUp(ui::Key::Space);
   check(flag.get() && toggles == 1, "checkbox change callback follows the binding update");
   tree.key(ui::Key::Tab);
-  check(tree.focus() == "second", "Tab enters the selected radio group member");
+  check(ui::names(tree.focus(), "second"), "Tab enters the selected radio group member");
   tree.key(ui::Key::Right);
-  check(tree.focus() == "first" && value.get() == "first",
+  check(ui::names(tree.focus(), "first") && value.get() == "first",
         "radio arrows wrap and skip disabled choices");
   tree.key(ui::Key::Down);
-  check(tree.focus() == "second" && value.get() == "second",
+  check(ui::names(tree.focus(), "second") && value.get() == "second",
         "Down selects the next enabled choice");
   tree.key(ui::Key::Tab);
-  check(tree.focus() == "other" && other.get() == "second",
+  check(ui::names(tree.focus(), "other") && other.get() == "second",
         "a different binding is a separate radio group");
   tree.key(ui::Key::Tab, true);
-  check(tree.focus() == "second", "Shift Tab enters the previous group's selected member");
+  check(ui::names(tree.focus(), "second"), "Shift Tab enters the previous group's selected member");
   auto first = tree.find("first")->bounds;
   click(tree, first.x + 25, first.y + 8);
   check(value.get() == "first", "clicking a radio label selects its shared value");
@@ -200,7 +200,8 @@ void choices() {
   tree.update(view());
   click(tree, first.x + 25, first.y + 8);
   tree.key(ui::Key::Tab);
-  check(tree.focus() == "other", "Tab leaves a clicked radio through the group's single stop");
+  check(ui::names(tree.focus(), "other"),
+        "Tab leaves a clicked radio through the group's single stop");
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Space);
   tree.keyUp(ui::Key::Space);
@@ -212,10 +213,11 @@ void choices() {
   tree.update(view());
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Tab);
-  check(tree.focus() == "first", "a group with no selected member enters its first enabled choice");
+  check(ui::names(tree.focus(), "first"),
+        "a group with no selected member enters its first enabled choice");
   auto duplicate = ui::column("bad", {ui::radioButton("a", "A", "same", value.bind()),
                                       ui::radioButton("b", "B", "same", value.bind())});
-  check(!tree.update(std::move(duplicate)) && tree.root().element.id == "root",
+  check(!tree.update(std::move(duplicate)) && tree.root().id == "root",
         "duplicate radio values reject the declaration atomically");
   tree.update(
       ui::column("root", {ui::radioButton("first", "First", "first", value.bind(), changed),
@@ -224,7 +226,7 @@ void choices() {
   tree.layout(200, 70);
   first = tree.find("first")->bounds;
   click(tree, first.x + 2, first.y + 2);
-  check(value.get() == "first" && changes == 1 && tree.focus() == "first",
+  check(value.get() == "first" && changes == 1 && ui::names(tree.focus(), "first"),
         "radio callbacks can safely rebuild their tree after changing the binding");
   tree.update(ui::radioButton("first", "First", "first", value.bind(), changed));
   click(tree, 10, 10);
@@ -257,19 +259,20 @@ void menus() {
         "menu width reserves the gutter and shortcut gap");
   check(tree.update(std::move(menu)), "menu declarations accepted");
   tree.layout(160, 80);
-  check(tree.key(ui::Key::Down) && tree.focus() == "first", "Down selects the first menu item");
+  check(tree.key(ui::Key::Down) && ui::names(tree.focus(), "first"),
+        "Down selects the first menu item");
   tree.key(ui::Key::Down);
-  check(tree.focus() == "last", "menu navigation skips separators and disabled rows");
+  check(ui::names(tree.focus(), "last"), "menu navigation skips separators and disabled rows");
   tree.key(ui::Key::Down);
-  check(tree.focus() == "first", "Down wraps in a menu");
+  check(ui::names(tree.focus(), "first"), "Down wraps in a menu");
   tree.key(ui::Key::Up);
-  check(tree.focus() == "last", "Up wraps in a menu");
+  check(ui::names(tree.focus(), "last"), "Up wraps in a menu");
   check(!tree.key(ui::Key::Enter, false, true) && chosen == 0, "menu key repeat never activates");
   check(tree.key(ui::Key::Enter) && chosen == 3, "Enter activates the highlighted menu item");
   auto first = tree.find("first")->bounds, last = tree.find("last")->bounds;
   tree.press(first.x + 2, first.y + 2);
   tree.hover(last.x + 2, last.y + 2);
-  check(tree.focus() == "last", "menu drag highlights the release candidate");
+  check(ui::names(tree.focus(), "last"), "menu drag highlights the release candidate");
   tree.unhover();
   tree.hover(last.x + 2, last.y + 2);
   chosen = 0;
@@ -292,7 +295,7 @@ void menus() {
   tree.wheel(10, 10, 40);
   check(ui::ScrollRegion::offset(tree.root()) == 40, "wheel input scrolls menu content");
   auto invalid = ui::menu("bad", {ui::button("button", "Button", {owner.token(), [] {}})});
-  check(!tree.update(std::move(invalid)) && tree.root().element.id == "menu",
+  check(!tree.update(std::move(invalid)) && tree.root().id == "menu",
         "invalid menu children preserve the current view");
   // Actions may replace the tree, including the selected node, during activation.
   tree.update(ui::menu("reentrant", {ui::menuItem("replace", "Replace", {owner.token(), [&] {
@@ -301,7 +304,7 @@ void menus() {
                                                                          }})}));
   tree.key(ui::Key::Down);
   tree.key(ui::Key::Space);
-  check(tree.root().element.id == "replacement", "menu actions safely replace their tree");
+  check(tree.root().id == "replacement", "menu actions safely replace their tree");
 }
 
 void popupLists() {
@@ -317,14 +320,15 @@ void popupLists() {
         "a pending popup list has no inline rows before its viewport arrives");
   tree.release(5, 45);
   tree.unhover();
-  check(value.get() == "First" && ui::ComboBox::opened(tree) == "combo",
+  check(value.get() == "First" && ui::names(ui::ComboBox::opened(tree), "combo"),
         "pending popup rows cannot be selected and owner leave preserves the list");
   tree.listViewport({-20, -58, 100, 56});
   auto list = ui::ComboBox::list(tree);
   check(list.shown && list.count == 3 && list.list.x == -20 && list.list.y == -58,
         "popup lists use the granted viewport beyond the parent bounds");
   tree.unhover();
-  check(ui::ComboBox::opened(tree) == "combo", "leaving the owner does not close a popup list");
+  check(ui::names(ui::ComboBox::opened(tree), "combo"),
+        "leaving the owner does not close a popup list");
   tree.key(ui::Key::End);
   check(ui::ComboBox::highlighted(tree) == 3 && ui::ComboBox::list(tree).first == 1,
         "popup navigation reveals choices in its own viewport");
@@ -471,7 +475,8 @@ void horizontalSliders() {
             bar.thumb.width == 11 && bar.thumb.height == 17 && bar.channel.height == 4,
         "horizontal sliders have a compact row and a thumb halfway across at half their range");
   tree.key(ui::Key::Tab);
-  check(tree.focus() == "level" && tree.key(ui::Key::Right) && value.get() == 0.25f && changes == 1,
+  check(ui::names(tree.focus(), "level") && tree.key(ui::Key::Right) && value.get() == 0.25f &&
+            changes == 1,
         "horizontal arrows update the binding before a callback rebuilds the tree");
   check(tree.key(ui::Key::Left) && value.get() == 0 && tree.key(ui::Key::PageUp) &&
             value.get() == 0.5f && tree.key(ui::Key::PageDown) && value.get() == 0,
@@ -485,11 +490,11 @@ void horizontalSliders() {
   check(tree.press(bounds.x + 5.5f, bounds.y + 10) && value.get() == -1,
         "pressing the horizontal track jumps to the pointer and holds the thumb");
   tree.hover(bounds.x + 55.5f, bounds.y + 10);
-  check(value.get() == 0 && tree.captured() == "level",
+  check(value.get() == 0 && ui::names(tree.captured(), "level"),
         "a horizontal drag survives a callback rebuilding the declarations");
   tree.unhover();
   tree.hover(1000, -1000);
-  check(value.get() == 1 && tree.captured() == "level",
+  check(value.get() == 1 && ui::names(tree.captured(), "level"),
         "a slider drag survives leaving the window and clamps beyond the right end");
   tree.hover(-1000, 1000);
   check(value.get() == -1, "a horizontal drag clamps beyond the left end");
@@ -517,7 +522,7 @@ void horizontalSliders() {
   check(bar.travel == 0 &&
             std::isfinite(ui::Trackbar::valueAt(tree.find("level")->element, bar, 0)),
         "a slider with no thumb travel has a finite value");
-  tree.update(ui::slider("level", "Level", value.bind(), 0, 1, 0.3f, 0.6f));
+  tree.update(ui::column("root", {ui::slider("level", "Level", value.bind(), 0, 1, 0.3f, 0.6f)}));
   tree.key(ui::Key::Home);
   check(tree.key(ui::Key::End) && value.get() == 1,
         "End reaches the maximum even when it is between whole steps");
@@ -627,7 +632,8 @@ void colorPicker() {
   };
   tree.update(view());
   tree.layout(320, 260);
-  check(tree.key(ui::Key::Tab) && tree.focus() == "color" && tree.key(ui::Key::Space),
+  check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "color/swatch") &&
+            tree.key(ui::Key::Space),
         "Tab and Space open the color panel");
   check(!tree.key(ui::Key::Space, false, true) && ui::ColorPicker::panel(tree).shown,
         "a repeating open key leaves the panel open");
@@ -661,13 +667,13 @@ void colorPicker() {
             ui::ColorPicker::panel(tree).color.hue != hue,
         "Control arrows adjust hue");
   tree.key(ui::Key::Tab);
-  check(!ui::ColorPicker::panel(tree).shown && tree.focus() == "color-hex",
+  check(!ui::ColorPicker::panel(tree).shown && ui::names(tree.focus(), "color/hex"),
         "Tab dismisses the panel and reaches its hex field");
   tree.key(ui::Key::SelectAll);
   check(tree.text("#abcdef") && value.get() == "#abcdef" && !tree.text("0"),
         "the shared hex field accepts direct input and enforces seven bytes");
   tree.update(view());
-  auto swatch = tree.find("color")->bounds;
+  auto swatch = tree.find("color/swatch")->bounds;
   tree.press(swatch.x + 2, swatch.y + 2);
   check(ui::ColorPicker::panel(tree).color.rgb() == 0xabcdef,
         "opening resynchronizes from edited hex");
@@ -713,7 +719,7 @@ void colorPicker() {
   form.select("apps.example");
   tree.update(form.view());
   tree.layout(400, 660);
-  const auto *control = tree.find("apps.example.color");
+  const auto *control = tree.find("apps.example.color/swatch");
   auto *field = form.field("apps.example.color");
   check(control && field && control->element.role() == ui::Role::ColorPicker,
         "a schema color string produces a picker");
@@ -762,7 +768,7 @@ void controls() {
   // A drop-down lists every domain, system ones first, and the form shows one domain at a time,
   // opening on the first.
   const auto *picker = tree.find("domain");
-  check(picker && tree.semantics(picker->element.id)->options.size() == 3 &&
+  check(picker && tree.semantics(picker->id)->options.size() == 3 &&
             form.selected() == "system.boot",
         "the drop-down lists each domain and the form opens on the first");
   check(tree.find("system.boot.traceCategories") && !tree.find("system.display.scale") &&
@@ -775,7 +781,8 @@ void controls() {
         "a read-only key is a label that leaves Apply enabled");
 
   // Down on the focused drop-down chooses the next domain, and the form shows its settings instead.
-  check(tree.key(ui::Key::Tab) && tree.focus() == "domain", "Tab reaches the drop-down first");
+  check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "domain"),
+        "Tab reaches the drop-down first");
   check(tree.key(ui::Key::Down) && form.selected() == "system.display",
         "Down on the drop-down chooses the next domain");
   tree.update(form.view());
@@ -785,10 +792,10 @@ void controls() {
 
   // The pointer opens the list, and a release on a row chooses it.
   const auto box = tree.find("domain")->bounds;
-  check(tree.press(box.x + 2, box.y + 2) && ui::ComboBox::opened(tree) == "domain",
+  check(tree.press(box.x + 2, box.y + 2) && ui::names(ui::ComboBox::opened(tree), "domain"),
         "a press opens the list");
   tree.update(form.view());
-  check(ui::ComboBox::opened(tree) == "domain",
+  check(ui::names(ui::ComboBox::opened(tree), "domain"),
         "and it stays open when the window rebuilds its view");
   auto list = ui::ComboBox::list(tree);
   check(list.shown && list.count == 3 && ui::ComboBox::highlighted(tree) == 1,
@@ -813,13 +820,13 @@ void controls() {
                 tree.find("apps.example.rotation-0")->bounds.y &&
             tree.find("apps.example.rotation-name")->bounds.height == 18,
         "the radio group caption keeps its row height and aligns with the first choice");
-  check(tree.key(ui::Key::Tab) && tree.focus() == "apps.example.name",
+  check(tree.key(ui::Key::Tab) && ui::names(tree.focus(), "apps.example.name"),
         "the domain's fields follow the drop-down");
   tree.key(ui::Key::Home);
   tree.text("A");
   check(name->content.get() == "AMy Desktop", "field writes the bound value");
   tree.update(form.view());
-  check(tree.focus() == "apps.example.name" &&
+  check(ui::names(tree.focus(), "apps.example.name") &&
             ui::TextField::caret(*tree.find("apps.example.name")) == 1,
         "rebuild preserves focus and caret");
   tree.text("B");
@@ -833,7 +840,7 @@ void controls() {
   check(tree.keyUp(ui::Key::Space) && !notifications->flag.get(),
         "keyboard toggles binding on Space's release");
   tree.update(form.view());
-  check(tree.focus() == "apps.example.enabled", "checkbox focus survives state update");
+  check(ui::names(tree.focus(), "apps.example.enabled"), "checkbox focus survives state update");
 
   // Selecting an enum radio button is the schema-driven way to set that property.
   check(click(tree, tree.find("apps.example.rotation-90")->bounds.x + 2,
@@ -844,13 +851,13 @@ void controls() {
   // The array's elements scroll on their own, so a long array does not push the rest of the form
   // off the window.
   tree.update(form.view());
-  while (tree.focus() != "apps.example.flags-7" && tree.key(ui::Key::Tab)) {
+  while (!ui::names(tree.focus(), "apps.example.flags-7") && tree.key(ui::Key::Tab)) {
   }
-  check(tree.focus() == "apps.example.flags-7" &&
+  check(ui::names(tree.focus(), "apps.example.flags-7") &&
             ui::ScrollRegion::offset(*tree.find("apps.example.flags-items")) > 0,
         "Tab reveals clipped array items");
   tree.key(ui::Key::Tab, true);
-  check(tree.focus() == "apps.example.flags-6", "reverse traversal");
+  check(ui::names(tree.focus(), "apps.example.flags-6"), "reverse traversal");
   auto flags = tree.find("apps.example.flags-items")->clip;
   tree.wheel(flags.x + 2, flags.y + 2, -10000);
   tree.update(form.view());
@@ -1459,7 +1466,7 @@ void fixedFooter() {
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Tab);
   auto field = tree.find("apps.example.name")->bounds;
-  check(tree.focus() == "apps.example.name" && field.y >= viewport.y &&
+  check(ui::names(tree.focus(), "apps.example.name") && field.y >= viewport.y &&
             field.y + field.height <= viewport.y + viewport.height,
         "Tab reveals a field within the body without moving the footer");
   tree.layout(400, 360);
@@ -1665,7 +1672,8 @@ int tests(const char *output) {
     tree.key(ui::Key::Backspace);
     check(value.get() == "Terminl", "compact field retains native editing");
     tree.update(ui::field("app", "App name", value.bind(), {.compact = true}));
-    check(tree.root().bounds.x == 4 && tree.focus() == "app", "updates preserve padding and focus");
+    check(tree.root().bounds.x == 4 && ui::names(tree.focus(), "app"),
+          "updates preserve padding and focus");
   }
   {
     shell::Model model;
@@ -1706,7 +1714,8 @@ int tests(const char *output) {
     // Enter in the field launches through the default button, and does nothing while it is empty.
     tree.update(model.view());
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "app" && !tree.key(ui::Key::Enter), "an empty field launches nothing");
+    check(ui::names(tree.focus(), "app") && !tree.key(ui::Key::Enter),
+          "an empty field launches nothing");
     tree.text("Terminal");
     tree.update(model.view());
     check(tree.key(ui::Key::Enter) && launched.size() == 3 && launched.back() == "Terminal",
@@ -1782,7 +1791,7 @@ int tests(const char *output) {
     tree.update(model.view());
     tree.layout(kBarWidth, 28, 3);
     auto icon = tree.find("power")->bounds;
-    check(tree.hover(icon.x + 2, icon.y + 2) && tree.hovered() == "power",
+    check(tree.hover(icon.x + 2, icon.y + 2) && ui::names(tree.hovered(), "power"),
           "the pointer raises the power icon");
     check(click(tree, icon.x + 2, icon.y + 2) && asked, "clicking the power icon opens the menu");
 
@@ -1827,7 +1836,7 @@ int tests(const char *output) {
     tree.update(model.volumeView());
     tree.layout(shell::Model::kLevelWidth, shell::Model::kLevelHeight, 8);
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "level", "volume slider takes focus");
+    check(ui::names(tree.focus(), "level"), "volume slider takes focus");
     tree.key(ui::Key::Up);
     tree.key(ui::Key::PageUp);
     check(model.volume.get() == 61 && changes == 2,
@@ -1863,15 +1872,16 @@ int tests(const char *output) {
     tree.layout(400, 40, 4);
     auto go = tree.find("go")->bounds;
     auto tick = tree.find("tick")->bounds;
-    check(tree.hover(go.x + 2, go.y + 2) && tree.hovered() == "go", "the pointer raises a button");
+    check(tree.hover(go.x + 2, go.y + 2) && ui::names(tree.hovered(), "go"),
+          "the pointer raises a button");
     check(!tree.hover(go.x + 3, go.y + 3), "a report inside the same control repaints nothing");
-    check(tree.hover(tick.x + 2, tick.y + 2) && tree.hovered() == "tick",
+    check(tree.hover(tick.x + 2, tick.y + 2) && ui::names(tree.hovered(), "tick"),
           "crossing to the next control moves the hover");
     check(tree.unhover() && tree.hovered().empty(), "leaving the window drops the hover");
     check(!tree.unhover(), "and there is nothing left to drop");
     tree.hover(go.x + 2, go.y + 2);
     tree.focusWindow(false);
-    check(tree.hovered() == "go", "hover outlives the window's keyboard focus");
+    check(ui::names(tree.hovered(), "go"), "hover outlives the window's keyboard focus");
     tree.update(view(false));
     check(tree.hovered().empty(), "a disabled control cannot stay raised");
   }
@@ -1891,22 +1901,23 @@ int tests(const char *output) {
     auto tick = tree.find("tick")->bounds;
 
     check(tree.press(go.x + 2, go.y + 2) && went == 0, "a press alone does nothing");
-    check(tree.pressed() == "go" && tree.hovered() == "go" && tree.focus() == "go",
+    check(ui::names(tree.pressed(), "go") && ui::names(tree.hovered(), "go") &&
+              ui::names(tree.focus(), "go"),
           "a press holds, points at and focuses its control");
     check(tree.release(go.x + 3, go.y + 3) && went == 1, "the release over it acts");
-    check(tree.pressed().empty() && tree.hovered() == "go",
+    check(tree.pressed().empty() && ui::names(tree.hovered(), "go"),
           "and leaves it pointed at but no longer held");
 
     tree.press(go.x + 2, go.y + 2);
     check(tree.hover(tick.x + 2, tick.y + 2) && tree.hovered().empty(),
           "dragged off, the held button looks released and nothing else lights up");
-    check(tree.pressed() == "go", "while the press is still held");
-    check(tree.hover(go.x + 2, go.y + 2) && tree.hovered() == "go",
+    check(ui::names(tree.pressed(), "go"), "while the press is still held");
+    check(tree.hover(go.x + 2, go.y + 2) && ui::names(tree.hovered(), "go"),
           "dragged back, it is pressed again");
     tree.hover(tick.x + 2, tick.y + 2);
     check(tree.release(tick.x + 2, tick.y + 2) && went == 1 && !ticked.get(),
           "released elsewhere, neither the pressed control nor the one under it acts");
-    check(tree.hovered() == "tick", "and hover follows the pointer again");
+    check(ui::names(tree.hovered(), "tick"), "and hover follows the pointer again");
 
     check(click(tree, tick.x + 2, tick.y + 2) && ticked.get(), "a checkbox toggles on release");
 
@@ -1928,7 +1939,7 @@ int tests(const char *output) {
     ui::Tree fields;
     fields.update(ui::field("name", "Name", text.bind(), {.compact = true}));
     fields.layout(200, 40, 4);
-    check(fields.press(12, 12) && fields.focus() == "name" && fields.pressed().empty(),
+    check(fields.press(12, 12) && ui::names(fields.focus(), "name") && fields.pressed().empty(),
           "a text field takes focus on the press and holds nothing");
   }
   {
@@ -1941,12 +1952,12 @@ int tests(const char *output) {
                                 ui::checkbox("tick", "Tick", ticked.bind())}));
     tree.layout(400, 40, 4);
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "go", "Tab reaches the button");
+    check(ui::names(tree.focus(), "go"), "Tab reaches the button");
 
     check(tree.key(ui::Key::Space) && went == 0, "pressing Space does not act");
-    check(tree.held("go") && tree.hovered().empty(),
+    check(tree.held(tree.find("go")->id) && tree.hovered().empty(),
           "it holds the button, drawn pressed with no pointer over it");
-    check(tree.keyUp(ui::Key::Space) && went == 1 && !tree.held("go"),
+    check(tree.keyUp(ui::Key::Space) && went == 1 && !tree.held(tree.find("go")->id),
           "releasing Space acts and lets go");
     check(!tree.keyUp(ui::Key::Space) && went == 1, "a second release does nothing");
 
@@ -1954,7 +1965,7 @@ int tests(const char *output) {
 
     tree.key(ui::Key::Space);
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "tick" && tree.pressed().empty(), "another key drops the hold");
+    check(ui::names(tree.focus(), "tick") && tree.pressed().empty(), "another key drops the hold");
     check(!tree.keyUp(ui::Key::Space) && went == 2 && !ticked.get(),
           "so Space's release acts on nothing");
 
@@ -1962,11 +1973,11 @@ int tests(const char *output) {
     auto go = tree.find("go")->bounds;
     tree.hover(go.x + 2, go.y + 2);
     tree.unhover();
-    check(tree.held("tick"), "the pointer leaving does not drop a Space hold");
+    check(tree.held(tree.find("tick")->id), "the pointer leaving does not drop a Space hold");
     check(tree.keyUp(ui::Key::Space) && ticked.get(), "and the checkbox toggles on the release");
 
     tree.key(ui::Key::Space);
-    check(tree.press(go.x + 2, go.y + 2) && tree.pressed() == "go",
+    check(tree.press(go.x + 2, go.y + 2) && ui::names(tree.pressed(), "go"),
           "a pointer press takes over from a Space hold");
     check(!tree.keyUp(ui::Key::Space), "so Space's release no longer acts");
     check(tree.release(go.x + 2, go.y + 2) && went == 3 && ticked.get(),
@@ -1993,16 +2004,17 @@ int tests(const char *output) {
     tree.update(view(true));
     tree.layout(300, 200);
 
-    check(tree.entered() == "ok", "with nothing focused, Enter would press the default");
+    check(ui::names(tree.entered(), "ok"), "with nothing focused, Enter would press the default");
     check(tree.key(ui::Key::Enter) && accepted == 1, "and does");
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "name" && tree.entered() == "ok", "a text field leaves Enter to it");
+    check(ui::names(tree.focus(), "name") && ui::names(tree.entered(), "ok"),
+          "a text field leaves Enter to it");
     check(tree.key(ui::Key::Enter) && accepted == 2, "so Enter in a field presses the default");
     tree.key(ui::Key::Tab);
     check(tree.key(ui::Key::Enter) && accepted == 3 && !ticked.get(),
           "a check box does too, rather than toggling");
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "cancel" && tree.entered() == "cancel",
+    check(ui::names(tree.focus(), "cancel") && ui::names(tree.entered(), "cancel"),
           "a focused push button takes Enter, and the default rule with it");
     check(tree.key(ui::Key::Enter) && cancelled == 1 && accepted == 3, "and Enter presses it");
     check(!tree.key(ui::Key::Enter, false, true) && cancelled == 1, "a repeat presses nothing");
@@ -2010,12 +2022,13 @@ int tests(const char *output) {
     // Focus stays on Cancel, and Tab passes over the disabled default back to the field.
     tree.update(view(false));
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "name" && tree.entered().empty(), "a disabled default takes nothing");
+    check(ui::names(tree.focus(), "name") && tree.entered().empty(),
+          "a disabled default takes nothing");
     check(!tree.key(ui::Key::Enter), "so Enter is left to the caller");
 
     tree.update(ui::row("two", {ui::defaultButton("first", "First", {owner.token(), [] {}}),
                                 ui::defaultButton("second", "Second", {owner.token(), [] {}})}));
-    check(tree.entered() == "first", "of two defaults, the first declared wins");
+    check(ui::names(tree.entered(), "first"), "of two defaults, the first declared wins");
   }
   {
     // A combo box, operated from the keyboard and dismissed without choosing.
@@ -2043,11 +2056,12 @@ int tests(const char *output) {
           "Home and End choose the first and last");
     check(!tree.key(ui::Key::Down) && changes == 3, "Down past the last does nothing");
 
-    check(tree.key(ui::Key::Space) && ui::ComboBox::opened(tree) == "pick" &&
+    check(tree.key(ui::Key::Space) && ui::names(ui::ComboBox::opened(tree), "pick") &&
               ui::ComboBox::highlighted(tree) == 6,
           "Space opens the list on the current choice");
     tree.update(view());
-    check(ui::ComboBox::opened(tree) == "pick", "an update that keeps the box keeps its list open");
+    check(ui::names(ui::ComboBox::opened(tree), "pick"),
+          "an update that keeps the box keeps its list open");
     check(tree.key(ui::Key::Up) && tree.key(ui::Key::Up) && ui::ComboBox::highlighted(tree) == 4 &&
               value.get() == "Seven",
           "the arrows move the highlight without choosing");
@@ -2070,17 +2084,17 @@ int tests(const char *output) {
           "a press outside the list only closes it");
     // The open list covers the button, so neither it nor anything beside the list hovers.
     tree.hover(other.x + 2, other.y + 2);
-    check(tree.hovered() == "other", "the button hovers while the list is closed");
+    check(ui::names(tree.hovered(), "other"), "the button hovers while the list is closed");
     tree.key(ui::Key::Space);
     check(tree.hovered().empty(), "opening the list drops the hover it covers");
     tree.hover(250, other.y + 2);
     check(tree.hovered().empty(), "and nothing outside the list hovers while it is open");
     auto box = tree.find("pick")->bounds;
-    check(tree.hover(box.x + 2, box.y + 2) && tree.hovered() == "pick",
+    check(tree.hover(box.x + 2, box.y + 2) && ui::names(tree.hovered(), "pick"),
           "but its own box still does");
     check(tree.cancel() && ui::ComboBox::opened(tree).empty(),
           "losing focus or input closes the list");
-    check(tree.hover(other.x + 2, other.y + 2) && tree.hovered() == "other",
+    check(tree.hover(other.x + 2, other.y + 2) && ui::names(tree.hovered(), "other"),
           "and hover follows the pointer again once it closes");
 
     // A window too short for every row shows as many as fit and scrolls to the highlight.
@@ -2102,7 +2116,7 @@ int tests(const char *output) {
     check(tree.press(up.x + 2, up.y + 2) && ui::ComboBox::list(tree).first == 3 &&
               ui::ComboBox::barPart(tree) == ui::ScrollPart::Up,
           "its up arrow scrolls a row and is held");
-    check(tree.release(up.x + 2, up.y + 2) && ui::ComboBox::opened(tree) == "pick" &&
+    check(tree.release(up.x + 2, up.y + 2) && ui::names(ui::ComboBox::opened(tree), "pick") &&
               value.get() == "Five" && ui::ComboBox::highlighted(tree) == 6,
           "and releasing it neither chooses nor closes");
     check(tree.hover(up.x + 2, up.y + 2) && ui::ComboBox::barPointed(tree),
@@ -2118,7 +2132,7 @@ int tests(const char *output) {
     check(ui::ComboBox::list(tree).first == 0,
           "dragging it scrolls the rows, a whole row at a time");
     tree.release(shown.bar.thumb.x + 2, grab - 100);
-    check(ui::ComboBox::opened(tree) == "pick", "and the list stays open");
+    check(ui::names(ui::ComboBox::opened(tree), "pick"), "and the list stays open");
 
     shown = ui::ComboBox::list(tree);
     auto below = shown.bar.thumb.y + shown.bar.thumb.height + 1;
@@ -2222,7 +2236,7 @@ int tests(const char *output) {
     tree.release(bar.thumb.x + 2, grab + 40);
 
     tree.hover(bar.bar.x + 2, bar.channel.y + bar.channel.height / 2);
-    check(tree.hovered() == "list", "the pointer anywhere on the bar marks it pointed at");
+    check(ui::names(tree.hovered(), "list"), "the pointer anywhere on the bar marks it pointed at");
     check(tree.unhover() && tree.hovered().empty(), "and leaving the window clears it");
 
     bar = ui::ScrollBar::of(*tree.find("list"));
@@ -2245,6 +2259,51 @@ int tests(const char *output) {
     check(pages > 0 && pages < 100 && moved.thumb.y + moved.thumb.height > bottom,
           "and back below it, pages until the thumb reaches the pointer");
     check(tree.release(bar.channel.x + 2, bottom) && !tree.repeating(), "releasing lets go");
+  }
+  {
+    // A node is named by the path of keys from the root, so a key only has to tell siblings apart,
+    // and an element with none takes its role and its place among unkeyed siblings of that role.
+    ui::State<std::string> first("one"), second("two");
+    ui::State<bool> greeting(false);
+    auto group = [](std::string key, ui::State<std::string> &value) {
+      return ui::row(
+          std::move(key),
+          {ui::label({}, "Name"), ui::field("value", "Value", value.bind(), {.compact = true})});
+    };
+    auto view = [&] {
+      std::vector<ui::Element> children;
+      if (greeting.get()) {
+        children.push_back(ui::label({}, "Hello"));
+      }
+      children.push_back(group("first", first));
+      children.push_back(group("second", second));
+      children.push_back(ui::field({}, "Note", first.bind(), {.compact = true}));
+      return ui::column({}, std::move(children));
+    };
+    ui::Tree tree;
+    check(tree.update(view()), "the same keys can be used in different places");
+    tree.layout(300, 200);
+    check(tree.root().id == "#column0" && tree.find("#column0/second/value") &&
+              tree.find("second/value") && tree.find("#column0/first/#label0") &&
+              tree.find("#field0"),
+          "paths join keys, made ones included, and find matches a path's end");
+    check(tree.find("value") == tree.find("first/value"),
+          "a key several nodes end with finds the first in declaration order");
+    tree.act("second/value", ui::Act::Focus);
+    tree.key(ui::Key::Home);
+    greeting.set(true);
+    tree.update(view());
+    check(tree.focus() == "#column0/second/value" &&
+              ui::TextField::caret(*tree.find("second/value")) == 0,
+          "an unkeyed sibling of another role coming and going keeps the rest");
+    tree.act("#field0", ui::Act::Focus);
+    greeting.set(false);
+    tree.update(view());
+    check(tree.focus() == "#column0/#field0", "made keys count only the siblings of their role");
+    check(!tree.update(ui::column("root", {ui::label("same", "A"), ui::label("same", "B")})) &&
+              !tree.update(ui::column("root", {ui::label("a/b", "A")})) &&
+              !tree.update(ui::column("root", {ui::label("#label0", "A")})),
+          "keys are unique among siblings, have no slash and are not made ones");
   }
   {
     // What an accessibility provider sees of a tree, and what it can ask of it.
@@ -2280,7 +2339,7 @@ int tests(const char *output) {
     check(tree.semantics("ok")->isDefault && tree.semantics("ok")->description == "Saves it",
           "the default button says so, and a tooltip describes it");
     check(!tree.act("heading", ui::Act::Focus) && tree.act("level", ui::Act::Focus) &&
-              tree.focus() == "level" && tree.semantics("level")->focused,
+              ui::names(tree.focus(), "level") && tree.semantics("level")->focused,
           "Focus moves focus to what can take it");
     check(tree.act("level", ui::Act::Increment) && level.get() == 6 &&
               tree.act("level", ui::Act::Decrement) && level.get() == 5,
@@ -2312,14 +2371,15 @@ int tests(const char *output) {
     tree.layout(300, 216);
     auto offset = [&] { return ui::ScrollRegion::offset(*tree.find("list")); };
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "name" && tree.key(ui::Key::Down) && offset() == 18,
+    check(ui::names(tree.focus(), "name") && tree.key(ui::Key::Down) && offset() == 18,
           "Down in a field scrolls the region around it");
     check(tree.key(ui::Key::Up) && offset() == 0 && tree.key(ui::Key::Up) && offset() == 0,
           "and the region takes Up at its end too");
     auto bar = ui::ScrollBar::of(*tree.find("list"));
     tree.press(bar.down.x + 2, bar.down.y + 2);
     tree.release(bar.down.x + 2, bar.down.y + 2);
-    check(tree.focus() == "name" && offset() == 18, "a press on the bar leaves focus where it was");
+    check(ui::names(tree.focus(), "name") && offset() == 18,
+          "a press on the bar leaves focus where it was");
     auto slider = tree.find("off")->bounds;
     check(tree.wheel(slider.x + 4, slider.y + 4, 40) && offset() == 58 && level.get() == 0,
           "the wheel over a disabled slider scrolls the region");
@@ -2349,7 +2409,7 @@ int tests(const char *output) {
           "and is centred on the channel to the unit");
 
     tree.key(ui::Key::Tab);
-    check(tree.focus() == "level", "Tab reaches a slider");
+    check(ui::names(tree.focus(), "level"), "Tab reaches a slider");
     check(tree.key(ui::Key::Up) && value.get() == 51 && changes == 1, "Up moves a step up");
     check(tree.key(ui::Key::PageDown) && value.get() == 41, "Page Down moves a page down");
     check(tree.key(ui::Key::End) && value.get() == 100, "End goes to the maximum");
@@ -2360,7 +2420,7 @@ int tests(const char *output) {
 
     // A press beside the thumb jumps it there, and the drag carries on from the middle.
     auto top = node->bounds.y;
-    check(tree.press(20, top + 5.5f) && value.get() == 100 && tree.captured() == "level",
+    check(tree.press(20, top + 5.5f) && value.get() == 100 && ui::names(tree.captured(), "level"),
           "a press at the top jumps the thumb to the maximum and holds it");
     check(tree.hover(20, top + 5.5f + 25) && value.get() == 75, "dragging down lowers it");
     check(tree.hover(300, top + 1000) && value.get() == 0,
