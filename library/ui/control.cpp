@@ -11,10 +11,9 @@ bool Control::enabled(const Element &element) const {
 }
 std::unique_ptr<ControlState> Control::created(const Node &) const { return nullptr; }
 void Control::updated(Tree &, Node &, const Element &) const {}
-float Control::height(const Node &) const { return 22; }
-float Control::width(const Element &, const std::function<float(std::string_view)> &) const {
-  return 0;
-}
+Size Control::measure(const Tree &, const Node &, Constraints) const { return {0, 22}; }
+bool Control::contains() const { return false; }
+void Control::arrange(Tree &, Node &) const {}
 void Control::arranged(Tree &, Node &) const {}
 Id Control::tabStop(Tree &, Node &node) const { return node.element.id; }
 bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }

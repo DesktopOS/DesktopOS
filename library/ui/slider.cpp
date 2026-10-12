@@ -36,10 +36,8 @@ public:
       tree.dropCapture();
     }
   }
-  float height(const Node &node) const override {
-    return node.element.height > 0                               ? node.element.height
-           : node.element.orientation == Orientation::Horizontal ? 22
-                                                                 : 100;
+  Size measure(const Tree &, const Node &node, Constraints) const override {
+    return {0, node.element.orientation == Orientation::Horizontal ? 22.0f : 100.0f};
   }
 
   // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule at

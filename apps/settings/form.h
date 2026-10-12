@@ -267,7 +267,7 @@ public:
     auto reset = button("reset", "Restore defaults",
                         {lifetime.token(), [this] { restoreDefaults(); }}, !busy);
     auto settings = scroll("settings", std::move(body));
-    settings.expand = true;
+    settings.height = fill();
     header.push_back(std::move(settings));
     header.push_back(column(
         "footer",

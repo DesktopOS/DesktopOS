@@ -110,7 +110,10 @@ public:
     }
     sync(state, e);
   }
-  float height(const Node &node) const override { return node.element.compact ? 22 : 18 + 4 + 22; }
+  // A compact field is its box; a captioned one is its caption, a gap and the box.
+  Size measure(const Tree &, const Node &node, Constraints) const override {
+    return {0, node.element.compact ? 22.0f : 18 + 4 + 22.0f};
+  }
   void arranged(Tree &tree, Node &node) const override {
     sync(*stateOf<TextState>(node), node.element);
     reveal(tree, node);

@@ -6,34 +6,9 @@
 #include <unordered_set>
 
 namespace desktop::ui {
-Element column(Id id, std::vector<Element> children) {
-  Element result;
-  result.id = std::move(id);
-  result.role = Role::Column;
-  result.children = std::move(children);
-  return result;
-}
-Element row(Id id, std::vector<Element> children) {
-  auto result = column(std::move(id), std::move(children));
-  result.role = Role::Row;
-  return result;
-}
-Element scroll(Id id, std::vector<Element> children, float height) {
-  auto result = column(std::move(id), std::move(children));
-  result.role = Role::Scroll;
-  result.height = height;
-  return result;
-}
 Element defaultButton(Id id, std::string name, Action action, bool available) {
   auto result = button(std::move(id), std::move(name), std::move(action), available);
   result.isDefault = true;
-  return result;
-}
-Element menu(Id id, std::vector<Element> items, Action dismiss) {
-  auto result = column(std::move(id), std::move(items));
-  result.role = Role::Menu;
-  result.gap = 0;
-  result.action = std::move(dismiss);
   return result;
 }
 float menuHeight(const Element &menu) {
@@ -60,7 +35,11 @@ CheckState checkboxState(const Element &element) {
          : element.checked.get()    ? CheckState::On
                                     : CheckState::Off;
 }
-Element spacer(Id id) { return label(std::move(id), {}); }
+Element spacer(Id id) {
+  auto result = label(std::move(id), {});
+  result.width = fill();
+  return result;
+}
 Popup popup(Id id, Element content, float width, float height, Action dismissed) {
   Popup made;
   made.id = std::move(id);
@@ -77,23 +56,11 @@ Popup dialog(Id id, std::string title, Element content, float width, float heigh
   made.title = std::move(title);
   return made;
 }
-Element labelled(Id id, Element caption, std::vector<Element> controls) {
-  std::vector<Element> children{std::move(caption)};
-  for (auto &control : controls) {
-    children.push_back(std::move(control));
-  }
-  auto result = row(std::move(id), std::move(children));
-  result.aligned = true;
-  return result;
-}
 bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
 bool enabled(const Element &e) { return e.control && e.control->enabled(e); }
 namespace {
-// Inside captioned fields and between scroll content and its bar. Containers declare their gap.
-constexpr float kGap = 4;
-
 // How far an arrow, a key or a line of text scrolls: one 18-unit row.
 constexpr float kLine = 18;
 
@@ -107,124 +74,6 @@ template <typename F> void visit(Node &node, F &&fn) {
   fn(node);
   for (auto &child : node.children) {
     visit(child, fn);
-  }
-}
-// Preferred heights: what a control says, and what a container's children add up to.
-float heightOf(const Node &node) {
-  if (node.element.control) {
-    return node.element.control->height(node);
-  }
-  switch (node.element.role) {
-  case Role::Scroll:
-    return node.element.height > 0 ? node.element.height : 240;
-  case Role::Row: {
-    float height = 0;
-    for (const auto &child : node.children) {
-      height = std::max(height, heightOf(child));
-    }
-    return height;
-  }
-  case Role::Menu:
-  case Role::Column: {
-    float height = 0;
-    for (const auto &child : node.children) {
-      height += heightOf(child) + node.element.gap;
-    }
-    return std::max(0.0f, height - node.element.gap);
-  }
-  default:
-    return 0;
-  }
-}
-// A control's own width when it declares none, as the control says. Zero for containers, and when
-// there is nothing to measure with, which leaves them taking the width they are given.
-float natural(const Element &element, const Measure &measure) {
-  if (element.width != 0 || !measure || !element.control) {
-    return 0;
-  }
-  return element.control->width(element, measure);
-}
-void arrange(Node &node, Rect bounds, Rect clip, const Measure &measure) {
-  node.bounds = bounds;
-  node.clip = intersect(bounds, clip);
-  if (node.children.empty()) {
-    node.contentHeight = 0;
-    node.offset = 0;
-    return;
-  }
-  node.contentHeight = 0;
-  auto gap = node.element.gap;
-  if (node.element.role == Role::Row) {
-    float available = std::max(0.0f, bounds.width - gap * (node.children.size() - 1));
-    auto declared = [&](const Node &child) {
-      if (child.assigned) {
-        return child.assigned;
-      }
-      return child.element.width ? child.element.width : natural(child.element, measure);
-    };
-    float fixed = 0;
-    size_t flexible = 0;
-    for (const auto &child : node.children) {
-      fixed += declared(child);
-      flexible += declared(child) == 0;
-    }
-    float share = flexible ? std::max(0.0f, available - fixed) / flexible : 0;
-    float x = bounds.x;
-    for (auto &child : node.children) {
-      float own = declared(child);
-      float width = own ? own * (fixed > available ? available / fixed : 1) : share;
-      float height =
-          node.element.alignTop ? std::min(heightOf(child), bounds.height) : bounds.height;
-      arrange(child, {x, bounds.y, width, height}, node.clip, measure);
-      x += width + gap;
-    }
-    node.offset = 0;
-    return;
-  }
-  size_t flexible = 0;
-  float fixed = gap * (node.children.size() - 1);
-  for (const auto &child : node.children) {
-    if (node.element.role == Role::Column && child.element.expand) {
-      ++flexible;
-    } else {
-      fixed += heightOf(child);
-    }
-  }
-  auto share = flexible ? std::max(0.0f, bounds.height - fixed) / flexible : 0;
-  node.contentHeight = fixed + share * flexible;
-  bool isMenu = node.element.role == Role::Menu;
-  bool scrollable = node.element.role == Role::Scroll || isMenu;
-  node.offset =
-      scrollable ? std::clamp(node.offset, 0.0f, std::max(0.0f, node.contentHeight - bounds.height))
-                 : 0;
-  float y = bounds.y - node.offset;
-  bool bar = scrollable && (!isMenu || node.contentHeight > bounds.height);
-  float width = std::max(0.0f, bounds.width - (bar ? ScrollBar::kWidth + (isMenu ? 0 : kGap) : 0));
-
-  // The aligned rows share one label column: the widest of their labels, plus 4.
-  auto isAligned = [](const Node &child) {
-    return child.element.role == Role::Row && child.element.aligned && !child.children.empty() &&
-           child.children.front().element.role == Role::Label;
-  };
-  float column = 0;
-  for (const auto &child : node.children) {
-    if (isAligned(child)) {
-      const auto &caption = child.children.front().element.label;
-      column = std::max(column, measure ? std::ceil(measure(caption)) + 4 : width * 2 / 5);
-    }
-  }
-  for (auto &child : node.children) {
-    if (isAligned(child)) {
-      child.children.front().assigned = column;
-    }
-  }
-  for (auto &child : node.children) {
-    float height =
-        node.element.role == Role::Column && child.element.expand ? share : heightOf(child);
-    float own = child.element.width ? std::min(child.element.width, width)
-                                    : std::min(natural(child.element, measure), width);
-    arrange(child, {bounds.x, y, own ? own : width, height}, node.clip, measure);
-    y += height + gap;
   }
 }
 template <typename N> N *lookup(N &node, const Id &id) {
@@ -304,9 +153,13 @@ bool Tree::update(Element root) {
   }
   std::unordered_set<Id> ids;
   std::vector<const Element *> radios;
+  auto valid = [](const Length &length) {
+    return std::isfinite(length.value) && length.value >= 0 && std::isfinite(length.minimum) &&
+           length.minimum >= 0 && !std::isnan(length.maximum) && length.minimum <= length.maximum;
+  };
   auto validate = [&](auto &&self, const Element &e) -> bool {
-    if (e.id.empty() || !ids.insert(e.id).second || !std::isfinite(e.height) || e.height < 0 ||
-        !std::isfinite(e.width) || e.width < 0 || !std::isfinite(e.gap) || e.gap < 0) {
+    if (e.id.empty() || !ids.insert(e.id).second || !valid(e.width) || !valid(e.height) ||
+        !std::isfinite(e.gap) || e.gap < 0) {
       return false;
     }
     if (e.role == Role::Checkbox && e.checked.valid() && e.checkState.valid()) {
@@ -320,8 +173,7 @@ bool Tree::update(Element root) {
       }
       radios.push_back(&e);
     }
-    if (!e.children.empty() && e.role != Role::Row && e.role != Role::Column &&
-        e.role != Role::Scroll && e.role != Role::Menu) {
+    if (!e.children.empty() && !(e.control && e.control->contains())) {
       return false;
     }
     for (const auto &child : e.children) {
@@ -431,12 +283,32 @@ void Tree::layout(float width, float height, float padding) {
   height_ = std::max(0.0f, height);
   Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
               std::max(0.0f, height_ - 2 * padding_)};
-  arrange(root_, bounds, bounds, measure_);
+  place(root_, bounds, bounds);
   visit(root_, [&](Node &node) {
     if (node.element.control) {
       node.element.control->arranged(*this, node);
     }
   });
+}
+void Tree::place(Node &node, Rect bounds, Rect clip) {
+  node.bounds = bounds;
+  node.clip = intersect(bounds, clip);
+  if (node.children.empty()) {
+    node.contentHeight = 0;
+    node.offset = 0;
+  }
+  if (node.element.control) {
+    node.element.control->arrange(*this, node);
+  }
+}
+Size Tree::preferred(const Node &node, float width) const {
+  const auto &e = node.element;
+  auto content = e.control ? e.control->measure(*this, node, {0, width, 0, kUnbounded}) : Size{};
+  float own = e.width.kind == Length::Kind::Fixed     ? e.width.value
+              : e.width.kind == Length::Kind::Content ? content.width
+                                                      : 0;
+  float tall = e.height.kind == Length::Kind::Fixed ? e.height.value : content.height;
+  return {own ? e.width.clamp(own) : 0, e.height.clamp(tall)};
 }
 Node *Tree::findMutable(const Id &id) { return lookup(root_, id); }
 const Node *Tree::find(const Id &id) const { return lookup(root_, id); }

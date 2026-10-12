@@ -136,33 +136,6 @@ struct Writer {
   }
 };
 
-void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, const Id &owner,
-                   const Colors &colors) {
-  paintScrollBar(canvas, bar, colors, tree.scrollPointed() == owner,
-                 tree.scrollHeld() == owner ? tree.scrollPart() : ScrollPart::None,
-                 tree.arrowSunk());
-}
-
-void drawNode(Painter &painter, const Tree &tree, const Node &node, const Id &entered) {
-  auto &canvas = painter.canvas;
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clipRect(rect(node.clip));
-  const auto &e = node.element;
-  if (e.control) {
-    bool available = enabled(e);
-    bool focused = tree.active() && tree.focus() == e.id;
-    bool pointed = available && tree.hovered() == e.id;
-    bool held = available && tree.held(e.id);
-    e.control->paint(painter, tree, node, {available, focused, pointed, held, entered == e.id});
-    return;
-  }
-  for (const auto &child : node.children) {
-    drawNode(painter, tree, child, entered);
-  }
-  if (e.role == Role::Scroll || e.role == Role::Menu) {
-    drawScrollBar(canvas, tree, ScrollBar::of(node), e.id, painter.colors);
-  }
-}
 } // namespace
 
 Painter::Painter(SkCanvas &canvas, Faces &faces, const Pictures &pictures, const Colors &colors)
@@ -194,6 +167,22 @@ void Painter::picture(const drawing::Icon &icon, Rect r, uint32_t ink) {
 void Painter::dropArrow(float x, float y, uint32_t color) { ui::dropArrow(canvas, x, y, color); }
 void Painter::scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk) {
   paintScrollBar(canvas, bar, colors, pointed, part, arrowSunk);
+}
+void Painter::node(const Tree &tree, const Node &node) {
+  const auto &e = node.element;
+  if (!e.control) {
+    return;
+  }
+  if (!entered_) {
+    entered_ = tree.entered();
+  }
+  SkAutoCanvasRestore restore(&canvas, true);
+  canvas.clipRect(rect(node.clip));
+  bool available = enabled(e);
+  bool focused = tree.active() && tree.focus() == e.id;
+  bool pointed = available && tree.hovered() == e.id;
+  bool held = available && tree.held(e.id);
+  e.control->paint(*this, tree, node, {available, focused, pointed, held, *entered_ == e.id});
 }
 
 // Arrow buttons and a flat thumb on the latched channel, in logical coordinates.
@@ -245,7 +234,7 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
           tree.root().bounds.height + 2 * MenuMetrics::kInset},
          colors.shadow, colors.shadow);
   }
-  drawNode(painter, tree, tree.root(), tree.entered());
+  painter.node(tree, tree.root());
   if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
       open && open->element.control) {
     open->element.control->paintOverlay(painter, tree, *open);

@@ -60,8 +60,12 @@ public:
   // A scroll bar in logical coordinates; see paintScrollBar.
   void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
 
+  // A child, as a container paints its children: clipped to it, in its control's look.
+  void node(const Tree &tree, const Node &node);
+
 private:
   float scale_;
+  std::optional<Id> entered_; // the button Enter would press, found once a paint
 };
 
 // How the tree shows one node as it paints it.
@@ -119,13 +123,18 @@ public:
   // bring into line with the new declaration or reset.
   virtual void updated(Tree &tree, Node &node, const Element &previous) const;
 
-  // Its preferred height, 22 unless it says otherwise, and its width when the declaration gives
-  // none: zero takes what it is given. Width is asked only with a measure.
-  virtual float height(const Node &node) const;
-  virtual float width(const Element &element,
-                      const std::function<float(std::string_view)> &measure) const;
+  // Its content size within `constraints`: its natural width, or zero for none, and its preferred
+  // height at the width it is offered, which is how text can wrap. Element::width and height
+  // decide whether that is the size it gets. Unless overridden: no natural width, and 22 tall.
+  virtual Size measure(const Tree &tree, const Node &node, Constraints constraints) const;
 
-  // Layout gave the node its bounds, or changed them.
+  // Whether its declaration may have children, which it places in arrange.
+  virtual bool contains() const;
+
+  // Places its children inside node.bounds with Tree::place. The tree has set its bounds and clip.
+  virtual void arrange(Tree &tree, Node &node) const;
+
+  // Layout gave the node its bounds, or changed them, and placed its children.
   virtual void arranged(Tree &tree, Node &node) const;
 
   virtual void paint(Painter &painter, const Tree &tree, const Node &node,

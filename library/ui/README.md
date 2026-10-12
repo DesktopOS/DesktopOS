@@ -33,33 +33,45 @@ the action. Dispatch copies an action before invoking it, so a callback can repl
 the tree. These objects and callbacks belong to the UI thread. The token suppresses
 completion callbacks; it does not cancel I/O or make captured pointers thread safe.
 
-## Layout and interaction
+## Layout
 
 Coordinates are logical units, and the sizes are [the visual style's](style.md): buttons,
 fields and icons are 22 tall, labels, check boxes and radio buttons 18, and a captioned
-field is its caption, a gap and the field. Containers use `Element::gap`, four units by default. Rows apply it
-horizontally: positive element widths reserve that space, and zero-width children share the
-remainder. Fixed widths shrink proportionally when space is insufficient. Row children use the
-row height. Labels clip rather than wrap and may declare a taller `height`.
+field is its caption, a gap and the field. `Tree::layout` accepts outer padding, defaulting to 8.
+Declaration updates preserve it.
 
-In a column, children with `Element::expand` share the height left after the fixed children and
-gaps, down to zero when space is insufficient. This lets a scroll viewport fill the space
-between a header and footer. Scroll regions keep their contents' preferred heights rather than
-expanding them. `ui::label` accepts a `LabelStyle`: normal text, a same-sized bold heading, or
-secondary text in `colors.secondaryText`. Headings fall back to regular text when bold is
-unavailable.
+Layout is one pass down the tree. A container offers each child some room, the child's control
+answers with its content size through `Control::measure`, and the container places it with
+`Tree::place`, which has the child's control place its own children in turn. The content size is
+a natural width, or none, and a preferred height at the width the child is offered, so a height
+can depend on width.
 
-A button whose width is zero is as wide as its label plus 8 either side, and at least 72, in a
-row or a column alike, once the application gives the tree a text measure with `Tree::measure`;
-without one it takes the width it is given. Other controls in a column take the column's width.
-`Tree::layout` accepts outer padding, defaulting to 8. Declaration updates preserve it.
+What a child gets along each axis is its [`Length`](../../user-include/ui/controls.h) in
+`Element::width` and `Element::height`: its content's length, a fixed one (a number converts to
+one), or a fill with a weight. Every length keeps to its `minimum` and `maximum`. Content is the
+natural width when the control has one, as a button, check box, radio button or combo box does
+once the application gives the tree a text measure with `Tree::measure`; without one, content
+fills. A button is as wide as its label plus 8 either side, at least 72.
+
+A row gives its fixed and content children their widths, shrinking them in proportion when they
+do not fit, and shares what is left among its fills by weight, after its `Element::gap` (four
+units by default) between children. Each child is as tall as the row, or its own height at the
+top with `alignTop`. A column stacks its children at their preferred heights and shares the
+height left after them and its gaps among the children whose height fills, down to zero when
+space is insufficient; that lets a scroll viewport fill the space between a header and footer.
+In a column, a child is its own width up to the column's, and fills the column's otherwise.
+Scroll regions and menus stack as a column does, but keep every child's preferred height and
+scroll instead. A fill gets its share and keeps to its limits; what a limit holds back is not
+given to the others. Labels clip rather than wrap. `ui::label` accepts a `LabelStyle`: normal
+text, a same-sized bold heading, or secondary text in `colors.secondaryText`. Headings fall back
+to regular text when bold is unavailable.
 
 `ui::labelled` makes a row of a label and the controls it names. The labelled rows in one
 column or scroll region share a label column, as wide as the widest of their labels plus 4
 (two fifths of the row with no text measure), so their controls line up; the controls then
 lay out as any row's children do.
 
-A nested scroll region takes its declared height (240 units by default), clamps its offset after
+A scroll region is 240 units tall unless declared otherwise, clamps its offset after
 changes, and clips drawing and hit testing. When its content does not fit, it has a 15-unit
 scroll bar at its right edge (`ScrollBar::of` gives its parts): pressing an arrow moves a row,
 pressing the channel either side of the thumb moves a page, and the thumb drags. A held arrow
@@ -69,7 +81,10 @@ pointer. Custom cell-based surfaces such as the Terminal use `ScrollBar::in` and
 and interaction. The caller supplies a canvas scaled to logical units. The tree has
 no clock, so its owner calls `Tree::repeat` on `ScrollBar::kRepeatDelay` and
 `kRepeatInterval` while `Tree::repeating` is true, as the [window host](#window-host) does.
-The content always leaves room for the bar, so it does not reflow when the bar appears. Virtualization remains future work.
+The content always leaves room for the bar, so it does not reflow when the bar appears.
+Virtualization remains future work.
+
+## Interaction
 
 Tab and Shift+Tab traverse enabled controls in declaration order and reveal the
 new focus through enclosing scroll regions. Radio groups contribute one stop, as
@@ -265,15 +280,15 @@ the pointer before the scroll region around it. A control can open an overlay wi
 over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
 `Painter` draws boxes, rules, bevels and text in the framework's look for any control.
 
-Every element that is not a container is a control: labels and separators, which only show;
+Every element is a control: labels and separators, which only show;
 buttons, icons, check boxes, radio buttons and menu items, whose presses are holds; and the
 slider, text field, combo box and color picker. `ColorPicker` and `ComboBox` answer what their
 overlays show, and `TextField` a field's caret, selection and scroll. A slider's drag and a
 field's selection drag are pointer captures. A radio group's members share one Tab stop through
 `Control::tabStop`. `Tree::text`, `textTarget`, `replace` and `contextText` remain the way typed
 text and clipboard edits reach the focused field. Rows, columns, scroll regions and menus are
-still laid out and scrolled by `Tree` on `Element::role`; moving them is
-[proposed](../ui.md#open-control-protocol).
+controls that place their children ([layout](#layout)); scrolling a region or menu is still
+`Tree`'s, by role, and moving it is [proposed](../ui.md#open-control-protocol).
 
 ## Icons and alignment
 

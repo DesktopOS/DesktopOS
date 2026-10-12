@@ -43,15 +43,19 @@ public:
     }
   }
 
-  // Its widest choice with room for its text inset, its drop button and its ring, at least 72.
-  float width(const Element &e,
-              const std::function<float(std::string_view)> &measure) const override {
+  // Its widest choice with room for its text inset, its drop button and its ring, at least 72,
+  // once there is a text measure.
+  Size measure(const Tree &tree, const Node &node, Constraints) const override {
+    const auto &measure = tree.measurer();
+    if (!measure) {
+      return {0, 22};
+    }
     float widest = 0;
-    for (const auto &choice : e.choices) {
+    for (const auto &choice : node.element.choices) {
       widest = std::max(widest, measure(choice));
     }
     // 4 before the text, 4 between it and the 11-unit button, and the 2-unit ring after it.
-    return std::max(72.0f, std::ceil(widest) + 4 + 4 + 11 + 2);
+    return {std::max(72.0f, std::ceil(widest) + 4 + 4 + 11 + 2), 22};
   }
 
   // Office 2000's: the field's two-unit ring of face, which sinks under the pointer, with focus or

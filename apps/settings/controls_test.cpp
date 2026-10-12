@@ -1463,6 +1463,50 @@ void fixedFooter() {
         "resizing grows the settings viewport and keeps the footer in the window");
   removeTree(root);
 }
+
+// Lengths: fills share by weight, fixed and content lengths stay, and minimums and maximums hold.
+void lengths() {
+  ui::Tree tree;
+  auto a = ui::label("a", "A");
+  a.width = ui::fill();
+  auto b = ui::label("b", "B");
+  b.width = ui::fill(2);
+  auto c = ui::label("c", "C");
+  c.width = 40;
+  tree.update(ui::row("row", {a, b, c}));
+  tree.layout(106 + 2 * 8 + 2 * 4, 40);
+  check(tree.find("a")->bounds.width == 22 && tree.find("b")->bounds.width == 44 &&
+            tree.find("c")->bounds.width == 40,
+        "a row's fills share what its fixed children leave, by weight");
+
+  a.width = ui::fill().atLeast(30);
+  b.width = ui::fill().atMost(10);
+  tree.update(ui::row("row", {a, b, c}));
+  check(tree.find("a")->bounds.width == 33 && tree.find("b")->bounds.width == 10,
+        "a fill keeps to its minimum and maximum");
+
+  auto top = ui::label("top", "Top");
+  auto middle = ui::label("middle", "Middle");
+  middle.height = ui::fill(3);
+  auto bottom = ui::label("bottom", "Bottom");
+  bottom.height = ui::fill();
+  tree.update(ui::column("column", {top, middle, bottom}));
+  tree.layout(100, 18 + 2 * 4 + 80 + 2 * 8);
+  check(tree.find("top")->bounds.height == 18 && tree.find("middle")->bounds.height == 60 &&
+            tree.find("bottom")->bounds.height == 20,
+        "a column's fills share its remaining height by weight");
+
+  auto wide = ui::button("wide", "Wide", {});
+  wide.width = ui::content().atLeast(120);
+  tree.update(ui::column("column", {wide}));
+  tree.measure([](std::string_view value) { return float(value.size()) * 6; });
+  tree.layout(300, 100);
+  check(tree.find("wide")->bounds.width == 120, "a content length grows to its minimum");
+
+  ui::Element bad = ui::label("bad", "Bad");
+  bad.width = ui::fill().atLeast(20).atMost(10);
+  check(!tree.update(bad), "a length whose minimum passes its maximum is refused");
+}
 } // namespace
 // The cursor a tree asks for follows what the pointer is over: the I-beam on a text field and the
 // arrow on anything else, including nothing.
@@ -2262,6 +2306,7 @@ int tests(const char *output) {
   colorPicker();
   controls();
   fixedFooter();
+  lengths();
   cursors();
   appearance();
   auto read = [](const char *path) {

@@ -16,6 +16,7 @@ ui_library = static_library(
     'fonts.cpp',
     'host.cpp',
     'input.cpp',
+    'layout.cpp',
     'paint.cpp',
     'pictures.cpp',
     'popup.cpp',

@@ -11,7 +11,7 @@ leftover width among zero-width children, and the spacer is the only one.
 
 Clicking a menu or slider's bar button again dismisses its popup. Clicking a different
 popup button switches to that popup. This uses the shared
-[popup trigger input handling](../../library/ui/README.md#layout-and-interaction).
+[popup trigger input handling](../../library/ui/README.md#interaction).
 
 Type an installed name such as `Settings` or `Terminal`, then press Enter or click
 Launch; Launch is the bar's default button, disabled while the field is empty.
@@ -48,7 +48,7 @@ the status line, and the log says which device kept it awake; one that wakes wit
 driver could not bring back leaves "A device did not wake", and the log names it. The menu is an
 [anchored popup](../../services/windows.md#anchored-popups) anchored under the icon, and it
 closes when it loses focus, which pressing anywhere else causes. Both menus use the
-[shared menu controls](../../library/ui/README.md#layout-and-interaction): hover selects a row;
+[shared menu controls](../../library/ui/README.md#interaction): hover selects a row;
 Up/Down wrap through enabled rows, Home/End select the ends, Enter/Space activate, and Escape
 or Tab dismiss. The selected workspace has a radio mark in the gutter. Menus scroll if the
 output constrains their height.

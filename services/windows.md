@@ -1193,7 +1193,7 @@ The client remains responsible for stopping, draining and closing its channel. A
 non-modal: dismissing clicks reach the underlying window. A left-button press in the owner's
 content that takes focus from its popup carries `InputEvent.dismissedPopup`. Clients can
 consume a press on that popup's trigger; see
-[popup trigger input handling](../library/ui/README.md#layout-and-interaction).
+[popup trigger input handling](../library/ui/README.md#interaction).
 A press begun in the owner still
 sends drag motion and release to the owner; the combo host translates popup input back to the
 same owner coordinates.
@@ -1216,5 +1216,5 @@ popups/submenus and repositioning a live popup remain future work.
 
 The shell's menus and level sliders use anchored popups. [`ui::ControlPopup`](../user-include/ui/popup.h)
 hosts Settings combo lists and text-field context menus in Settings and Shell. Toolkit interaction
-and painting are documented in [declarative controls](../library/ui/README.md#layout-and-interaction)
+and painting are documented in [declarative controls](../library/ui/README.md#interaction)
 and [text editing](../library/ui/README.md#text-editing).

@@ -177,7 +177,7 @@ describes the pipeline.
   anywhere on the trackbar, not only on the thumb.
 - **Popup interaction.** Settings combo lists extend beyond their owner through anchored popups.
   Pressing the same trigger dismisses the popup through
-  [popup trigger input handling](README.md#layout-and-interaction).
+  [popup trigger input handling](README.md#interaction).
   Tracking an owner that moves and nested popups remain future work.
 - **Metrics are code.** Sizes stay constants in the toolkit and frame rather than settings, since
   the centring rule above constrains them in pairs that a schema cannot express.

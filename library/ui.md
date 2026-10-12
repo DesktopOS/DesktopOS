@@ -224,12 +224,12 @@ The [control protocol](ui/README.md#controls) exists: a control measures, paints
 its kind of element, keeps typed state on its node while its type stays the same, and can open
 an overlay the tree routes input to. Every element but the containers is a control.
 
-What remains is the containers: rows, columns, scroll regions and menus are laid out, scrolled
-and painted by `Tree` and `paint` on `Element::role`, so an application cannot define one. Their
-layout would become the control's arrangement of its children, which the
-[constraint layout](#constraint-layout) proposal reshapes anyway. Then the fields only one control
-uses can leave `Element` for that control's declaration, and `Role` keeps only its
-accessibility meaning. Semantics for an accessibility provider are not yet part of the interface.
+The containers are controls too: rows, columns, scroll regions and menus measure and place their
+children through it. What remains is that scrolling itself (the bar's presses, the wheel, keys
+and revealing focus) is still `Tree`'s, keyed on the scroll region and menu roles, so an
+application cannot define a container that scrolls. Then the fields only one control uses can
+leave `Element` for that control's declaration, and `Role` keeps only its accessibility meaning.
+Semantics for an accessibility provider are not yet part of the interface.
 
 ### Scoped identity
 
@@ -247,17 +247,13 @@ elements by path.
 
 ### Constraint layout
 
-Layout rules are local to rows and columns. A zero-width row child shares the remaining width,
-`expand` shares a column's remaining height, a `spacer` pushes later children right, `aligned`
-rows share a label column and `alignTop` keeps preferred heights. Most roles have a fixed
-height, and nothing is measured against an available width, so text cannot wrap.
+The [layout pass and lengths](ui/README.md#layout) exist: containers offer room down the tree,
+controls answer with their content size, and `Length` (content, fixed, or a weighted fill, each
+with a minimum and a maximum) replaces zero-width sharing and `expand`.
 
-The proposal adopts Flutter's single pass: a parent passes minimum and maximum constraints
-down, each child returns its size, and the parent positions it. A small sizing vocabulary like
-Ratatui's covers each axis: a fixed length, a minimum, a maximum, and a fill with a weight.
-Fill replaces zero-width sharing and `expand`, and a spacer becomes an empty fill. A grid
-container replaces `aligned` for forms of labels and controls. Height-for-width measurement
-allows wrapped labels and tooltips.
+Two parts remain proposals. A grid container would replace `aligned`, which today has a column
+or scroll region give its labelled rows one label column. And labels, then tooltips, would wrap
+using the height a control can already report for the width it is offered.
 
 ### Incremental updates
 
@@ -287,7 +283,7 @@ The next increments are proposals:
 1. **Extend declarative controls:** [Settings](../apps/settings/README.md) uses the
    schema-generated form and persistent preferences. Restructure the framework as
    [proposed](#proposed-framework-structure).
-2. **Native integration:** [native menus](ui/README.md#layout-and-interaction) use
+2. **Native integration:** [native menus](ui/README.md#interaction) use
    shared controls in [owner-anchored popups](../services/windows.md#anchored-popups);
    [text editing](ui/README.md#text-editing) uses the shared clipboard through keyboard requests
    and right-click editing menus. Add submenus,

@@ -9,7 +9,7 @@
 
 // The controls a press holds and its release activates: buttons, icons, check boxes, radio buttons
 // and menu items; and the labels and separators that only show. See
-// library/ui/README.md#layout-and-interaction.
+// library/ui/README.md#interaction.
 namespace desktop::ui {
 namespace {
 Rect inset(Rect r, float by) {
@@ -21,9 +21,7 @@ class LabelControl : public Control {
 public:
   Role role() const override { return Role::Label; }
   bool enabled(const Element &) const override { return false; }
-  float height(const Node &node) const override {
-    return node.element.height > 0 ? node.element.height : 18;
-  }
+  Size measure(const Tree &, const Node &, Constraints) const override { return {0, 18}; }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &) const override {
     const auto &e = node.element;
     p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height,
@@ -54,10 +52,10 @@ public:
 class ButtonControl : public HeldControl {
 public:
   Role role() const override { return Role::Button; }
-  // As wide as its label plus 8 either side, and at least 72.
-  float width(const Element &e,
-              const std::function<float(std::string_view)> &measure) const override {
-    return std::max(72.0f, std::ceil(measure(e.label)) + 16);
+  // As wide as its label plus 8 either side, and at least 72, once there is a text measure.
+  Size measure(const Tree &tree, const Node &node, Constraints) const override {
+    const auto &measure = tree.measurer();
+    return {measure ? std::max(72.0f, std::ceil(measure(node.element.label)) + 16) : 0, 22};
   }
   // A rule at rest, a raise under the pointer, a sink while held. The button Enter would press has
   // a darkShadow rule instead, with the raise or sink one unit inside it.
@@ -206,11 +204,10 @@ public:
 // units after it, and focus drawn around the label.
 class IndicatorControl : public HeldControl {
 public:
-  float height(const Node &) const override { return 18; }
-  // The indicator and its label, with room for the label's focus rule.
-  float width(const Element &e,
-              const std::function<float(std::string_view)> &measure) const override {
-    return std::ceil(measure(e.label)) + 22;
+  // The indicator and its label, with room for the label's focus rule, on an 18-unit row.
+  Size measure(const Tree &tree, const Node &node, Constraints) const override {
+    const auto &measure = tree.measurer();
+    return {measure ? std::ceil(measure(node.element.label)) + 22 : 0, 18};
   }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
@@ -356,7 +353,9 @@ private:
 class MenuItemControl : public Control {
 public:
   Role role() const override { return Role::MenuItem; }
-  float height(const Node &) const override { return MenuMetrics::kRow; }
+  Size measure(const Tree &, const Node &, Constraints) const override {
+    return {0, MenuMetrics::kRow};
+  }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &shown) const override {
     const auto &e = node.element;
     const auto b = node.bounds;
@@ -393,7 +392,9 @@ class SeparatorControl : public Control {
 public:
   Role role() const override { return Role::Separator; }
   bool enabled(const Element &) const override { return false; }
-  float height(const Node &) const override { return MenuMetrics::kSeparator; }
+  Size measure(const Tree &, const Node &, Constraints) const override {
+    return {0, MenuMetrics::kSeparator};
+  }
   void paint(Painter &p, const Tree &, const Node &node, const Shown &) const override {
     const auto b = node.bounds;
     Rect rule{b.x + MenuMetrics::kGutter, b.y + std::floor(b.height / 2),

@@ -3,6 +3,7 @@
 #include <cstdint>
 #include <desktop/export.h>
 #include <functional>
+#include <limits>
 #include <memory>
 #include <optional>
 #include <string>
@@ -17,6 +18,50 @@ struct Configuration;
 }
 
 namespace desktop::ui {
+inline constexpr float kUnbounded = std::numeric_limits<float>::infinity();
+
+// How long an element is along one axis, in logical units: as long as its content, a fixed length,
+// or a share of what its container has left. Content is the control's natural width (a button's
+// label and its margins) or its preferred height; with no natural width, as for a text field, or
+// with no text measure to find one, it fills. A fill's value is its weight against the other fills.
+// Whatever the kind, the length is kept between `minimum` and `maximum`. A number converts to a
+// fixed length. See library/ui/README.md#layout.
+struct Length {
+  enum class Kind : uint8_t { Content, Fixed, Fill };
+  Kind kind = Kind::Content;
+  float value = 0;
+  float minimum = 0, maximum = kUnbounded;
+
+  constexpr Length() = default;
+  constexpr Length(float fixed) : kind(Kind::Fixed), value(fixed) {}
+  constexpr Length(Kind kind, float value) : kind(kind), value(value) {}
+  constexpr Length atLeast(float length) const {
+    auto result = *this;
+    result.minimum = length;
+    return result;
+  }
+  constexpr Length atMost(float length) const {
+    auto result = *this;
+    result.maximum = length;
+    return result;
+  }
+  constexpr float clamp(float length) const { return std::max(minimum, std::min(maximum, length)); }
+  constexpr bool operator==(const Length &) const = default;
+};
+constexpr Length content() { return {}; }
+constexpr Length fixed(float length) { return {Length::Kind::Fixed, length}; }
+constexpr Length fill(float weight = 1) { return {Length::Kind::Fill, weight}; }
+
+struct Size {
+  float width = 0, height = 0;
+};
+
+// The room a container offers a child: a range for each axis.
+struct Constraints {
+  float minWidth = 0, maxWidth = kUnbounded;
+  float minHeight = 0, maxHeight = kUnbounded;
+};
+
 // How far one wheel detent scrolls, in logical units: three lines of text, as Windows scrolls.
 inline constexpr float kWheelDetent = 40;
 
@@ -176,12 +221,12 @@ struct Element {
   // A row can keep its children at their preferred heights, aligned at the top, when one
   // contains several rows (such as a column of radio options).
   bool alignTop = false;
-  // In a column, share the height left after its fixed children and gaps. Scroll content does
-  // not expand; it keeps its natural height and scrolls when necessary.
-  bool expand = false;
   float gap = 4; // Spacing between children of a row, column or scroll region.
-  float height = 0;
-  float width = 0; // Rows share remaining width among children whose width is zero.
+
+  // Its length along each axis. A fill shares what a row has left of its width, or what a column
+  // has left of its height; elsewhere it takes all it is offered. Scroll content does not fill;
+  // it keeps its preferred height and scrolls when necessary.
+  Length width, height;
 
   // The picture an Icon draws, and its fill level: 0 to 1, or negative for no reading. Ignored by
   // other roles.
@@ -614,6 +659,12 @@ public:
   void each(const std::function<void(Node &)> &visit);
   // Scrolls the regions around the focused control until it shows.
   void revealFocus();
+  // For containers: sets a child's bounds and clip and has its control place its own children.
+  void place(Node &node, Rect bounds, Rect clip);
+  // A node's length along each axis as a container deciding its children's sees it: its fixed
+  // length, or its content's at `width`, kept within its minimum and maximum. A width of zero means
+  // it has none of its own and fills.
+  Size preferred(const Node &node, float width) const;
 
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
