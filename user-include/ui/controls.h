@@ -140,13 +140,25 @@ enum class Icon : uint8_t {
 // or a mains-power plug. The caller selects which to show independently of the charge level.
 enum class Supply : uint8_t { Battery, Charging, Mains };
 
+class Control;
 class Faces;
 struct Popup;
+
+// What a node keeps between declarations for its control: an open list's highlighted row, a drag
+// in progress. Each control derives its own; see Control::created in ui/control.h.
+struct Export ControlState {
+  virtual ~ControlState();
+};
 
 using Id = std::string;
 struct Element {
   Id id;
   Role role = Role::Label;
+
+  // How it is measured, painted and operated, for the controls that have moved to the control
+  // protocol (ui/control.h). Shared and immutable; the builders make it.
+  std::shared_ptr<const Control> control;
+
   std::string label;
   std::string tooltip; // Plain text; newlines separate tooltip rows. Empty means no tooltip.
   bool enabled = true;
@@ -370,6 +382,7 @@ struct TextTarget {
 };
 struct Node {
   Element element;
+  std::unique_ptr<ControlState> state; // Its control's, kept while the control's type is.
   Rect bounds, clip;
   size_t caret = 0, anchor = 0;
   float textOffset = 0;
@@ -378,6 +391,9 @@ struct Node {
   float assigned = 0; // a width layout gave an aligned row's label; see Element::aligned
   std::vector<Node> children;
 };
+
+// What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
+enum class ScrollPart : uint8_t { None, Up, Down, Thumb, PageUp, PageDown };
 
 // A scroll region's bar, in the same coordinates as its bounds: 15 units wide at its right edge,
 // with 15 x 16 arrow areas at each end and between them the channel the thumb moves in. `up` and
@@ -397,6 +413,9 @@ struct Export ScrollBar {
 
   bool shown = false;
   Rect bar, up, down, channel, thumb;
+
+  // Which part a point on the bar is: an arrow, the thumb, or the channel on one side of it.
+  ScrollPart at(float x, float y) const;
 
   static ScrollBar of(const Node &region);
 
@@ -422,9 +441,6 @@ struct Export Trackbar {
   // The value at the thumb's left or top position, kept to the slider's range and steps.
   static float valueAt(const Element &slider, const Trackbar &bar, float position);
 };
-
-// What a press on a scroll bar is holding: an arrow, the thumb, or the channel above or below it.
-enum class ScrollPart : uint8_t { None, Up, Down, Thumb, PageUp, PageDown };
 
 // An open combo list: a one-unit rule around 18-unit rows, `count` from choice `first`.
 // Inline lists fit below the field; hosted lists use listViewport in owner-relative coordinates.
@@ -550,28 +566,44 @@ public:
   // color panels and held presses suppress tooltips without changing ordinary control hover.
   const Node *tooltipAt(float x, float y) const;
 
-  // An inline color panel. Space or a pointer press opens it; Escape, Enter and Space close
-  // it, retaining edits. Arrows move saturation/brightness by .01; Ctrl+Left/Right changes hue
-  // by one degree. Tab closes it and advances focus. Focus/input loss dismiss it.
-  const Id &colorOpened() const { return colorOpened_; }
-  ColorPanel colorPanel() const;
-
-  // A combo box's list. A press on the box opens it or closes it again, and while it is open the
-  // pointer highlights a row and a release on a row chooses it; a press elsewhere closes it. Up,
-  // Down, Page Up, Page Down, Home and End move the highlight, Enter or Space chooses it, and
-  // Escape closes the list. On a closed, focused box, Space opens the list and the arrows, Home and
-  // End choose the neighbouring, first or last choice at once. Losing window focus or input closes
-  // it.
-  const Id &opened() const { return opened_; }
-  size_t highlighted() const { return highlight_; }
-  DropDown dropDown() const;
-  // A popup host claims the list before opening its window, so parent painting omits it while
-  // waiting for a viewport. Release the claim after closing the list and draining popup work.
+  // A popup host claims combo lists before opening its window, so parent painting omits them while
+  // waiting for a viewport. Release the claim after closing the list and draining popup work. See
+  // ComboBox.
   void hostList(bool hosted) { listHosted_ = hosted; }
   bool listInPopup() const { return listHosted_; }
-  // The host supplies the list's owner-relative viewport. An empty area leaves a hosted list
+  // The host supplies an open list's owner-relative viewport. An empty area leaves a hosted list
   // without visible rows. Input uses owner-relative coordinates; popup painting translates them.
   void listViewport(Rect area);
+  Rect listArea() const { return listArea_; }
+
+  // What the tree does for its controls (ui/control.h).
+  //
+  // The node whose control has an overlay open, such as a combo box's list or a color picker's
+  // panel, or empty. One at a time: opening one closes another, and a cancel, the window losing
+  // focus, or the node going closes it.
+  const Id &overlay() const { return overlay_; }
+  void openOverlay(const Id &id);
+  bool closeOverlay();
+  // Moves keyboard focus, and changes which control the pointer is over.
+  void focusOn(const Id &id) { focus_ = id; }
+  bool hoverOn(Id id) { return exchangeHover(std::move(id)); }
+  // The width of `text` in logical units, by the tree's measure or eight units a byte without one.
+  float measureText(std::string_view text) const;
+  const std::function<float(std::string_view)> &measurer() const { return measure_; }
+  // The window, in logical units, and where the pointer last pressed or moved in it.
+  Rect area() const { return {0, 0, width_, height_}; }
+  float pointerX() const { return pointerX_; }
+  float pointerY() const { return pointerY_; }
+  // Lays out again at the last size, after a control scrolls or resizes something.
+  void relayout() { layout(width_, height_, padding_); }
+  // Adds `distance` to what the wheel gave `target` before, and returns how many whole `step`s
+  // that makes, keeping the rest for the next call on the same target.
+  long wheelSteps(const Id &target, float distance, float step);
+  // Scrolls the scroll region around the focused control a line for Up or Down, or a page for Page
+  // Up or Page Down, as a control does with the keys it has no use for. False for other keys or
+  // with no region.
+  bool scrollFocused(Key key);
+  Node *node(const Id &id) { return findMutable(id); }
 
   // The scroll region whose bar the pointer is on, or empty. While it is, the bar's arrows raise
   // and its thumb darkens, wherever on the bar the pointer is.
@@ -587,12 +619,11 @@ public:
   // call moves one more row or page if the pointer is still over the arrow, or still in the
   // channel on the side of the thumb the press was, and returns whether anything moved. Off the
   // arrow, the arrow is drawn raised; either way repeating pauses until the pointer returns, and a
-  // channel press stops once the thumb reaches the pointer.
-  bool repeating() const {
-    return scrollPart_ != ScrollPart::None && scrollPart_ != ScrollPart::Thumb;
-  }
+  // channel press stops once the thumb reaches the pointer. An open overlay's bar, such as a combo
+  // list's, repeats the same way.
+  bool repeating() const;
   bool repeat();
-  // Whether the held arrow is drawn sunken: the pointer is still over it.
+  // Whether a scroll region's held arrow is drawn sunken: the pointer is still over it.
   bool arrowSunk() const;
 
   // The cursor the control under the pointer wants, by name in the Cursors icon set: the I-beam
@@ -618,23 +649,12 @@ private:
   bool textKey(Node &node, Key key, bool shift, bool control);
   bool dragText(float x);
   bool slide(Node &slider, float value);
-  bool openColor(Node &picker);
-  bool closeColor();
-  void syncColor();
-  bool writeColor();
-  bool dragColor(float x, float y);
-  bool colorKey(Key key, bool control, bool repeat);
   void revealFocus();
   bool pressBar(float x, float y);
-  bool pressListBar(float x, float y);
   ScrollBar heldBar() const;
   bool step();
-  bool open(Node &combo);
-  bool close();
-  bool choose(Node &combo, size_t index);
-  void revealHighlight();
-  bool comboKey(Key key);
   bool menuKey(Key key, bool repeat);
+  void activateNode(Node &node);
   bool dropScroll();
   bool exchangeHover(Id id);
   Node root_;
@@ -647,18 +667,11 @@ private:
   Id pressed_;
   bool pressedByKey_ = false;
   bool menuDrag_ = false;
-  Id colorOpened_;
-  Binding<std::string> colorBinding_;
-  std::string colorValue_;
-  ColorHSV color_;
-  enum class ColorDrag { None, Spectrum, Hue };
-  ColorDrag colorDrag_ = ColorDrag::None;
-  Id opened_;
-  size_t highlight_ = 0;
+  Id overlay_;
+  Id captured_; // the control a Grip::Capture press gave the pointer to
   Rect listArea_;
   bool listHosted_ = false;
-  size_t first_ = 0; // the first choice the open list shows
-  Id wheeled_;       // the list or slider the wheel last stepped, and the distance not yet stepped
+  Id wheeled_; // the control the wheel last stepped, and the distance not yet stepped
   float wheelCarried_ = 0;
   Id scrollPointed_;
   Id scrollHeld_;
@@ -670,4 +683,29 @@ private:
   bool active_ = true;
 };
 Export bool enabled(const Element &element);
+
+// A combo box's list. A press on the box opens it or closes it again, and while it is open the
+// pointer highlights a row and a release on a row chooses it; a press elsewhere closes it. Up,
+// Down, Page Up, Page Down, Home and End move the highlight, Enter or Space chooses it, and Escape
+// closes the list. On a closed, focused box, Space opens the list and the arrows, Home and End
+// choose the neighbouring, first or last choice at once. Losing window focus or input closes it.
+// The list is the tree's overlay while it is open.
+struct Export ComboBox {
+  // The combo box whose list is open, or empty.
+  static const Id &opened(const Tree &tree);
+  static size_t highlighted(const Tree &tree);
+  static DropDown list(const Tree &tree);
+  // Which part of the open list's scroll bar a press holds, and whether the pointer is on the bar.
+  static ScrollPart barPart(const Tree &tree);
+  static bool barPointed(const Tree &tree);
+};
+
+// An inline color panel, the tree's overlay while it is open. Space or a pointer press opens it;
+// Escape, Enter and Space close it, retaining edits. Arrows move saturation/brightness by .01;
+// Ctrl+Left/Right changes hue by one degree. Tab closes it and advances focus. Focus/input loss
+// dismiss it.
+struct Export ColorPicker {
+  static const Id &opened(const Tree &tree);
+  static ColorPanel panel(const Tree &tree);
+};
 } // namespace desktop::ui

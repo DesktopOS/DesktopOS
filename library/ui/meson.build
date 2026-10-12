@@ -7,6 +7,9 @@ ui_library = static_library(
   files(
     'appearance.cpp',
     'appearance_settings.cpp',
+    'color.cpp',
+    'combo.cpp',
+    'control.cpp',
     'controls.cpp',
     'faces.cpp',
     'fonts.cpp',

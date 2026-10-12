@@ -220,19 +220,18 @@ let the color panel leave its window and leave one popup mechanism.
 
 ### Open control protocol
 
-Each control is currently a `Role` value. `Element` carries every control's fields, `Tree`
-keeps every control's interaction state (open lists, the color panel, slider and selection
-drags, scroll bar holds) in its own members, and layout, hit testing, input and painting
-switch on the role. Adding a control changes all of them, and an application cannot define
-one.
+The [control protocol](ui/README.md#controls) exists: a control measures, paints and operates
+its kind of element, keeps typed state on its node while its type stays the same, and can open
+an overlay the tree routes input to. The color picker and combo box use it. The other roles are
+still dispatched by `Tree` and `paint` on `Element::role`, with their interaction state (slider
+and selection drags, text editing) in `Tree`'s members.
 
-The proposed interface gives each control measure, arrange, paint, input and semantics
-methods, and a typed retained state that the tree keeps per node and matches by identity and
-control type, as iced's widget tag and state do. Declarations stay values. The tree keeps
-only what spans controls: focus, hover, pointer capture, Tab order, the default button and
-popup anchors. Painting still takes an `SkCanvas` and needs no pixel access. Existing controls
-move one at a time; the color picker and combo box hold the most state and would test the
-interface first.
+What remains is moving them: the slider and text field, whose drags become pointer captures;
+the buttons, check boxes, radio buttons, icons, labels and menu items; then the containers,
+whose layout becomes the control's arrangement of its children. Once no role is dispatched by
+the tree, the fields only one control uses can leave `Element` for that control's declaration,
+and `Role` keeps only its accessibility meaning. Semantics for an accessibility provider are
+not yet part of the interface.
 
 ### Scoped identity
 

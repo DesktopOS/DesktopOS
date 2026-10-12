@@ -154,7 +154,7 @@ the rest of the window for clients using inline lists. A client may instead host
 [`ControlPopup`](../../user-include/ui/popup.h), as Settings does. The host uses the compositor's
 [owner-anchored popup](../../services/windows.md#anchored-popups), requesting up to twelve
 18-unit rows beyond the parent window; longer lists scroll. `Tree::listViewport` supplies the
-owner-relative granted area, `Tree::dropDown` lays out the visible rows, and `paintDropDown`
+owner-relative granted area, `ComboBox::list` lays out the visible rows, and `paintDropDown`
 paints them at the popup's local origin. The host claims the list with `Tree::hostList` before
 starting asynchronous opening and releases it after popup work drains. Parent painting omits
 the hosted list throughout opening and closing; a hosted list without a viewport has no visible
@@ -246,6 +246,28 @@ editing uses the ordinary [text editing](#text-editing) contract, including clip
 and undo, and does not invoke the picker's action. An incomplete or invalid hex value
 shows a question mark on the swatch; opening it starts from black. The caller owns
 validation of direct edits before saving, as Settings does through its schema.
+
+## Controls
+
+A [`Control`](../../user-include/ui/control.h) is how a kind of element is measured, painted and
+operated. An element's `control` is shared and immutable: its builder sets it, and it holds or
+reads what the declaration said. What has to last between declarations, such as an open list's
+highlighted row or a drag, is the node's `state`, which the control creates. A new declaration
+keeps it while its control is of the same type, and the control's `updated` then brings it into
+line with the new declaration.
+
+The tree keeps what spans controls: focus, hover, held presses, Tab order, the default button,
+scroll regions, the wheel's carried distance, and one overlay. It sends a key to the focused
+control and a press to the control under the pointer, which takes it, holds the control until
+the release activates it, or captures the pointer for a drag. The wheel goes to the control under
+the pointer before the scroll region around it. A control can open an overlay with
+`Tree::openOverlay`, drawn over everything and taking every key, press and motion, and the wheel
+over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
+`Painter` draws boxes, rules, bevels and text in the framework's look for any control.
+
+The color picker and combo box are controls, and `ColorPicker` and `ComboBox` answer what their
+overlays show. The other roles are still dispatched by `Tree` and `paint` on `Element::role`;
+moving them is [proposed](../ui.md#open-control-protocol).
 
 ## Icons and alignment
 

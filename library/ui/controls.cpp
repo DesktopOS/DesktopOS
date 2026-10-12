@@ -1,7 +1,7 @@
 #include <algorithm>
 #include <cmath>
 #include <icons/cursors.h>
-#include <ui/controls.h>
+#include <ui/control.h>
 #include <unordered_map>
 #include <unordered_set>
 
@@ -117,105 +117,6 @@ Element radioButton(Id id, std::string name, std::string choice, Binding<std::st
   result.action = std::move(changed);
   return result;
 }
-Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> value,
-                 Action changed) {
-  Element result;
-  result.id = std::move(id);
-  result.role = Role::ComboBox;
-  result.choices = std::move(choices);
-  result.text = std::move(value);
-  result.action = std::move(changed);
-  return result;
-}
-Element colorPicker(Id id, std::string name, Binding<std::string> value, Action changed) {
-  auto picker = label(id, name);
-  picker.role = Role::ColorPicker;
-  picker.text = value;
-  picker.action = std::move(changed);
-  picker.width = 44;
-  auto hex = field(id + "-hex", std::move(name), value, true);
-  hex.maxLength = 7;
-  hex.width = 90;
-  return row(id + "-color", {std::move(picker), std::move(hex)});
-}
-std::optional<uint32_t> parseColor(std::string_view hex) {
-  if (hex.size() != 7 || hex.front() != '#') {
-    return {};
-  }
-  uint32_t rgb = 0;
-  for (char c : hex.substr(1)) {
-    int digit = c >= '0' && c <= '9'   ? c - '0'
-                : c >= 'a' && c <= 'f' ? c - 'a' + 10
-                : c >= 'A' && c <= 'F' ? c - 'A' + 10
-                                       : -1;
-    if (digit < 0) {
-      return {};
-    }
-    rgb = (rgb << 4) | static_cast<uint32_t>(digit);
-  }
-  return rgb;
-}
-std::string formatColor(uint32_t rgb) {
-  std::string hex = "#000000";
-  constexpr char digits[] = "0123456789ABCDEF";
-  for (size_t i = 1; i < hex.size(); ++i) {
-    hex[i] = digits[(rgb >> ((6 - i) * 4)) & 15];
-  }
-  return hex;
-}
-ColorHSV ColorHSV::fromRGB(uint32_t rgb) {
-  float r = ((rgb >> 16) & 255) / 255.0f;
-  float g = ((rgb >> 8) & 255) / 255.0f;
-  float b = (rgb & 255) / 255.0f;
-  float high = std::max({r, g, b}), low = std::min({r, g, b}), delta = high - low;
-  ColorHSV color{0, high > 0 ? delta / high : 0, high};
-  if (delta > 0) {
-    float sector = high == r   ? (g - b) / delta
-                   : high == g ? (b - r) / delta + 2
-                               : (r - g) / delta + 4;
-    color.hue = sector / 6;
-    if (color.hue < 0) {
-      color.hue += 1;
-    }
-  }
-  return color;
-}
-uint32_t ColorHSV::rgb() const {
-  float h = std::clamp(hue, 0.0f, 1.0f) * 6;
-  float s = std::clamp(saturation, 0.0f, 1.0f), v = std::clamp(brightness, 0.0f, 1.0f);
-  float chroma = v * s, x = chroma * (1 - std::abs(std::fmod(h, 2.0f) - 1)), m = v - chroma;
-  float r = 0, g = 0, b = 0;
-  switch (static_cast<int>(h) % 6) {
-  case 0:
-    r = chroma;
-    g = x;
-    break;
-  case 1:
-    r = x;
-    g = chroma;
-    break;
-  case 2:
-    g = chroma;
-    b = x;
-    break;
-  case 3:
-    g = x;
-    b = chroma;
-    break;
-  case 4:
-    r = x;
-    b = chroma;
-    break;
-  case 5:
-    r = chroma;
-    b = x;
-    break;
-  }
-  auto byte = [m](float channel) {
-    return static_cast<uint32_t>(std::lround((channel + m) * 255));
-  };
-  return (byte(r) << 16) | (byte(g) << 8) | byte(b);
-}
 Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
   auto result = label(std::move(id), std::move(name));
   result.role = Role::Icon;
@@ -268,6 +169,9 @@ bool Rect::contains(float px, float py) const {
   return px >= x && py >= y && px < x + width && py < y + height;
 }
 bool enabled(const Element &e) {
+  if (e.control) {
+    return e.control->enabled(e);
+  }
   if (!e.enabled) {
     return false;
   }
@@ -313,6 +217,9 @@ template <typename F> void visit(Node &node, F &&fn) {
 // Preferred heights from the style: controls 22, labels/check/radio rows 18, and a captioned
 // field's label, gap and field. Labels may reserve extra height for section spacing.
 float heightOf(const Node &node) {
+  if (node.element.control) {
+    return node.element.control->height(node);
+  }
   switch (node.element.role) {
   case Role::Separator:
     return MenuMetrics::kSeparator;
@@ -355,28 +262,21 @@ float heightOf(const Node &node) {
   return 0;
 }
 // A control's own width when it declares none: a check/radio indicator and label, a button's
-// label with 8 either side, or a combo box's widest choice with room for its text inset, its
-// drop button and its ring.
-// Buttons and combo boxes have a minimum of 72.
+// label with 8 either side, at least 72, or what a control (ui/control.h) says.
 // Zero for other controls, and when there is nothing to measure with, which leaves them taking the
 // width they are given.
 float natural(const Element &element, const Measure &measure) {
   if (element.width != 0 || !measure) {
     return 0;
   }
+  if (element.control) {
+    return element.control->width(element, measure);
+  }
   if (element.role == Role::Checkbox || element.role == Role::RadioButton) {
     return std::ceil(measure(element.label)) + 22; // Leave room for the label focus rule.
   }
   if (element.role == Role::Button) {
     return std::max(72.0f, std::ceil(measure(element.label)) + 16);
-  }
-  if (element.role == Role::ComboBox) {
-    float widest = 0;
-    for (const auto &choice : element.choices) {
-      widest = std::max(widest, measure(choice));
-    }
-    // 4 before the text, 4 between it and the 11-unit button, and the 2-unit ring after it.
-    return std::max(72.0f, std::ceil(widest) + 4 + 4 + 11 + 2);
   }
   return 0;
 }
@@ -510,6 +410,7 @@ Node *radioStop(const std::vector<Node *> &members) {
 // before it runs, since it may replace the tree and the node with it.
 void activate(Node &node) {
   auto action = node.element.action;
+  // Controls activate through Tree::activateNode.
   if (node.element.role == Role::Checkbox) {
     if (node.element.checkState.valid()) {
       node.element.checkState.set(checkboxState(node.element) == CheckState::On ? CheckState::Off
@@ -536,6 +437,21 @@ float kept(const Element &slider, float value) {
   auto steps = std::round((value - slider.minimum) / slider.step);
   return std::clamp(slider.minimum + steps * slider.step, slider.minimum, slider.maximum);
 }
+// Which part of a scroll bar a point on it is.
+} // namespace
+ScrollPart ScrollBar::at(float x, float y) const {
+  if (up.contains(x, y)) {
+    return ScrollPart::Up;
+  }
+  if (down.contains(x, y)) {
+    return ScrollPart::Down;
+  }
+  if (thumb.contains(x, y)) {
+    return ScrollPart::Thumb;
+  }
+  return y < thumb.y ? ScrollPart::PageUp : ScrollPart::PageDown;
+}
+namespace {
 // The innermost scroll region whose bar holds a point.
 Node *barAt(Node &node, float x, float y) {
   if (!node.clip.contains(x, y)) {
@@ -614,6 +530,8 @@ bool Tree::update(Element root) {
   }
   std::unordered_map<Id, Node *> kept;
   visit(root_, [&](Node &n) { kept.emplace(n.element.id, &n); });
+  // The declarations controls replaced, by ID, for their updated() once the new tree is in place.
+  std::vector<std::pair<Id, Element>> replaced;
   auto build = [&](auto &&self, Element e) -> Node {
     Node node;
     auto children = std::move(e.children);
@@ -622,6 +540,17 @@ bool Tree::update(Element root) {
     e.popups.clear();
     node.element = std::move(e);
     auto previous = kept.find(node.element.id);
+    // A control's state stays with its node while the control is the same type.
+    if (const auto *control = node.element.control.get()) {
+      const auto *old = previous == kept.end() ? nullptr : previous->second;
+      const auto *before = old ? old->element.control.get() : nullptr;
+      if (before && old->state && typeid(*before) == typeid(*control)) {
+        node.state = std::move(previous->second->state);
+        replaced.emplace_back(node.element.id, old->element);
+      } else {
+        node.state = control->created(node);
+      }
+    }
     if (previous != kept.end() && previous->second->element.role == node.element.role) {
       auto &old = *previous->second;
       node.caret = old.caret;
@@ -675,26 +604,27 @@ bool Tree::update(Element root) {
   if (!findMutable(scrollHeld_)) {
     dropScroll();
   }
-  if (auto combo = findMutable(opened_); !combo || !enabled(combo->element)) {
-    close();
-  } else {
-    highlight_ = std::min(highlight_, combo->element.choices.size() - 1);
-  }
   if (!findMutable(scrollPointed_)) {
     scrollPointed_.clear();
+  }
+  if (!captured_.empty()) {
+    if (auto held = findMutable(captured_);
+        !held || !held->element.control || !held->state || !enabled(held->element)) {
+      captured_.clear();
+    }
+  }
+  // An overlay goes with its node, or with the state the control kept for it.
+  if (auto open = findMutable(overlay_); !open || !open->state) {
+    overlay_.clear();
+  }
+  for (auto &[id, previous] : replaced) {
+    if (auto *node = findMutable(id)) {
+      node->element.control->updated(*this, *node, previous);
+    }
   }
   if (auto dragging = findMutable(textDrag_);
       !dragging || !enabled(dragging->element) || dragging->element.role != Role::TextField) {
     textDrag_.clear();
-  }
-  if (!colorOpened_.empty()) {
-    auto picker = find(colorOpened_);
-    if (!picker || picker->element.role != Role::ColorPicker || !enabled(picker->element) ||
-        !picker->element.text.same(colorBinding_)) {
-      closeColor();
-    } else {
-      syncColor();
-    }
   }
   layout(width_, height_, padding_);
   return true;
@@ -738,7 +668,7 @@ void Tree::revealFocus() {
 void Tree::focusWindow(bool focused) {
   active_ = focused;
   if (!focused) {
-    closeColor();
+    closeOverlay();
     textDrag_.clear();
     if (auto node = findMutable(focus_)) {
       node->editing.group = TextEdit::None;
@@ -754,7 +684,7 @@ bool Tree::menuKey(Key key, bool repeat) {
   }
   if (key == Key::Enter || key == Key::Space) {
     if (auto node = findMutable(focus_); node && enabled(node->element) && !repeat) {
-      activate(*node);
+      activateNode(*node);
       return true;
     }
     return false;
@@ -788,11 +718,15 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     return false;
   }
   textDrag_.clear();
-  if (!colorOpened_.empty()) {
-    if (key != Key::Tab) {
-      return colorKey(key, control, repeat);
+  // An open overlay takes the keys first. Tab it does not use closes it and moves on.
+  if (auto *open = findMutable(overlay_); open && open->element.control) {
+    if (open->element.control->overlayKey(*this, *open, {key, shift, control, repeat})) {
+      return true;
     }
-    closeColor();
+    if (key != Key::Tab) {
+      return false;
+    }
+    closeOverlay();
   }
   if (control) {
     auto node = findMutable(focus_);
@@ -804,16 +738,6 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   }
   if (root_.element.role == Role::Menu) {
     return menuKey(key, repeat);
-  }
-  // An open list takes the keys that move and choose in it; Tab closes it and moves on.
-  if (!opened_.empty()) {
-    if (repeat && (key == Key::Enter || key == Key::Space)) {
-      return false;
-    }
-    bool handled = comboKey(key);
-    if (handled || key != Key::Tab) {
-      return handled;
-    }
   }
   // Any other key abandons a Space hold, so its release does not act on a control the user has
   // moved on from.
@@ -859,12 +783,15 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     if (!target || repeat) {
       return false;
     }
-    activate(*target);
+    activateNode(*target);
     return true;
   }
   auto node = findMutable(focus_);
   if (!node || !enabled(node->element)) {
     return false;
+  }
+  if (const auto *focused = node->element.control.get()) {
+    return focused->key(*this, *node, {key, shift, control, repeat});
   }
   auto role = node->element.role;
   if (role == Role::RadioButton &&
@@ -877,11 +804,8 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     focus_ = members[index]->element.id;
     revealFocus();
     // Activation runs last: its callback can replace the tree.
-    activate(*findMutable(focus_));
+    activateNode(*findMutable(focus_));
     return true;
-  }
-  if (role == Role::ColorPicker && key == Key::Space) {
-    return !repeat && openColor(*node);
   }
   if (role == Role::Slider) {
     auto &e = node->element;
@@ -905,26 +829,6 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
       return false;
     }
   }
-  if (role == Role::ComboBox) {
-    auto &choices = node->element.choices;
-    auto found = std::find(choices.begin(), choices.end(), node->element.text.get());
-    size_t at = static_cast<size_t>(found - choices.begin());
-    bool chosen = found != choices.end();
-    switch (key) {
-    case Key::Space:
-      return !repeat && open(*node);
-    case Key::Up:
-      return chosen && at > 0 && choose(*node, at - 1);
-    case Key::Down:
-      return (!chosen || at + 1 < choices.size()) && choose(*node, chosen ? at + 1 : 0);
-    case Key::Home:
-      return choose(*node, 0);
-    case Key::End:
-      return choose(*node, choices.size() - 1);
-    default:
-      break;
-    }
-  }
   if (key == Key::Space && role != Role::TextField) {
     if (repeat) {
       return false;
@@ -933,23 +837,66 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     pressedByKey_ = true;
     return true;
   }
-  if (key == Key::Up || key == Key::Down || key == Key::PageUp || key == Key::PageDown) {
-    std::vector<Node *> parents;
-    path(root_, focus_, parents);
-    for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
-      if ((*it)->element.role != Role::Scroll) {
-        continue;
-      }
-      float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : kLine;
-      (*it)->offset += key == Key::Up || key == Key::PageUp ? -distance : distance;
-      layout(width_, height_, padding_);
-      return true;
-    }
+  if (scrollFocused(key)) {
+    return true;
   }
   if (role != Role::TextField) {
     return false;
   }
   return textKey(*node, key, shift, false);
+}
+bool Tree::scrollFocused(Key key) {
+  if (key != Key::Up && key != Key::Down && key != Key::PageUp && key != Key::PageDown) {
+    return false;
+  }
+  std::vector<Node *> parents;
+  path(root_, focus_, parents);
+  for (auto it = parents.rbegin(); it != parents.rend(); ++it) {
+    if ((*it)->element.role != Role::Scroll) {
+      continue;
+    }
+    float distance = key == Key::PageUp || key == Key::PageDown ? (*it)->bounds.height : kLine;
+    (*it)->offset += key == Key::Up || key == Key::PageUp ? -distance : distance;
+    layout(width_, height_, padding_);
+    return true;
+  }
+  return false;
+}
+void Tree::activateNode(Node &node) {
+  if (const auto *control = node.element.control.get()) {
+    control->activate(*this, node);
+  } else {
+    activate(node);
+  }
+}
+void Tree::openOverlay(const Id &id) {
+  if (overlay_ != id) {
+    closeOverlay();
+    overlay_ = id;
+  }
+}
+bool Tree::closeOverlay() {
+  if (overlay_.empty()) {
+    return false;
+  }
+  auto id = std::exchange(overlay_, {});
+  if (auto *node = findMutable(id); node && node->element.control && node->state) {
+    node->element.control->closed(*this, *node);
+  }
+  return true;
+}
+float Tree::measureText(std::string_view text) const {
+  return measure_ ? measure_(text) : static_cast<float>(text.size()) * 8;
+}
+long Tree::wheelSteps(const Id &target, float distance, float step) {
+  if (wheeled_ != target) {
+    wheeled_ = target;
+    wheelCarried_ = 0;
+  }
+  wheelCarried_ += distance;
+  auto whole = static_cast<long>(wheelCarried_ / step);
+  wheelCarried_ -= static_cast<float>(whole) * step;
+  return whole;
 }
 
 Id Tree::entered() const {
@@ -984,7 +931,7 @@ bool Tree::keyUp(Key key) {
   pressedByKey_ = false;
   auto node = findMutable(held);
   if (node && enabled(node->element) && focus_ == held) {
-    activate(*node);
+    activateNode(*node);
   }
   return true;
 }
@@ -1233,7 +1180,7 @@ bool Tree::replace(const TextTarget &target, std::string value) {
               std::move(value), TextEdit::None);
 }
 std::optional<TextTarget> Tree::contextText(float x, float y) {
-  if (!active_ || !opened_.empty() || !colorOpened_.empty()) {
+  if (!active_ || !overlay_.empty()) {
     return {};
   }
   auto node = hit(root_, x, y, false);
@@ -1352,21 +1299,6 @@ bool Tree::slide(Node &slider, float value) {
   action.invoke();
   return true;
 }
-namespace {
-// Which part of `bar` a point on it is: an arrow, the thumb, or the channel on one side of it.
-ScrollPart partAt(const ScrollBar &bar, float x, float y) {
-  if (bar.up.contains(x, y)) {
-    return ScrollPart::Up;
-  }
-  if (bar.down.contains(x, y)) {
-    return ScrollPart::Down;
-  }
-  if (bar.thumb.contains(x, y)) {
-    return ScrollPart::Thumb;
-  }
-  return y < bar.thumb.y ? ScrollPart::PageUp : ScrollPart::PageDown;
-}
-} // namespace
 // A press on a scroll bar: an arrow moves a row and the channel either side of the thumb a page,
 // each held so repeat() can move more, and the thumb is held for dragging.
 bool Tree::pressBar(float x, float y) {
@@ -1376,7 +1308,7 @@ bool Tree::pressBar(float x, float y) {
   }
   auto bar = ScrollBar::of(*node);
   scrollHeld_ = node->element.id;
-  scrollPart_ = partAt(bar, x, y);
+  scrollPart_ = bar.at(x, y);
   if (scrollPart_ == ScrollPart::Thumb) {
     grab_ = y - bar.thumb.y;
   } else {
@@ -1384,26 +1316,16 @@ bool Tree::pressBar(float x, float y) {
   }
   return true;
 }
-// The bar a press is holding: an open list's, or a scroll region's.
+// The scroll region bar a press is holding.
 ScrollBar Tree::heldBar() const {
-  if (!opened_.empty() && scrollHeld_ == opened_) {
-    return dropDown().bar;
-  }
   const auto *node = find(scrollHeld_);
   return node ? ScrollBar::of(*node) : ScrollBar{};
 }
-// Moves what the held arrow or channel scrolls by one step: a row or a page of an open list, or
-// kLine units or a page of a region. Returns whether it moved, which it does not at either end.
+// Moves the region the held arrow or channel scrolls by kLine units or a page. Returns whether it
+// moved, which it does not at either end.
 bool Tree::step() {
   bool up = scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::PageUp;
   bool page = scrollPart_ == ScrollPart::PageUp || scrollPart_ == ScrollPart::PageDown;
-  if (!opened_.empty() && scrollHeld_ == opened_) {
-    auto shown = dropDown();
-    const size_t limit = find(opened_)->element.choices.size() - shown.count;
-    const size_t by = !page ? 1 : shown.count > 1 ? shown.count - 1 : 1;
-    first_ = up ? shown.first - std::min(shown.first, by) : std::min(limit, shown.first + by);
-    return first_ != shown.first;
-  }
   auto node = findMutable(scrollHeld_);
   if (!node) {
     return false;
@@ -1421,18 +1343,29 @@ bool Tree::arrowSunk() const {
   auto bar = heldBar();
   return (scrollPart_ == ScrollPart::Up ? bar.up : bar.down).contains(pointerX_, pointerY_);
 }
+bool Tree::repeating() const {
+  if (const auto *open = overlay_.empty() ? nullptr : find(overlay_);
+      open && open->element.control && open->element.control->overlayRepeating(*this, *open)) {
+    return true;
+  }
+  return scrollPart_ != ScrollPart::None && scrollPart_ != ScrollPart::Thumb;
+}
 // A held arrow repeats while the pointer is on it; a held channel while the pointer is in the
 // channel on the same side of the thumb, so the thumb stops when it reaches the pointer.
 bool Tree::repeat() {
+  if (auto *open = findMutable(overlay_);
+      open && open->element.control && open->element.control->overlayRepeating(*this, *open)) {
+    return open->element.control->overlayRepeat(*this, *open);
+  }
   if (scrollPart_ == ScrollPart::Up || scrollPart_ == ScrollPart::Down) {
     return arrowSunk() && step();
   }
-  if (!repeating()) {
+  if (scrollPart_ == ScrollPart::None || scrollPart_ == ScrollPart::Thumb) {
     return false;
   }
   auto bar = heldBar();
   return bar.channel.contains(pointerX_, pointerY_) &&
-         partAt(bar, pointerX_, pointerY_) == scrollPart_ && step();
+         bar.at(pointerX_, pointerY_) == scrollPart_ && step();
 }
 bool Tree::dropScroll() {
   if (scrollHeld_.empty()) {
@@ -1442,299 +1375,12 @@ bool Tree::dropScroll() {
   scrollPart_ = ScrollPart::None;
   return true;
 }
-DropDown Tree::dropDown() const {
-  DropDown result;
-  const auto *combo = find(opened_);
-  if (!combo || combo->element.choices.empty() ||
-      (listInPopup() && (listArea_.width <= 0 || listArea_.height <= 0))) {
-    return result;
-  }
-  const auto &b = combo->bounds;
-  const size_t total = combo->element.choices.size();
-  const float top = listInPopup() ? listArea_.y : b.y + b.height;
-  const float room = listInPopup() ? listArea_.height - 2 : height_ - top - 2;
-  const size_t fits = room >= DropDown::kRow ? static_cast<size_t>(room / DropDown::kRow) : 1;
-  result.count = std::min(total, fits);
-  result.first = std::min(first_, total - result.count);
-  result.list = {listInPopup() ? listArea_.x : b.x, top, listInPopup() ? listArea_.width : b.width,
-                 listInPopup() ? listArea_.height
-                               : static_cast<float>(result.count) * DropDown::kRow + 2};
-  result.bar = ScrollBar::in(
-      {result.list.x + 1, result.list.y + 1, result.list.width - 2, result.list.height - 2},
-      static_cast<float>(total) * DropDown::kRow,
-      static_cast<float>(result.first) * DropDown::kRow);
-  result.shown = true;
-  return result;
-}
-void Tree::listViewport(Rect area) {
-  listArea_ = area;
-  revealHighlight();
-}
-bool Tree::open(Node &combo) {
-  auto &choices = combo.element.choices;
-  if (choices.empty()) {
-    return false;
-  }
-  focus_ = combo.element.id;
-  opened_ = combo.element.id;
-  if (hovered_ != opened_) {
-    hovered_.clear();
-  }
-  auto found = std::find(choices.begin(), choices.end(), combo.element.text.get());
-  highlight_ = found == choices.end() ? 0 : static_cast<size_t>(found - choices.begin());
-  first_ = highlight_;
-  revealHighlight();
-  return true;
-}
-bool Tree::close() {
-  if (opened_.empty()) {
-    return false;
-  }
-  if (scrollHeld_ == opened_) {
-    dropScroll();
-  }
-  if (scrollPointed_ == opened_) {
-    scrollPointed_.clear();
-  }
-  opened_.clear();
-  return true;
-}
-// A press on an open list's scroll bar, which scrolls the rows as a region's bar scrolls content:
-// an arrow moves a row and the channel a page, each held to repeat, and the thumb is held for
-// dragging. The highlight stays.
-bool Tree::pressListBar(float x, float y) {
-  auto shown = dropDown();
-  const auto &bar = shown.bar;
-  if (!bar.shown || !bar.bar.contains(x, y)) {
-    return false;
-  }
-  scrollHeld_ = opened_;
-  scrollPart_ = partAt(bar, x, y);
-  if (scrollPart_ == ScrollPart::Thumb) {
-    grab_ = y - bar.thumb.y;
-    first_ = shown.first;
-  } else {
-    step();
-  }
-  return true;
-}
-// Scrolls the open list the least that shows the highlighted row.
-void Tree::revealHighlight() {
-  auto shown = dropDown();
-  if (!shown.shown) {
-    return;
-  }
-  if (highlight_ < shown.first) {
-    first_ = highlight_;
-  } else if (highlight_ >= shown.first + shown.count) {
-    first_ = highlight_ + 1 - shown.count;
-  } else {
-    first_ = shown.first;
-  }
-}
-// Sets a combo box to a choice and closes its list. The action runs only if the value changed, and
-// runs last, since it may replace the tree.
-bool Tree::choose(Node &combo, size_t index) {
-  auto &e = combo.element;
-  if (index >= e.choices.size()) {
-    return false;
-  }
-  bool changed = e.text.get() != e.choices[index];
-  auto action = e.action;
-  e.text.set(e.choices[index]);
-  if (opened_ == e.id) {
-    close();
-  }
-  if (changed) {
-    action.invoke();
-  }
-  return true;
-}
-bool Tree::comboKey(Key key) {
-  auto combo = findMutable(opened_);
-  if (!combo) {
-    close();
-    return false;
-  }
-  const size_t count = combo->element.choices.size();
-  const auto shown = dropDown();
-  const size_t page = shown.count > 1 ? shown.count - 1 : 1;
-  switch (key) {
-  case Key::Up:
-    highlight_ -= highlight_ > 0 ? 1 : 0;
-    break;
-  case Key::Down:
-    highlight_ += highlight_ + 1 < count ? 1 : 0;
-    break;
-  case Key::PageUp:
-    highlight_ -= std::min(highlight_, page);
-    break;
-  case Key::PageDown:
-    highlight_ = std::min(count - 1, highlight_ + page);
-    break;
-  case Key::Home:
-    highlight_ = 0;
-    break;
-  case Key::End:
-    highlight_ = count - 1;
-    break;
-  case Key::Enter:
-  case Key::Space:
-    return choose(*combo, highlight_);
-  case Key::Escape:
-    return close();
-  case Key::Tab:
-    close();
-    return false;
-  default:
-    return false;
-  }
-  revealHighlight();
-  return true;
-}
-bool Tree::openColor(Node &picker) {
-  close();
-  colorOpened_ = picker.element.id;
-  colorBinding_ = picker.element.text;
-  colorValue_.clear();
-  color_ = {};
-  colorDrag_ = ColorDrag::None;
-  syncColor();
-  hovered_ = colorOpened_;
-  return true;
-}
-bool Tree::closeColor() {
-  if (colorOpened_.empty()) {
-    return false;
-  }
-  colorOpened_.clear();
-  colorBinding_ = {};
-  colorDrag_ = ColorDrag::None;
-  hovered_.clear();
-  return true;
-}
-void Tree::syncColor() {
-  auto value = colorBinding_.get();
-  if (value != colorValue_) {
-    colorValue_ = value;
-    color_ = ColorHSV::fromRGB(parseColor(value).value_or(0));
-  }
-}
-ColorPanel Tree::colorPanel() const {
-  ColorPanel result;
-  auto picker = find(colorOpened_);
-  if (!picker || !enabled(picker->element)) {
-    return result;
-  }
-  float width = std::min(220.0f, width_), height = std::min(206.0f, height_);
-  float x = std::clamp(picker->bounds.x, 0.0f, width_ - width);
-  float below = picker->bounds.y + picker->bounds.height;
-  float y = below + height <= height_ ? below : picker->bounds.y - height;
-  y = std::clamp(y, 0.0f, height_ - height);
-  result.shown = true;
-  result.panel = {x, y, width, height};
-  float inside = std::max(0.0f, width - 16), spectrumHeight = std::max(0.0f, height - 78);
-  result.spectrum = {x + 8, y + 8, inside, spectrumHeight};
-  result.hue = {x + 8, y + 16 + spectrumHeight, inside,
-                std::clamp(height - spectrumHeight - 24, 0.0f, 16.0f)};
-  result.color = color_;
-  return result;
-}
-bool Tree::writeColor() {
-  auto picker = findMutable(colorOpened_);
-  if (!picker || !enabled(picker->element)) {
-    return closeColor();
-  }
-  auto value = formatColor(color_.rgb());
-  if (value == colorBinding_.get()) {
-    return false;
-  }
-  colorValue_ = value;
-  colorBinding_.set(std::move(value));
-  auto action = picker->element.action;
-  action.invoke();
-  return true;
-}
-bool Tree::dragColor(float x, float y) {
-  if (colorDrag_ == ColorDrag::None) {
-    return false;
-  }
-  auto panel = colorPanel();
-  auto area = colorDrag_ == ColorDrag::Hue ? panel.hue : panel.spectrum;
-  if (!panel.shown || area.width <= 0 || area.height <= 0) {
-    return false;
-  }
-  auto before = color_;
-  float along = std::clamp((x - area.x) / area.width, 0.0f, 1.0f);
-  if (colorDrag_ == ColorDrag::Hue) {
-    color_.hue = along;
-  } else {
-    color_.saturation = along;
-    color_.brightness = 1 - std::clamp((y - area.y) / area.height, 0.0f, 1.0f);
-  }
-  bool changed = before.hue != color_.hue || before.saturation != color_.saturation ||
-                 before.brightness != color_.brightness;
-  return writeColor() || changed;
-}
-bool Tree::colorKey(Key key, bool control, bool repeat) {
-  if (key == Key::Escape || key == Key::Enter || key == Key::Space) {
-    return !repeat && closeColor();
-  }
-  auto before = color_;
-  if (control && (key == Key::Left || key == Key::Right)) {
-    color_.hue = std::fmod(color_.hue + (key == Key::Left ? -1.0f : 1.0f) / 360 + 1, 1.0f);
-  } else if (!control) {
-    switch (key) {
-    case Key::Left:
-      color_.saturation = std::max(0.0f, color_.saturation - 0.01f);
-      break;
-    case Key::Right:
-      color_.saturation = std::min(1.0f, color_.saturation + 0.01f);
-      break;
-    case Key::Down:
-      color_.brightness = std::max(0.0f, color_.brightness - 0.01f);
-      break;
-    case Key::Up:
-      color_.brightness = std::min(1.0f, color_.brightness + 0.01f);
-      break;
-    default:
-      return false;
-    }
-  } else {
-    return false;
-  }
-  bool changed = before.hue != color_.hue || before.saturation != color_.saturation ||
-                 before.brightness != color_.brightness;
-  return writeColor() || changed;
-}
 bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   pointerX_ = x;
   pointerY_ = y;
-  if (!colorOpened_.empty()) {
-    auto panel = colorPanel();
-    if (panel.spectrum.contains(x, y)) {
-      colorDrag_ = ColorDrag::Spectrum;
-      dragColor(x, y);
-    } else if (panel.hue.contains(x, y)) {
-      colorDrag_ = ColorDrag::Hue;
-      dragColor(x, y);
-    } else if (!panel.panel.contains(x, y)) {
-      closeColor();
-    }
-    return true;
-  }
-  // With a list open, a press on the list is chosen by its release, a press on the box closes the
-  // list again, and a press anywhere else only closes it.
-  if (!opened_.empty()) {
-    if (pressListBar(x, y)) {
-      return true;
-    }
-    auto shown = dropDown();
-    if (shown.shown && shown.list.contains(x, y)) {
-      return true;
-    }
-    close();
-    return true;
+  // An open overlay takes every press, and closes itself when one lands outside it.
+  if (auto *open = findMutable(overlay_); open && open->element.control) {
+    return open->element.control->overlayPress(*this, *open, x, y);
   }
   cancel();
   if (pressBar(x, y)) {
@@ -1755,11 +1401,22 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
     previous->editing.group = TextEdit::None;
   }
   focus_ = node->element.id;
-  if (node->element.role == Role::ColorPicker) {
-    return openColor(*node);
-  }
-  if (node->element.role == Role::ComboBox) {
-    return open(*node);
+  if (const auto *control = node->element.control.get()) {
+    auto id = node->element.id;
+    switch (control->press(*this, *node, {x, y, extend, clicks})) {
+    case Grip::Taken:
+      break;
+    case Grip::Hold:
+      pressed_ = id;
+      pressedByKey_ = false;
+      hovered_ = pressed_;
+      break;
+    case Grip::Capture:
+      captured_ = id;
+      hovered_ = captured_;
+      break;
+    }
+    return true;
   }
   if (node->element.role == Role::Slider) {
     // Held by the point it was taken by, or by its middle after jumping to a press beside it.
@@ -1806,11 +1463,16 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
   return true;
 }
 bool Tree::release(float x, float y) {
-  if (!colorOpened_.empty()) {
-    bool dragged = colorDrag_ != ColorDrag::None;
-    bool changed = dragColor(x, y);
-    colorDrag_ = ColorDrag::None;
-    return dragged || changed;
+  if (auto *open = findMutable(overlay_); open && open->element.control) {
+    return open->element.control->overlayRelease(*this, *open, x, y);
+  }
+  if (!captured_.empty()) {
+    auto held = std::exchange(captured_, {});
+    if (auto *node = findMutable(held); node && node->element.control) {
+      node->element.control->release(*this, *node, x, y);
+    }
+    hover(x, y);
+    return true;
   }
   if (!textDrag_.empty()) {
     dragText(x);
@@ -1823,21 +1485,10 @@ bool Tree::release(float x, float y) {
   }
   if (std::exchange(menuDrag_, false)) {
     if (auto node = hit(root_, x, y, false)) {
-      activate(*node);
+      activateNode(*node);
     }
     hover(x, y);
     return true;
-  }
-  // A release on a row of an open list chooses it, including one ending a drag from the box, as in
-  // Windows. A release anywhere else leaves the list open.
-  if (!opened_.empty()) {
-    auto shown = dropDown();
-    for (size_t row = 0; row < shown.count; ++row) {
-      if (shown.row(row).contains(x, y)) {
-        return choose(*findMutable(opened_), shown.first + row);
-      }
-    }
-    return false;
   }
   if (pressed_.empty() || pressedByKey_) {
     return false;
@@ -1848,7 +1499,7 @@ bool Tree::release(float x, float y) {
   auto holding = findMutable(held);
   auto node = hit(root_, x, y, false);
   if (node && node->element.id == held && holding->element.role != Role::Slider) {
-    activate(*node);
+    activateNode(*node);
   }
   // Hover follows the pointer again, over whatever the action left in the tree.
   hover(x, y);
@@ -1857,10 +1508,10 @@ bool Tree::release(float x, float y) {
 bool Tree::cancel() {
   bool dropped = !textDrag_.empty();
   textDrag_.clear();
+  dropped = !std::exchange(captured_, {}).empty() || dropped;
   dropped = std::exchange(menuDrag_, false) || dropped;
   dropped = dropScroll() || dropped;
-  dropped = close() || dropped;
-  dropped = closeColor() || dropped;
+  dropped = closeOverlay() || dropped;
   if (pressed_.empty()) {
     return dropped;
   }
@@ -1869,13 +1520,18 @@ bool Tree::cancel() {
   return true;
 }
 bool Tree::hover(float x, float y) {
-  if (!colorOpened_.empty()) {
+  // An open overlay follows the pointer itself; no scroll region's bar is pointed at under it.
+  if (auto *open = findMutable(overlay_); open && open->element.control) {
     pointerX_ = x;
     pointerY_ = y;
-    bool changed = dragColor(x, y);
-    auto picker = find(colorOpened_);
-    Id hovered = picker && picker->clip.contains(x, y) ? colorOpened_ : Id{};
-    return exchangeHover(std::move(hovered)) || changed;
+    bool barChanged = !std::exchange(scrollPointed_, {}).empty();
+    return open->element.control->overlayHover(*this, *open, x, y) || barChanged;
+  }
+  if (!captured_.empty()) {
+    pointerX_ = x;
+    pointerY_ = y;
+    auto *node = findMutable(captured_);
+    return node && node->element.control && node->element.control->drag(*this, *node, x, y);
   }
   if (!textDrag_.empty()) {
     pointerX_ = x;
@@ -1897,18 +1553,7 @@ bool Tree::hover(float x, float y) {
       slid = slide(*node, Trackbar::valueAt(node->element, Trackbar::of(*node), position - grab_));
     }
   }
-  // A dragged thumb follows the pointer, keeping the point it was taken by under it. An open list's
-  // thumb moves its rows, a whole row at a time.
-  if (scrollPart_ == ScrollPart::Thumb && !opened_.empty() && scrollHeld_ == opened_) {
-    auto shown = dropDown();
-    float travel = shown.bar.channel.height - shown.bar.thumb.height;
-    if (travel > 0) {
-      float along = std::clamp(y - grab_ - shown.bar.channel.y, 0.0f, travel);
-      auto hidden = static_cast<float>(find(opened_)->element.choices.size() - shown.count);
-      first_ = static_cast<size_t>(std::lround(along / travel * hidden));
-    }
-    return true;
-  }
+  // A dragged region thumb follows the pointer, keeping the point it was taken by under it.
   if (scrollPart_ == ScrollPart::Thumb) {
     if (auto node = findMutable(scrollHeld_)) {
       auto bar = ScrollBar::of(*node);
@@ -1922,25 +1567,8 @@ bool Tree::hover(float x, float y) {
     return true;
   }
 
-  // The row under the pointer is the highlighted one while a list is open.
-  bool listChanged = false;
-  if (!opened_.empty()) {
-    auto shown = dropDown();
-    for (size_t row = 0; row < shown.count; ++row) {
-      if (shown.row(row).contains(x, y) && highlight_ != shown.first + row) {
-        highlight_ = shown.first + row;
-        first_ = shown.first;
-        listChanged = true;
-      }
-    }
-  }
-
   auto region = barAt(root_, x, y);
   auto pointed = region ? region->element.id : Id{};
-  if (!opened_.empty()) {
-    auto shown = dropDown();
-    pointed = shown.bar.shown && shown.bar.bar.contains(x, y) ? opened_ : Id{};
-  }
   bool barChanged = false;
   if (pointed != scrollPointed_) {
     scrollPointed_ = std::move(pointed);
@@ -1952,17 +1580,11 @@ bool Tree::hover(float x, float y) {
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  // An open list is drawn over the controls and takes every press, so only its own box, which a
-  // press closes it on, can be hovered.
-  if (!opened_.empty() && id != opened_) {
-    id.clear();
-  }
   bool menuChanged = root_.element.role == Role::Menu && focus_ != id;
   if (menuChanged) {
     focus_ = id;
   }
-  return exchangeHover(std::move(id)) || menuChanged || barChanged || listChanged || sunkChanged ||
-         slid;
+  return exchangeHover(std::move(id)) || menuChanged || barChanged || sunkChanged || slid;
 }
 bool Tree::unhover() {
   bool menuChanged = root_.element.role == Role::Menu && !focus_.empty();
@@ -1971,14 +1593,18 @@ bool Tree::unhover() {
   }
   auto held = find(pressed_);
   bool sliderDrag = held && held->element.role == Role::Slider;
-  bool dropped = root_.element.role != Role::Menu && !listInPopup() && !pressedByKey_ &&
-                 !sliderDrag && textDrag_.empty() && colorDrag_ == ColorDrag::None && cancel();
+  auto *open = findMutable(overlay_);
+  const auto *control = open ? open->element.control.get() : nullptr;
+  bool overlayChanged = control && control->overlayLeave(*this, *open);
+  bool holds = control && control->overlayHolds(*this, *open);
+  bool dropped = root_.element.role != Role::Menu && !holds && !pressedByKey_ && !sliderDrag &&
+                 textDrag_.empty() && captured_.empty() && cancel();
   bool barChanged = !scrollPointed_.empty();
   scrollPointed_.clear();
-  return exchangeHover({}) || menuChanged || dropped || barChanged;
+  return exchangeHover({}) || menuChanged || dropped || barChanged || overlayChanged;
 }
 const Node *Tree::tooltipAt(float x, float y) const {
-  if (!pressed_.empty() || !opened_.empty() || !colorOpened_.empty()) {
+  if (!pressed_.empty() || !captured_.empty() || !overlay_.empty()) {
     return nullptr;
   }
   auto search = [&](auto &self, const Node &node) -> const Node * {
@@ -1996,6 +1622,9 @@ const Node *Tree::tooltipAt(float x, float y) const {
 }
 std::string_view Tree::cursor() const {
   const auto *pointed = hovered_.empty() ? nullptr : find(hovered_);
+  if (pointed && pointed->element.control) {
+    return pointed->element.control->cursor();
+  }
   return pointed && pointed->element.role == Role::TextField ? icons::cursors::kText
                                                              : icons::cursors::kArrow;
 }
@@ -2007,35 +1636,20 @@ bool Tree::exchangeHover(Id id) {
   return true;
 }
 bool Tree::wheel(float x, float y, float distance) {
-  if (!colorOpened_.empty()) {
-    // Dismiss before scrolling so the panel cannot drift away from its swatch.
-    return closeColor();
-  }
-  // Adds the distance to what the same control was given before, and returns how many whole steps
-  // of `step` units that makes, keeping the rest.
-  auto steps = [this, distance](const Id &target, float step) {
-    if (wheeled_ != target) {
-      wheeled_ = target;
-      wheelCarried_ = 0;
+  if (auto *open = findMutable(overlay_); open && open->element.control) {
+    if (auto changed = open->element.control->overlayWheel(*this, *open, x, y, distance)) {
+      return *changed;
     }
-    wheelCarried_ += distance;
-    auto whole = static_cast<long>(wheelCarried_ / step);
-    wheelCarried_ -= static_cast<float>(whole) * step;
-    return whole;
-  };
-
-  // Over an open list, the wheel scrolls its rows.
-  if (auto shown = dropDown(); shown.shown && shown.list.contains(x, y)) {
-    auto combo = find(opened_);
-    auto rows = steps(opened_, DropDown::kRow);
-    auto limit = static_cast<long>(combo->element.choices.size() - shown.count);
-    first_ = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
-    return rows != 0;
+  }
+  if (auto *target = hit(root_, x, y, false); target && target->element.control) {
+    if (target->element.control->wheel(*this, *target, distance)) {
+      return true;
+    }
   }
   // Over a slider, each detent is a step: away from the user is up.
   if (auto slider = hit(root_, x, y, false); slider && slider->element.role == Role::Slider) {
     auto &e = slider->element;
-    auto moved = steps(slider->element.id, kWheelDetent);
+    auto moved = wheelSteps(slider->element.id, distance, kWheelDetent);
     return moved != 0 && slide(*slider, e.number.get() - static_cast<float>(moved) * e.step);
   }
   wheeled_ = {};

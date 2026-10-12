@@ -314,35 +314,36 @@ void popupLists() {
   tree.key(ui::Key::Tab);
   tree.key(ui::Key::Space);
   tree.hostList(true);
-  check(tree.listInPopup() && !tree.dropDown().shown,
+  check(tree.listInPopup() && !ui::ComboBox::list(tree).shown,
         "a pending popup list has no inline rows before its viewport arrives");
   tree.release(5, 45);
   tree.unhover();
-  check(value.get() == "First" && tree.opened() == "combo",
+  check(value.get() == "First" && ui::ComboBox::opened(tree) == "combo",
         "pending popup rows cannot be selected and owner leave preserves the list");
   tree.listViewport({-20, -58, 100, 56});
-  auto list = tree.dropDown();
+  auto list = ui::ComboBox::list(tree);
   check(list.shown && list.count == 3 && list.list.x == -20 && list.list.y == -58,
         "popup lists use the granted viewport beyond the parent bounds");
   tree.unhover();
-  check(tree.opened() == "combo", "leaving the owner does not close a popup list");
+  check(ui::ComboBox::opened(tree) == "combo", "leaving the owner does not close a popup list");
   tree.key(ui::Key::End);
-  check(tree.highlighted() == 3 && tree.dropDown().first == 1,
+  check(ui::ComboBox::highlighted(tree) == 3 && ui::ComboBox::list(tree).first == 1,
         "popup navigation reveals choices in its own viewport");
-  auto row = tree.dropDown().row(1);
+  auto row = ui::ComboBox::list(tree).row(1);
   tree.hover(row.x + 2, row.y + 2);
   tree.release(row.x + 2, row.y + 2);
-  check(value.get() == "Third" && tree.opened().empty(),
+  check(value.get() == "Third" && ui::ComboBox::opened(tree).empty(),
         "a release outside the owner chooses a popup row");
   tree.key(ui::Key::Space);
   tree.listViewport({0, 30, 100, 10});
-  check(tree.dropDown().row(0).height == 8,
+  check(ui::ComboBox::list(tree).row(0).height == 8,
         "a tiny popup clips its row's hit area inside the border");
   tree.release(5, 45);
-  check(!tree.opened().empty(), "a release below a tiny popup never chooses its clipped row");
+  check(!ui::ComboBox::opened(tree).empty(),
+        "a release below a tiny popup never chooses its clipped row");
   tree.cancel();
   tree.listViewport({});
-  check(tree.listInPopup() && !tree.dropDown().shown,
+  check(tree.listInPopup() && !ui::ComboBox::list(tree).shown,
         "clearing a popup viewport keeps inline painting suppressed until release");
   tree.hostList(false);
   check(!tree.listInPopup(), "closing the host restores inline list layout");
@@ -628,14 +629,14 @@ void colorPicker() {
   tree.layout(320, 260);
   check(tree.key(ui::Key::Tab) && tree.focus() == "color" && tree.key(ui::Key::Space),
         "Tab and Space open the color panel");
-  check(!tree.key(ui::Key::Space, false, true) && tree.colorPanel().shown,
+  check(!tree.key(ui::Key::Space, false, true) && ui::ColorPicker::panel(tree).shown,
         "a repeating open key leaves the panel open");
-  auto panel = tree.colorPanel();
+  auto panel = ui::ColorPicker::panel(tree);
   check(panel.panel.x >= 0 && panel.panel.y >= 0 && panel.panel.x + panel.panel.width <= 320 &&
             panel.panel.y + panel.panel.height <= 260,
         "color panel stays inside its window");
   tree.press(panel.hue.x + panel.hue.width / 2, panel.hue.y + 2);
-  check(value.get() == "#00FFFF" && changes == 1 && tree.colorPanel().shown,
+  check(value.get() == "#00FFFF" && changes == 1 && ui::ColorPicker::panel(tree).shown,
         "hue selection writes the binding and permits a callback to rebuild the tree");
   tree.release(panel.hue.x + panel.hue.width / 2, panel.hue.y + 2);
   tree.update(view());
@@ -644,21 +645,23 @@ void colorPicker() {
   check(value.get() == "#000000", "a spectrum drag clamps outside the panel");
   tree.update(view());
   // Hue stays meaningful at zero brightness, where RGB alone cannot recover it.
-  check(tree.colorPanel().color.hue == 0.5f && tree.colorPanel().color.saturation == 1,
+  check(ui::ColorPicker::panel(tree).color.hue == 0.5f &&
+            ui::ColorPicker::panel(tree).color.saturation == 1,
         "declaration updates retain hue and saturation at black");
   tree.unhover();
-  check(tree.colorPanel().shown, "leaving the window keeps an active color drag");
+  check(ui::ColorPicker::panel(tree).shown, "leaving the window keeps an active color drag");
   tree.release(panel.spectrum.x + panel.spectrum.width + 20, panel.spectrum.y - 20);
   check(value.get() == "#00FFFF", "release applies the final clamped drag position");
   auto released = value.get();
   tree.hover(panel.spectrum.x, panel.spectrum.y);
   check(value.get() == released, "pointer motion after release does not edit a color");
   check(tree.key(ui::Key::Left) && value.get() != released, "arrows adjust saturation");
-  auto hue = tree.colorPanel().color.hue;
-  check(tree.key(ui::Key::Right, false, false, true) && tree.colorPanel().color.hue != hue,
+  auto hue = ui::ColorPicker::panel(tree).color.hue;
+  check(tree.key(ui::Key::Right, false, false, true) &&
+            ui::ColorPicker::panel(tree).color.hue != hue,
         "Control arrows adjust hue");
   tree.key(ui::Key::Tab);
-  check(!tree.colorPanel().shown && tree.focus() == "color-hex",
+  check(!ui::ColorPicker::panel(tree).shown && tree.focus() == "color-hex",
         "Tab dismisses the panel and reaches its hex field");
   tree.key(ui::Key::SelectAll);
   check(tree.text("#abcdef") && value.get() == "#abcdef" && !tree.text("0"),
@@ -666,32 +669,36 @@ void colorPicker() {
   tree.update(view());
   auto swatch = tree.find("color")->bounds;
   tree.press(swatch.x + 2, swatch.y + 2);
-  check(tree.colorPanel().color.rgb() == 0xabcdef, "opening resynchronizes from edited hex");
+  check(ui::ColorPicker::panel(tree).color.rgb() == 0xabcdef,
+        "opening resynchronizes from edited hex");
   tree.key(ui::Key::Escape);
-  check(!tree.colorPanel().shown && value.get() == "#abcdef", "Escape keeps the chosen color");
+  check(!ui::ColorPicker::panel(tree).shown && value.get() == "#abcdef",
+        "Escape keeps the chosen color");
   tree.key(ui::Key::Space);
   value.set("#00FF00");
   tree.update(view());
-  check(tree.colorPanel().color.rgb() == 0x00ff00, "external binding changes update an open panel");
+  check(ui::ColorPicker::panel(tree).color.rgb() == 0x00ff00,
+        "external binding changes update an open panel");
   tree.focusWindow(false);
-  check(!tree.colorPanel().shown, "window focus loss dismisses the color panel");
+  check(!ui::ColorPicker::panel(tree).shown, "window focus loss dismisses the color panel");
   tree.focusWindow(true);
   tree.key(ui::Key::Space);
   available = false;
   tree.update(view());
-  check(!tree.colorPanel().shown && tree.focus().empty(),
+  check(!ui::ColorPicker::panel(tree).shown && tree.focus().empty(),
         "disabling the swatch drops panel and focus");
   available = true;
   tree.update(view());
   tree.press(swatch.x + 2, swatch.y + 2);
   tree.press(319, 259);
-  check(!tree.colorPanel().shown, "an outside press dismisses the panel");
+  check(!ui::ColorPicker::panel(tree).shown, "an outside press dismisses the panel");
   tree.press(swatch.x + 2, swatch.y + 2);
   ui::State<std::string> other("#112233");
   tree.update(ui::colorPicker("color", "Color", other.bind()));
-  check(!tree.colorPanel().shown, "replacing the binding dismisses its panel");
+  check(!ui::ColorPicker::panel(tree).shown, "replacing the binding dismisses its panel");
   tree.press(swatch.x + 2, swatch.y + 2);
-  check(tree.cancel() && !tree.colorPanel().shown, "input reset cancels color interaction");
+  check(tree.cancel() && !ui::ColorPicker::panel(tree).shown,
+        "input reset cancels color interaction");
   {
     ui::State<std::string> transient("#000000");
     tree.update(ui::colorPicker("expired", "Expired", transient.bind()));
@@ -713,7 +720,7 @@ void colorPicker() {
   if (control && field) {
     auto bounds = control->bounds;
     tree.press(bounds.x + 2, bounds.y + 2);
-    panel = tree.colorPanel();
+    panel = ui::ColorPicker::panel(tree);
     tree.press(panel.spectrum.x, panel.spectrum.y);
     tree.release(panel.spectrum.x, panel.spectrum.y);
     check(field->content.get() == "#FFFFFF" && form.status == "Preview updated; not yet applied.",
@@ -727,7 +734,7 @@ void colorPicker() {
           "invalid direct hex input is rejected by Apply");
     form.restoreDefaults();
     tree.update(form.view());
-    check(field->content.get() == "#123456" && tree.colorPanel().color.rgb() == 0x123456,
+    check(field->content.get() == "#123456" && ui::ColorPicker::panel(tree).color.rgb() == 0x123456,
           "Restore defaults updates the shared color binding and open panel");
   }
   removeTree(root);
@@ -777,16 +784,18 @@ void controls() {
 
   // The pointer opens the list, and a release on a row chooses it.
   const auto box = tree.find("domain")->bounds;
-  check(tree.press(box.x + 2, box.y + 2) && tree.opened() == "domain", "a press opens the list");
+  check(tree.press(box.x + 2, box.y + 2) && ui::ComboBox::opened(tree) == "domain",
+        "a press opens the list");
   tree.update(form.view());
-  check(tree.opened() == "domain", "and it stays open when the window rebuilds its view");
-  auto list = tree.dropDown();
-  check(list.shown && list.count == 3 && tree.highlighted() == 1,
+  check(ui::ComboBox::opened(tree) == "domain",
+        "and it stays open when the window rebuilds its view");
+  auto list = ui::ComboBox::list(tree);
+  check(list.shown && list.count == 3 && ui::ComboBox::highlighted(tree) == 1,
         "the list shows every domain with the current one highlighted");
   auto last = list.row(2);
-  check(tree.hover(last.x + 2, last.y + 2) && tree.highlighted() == 2,
+  check(tree.hover(last.x + 2, last.y + 2) && ui::ComboBox::highlighted(tree) == 2,
         "the pointer highlights the row under it");
-  check(tree.release(last.x + 2, last.y + 2) && tree.opened().empty() &&
+  check(tree.release(last.x + 2, last.y + 2) && ui::ComboBox::opened(tree).empty() &&
             form.selected() == "apps.example",
         "a release on a row chooses it and closes the list");
   tree.update(form.view());
@@ -1255,7 +1264,7 @@ void popupPainting(const std::vector<unsigned char> &regular,
       return std::equal(underneath.begin(), underneath.end(), pixels.begin() + size_t(top) * pw);
     };
     tree.key(ui::Key::Space);
-    auto viewport = tree.dropDown().list;
+    auto viewport = ui::ComboBox::list(tree).list;
     paint();
     check(!preserved(), "an inline list covers the owner's content");
     tree.hostList(true);
@@ -1962,20 +1971,21 @@ int tests(const char *output) {
           "Home and End choose the first and last");
     check(!tree.key(ui::Key::Down) && changes == 3, "Down past the last does nothing");
 
-    check(tree.key(ui::Key::Space) && tree.opened() == "pick" && tree.highlighted() == 6,
+    check(tree.key(ui::Key::Space) && ui::ComboBox::opened(tree) == "pick" &&
+              ui::ComboBox::highlighted(tree) == 6,
           "Space opens the list on the current choice");
     tree.update(view());
-    check(tree.opened() == "pick", "an update that keeps the box keeps its list open");
-    check(tree.key(ui::Key::Up) && tree.key(ui::Key::Up) && tree.highlighted() == 4 &&
+    check(ui::ComboBox::opened(tree) == "pick", "an update that keeps the box keeps its list open");
+    check(tree.key(ui::Key::Up) && tree.key(ui::Key::Up) && ui::ComboBox::highlighted(tree) == 4 &&
               value.get() == "Seven",
           "the arrows move the highlight without choosing");
-    check(tree.key(ui::Key::Enter) && value.get() == "Five" && tree.opened().empty() &&
+    check(tree.key(ui::Key::Enter) && value.get() == "Five" && ui::ComboBox::opened(tree).empty() &&
               changes == 4,
           "Enter chooses the highlighted row and closes the list");
 
     tree.key(ui::Key::Space);
     tree.key(ui::Key::Home);
-    check(tree.key(ui::Key::Escape) && tree.opened().empty() && value.get() == "Five",
+    check(tree.key(ui::Key::Escape) && ui::ComboBox::opened(tree).empty() && value.get() == "Five",
           "Escape closes the list without choosing");
     tree.key(ui::Key::Space);
     check(tree.key(ui::Key::Enter) && changes == 4, "choosing the current choice changes nothing");
@@ -1983,7 +1993,8 @@ int tests(const char *output) {
     // The list covers the button below the box, so the press lands beside it instead.
     auto other = tree.find("other")->bounds;
     tree.key(ui::Key::Space);
-    check(tree.press(250, other.y + 2) && tree.opened().empty() && tree.pressed().empty(),
+    check(tree.press(250, other.y + 2) && ui::ComboBox::opened(tree).empty() &&
+              tree.pressed().empty(),
           "a press outside the list only closes it");
     // The open list covers the button, so neither it nor anything beside the list hovers.
     tree.hover(other.x + 2, other.y + 2);
@@ -1995,18 +2006,19 @@ int tests(const char *output) {
     auto box = tree.find("pick")->bounds;
     check(tree.hover(box.x + 2, box.y + 2) && tree.hovered() == "pick",
           "but its own box still does");
-    check(tree.cancel() && tree.opened().empty(), "losing focus or input closes the list");
+    check(tree.cancel() && ui::ComboBox::opened(tree).empty(),
+          "losing focus or input closes the list");
     check(tree.hover(other.x + 2, other.y + 2) && tree.hovered() == "other",
           "and hover follows the pointer again once it closes");
 
     // A window too short for every row shows as many as fit and scrolls to the highlight.
     tree.layout(300, 8 + 22 + 2 + 3 * 18 + 8);
     tree.key(ui::Key::Space);
-    auto shown = tree.dropDown();
+    auto shown = ui::ComboBox::list(tree);
     check(shown.count == 3 && shown.first <= 4 && 4 < shown.first + shown.count,
           "a short window lists as many rows as fit, including the current one");
     tree.key(ui::Key::End);
-    shown = tree.dropDown();
+    shown = ui::ComboBox::list(tree);
     check(shown.first == 4, "and scrolls to keep the highlight in view");
 
     // The rows that do not fit are reached with a scroll bar inside the list's rule.
@@ -2015,37 +2027,41 @@ int tests(const char *output) {
           "a list with more choices than rows has a scroll bar inside its rule");
     check(shown.row(0).x + shown.row(0).width == shown.bar.bar.x, "and its rows stop at the bar");
     auto up = shown.bar.up;
-    check(tree.press(up.x + 2, up.y + 2) && tree.dropDown().first == 3 &&
-              tree.scrollPart() == ui::ScrollPart::Up,
+    check(tree.press(up.x + 2, up.y + 2) && ui::ComboBox::list(tree).first == 3 &&
+              ui::ComboBox::barPart(tree) == ui::ScrollPart::Up,
           "its up arrow scrolls a row and is held");
-    check(tree.release(up.x + 2, up.y + 2) && tree.opened() == "pick" && value.get() == "Five" &&
-              tree.highlighted() == 6,
+    check(tree.release(up.x + 2, up.y + 2) && ui::ComboBox::opened(tree) == "pick" &&
+              value.get() == "Five" && ui::ComboBox::highlighted(tree) == 6,
           "and releasing it neither chooses nor closes");
-    check(tree.hover(up.x + 2, up.y + 2) && tree.scrollPointed() == "pick",
+    check(tree.hover(up.x + 2, up.y + 2) && ui::ComboBox::barPointed(tree),
           "the pointer on the list's bar marks it pointed at");
 
-    shown = tree.dropDown();
+    shown = ui::ComboBox::list(tree);
     float grab = shown.bar.thumb.y + 1;
-    check(tree.press(shown.bar.thumb.x + 2, grab) && tree.scrollPart() == ui::ScrollPart::Thumb,
+    check(tree.press(shown.bar.thumb.x + 2, grab) &&
+              ui::ComboBox::barPart(tree) == ui::ScrollPart::Thumb,
           "a press takes hold of the list's thumb");
     tree.update(view());
     tree.hover(shown.bar.thumb.x + 2, grab - 100);
-    check(tree.dropDown().first == 0, "dragging it scrolls the rows, a whole row at a time");
+    check(ui::ComboBox::list(tree).first == 0,
+          "dragging it scrolls the rows, a whole row at a time");
     tree.release(shown.bar.thumb.x + 2, grab - 100);
-    check(tree.opened() == "pick", "and the list stays open");
+    check(ui::ComboBox::opened(tree) == "pick", "and the list stays open");
 
-    shown = tree.dropDown();
+    shown = ui::ComboBox::list(tree);
     auto below = shown.bar.thumb.y + shown.bar.thumb.height + 1;
     check(below < shown.bar.down.y && tree.press(shown.bar.bar.x + 2, below) &&
-              tree.dropDown().first == 2,
+              ui::ComboBox::list(tree).first == 2,
           "a press in the channel below the thumb scrolls a page");
     tree.key(ui::Key::Escape);
-    check(tree.scrollPointed().empty() && tree.scrollHeld().empty(),
+    check(tree.scrollPointed().empty() && tree.scrollHeld().empty() &&
+              ui::ComboBox::barPart(tree) == ui::ScrollPart::None &&
+              !ui::ComboBox::barPointed(tree),
           "closing the list lets go of its bar");
 
     tree.layout(300, 400);
     tree.key(ui::Key::Space);
-    check(!tree.dropDown().bar.shown, "a list whose rows all fit has no bar");
+    check(!ui::ComboBox::list(tree).bar.shown, "a list whose rows all fit has no bar");
     tree.key(ui::Key::Escape);
 
     ui::Tree empty;

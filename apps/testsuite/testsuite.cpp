@@ -13051,7 +13051,7 @@ static int usePopups() {
           executor, dialog, tree,
           [&](SkCanvas &canvas, const desktop::ui::Tree &view,
               const desktop::window::Configuration &) {
-            check(view.listInPopup() && view.dropDown().count == 4,
+            check(view.listInPopup() && desktop::ui::ComboBox::list(view).count == 4,
                   "combo host uses its popup viewport");
             canvas.clear(0xffeeeeee);
             painted.set();
@@ -13060,7 +13060,7 @@ static int usePopups() {
           [] {}, [&] { idle.set(); });
       tree.key(desktop::ui::Key::Space);
       host.refresh();
-      check(tree.listInPopup() && !tree.dropDown().shown,
+      check(tree.listInPopup() && !desktop::ui::ComboBox::list(tree).shown,
             "combo host suppresses inline rows before asynchronous opening starts");
       co_await painted;
       if (cancel) {

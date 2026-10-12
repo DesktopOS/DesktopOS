@@ -6,6 +6,7 @@
 #include <icons/controls.h>
 #include <span>
 #include <string>
+#include <ui/control.h>
 #include <ui/paint.h>
 #include <window/geometry.h>
 
@@ -207,8 +208,11 @@ void drawScrollBar(SkCanvas &canvas, const Tree &tree, const ScrollBar &bar, con
                  tree.arrowSunk());
 }
 
-void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writer,
-              const Pictures &pictures, const Colors &colors, const Id &entered) {
+void drawNode(Painter &painter, const Tree &tree, const Node &node, Writer &writer,
+              const Id &entered) {
+  auto &canvas = painter.canvas;
+  const auto &pictures = painter.pictures;
+  const auto &colors = painter.colors;
   SkAutoCanvasRestore restore(&canvas, true);
   canvas.clipRect(rect(node.clip));
   const auto &e = node.element;
@@ -217,6 +221,10 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
   bool focused = tree.active() && tree.focus() == e.id;
   bool pointed = available && tree.hovered() == e.id;
   bool held = available && tree.held(e.id);
+  if (e.control) {
+    e.control->paint(painter, tree, node, {available, focused, pointed, held, entered == e.id});
+    return;
+  }
   // A held control's contents move one unit down and right, so it reads as pushed in.
   float shift = held ? 1 : 0;
   switch (e.role) {
@@ -378,67 +386,6 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
-  case Role::ColorPicker: {
-    bool open = tree.colorOpened() == e.id;
-    box(canvas, b, colors.face);
-    if (open) {
-      sink(canvas, b, colors);
-    } else if (pointed) {
-      raise(canvas, b, colors);
-    } else {
-      ring(canvas, b, colors.shadow, colors.shadow);
-    }
-    Rect swatch{b.x + 4, b.y + 4, std::max(0.0f, b.width - 18), std::max(0.0f, b.height - 8)};
-    auto rgb = parseColor(e.text.get());
-    box(canvas, swatch, available && rgb ? *rgb : colors.face);
-    ring(canvas, swatch, colors.shadow, colors.shadow);
-    if (!rgb) {
-      writer.draw("?", swatch.x + 3, swatch.y, swatch.height, colors.grayText);
-    }
-    dropArrow(canvas, b.x + b.width - 11, b.y + (b.height - 4) / 2,
-              available ? colors.text : colors.grayText);
-    if (focused && !open) {
-      dotted(canvas, inset(b, 2), colors.text);
-    }
-    break;
-  }
-  case Role::ComboBox: {
-    // Office 2000's: the field's two-unit ring of face, which sinks under the pointer, with focus
-    // or while the list is open; and an 11 x 18 drop button flush inside it, whose one-unit edge is
-    // the field's white at rest, raises under the pointer and sinks while the list is open.
-    bool open = tree.opened() == e.id;
-    box(canvas, b, colors.face);
-    box(canvas, inset(b, 2), colors.window);
-    if (pointed || focused || open) {
-      sink(canvas, b, colors);
-    }
-    Rect drop{b.x + b.width - 2 - 11, b.y + 2, 11, std::max(0.0f, b.height - 4)};
-    box(canvas, drop, colors.face);
-    if (open) {
-      sink(canvas, drop, colors);
-    } else if (pointed) {
-      raise(canvas, drop, colors);
-    } else {
-      ring(canvas, drop, colors.window, colors.window);
-    }
-    float press = open ? 1 : 0;
-    dropArrow(canvas, drop.x + 2 + press, drop.y + std::floor((drop.height - 4) / 2) + press,
-              available ? colors.text : colors.grayText);
-
-    // The value starts 4 in. With focus and the list closed it is highlighted, as a Windows
-    // drop-down list's is, so the box reads as focused without a dotted rectangle.
-    SkAutoCanvasRestore valueRestore(&canvas, true);
-    canvas.clipRect(rect({b.x + 2, b.y + 2, std::max(0.0f, drop.x - b.x - 2), b.height - 4}));
-    auto value = e.text.get();
-    auto ink = available ? colors.text : colors.grayText;
-    if (focused && !open && available) {
-      box(canvas, {b.x + 3, b.y + 3, std::min(writer.width(value) + 2, drop.x - b.x - 4), 16},
-          colors.selection);
-      ink = colors.selectionText;
-    }
-    writer.draw(value, b.x + 4, b.y, b.height, ink);
-    break;
-  }
   case Role::Icon: {
     // A pressable icon is a toolbar button: nothing at rest, a raise under the pointer, a sink
     // while held. An icon with no action is a reading, drawn in the normal color, since greying it
@@ -500,12 +447,15 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     }
     break;
   }
+  case Role::ComboBox:
+  case Role::ColorPicker:
+    break; // Controls paint themselves.
   case Role::Row:
   case Role::Column:
   case Role::Scroll:
   case Role::Menu:
     for (const auto &child : node.children) {
-      drawNode(canvas, tree, child, writer, pictures, colors, entered);
+      drawNode(painter, tree, child, writer, entered);
     }
     if (e.role == Role::Scroll || e.role == Role::Menu) {
       drawScrollBar(canvas, tree, ScrollBar::of(node), e.id, colors);
@@ -513,98 +463,29 @@ void drawNode(SkCanvas &canvas, const Tree &tree, const Node &node, Writer &writ
     break;
   }
 }
-void drawColorPanel(SkCanvas &canvas, const Tree &tree, Writer &writer, const Colors &colors) {
-  auto shown = tree.colorPanel();
-  if (!shown.shown) {
-    return;
-  }
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clipRect(rect(shown.panel));
-  box(canvas, shown.panel, colors.face);
-  ring(canvas, shown.panel, colors.shadow, colors.shadow);
-  auto gradient = [&](Rect area, std::span<const SkColor4f> stops, bool vertical) {
-    if (area.width <= 0 || area.height <= 0) {
-      return;
-    }
-    const SkPoint points[] = {
-        {area.x, area.y},
-        {area.x + (vertical ? 0 : area.width), area.y + (vertical ? area.height : 0)}};
-    SkPaint paint;
-    paint.setShader(SkShaders::LinearGradient(points, SkGradient({stops, SkTileMode::kClamp}, {})));
-    canvas.drawRect(rect(area), paint);
-  };
-  auto pure = ColorHSV{shown.color.hue, 1, 1}.rgb();
-  const SkColor4f saturation[] = {SkColor4f::FromColor(0xffffffff),
-                                  SkColor4f::FromColor(drawing::opaque(pure))};
-  gradient(shown.spectrum, saturation, false);
-  const SkColor4f brightness[] = {SkColor4f::FromColor(0x00000000),
-                                  SkColor4f::FromColor(0xff000000)};
-  gradient(shown.spectrum, brightness, true);
-  const SkColor4f hues[] = {SkColor4f::FromColor(0xffff0000), SkColor4f::FromColor(0xffffff00),
-                            SkColor4f::FromColor(0xff00ff00), SkColor4f::FromColor(0xff00ffff),
-                            SkColor4f::FromColor(0xff0000ff), SkColor4f::FromColor(0xffff00ff),
-                            SkColor4f::FromColor(0xffff0000)};
-  gradient(shown.hue, hues, false);
-  // Fixed white and black markers stay visible independently of the selected appearance colors.
-  if (shown.spectrum.width > 0 && shown.spectrum.height > 0) {
-    SkAutoCanvasRestore markerRestore(&canvas, true);
-    canvas.clipRect(rect(shown.spectrum));
-    float x = shown.spectrum.x + shown.color.saturation * shown.spectrum.width;
-    float y = shown.spectrum.y + (1 - shown.color.brightness) * shown.spectrum.height;
-    SkPaint marker;
-    marker.setAntiAlias(true);
-    marker.setStyle(SkPaint::kStroke_Style);
-    marker.setStrokeWidth(1);
-    marker.setColor(0xff000000);
-    canvas.drawCircle(x, y, 4, marker);
-    marker.setColor(0xffffffff);
-    canvas.drawCircle(x, y, 3, marker);
-  }
-  if (shown.hue.width > 0 && shown.hue.height > 0) {
-    SkAutoCanvasRestore markerRestore(&canvas, true);
-    canvas.clipRect(rect(shown.hue));
-    float x = shown.hue.x + shown.color.hue * shown.hue.width;
-    ring(canvas, {x - 2, shown.hue.y, 5, shown.hue.height}, 0, 0);
-    ring(canvas, {x - 1, shown.hue.y + 1, 3, std::max(0.0f, shown.hue.height - 2)}, 0xffffff,
-         0xffffff);
-  }
-  float help = shown.hue.y + shown.hue.height + 6;
-  writer.draw("Arrows: saturation / brightness", shown.panel.x + 8, help, 18, colors.text);
-  writer.draw("Ctrl+Left/Right: hue", shown.panel.x + 8, help + 18, 18, colors.text);
-}
-void drawDropDown(SkCanvas &canvas, const Tree &tree, Writer &writer, const Colors &colors,
-                  bool local = false) {
-  // An open combo box's list, over everything else: a one-unit rule in the text color around
-  // 18-unit rows, the highlighted one in the selection colors.
-  if (auto shown = tree.dropDown(); shown.shown) {
-    if (local) {
-      float x = shown.list.x, y = shown.list.y;
-      shown.list.x = shown.list.y = 0;
-      for (auto *part :
-           {&shown.bar.bar, &shown.bar.up, &shown.bar.down, &shown.bar.channel, &shown.bar.thumb}) {
-        part->x -= x;
-        part->y -= y;
-      }
-    }
-    const auto &choices = tree.find(tree.opened())->element.choices;
-    box(canvas, shown.list, colors.window);
-    ring(canvas, shown.list, colors.text, colors.text);
-    for (size_t row = 0; row < shown.count; ++row) {
-      auto where = shown.row(row);
-      auto index = shown.first + row;
-      bool lit = index == tree.highlighted();
-      if (lit) {
-        box(canvas, where, colors.selection);
-      }
-      SkAutoCanvasRestore rowRestore(&canvas, true);
-      canvas.clipRect(rect(where));
-      writer.draw(choices[index], where.x + 3, where.y, where.height,
-                  lit ? colors.selectionText : colors.text);
-    }
-    drawScrollBar(canvas, tree, shown.bar, tree.opened(), colors);
-  }
-}
 } // namespace
+
+Painter::Painter(SkCanvas &canvas, Faces &faces, const Pictures &pictures, const Colors &colors)
+    : canvas(canvas), faces(faces), pictures(pictures), colors(colors),
+      scale_(static_cast<float>(faces.scale()) / window::kUnitScale) {}
+float Painter::width(std::string_view value) const {
+  return Writer{canvas, faces.text(), faces, colors, scale_}.width(value);
+}
+void Painter::text(std::string_view value, float x, float top, float height, uint32_t color) {
+  Writer{canvas, faces.text(), faces, colors, scale_}.draw(value, x, top, height, color);
+}
+void Painter::label(std::string_view value, float x, float top, float height, bool available) {
+  Writer{canvas, faces.text(), faces, colors, scale_}.write(value, x, top, height, available);
+}
+void Painter::box(Rect r, uint32_t color) { ui::box(canvas, r, color); }
+void Painter::ring(Rect r, uint32_t light, uint32_t dark) { ui::ring(canvas, r, light, dark); }
+void Painter::raise(Rect r) { ui::raise(canvas, r, colors); }
+void Painter::sink(Rect r) { ui::sink(canvas, r, colors); }
+void Painter::dotted(Rect r, uint32_t color) { ui::dotted(canvas, r, color); }
+void Painter::dropArrow(float x, float y, uint32_t color) { ui::dropArrow(canvas, x, y, color); }
+void Painter::scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk) {
+  paintScrollBar(canvas, bar, colors, pointed, part, arrowSunk);
+}
 
 // Arrow buttons and a flat thumb on the latched channel, in logical coordinates.
 void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors, bool pointed,
@@ -649,34 +530,20 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
   Writer writer{canvas, faces.text(), faces, colors, scale};
+  Painter painter(canvas, faces, pictures, colors);
   if (tree.root().element.role == Role::Menu) {
     ring(canvas,
          {0, 0, tree.root().bounds.width + 2 * MenuMetrics::kInset,
           tree.root().bounds.height + 2 * MenuMetrics::kInset},
          colors.shadow, colors.shadow);
   }
-  drawNode(canvas, tree, tree.root(), writer, pictures, colors, tree.entered());
-
-  if (!tree.listInPopup()) {
-    drawDropDown(canvas, tree, writer, colors);
+  drawNode(painter, tree, tree.root(), writer, tree.entered());
+  if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
+      open && open->element.control) {
+    open->element.control->paintOverlay(painter, tree, *open);
   }
-  drawColorPanel(canvas, tree, writer, colors);
   return faces.text().valid() && faces.heading().valid() &&
          (!faces.figures() || faces.figures()->valid());
-}
-bool paintDropDown(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &,
-                   const Colors &colors) {
-  auto shown = tree.dropDown();
-  float scale = static_cast<float>(faces.scale()) / window::kUnitScale;
-  if (!shown.shown || scale <= 0) {
-    return false;
-  }
-  SkAutoCanvasRestore restore(&canvas, true);
-  canvas.clear(drawing::opaque(colors.window));
-  canvas.scale(scale, scale);
-  Writer writer{canvas, faces.text(), faces, colors, scale};
-  drawDropDown(canvas, tree, writer, colors, true);
-  return faces.text().valid();
 }
 Rect tooltipSize(std::string_view text, Faces &faces) {
   float width = 0;

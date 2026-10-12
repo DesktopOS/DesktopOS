@@ -802,6 +802,9 @@ ui_test = executable(
   files(
     'settings/controls_test.cpp',
     '../library/ui/appearance.cpp',
+    '../library/ui/color.cpp',
+    '../library/ui/combo.cpp',
+    '../library/ui/control.cpp',
     '../library/ui/controls.cpp',
     '../library/ui/faces.cpp',
     '../library/ui/paint.cpp',

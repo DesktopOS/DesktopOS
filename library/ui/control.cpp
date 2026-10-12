@@ -1,0 +1,45 @@
+#include <icons/cursors.h>
+#include <ui/control.h>
+
+// What a control does when it does not say otherwise. See ui/control.h.
+namespace desktop::ui {
+ControlState::~ControlState() = default;
+Control::~Control() = default;
+
+bool Control::enabled(const Element &element) const {
+  return element.enabled && element.action.valid();
+}
+std::unique_ptr<ControlState> Control::created(const Node &) const { return nullptr; }
+void Control::updated(Tree &, Node &, const Element &) const {}
+float Control::height(const Node &node) const {
+  return node.element.height > 0 ? node.element.height : 22;
+}
+float Control::width(const Element &, const std::function<float(std::string_view)> &) const {
+  return 0;
+}
+bool Control::key(Tree &, Node &, const KeyPress &) const { return false; }
+Grip Control::press(Tree &, Node &, const PointerPress &) const { return Grip::Hold; }
+bool Control::drag(Tree &, Node &, float, float) const { return false; }
+bool Control::release(Tree &, Node &, float, float) const { return false; }
+void Control::activate(Tree &, Node &node) const {
+  auto action = node.element.action;
+  action.invoke();
+}
+bool Control::wheel(Tree &, Node &, float) const { return false; }
+std::string_view Control::cursor() const { return icons::cursors::kArrow; }
+
+void Control::paintOverlay(Painter &, const Tree &, const Node &) const {}
+bool Control::overlayKey(Tree &, Node &, const KeyPress &) const { return false; }
+bool Control::overlayPress(Tree &tree, Node &, float, float) const {
+  tree.closeOverlay();
+  return true;
+}
+bool Control::overlayHover(Tree &, Node &, float, float) const { return false; }
+bool Control::overlayRelease(Tree &, Node &, float, float) const { return false; }
+std::optional<bool> Control::overlayWheel(Tree &, Node &, float, float, float) const { return {}; }
+bool Control::overlayHolds(const Tree &, const Node &) const { return false; }
+bool Control::overlayLeave(Tree &, Node &) const { return false; }
+bool Control::overlayRepeating(const Tree &, const Node &) const { return false; }
+bool Control::overlayRepeat(Tree &, Node &) const { return false; }
+void Control::closed(Tree &, Node &) const {}
+} // namespace desktop::ui

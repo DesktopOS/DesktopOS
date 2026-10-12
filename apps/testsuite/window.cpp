@@ -548,9 +548,11 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
   tree.update(ui::comboBox("combo", {"First", "Second"}, choice.bind()));
   tree.layout(200, 50);
   co_await click("combo", true, "combo");
-  test.check(tree.opened().empty(), "a dismissed combo popup does not reopen on press");
+  test.check(ui::ComboBox::opened(tree).empty(),
+             "a dismissed combo popup does not reopen on press");
   co_await click("combo", false, "combo");
-  test.check(tree.opened() == "combo", "the next click opens the combo popup normally");
+  test.check(ui::ComboBox::opened(tree) == "combo",
+             "the next click opens the combo popup normally");
   tree.cancel();
 
   for (bool focused : {true, false}) {

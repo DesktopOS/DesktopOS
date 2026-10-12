@@ -1,0 +1,168 @@
+#pragma once
+#include <drawing/icons.h>
+#include <drawing/skia.h>
+#include <memory>
+#include <optional>
+#include <string_view>
+#include <ui/appearance.h>
+#include <ui/controls.h>
+
+namespace desktop::ui {
+class Faces;
+struct Pictures;
+
+// Draws in the framework's look on a canvas scaled to logical units: the boxes, rules, bevels and
+// text library/ui/style.md describes, snapped to the device pixels under them. Controls paint with
+// one; see Control::paint.
+class Export Painter {
+public:
+  Painter(SkCanvas &canvas, Faces &faces, const Pictures &pictures, const Colors &colors);
+
+  SkCanvas &canvas;
+  Faces &faces;
+  const Pictures &pictures;
+  const Colors &colors;
+
+  // Device pixels to a logical unit.
+  float scale() const { return scale_; }
+
+  // The width of `value` in the regular face, in logical units.
+  float width(std::string_view value) const;
+
+  // One line of regular text in a row `height` tall at `top`, centred on the face's ink.
+  void text(std::string_view value, float x, float top, float height, uint32_t color);
+
+  // As text, in the text color, or greyed and embossed when not `available`.
+  void label(std::string_view value, float x, float top, float height, bool available);
+
+  void box(Rect r, uint32_t color);
+
+  // A ring inside `r`, light along the top and left and dark along the bottom and right: raised as
+  // given, sunken with the colors swapped, a rule with both the same.
+  void ring(Rect r, uint32_t light, uint32_t dark);
+  void raise(Rect r);
+  void sink(Rect r);
+
+  // A focus rectangle of dots.
+  void dotted(Rect r, uint32_t color);
+
+  // A triangle 7 wide and 4 tall pointing down, with its top-left corner at `x`, `y`.
+  void dropArrow(float x, float y, uint32_t color);
+
+  // A scroll bar in logical coordinates; see paintScrollBar.
+  void scrollBar(const ScrollBar &bar, bool pointed, ScrollPart part, bool arrowSunk);
+
+private:
+  float scale_;
+};
+
+// How the tree shows one node as it paints it.
+struct Shown {
+  bool available = false; // It is enabled and its bindings are live.
+  bool focused = false;   // It has keyboard focus and the window is focused.
+  bool pointed = false;   // The pointer is over it.
+  bool held = false;      // A press is holding it, and would activate it if let go.
+  bool entered = false;   // Enter would press it.
+};
+
+struct KeyPress {
+  Key key;
+  bool shift = false, control = false, repeat = false;
+};
+
+struct PointerPress {
+  float x = 0, y = 0;
+  bool extend = false; // Shift is held.
+  unsigned clicks = 1; // One, two or three, for a run of presses close in time and place.
+};
+
+// What a press on a control did.
+enum class Grip {
+  // Nothing more: it changed what it changed, and its release is no one's.
+  Taken,
+  // Holds the control until the release, which activates it if the pointer is still over it.
+  Hold,
+  // Captures the pointer: its motion goes to drag and its release to release, wherever it goes.
+  Capture,
+};
+
+// The behavior of a kind of element: how it is measured, painted and operated. An element's
+// `control` is shared and immutable, holding what the declaration said; anything that has to last
+// between declarations is the node's state, which a new declaration keeps only while its control is
+// of the same type. See library/ui/README.md#controls.
+//
+// Methods that change things return whether anything changed, as Tree's input methods do. Actions
+// a control invokes run last, since they may replace the tree and the node with it.
+class Export Control {
+public:
+  virtual ~Control();
+
+  // What it is, for accessibility and for the code that still dispatches on roles.
+  virtual Role role() const = 0;
+
+  // Whether it can take focus and input: it is enabled and its bindings are live.
+  virtual bool enabled(const Element &element) const;
+
+  // The node's state when it is first declared, or null for none.
+  virtual std::unique_ptr<ControlState> created(const Node &node) const;
+
+  // A declaration of the same type replaced `previous` on `node`, keeping its state, which this may
+  // bring into line with the new declaration or reset.
+  virtual void updated(Tree &tree, Node &node, const Element &previous) const;
+
+  // Its preferred height, and its width when the declaration gives none: zero takes what it is
+  // given. `measure` may be empty.
+  virtual float height(const Node &node) const;
+  virtual float width(const Element &element,
+                      const std::function<float(std::string_view)> &measure) const;
+
+  virtual void paint(Painter &painter, const Tree &tree, const Node &node,
+                     const Shown &shown) const = 0;
+
+  // A key while it has focus.
+  virtual bool key(Tree &tree, Node &node, const KeyPress &press) const;
+
+  // Pointer input. The tree has already focused it.
+  virtual Grip press(Tree &tree, Node &node, const PointerPress &press) const;
+  virtual bool drag(Tree &tree, Node &node, float x, float y) const;
+  virtual bool release(Tree &tree, Node &node, float x, float y) const;
+
+  // Space let go of, Enter on the default button, or a held press released over it. Invokes the
+  // declaration's action unless overridden.
+  virtual void activate(Tree &tree, Node &node) const;
+
+  // The wheel over it, in logical units, down for positive. False leaves it to the region under it.
+  virtual bool wheel(Tree &tree, Node &node, float distance) const;
+
+  // The cursor it wants under the pointer, by name in the Cursors icon set.
+  virtual std::string_view cursor() const;
+
+  // An overlay the control opened with Tree::openOverlay: drawn over everything else, and taking
+  // every key, press and motion while it is open. Tab is offered and then closes it.
+  virtual void paintOverlay(Painter &painter, const Tree &tree, const Node &node) const;
+  virtual bool overlayKey(Tree &tree, Node &node, const KeyPress &press) const;
+  virtual bool overlayPress(Tree &tree, Node &node, float x, float y) const;
+  virtual bool overlayHover(Tree &tree, Node &node, float x, float y) const;
+  virtual bool overlayRelease(Tree &tree, Node &node, float x, float y) const;
+  // Whether the wheel changed anything, or empty to leave it to what is under the pointer.
+  virtual std::optional<bool> overlayWheel(Tree &tree, Node &node, float x, float y,
+                                           float distance) const;
+  // The pointer left the window or input was lost. The overlay closes unless it holds: a drag is
+  // under way in it, or a popup hosts it and has the pointer.
+  virtual bool overlayHolds(const Tree &tree, const Node &node) const;
+  virtual bool overlayLeave(Tree &tree, Node &node) const;
+  // A held part of it repeats while repeating() says so: see Tree::repeat.
+  virtual bool overlayRepeating(const Tree &tree, const Node &node) const;
+  virtual bool overlayRepeat(Tree &tree, Node &node) const;
+  // The tree closed it: a cancel, a lost focus, or the node removed or disabled.
+  virtual void closed(Tree &tree, Node &node) const;
+};
+
+// The node's state as the control that made it declared it, or null.
+template <typename State> State *stateOf(Node &node) {
+  return dynamic_cast<State *>(node.state.get());
+}
+template <typename State> const State *stateOf(const Node &node) {
+  return dynamic_cast<const State *>(node.state.get());
+}
+} // namespace desktop::ui

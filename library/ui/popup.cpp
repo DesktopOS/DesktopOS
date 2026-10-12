@@ -90,7 +90,7 @@ void TooltipPopup::refresh() {
   if (stopped_) {
     return;
   }
-  if (!tree_.pressed().empty() || !tree_.opened().empty() || !tree_.colorOpened().empty()) {
+  if (!tree_.pressed().empty() || !tree_.overlay().empty()) {
     target_.clear();
     close();
     return;
@@ -281,7 +281,7 @@ void ControlPopup::stop() {
 void ControlPopup::finish() {
   auto old = std::move(session_);
   old->window.close();
-  if (!old->target && tree_.opened() == old->combo) {
+  if (!old->target && ComboBox::opened(tree_) == old->combo) {
     tree_.cancel();
   }
   tree_.listViewport({});
@@ -315,7 +315,8 @@ void ControlPopup::refresh() {
     if (!session_->running) {
       return;
     }
-    if (session_->target ? !tree_.matches(*session_->target) : tree_.opened() != session_->combo) {
+    if (session_->target ? !tree_.matches(*session_->target)
+                         : ComboBox::opened(tree_) != session_->combo) {
       dismiss();
     } else {
       session_->wake();
@@ -348,9 +349,9 @@ void ControlPopup::refresh() {
     session.menu.measure(measure_);
     session.menu.update(std::move(menu));
     executor_.spawn(open());
-  } else if (!tree_.opened().empty()) {
-    popupTrigger_ = tree_.opened();
-    session_ = std::make_unique<Session>(executor_, tree_.opened());
+  } else if (!ComboBox::opened(tree_).empty()) {
+    popupTrigger_ = ComboBox::opened(tree_);
+    session_ = std::make_unique<Session>(executor_, ComboBox::opened(tree_));
     tree_.hostList(true);
     executor_.spawn(open());
   }
@@ -427,7 +428,7 @@ base::Task ControlPopup::open() {
       std::min(size_t(12), node->element.choices.size()) * DropDown::kRow + 2);
   auto opened =
       co_await parent_.openPopup(session.window, anchor, anchor.width, height, &session.area);
-  if (!opened || !session.running || tree_.opened() != session.combo) {
+  if (!opened || !session.running || ComboBox::opened(tree_) != session.combo) {
     session.window.stop();
     dismiss();
     co_return;
