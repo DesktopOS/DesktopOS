@@ -22766,6 +22766,7 @@ int usePositionedTransfers();
 int useDeclaredUse(const std::string &root);
 int useDevices();
 int useClock();
+int useExecutorThreads();
 int useOpenSsl();
 int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
@@ -23309,6 +23310,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useNameResolution", useNameResolution)) {
+    return result;
+  }
+
+  if (auto result = runTest("useExecutorThreads", useExecutorThreads)) {
     return result;
   }
 

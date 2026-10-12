@@ -80,10 +80,10 @@ Some existing limits affect the first native framework:
   with a reset followed by current focus state. The native adapter clears held
   modifiers on reset and focus changes. Physical key events remain distinct from
   the future composed-text protocol.
-- [Executor](executor.md) is single-threaded and `stop()` does not wake a blocked
-  port wait. A UI runtime needs reliable cross-thread posting/wakeup and shutdown,
-  while keeping its trees and callbacks on the owning UI thread. A full worker
-  pool is not a prerequisite for initial controls.
+- [Executor](executor.md) is single-threaded. Other threads post work to it and stop it, which
+  wakes its wait, and hand results to its coroutines through a
+  [`Delivery`](executor.md#other-threads), so trees and callbacks stay on the owning UI thread.
+  There is no worker pool.
 - The [font library](font/README.md) has rasterization but no shaping, bidirectional
   layout or family lookup. Text editing must account for grapheme boundaries,
   selection, caret placement and composition; drawing codepoints is insufficient.
@@ -178,7 +178,6 @@ The remaining framework contracts are proposals:
 - List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
-- Cross-thread completion delivery to the owning UI thread.
 
 Avoid implementing CSS or a DOM just for potential Electron compatibility. Chromium
 would still use Blink. Building React-style syntax over native controls would also

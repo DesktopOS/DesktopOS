@@ -36,6 +36,44 @@ void Executor::ready(std::coroutine_handle<> handle) {
   ++count_;
 }
 
+void Executor::stop() {
+  running_ = false;
+  std::lock_guard lock(postLock_);
+  wakeLocked();
+}
+
+void Executor::post(std::function<void()> work) {
+  std::lock_guard lock(postLock_);
+  posted_.push_back(std::move(work));
+  hasPosted_ = true;
+  wakeLocked();
+}
+
+void Executor::wakeLocked() {
+  if (woken_ || !port_.valid()) {
+    return;
+  }
+  PortPacket packet{};
+  packet.key = reinterpret_cast<uintptr_t>(this);
+  packet.type = PortPacket::Type::kUser;
+  // A full port refuses it, but a full port wakes the wait anyway, and run checks for posted work
+  // after every wait.
+  woken_ = portSend(port_, &packet) == SystemCallError::kSuccess;
+}
+
+void Executor::runPosted() {
+  std::vector<std::function<void()>> work;
+  {
+    std::lock_guard lock(postLock_);
+    work.swap(posted_);
+    hasPosted_ = false;
+    woken_ = false;
+  }
+  for (auto &item : work) {
+    item();
+  }
+}
+
 void Executor::run(void (*stray)(const PortPacket &)) {
   if (!valid()) {
     return;
@@ -66,6 +104,12 @@ void Executor::run(void (*stray)(const PortPacket &)) {
 
     for (size_t i = 0; i < count; ++i) {
       const auto &packet = packets[i];
+
+      // A wake from post or stop, which runPosted below answers.
+      if (packet.type == PortPacket::Type::kUser &&
+          packet.key == reinterpret_cast<uintptr_t>(this)) {
+        continue;
+      }
 
       // Only kernel-generated packets carry a key this may follow. The type identifies them, and
       // portSend does not let a program forge that type.
@@ -99,6 +143,10 @@ void Executor::run(void (*stray)(const PortPacket &)) {
       } else {
         operation->pending = true;
       }
+    }
+
+    if (hasPosted_) {
+      runPosted();
     }
   }
 

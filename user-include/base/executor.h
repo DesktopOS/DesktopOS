@@ -6,6 +6,7 @@
  *   Desktop Base Library
  **********************************************************/
 #pragma once
+#include <atomic>
 #include <base/port.h>
 #include <base/system/handle.h>
 #include <base/system/object.h>
@@ -14,7 +15,10 @@
 #include <deque>
 #include <desktop/export.h>
 #include <exception>
+#include <functional>
+#include <mutex>
 #include <stdint.h>
+#include <vector>
 
 namespace desktop::base {
 
@@ -74,7 +78,8 @@ struct Task {
 
 // Single-threaded coroutine executor. Drains ready continuations before waiting on its port.
 // The ready queue and Operation lifetimes are unsynchronized; use each executor only from
-// its owning thread. Separate executors can run concurrently. See library/executor.md.
+// its owning thread, except post and stop, which any thread may call. Separate executors can run
+// concurrently. See library/executor.md.
 class Export Executor {
 public:
   Executor();
@@ -100,8 +105,15 @@ public:
   // binding go to `stray`, which may be null.
   void run(void (*stray)(const PortPacket &) = nullptr);
 
-  // Ends the loop. Checked between packets, so a run inside a wait ends when the wait does.
-  void stop() { running_ = false; }
+  // Ends the loop, from any thread: a run waiting on its port wakes and returns. One made before
+  // run starts is forgotten, since run starts the loop afresh.
+  void stop();
+
+  // Runs `work` on this executor's thread, from any thread: it is queued, and the executor's wait
+  // wakes to run it with its other work, in the order posted. This is how another thread hands a
+  // result to coroutines here; see Delivery in <base/delivery.h>. Work runs only inside run(), so
+  // what is posted after the last run ends is destroyed with the executor without running.
+  void post(std::function<void()> work);
 
   // Resumes ready continuations, and whatever they make ready, until none remain. Never waits on
   // the port and ignores stop(). Called outside run() after stopping a transport or window, which
@@ -114,11 +126,22 @@ private:
   // inline instead.
   static constexpr size_t kQueued = 64;
 
+  // Wakes the port's wait with a user packet naming this, unless one is already on its way, which
+  // keeps posting from filling the port. The caller holds postLock_.
+  void wakeLocked();
+  void runPosted();
+
   std::coroutine_handle<> queued_[kQueued];
   size_t head_ = 0;
   size_t count_ = 0;
   Port port_;
-  bool running_ = false;
+  std::atomic<bool> running_ = false;
+
+  // Work posted from any thread, whether there is any, and whether a wake is on its way.
+  std::mutex postLock_;
+  std::vector<std::function<void()>> posted_;
+  std::atomic<bool> hasPosted_ = false;
+  bool woken_ = false;
 };
 
 // A mutex coroutines wait on without blocking the thread.

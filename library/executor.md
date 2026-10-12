@@ -2,12 +2,33 @@
 
 [Executor](../user-include/base/executor.h) runs on one thread. Its ready queue,
 operation lifetimes and RPC state are not synchronized for concurrent use.
-`ready`, `spawn`, `run`, `stop` and `drain` must be used on the owning thread. Separate
-executors in separate threads or processes can run concurrently.
+`ready`, `spawn`, `run` and `drain` must be used on the owning thread; `post` and `stop` may be
+called from any (see [other threads](#other-threads)). Separate executors in separate threads or
+processes can run concurrently.
 
 The executor drains ready continuations before waiting on its port. Queue overflow
-resumes a continuation inline, so callers must allow reentrancy. `stop()` changes
-the loop flag; it does not wake a thread blocked in `portWait`.
+resumes a continuation inline, so callers must allow reentrancy.
+
+## Other threads
+
+`post` queues a function from any thread, under a lock, and wakes the executor's wait with a
+`kUser` packet naming the executor, which `run` answers itself rather than handing to its `stray`
+callback. Only one such packet is on its way at a time, so posting cannot fill the port; were the
+port full anyway, its other packets wake the wait, and `run` runs posted work after every wait.
+Posted functions run on the executor's thread, inside `run`, in the order each thread posted
+them. Work posted after the last `run` ends is destroyed with the executor without running.
+
+`stop` sets the loop's flag and wakes the wait the same way, so a thread blocked in `run` returns.
+`run` sets the flag afresh as it starts, so a stop made before it is forgotten.
+
+A [`Delivery`](../user-include/base/delivery.h) carries one value from another thread to a
+coroutine: the coroutine awaits it, and the other thread calls a `Sender` with the value, which
+posts the coroutine's resumption. The await gives nothing once every copy of the sender is gone
+without delivering, so a worker that fails cannot leave the coroutine waiting forever. A
+coroutine destroyed while it waits is not resumed. With a window host's
+[`perform`](ui/README.md#window-host), work done on another thread is drawn when it finishes.
+Nothing here starts threads; there is no worker pool. `useExecutorThreads` in the test suite posts
+from two threads, stops a waiting run from another, and delivers a worker's result.
 
 ## Waiting on objects
 

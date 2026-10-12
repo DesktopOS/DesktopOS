@@ -608,8 +608,9 @@ Settings overlaps its window host's input, configuration and presentation with a
 preview update on one executor. Closing first cancels the view token, stops the host and closes
 the timer. The executor continues until the host is idle and all application coroutines finish,
 including timer cancellation delivered through its port. The owner then drains ready continuations before closing and destroying
-resources. This exercises cancellation on the existing executor; it does not
-provide cross-thread posting or a worker pool.
+resources. This exercises cancellation on the existing executor. Work on other threads reaches the
+UI thread through [`Executor::post` and `Delivery`](../executor.md#other-threads), and a window
+host draws its result when that work was handed to `perform`.
 
 ## Validation
 
