@@ -107,6 +107,7 @@ mimalloc_library = static_library(
 base_port_library = static_library(
   'base_port',
   files(
+    'mlibc/ifaddrs.cpp',
     'mlibc/lookup.cpp',
     'mlibc/malloc.cpp',
     'mlibc/mimalloc_platform.cpp',

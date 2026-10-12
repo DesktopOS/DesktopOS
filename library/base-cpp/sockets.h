@@ -141,6 +141,9 @@ int resolveName(const char *name, int family,
                 char *canonical, size_t capacity);
 int resolveAddress(int family, const uint8_t *address, char *name, size_t capacity);
 int addressesConfigured(bool *ipv4, bool *ipv6);
+int interfaceAddresses(void (*found)(void *context, const char *name, bool up, bool loopback,
+                                     int family, const uint8_t *address, uint8_t prefixLength),
+                       void *context);
 
 // The process's connection to the network service, opened on first use under its own lock.
 class NetworkConnection {

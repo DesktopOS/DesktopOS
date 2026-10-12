@@ -15,6 +15,8 @@
 #include <cstdlib>
 #include <cstring>
 #include <functional>
+#include <ifaddrs.h>
+#include <net/if.h>
 #include <netdb.h>
 #include <network.capnp.h>
 #include <network.rpc.h>
@@ -124,6 +126,22 @@ void local(Checks &checks) {
   checks.check(host && host->h_addrtype == AF_INET && host->h_length == 4 && host->h_addr_list[0] &&
                    !memcmp(host->h_addr_list[0], "\x7f\0\0\1", 4),
                "gethostbyname did not find localhost's IPv4 address");
+
+  // getifaddrs reports the network service's interfaces; loopback is always there.
+  ifaddrs *interfaces = nullptr;
+  if (checks.check(getifaddrs(&interfaces) == 0, "getifaddrs failed")) {
+    bool loopback = false;
+    for (auto *each = interfaces; each; each = each->ifa_next) {
+      if (each->ifa_addr && each->ifa_addr->sa_family == AF_INET && each->ifa_netmask &&
+          (each->ifa_flags & (IFF_UP | IFF_LOOPBACK)) == (IFF_UP | IFF_LOOPBACK)) {
+        auto address = reinterpret_cast<sockaddr_in *>(each->ifa_addr)->sin_addr.s_addr;
+        auto mask = reinterpret_cast<sockaddr_in *>(each->ifa_netmask)->sin_addr.s_addr;
+        loopback = loopback || ((address == htonl(INADDR_LOOPBACK)) && (mask == htonl(0xff000000)));
+      }
+    }
+    freeifaddrs(interfaces);
+    checks.check(loopback, "getifaddrs did not report loopback's 127.0.0.1/8");
+  }
 }
 
 // Runs `body` against a connection to the network service, giving up after 15 seconds.

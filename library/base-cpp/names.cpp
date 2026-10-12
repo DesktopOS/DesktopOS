@@ -146,4 +146,32 @@ int addressesConfigured(bool *ipv4, bool *ipv6) {
     co_return 0;
   });
 }
+
+int interfaceAddresses(void (*found)(void *context, const char *name, bool up, bool loopback,
+                                     int family, const uint8_t *address, uint8_t prefixLength),
+                       void *context) {
+  return withNetwork(ENETDOWN, [&](rpc::Network::Client &network) -> base::Async<int> {
+    auto answered = co_await network.configurationRequest().send();
+    if (!answered.ok()) {
+      co_return ENETDOWN;
+    }
+
+    for (auto interface : answered.results().getInterfaces()) {
+      auto up = interface.getLink() == ::Network::Link::UP;
+      auto name = interface.getName();
+      for (auto assigned : interface.getAddresses()) {
+        auto loopback = assigned.getOrigin() == ::Network::Origin::LOOPBACK;
+        auto address = assigned.getAddress();
+        if (address.isIpv4() && address.getIpv4().size() == 4) {
+          found(context, name.cStr(), up, loopback, AF_INET, address.getIpv4().begin(),
+                assigned.getPrefixLength());
+        } else if (address.isIpv6() && address.getIpv6().size() == 16) {
+          found(context, name.cStr(), up, loopback, AF_INET6, address.getIpv6().begin(),
+                assigned.getPrefixLength());
+        }
+      }
+    }
+    co_return 0;
+  });
+}
 } // namespace desktop::files

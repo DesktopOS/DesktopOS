@@ -287,6 +287,14 @@ struct FileOperations {
   // Whether an interface has an IPv4 address, or an IPv6 address that is not link-local, other
   // than loopback's: what AI_ADDRCONFIG asks. An errno value.
   int (*addressesConfigured)(bool *ipv4, bool *ipv6);
+
+  // Passes each address of each interface to `found`, in the network service's order, for
+  // getifaddrs(): the interface's name, whether its link is up, whether it is the loopback
+  // interface, AF_INET or AF_INET6, the address (four or sixteen bytes) and its prefix length. An
+  // errno value.
+  int (*interfaceAddresses)(void (*found)(void *context, const char *name, bool up, bool loopback,
+                                          int family, const uint8_t *address, uint8_t prefixLength),
+                            void *context);
 };
 
 // Installs the operations; whatever provides files does this once before use. Null uninstalls.
