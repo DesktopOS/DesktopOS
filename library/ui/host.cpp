@@ -56,7 +56,7 @@ WindowHost::WindowHost(base::Executor &executor, std::function<Element()> view, 
           executor, window_, tree_,
           [this](SkCanvas &canvas, const Tree &shown, const window::Configuration &config) {
             auto *faces = fonts_.at(config.scale);
-            return faces && (shown.root().element.role == Role::Menu
+            return faces && (shown.root().element.role() == Role::Menu
                                  ? paint(canvas, shown, *faces, pictures_, colors_)
                                  : paintDropDown(canvas, shown, *faces, pictures_, colors_));
           },

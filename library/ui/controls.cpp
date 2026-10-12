@@ -1,45 +1,12 @@
 #include <algorithm>
 #include <cmath>
 #include <icons/cursors.h>
+#include <typeindex>
 #include <ui/control.h>
 #include <unordered_map>
 #include <unordered_set>
 
 namespace desktop::ui {
-Element defaultButton(Id id, std::string name, Action action, bool available) {
-  auto result = button(std::move(id), std::move(name), std::move(action), available);
-  result.isDefault = true;
-  return result;
-}
-float menuHeight(const Element &menu) {
-  float height = 2 * MenuMetrics::kInset;
-  for (const auto &item : menu.children) {
-    height += item.role == Role::Separator ? MenuMetrics::kSeparator : MenuMetrics::kRow;
-  }
-  return height;
-}
-float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure) {
-  float width = 0;
-  for (const auto &item : menu.children) {
-    if (item.role == Role::MenuItem) {
-      width =
-          std::max(width, measure ? measure(item.label) +
-                                        (item.shortcut.empty() ? 0 : 20 + measure(item.shortcut))
-                                  : 0);
-    }
-  }
-  return std::ceil(width) + MenuMetrics::kGutter + 8 + 2 * MenuMetrics::kInset;
-}
-CheckState checkboxState(const Element &element) {
-  return element.checkState.valid() ? element.checkState.get()
-         : element.checked.get()    ? CheckState::On
-                                    : CheckState::Off;
-}
-Element spacer(Id id) {
-  auto result = label(std::move(id), {});
-  result.width = fill();
-  return result;
-}
 Popup popup(Id id, Element content, float width, float height, Action dismissed) {
   Popup made;
   made.id = std::move(id);
@@ -171,45 +138,30 @@ bool path(Node &node, const Id &id, std::vector<Node *> &parents) {
 } // namespace
 
 bool Tree::update(Element root) {
-  if (root.role == Role::MenuItem || root.role == Role::Separator) {
+  // A menu's items belong to a menu, which every container but a menu turns away.
+  if (!root.control || root.role() == Role::MenuItem || root.role() == Role::Separator) {
     return false;
   }
   std::unordered_set<Id> ids;
-  std::vector<const Element *> radios;
+  // The declarations so far, by the type of their controls, for Control::valid.
+  std::unordered_map<std::type_index, std::vector<const Element *>> kinds;
   auto valid = [](const Length &length) {
     return std::isfinite(length.value) && length.value >= 0 && std::isfinite(length.minimum) &&
            length.minimum >= 0 && !std::isnan(length.maximum) && length.minimum <= length.maximum;
   };
   auto validate = [&](auto &&self, const Element &e) -> bool {
-    if (e.id.empty() || !ids.insert(e.id).second || !valid(e.width) || !valid(e.height) ||
-        !std::isfinite(e.gap) || e.gap < 0) {
+    if (e.id.empty() || !e.control || !ids.insert(e.id).second || !valid(e.width) ||
+        !valid(e.height)) {
       return false;
     }
-    if (e.role == Role::Checkbox && e.checked.valid() && e.checkState.valid()) {
+    const auto &control = *e.control;
+    auto &earlier = kinds[std::type_index(typeid(control))];
+    if (!e.control->valid(e, earlier)) {
       return false;
     }
-    if (e.role == Role::RadioButton) {
-      for (auto other : radios) {
-        if (e.text.same(other->text) && e.choice == other->choice) {
-          return false;
-        }
-      }
-      radios.push_back(&e);
-    }
-    if (!e.children.empty() && !(e.control && e.control->contains())) {
-      return false;
-    }
+    earlier.push_back(&e);
     for (const auto &child : e.children) {
-      if (child.role == Role::Menu) {
-        return false;
-      }
-      if (e.role == Role::Menu && child.role != Role::MenuItem && child.role != Role::Separator) {
-        return false;
-      }
-      if ((child.role == Role::MenuItem || child.role == Role::Separator) && e.role != Role::Menu) {
-        return false;
-      }
-      if (!self(self, child)) {
+      if (!child.control || !e.control->accepts(child) || !self(self, child)) {
         return false;
       }
     }
@@ -247,13 +199,13 @@ bool Tree::update(Element root) {
     return node;
   };
   auto previous = kept.find(focus_);
-  auto previousRole = previous == kept.end() ? Role::Label : previous->second->element.role;
+  auto previousRole = previous == kept.end() ? Role::Label : previous->second->element.role();
   auto pressed = kept.find(pressed_);
-  auto pressedRole = pressed == kept.end() ? Role::Label : pressed->second->element.role;
+  auto pressedRole = pressed == kept.end() ? Role::Label : pressed->second->element.role();
   root_ = build(build, std::move(root));
   auto focused = findMutable(focus_);
   if (!focused || !focusable(focused->element) || previous == kept.end() ||
-      previousRole != focused->element.role) {
+      previousRole != focused->element.role()) {
     focus_.clear();
   }
   auto pointed = findMutable(hovered_);
@@ -263,7 +215,7 @@ bool Tree::update(Element root) {
   // A press requires the same enabled role.
   if (!pressed_.empty()) {
     if (auto held = findMutable(pressed_);
-        !held || !enabled(held->element) || held->element.role != pressedRole) {
+        !held || !enabled(held->element) || held->element.role() != pressedRole) {
       pressed_.clear();
       pressedByKey_ = false;
     }
@@ -291,7 +243,7 @@ bool Tree::update(Element root) {
   return true;
 }
 void Tree::layout(float width, float height, float padding) {
-  padding_ = root_.element.role == Role::Menu ? MenuMetrics::kInset : std::max(0.0f, padding);
+  padding_ = root_.element.control ? root_.element.control->padding(padding) : 0;
   width_ = std::max(0.0f, width);
   height_ = std::max(0.0f, height);
   Rect bounds{padding_, padding_, std::max(0.0f, width_ - 2 * padding_),
@@ -348,51 +300,9 @@ void Tree::focusWindow(bool focused) {
     interrupt(focus_);
   }
 }
-bool Tree::menuKey(Key key, bool repeat) {
-  if (key == Key::Escape || key == Key::Tab) {
-    cancel();
-    auto dismiss = root_.element.action;
-    dismiss.invoke();
-    return true;
-  }
-  if (key == Key::Enter || key == Key::Space) {
-    if (auto node = findMutable(focus_); node && enabled(node->element) && !repeat) {
-      activateNode(*node);
-      return true;
-    }
-    return false;
-  }
-  if (key != Key::Up && key != Key::Down && key != Key::Home && key != Key::End) {
-    return false;
-  }
-  std::vector<Id> order;
-  for (auto &child : root_.children) {
-    if (focusable(child.element)) {
-      order.push_back(child.element.id);
-    }
-  }
-  if (order.empty()) {
-    return false;
-  }
-  cancel();
-  hovered_.clear();
-  auto found = std::find(order.begin(), order.end(), focus_);
-  size_t index = key == Key::End || (key == Key::Up && found == order.end()) ? order.size() - 1 : 0;
-  if (found != order.end() && key != Key::Home && key != Key::End) {
-    index =
-        (size_t(found - order.begin()) + (key == Key::Up ? order.size() - 1 : 1)) % order.size();
-  }
-  focus_ = order[index];
-  revealFocus();
-  return true;
-}
 bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   if (!active_) {
     return false;
-  }
-  // A key ends a selection drag.
-  if (auto *dragged = findMutable(captured_); dragged && dragged->element.role == Role::TextField) {
-    captured_.clear();
   }
   // An open overlay takes the keys first. Tab it does not use closes it and moves on.
   if (auto *open = findMutable(overlay_); open && open->element.control) {
@@ -404,6 +314,11 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
     }
     closeOverlay();
   }
+  if (root_.element.control) {
+    if (auto taken = root_.element.control->rootKey(*this, root_, {key, shift, control, repeat})) {
+      return *taken;
+    }
+  }
   if (control) {
     auto node = findMutable(focus_);
     return node && enabled(node->element) && node->element.control &&
@@ -411,9 +326,6 @@ bool Tree::key(Key key, bool shift, bool repeat, bool control) {
   }
   if (key == Key::Tab) {
     interrupt(focus_);
-  }
-  if (root_.element.role == Role::Menu) {
-    return menuKey(key, repeat);
   }
   // Any other key abandons a Space hold, so its release does not act on a control the user has
   // moved on from.
@@ -480,6 +392,7 @@ void Tree::interrupt(const Id &id) {
     node->element.control->interrupted(*this, *node);
   }
 }
+Node *Tree::at(float x, float y) { return hit(*this, root_, x, y); }
 Id Tree::hitAt(float x, float y) {
   auto *node = hit(*this, root_, x, y);
   return node ? node->element.id : Id{};
@@ -521,10 +434,8 @@ long Tree::wheelSteps(const Id &target, float distance, float step) {
 }
 
 Id Tree::entered() const {
-  // A pressable icon is a toolbar button, so it takes Enter itself too.
   if (const auto *focused = find(focus_);
-      focused && (focused->element.role == Role::Button || focused->element.role == Role::Icon) &&
-      enabled(focused->element)) {
+      focused && enabled(focused->element) && focused->element.control->enters(true)) {
     return focus_;
   }
   const Node *found = nullptr;
@@ -532,7 +443,7 @@ Id Tree::entered() const {
     if (found) {
       return;
     }
-    if (node.element.role == Role::Button && node.element.isDefault) {
+    if (node.element.control && node.element.control->enters(false)) {
       found = &node;
       return;
     }
@@ -620,16 +531,23 @@ bool Tree::press(float x, float y, bool extend, unsigned clicks) {
     return open->element.control->overlayPress(*this, *open, x, y);
   }
   cancel();
+  // The root takes what it wants first. What it holds or captures does not change the hover it
+  // chose.
+  if (root_.element.control) {
+    if (auto taken = root_.element.control->rootPress(*this, root_, {x, y, extend, clicks})) {
+      if (*taken == Grip::Hold) {
+        pressed_ = root_.element.id;
+        pressedByKey_ = false;
+      } else if (*taken == Grip::Capture) {
+        captured_ = root_.element.id;
+      }
+      return true;
+    }
+  }
   auto node = hit(*this, root_, x, y);
   // A container's own part, such as a scroll bar, takes the press without focus.
   if (node && !node->element.control->focusable()) {
     return grip(*node, {x, y, extend, clicks, false});
-  }
-  if (root_.element.role == Role::Menu) {
-    menuDrag_ = root_.bounds.contains(x, y);
-    focus_ = node ? node->element.id : Id{};
-    exchangeHover(focus_);
-    return true;
   }
   if (!node) {
     return cancel();
@@ -668,13 +586,6 @@ bool Tree::release(float x, float y) {
     hover(x, y);
     return true;
   }
-  if (std::exchange(menuDrag_, false)) {
-    if (auto node = hit(*this, root_, x, y); node && focusable(node->element)) {
-      activateNode(*node);
-    }
-    hover(x, y);
-    return true;
-  }
   if (pressed_.empty() || pressedByKey_) {
     return false;
   }
@@ -690,7 +601,6 @@ bool Tree::release(float x, float y) {
 }
 bool Tree::cancel() {
   bool dropped = !std::exchange(captured_, {}).empty();
-  dropped = std::exchange(menuDrag_, false) || dropped;
   dropped = closeOverlay() || dropped;
   if (pressed_.empty()) {
     return dropped;
@@ -710,32 +620,30 @@ bool Tree::hover(float x, float y) {
     auto *node = findMutable(captured_);
     return node && node->element.control && node->element.control->drag(*this, *node, x, y);
   }
+  if (root_.element.control) {
+    if (auto taken = root_.element.control->rootHover(*this, root_, x, y)) {
+      return *taken;
+    }
+  }
   auto node = hit(*this, root_, x, y);
   auto id = node ? node->element.id : Id{};
   if (!pressed_.empty() && !pressedByKey_ && id != pressed_) {
     id.clear();
   }
-  // A menu selects the row under the pointer, and none on its bar.
-  bool menuChanged = false;
-  if (root_.element.role == Role::Menu) {
-    auto selected = node && focusable(node->element) ? id : Id{};
-    menuChanged = focus_ != selected;
-    focus_ = std::move(selected);
-  }
-  return exchangeHover(std::move(id)) || menuChanged;
+  return exchangeHover(std::move(id));
 }
 bool Tree::unhover() {
-  bool menuChanged = root_.element.role == Role::Menu && !focus_.empty();
-  if (menuChanged) {
-    focus_.clear();
-  }
   auto *open = findMutable(overlay_);
   const auto *control = open ? open->element.control.get() : nullptr;
   bool overlayChanged = control && control->overlayLeave(*this, *open);
   bool holds = control && control->overlayHolds(*this, *open);
-  bool dropped =
-      root_.element.role != Role::Menu && !holds && !pressedByKey_ && captured_.empty() && cancel();
-  return exchangeHover({}) || menuChanged || dropped || overlayChanged;
+  if (root_.element.control) {
+    if (auto taken = root_.element.control->rootLeave(*this, root_)) {
+      return *taken || overlayChanged;
+    }
+  }
+  bool dropped = !holds && !pressedByKey_ && captured_.empty() && cancel();
+  return exchangeHover({}) || dropped || overlayChanged;
 }
 const Node *Tree::tooltipAt(float x, float y) const {
   if (!pressed_.empty() || !captured_.empty() || !overlay_.empty()) {

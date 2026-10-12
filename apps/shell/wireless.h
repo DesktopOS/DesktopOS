@@ -246,8 +246,7 @@ public:
   ui::Element joinView() {
     std::vector<ui::Element> rows;
     if (manual) {
-      auto field = ui::field("network-name", "Network name", ssid.bind());
-      field.maxLength = 32;
+      auto field = ui::field("network-name", "Network name", ssid.bind(), {.maxLength = 32});
       field.enabled = !busy;
       rows.push_back(std::move(field));
       auto open = ui::checkbox("open-network", "Open network", unprotected.bind());
@@ -259,9 +258,8 @@ public:
     } else {
       rows.push_back(ui::label("network-name", name(joining.ssid)));
     }
-    auto field = ui::field("password", "Password", password.bind());
-    field.maxLength = 64;
-    field.secret = true;
+    auto field =
+        ui::field("password", "Password", password.bind(), {.secret = true, .maxLength = 64});
     field.enabled = !busy && !(manual ? unprotected.get() : joining.security == Security::Open);
     rows.push_back(std::move(field));
     rows.push_back(ui::label("join-status", busy ? "Connecting…" : message));

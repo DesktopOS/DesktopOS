@@ -13096,7 +13096,7 @@ static int usePopups() {
         }
       } painted{executor}, idle{executor};
       value.set("Selected text");
-      tree.update(desktop::ui::field("edit", "", value.bind(), true));
+      tree.update(desktop::ui::field("edit", "", value.bind(), {.compact = true}));
       tree.layout(240, 80);
       tree.focusWindow(true);
       tree.key(desktop::ui::Key::Tab);
@@ -13113,7 +13113,7 @@ static int usePopups() {
           executor, dialog, tree,
           [&](SkCanvas &canvas, const desktop::ui::Tree &view,
               const desktop::window::Configuration &) {
-            check(view.root().element.role == desktop::ui::Role::Menu,
+            check(view.root().element.role() == desktop::ui::Role::Menu,
                   "text context popup paints a menu tree");
             check(view.find("cut")->element.enabled == (action != "empty") &&
                       view.find("copy")->element.enabled == (action != "empty") &&

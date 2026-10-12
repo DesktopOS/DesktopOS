@@ -76,12 +76,6 @@ void remember(std::vector<TextSnapshot> &history, TextSnapshot snapshot) {
   history.push_back(std::move(snapshot));
 }
 
-// The 22-unit box the value is edited in: the whole field when compact, otherwise below its
-// caption.
-Rect fieldBox(const Node &node) {
-  auto b = node.bounds;
-  return {b.x, node.element.compact ? b.y : b.y + b.height - 22, b.width, 22};
-}
 Rect inset(Rect r, float by) {
   return {r.x + by, r.y + by, std::max(0.0f, r.width - 2 * by), std::max(0.0f, r.height - 2 * by)};
 }
@@ -89,33 +83,35 @@ SkRect rect(Rect r) { return SkRect::MakeXYWH(r.x, r.y, r.width, r.height); }
 
 class FieldControl : public Control {
 public:
+  FieldControl(Binding<std::string> value, FieldOptions options)
+      : value_(std::move(value)), options_(options) {}
   Role role() const override { return Role::TextField; }
-  bool enabled(const Element &e) const override { return e.enabled && e.text.valid(); }
+  bool enabled(const Element &e) const override { return e.enabled && value_.valid(); }
 
   // A new field puts its caret at the end of its value.
-  std::unique_ptr<ControlState> created(const Node &node) const override {
+  std::unique_ptr<ControlState> created(const Node &) const override {
     auto state = std::make_unique<TextState>();
-    state->caret = state->anchor = node.element.text.get().size();
-    sync(*state, node.element);
+    state->caret = state->anchor = value_.get().size();
+    sync(*state);
     return state;
   }
   // The caret and scroll stay; the undo history stays only for the same binding, length limit and
   // masking.
   void updated(Tree &, Node &node, const Element &previous) const override {
     auto &state = *stateOf<TextState>(node);
-    const auto &e = node.element;
-    if (!previous.text.same(e.text) || previous.maxLength != e.maxLength ||
-        previous.secret != e.secret) {
+    const auto &before = static_cast<const FieldControl &>(*previous.control);
+    if (!before.value_.same(value_) || before.options_.maxLength != options_.maxLength ||
+        before.options_.secret != options_.secret) {
       state.editing = {};
     }
-    sync(state, e);
+    sync(state);
   }
   // A compact field is its box; a captioned one is its caption, a gap and the box.
-  Size measure(const Tree &, const Node &node, Constraints) const override {
-    return {0, node.element.compact ? 22.0f : 18 + 4 + 22.0f};
+  Size measure(const Tree &, const Node &, Constraints) const override {
+    return {0, options_.compact ? 22.0f : 18 + 4 + 22.0f};
   }
   void arranged(Tree &tree, Node &node) const override {
-    sync(*stateOf<TextState>(node), node.element);
+    sync(*stateOf<TextState>(node));
     reveal(tree, node);
   }
 
@@ -124,12 +120,12 @@ public:
     const auto b = node.bounds;
     const auto &colors = p.colors;
     const auto &state = *stateOf<TextState>(node);
-    if (!e.compact) {
+    if (!options_.compact) {
       p.label(e.label, b.x, b.y, 18, true);
     }
     // 22 tall: a two-unit ring of face around the white field, so at rest no rule shows. Under the
     // pointer or with the caret, the ring's outer unit sinks.
-    Rect field = fieldBox(node);
+    Rect field = box(node);
     p.box(field, colors.face);
     p.box(inset(field, 2), colors.window);
     if (shown.pointed || shown.focused) {
@@ -137,7 +133,7 @@ public:
     }
     SkAutoCanvasRestore fieldRestore(&p.canvas, true);
     p.canvas.clipRect(rect(inset(field, 2)));
-    auto value = e.displayText();
+    auto value = masked();
     std::string_view shownValue(value);
     float caret = p.width(shownValue.substr(0, state.caret));
     // Text starts 4 in. An empty compact field shows its label as a grey hint.
@@ -149,7 +145,7 @@ public:
     if (selected) {
       p.box(selection, shown.focused ? colors.selection : colors.inactiveSelectionRow);
     }
-    if (e.compact && value.empty()) {
+    if (options_.compact && value.empty()) {
       p.text(e.label, x, field.y, field.height, colors.grayText);
     } else {
       p.text(value, x, field.y, field.height, shown.available ? colors.text : colors.grayText);
@@ -168,8 +164,8 @@ public:
   // Its value, masked when secret. Activating it does nothing; a provider focuses it instead.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
-    result.value = node.element.displayText();
-    result.secret = node.element.secret;
+    result.value = masked();
+    result.secret = options_.secret;
     if (result.focusable) {
       result.actions = {Act::Focus};
     }
@@ -177,11 +173,18 @@ public:
   }
   bool act(Tree &, Node &, Act) const override { return false; }
 
-  // The keys that edit and move; Up, Down and the page keys go on to the region around it.
+  // The keys that edit and move; Up, Down and the page keys go on to the region around it. A key
+  // ends a selection drag.
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (tree.captured() == node.element.id) {
+      tree.dropCapture();
+    }
     return edit(tree, node, press.key, press.shift, press.control);
   }
-  void interrupted(Tree &, Node &node) const override {
+  void interrupted(Tree &tree, Node &node) const override {
+    if (tree.captured() == node.element.id) {
+      tree.dropCapture();
+    }
     stateOf<TextState>(node)->editing.group = TextEdit::None;
   }
 
@@ -189,7 +192,7 @@ public:
   // selects a word and a third the whole value. The pointer is captured to drag the selection.
   Grip press(Tree &tree, Node &node, const PointerPress &press) const override {
     auto &state = *stateOf<TextState>(node);
-    sync(state, node.element);
+    sync(state);
     state.editing.group = TextEdit::None;
     state.caret = caretAt(tree, node, press.x);
     if (!press.extend || !press.focused) {
@@ -211,7 +214,7 @@ public:
   }
   bool drag(Tree &tree, Node &node, float x, float) const override {
     auto &state = *stateOf<TextState>(node);
-    sync(state, node.element);
+    sync(state);
     size_t previous = state.caret;
     auto at = caretAt(tree, node, x);
     if (state.clicks == 2) {
@@ -229,8 +232,25 @@ public:
   }
   std::string_view cursor() const override { return icons::cursors::kText; }
 
-  static void sync(TextState &state, const Element &e) {
-    auto value = e.text.get();
+  // The field a node with text state declares.
+  static const FieldControl &of(const Node &node) {
+    return static_cast<const FieldControl &>(*node.element.control);
+  }
+  // The 22-unit box the value is edited in: the whole field when compact, otherwise below its
+  // caption.
+  static Rect box(const Node &node) {
+    auto b = node.bounds;
+    return {b.x, of(node).options_.compact ? b.y : b.y + b.height - 22, b.width, 22};
+  }
+  // Its value as drawn: asterisks when secret.
+  std::string masked() const {
+    auto value = value_.get();
+    return options_.secret ? std::string(value.size(), '*') : value;
+  }
+  bool secret() const { return options_.secret; }
+
+  void sync(TextState &state) const {
+    auto value = value_.get();
     if (!state.editing.identity || value != state.editing.value) {
       auto revision = state.editing.revision + 1;
       state.editing = {};
@@ -244,9 +264,9 @@ public:
   // Keeps the viewport stable until the active end crosses an edge, including after a resize.
   static void reveal(const Tree &tree, Node &node) {
     auto &state = *stateOf<TextState>(node);
-    auto displayed = node.element.displayText();
+    auto displayed = of(node).masked();
     auto value = std::string_view(displayed);
-    float visible = std::max(0.0f, fieldBox(node).width - 9);
+    float visible = std::max(0.0f, box(node).width - 9);
     float caret = tree.measureText(value.substr(0, state.caret));
     state.offset =
         std::clamp(state.offset, 0.0f, std::max(0.0f, tree.measureText(value) - visible));
@@ -254,10 +274,10 @@ public:
   }
   static size_t caretAt(const Tree &tree, const Node &node, float x) {
     const auto &state = *stateOf<TextState>(node);
-    auto displayed = node.element.displayText();
+    auto displayed = of(node).masked();
     auto value = std::string_view(displayed);
     auto width = [&](size_t count) { return tree.measureText(value.substr(0, count)); };
-    float along = x - fieldBox(node).x - 4 + state.offset;
+    float along = x - box(node).x - 4 + state.offset;
     size_t first = 0, last = value.size();
     while (first < last) {
       size_t middle = first + (last - first) / 2;
@@ -281,7 +301,8 @@ public:
     auto &editing = state.editing;
     auto next = editing.value;
     next.replace(first, last - first, value);
-    if (!value.empty() && next.size() > node.element.maxLength) {
+    const auto &field = of(node);
+    if (!value.empty() && next.size() > field.options_.maxLength) {
       return false;
     }
     if (next == editing.value) {
@@ -305,13 +326,13 @@ public:
     editing.value = std::move(next);
     ++editing.revision;
     state.caret = state.anchor = first + value.size();
-    node.element.text.set(editing.value);
+    field.value_.set(editing.value);
     reveal(tree, node);
     return true;
   }
   static bool edit(const Tree &tree, Node &node, Key key, bool shift, bool control) {
     auto &state = *stateOf<TextState>(node);
-    sync(state, node.element);
+    of(node).sync(state);
     auto &editing = state.editing;
     size_t first = std::min(state.caret, state.anchor), last = std::max(state.caret, state.anchor);
     if (key == Key::Undo || key == Key::Redo) {
@@ -328,7 +349,7 @@ public:
       state.caret = snapshot.caret;
       state.anchor = snapshot.anchor;
       ++editing.revision;
-      node.element.text.set(editing.value);
+      of(node).value_.set(editing.value);
       reveal(tree, node);
       return true;
     }
@@ -381,12 +402,12 @@ public:
     reveal(tree, node);
     return true;
   }
+
+private:
+  Binding<std::string> value_;
+  FieldOptions options_;
 };
 
-const std::shared_ptr<const FieldControl> &fieldControl() {
-  static const auto made = std::make_shared<const FieldControl>();
-  return made;
-}
 } // namespace
 
 size_t TextField::caret(const Node &node) {
@@ -408,12 +429,13 @@ std::optional<TextTarget> Tree::textTarget() {
   if (!active_ || !state || !enabled(node->element)) {
     return {};
   }
-  FieldControl::sync(*state, node->element);
+  const auto &field = FieldControl::of(*node);
+  field.sync(*state);
   return TextTarget{focus_,
                     state->editing.identity,
                     state->editing.revision,
                     {state->editing.value, state->caret, state->anchor},
-                    node->element.secret};
+                    field.secret()};
 }
 bool Tree::matches(const TextTarget &target) {
   auto current = textTarget();
@@ -455,7 +477,7 @@ std::optional<TextTarget> Tree::contextText(float x, float y) {
     return {};
   }
   cancel();
-  FieldControl::sync(*state, node->element);
+  FieldControl::of(*node).sync(*state);
   if (auto *previous = findMutable(focus_); previous && previous->element.control) {
     previous->element.control->interrupted(*this, *previous);
   }
@@ -467,7 +489,7 @@ std::optional<TextTarget> Tree::contextText(float x, float y) {
   auto width = [&](size_t count) {
     return measureText(std::string_view(state->editing.value).substr(0, count));
   };
-  float along = x - fieldBox(*node).x - 4 + state->offset;
+  float along = x - FieldControl::box(*node).x - 4 + state->offset;
   if (first == last || along < width(first) || along >= width(last)) {
     state->caret = state->anchor = at;
   }
@@ -476,13 +498,11 @@ std::optional<TextTarget> Tree::contextText(float x, float y) {
   return textTarget();
 }
 
-Element field(Id id, std::string name, Binding<std::string> value, bool compact) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::TextField;
-  result.control = fieldControl();
-  result.text = std::move(value);
-  result.compact = compact;
+Element field(Id id, std::string name, Binding<std::string> value, FieldOptions options) {
+  Element result;
+  result.id = std::move(id);
+  result.control = std::make_shared<const FieldControl>(std::move(value), options);
+  result.label = std::move(name);
   return result;
 }
 } // namespace desktop::ui

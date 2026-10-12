@@ -157,13 +157,13 @@ struct MenuMetrics {
 enum class LabelStyle { Normal, Heading, Secondary };
 enum class Orientation { Horizontal, Vertical };
 
-// The picture an Icon role draws. One role with a glyph rather than a role per picture, since they
+// The picture an icon draws. One role with a glyph rather than a role per picture, since they
 // share the behavior (a fixed hit-tested square that hovers and activates like a button), which is
 // better written once.
 enum class Icon : uint8_t {
   None,
 
-  // A battery filled in proportion to `value`, with `Element::supply` in its middle. A negative
+  // A battery filled in proportion to `value`, with `supply` in its middle. A negative
   // `value` draws an empty outline, meaning no reading rather than a flat battery.
   Battery,
 
@@ -200,74 +200,37 @@ struct Export ControlState {
 };
 
 using Id = std::string;
+
+// What an application declares: a tree of these, which Tree::update keeps its interaction state
+// against. What only one kind of element uses, such as a field's binding or a slider's range, is
+// its control's, which the builders below make from their arguments.
 struct Element {
   Id id;
-  Role role = Role::Label;
 
-  // How it is measured, painted and operated, for the controls that have moved to the control
-  // protocol (ui/control.h). Shared and immutable; the builders make it.
+  // What it is: how it is measured, painted and operated, holding what its declaration said that
+  // only it uses (ui/control.h). Shared and immutable; the builders make it.
   std::shared_ptr<const Control> control;
 
+  // The text it shows, or what it is called where it shows none, as an icon or a slider.
   std::string label;
   std::string tooltip; // Plain text; newlines separate tooltip rows. Empty means no tooltip.
   bool enabled = true;
-  bool compact = false; // Text fields use the label as a hint instead of a caption.
-  bool secret = false;  // Text fields draw asterisks and allow paste, but neither copy nor cut.
-  LabelStyle labelStyle = LabelStyle::Normal;
-  // A label breaks its text into lines to fit its width, and is 18 units tall for each line. See
-  // wrapLines.
-  bool wrap = false;
-
-  // A push button Enter activates when focus is not on another push button. See Tree::key.
-  bool isDefault = false;
-
-  // A row can keep its children at their preferred heights, aligned at the top, when one
-  // contains several rows (such as a column of radio options).
-  bool alignTop = false;
-  float gap = 4; // Spacing between children of a row, column or scroll region.
 
   // Its length along each axis. A fill shares what a row has left of its width, or what a column
   // has left of its height; elsewhere it takes all it is offered. Scroll content does not fill;
   // it keeps its preferred height and scrolls when necessary.
   Length width, height;
 
-  // The picture an Icon draws, and its fill level: 0 to 1, or negative for no reading. Ignored by
-  // other roles.
-  Icon icon = Icon::None;
-  float value = 0;
-  Supply supply = Supply::Battery;
-
-  // Menu items reserve a shared gutter for selection marks and align shortcut text at the right.
-  MenuMark mark = MenuMark::None;
-  std::string shortcut;
-
-  // Single-line fields accept at most this many printable ASCII bytes per edited value.
-  size_t maxLength = 4096;
-  Binding<std::string> text;
-  std::string displayText() const {
-    auto value = text.get();
-    return secret ? std::string(value.size(), '*') : value;
-  }
-  Binding<bool> checked;
-  Binding<CheckState> checkState; // Alternative to checked for a mixed-state checkbox.
-  std::string choice;             // A radio button selects this value in its shared text binding.
+  // What activating it does, or a check box's, radio button's, combo box's, color picker's or
+  // slider's change, or a menu's dismissal.
   Action action;
   std::vector<Element> children;
 
-  // A combo box's choices, in the order its list shows them. `text` holds the chosen one.
-  std::vector<std::string> choices;
-
-  // A slider's value, its range, and how far an arrow key and Page Up or Down move it. The value is
-  // kept to whole steps from the minimum.
-  Binding<float> number;
-  Orientation orientation = Orientation::Horizontal;
-  float minimum = 0;
-  float maximum = 1;
-  float step = 1;
-  float page = 1;
-
   // Windows shown on this element's behalf while the declaration includes them. See Popup.
   std::vector<Popup> popups;
+
+  // What it is to an accessibility provider: its control's role.
+  Export Role role() const;
 };
 
 // How a declared popup is shown: hanging below its anchor element, as a menu or a slider is, or as
@@ -315,11 +278,34 @@ struct Popup {
   std::function<void(SkCanvas &, Faces &, const window::Configuration &)> decorate;
   std::function<void()> presented;
 };
-Export Element row(Id id, std::vector<Element> children);
-Export Element column(Id id, std::vector<Element> children);
-Export Element scroll(Id id, std::vector<Element> children, float height = 0);
+// How a container spaces its children: `gap` units between them, and in a row, whether they keep
+// their preferred heights at its top, as a caption beside a column of radio buttons does, rather
+// than being as tall as the row.
+struct Arrangement {
+  float gap = 4;
+  bool alignTop = false;
+};
+Export Element row(Id id, std::vector<Element> children, Arrangement arrangement = {});
+Export Element column(Id id, std::vector<Element> children, Arrangement arrangement = {});
+Export Element scroll(Id id, std::vector<Element> children, float height = 0,
+                      Arrangement arrangement = {});
+
+// One line of text: regular, a same-sized bold heading, or secondary. It clips what does not fit.
 Export Element label(Id id, std::string text, LabelStyle style = LabelStyle::Normal);
-Export Element field(Id id, std::string name, Binding<std::string> value, bool compact = false);
+
+// Text broken into lines to fit its width (wrapLines), 18 units tall for each line.
+Export Element paragraph(Id id, std::string text, LabelStyle style = LabelStyle::Normal);
+
+// A single-line text field. A compact one uses its name as a hint instead of a caption above it. A
+// secret one draws asterisks and allows paste, but neither copy nor cut. It accepts at most
+// `maxLength` printable ASCII bytes per edited value.
+struct FieldOptions {
+  bool compact = false;
+  bool secret = false;
+  size_t maxLength = 4096;
+};
+Export Element field(Id id, std::string name, Binding<std::string> value,
+                     FieldOptions options = {});
 Export Element button(Id id, std::string name, Action action, bool enabled = true);
 
 // The window's default push button: Enter activates it from a text field, a check box or anywhere
@@ -372,27 +358,30 @@ struct Export ColorHSV {
 Export std::optional<uint32_t> parseColor(std::string_view hex);
 Export std::string formatColor(uint32_t rgb);
 
-// A trackbar in whole steps of `step`: horizontal by default, minimum at the left and maximum
-// at the right. Set Element::orientation to Vertical for maximum at the top. Horizontal sliders
-// are 22 units tall and fill the available width; vertical ones are 100 tall by default.
-// Element::height overrides either height. `name` describes it but is not drawn. `changed` runs
-// after each value change, whether by pointer, keyboard or wheel.
+// A trackbar in whole steps of `step` from `minimum`: horizontal by default, minimum at the left
+// and maximum at the right, or vertical with maximum at the top. Arrow keys move it a step and Page
+// Up and Down a page. Horizontal sliders are 22 units tall and fill the available width; vertical
+// ones are 100 tall by default. Element::height overrides either height. `name` describes it but is
+// not drawn. `changed` runs after each value change, whether by pointer, keyboard or wheel.
 Export Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
-                      float step, float page, Action changed = {});
+                      float step, float page, Action changed = {},
+                      Orientation orientation = Orientation::Horizontal);
 
 // A pressable picture. `name` describes it but is not drawn, since icons are used where there is no
 // room for text. An Icon without an action is drawn but not pressable: a reading rather than a
-// control.
-Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0);
+// control. `value` and `supply` are a battery's level and what it shows in its middle; see Icon.
+Export Element icon(Id id, Icon glyph, std::string name, Action action = {}, float value = 0,
+                    Supply supply = Supply::Battery);
 
 // A label and the controls it names, on one line: a row whose caption lines up with the others in
 // a grid.
-Export Element labelled(Id id, Element caption, std::vector<Element> controls);
+Export Element labelled(Id id, Element caption, std::vector<Element> controls,
+                        Arrangement arrangement = {});
 
 // Rows whose first children line up in one column, as wide as the widest of them plus 4, with the
 // rest of each row after it, as a form's captions and controls do. Anything that is not a row spans
 // the grid, as a heading does. With no text measure the first column is two fifths of the grid.
-Export Element grid(Id id, std::vector<Element> rows);
+Export Element grid(Id id, std::vector<Element> rows, Arrangement arrangement = {});
 
 // `text` broken into lines no wider than `width` by `measure`: at its newlines, and at the spaces
 // where a line would grow wider. A word wider than `width` is a line of its own, and the spaces a
@@ -711,6 +700,8 @@ public:
   // that makes, keeping the rest for the next call on the same target.
   long wheelSteps(const Id &target, float distance, float step);
   Node *node(const Id &id) { return findMutable(id); }
+  // The innermost enabled control a point is on (Control::hits), or null.
+  Node *at(float x, float y);
   // The control a press captured the pointer for (Grip::Capture), such as a slider or a scroll
   // region whose bar was pressed, and letting it go without its release, as when a new declaration
   // no longer suits the drag.
@@ -770,7 +761,6 @@ public:
 private:
   Node *findMutable(const Id &id);
   bool grip(Node &node, const PointerPress &press);
-  bool menuKey(Key key, bool repeat);
   void activateNode(Node &node);
   Id hitAt(float x, float y);
   void interrupt(const Id &id);
@@ -780,7 +770,6 @@ private:
   Id hovered_;
   Id pressed_;
   bool pressedByKey_ = false;
-  bool menuDrag_ = false;
   Id overlay_;
   Id captured_; // the control a Grip::Capture press gave the pointer to
   Rect listArea_;
@@ -804,6 +793,8 @@ struct Export ComboBox {
   // The combo box whose list is open, or empty.
   static const Id &opened(const Tree &tree);
   static size_t highlighted(const Tree &tree);
+  // How many choices the open list has.
+  static size_t count(const Tree &tree);
   static DropDown list(const Tree &tree);
   // Which part of the open list's scroll bar a press holds, and whether the pointer is on the bar.
   static ScrollPart barPart(const Tree &tree);

@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <icons/cursors.h>
 #include <ui/control.h>
 
@@ -9,12 +10,13 @@ Control::~Control() = default;
 bool Control::enabled(const Element &element) const {
   return element.enabled && element.action.valid();
 }
+bool Control::valid(const Element &, std::span<const Element *const>) const { return true; }
 bool Control::focusable() const { return true; }
 bool Control::hits(const Tree &, const Node &, float, float) const { return true; }
 std::unique_ptr<ControlState> Control::created(const Node &) const { return nullptr; }
 void Control::updated(Tree &, Node &, const Element &) const {}
 Size Control::measure(const Tree &, const Node &, Constraints) const { return {0, 22}; }
-bool Control::contains() const { return false; }
+bool Control::accepts(const Element &) const { return false; }
 void Control::arrange(Tree &, Node &) const {}
 void Control::arranged(Tree &, Node &) const {}
 Id Control::tabStop(Tree &, Node &node) const { return node.element.id; }
@@ -28,6 +30,7 @@ void Control::activate(Tree &, Node &node) const {
   auto action = node.element.action;
   action.invoke();
 }
+bool Control::enters(bool) const { return false; }
 std::optional<bool> Control::wheel(Tree &, Node &, float) const { return {}; }
 bool Control::repeating(const Tree &, const Node &) const { return false; }
 bool Control::repeat(Tree &, Node &) const { return false; }
@@ -68,4 +71,13 @@ std::optional<bool> Control::overlayWheel(Tree &, Node &, float, float, float) c
 bool Control::overlayHolds(const Tree &, const Node &) const { return false; }
 bool Control::overlayLeave(Tree &, Node &) const { return false; }
 void Control::closed(Tree &, Node &) const {}
+
+std::optional<bool> Control::rootKey(Tree &, Node &, const KeyPress &) const { return {}; }
+std::optional<Grip> Control::rootPress(Tree &, Node &, const PointerPress &) const { return {}; }
+std::optional<bool> Control::rootHover(Tree &, Node &, float, float) const { return {}; }
+std::optional<bool> Control::rootLeave(Tree &, Node &) const { return {}; }
+float Control::padding(float requested) const { return std::max(0.0f, requested); }
+void Control::paintPadding(Painter &, const Tree &, const Node &) const {}
+
+Role Element::role() const { return control ? control->role() : Role::Label; }
 } // namespace desktop::ui

@@ -7,8 +7,14 @@
 // library/ui/README.md#sliders.
 namespace desktop::ui {
 namespace {
+// A slider's range, how far an arrow key and Page Up or Down move it, and which way it runs.
+struct Track {
+  float minimum, maximum, step, page;
+  Orientation orientation;
+};
+
 // A slider's value kept to its range and to whole steps from its minimum.
-float kept(const Element &slider, float value) {
+float kept(const Track &slider, float value) {
   if (!std::isfinite(value)) {
     value = slider.minimum;
   }
@@ -25,29 +31,30 @@ struct SliderState : ControlState {
 
 class SliderControl : public Control {
 public:
+  SliderControl(Binding<float> value, Track track) : value_(std::move(value)), track_(track) {}
   Role role() const override { return Role::Slider; }
-  bool enabled(const Element &e) const override { return e.enabled && e.number.valid(); }
+  bool enabled(const Element &e) const override { return e.enabled && value_.valid(); }
   std::unique_ptr<ControlState> created(const Node &) const override {
     return std::make_unique<SliderState>();
   }
   // A drag goes on through a declaration with the same binding and axis, and stops otherwise.
   void updated(Tree &tree, Node &node, const Element &previous) const override {
-    if (tree.captured() == node.element.id && (node.element.orientation != previous.orientation ||
-                                               !node.element.number.same(previous.number))) {
+    const auto &before = *of(previous);
+    if (tree.captured() == node.element.id &&
+        (track_.orientation != before.track_.orientation || !value_.same(before.value_))) {
       tree.dropCapture();
     }
   }
-  Size measure(const Tree &, const Node &node, Constraints) const override {
-    return {0, node.element.orientation == Orientation::Horizontal ? 22.0f : 100.0f};
+  Size measure(const Tree &, const Node &, Constraints) const override {
+    return {0, track_.orientation == Orientation::Horizontal ? 22.0f : 100.0f};
   }
 
   // Its range and value, and that it can be moved a step either way.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
-    const auto &e = node.element;
-    result.minimum = e.minimum;
-    result.maximum = e.maximum;
-    result.current = e.number.get();
+    result.minimum = track_.minimum;
+    result.maximum = track_.maximum;
+    result.current = value_.get();
     char text[32];
     std::snprintf(text, sizeof text, "%g", result.current);
     result.value = text;
@@ -57,11 +64,10 @@ public:
     return result;
   }
   bool act(Tree &, Node &node, Act act) const override {
-    const auto &e = node.element;
-    if (!enabled(e) || (act != Act::Increment && act != Act::Decrement)) {
+    if (!enabled(node.element) || (act != Act::Increment && act != Act::Decrement)) {
       return false;
     }
-    return slide(node, e.number.get() + (act == Act::Increment ? e.step : -e.step));
+    return slide(node, value_.get() + (act == Act::Increment ? track_.step : -track_.step));
   }
 
   // A trackbar with no ticks: a sunken channel in `latched`, and a face-grey thumb with a rule at
@@ -84,7 +90,7 @@ public:
       p.ring(bar.thumb, colors.shadow, colors.shadow);
     }
     if (shown.focused) {
-      auto focus = e.orientation == Orientation::Horizontal
+      auto focus = track_.orientation == Orientation::Horizontal
                        ? Rect{b.x, bar.thumb.y - 2, b.width, bar.thumb.height + 4}
                        : Rect{bar.thumb.x - 2, b.y, bar.thumb.width + 4, b.height};
       p.dotted(focus, colors.text);
@@ -97,23 +103,22 @@ public:
     if (press.control) {
       return false;
     }
-    const auto &e = node.element;
-    auto value = e.number.get();
+    auto value = value_.get();
     switch (press.key) {
     case Key::Up:
     case Key::Right:
-      return slide(node, value + e.step);
+      return slide(node, value + track_.step);
     case Key::Down:
     case Key::Left:
-      return slide(node, value - e.step);
+      return slide(node, value - track_.step);
     case Key::PageUp:
-      return slide(node, value + e.page);
+      return slide(node, value + track_.page);
     case Key::PageDown:
-      return slide(node, value - e.page);
+      return slide(node, value - track_.page);
     case Key::Home:
-      return slide(node, e.minimum);
+      return slide(node, track_.minimum);
     case Key::End:
-      return slide(node, e.maximum);
+      return slide(node, track_.maximum);
     default:
       return false;
     }
@@ -123,7 +128,7 @@ public:
   Grip press(Tree &, Node &node, const PointerPress &press) const override {
     auto &state = *stateOf<SliderState>(node);
     auto bar = Trackbar::of(node);
-    bool horizontal = node.element.orientation == Orientation::Horizontal;
+    bool horizontal = track_.orientation == Orientation::Horizontal;
     float position = horizontal ? press.x : press.y;
     if (bar.thumb.contains(press.x, press.y)) {
       state.grab = position - (horizontal ? bar.thumb.x : bar.thumb.y);
@@ -136,45 +141,52 @@ public:
   // The thumb follows the pointer, keeping the point it was taken by under it, wherever the
   // pointer goes; the compositor keeps sending the motion while the button is down.
   bool drag(Tree &, Node &node, float x, float y) const override {
-    float position = node.element.orientation == Orientation::Horizontal ? x : y;
+    float position = track_.orientation == Orientation::Horizontal ? x : y;
     return slide(node, Trackbar::valueAt(node.element, Trackbar::of(node),
                                          position - stateOf<SliderState>(node)->grab));
   }
   // Each detent is a step: away from the user is up.
   std::optional<bool> wheel(Tree &tree, Node &node, float distance) const override {
-    auto &e = node.element;
-    auto moved = tree.wheelSteps(e.id, distance, kWheelDetent);
-    return moved != 0 && slide(node, e.number.get() - static_cast<float>(moved) * e.step);
+    auto moved = tree.wheelSteps(node.element.id, distance, kWheelDetent);
+    return moved != 0 && slide(node, value_.get() - static_cast<float>(moved) * track_.step);
   }
+
+  // The slider an element declares, or null.
+  static const SliderControl *of(const Element &element) {
+    return dynamic_cast<const SliderControl *>(element.control.get());
+  }
+  float value() const { return value_.get(); }
+  const Track &track() const { return track_; }
 
 private:
   // Moves to `value`, kept to the range and steps, and runs the action if that changed it. The
   // action runs last, since it may replace the tree.
-  static bool slide(Node &node, float value) {
-    auto &e = node.element;
-    auto next = kept(e, value);
-    if (next == e.number.get()) {
+  bool slide(Node &node, float value) const {
+    auto next = kept(track_, value);
+    if (next == value_.get()) {
       return false;
     }
-    auto action = e.action;
-    e.number.set(next);
+    auto action = node.element.action;
+    value_.set(next);
     action.invoke();
     return true;
   }
-};
 
-const std::shared_ptr<const SliderControl> &sliderControl() {
-  static const auto made = std::make_shared<const SliderControl>();
-  return made;
-}
+  Binding<float> value_;
+  Track track_;
+};
 } // namespace
 
 Trackbar Trackbar::of(const Node &slider) {
   Trackbar result;
-  const auto &e = slider.element;
+  const auto *control = SliderControl::of(slider.element);
+  if (!control) {
+    return result;
+  }
+  const auto &e = control->track();
   const auto b = slider.bounds;
   float range = e.maximum - e.minimum;
-  float fraction = range > 0 ? (kept(e, e.number.get()) - e.minimum) / range : 0;
+  float fraction = range > 0 ? (kept(e, control->value()) - e.minimum) / range : 0;
   bool horizontal = e.orientation == Orientation::Horizontal;
   result.start = horizontal ? b.x : b.y;
   result.travel = std::max(0.0f, (horizontal ? b.width : b.height) - kThumbHeight);
@@ -193,7 +205,12 @@ Trackbar Trackbar::of(const Node &slider) {
   }
   return result;
 }
-float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float position) {
+float Trackbar::valueAt(const Element &element, const Trackbar &bar, float position) {
+  const auto *control = SliderControl::of(element);
+  if (!control) {
+    return 0;
+  }
+  const auto &slider = control->track();
   if (bar.travel <= 0) {
     return slider.minimum;
   }
@@ -205,16 +222,14 @@ float Trackbar::valueAt(const Element &slider, const Trackbar &bar, float positi
 }
 
 Element slider(Id id, std::string name, Binding<float> value, float minimum, float maximum,
-               float step, float page, Action changed) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::Slider;
-  result.control = sliderControl();
-  result.number = std::move(value);
-  result.minimum = minimum;
-  result.maximum = std::max(minimum, maximum);
-  result.step = step > 0 ? step : 1;
-  result.page = page > 0 ? page : result.step;
+               float step, float page, Action changed, Orientation orientation) {
+  Element result;
+  result.id = std::move(id);
+  result.label = std::move(name);
+  step = step > 0 ? step : 1;
+  result.control = std::make_shared<const SliderControl>(
+      std::move(value),
+      Track{minimum, std::max(minimum, maximum), step, page > 0 ? page : step, orientation});
   result.action = std::move(changed);
   return result;
 }

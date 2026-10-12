@@ -1,5 +1,6 @@
 #include <algorithm>
 #include <cmath>
+#include <span>
 #include <ui/control.h>
 #include <utility>
 
@@ -13,22 +14,36 @@ constexpr float kBarGap = 4;
 // How far an arrow or a key scrolls: one 18-unit row.
 constexpr float kLine = 18;
 
-// What rows and columns share: they hold children, take no focus, and paint their children.
+// What the containers share: they hold children, take no focus, paint their children, and space
+// them by their arrangement.
 class BoxControl : public Control {
 public:
+  explicit BoxControl(Arrangement arrangement) : arrangement_(arrangement) {}
   bool enabled(const Element &) const override { return false; }
-  bool contains() const override { return true; }
+  bool valid(const Element &, std::span<const Element *const>) const override {
+    return std::isfinite(arrangement_.gap) && arrangement_.gap >= 0;
+  }
+  // Anything but a menu and its items: a menu is only ever a tree's root.
+  bool accepts(const Element &child) const override {
+    auto role = child.role();
+    return role != Role::Menu && role != Role::MenuItem && role != Role::Separator;
+  }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
     for (const auto &child : node.children) {
       p.node(tree, child);
     }
   }
+  const Arrangement &arrangement() const { return arrangement_; }
+
+protected:
+  Arrangement arrangement_;
 };
 
-// The width a row gives each of its children from `first` on, in `width`: a definite one, kept to
-// the row when they overflow it, or a share of what is left, by weight, for the children with none.
-std::vector<float> widths(const Tree &tree, const Node &row, float width, size_t first = 0) {
-  auto gap = row.element.gap;
+// The width a row gives each of its children from `first` on, in `width`, `gap` apart: a definite
+// one, kept to the row when they overflow it, or a share of what is left, by weight, for the
+// children with none.
+std::vector<float> widths(const Tree &tree, const Node &row, float gap, float width,
+                          size_t first = 0) {
   auto count = row.children.size() - std::min(first, row.children.size());
   float available = std::max(0.0f, width - gap * static_cast<float>(count ? count - 1 : 0));
   std::vector<float> definite(count), weight(count);
@@ -56,13 +71,14 @@ std::vector<float> widths(const Tree &tree, const Node &row, float width, size_t
 
 class RowControl : public BoxControl {
 public:
+  using BoxControl::BoxControl;
   Role role() const override { return Role::Row; }
 
   // No natural width, so a row takes the width it is offered; as tall as its tallest child at the
   // width the row would give it.
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
     float width = std::isfinite(constraints.maxWidth) ? constraints.maxWidth : 0;
-    auto given = widths(tree, node, width);
+    auto given = widths(tree, node, arrangement_.gap, width);
     float height = 0;
     for (size_t i = 0; i < node.children.size(); ++i) {
       height = std::max(height, tree.preferred(node.children[i], given[i]).height);
@@ -73,15 +89,15 @@ public:
   // Each child is as tall as the row, or its own height at the top with alignTop.
   void arrange(Tree &tree, Node &node) const override {
     const auto bounds = node.bounds;
-    auto given = widths(tree, node, bounds.width);
+    auto given = widths(tree, node, arrangement_.gap, bounds.width);
     float x = bounds.x;
     for (size_t i = 0; i < node.children.size(); ++i) {
       auto &child = node.children[i];
-      float height = node.element.alignTop
+      float height = arrangement_.alignTop
                          ? std::min(tree.preferred(child, given[i]).height, bounds.height)
                          : bounds.height;
       tree.place(child, {x, bounds.y, given[i], height}, node.clip);
-      x += given[i] + node.element.gap;
+      x += given[i] + arrangement_.gap;
     }
   }
 };
@@ -109,7 +125,7 @@ struct ScrollState : ControlState {
 // only while needed in a menu.
 class ColumnControl : public BoxControl {
 public:
-  explicit ColumnControl(Role kind) : kind_(kind) {}
+  ColumnControl(Role kind, Arrangement arrangement) : BoxControl(arrangement), kind_(kind) {}
   Role role() const override { return kind_; }
 
   // No natural width; as tall as its children and the gaps between them.
@@ -120,14 +136,14 @@ public:
     }
     float height = 0;
     for (const auto &child : node.children) {
-      height += tree.preferred(child, childWidth(tree, child, width)).height + node.element.gap;
+      height += tree.preferred(child, childWidth(tree, child, width)).height + arrangement_.gap;
     }
-    return {0, std::max(0.0f, height - node.element.gap)};
+    return {0, std::max(0.0f, height - arrangement_.gap)};
   }
 
   void arrange(Tree &tree, Node &node) const override {
     const auto bounds = node.bounds;
-    const auto gap = node.element.gap;
+    const auto gap = arrangement_.gap;
     const bool menu = kind_ == Role::Menu;
     const bool scrolls = kind_ != Role::Column;
 
@@ -353,12 +369,135 @@ private:
   }
 };
 
+// A popup menu, which is always a tree's root: its items stacked without gaps inside an inset with
+// a rule around it, scrolling when they do not fit. The pointer over an enabled item selects it,
+// and a press dragged between items activates the one under its release. Up and Down wrap through
+// the enabled items and Home and End select the ends, Enter and Space activate the selected item,
+// and Escape and Tab invoke the menu's action, its dismissal. See library/ui/README.md#interaction.
+class MenuControl : public ScrollControl {
+public:
+  MenuControl() : ScrollControl(Role::Menu, {0, false}) {}
+
+  bool accepts(const Element &child) const override {
+    return child.role() == Role::MenuItem || child.role() == Role::Separator;
+  }
+  float padding(float) const override { return MenuMetrics::kInset; }
+  void paintPadding(Painter &p, const Tree &, const Node &node) const override {
+    const auto inset = MenuMetrics::kInset;
+    p.ring({0, 0, node.bounds.width + 2 * inset, node.bounds.height + 2 * inset}, p.colors.shadow,
+           p.colors.shadow);
+  }
+
+  std::optional<bool> rootKey(Tree &tree, Node &node, const KeyPress &press) const override {
+    if (press.control) {
+      return {};
+    }
+    switch (press.key) {
+    case Key::Escape:
+    case Key::Tab: {
+      auto dismiss = node.element.action;
+      tree.cancel();
+      dismiss.invoke();
+      return true;
+    }
+    case Key::Enter:
+    case Key::Space: {
+      auto *selected = tree.node(tree.focus());
+      if (press.repeat || !selected || !ui::enabled(selected->element)) {
+        return false;
+      }
+      selected->element.control->activate(tree, *selected);
+      return true;
+    }
+    case Key::Up:
+    case Key::Down:
+    case Key::Home:
+    case Key::End:
+      return move(tree, node, press.key);
+    default:
+      // Nothing else in a menu takes keys.
+      return false;
+    }
+  }
+  // A press on the bar is the bar's. Anywhere else it selects what is under it and, inside the
+  // menu, captures the pointer so its release activates the item it ends on.
+  std::optional<Grip> rootPress(Tree &tree, Node &node, const PointerPress &press) const override {
+    auto bar = ScrollBar::of(node);
+    if (bar.shown && bar.bar.contains(press.x, press.y)) {
+      return {};
+    }
+    stateOf<ScrollState>(node)->part = ScrollPart::None;
+    select(tree, press.x, press.y, false);
+    return node.bounds.contains(press.x, press.y) ? Grip::Capture : Grip::Taken;
+  }
+  std::optional<bool> rootHover(Tree &tree, Node &, float x, float y) const override {
+    return select(tree, x, y, true);
+  }
+  std::optional<bool> rootLeave(Tree &tree, Node &) const override {
+    bool changed = !tree.focus().empty();
+    tree.focusOn({});
+    return tree.hoverOn({}) || changed;
+  }
+  bool drag(Tree &tree, Node &node, float x, float y) const override {
+    if (stateOf<ScrollState>(node)->part != ScrollPart::None) {
+      return ScrollControl::drag(tree, node, x, y);
+    }
+    return select(tree, x, y, false);
+  }
+  bool release(Tree &tree, Node &node, float x, float y) const override {
+    if (stateOf<ScrollState>(node)->part != ScrollPart::None) {
+      return ScrollControl::release(tree, node, x, y);
+    }
+    if (auto *item = tree.at(x, y); item && item->element.control->focusable()) {
+      item->element.control->activate(tree, *item);
+    }
+    return true;
+  }
+
+private:
+  // Selects the enabled item under the pointer, or none, and hovers it; with `bar`, the menu itself
+  // is hovered while the pointer is on its bar. Whether either changed.
+  static bool select(Tree &tree, float x, float y, bool bar) {
+    auto *under = tree.at(x, y);
+    Id item = under && under->element.control->focusable() ? under->element.id : Id{};
+    Id pointed = bar && under ? under->element.id : item;
+    bool changed = tree.focus() != item;
+    tree.focusOn(item);
+    return tree.hoverOn(std::move(pointed)) || changed;
+  }
+  // Moves the selection through the enabled items, wrapping, and reveals it.
+  static bool move(Tree &tree, Node &node, Key key) {
+    std::vector<Id> order;
+    for (auto &child : node.children) {
+      if (ui::enabled(child.element)) {
+        order.push_back(child.element.id);
+      }
+    }
+    if (order.empty()) {
+      return false;
+    }
+    tree.cancel();
+    tree.hoverOn({});
+    auto found = std::find(order.begin(), order.end(), tree.focus());
+    size_t index =
+        key == Key::End || (key == Key::Up && found == order.end()) ? order.size() - 1 : 0;
+    if (found != order.end() && key != Key::Home && key != Key::End) {
+      index =
+          (size_t(found - order.begin()) + (key == Key::Up ? order.size() - 1 : 1)) % order.size();
+    }
+    tree.focusOn(order[index]);
+    tree.revealFocus();
+    return true;
+  }
+};
+
 // A grid: rows whose first children line up in one column, as wide as the widest of them plus 4,
 // with the rest of each row after it; anything else spans the grid, as a heading does. With no text
 // measure to find their widths, the first column is two fifths of the grid. It stacks as a column
 // does, at preferred heights.
 class GridControl : public BoxControl {
 public:
+  using BoxControl::BoxControl;
   Role role() const override { return Role::Grid; }
 
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
@@ -366,9 +505,9 @@ public:
     float column = first(tree, node, width);
     float height = 0;
     for (const auto &child : node.children) {
-      height += this->height(tree, child, width, column) + node.element.gap;
+      height += this->height(tree, child, width, column) + arrangement_.gap;
     }
-    return {0, std::max(0.0f, height - node.element.gap)};
+    return {0, std::max(0.0f, height - arrangement_.gap)};
   }
 
   void arrange(Tree &tree, Node &node) const override {
@@ -385,24 +524,25 @@ public:
         // The row's own bounds span the grid; the grid places its cells.
         tree.bound(child, area, node.clip);
         auto cells = this->cells(tree, child, bounds.width, column);
+        const auto &row = lined(child)->arrangement();
         float x = bounds.x;
         for (size_t i = 0; i < child.children.size(); ++i) {
           auto &cell = child.children[i];
-          float tall = child.element.alignTop
-                           ? std::min(tree.preferred(cell, cells[i]).height, height)
-                           : height;
+          float tall =
+              row.alignTop ? std::min(tree.preferred(cell, cells[i]).height, height) : height;
           tree.place(cell, {x, y, cells[i], tall}, child.clip);
-          x += cells[i] + child.element.gap;
+          x += cells[i] + row.gap;
         }
       }
-      y += height + node.element.gap;
+      y += height + arrangement_.gap;
     }
   }
 
 private:
   // A row lines up in the grid; anything else spans it.
-  static bool lined(const Node &child) {
-    return child.element.role == Role::Row && !child.children.empty();
+  static const RowControl *lined(const Node &child) {
+    const auto *row = dynamic_cast<const RowControl *>(child.element.control.get());
+    return row && !child.children.empty() ? row : nullptr;
   }
   // The first column: the widest first child's content, plus 4.
   static float first(const Tree &tree, const Node &grid, float width) {
@@ -420,7 +560,8 @@ private:
   }
   // A lined row's cells: the first column, then the rest of the row as a row lays it out.
   static std::vector<float> cells(const Tree &tree, const Node &row, float width, float column) {
-    auto rest = widths(tree, row, std::max(0.0f, width - column - row.element.gap), 1);
+    auto gap = lined(row)->arrangement().gap;
+    auto rest = widths(tree, row, gap, std::max(0.0f, width - column - gap), 1);
     rest.insert(rest.begin(), column);
     return rest;
   }
@@ -437,17 +578,6 @@ private:
   }
 };
 
-template <Role kind> const std::shared_ptr<const Control> &stack() {
-  static const std::shared_ptr<const Control> made =
-      kind == Role::Column
-          ? std::shared_ptr<const Control>(std::make_shared<const ColumnControl>(kind))
-          : std::make_shared<const ScrollControl>(kind);
-  return made;
-}
-const std::shared_ptr<const Control> &rowControl() {
-  static const std::shared_ptr<const Control> made = std::make_shared<const RowControl>();
-  return made;
-}
 } // namespace
 
 ScrollPart ScrollBar::at(float x, float y) const {
@@ -503,47 +633,45 @@ bool ScrollRegion::sunk(const Tree &tree, const Node &region) {
   return state && tree.captured() == region.element.id && state->sunk;
 }
 
-Element column(Id id, std::vector<Element> children) {
+namespace {
+Element container(Id id, std::vector<Element> children, std::shared_ptr<const Control> control) {
   Element result;
   result.id = std::move(id);
-  result.role = Role::Column;
-  result.control = stack<Role::Column>();
+  result.control = std::move(control);
   result.children = std::move(children);
   return result;
 }
-Element row(Id id, std::vector<Element> children) {
-  auto result = column(std::move(id), std::move(children));
-  result.role = Role::Row;
-  result.control = rowControl();
-  return result;
+} // namespace
+
+Element column(Id id, std::vector<Element> children, Arrangement arrangement) {
+  return container(std::move(id), std::move(children),
+                   std::make_shared<const ColumnControl>(Role::Column, arrangement));
 }
-Element scroll(Id id, std::vector<Element> children, float height) {
-  auto result = column(std::move(id), std::move(children));
-  result.role = Role::Scroll;
-  result.control = stack<Role::Scroll>();
+Element row(Id id, std::vector<Element> children, Arrangement arrangement) {
+  return container(std::move(id), std::move(children),
+                   std::make_shared<const RowControl>(arrangement));
+}
+Element scroll(Id id, std::vector<Element> children, float height, Arrangement arrangement) {
+  auto result = container(std::move(id), std::move(children),
+                          std::make_shared<const ScrollControl>(Role::Scroll, arrangement));
   result.height = height > 0 ? height : 240;
   return result;
 }
 Element menu(Id id, std::vector<Element> items, Action dismiss) {
-  auto result = column(std::move(id), std::move(items));
-  result.role = Role::Menu;
-  result.control = stack<Role::Menu>();
-  result.gap = 0;
+  static const auto made = std::make_shared<const MenuControl>();
+  auto result = container(std::move(id), std::move(items), made);
   result.action = std::move(dismiss);
   return result;
 }
-Element labelled(Id id, Element caption, std::vector<Element> controls) {
+Element labelled(Id id, Element caption, std::vector<Element> controls, Arrangement arrangement) {
   std::vector<Element> children{std::move(caption)};
   for (auto &control : controls) {
     children.push_back(std::move(control));
   }
-  return row(std::move(id), std::move(children));
+  return row(std::move(id), std::move(children), arrangement);
 }
-Element grid(Id id, std::vector<Element> rows) {
-  auto result = column(std::move(id), std::move(rows));
-  result.role = Role::Grid;
-  static const std::shared_ptr<const Control> made = std::make_shared<const GridControl>();
-  result.control = made;
-  return result;
+Element grid(Id id, std::vector<Element> rows, Arrangement arrangement) {
+  return container(std::move(id), std::move(rows),
+                   std::make_shared<const GridControl>(arrangement));
 }
 } // namespace desktop::ui

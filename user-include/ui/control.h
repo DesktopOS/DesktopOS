@@ -3,6 +3,7 @@
 #include <drawing/skia.h>
 #include <memory>
 #include <optional>
+#include <span>
 #include <string_view>
 #include <ui/appearance.h>
 #include <ui/controls.h>
@@ -100,9 +101,10 @@ enum class Grip {
 };
 
 // The behavior of a kind of element: how it is measured, painted and operated. An element's
-// `control` is shared and immutable, holding what the declaration said; anything that has to last
-// between declarations is the node's state, which a new declaration keeps only while its control is
-// of the same type. See library/ui/README.md#controls.
+// `control` is shared and immutable, holding what the declaration said that only its kind uses,
+// such as a binding or a range; anything that has to last between declarations is the node's
+// state, which a new declaration keeps only while its control is of the same type. See
+// library/ui/README.md#controls.
 //
 // Methods that change things return whether anything changed, as Tree's input methods do. Actions
 // a control invokes run last, since they may replace the tree and the node with it.
@@ -110,8 +112,13 @@ class Export Control {
 public:
   virtual ~Control();
 
-  // What it is, for accessibility and for the code that still dispatches on roles.
+  // What it is to an accessibility provider (Semantics).
   virtual Role role() const = 0;
+
+  // Whether its declaration is sound, given the declarations before it in the tree whose controls
+  // are of the same type, as radio buttons sharing a binding must have different choices.
+  // Tree::update rejects a tree with one that is not.
+  virtual bool valid(const Element &element, std::span<const Element *const> earlier) const;
 
   // Whether it can take input: it is enabled and its bindings are live.
   virtual bool enabled(const Element &element) const;
@@ -136,8 +143,8 @@ public:
   // decide whether that is the size it gets. Unless overridden: no natural width, and 22 tall.
   virtual Size measure(const Tree &tree, const Node &node, Constraints constraints) const;
 
-  // Whether its declaration may have children, which it places in arrange.
-  virtual bool contains() const;
+  // Whether its declaration may have `child` among its children, which it places in arrange.
+  virtual bool accepts(const Element &child) const;
 
   // Places its children inside node.bounds with Tree::place. The tree has set its bounds and clip.
   virtual void arrange(Tree &tree, Node &node) const;
@@ -173,6 +180,11 @@ public:
   // Space let go of, Enter on the default button, or a held press released over it. Invokes the
   // declaration's action unless overridden.
   virtual void activate(Tree &tree, Node &node) const;
+
+  // Whether Enter activates it while it has focus, as it does a push button or a pressable icon,
+  // or, with `focused` false, while focus is on nothing Enter activates, as it does the window's
+  // default button. Only an enabled control is asked. See Tree::entered.
+  virtual bool enters(bool focused) const;
 
   // The wheel over it, in logical units, down for positive: whether that changed anything, or empty
   // to leave it to the enabled control around it, as a slider takes the wheel and a label leaves it
@@ -213,6 +225,20 @@ public:
   virtual bool overlayLeave(Tree &tree, Node &node) const;
   // The tree closed it: a cancel, a lost focus, or the node removed or disabled.
   virtual void closed(Tree &tree, Node &node) const;
+
+  // As the tree's root, it sees input before anything else does, after an overlay or a capture,
+  // and lays the tree out within its padding. A menu chooses and activates its items here. Each
+  // returns whether it took the input, and if so whether that changed anything; a press it takes
+  // can hold or capture the pointer for the root. Leaving is the pointer leaving the window or
+  // queued input being lost.
+  virtual std::optional<bool> rootKey(Tree &tree, Node &node, const KeyPress &press) const;
+  virtual std::optional<Grip> rootPress(Tree &tree, Node &node, const PointerPress &press) const;
+  virtual std::optional<bool> rootHover(Tree &tree, Node &node, float x, float y) const;
+  virtual std::optional<bool> rootLeave(Tree &tree, Node &node) const;
+  // The padding around it, given what the tree's owner asked for (Tree::layout), and what it draws
+  // there, as a menu's inset and rule. Unless overridden: what was asked, and nothing.
+  virtual float padding(float requested) const;
+  virtual void paintPadding(Painter &painter, const Tree &tree, const Node &node) const;
 };
 
 // The node's state as the control that made it declared it, or null.

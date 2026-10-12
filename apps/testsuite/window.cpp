@@ -391,7 +391,7 @@ base::Task clipboardTests(Harness &test, bool hosted) {
 
   ui::State<std::string> value("alpha beta");
   ui::Tree tree;
-  tree.update(ui::field("field", "", value.bind(), true));
+  tree.update(ui::field("field", "", value.bind(), {.compact = true}));
   tree.layout(160, 40);
   tree.key(ui::Key::Tab);
   ui::Input input;
@@ -463,8 +463,7 @@ base::Task clipboardTests(Harness &test, bool hosted) {
   test.check(!co_await input.clipboard(tree, test.window) &&
                  tree.textTarget()->selected() == "alpha beta",
              "empty clipboard paste preserves selection");
-  auto secret = ui::field("field", "Password", value.bind(), true);
-  secret.secret = true;
+  auto secret = ui::field("field", "Password", value.bind(), {.compact = true, .secret = true});
   tree.update(std::move(secret));
   tree.key(ui::Key::SelectAll);
   (void)co_await edit(window::Input::kCopy);

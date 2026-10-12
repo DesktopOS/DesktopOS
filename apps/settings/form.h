@@ -271,16 +271,13 @@ public:
     auto settings = scroll("settings", {grid("fields", std::move(body))});
     settings.height = fill();
     header.push_back(std::move(settings));
-    auto help = label(
+    auto help = paragraph(
         "help", "Tab / Shift+Tab: focus. Space: toggle/select. Arrows: choose, edit or scroll.",
         LabelStyle::Secondary);
-    help.wrap = true;
     header.push_back(column(
         "footer", {row("actions", {std::move(reset), spacer("action-space"), std::move(apply)}),
                    label("status", status), std::move(help)}));
-    auto root = column("window", std::move(header));
-    root.gap = 8;
-    return root;
+    return column("window", std::move(header), {.gap = 8});
   }
 
 private:
@@ -612,10 +609,8 @@ private:
             id + "-" + spelling, spelling, spelling, field.content.bind(),
             {lifetime.token(), [this] { status = "Preview updated; not yet applied."; }}));
       }
-      auto group = labelled(id + "-choices", label(id + "-name", title(field)),
-                            {column(id + "-options", std::move(choices))});
-      group.alignTop = true;
-      into.push_back(std::move(group));
+      into.push_back(labelled(id + "-choices", label(id + "-name", title(field)),
+                              {column(id + "-options", std::move(choices))}, {.alignTop = true}));
       return;
     }
     const auto *schema = field.array && field.node ? field.node->find("items") : field.node;
@@ -654,13 +649,13 @@ private:
 
   // A field without its own caption, since its label is beside it: compact, with no hint.
   static ui::Element field_(Field &item) {
-    auto field = ui::field(item.key + suffix(item), "", item.content.bind(), true);
+    ui::FieldOptions options{.compact = true};
     const auto *schema = item.array && item.node ? item.node->find("items") : item.node;
     const auto *maximum = schema ? schema->find("maxLength") : nullptr;
     if (maximum && maximum->isInteger() && maximum->asInteger() >= 0) {
-      field.maxLength = std::min(field.maxLength, static_cast<size_t>(maximum->asInteger()));
+      options.maxLength = std::min(options.maxLength, static_cast<size_t>(maximum->asInteger()));
     }
-    return field;
+    return ui::field(item.key + suffix(item), "", item.content.bind(), options);
   }
 
   // Held by pointer since ui::State can be neither copied nor moved, and a field's address must

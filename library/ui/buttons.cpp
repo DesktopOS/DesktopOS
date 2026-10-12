@@ -2,6 +2,7 @@
 #include <cmath>
 #include <drawing/pixels.h>
 #include <icons/controls.h>
+#include <span>
 #include <string>
 #include <ui/control.h>
 #include <ui/paint.h>
@@ -16,19 +17,21 @@ Rect inset(Rect r, float by) {
   return {r.x + by, r.y + by, std::max(0.0f, r.width - 2 * by), std::max(0.0f, r.height - 2 * by)};
 }
 
-// A label, or a spacer, which is an empty one: never focused or pressed.
+// A label, a paragraph, which wraps, or a spacer, which is an empty label: never focused or
+// pressed.
 class LabelControl : public Control {
 public:
+  LabelControl(LabelStyle style, bool wrap) : style_(style), wrap_(wrap) {}
   Role role() const override { return Role::Label; }
   bool enabled(const Element &) const override { return false; }
   // Its text's width, which a grid's first column is sized by; a label's width fills unless it
-  // declares otherwise. A wrapping label is a line tall for each line its text takes at the width
-  // it is offered.
+  // declares otherwise. A paragraph is a line tall for each line its text takes at the width it is
+  // offered.
   Size measure(const Tree &tree, const Node &node, Constraints constraints) const override {
     const auto &e = node.element;
     const auto &measure = tree.measurer();
     float width = measure ? std::ceil(measure(e.label)) : 0;
-    if (!e.wrap || !std::isfinite(constraints.maxWidth)) {
+    if (!wrap_ || !std::isfinite(constraints.maxWidth)) {
       return {width, kLine};
     }
     auto lines = wrapLines(e.label, constraints.maxWidth,
@@ -37,22 +40,24 @@ public:
   }
   void paint(Painter &p, const Tree &tree, const Node &node, const Shown &) const override {
     const auto &e = node.element;
-    auto color = e.labelStyle == LabelStyle::Secondary ? p.colors.secondaryText : p.colors.text;
-    if (!e.wrap) {
-      p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height, color, e.labelStyle);
+    auto color = style_ == LabelStyle::Secondary ? p.colors.secondaryText : p.colors.text;
+    if (!wrap_) {
+      p.styled(e.label, node.bounds.x, node.bounds.y, node.bounds.height, color, style_);
       return;
     }
     // Broken with the tree's measure, as measure broke it, so the lines are the ones it counted.
     float top = node.bounds.y;
     for (auto line : wrapLines(e.label, node.bounds.width,
                                [&](std::string_view text) { return tree.measureText(text); })) {
-      p.styled(line, node.bounds.x, top, kLine, color, e.labelStyle);
+      p.styled(line, node.bounds.x, top, kLine, color, style_);
       top += kLine;
     }
   }
 
 private:
   static constexpr float kLine = 18;
+  LabelStyle style_;
+  bool wrap_;
 };
 
 // What Space does on the controls a press holds: holds it too, for its release to activate.
@@ -75,10 +80,13 @@ public:
 
 class ButtonControl : public HeldControl {
 public:
+  explicit ButtonControl(bool isDefault) : default_(isDefault) {}
   Role role() const override { return Role::Button; }
+  // Enter presses it while it has focus, and the default button from elsewhere too.
+  bool enters(bool focused) const override { return focused || default_; }
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = HeldControl::semantics(tree, node);
-    result.isDefault = node.element.isDefault;
+    result.isDefault = default_;
     return result;
   }
   // As wide as its label plus 8 either side, and at least 72, once there is a text measure.
@@ -116,6 +124,9 @@ public:
       p.dotted(inset(b, 4), colors.text);
     }
   }
+
+private:
+  bool default_;
 };
 
 // What a battery shows in its middle, centred on the rectangle its picture reserves for the level:
@@ -186,20 +197,23 @@ void battery(Painter &p, Rect r, float level, Supply shown, uint32_t color) {
 // A picture in a fixed cell. With an action it is a toolbar button; without, a reading.
 class IconControl : public HeldControl {
 public:
+  IconControl(Icon glyph, float value, Supply supply)
+      : glyph_(glyph), value_(value), supply_(supply) {}
   Role role() const override { return Role::Icon; }
+  // A pressable icon is a toolbar button, so Enter presses it while it has focus.
+  bool enters(bool focused) const override { return focused; }
   // A battery's reading is its value: its percentage, when there is one, and whether it is
   // charging or on mains power.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = HeldControl::semantics(tree, node);
-    const auto &e = node.element;
-    if (e.icon == Icon::Battery) {
-      if (e.value >= 0) {
+    if (glyph_ == Icon::Battery) {
+      if (value_ >= 0) {
         result.value =
-            std::to_string(static_cast<int>(std::lround(std::min(e.value, 1.0f) * 100))) + "%";
+            std::to_string(static_cast<int>(std::lround(std::min(value_, 1.0f) * 100))) + "%";
       }
-      auto supplied = e.supply == Supply::Charging ? "charging"
-                      : e.supply == Supply::Mains  ? "plugged in"
-                                                   : "";
+      auto supplied = supply_ == Supply::Charging ? "charging"
+                      : supply_ == Supply::Mains  ? "plugged in"
+                                                  : "";
       if (*supplied) {
         result.value += result.value.empty() ? supplied : std::string(", ") + supplied;
       }
@@ -226,19 +240,19 @@ public:
       float shift = shown.held ? 1 : 0;
       p.canvas.translate(shift, shift);
       auto tint = (e.action.valid() && !e.enabled) ? colors.grayText : colors.text;
-      if (e.icon == Icon::Battery) {
-        battery(p, b, e.value, e.supply, tint);
-      } else if (e.icon == Icon::Power && pictures.power) {
+      if (glyph_ == Icon::Battery) {
+        battery(p, b, value_, supply_, tint);
+      } else if (glyph_ == Icon::Power && pictures.power) {
         p.picture(*pictures.power, b, tint);
-      } else if (e.icon == Icon::Volume && pictures.volume) {
+      } else if (glyph_ == Icon::Volume && pictures.volume) {
         p.picture(*pictures.volume, b, tint);
-      } else if (e.icon == Icon::Brightness && pictures.brightness) {
+      } else if (glyph_ == Icon::Brightness && pictures.brightness) {
         p.picture(*pictures.brightness, b, tint);
-      } else if (e.icon == Icon::Wireless && pictures.wireless) {
-        p.picture(*pictures.wireless, b, e.value > 0 ? tint : colors.grayText);
-      } else if (e.icon == Icon::WirelessOff && pictures.wirelessOff) {
+      } else if (glyph_ == Icon::Wireless && pictures.wireless) {
+        p.picture(*pictures.wireless, b, value_ > 0 ? tint : colors.grayText);
+      } else if (glyph_ == Icon::WirelessOff && pictures.wirelessOff) {
         p.picture(*pictures.wirelessOff, b, tint);
-      } else if (e.icon == Icon::WirelessJoining && pictures.wirelessJoining) {
+      } else if (glyph_ == Icon::WirelessJoining && pictures.wirelessJoining) {
         p.picture(*pictures.wirelessJoining, b, tint);
       }
     }
@@ -246,6 +260,11 @@ public:
       p.dotted(inset(b, 3), colors.text);
     }
   }
+
+private:
+  Icon glyph_;
+  float value_;
+  Supply supply_;
 };
 
 // What check boxes and radio buttons share: a 14-unit indicator on an 18-unit row, the label six
@@ -278,35 +297,40 @@ protected:
                     uint32_t ink) const = 0;
 };
 
+// A check box bound to a boolean, or to a CheckState that can also be Mixed.
 class CheckControl : public IndicatorControl {
 public:
+  explicit CheckControl(Binding<bool> checked) : checked_(std::move(checked)) {}
+  explicit CheckControl(Binding<CheckState> state) : state_(std::move(state)) {}
   Role role() const override { return Role::Checkbox; }
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = IndicatorControl::semantics(tree, node);
-    result.checked = checkboxState(node.element);
+    result.checked = state();
     return result;
   }
   bool enabled(const Element &e) const override {
-    return e.enabled && (e.checked.valid() || e.checkState.valid());
+    return e.enabled && (checked_.valid() || state_.valid());
   }
   // Off becomes On, On becomes Off, and Mixed becomes On. The binding is written before the action.
   void activate(Tree &, Node &node) const override {
-    auto &e = node.element;
-    auto action = e.action;
-    if (e.checkState.valid()) {
-      e.checkState.set(checkboxState(e) == CheckState::On ? CheckState::Off : CheckState::On);
+    auto action = node.element.action;
+    if (state_.valid()) {
+      state_.set(state() == CheckState::On ? CheckState::Off : CheckState::On);
     } else {
-      e.checked.set(!e.checked.get());
+      checked_.set(!checked_.get());
     }
     action.invoke();
   }
+  CheckState state() const {
+    return state_.valid() ? state_.get() : checked_.get() ? CheckState::On : CheckState::Off;
+  }
 
 protected:
-  void mark(Painter &p, const Node &node, Rect indicator, uint32_t fill, uint32_t rule,
+  void mark(Painter &p, const Node &, Rect indicator, uint32_t fill, uint32_t rule,
             uint32_t ink) const override {
     p.box(indicator, fill);
     p.ring(indicator, rule, rule);
-    auto state = checkboxState(node.element);
+    auto state = this->state();
     if (state == CheckState::On && p.pictures.check) {
       p.picture(*p.pictures.check, indicator, ink);
     } else if (state == CheckState::Mixed) {
@@ -314,24 +338,37 @@ protected:
       p.box({grid.x(indicator.x + 3), grid.y(indicator.y + 6), grid.width(8), grid.height(2)}, ink);
     }
   }
+
+private:
+  Binding<bool> checked_;
+  Binding<CheckState> state_;
 };
 
+// A radio button: selecting it writes its choice to the binding the members of its group share.
 class RadioControl : public IndicatorControl {
 public:
+  RadioControl(std::string choice, Binding<std::string> value)
+      : choice_(std::move(choice)), value_(std::move(value)) {}
   Role role() const override { return Role::RadioButton; }
+  // Choices are unique within a group.
+  bool valid(const Element &, std::span<const Element *const> earlier) const override {
+    return std::none_of(earlier.begin(), earlier.end(), [&](const Element *other) {
+      const auto &radio = static_cast<const RadioControl &>(*other->control);
+      return radio.value_.same(value_) && radio.choice_ == choice_;
+    });
+  }
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = IndicatorControl::semantics(tree, node);
-    const auto &e = node.element;
-    result.checked = e.text.get() == e.choice ? CheckState::On : CheckState::Off;
+    result.checked = selected() ? CheckState::On : CheckState::Off;
     return result;
   }
-  bool enabled(const Element &e) const override { return e.enabled && e.text.valid(); }
+  bool enabled(const Element &e) const override { return e.enabled && value_.valid(); }
 
   // A group shares one stop: its selected enabled member, or its first enabled one.
   Id tabStop(Tree &tree, Node &node) const override {
-    auto members = group(tree, node.element);
+    auto members = group(tree);
     for (auto *member : members) {
-      if (member->element.choice == member->element.text.get()) {
+      if (of(*member).selected()) {
         return member->element.id;
       }
     }
@@ -341,7 +378,7 @@ public:
   bool key(Tree &tree, Node &node, const KeyPress &press) const override {
     if (!press.control && (press.key == Key::Left || press.key == Key::Right ||
                            press.key == Key::Up || press.key == Key::Down)) {
-      auto members = group(tree, node.element);
+      auto members = group(tree);
       auto found = std::find(members.begin(), members.end(), &node);
       bool previous = press.key == Key::Left || press.key == Key::Up;
       auto index =
@@ -351,7 +388,7 @@ public:
       tree.revealFocus();
       // Activation runs last: its callback can replace the tree.
       if (auto *chosen = tree.node(id)) {
-        activate(tree, *chosen);
+        chosen->element.control->activate(tree, *chosen);
       }
       return true;
     }
@@ -359,17 +396,16 @@ public:
   }
   // Selects its choice, never deselects, and runs the action only when that changed the value.
   void activate(Tree &, Node &node) const override {
-    auto &e = node.element;
-    if (e.text.get() == e.choice) {
+    if (selected()) {
       return;
     }
-    auto action = e.action;
-    e.text.set(e.choice);
+    auto action = node.element.action;
+    value_.set(choice_);
     action.invoke();
   }
 
 protected:
-  void mark(Painter &p, const Node &node, Rect indicator, uint32_t fill, uint32_t rule,
+  void mark(Painter &p, const Node &, Rect indicator, uint32_t fill, uint32_t rule,
             uint32_t ink) const override {
     drawing::PixelGrid grid(p.canvas);
     // Filled nested ovals keep the ring inside its bounds with the shared pixel-snapped rule. All
@@ -384,7 +420,7 @@ protected:
     inner.inset(grid.width(), grid.height());
     paint.setColor(drawing::opaque(fill));
     p.canvas.drawOval(inner, paint);
-    if (node.element.text.get() == node.element.choice) {
+    if (selected()) {
       auto dot =
           SkRect::MakeXYWH(outer.centerX() - grid.width(6) / 2,
                            outer.centerY() - grid.height(6) / 2, grid.width(6), grid.height(6));
@@ -394,32 +430,42 @@ protected:
   }
 
 private:
-  // The enabled radio buttons sharing a binding with `element`, in declaration order.
-  static std::vector<Node *> group(Tree &tree, const Element &element) {
+  bool selected() const { return value_.get() == choice_; }
+  static const RadioControl &of(const Node &node) {
+    return static_cast<const RadioControl &>(*node.element.control);
+  }
+  // The enabled radio buttons sharing this one's binding, in declaration order.
+  std::vector<Node *> group(Tree &tree) const {
     std::vector<Node *> members;
     tree.each([&](Node &node) {
-      if (node.element.role == Role::RadioButton && ui::enabled(node.element) &&
-          node.element.text.same(element.text)) {
+      const auto *radio = dynamic_cast<const RadioControl *>(node.element.control.get());
+      if (radio && ui::enabled(node.element) && radio->value_.same(value_)) {
         members.push_back(&node);
       }
     });
     return members;
   }
+
+  std::string choice_;
+  Binding<std::string> value_;
 };
 
 // A row of a menu: a gutter for its mark, its label, and its shortcut at the right. A menu's
 // keys and presses are the tree's; see Tree::key.
 class MenuItemControl : public Control {
 public:
+  MenuItemControl(MenuMark mark, std::string shortcut)
+      : mark_(mark), shortcut_(std::move(shortcut)) {}
   Role role() const override { return Role::MenuItem; }
   // A check or radio mark is its checked state.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
-    if (node.element.mark != MenuMark::None) {
+    if (mark_ != MenuMark::None) {
       result.checked = CheckState::On;
     }
     return result;
   }
+  const std::string &shortcut() const { return shortcut_; }
   Size measure(const Tree &, const Node &, Constraints) const override {
     return {0, MenuMetrics::kRow};
   }
@@ -433,18 +479,18 @@ public:
       p.box(b, colors.selection);
     }
     Rect mark{b.x + 3, b.y + (b.height - 14) / 2, 14, 14};
-    if (e.mark == MenuMark::Check && p.pictures.check) {
+    if (mark_ == MenuMark::Check && p.pictures.check) {
       p.picture(*p.pictures.check, mark, ink);
-    } else if (e.mark == MenuMark::Radio) {
+    } else if (mark_ == MenuMark::Radio) {
       SkPaint dot;
       dot.setColor(drawing::opaque(ink));
       dot.setAntiAlias(true);
       p.canvas.drawCircle(mark.x + 7, mark.y + 7, 2.5f, dot);
     }
     auto textRight = b.x + b.width - 4;
-    if (!e.shortcut.empty()) {
-      auto x = textRight - p.width(e.shortcut);
-      p.text(e.shortcut, x, b.y, b.height, ink);
+    if (!shortcut_.empty()) {
+      auto x = textRight - p.width(shortcut_);
+      p.text(shortcut_, x, b.y, b.height, ink);
       textRight = x - 20;
     }
     SkAutoCanvasRestore labelRestore(&p.canvas, true);
@@ -453,6 +499,10 @@ public:
                                        b.height));
     p.text(e.label, b.x + MenuMetrics::kGutter, b.y, b.height, ink);
   }
+
+private:
+  MenuMark mark_;
+  std::string shortcut_;
 };
 
 class SeparatorControl : public Control {
@@ -472,83 +522,106 @@ public:
   }
 };
 
-template <typename Kind> const std::shared_ptr<const Control> &shared() {
-  static const std::shared_ptr<const Control> made = std::make_shared<const Kind>();
-  return made;
+const std::shared_ptr<const Control> &labelControl(LabelStyle style, bool wrap) {
+  static const std::shared_ptr<const Control> made[3][2] = {
+      {std::make_shared<const LabelControl>(LabelStyle::Normal, false),
+       std::make_shared<const LabelControl>(LabelStyle::Normal, true)},
+      {std::make_shared<const LabelControl>(LabelStyle::Heading, false),
+       std::make_shared<const LabelControl>(LabelStyle::Heading, true)},
+      {std::make_shared<const LabelControl>(LabelStyle::Secondary, false),
+       std::make_shared<const LabelControl>(LabelStyle::Secondary, true)}};
+  return made[static_cast<size_t>(style)][wrap ? 1 : 0];
+}
+Element text(Id id, std::string text, LabelStyle style, bool wrap) {
+  Element result;
+  result.id = std::move(id);
+  result.control = labelControl(style, wrap);
+  result.width = fill();
+  result.label = std::move(text);
+  return result;
+}
+// An element of `control` named `name`, as wide as its content.
+Element named(Id id, std::string name, std::shared_ptr<const Control> control, Action action = {}) {
+  Element result;
+  result.id = std::move(id);
+  result.control = std::move(control);
+  result.label = std::move(name);
+  result.action = std::move(action);
+  return result;
 }
 } // namespace
 
 Element label(Id id, std::string text, LabelStyle style) {
-  Element result;
-  result.id = std::move(id);
-  result.control = shared<LabelControl>();
-  result.width = fill();
-  result.label = std::move(text);
-  result.labelStyle = style;
+  return ui::text(std::move(id), std::move(text), style, false);
+}
+Element paragraph(Id id, std::string text, LabelStyle style) {
+  return ui::text(std::move(id), std::move(text), style, true);
+}
+Element spacer(Id id) { return label(std::move(id), {}); }
+Element button(Id id, std::string name, Action action, bool available) {
+  static const auto made = std::make_shared<const ButtonControl>(false);
+  auto result = named(std::move(id), std::move(name), made, std::move(action));
+  result.enabled = available;
   return result;
 }
-Element button(Id id, std::string name, Action action, bool available) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::Button;
-  result.control = shared<ButtonControl>();
-  result.action = std::move(action);
+Element defaultButton(Id id, std::string name, Action action, bool available) {
+  static const auto made = std::make_shared<const ButtonControl>(true);
+  auto result = named(std::move(id), std::move(name), made, std::move(action));
   result.enabled = available;
   return result;
 }
 Element menuItem(Id id, std::string name, Action action, bool available, MenuMark mark,
                  std::string shortcut) {
-  auto result = button(std::move(id), std::move(name), std::move(action), available);
-  result.role = Role::MenuItem;
-  result.control = shared<MenuItemControl>();
-  result.mark = mark;
-  result.shortcut = std::move(shortcut);
+  auto result =
+      named(std::move(id), std::move(name),
+            std::make_shared<const MenuItemControl>(mark, std::move(shortcut)), std::move(action));
+  result.enabled = available;
   return result;
 }
 Element separator(Id id) {
-  auto result = label(std::move(id), {});
-  result.width = content();
-  result.role = Role::Separator;
-  result.control = shared<SeparatorControl>();
-  return result;
+  static const auto made = std::make_shared<const SeparatorControl>();
+  return named(std::move(id), {}, made);
+}
+float menuHeight(const Element &menu) {
+  float height = 2 * MenuMetrics::kInset;
+  for (const auto &item : menu.children) {
+    height += item.role() == Role::Separator ? MenuMetrics::kSeparator : MenuMetrics::kRow;
+  }
+  return height;
+}
+float menuWidth(const Element &menu, const std::function<float(std::string_view)> &measure) {
+  float width = 0;
+  for (const auto &item : menu.children) {
+    const auto *control = dynamic_cast<const MenuItemControl *>(item.control.get());
+    if (control && measure) {
+      const auto &shortcut = control->shortcut();
+      width =
+          std::max(width, measure(item.label) + (shortcut.empty() ? 0 : 20 + measure(shortcut)));
+    }
+  }
+  return std::ceil(width) + MenuMetrics::kGutter + 8 + 2 * MenuMetrics::kInset;
 }
 Element checkbox(Id id, std::string name, Binding<bool> value, Action changed) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::Checkbox;
-  result.control = shared<CheckControl>();
-  result.checked = std::move(value);
-  result.action = std::move(changed);
-  return result;
+  return named(std::move(id), std::move(name),
+               std::make_shared<const CheckControl>(std::move(value)), std::move(changed));
 }
 Element checkbox(Id id, std::string name, Binding<CheckState> value, Action changed) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::Checkbox;
-  result.control = shared<CheckControl>();
-  result.checkState = std::move(value);
-  result.action = std::move(changed);
-  return result;
+  return named(std::move(id), std::move(name),
+               std::make_shared<const CheckControl>(std::move(value)), std::move(changed));
+}
+CheckState checkboxState(const Element &element) {
+  const auto *control = dynamic_cast<const CheckControl *>(element.control.get());
+  return control ? control->state() : CheckState::Off;
 }
 Element radioButton(Id id, std::string name, std::string choice, Binding<std::string> value,
                     Action changed) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::RadioButton;
-  result.control = shared<RadioControl>();
-  result.choice = std::move(choice);
-  result.text = std::move(value);
-  result.action = std::move(changed);
-  return result;
+  return named(std::move(id), std::move(name),
+               std::make_shared<const RadioControl>(std::move(choice), std::move(value)),
+               std::move(changed));
 }
-Element icon(Id id, Icon glyph, std::string name, Action action, float value) {
-  auto result = label(std::move(id), std::move(name));
-  result.width = content();
-  result.role = Role::Icon;
-  result.control = shared<IconControl>();
-  result.icon = glyph;
-  result.action = std::move(action);
-  result.value = value;
+Element icon(Id id, Icon glyph, std::string name, Action action, float value, Supply supply) {
+  auto result = named(std::move(id), std::move(name),
+                      std::make_shared<const IconControl>(glyph, value, supply), std::move(action));
   // The battery lies on its side, so it is wider than the square the other pictures fit.
   result.width = (glyph == Icon::Battery) ? 30 : 22;
   return result;

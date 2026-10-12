@@ -21,8 +21,9 @@ struct ColorState : ControlState {
 
 class PickerControl : public Control {
 public:
+  explicit PickerControl(Binding<std::string> value) : value_(std::move(value)) {}
   Role role() const override { return Role::ColorPicker; }
-  bool enabled(const Element &e) const override { return e.enabled && e.text.valid(); }
+  bool enabled(const Element &e) const override { return e.enabled && value_.valid(); }
   std::unique_ptr<ControlState> created(const Node &) const override {
     return std::make_unique<ColorState>();
   }
@@ -33,7 +34,7 @@ public:
       return;
     }
     auto &state = *stateOf<ColorState>(node);
-    if (!enabled(node.element) || !node.element.text.same(state.binding)) {
+    if (!enabled(node.element) || !value_.same(state.binding)) {
       tree.closeOverlay();
     } else {
       sync(state);
@@ -43,7 +44,7 @@ public:
   // Its color, and whether its panel is open.
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
-    result.value = node.element.text.get();
+    result.value = value_.get();
     result.expanded = tree.overlay() == node.element.id;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
@@ -76,7 +77,7 @@ public:
       p.ring(b, colors.shadow, colors.shadow);
     }
     Rect swatch{b.x + 4, b.y + 4, std::max(0.0f, b.width - 18), std::max(0.0f, b.height - 8)};
-    auto rgb = parseColor(e.text.get());
+    auto rgb = parseColor(value_.get());
     p.box(swatch, shown.available && rgb ? *rgb : colors.face);
     p.ring(swatch, colors.shadow, colors.shadow);
     if (!rgb) {
@@ -280,7 +281,7 @@ private:
   bool open(Tree &tree, Node &node) const {
     auto &state = *stateOf<ColorState>(node);
     tree.openOverlay(node.element.id);
-    state.binding = node.element.text;
+    state.binding = value_;
     state.value.clear();
     state.color = {};
     state.drag = ColorState::Drag::None;
@@ -325,12 +326,10 @@ private:
     bool changed = moved(before, state.color);
     return write(tree, node) || changed;
   }
+
+  Binding<std::string> value_;
 };
 
-const std::shared_ptr<const PickerControl> &pickerControl() {
-  static const auto made = std::make_shared<const PickerControl>();
-  return made;
-}
 } // namespace
 
 const Id &ColorPicker::opened(const Tree &tree) {
@@ -344,14 +343,13 @@ ColorPanel ColorPicker::panel(const Tree &tree) {
 }
 
 Element colorPicker(Id id, std::string name, Binding<std::string> value, Action changed) {
-  auto swatch = label(id, name);
-  swatch.role = Role::ColorPicker;
-  swatch.control = pickerControl();
-  swatch.text = value;
+  Element swatch;
+  swatch.id = id;
+  swatch.label = name;
+  swatch.control = std::make_shared<const PickerControl>(value);
   swatch.action = std::move(changed);
   swatch.width = 44;
-  auto hex = field(id + "-hex", std::move(name), value, true);
-  hex.maxLength = 7;
+  auto hex = field(id + "-hex", std::move(name), value, {.compact = true, .maxLength = 7});
   hex.width = 90;
   return row(id + "-color", {std::move(swatch), std::move(hex)});
 }

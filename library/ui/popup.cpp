@@ -424,8 +424,8 @@ base::Task ControlPopup::open() {
   window::PopupArea anchor{static_cast<int32_t>(b.x), static_cast<int32_t>(b.y),
                            static_cast<uint32_t>(b.width), static_cast<uint32_t>(b.height)};
   // Twelve rows bound the initial popup; longer lists use the tree's scrollbar and keyboard.
-  auto height = static_cast<uint32_t>(
-      std::min(size_t(12), node->element.choices.size()) * DropDown::kRow + 2);
+  auto height =
+      static_cast<uint32_t>(std::min(size_t(12), ComboBox::count(tree_)) * DropDown::kRow + 2);
   auto opened =
       co_await parent_.openPopup(session.window, anchor, anchor.width, height, &session.area);
   if (!opened || !session.running || ComboBox::opened(tree_) != session.combo) {

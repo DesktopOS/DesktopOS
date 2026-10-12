@@ -228,11 +228,8 @@ bool paint(SkCanvas &canvas, const Tree &tree, Faces &faces, const Pictures &pic
   canvas.clear(drawing::opaque(colors.face));
   canvas.scale(scale, scale);
   Painter painter(canvas, faces, pictures, colors);
-  if (tree.root().element.role == Role::Menu) {
-    ring(canvas,
-         {0, 0, tree.root().bounds.width + 2 * MenuMetrics::kInset,
-          tree.root().bounds.height + 2 * MenuMetrics::kInset},
-         colors.shadow, colors.shadow);
+  if (const auto *control = tree.root().element.control.get()) {
+    control->paintPadding(painter, tree, tree.root());
   }
   painter.node(tree, tree.root());
   if (const auto *open = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());

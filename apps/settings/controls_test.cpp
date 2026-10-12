@@ -33,7 +33,7 @@ bool click(ui::Tree &tree, float x, float y) {
 void editing() {
   ui::State<std::string> value("one two_three, four");
   ui::Tree tree;
-  auto view = [&] { return ui::field("edit", "Name", value.bind(), true); };
+  auto view = [&] { return ui::field("edit", "Name", value.bind(), {.compact = true}); };
   tree.update(view());
   tree.measure([](std::string_view text) { return float(text.size()) * 8; });
   tree.layout(240, 40, 4);
@@ -122,9 +122,7 @@ void editing() {
   check(ui::TextField::offset(*tree.find("edit")) == 0,
         "Home reveals the beginning of a long value");
   tree.key(ui::Key::End, true);
-  auto limited = view();
-  limited.maxLength = 3;
-  tree.update(std::move(limited));
+  tree.update(ui::field("edit", "Name", value.bind(), {.compact = true, .maxLength = 3}));
   check(tree.text("abc") && value.get() == "abc",
         "selection replacement observes the resulting length");
   check(!tree.text("d"), "field limit rejects an insertion without changing the value");
@@ -219,9 +217,6 @@ void choices() {
                                       ui::radioButton("b", "B", "same", value.bind())});
   check(!tree.update(std::move(duplicate)) && tree.root().element.id == "root",
         "duplicate radio values reject the declaration atomically");
-  auto ambiguous = ui::checkbox("bad", "Bad", flag.bind());
-  ambiguous.checkState = mixed.bind();
-  check(!tree.update(std::move(ambiguous)), "checkboxes cannot bind two state sources");
   tree.update(
       ui::column("root", {ui::radioButton("first", "First", "first", value.bind(), changed),
                           ui::radioButton("second", "Second", "second", value.bind(), changed)}));
@@ -458,13 +453,16 @@ void horizontalSliders() {
   ui::State<float> value(0);
   ui::Tree tree;
   int changes = 0;
-  std::function<ui::Element()> view = [&] {
+  std::function<ui::Element(ui::Orientation)> along = [&](ui::Orientation orientation) {
     return ui::column("root", {ui::slider("level", "Level", value.bind(), -1, 1, 0.25f, 0.5f,
-                                          {owner.token(), [&] {
+                                          {owner.token(),
+                                           [&] {
                                              ++changes;
-                                             tree.update(view());
-                                           }})});
+                                             tree.update(along(ui::Orientation::Horizontal));
+                                           }},
+                                          orientation)});
   };
+  auto view = [&] { return along(ui::Orientation::Horizontal); };
   tree.update(view());
   tree.layout(127, 60);
   auto bounds = tree.find("level")->bounds;
@@ -511,9 +509,7 @@ void horizontalSliders() {
   tree.update(view());
   bar = ui::Trackbar::of(*tree.find("level"));
   tree.press(bar.thumb.x + 1, bar.thumb.y + 1);
-  auto vertical = view();
-  vertical.children.front().orientation = ui::Orientation::Vertical;
-  tree.update(std::move(vertical));
+  tree.update(along(ui::Orientation::Vertical));
   check(tree.pressed().empty(), "changing orientation discards a grab from the other axis");
   tree.update(view());
   tree.layout(24, 60);
@@ -552,11 +548,11 @@ void sliderForm() {
   tree.update(form.view());
   tree.layout(640, 480);
   auto speed = tree.find("apps.sliders.speed");
-  check(speed && speed->element.role == ui::Role::Slider && speed->bounds.height == 22 &&
+  check(speed && speed->element.role() == ui::Role::Slider && speed->bounds.height == 22 &&
             tree.find("apps.sliders.speed-value")->element.label == "1.037",
         "a bounded annotated number produces a horizontal slider and exact stored readout");
-  check(tree.find("apps.sliders.incomplete")->element.role == ui::Role::TextField &&
-            tree.find("apps.sliders.readonly-value")->element.role == ui::Role::Label,
+  check(tree.find("apps.sliders.incomplete")->element.role() == ui::Role::TextField &&
+            tree.find("apps.sliders.readonly-value")->element.role() == ui::Role::Label,
         "incomplete slider annotations fall back to fields and read-only settings stay labels");
   Diagnostic error;
   check(form.apply(*registry, error) && registry->get("apps.sliders.speed")->asNumber() == 1.037,
@@ -719,7 +715,7 @@ void colorPicker() {
   tree.layout(400, 660);
   const auto *control = tree.find("apps.example.color");
   auto *field = form.field("apps.example.color");
-  check(control && field && control->element.role == ui::Role::ColorPicker,
+  check(control && field && control->element.role() == ui::Role::ColorPicker,
         "a schema color string produces a picker");
   if (control && field) {
     auto bounds = control->bounds;
@@ -808,7 +804,7 @@ void controls() {
         "and the chosen domain replaces the last");
 
   // The schema chooses a field, checkbox or radio group for each leaf value.
-  check(tree.find("apps.example.rotation-90")->element.role == ui::Role::RadioButton,
+  check(tree.find("apps.example.rotation-90")->element.role() == ui::Role::RadioButton,
         "an enum property produces a radio button per choice");
   check(ui::enabled(tree.find("apps.example.rotation-0")->element) &&
             tree.semantics("apps.example.rotation-0")->checked == ui::CheckState::On,
@@ -959,8 +955,7 @@ void controls() {
   check(!binding.valid() && binding.get().empty() && calls == 1 && !*pending && !tree.text("late"),
         "expired state and canceled owners reject callbacks and edits");
   ui::State<std::string> value(std::string(64, 'a'));
-  auto limited = ui::field("edit", "Name", value.bind());
-  limited.maxLength = 64;
+  auto limited = ui::field("edit", "Name", value.bind(), {.maxLength = 64});
   tree.update(ui::column("root", {std::move(limited)}));
   tree.key(ui::Key::Tab);
   check(!tree.text("b") && value.get().size() == 64, "field enforces its input limit");
@@ -1043,8 +1038,7 @@ void icons(const std::vector<unsigned char> &regular, const std::vector<unsigned
 
   // With `alone`, the battery is drawn with nothing in its middle.
   auto battery = [&](float level, ui::Supply supply, uint32_t color, bool alone = false) {
-    auto element = ui::icon("battery", ui::Icon::Battery, "Battery", {}, level);
-    element.supply = supply;
+    auto element = ui::icon("battery", ui::Icon::Battery, "Battery", {}, level, supply);
     return alone ? painted(std::move(element), color, bare, plain.get())
                  : painted(std::move(element), color);
   };
@@ -1229,8 +1223,7 @@ void secretPainting(const std::vector<unsigned char> &regular,
   auto draw = [&](std::string password) {
     ui::State<std::string> value(std::move(password));
     ui::Tree tree;
-    auto field = ui::field("secret", "Password", value.bind(), true);
-    field.secret = true;
+    auto field = ui::field("secret", "Password", value.bind(), {.compact = true, .secret = true});
     tree.update(std::move(field));
     tree.measure([&](std::string_view text) { return faces->measure(text); });
     tree.layout(width, height, 4);
@@ -1523,8 +1516,7 @@ void lengths() {
   lines = ui::wrapLines("unbreakable", 40, eight);
   check(lines.size() == 1 && lines[0] == "unbreakable", "a word too wide is a line of its own");
 
-  auto note = ui::label("note", "one two three four five");
-  note.wrap = true;
+  auto note = ui::paragraph("note", "one two three four five");
   tree.update(ui::column("column", {note, ui::label("after", "After")}));
   tree.measure(eight);
   tree.layout(80 + 2 * 8, 200);
@@ -1577,8 +1569,7 @@ int tests(const char *output) {
   {
     ui::State<std::string> value("WWWW");
     ui::Tree tree;
-    auto field = ui::field("password", "Password", value.bind(), true);
-    field.secret = true;
+    auto field = ui::field("password", "Password", value.bind(), {.compact = true, .secret = true});
     tree.update(std::move(field));
     tree.measure([](std::string_view text) {
       float width = 0;
@@ -1664,7 +1655,7 @@ int tests(const char *output) {
   {
     ui::State<std::string> value("");
     ui::Tree tree;
-    check(tree.update(ui::field("app", "App name", value.bind(), true)),
+    check(tree.update(ui::field("app", "App name", value.bind(), {.compact = true})),
           "compact field declaration");
     tree.layout(320, 36, 4);
     check(tree.root().bounds.x == 4 && tree.root().bounds.height == 28,
@@ -1673,7 +1664,7 @@ int tests(const char *output) {
     tree.key(ui::Key::Left);
     tree.key(ui::Key::Backspace);
     check(value.get() == "Terminl", "compact field retains native editing");
-    tree.update(ui::field("app", "App name", value.bind(), true));
+    tree.update(ui::field("app", "App name", value.bind(), {.compact = true}));
     check(tree.root().bounds.x == 4 && tree.focus() == "app", "updates preserve padding and focus");
   }
   {
@@ -1935,7 +1926,7 @@ int tests(const char *output) {
 
     ui::State<std::string> text("");
     ui::Tree fields;
-    fields.update(ui::field("name", "Name", text.bind(), true));
+    fields.update(ui::field("name", "Name", text.bind(), {.compact = true}));
     fields.layout(200, 40, 4);
     check(fields.press(12, 12) && fields.focus() == "name" && fields.pressed().empty(),
           "a text field takes focus on the press and holds nothing");
@@ -2156,9 +2147,9 @@ int tests(const char *output) {
     ui::Tree tree;
     tree.update(
         ui::grid("form", {ui::labelled("short", ui::label("short-label", "Name"),
-                                       {ui::field("a", "", a.bind(), true)}),
+                                       {ui::field("a", "", a.bind(), {.compact = true})}),
                           ui::labelled("long", ui::label("long-label", "A much longer label"),
-                                       {ui::field("b", "", b.bind(), true)}),
+                                       {ui::field("b", "", b.bind(), {.compact = true})}),
                           ui::labelled("tick-row", ui::label("tick-label", ""),
                                        {ui::checkbox("tick", "Tick", c.bind())}),
                           ui::label("heading", "A heading is not aligned")}));
@@ -2263,8 +2254,7 @@ int tests(const char *output) {
     ui::State<std::string> chosen("One"), secret("abc");
     int pressed = 0;
     auto view = [&] {
-      auto name = ui::field("secret", "Password", secret.bind(), true);
-      name.secret = true;
+      auto name = ui::field("secret", "Password", secret.bind(), {.compact = true, .secret = true});
       auto ok = ui::defaultButton("ok", "OK", {owner.token(), [&] { ++pressed; }});
       ok.tooltip = "Saves it";
       return ui::column("root", {ui::label("heading", "Heading"),
@@ -2310,7 +2300,7 @@ int tests(const char *output) {
     ui::State<std::string> text("");
     ui::State<float> level(0);
     std::vector<ui::Element> rows;
-    rows.push_back(ui::field("name", "Name", text.bind(), true));
+    rows.push_back(ui::field("name", "Name", text.bind(), {.compact = true}));
     auto off = ui::slider("off", "Off", level.bind(), 0, 10, 1, 1);
     off.enabled = false;
     rows.push_back(std::move(off));
@@ -2342,9 +2332,8 @@ int tests(const char *output) {
     ui::Tree tree;
     auto view = [&] {
       auto slider = ui::slider("level", "Level", value.bind(), 0, 100, 1, 10,
-                               {owner.token(), [&] { ++changes; }});
+                               {owner.token(), [&] { ++changes; }}, ui::Orientation::Vertical);
       slider.height = 111;
-      slider.orientation = ui::Orientation::Vertical;
       return ui::column("root", {std::move(slider)});
     };
     tree.update(view());

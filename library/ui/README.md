@@ -11,7 +11,10 @@ package.
 
 Applications declare rows, columns, scroll regions, labels, text fields, buttons,
 checkboxes, radio buttons, combo boxes, color pickers, sliders and menus using typed
-C++ builders.
+C++ builders. An [`Element`](../../user-include/ui/controls.h) carries only what any element
+has: its ID, text, tooltip, whether it is enabled, its lengths, its action, its children and its
+popups. What only one kind uses, such as a field's binding and length limit, a slider's range
+or a row's spacing, goes to its builder, which keeps it in the element's [control](#controls).
 Every element has a nonempty ID unique within the tree. Menus are roots; menu items
 and separators belong directly to them.
 `Tree::update` rejects duplicate IDs, duplicate radio choices within a shared binding,
@@ -55,18 +58,17 @@ once the application gives the tree a text measure with `Tree::measure`; without
 fills. A button is as wide as its label plus 8 either side, at least 72.
 
 A row gives its fixed and content children their widths, shrinking them in proportion when they
-do not fit, and shares what is left among its fills by weight, after its `Element::gap` (four
-units by default) between children. Each child is as tall as the row, or its own height at the
-top with `alignTop`. A column stacks its children at their preferred heights and shares the
+do not fit, and shares what is left among its fills by weight, after the gap its `Arrangement`
+gives (four units by default) between children. Each child is as tall as the row, or its own
+height at the top with `Arrangement::alignTop`. A column stacks its children at their preferred heights and shares the
 height left after them and its gaps among the children whose height fills, down to zero when
 space is insufficient; that lets a scroll viewport fill the space between a header and footer.
 In a column, a child is its own width up to the column's, and fills the column's otherwise.
 Scroll regions and menus stack as a column does, but keep every child's preferred height and
 scroll instead. A fill gets its share and keeps to its limits; what a limit holds back is not
-given to the others. A label clips its text unless it sets `Element::wrap`; then it breaks its
-text at spaces with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for
-each line, which the rows, columns and grids around it make room for. `ui::label` accepts a
-`LabelStyle`: normal
+given to the others. A label clips its text, and a `ui::paragraph` breaks its text at spaces
+with `wrapLines` to fit its width, by the tree's measure, and is 18 units tall for each line,
+which the rows, columns and grids around it make room for. Both accept a `LabelStyle`: normal
 text, a same-sized bold heading, or secondary text in `colors.secondaryText`. Headings fall back
 to regular text when bold is unavailable.
 
@@ -135,7 +137,7 @@ Radio buttons use a six-unit dot. Hover changes the rule, a held press uses the 
 fill, disabled controls use face fill and gray marks/text, and keyboard focus draws
 around the label. Outlines use the drawing target's device-pixel grid, including
 radio diameters and ring thickness. Text measurement sizes check/radio labels and
-hit areas to their content. A row's `alignTop` flag keeps children at their preferred
+hit areas to their content. A row's `Arrangement::alignTop` keeps children at their preferred
 heights, aligned at the top; Settings uses it to align a radio group's caption with
 its first option.
 
@@ -226,8 +228,8 @@ describes the look these controls are moving to.
 
 A slider (`ui::slider`) binds a float to a range in whole steps from the minimum.
 It is horizontal by default, with minimum at the left and maximum at the right,
-22 units tall and filling its available width. Set `Element::orientation` to
-`Orientation::Vertical` for maximum at the top and minimum at the bottom, 100 units
+22 units tall and filling its available width. Its builder's `Orientation::Vertical` puts the
+maximum at the top and the minimum at the bottom, 100 units
 tall by default. `Element::height` overrides either height. Its label is descriptive
 and is not drawn; applications supply captions and value readouts separately.
 
@@ -273,8 +275,12 @@ validation of direct edits before saving, as Settings does through its schema.
 ## Controls
 
 A [`Control`](../../user-include/ui/control.h) is how a kind of element is measured, painted and
-operated. An element's `control` is shared and immutable: its builder sets it, and it holds or
-reads what the declaration said. What has to last between declarations, such as an open list's
+operated. An element's `control` is shared and immutable: its builder makes it, holding what
+the declaration said that only its kind uses, such as a binding or a range, and it reads the rest
+from the element. Its role is what it is to an [accessibility provider](#accessibility), and
+`Control::valid` and `accepts` are how `Tree::update` checks a declaration: radio buttons sharing
+a binding need different choices, a menu holds only items and separators, and only a menu holds
+them. What has to last between declarations, such as an open list's
 highlighted row or a drag, is the node's `state`, which the control creates. A new declaration
 keeps it while its control is of the same type, and the control's `updated` then brings it into
 line with the new declaration.
@@ -287,7 +293,10 @@ control until the release activates it, or captures the pointer for a drag; a co
 `focusable`, such as a scroll region taking a press on its bar, does so without moving focus.
 The wheel goes to the innermost enabled control under the pointer that takes it, and revealing
 focus asks each container around it to show it (`Control::reveal`). A held part of an overlay or
-a capture repeats on the scroll bar's schedule (`Control::repeating`). A control can open an overlay with
+a capture repeats on the scroll bar's schedule (`Control::repeating`). Enter goes to the
+focused control when it takes Enter, and otherwise to the default button (`Control::enters`).
+The root's control sees keys and pointer input before anything else but an overlay or a capture,
+and sets the padding the tree is laid out within. A control can open an overlay with
 `Tree::openOverlay`, drawn over everything and taking every key, press and motion, and the wheel
 over it, until it closes: Tab, a cancel, the window losing focus or the node going closes it.
 `Painter` draws boxes, rules, bevels and text in the framework's look for any control.
@@ -301,8 +310,9 @@ field's selection drag are pointer captures. A radio group's members share one T
 text and clipboard edits reach the focused field. Rows, columns, grids, scroll regions and menus
 are controls that place their children ([layout](#layout)). Scroll regions and menus scroll
 themselves: their bars, the wheel, Up, Down and the page keys, and revealing focus all go through
-the protocol, so an application's own container can scroll the same way. Menu navigation, the
-menu items' keys and the root menu's dismissal, remains `Tree`'s.
+the protocol, so an application's own container can scroll the same way. A menu, always a tree's
+root, chooses and activates its items through the root's hooks, and draws its inset and rule as
+its padding.
 
 ## Icons and alignment
 
@@ -310,7 +320,7 @@ menu items' keys and the root menu's dismissal, remains `Tree`'s.
 fixed cell that is hit-tested and behaves as a toolbar button. The cell is 22 units
 square, except the battery's, which is 30 wide because the battery lies on its side. Available
 glyphs are declared by [`ui::Icon`](../../user-include/ui/controls.h).
-The battery's middle shows what `Element::supply` names: the percentage `value` stands
+The battery's middle shows what the icon's `Supply` names: the percentage `value` stands
 for, in the faces' bold figures, or a charging bolt, or a mains-power plug. The caller
 selects the symbol; the [shell's policy](../../apps/shell/README.md#power) uses the charging
 and AC-adapter states. It is drawn in the fill's color over the empty part and knocked out
@@ -331,8 +341,8 @@ not report a level, which is distinct from a flat battery.
 and the arrow elsewhere. A caller passes it to `Window::setCursor` when it changes; see
 [cursors](../../services/windows.md#cursors).
 
-`Element::label` on an icon describes it rather than being drawn. Nothing displays
-it yet.
+`Element::label` on an icon or a slider describes it rather than being drawn, and is its name to
+an [accessibility provider](#accessibility).
 
 A row shares its remaining width among zero-width children, so `spacer` (an empty
 label) provides right alignment without an alignment property. The desktop bar uses
@@ -342,11 +352,11 @@ one to put its launcher on the left and its clock and icons on the right.
 
 Compact fields use their label as an empty-field hint and omit the separate caption.
 Single-line fields accept printable ASCII, replacing any selection on insertion or
-Backspace/Delete. `Element::maxLength` limits the resulting edited value (4096 bytes
+Backspace/Delete. `FieldOptions::maxLength` limits the resulting edited value (4096 bytes
 by default); deletion remains possible for an externally supplied longer value.
 Applications must bind printable ASCII values. Settings caps its fields to declared
 schema limits, and Shell explicitly limits launcher and workspace names to 64 bytes.
-`Element::secret` masks each byte with an asterisk; painting, caret hit testing,
+`FieldOptions::secret` masks each byte with an asterisk; painting, caret hit testing,
 selection geometry and horizontal scrolling measure those mask glyphs. Secret
 fields retain ordinary editing and paste, but expose no selection for copy or cut,
 including in their context menu. Callers release their tree's editing history when

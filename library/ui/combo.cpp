@@ -24,9 +24,11 @@ struct ComboState : ControlState {
 
 class ComboControl : public Control {
 public:
+  ComboControl(std::vector<std::string> choices, Binding<std::string> value)
+      : choices_(std::move(choices)), value_(std::move(value)) {}
   Role role() const override { return Role::ComboBox; }
   bool enabled(const Element &e) const override {
-    return e.enabled && e.text.valid() && !e.choices.empty();
+    return e.enabled && value_.valid() && !choices_.empty();
   }
   std::unique_ptr<ControlState> created(const Node &) const override {
     return std::make_unique<ComboState>();
@@ -39,7 +41,7 @@ public:
       tree.closeOverlay();
     } else {
       auto &state = *stateOf<ComboState>(node);
-      state.highlight = std::min(state.highlight, node.element.choices.size() - 1);
+      state.highlight = std::min(state.highlight, of(node).choices_.size() - 1);
     }
   }
 
@@ -47,8 +49,8 @@ public:
   Semantics semantics(const Tree &tree, const Node &node) const override {
     auto result = Control::semantics(tree, node);
     const auto &e = node.element;
-    result.value = e.text.get();
-    result.options = e.choices;
+    result.value = value_.get();
+    result.options = choices_;
     result.expanded = tree.overlay() == e.id;
     if (result.focusable) {
       result.actions = {Act::Focus, Act::Activate, result.expanded ? Act::Collapse : Act::Expand};
@@ -75,7 +77,7 @@ public:
       return {0, 22};
     }
     float widest = 0;
-    for (const auto &choice : node.element.choices) {
+    for (const auto &choice : of(node).choices_) {
       widest = std::max(widest, measure(choice));
     }
     // 4 before the text, 4 between it and the 11-unit button, and the 2-unit ring after it.
@@ -112,7 +114,7 @@ public:
     // drop-down list's is, so the box reads as focused without a dotted rectangle.
     SkAutoCanvasRestore valueRestore(&p.canvas, true);
     p.canvas.clipRect(rect({b.x + 2, b.y + 2, std::max(0.0f, drop.x - b.x - 2), b.height - 4}));
-    auto value = e.text.get();
+    auto value = value_.get();
     auto ink = shown.available ? colors.text : colors.grayText;
     if (shown.focused && !open && shown.available) {
       p.box({b.x + 3, b.y + 3, std::min(p.width(value) + 2, drop.x - b.x - 4), 16},
@@ -127,8 +129,8 @@ public:
     if (press.control) {
       return false;
     }
-    const auto &choices = node.element.choices;
-    auto found = std::find(choices.begin(), choices.end(), node.element.text.get());
+    const auto &choices = of(node).choices_;
+    auto found = std::find(choices.begin(), choices.end(), of(node).value_.get());
     size_t at = static_cast<size_t>(found - choices.begin());
     bool chosen = found != choices.end();
     switch (press.key) {
@@ -163,7 +165,7 @@ public:
       return false;
     }
     auto &state = *stateOf<ComboState>(node);
-    const size_t count = node.element.choices.size();
+    const size_t count = of(node).choices_.size();
     const auto shown = list(tree, node);
     const size_t page = shown.count > 1 ? shown.count - 1 : 1;
     auto &highlight = state.highlight;
@@ -236,7 +238,7 @@ public:
       float travel = shown.bar.channel.height - shown.bar.thumb.height;
       if (travel > 0) {
         float along = std::clamp(y - state.grab - shown.bar.channel.y, 0.0f, travel);
-        auto hidden = static_cast<float>(node.element.choices.size() - shown.count);
+        auto hidden = static_cast<float>(of(node).choices_.size() - shown.count);
         state.first = static_cast<size_t>(std::lround(along / travel * hidden));
       }
       return true;
@@ -286,7 +288,7 @@ public:
     }
     auto &state = *stateOf<ComboState>(node);
     auto rows = tree.wheelSteps(node.element.id, distance, DropDown::kRow);
-    auto limit = static_cast<long>(node.element.choices.size() - shown.count);
+    auto limit = static_cast<long>(of(node).choices_.size() - shown.count);
     state.first = static_cast<size_t>(std::clamp(static_cast<long>(shown.first) + rows, 0L, limit));
     return rows != 0;
   }
@@ -321,12 +323,12 @@ public:
     const auto *state = stateOf<ComboState>(node);
     bool hosted = tree.listInPopup();
     auto area = tree.listArea();
-    if (!state || tree.overlay() != node.element.id || node.element.choices.empty() ||
+    if (!state || tree.overlay() != node.element.id || of(node).choices_.empty() ||
         (hosted && (area.width <= 0 || area.height <= 0))) {
       return result;
     }
     const auto &b = node.bounds;
-    const size_t total = node.element.choices.size();
+    const size_t total = of(node).choices_.size();
     const float top = hosted ? area.y : b.y + b.height;
     const float room = hosted ? area.height - 2 : tree.area().height - top - 2;
     const size_t fits = room >= DropDown::kRow ? static_cast<size_t>(room / DropDown::kRow) : 1;
@@ -374,7 +376,7 @@ public:
       }
     }
     const auto &colors = p.colors;
-    const auto &choices = node.element.choices;
+    const auto &choices = of(node).choices_;
     p.box(shown.list, colors.window);
     p.ring(shown.list, colors.text, colors.text);
     for (size_t row = 0; row < shown.count; ++row) {
@@ -392,7 +394,13 @@ public:
     p.scrollBar(shown.bar, state.pointed, state.part, state.sunk);
   }
 
+  static size_t choices(const Node &node) { return of(node).choices_.size(); }
+
 private:
+  // The combo box a node with combo state declares.
+  static const ComboControl &of(const Node &node) {
+    return static_cast<const ComboControl &>(*node.element.control);
+  }
   static Rect inset(Rect r, float by) {
     return {r.x + by, r.y + by, std::max(0.0f, r.width - 2 * by),
             std::max(0.0f, r.height - 2 * by)};
@@ -406,7 +414,7 @@ private:
         .contains(tree.pointerX(), tree.pointerY());
   }
   bool open(Tree &tree, Node &node) const {
-    const auto &choices = node.element.choices;
+    const auto &choices = of(node).choices_;
     if (choices.empty()) {
       return false;
     }
@@ -416,7 +424,7 @@ private:
     if (tree.hovered() != node.element.id) {
       tree.hoverOn({});
     }
-    auto found = std::find(choices.begin(), choices.end(), node.element.text.get());
+    auto found = std::find(choices.begin(), choices.end(), of(node).value_.get());
     state.highlight = found == choices.end() ? 0 : static_cast<size_t>(found - choices.begin());
     state.first = state.highlight;
     reveal(tree, node);
@@ -425,13 +433,13 @@ private:
   // Sets the box to a choice and closes its list. The action runs only if the value changed, and
   // runs last, since it may replace the tree.
   bool choose(Tree &tree, Node &node, size_t index) const {
-    auto &e = node.element;
-    if (index >= e.choices.size()) {
+    const auto &e = node.element;
+    if (index >= choices_.size()) {
       return false;
     }
-    bool changed = e.text.get() != e.choices[index];
+    bool changed = value_.get() != choices_[index];
     auto action = e.action;
-    e.text.set(e.choices[index]);
+    value_.set(choices_[index]);
     if (tree.overlay() == e.id) {
       tree.closeOverlay();
     }
@@ -446,17 +454,16 @@ private:
     bool up = state.part == ScrollPart::Up || state.part == ScrollPart::PageUp;
     bool page = state.part == ScrollPart::PageUp || state.part == ScrollPart::PageDown;
     auto shown = list(tree, node);
-    const size_t limit = node.element.choices.size() - shown.count;
+    const size_t limit = of(node).choices_.size() - shown.count;
     const size_t by = !page ? 1 : shown.count > 1 ? shown.count - 1 : 1;
     state.first = up ? shown.first - std::min(shown.first, by) : std::min(limit, shown.first + by);
     return state.first != shown.first;
   }
+
+  std::vector<std::string> choices_;
+  Binding<std::string> value_;
 };
 
-const std::shared_ptr<const ComboControl> &comboControl() {
-  static const auto made = std::make_shared<const ComboControl>();
-  return made;
-}
 const Node *openList(const Tree &tree) {
   const auto *node = tree.overlay().empty() ? nullptr : tree.find(tree.overlay());
   return node && stateOf<ComboState>(*node) ? node : nullptr;
@@ -470,6 +477,10 @@ const Id &ComboBox::opened(const Tree &tree) {
 size_t ComboBox::highlighted(const Tree &tree) {
   const auto *node = openList(tree);
   return node ? stateOf<ComboState>(*node)->highlight : 0;
+}
+size_t ComboBox::count(const Tree &tree) {
+  const auto *node = openList(tree);
+  return node ? ComboControl::choices(*node) : 0;
 }
 ScrollPart ComboBox::barPart(const Tree &tree) {
   const auto *node = openList(tree);
@@ -512,10 +523,7 @@ Element comboBox(Id id, std::vector<std::string> choices, Binding<std::string> v
                  Action changed) {
   Element result;
   result.id = std::move(id);
-  result.role = Role::ComboBox;
-  result.control = comboControl();
-  result.choices = std::move(choices);
-  result.text = std::move(value);
+  result.control = std::make_shared<const ComboControl>(std::move(choices), std::move(value));
   result.action = std::move(changed);
   return result;
 }

@@ -174,7 +174,7 @@ contracts are established; neither V8 nor a JavaScript runtime is required.
 The remaining framework contracts are proposals:
 
 - The [framework structure](#proposed-framework-structure) below: rebuilding after asynchronous
-  work, slimming `Element`, scoped identity and incremental updates.
+  work, scoped identity and incremental updates.
 - List virtualization.
 - Accessibility service integration for the [local semantics](ui/README.md#accessibility), and
   delivering their changes.
@@ -194,12 +194,15 @@ change lands.
 The current model already belongs to that family. An application builds plain `Element`
 values, `Tree::update` matches them by ID against retained interaction state, application
 state lives outside the tree behind weak bindings, and painting needs only an `SkCanvas`.
-Keep that shape. Hooks, observable state and a style sheet language are not proposed;
+Every element, containers included, is a [control](ui/README.md#controls) that measures, paints
+and operates its kind, holds what only its kind declares, keeps typed state on its node and
+reports its accessibility semantics; Tree routes input but dispatches on no role. Keep that
+shape. Hooks, observable state and a style sheet language are not proposed;
 rebuilding the whole declaration after each event is enough until a measurement shows
 otherwise.
 
-Suggested order: the rest of the window host, the rest of the control protocol, scoped identity,
-then incremental updates once measured. [Layout](ui/README.md#layout) follows the constraint
+Suggested order: the rest of the window host, scoped identity, then incremental updates once
+measured. [Layout](ui/README.md#layout) follows the constraint
 model described here: containers offer room, controls answer with content sizes that may depend
 on width, and lengths are content, fixed or weighted fills.
 
@@ -219,19 +222,6 @@ The [color picker](ui/README.md#color-picking) panel is drawn inline, confined t
 and the combo box's list and text fields' menus are hosted by a `ControlPopup` the host wires
 up. Each could instead be a declared popup the control's own declaration attaches, which would
 let the color panel leave its window and leave one popup mechanism.
-
-### Open control protocol
-
-The [control protocol](ui/README.md#controls) exists: a control measures, paints and operates
-its kind of element, keeps typed state on its node while its type stays the same, and can open
-an overlay the tree routes input to. Every element is a control.
-
-The containers are controls too: rows, columns, scroll regions and menus measure and place their
-children through it, and scroll regions and menus scroll themselves through it, so an application
-can define a container that scrolls. What remains is that the fields only one control uses can
-leave `Element` for that control's declaration, and `Role` keeps only its accessibility meaning.
-Each control reports its [accessibility semantics](ui/README.md#accessibility) and carries out a
-provider's requests through the interface.
 
 ### Scoped identity
 

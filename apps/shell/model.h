@@ -209,8 +209,7 @@ public:
     auto launcher = ui::defaultButton("launch", "Launch", {lifetime.token(), [this] { submit(); }},
                                       !name.get().empty());
 
-    auto field = ui::field("app", "App name", name.bind(), true);
-    field.maxLength = 64;
+    auto field = ui::field("app", "App name", name.bind(), {.compact = true, .maxLength = 64});
     field.width = 184;
 
     auto time = ui::label("clock", clockNow());
@@ -236,8 +235,7 @@ public:
 
     // Absent rather than empty on a machine with no battery.
     if (battery) {
-      auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge());
-      level.supply = supply();
+      auto level = ui::icon("battery", ui::Icon::Battery, batteryName(), {}, charge(), supply());
       level.tooltip = batteryTooltip();
       children.push_back(std::move(level));
     }
@@ -282,24 +280,21 @@ public:
   // The power icon's menu: Sleep, Shut Down and Restart.
   ui::Element menuView() {
     std::vector<ui::Element> items;
-    items.push_back(ui::button("sleep", "Sleep", {lifetime.token(), [this] {
-                                                    if (sleep) {
-                                                      sleep();
-                                                    }
-                                                  }}));
-    items.push_back(ui::button("shutdown", "Shut Down", {lifetime.token(), [this] {
-                                                           if (shutdown) {
-                                                             shutdown();
-                                                           }
-                                                         }}));
-    items.push_back(ui::button("restart", "Restart", {lifetime.token(), [this] {
-                                                        if (restart) {
-                                                          restart();
-                                                        }
-                                                      }}));
-    for (auto &item : items) {
-      item.role = ui::Role::MenuItem;
-    }
+    items.push_back(ui::menuItem("sleep", "Sleep", {lifetime.token(), [this] {
+                                                      if (sleep) {
+                                                        sleep();
+                                                      }
+                                                    }}));
+    items.push_back(ui::menuItem("shutdown", "Shut Down", {lifetime.token(), [this] {
+                                                             if (shutdown) {
+                                                               shutdown();
+                                                             }
+                                                           }}));
+    items.push_back(ui::menuItem("restart", "Restart", {lifetime.token(), [this] {
+                                                          if (restart) {
+                                                            restart();
+                                                          }
+                                                        }}));
     return ui::menu("menu", std::move(items), {lifetime.token(), dismiss});
   }
 
@@ -318,10 +313,9 @@ public:
     auto width = measure ? std::ceil(measure(percent)) : 0.0f;
     auto shown = ui::label("percent", std::move(percent));
     shown.width = width;
-    auto slider =
-        ui::slider("level", name, value.bind(), 0, 100, 1, 10, {lifetime.token(), changed});
+    auto slider = ui::slider("level", name, value.bind(), 0, 100, 1, 10,
+                             {lifetime.token(), changed}, ui::Orientation::Vertical);
     slider.height = kSliderHeight;
-    slider.orientation = ui::Orientation::Vertical;
     // Spacers either side centre the percentage once it has a width.
     return ui::column(
         id, {ui::row("reading", {ui::spacer("before"), std::move(shown), ui::spacer("after")}),
@@ -388,8 +382,8 @@ public:
                                                       dismiss();
                                                     }
                                                   }});
-    auto field = ui::field("name", "Workspace name", draft.bind(), true);
-    field.maxLength = 64;
+    auto field =
+        ui::field("name", "Workspace name", draft.bind(), {.compact = true, .maxLength = 64});
     return ui::column(
         "rename", {std::move(field), ui::row("buttons", {ui::spacer("before"), std::move(renaming),
                                                          std::move(cancel)})});
