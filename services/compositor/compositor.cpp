@@ -583,6 +583,9 @@ public:
   std::optional<desktop::compositor::WindowMemory> make(uint32_t width, uint32_t height,
                                                         std::string &why) override;
   const sk_sp<SkImage> &drawn(const desktop::compositor::WindowMemory &memory) const override;
+  std::optional<desktop::compositor::WindowMemory>
+  attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
+         std::string &why, desktop::SystemCallError &error) override;
 
   bool valid() const { return pixels_ != nullptr; }
   uint32_t scale() const { return scale_; }
@@ -896,6 +899,9 @@ private:
     std::unique_ptr<WindowService> service;
     std::unique_ptr<desktop::rpc::Window::Server> server;
 
+    // The window served on other channels, from Window.connect, which go with it.
+    std::vector<std::unique_ptr<desktop::rpc::Window::Server>> connections;
+
     // The cursor this window's content requested, by name. Empty means the arrow.
     std::string cursor;
 
@@ -930,6 +936,9 @@ private:
   desktop::base::Task wakeHidden(uint64_t due);
 
   Entry *entryFor(uint32_t identifier);
+
+  // Serves a window on another channel, for Window.connect.
+  desktop::ChannelHandle connectWindow(uint32_t identifier, desktop::SystemCallError &error);
 
   desktop::base::Executor &executor_;
   desktop::rpc::Display::Client *display_ = nullptr;
@@ -1234,6 +1243,9 @@ desktop::ChannelHandle Screen::createWindow(std::string title, ::WindowRole role
       [this] { redecorate(); }, std::move(keyboard),
       [this, identifier](std::shared_ptr<const Scene::Picture> picture) {
         return pictureCursor(identifier, std::move(picture));
+      },
+      [this, identifier](desktop::SystemCallError &error) {
+        return connectWindow(identifier, error);
       });
   service->setPayer(std::move(payer));
   auto server =
@@ -1346,10 +1358,47 @@ desktop::ChannelHandle Screen::openPopup(uint32_t owner, std::string application
   return channel;
 }
 
+desktop::ChannelHandle Screen::connectWindow(uint32_t identifier, desktop::SystemCallError &error) {
+  // Enough for a Vulkan surface, its swapchain, and the one it replaces.
+  constexpr size_t kMaximumConnections = 8;
+
+  auto *entry = entryFor(identifier);
+  if (!entry || entry->server->finished()) {
+    error = desktop::SystemCallError::kNotFound;
+    return {};
+  }
+  if (entry->connections.size() >= kMaximumConnections) {
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+  try {
+    auto pair = desktop::base::Channel::create();
+    auto server = std::make_unique<desktop::rpc::Window::Server>(executor_, std::move(pair.first),
+                                                                 *entry->service);
+    // Reaped in the pass wake() starts, as the window's own channel is.
+    server->onEnded([](void *screen) { static_cast<Screen *>(screen)->wake(); }, this);
+    server->start();
+    entry->connections.push_back(std::move(server));
+    return pair.second.release();
+  } catch (const std::exception &) {
+    error = desktop::SystemCallError::kNoMemory;
+    return {};
+  }
+}
+
 void Screen::reap() {
   uint32_t successor = 0;
   for (auto entry = windows_.begin(); entry != windows_.end();) {
     if (!entry->server->finished()) {
+      // A closed connection's buffers go once nothing shows them; its server goes once no call on
+      // it is still being answered.
+      std::erase_if(entry->connections, [&entry](const auto &connection) {
+        if (!connection->finished()) {
+          return false;
+        }
+        entry->service->disconnected(&connection->transport());
+        return connection->idle();
+      });
       ++entry;
       continue;
     }
@@ -2587,6 +2636,19 @@ std::optional<desktop::compositor::WindowMemory> Screen::make(uint32_t width, ui
 
 const sk_sp<SkImage> &Screen::drawn(const desktop::compositor::WindowMemory &memory) const {
   return onGpu() && memory.texture ? memory.texture : memory.raster;
+}
+
+// Only while composing on the GPU: a buffer drawn there has no pages the CPU could read, so after a
+// fall back to the CPU its window shows nothing until its client commits a buffer of pages.
+std::optional<desktop::compositor::WindowMemory>
+Screen::attach(desktop::base::Channel resource, const desktop::compositor::GpuLayout &layout,
+               std::string &why, desktop::SystemCallError &error) {
+  if (!onGpu()) {
+    why = "the compositor composes on the CPU";
+    error = desktop::SystemCallError::kNoCall;
+    return std::nullopt;
+  }
+  return gpu_->attach(std::move(resource), layout, why, error);
 }
 
 void Screen::stopGpu(const std::string &why) {

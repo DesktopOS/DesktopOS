@@ -139,6 +139,11 @@ public:
   VkExternalMemoryHandleTypeFlagBits shareType = {};
   std::string unshareable;
 
+  // Whether VK_EXT_external_memory_dma_buf and VK_EXT_image_drm_format_modifier are enabled, so
+  // importImage can take another process's image in a layout it names, or why they are not.
+  bool importable = false;
+  std::string unimportable;
+
   // Referred to by the backend context, so kept for the device's life: Skia reads the extensions
   // and the enabled features' pNext chain, which points into `preferred`.
   skgpu::VulkanPreferredFeatures preferred;
@@ -347,6 +352,19 @@ bool open(VulkanDevice &device, VulkanContext::Use use, std::string &why) {
     device.shareType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_OPAQUE_FD_BIT;
   } else {
     device.unshareable = device.name + " offers no VK_KHR_external_memory_fd";
+  }
+
+  // Images another process drew, for importImage: a dma-buf, as the WSI exports them, in a layout
+  // named by a DRM format modifier. Vulkan 1.1 needs image format lists as an extension.
+  if (device.shareType && offers(deviceAvailable, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME) &&
+      offers(deviceAvailable, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME) &&
+      offers(deviceAvailable, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME)) {
+    enable(device.deviceExtensions, VK_EXT_EXTERNAL_MEMORY_DMA_BUF_EXTENSION_NAME);
+    enable(device.deviceExtensions, VK_EXT_IMAGE_DRM_FORMAT_MODIFIER_EXTENSION_NAME);
+    enable(device.deviceExtensions, VK_KHR_IMAGE_FORMAT_LIST_EXTENSION_NAME);
+    device.importable = true;
+  } else {
+    device.unimportable = device.name + " cannot import images by DRM format modifier";
   }
 
   if (display) {
@@ -713,6 +731,193 @@ VulkanContext::makeSharedImage(skgpu::graphite::Recorder &recorder, SkISize size
     return nullptr;
   }
   return shared;
+}
+
+namespace {
+// What importImage made, freed by Graphite's release callback once nothing it submitted samples the
+// image, or directly if wrapping it failed.
+struct Imported {
+  VkDevice device = VK_NULL_HANDLE;
+  PFN_vkDestroyImage destroyImage = nullptr;
+  PFN_vkFreeMemory freeMemory = nullptr;
+  VkImage image = VK_NULL_HANDLE;
+  VkDeviceMemory memory = VK_NULL_HANDLE;
+
+  ~Imported() {
+    if (image) {
+      destroyImage(device, image, nullptr);
+    }
+    if (memory) {
+      freeMemory(device, memory, nullptr);
+    }
+  }
+};
+} // namespace
+
+sk_sp<SkImage> VulkanContext::importImage(skgpu::graphite::Recorder &recorder, int descriptor,
+                                          const VulkanImageLayout &layout, uint64_t available,
+                                          std::string &why) {
+  auto &device = *device_;
+  if (!device.importable) {
+    why = device.unimportable;
+    return nullptr;
+  }
+  if (layout.size.isEmpty()) {
+    why = "the image is empty";
+    return nullptr;
+  }
+
+  auto deviceProc = [&device](const char *name) {
+    return device.getDeviceProcAddr(device.device, name);
+  };
+  auto imageFormatProperties = device.instanceProc<PFN_vkGetPhysicalDeviceImageFormatProperties2>(
+      "vkGetPhysicalDeviceImageFormatProperties2");
+  auto createImage = reinterpret_cast<PFN_vkCreateImage>(deviceProc("vkCreateImage"));
+  auto requirements = reinterpret_cast<PFN_vkGetImageMemoryRequirements>(
+      deviceProc("vkGetImageMemoryRequirements"));
+  auto fdProperties =
+      reinterpret_cast<PFN_vkGetMemoryFdPropertiesKHR>(deviceProc("vkGetMemoryFdPropertiesKHR"));
+  auto allocate = reinterpret_cast<PFN_vkAllocateMemory>(deviceProc("vkAllocateMemory"));
+  auto bind = reinterpret_cast<PFN_vkBindImageMemory>(deviceProc("vkBindImageMemory"));
+  if (!imageFormatProperties || !createImage || !requirements || !fdProperties || !allocate ||
+      !bind) {
+    why = "an entry point for imported images is missing";
+    return nullptr;
+  }
+
+  constexpr auto kFormat = VK_FORMAT_B8G8R8A8_UNORM;
+  constexpr VkImageUsageFlags kUsage = VK_IMAGE_USAGE_SAMPLED_BIT;
+  constexpr auto kType = VK_EXTERNAL_MEMORY_HANDLE_TYPE_DMA_BUF_BIT_EXT;
+
+  // Whether the device samples this layout at this size, imported.
+  VkPhysicalDeviceImageDrmFormatModifierInfoEXT modifierQuery{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_DRM_FORMAT_MODIFIER_INFO_EXT,
+      .drmFormatModifier = layout.modifier,
+      .sharingMode = VK_SHARING_MODE_EXCLUSIVE};
+  VkPhysicalDeviceExternalImageFormatInfo externalQuery{
+      .sType = VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_EXTERNAL_IMAGE_FORMAT_INFO,
+      .pNext = &modifierQuery,
+      .handleType = kType};
+  VkPhysicalDeviceImageFormatInfo2 query{.sType =
+                                             VK_STRUCTURE_TYPE_PHYSICAL_DEVICE_IMAGE_FORMAT_INFO_2,
+                                         .pNext = &externalQuery,
+                                         .format = kFormat,
+                                         .type = VK_IMAGE_TYPE_2D,
+                                         .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                                         .usage = kUsage};
+  VkExternalImageFormatProperties externalFound{
+      .sType = VK_STRUCTURE_TYPE_EXTERNAL_IMAGE_FORMAT_PROPERTIES};
+  VkImageFormatProperties2 found{.sType = VK_STRUCTURE_TYPE_IMAGE_FORMAT_PROPERTIES_2,
+                                 .pNext = &externalFound};
+  if (auto result = imageFormatProperties(device.physical, &query, &found); result != VK_SUCCESS) {
+    why = device.name + " cannot sample layout " + std::to_string(layout.modifier) + ", with " +
+          std::to_string(result);
+    return nullptr;
+  }
+  if (!(externalFound.externalMemoryProperties.externalMemoryFeatures &
+        VK_EXTERNAL_MEMORY_FEATURE_IMPORTABLE_BIT) ||
+      static_cast<uint32_t>(layout.size.width()) > found.imageFormatProperties.maxExtent.width ||
+      static_cast<uint32_t>(layout.size.height()) > found.imageFormatProperties.maxExtent.height) {
+    why = device.name + " cannot import such an image";
+    return nullptr;
+  }
+
+  auto imported = std::make_unique<Imported>();
+  imported->device = device.device;
+  imported->destroyImage = reinterpret_cast<PFN_vkDestroyImage>(deviceProc("vkDestroyImage"));
+  imported->freeMemory = reinterpret_cast<PFN_vkFreeMemory>(deviceProc("vkFreeMemory"));
+
+  VkSubresourceLayout plane{.offset = layout.offset, .rowPitch = layout.rowBytes};
+  VkImageDrmFormatModifierExplicitCreateInfoEXT explicitLayout{
+      .sType = VK_STRUCTURE_TYPE_IMAGE_DRM_FORMAT_MODIFIER_EXPLICIT_CREATE_INFO_EXT,
+      .drmFormatModifier = layout.modifier,
+      .drmFormatModifierPlaneCount = 1,
+      .pPlaneLayouts = &plane};
+  VkExternalMemoryImageCreateInfo external{.sType =
+                                               VK_STRUCTURE_TYPE_EXTERNAL_MEMORY_IMAGE_CREATE_INFO,
+                                           .pNext = &explicitLayout,
+                                           .handleTypes = kType};
+  VkImageCreateInfo imageInfo{.sType = VK_STRUCTURE_TYPE_IMAGE_CREATE_INFO,
+                              .pNext = &external,
+                              .imageType = VK_IMAGE_TYPE_2D,
+                              .format = kFormat,
+                              .extent = {static_cast<uint32_t>(layout.size.width()),
+                                         static_cast<uint32_t>(layout.size.height()), 1},
+                              .mipLevels = 1,
+                              .arrayLayers = 1,
+                              .samples = VK_SAMPLE_COUNT_1_BIT,
+                              .tiling = VK_IMAGE_TILING_DRM_FORMAT_MODIFIER_EXT,
+                              .usage = kUsage,
+                              .sharingMode = VK_SHARING_MODE_EXCLUSIVE,
+                              .initialLayout = VK_IMAGE_LAYOUT_UNDEFINED};
+  if (auto result = createImage(device.device, &imageInfo, nullptr, &imported->image);
+      result != VK_SUCCESS) {
+    imported->image = VK_NULL_HANDLE;
+    why = "creating an imported image failed with " + std::to_string(result);
+    return nullptr;
+  }
+
+  // The layout must lie within the memory, or sampling it would read past the end of the mapping
+  // and lose the device. `available` comes from the driver, not from whoever drew the image.
+  VkMemoryRequirements needed;
+  requirements(device.device, imported->image, &needed);
+  VkMemoryFdPropertiesKHR memoryFound{.sType = VK_STRUCTURE_TYPE_MEMORY_FD_PROPERTIES_KHR};
+  if (needed.size > available) {
+    why = "the layout needs " + std::to_string(needed.size) + " bytes of a " +
+          std::to_string(available) + "-byte buffer";
+    return nullptr;
+  }
+  if (fdProperties(device.device, kType, descriptor, &memoryFound) != VK_SUCCESS ||
+      !(memoryFound.memoryTypeBits & needed.memoryTypeBits)) {
+    why = "the memory cannot back the image";
+    return nullptr;
+  }
+
+  // The descriptor is the driver's on success, and stays the caller's on failure.
+  VkMemoryDedicatedAllocateInfo dedicated{.sType = VK_STRUCTURE_TYPE_MEMORY_DEDICATED_ALLOCATE_INFO,
+                                          .image = imported->image};
+  VkImportMemoryFdInfoKHR import{.sType = VK_STRUCTURE_TYPE_IMPORT_MEMORY_FD_INFO_KHR,
+                                 .pNext = &dedicated,
+                                 .handleType = kType,
+                                 .fd = descriptor};
+  VkMemoryAllocateInfo allocation{.sType = VK_STRUCTURE_TYPE_MEMORY_ALLOCATE_INFO,
+                                  .pNext = &import,
+                                  .allocationSize = needed.size,
+                                  .memoryTypeIndex = static_cast<uint32_t>(__builtin_ctz(
+                                      memoryFound.memoryTypeBits & needed.memoryTypeBits))};
+  if (auto result = allocate(device.device, &allocation, nullptr, &imported->memory);
+      result != VK_SUCCESS) {
+    imported->memory = VK_NULL_HANDLE;
+    why = "importing an image's memory failed with " + std::to_string(result);
+    return nullptr;
+  }
+  if (auto result = bind(device.device, imported->image, imported->memory, 0);
+      result != VK_SUCCESS) {
+    why = "binding an imported image's memory failed with " + std::to_string(result);
+    return nullptr;
+  }
+
+  // Graphite has no tiling for DRM format modifiers, and uses the tiling only to choose which
+  // format features to check, so a tiled layout is described to it as optimal. The image is
+  // described as in the general layout, where the producer's writes are kept; Graphite then keeps
+  // it in a sampling layout while the producer goes on writing it there, which a layout without
+  // compression metadata, as every one the window system takes is, leaves alone.
+  auto tiling = (layout.modifier == 0) ? VK_IMAGE_TILING_LINEAR : VK_IMAGE_TILING_OPTIMAL;
+  skgpu::graphite::VulkanTextureInfo textureInfo(VK_SAMPLE_COUNT_1_BIT, skgpu::Mipmapped::kNo, 0,
+                                                 kFormat, tiling, kUsage, VK_SHARING_MODE_EXCLUSIVE,
+                                                 VK_IMAGE_ASPECT_COLOR_BIT, {});
+  auto texture = skgpu::graphite::BackendTextures::MakeVulkan(
+      layout.size, textureInfo, VK_IMAGE_LAYOUT_GENERAL, device.queueFamily, imported->image, {});
+
+  // Unknown asks Graphite to swizzle sampled alpha to one: a window is opaque, whatever its
+  // producer left in the alpha channel.
+  auto image = SkImages::WrapTexture(
+      &recorder, texture, kUnknown_SkAlphaType, nullptr, skgpu::Origin::kTopLeft,
+      [](void *context) { delete static_cast<Imported *>(context); }, imported.release());
+  if (!image) {
+    why = "Graphite could not sample the imported image";
+  }
+  return image;
 }
 
 int VulkanSharedImage::exportMemory() {

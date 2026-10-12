@@ -1,0 +1,161 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Window buffers drawn on the GPU
+ *   Desktop Window Library
+ **********************************************************/
+#include <base/channel.h>
+#include <base/files.h>
+#include <base/rpc/client.h>
+#include <exception>
+#include <memory>
+#include <window.capnp.h>
+#include <window.rpc.h>
+#include <window/geometry.h>
+#include <window/surface.h>
+
+using namespace desktop;
+
+// Blocking, so whichever thread calls waits for its own answer.
+struct desktop_window_surface {
+  explicit desktop_window_surface(base::Channel channel)
+      : transport(std::move(channel), rpc::Window::kInterfaceId), window(transport) {}
+
+  base::rpc::Client transport;
+  rpc::Window::Client window;
+};
+
+namespace {
+// A connection through Window.connect on `window`.
+desktop_window_surface *connectThrough(rpc::Window::Client &window) {
+  try {
+    auto answer = window.connectRequest().send().wait();
+    if (!answer.ok()) {
+      return nullptr;
+    }
+    auto channel = answer.handles.window.take();
+    return channel.valid() ? new desktop_window_surface(std::move(channel)) : nullptr;
+  } catch (const std::exception &) {
+    return nullptr;
+  }
+}
+} // namespace
+
+desktop_window_surface *desktop_window_surface_connect(uint32_t channel) {
+  if (!channel) {
+    return nullptr;
+  }
+  // The caller's channel, borrowed for one call and given back.
+  base::rpc::Client transport(base::Channel(ChannelHandle(channel)), rpc::Window::kInterfaceId);
+  rpc::Window::Client window(transport);
+  auto *surface = connectThrough(window);
+  (void)transport.take().release();
+  return surface;
+}
+
+desktop_window_surface *desktop_window_surface_duplicate(desktop_window_surface *surface) {
+  return surface ? connectThrough(surface->window) : nullptr;
+}
+
+void desktop_window_surface_close(desktop_window_surface *surface) { delete surface; }
+
+int desktop_window_surface_configuration(desktop_window_surface *surface,
+                                         desktop_window_configuration *configuration) {
+  if (!surface || !configuration) {
+    return -1;
+  }
+  try {
+    // A generation the window never has, so the answer comes at once.
+    auto request = surface->window.configureRequest();
+    request.setSince(UINT32_MAX);
+    auto answer = request.send().wait();
+    if (!answer.ok()) {
+      return -1;
+    }
+    auto results = answer.results();
+    configuration->scale = results.getScale();
+    configuration->width = window::pixelsFor(results.getWidth(), configuration->scale);
+    configuration->height = window::pixelsFor(results.getHeight(), configuration->scale);
+    configuration->generation = results.getGeneration();
+    return 0;
+  } catch (const std::exception &) {
+    return -1;
+  }
+}
+
+int desktop_window_surface_attach(desktop_window_surface *surface, int descriptor, uint32_t width,
+                                  uint32_t height, uint32_t stride, uint32_t offset,
+                                  uint64_t modifier, uint32_t *buffer) {
+  const auto *files = base::fileOperations();
+  if (!surface || !buffer || !files || !files->readHandle) {
+    return -1;
+  }
+  Handle held;
+  HandleRights rights;
+  if (files->readHandle(descriptor, &held, &rights)) {
+    return -1;
+  }
+  try {
+    auto request = surface->window.attachRequest();
+    request.handles.resource = base::Channel(ChannelHandle(static_cast<uint64_t>(held)));
+    request.setWidth(width);
+    request.setHeight(height);
+    request.setFormat(::PixelFormat::XRGB8888);
+    request.setStride(stride);
+    request.setOffset(offset);
+    request.setModifier(modifier);
+    auto answer = request.send().wait();
+    if (!answer.ok()) {
+      return -1;
+    }
+    *buffer = answer.results().getBuffer();
+    return 0;
+  } catch (const std::exception &) {
+    return -1;
+  }
+}
+
+int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buffer) {
+  if (!surface) {
+    return -1;
+  }
+  try {
+    auto request = surface->window.releaseRequest();
+    request.setBuffer(buffer);
+    return request.send().wait().ok() ? 0 : -1;
+  } catch (const std::exception &) {
+    return -1;
+  }
+}
+
+int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer, uint32_t scale,
+                                  uint32_t generation, uint32_t width, uint32_t height,
+                                  uint32_t *released, size_t capacity, size_t *released_count) {
+  if (!surface || (capacity && !released) || !released_count) {
+    return -1;
+  }
+  *released_count = 0;
+  try {
+    // All of it changed: a frame drawn on the GPU says nothing about what it left alone.
+    auto request = surface->window.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(scale);
+    request.setGeneration(generation);
+    auto damage = request.initDamage(1);
+    damage[0].setWidth(width);
+    damage[0].setHeight(height);
+    auto answer = request.send().wait();
+    if (!answer.ok()) {
+      return (answer.status() == SystemCallError::kInvalid) ? DESKTOP_WINDOW_RECONFIGURED : -1;
+    }
+    for (auto identifier : answer.results().getReleased()) {
+      if (*released_count < capacity) {
+        released[(*released_count)++] = identifier;
+      }
+    }
+    return 0;
+  } catch (const std::exception &) {
+    return -1;
+  }
+}

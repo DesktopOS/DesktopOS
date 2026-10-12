@@ -32,7 +32,7 @@ namespace desktop::compositor {
 // wake schedules composition; carry/presented bracket one presentation pass.
 class WindowService : public desktop::rpc::Window::Service {
   static constexpr uint32_t kMaximumExtent = 8192;
-  static constexpr size_t kMaximumBuffers = 4;
+  static constexpr size_t kMaximumBuffers = 8;
   static constexpr size_t kQueuedInput = 256;
 
   struct Storage {
@@ -40,6 +40,10 @@ class WindowService : public desktop::rpc::Window::Service {
     uint32_t width = 0;
     uint32_t height = 0;
     WindowMemory memory;
+    // The channel that acquired or attached it, and whether that channel has closed, which
+    // releases the buffer once nothing shows it.
+    const desktop::base::rpc::Server *owner = nullptr;
+    bool orphaned = false;
   };
 
   static ::InputKind kindOf(desktop::compositor::Input kind) {
@@ -109,6 +113,10 @@ public:
   // has gone.
   using Repicture = std::function<bool(std::shared_ptr<const Scene::Picture>)>;
 
+  // Serves this window on another channel and returns the client's end, or an invalid handle with
+  // the error to report. See Window.connect.
+  using Connect = std::function<desktop::ChannelHandle(desktop::SystemCallError &)>;
+
   // The longest cursor name a client may send: longer than any name in the set, and short enough
   // that storing one per window costs nothing.
   static constexpr size_t kMaximumCursorName = 64;
@@ -121,13 +129,13 @@ public:
                 Reposition reposition = {}, Recursor recursor = {}, Dialog dialog = {},
                 Resize resize = {}, Capture capture = {}, Popup popup = {},
                 std::string *clipboard = nullptr, std::function<void()> redecorate = {},
-                Capture keyboard = {}, Repicture repicture = {})
+                Capture keyboard = {}, Repicture repicture = {}, Connect connect = {})
       : executor_(executor), scene_(scene), buffers_(buffers), wake_(std::move(wake)),
         reposition_(std::move(reposition)), recursor_(std::move(recursor)),
         dialog_(std::move(dialog)), resize_(std::move(resize)), capture_(std::move(capture)),
-        keyboard_(std::move(keyboard)), repicture_(std::move(repicture)), popup_(std::move(popup)),
-        clipboard_(clipboard), identifier_(identifier), title_(std::move(title)),
-        redecorate_(std::move(redecorate)) {}
+        keyboard_(std::move(keyboard)), repicture_(std::move(repicture)),
+        connect_(std::move(connect)), popup_(std::move(popup)), clipboard_(clipboard),
+        identifier_(identifier), title_(std::move(title)), redecorate_(std::move(redecorate)) {}
 
   // Abandons a commit still waiting for its ready fence. Closing the event ends the wait, which
   // then finds no window to report to.
@@ -275,6 +283,15 @@ public:
     }
   }
 
+  // A channel from connect, or the window's own, has closed: the buffers it acquired or attached go
+  // now, or once nothing shows them.
+  void disconnected(const desktop::base::rpc::Server *channel) {
+    for (auto &buffer : storage_) {
+      buffer.orphaned |= buffer.owner == channel;
+    }
+    sweep();
+  }
+
   // Answers the commits carried by passes up to `pass`, now that their frames are on screen.
   void presented(uint64_t pass) {
     for (auto pending = committing_.begin(); pending != committing_.end();) {
@@ -292,6 +309,7 @@ public:
       pending->context.reply();
       pending = committing_.erase(pending);
     }
+    sweep();
   }
 
   desktop::base::rpc::Handled input(InputContext context) override {
@@ -587,12 +605,60 @@ public:
       co_return;
     }
 
-    Storage buffer{nextBuffer_++, width, height, std::move(*memory)};
+    Storage buffer{nextBuffer_++, width, height, std::move(*memory), context.replyTarget().server};
     context.results().setBuffer(buffer.identifier);
     context.results().setStride(buffer.memory.stride);
     context.handles.pages = desktop::base::Pageset(copy);
     storage_.push_back(std::move(buffer));
 
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled attach(AttachContext context) override {
+    auto parameters = context.params();
+    GpuLayout layout{parameters.getWidth(), parameters.getHeight(), parameters.getStride(),
+                     parameters.getOffset(), parameters.getModifier()};
+    auto resource = context.paramHandles.resource.take();
+    if (layout.width == 0 || layout.height == 0 || layout.width > kMaximumExtent ||
+        layout.height > kMaximumExtent || layout.stride < layout.width * sizeof(uint32_t) ||
+        parameters.getFormat() != ::PixelFormat::XRGB8888 || !resource.valid()) {
+      context.fail(desktop::SystemCallError::kInvalid);
+      co_return;
+    }
+    if (storage_.size() >= kMaximumBuffers) {
+      context.fail(desktop::SystemCallError::kNoMemory);
+      co_return;
+    }
+
+    std::string why;
+    auto error = desktop::SystemCallError::kInvalid;
+    auto memory = buffers_.attach(std::move(resource), layout, why, error);
+    if (!memory) {
+      if (error != desktop::SystemCallError::kNoCall) {
+        desktop::base::logWarning("Could not give window %u a %ux%u GPU buffer: %s.", identifier_,
+                                  layout.width, layout.height, why.c_str());
+      }
+      context.fail(error);
+      co_return;
+    }
+
+    Storage buffer{nextBuffer_++, layout.width, layout.height, std::move(*memory),
+                   context.replyTarget().server};
+    context.results().setBuffer(buffer.identifier);
+    storage_.push_back(std::move(buffer));
+    context.reply();
+    co_return;
+  }
+
+  desktop::base::rpc::Handled connect(ConnectContext context) override {
+    auto error = desktop::SystemCallError::kNoCall;
+    auto channel = connect_ ? connect_(error) : desktop::ChannelHandle();
+    if (!channel.isValid()) {
+      context.fail(error);
+      co_return;
+    }
+    context.handles.window = desktop::base::Channel(channel);
     context.reply();
     co_return;
   }
@@ -605,16 +671,7 @@ public:
         continue;
       }
 
-      // Keep the displayed buffer and all buffers involved in pending presentation alive,
-      // including one a commit will show once its fence is ready.
-      bool protectedBuffer = wanted == showing_;
-      for (const auto &pending : committing_) {
-        protectedBuffer |= pending.held && pending.buffer == wanted;
-        for (auto identifier : pending.released) {
-          protectedBuffer |= identifier == wanted;
-        }
-      }
-      if (protectedBuffer) {
+      if (inUse(wanted)) {
         context.fail(desktop::SystemCallError::kNotReady);
         co_return;
       }
@@ -753,6 +810,32 @@ private:
     wake_();
   }
 
+  // Whether a buffer must stay: displayed, about to be displayed by a commit waiting for its ready
+  // fence, or replaced by a commit not yet answered, so possibly still read.
+  bool inUse(uint32_t identifier) const {
+    if (identifier == showing_) {
+      return true;
+    }
+    for (const auto &pending : committing_) {
+      if (pending.held && pending.buffer == identifier) {
+        return true;
+      }
+      for (auto released : pending.released) {
+        if (released == identifier) {
+          return true;
+        }
+      }
+    }
+    return false;
+  }
+
+  // Releases the buffers whose channel has closed that nothing uses now.
+  void sweep() {
+    std::erase_if(storage_, [this](const Storage &buffer) {
+      return buffer.orphaned && !inUse(buffer.identifier);
+    });
+  }
+
   const Storage *find(uint32_t identifier) const {
     for (const auto &buffer : storage_) {
       if (buffer.identifier == identifier) {
@@ -817,6 +900,7 @@ private:
   Capture capture_;
   Capture keyboard_;
   Repicture repicture_;
+  Connect connect_;
   Popup popup_;
   std::string *clipboard_;
   uint32_t identifier_;

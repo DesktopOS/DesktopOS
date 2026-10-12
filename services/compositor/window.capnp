@@ -19,11 +19,10 @@ struct Damage {
   height @3 :UInt32;
 }
 
-# How a window buffer's pixels are laid out. The client names one in Window.acquire.
+# How a window buffer's pixels are laid out. The client names one in Window.acquire and
+# Window.attach; for attach, a DRM format modifier says how the pixels are tiled.
 #
-# One so far. A translucent window would add premultiplied 0xAARRGGBB; a buffer drawn on a GPU
-# would add whatever tiled layouts its renderer and the compositor's sampler share. See
-# services/windows.md, Buffers for GPU-drawn clients.
+# One so far. A translucent window would add premultiplied 0xAARRGGBB.
 enum PixelFormat {
   # Opaque, four bytes a pixel in little-endian 0xXXRRGGBB, as the display takes them. The unused
   # byte is ignored.
@@ -279,7 +278,7 @@ interface Window {
   # client maps; a GPU allocation may have more after that. `buffer` identifies it in later calls.
   #
   # kInvalid for a zero or oversized dimension or a format the compositor does not take, and
-  # kNoMemory past four buffers or when it cannot make one.
+  # kNoMemory past eight buffers or when it cannot make one.
   acquire @1 (width :UInt32, height :UInt32, format :PixelFormat = xrgb8888)
       -> (buffer :UInt32, pages :UInt32 $Rpc.handle(pageset), stride :UInt32);
 
@@ -410,4 +409,29 @@ interface Window {
   # (48 KiB), a hotspot outside the picture, or a zero scale.
   setCursorImage @15 (width :UInt32, height :UInt32, hotspotX :UInt32, hotspotY :UInt32,
                       scale :UInt32, pixels :Data) -> ();
+
+  # Another channel to this window, for a thread or library of the client's that draws it on its own,
+  # as a Vulkan swapchain does: calls on it act on the same window, sharing its configuration, its
+  # buffers and its one outstanding commit. Buffers acquired or attached through a channel are
+  # released when it closes, each once nothing shows it. The window still ends when the channel
+  # createWindow, dialog or popup gave closes, which ends the others too. Every channel reads the one
+  # input queue, so only one should. See services/windows.md, Buffers drawn on a GPU.
+  connect @16 () -> (window :UInt32 $Rpc.handle(channel));
+
+  # Makes memory the client drew on the GPU a buffer of this window, as acquire makes one in memory
+  # the compositor allocates: `resource` is a channel to a GpuResource of the GPU the compositor
+  # composes with (drivers/gpu.capnp), and is consumed. The pixels are `width` by `height` in
+  # `format`, `stride` bytes apart from `offset` bytes into the memory, tiled as the DRM format
+  # modifier `modifier` says: zero, for linear, or one of the GPU's presentModifiers. The memory stays
+  # charged to the client's GPU context. The compositor only samples it, and the commit that
+  # replaces it reports when it has stopped, as for any buffer. Commit it with a ready fence, or once
+  # the GPU has finished drawing it.
+  #
+  # kNoCall where the compositor composes on the CPU or its GPU cannot share memory, kNotFound for a
+  # resource of another GPU, kInvalid for a zero or oversized dimension, rows narrower than the
+  # width, a format or layout the compositor does not sample, or a layout larger than the memory,
+  # and kNoMemory past eight buffers.
+  attach @17 (resource :UInt32 $Rpc.handle(channel), width :UInt32, height :UInt32,
+              format :PixelFormat, stride :UInt32, offset :UInt32, modifier :UInt64)
+      -> (buffer :UInt32);
 }

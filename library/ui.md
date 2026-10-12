@@ -138,13 +138,13 @@ wrap pixels and complete drawing synchronously before presentation. See
 verify playback after destroying the scene's glyph cache and FreeType faces.
 This validates retained image ownership, not GPU synchronization.
 
-GPU drawing inside clients remains a proposal. That backend must own its device/context
+GPU drawing inside the framework remains a proposal. That backend must own its device/context
 and render resources and record commands without requiring CPU pixel access. The window
-protocol's side, a ready fence on commit and GPU buffers from `acquire`, is in
-[Buffers for GPU-drawn clients](../services/windows.md#buffers-for-gpu-drawn-clients);
-configuration generations and damage still apply. Keep GPU details out of layout
-and control state; avoid a synchronous readback or full-frame CPU copy as the default
-accelerated presentation path.
+protocol's side exists: a client attaches GPU memory as window buffers and commits them, as a
+Vulkan swapchain does through `VK_DESKTOP_window_surface`; see
+[Buffers drawn on a GPU](../services/windows.md#buffers-drawn-on-a-gpu). Configuration
+generations still apply. Keep GPU details out of layout and control state; avoid a synchronous
+readback or full-frame CPU copy as the default accelerated presentation path.
 
 The current text adapter keeps owned immutable copies of FreeType masks.
 A deferred GPU text path must retain uploaded glyph resources until commands

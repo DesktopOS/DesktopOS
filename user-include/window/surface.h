@@ -1,0 +1,67 @@
+#pragma once
+
+#include <desktop/export.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+// A window's buffers drawn on the GPU, for a Vulkan driver's window-system code: a connection of
+// its own to a window (Window.connect in services/compositor/window.capnp), through which it
+// attaches GPU memory as buffers and commits them. Calls block the calling thread until the
+// compositor answers, and any thread may call at once. See services/windows.md, Buffers drawn on a
+// GPU.
+typedef struct desktop_window_surface desktop_window_surface;
+
+// A window's configuration, in pixels: its logical size at its scale, which is in 120ths.
+typedef struct desktop_window_configuration {
+  uint32_t width;
+  uint32_t height;
+  uint32_t scale;
+  uint32_t generation;
+} desktop_window_configuration;
+
+// A connection to the window `channel` reaches, made with Window.connect on it. The channel stays
+// the caller's, and is used only for this call. Null if it reaches no window or the window refused.
+Export desktop_window_surface *desktop_window_surface_connect(uint32_t channel);
+
+// Another connection to the same window, made through this one.
+Export desktop_window_surface *desktop_window_surface_duplicate(desktop_window_surface *surface);
+
+// Closes the connection. Buffers attached through it are released once nothing shows them.
+Export void desktop_window_surface_close(desktop_window_surface *surface);
+
+// The window's configuration now. -1 if the window has gone.
+Export int desktop_window_surface_configuration(desktop_window_surface *surface,
+                                                desktop_window_configuration *configuration);
+
+// Makes the GPU memory a descriptor stands for (libgpu's desktop_gpu_resource_export) a buffer of
+// the window: `width` by `height` B8G8R8A8 pixels, alpha unused, `stride` bytes apart from
+// `offset`, tiled as the DRM format modifier `modifier` says. The descriptor is left open. 0, with
+// `buffer` set, on success, and -1 otherwise, as where the compositor composes on the CPU.
+Export int desktop_window_surface_attach(desktop_window_surface *surface, int descriptor,
+                                         uint32_t width, uint32_t height, uint32_t stride,
+                                         uint32_t offset, uint64_t modifier, uint32_t *buffer);
+
+// Disposes of a buffer. -1 while it is shown, and for a buffer the window does not have.
+Export int desktop_window_surface_release(desktop_window_surface *surface, uint32_t buffer);
+
+// What desktop_window_surface_commit returns besides 0 and -1: the window's configuration changed
+// from the generation committed for, and the buffer was not shown.
+#define DESKTOP_WINDOW_RECONFIGURED 1
+
+// Shows a buffer, whose pixels must be finished, drawn at `scale` for configuration `generation`,
+// all `width` by `height` of it changed, and waits until it is on the screen. Up to `capacity`
+// buffers the compositor no longer reads are written to `released`, and how many to
+// `released_count`; a commit releases at most the buffer it replaced. 0 on success,
+// DESKTOP_WINDOW_RECONFIGURED, or -1 if the window has gone or refused it.
+Export int desktop_window_surface_commit(desktop_window_surface *surface, uint32_t buffer,
+                                         uint32_t scale, uint32_t generation, uint32_t width,
+                                         uint32_t height, uint32_t *released, size_t capacity,
+                                         size_t *released_count);
+
+#ifdef __cplusplus
+}
+#endif

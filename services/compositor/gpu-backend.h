@@ -61,6 +61,13 @@ public:
   // A buffer the client maps and the GPU samples, which the CPU can also read.
   std::optional<WindowMemory> make(uint32_t width, uint32_t height, std::string &why);
 
+  // A buffer the client drew on the GPU, given by a channel to its GpuResource, which the GPU
+  // samples in place: only in a layout without compression metadata, linear or one the display can
+  // scan out, and only if the layout fits in the memory, as the driver gives its size. Nothing,
+  // with `why` and the error Window.attach answers, otherwise.
+  std::optional<WindowMemory> attach(desktop::base::Channel resource, const GpuLayout &layout,
+                                     std::string &why, desktop::SystemCallError &error);
+
   // Captures the current workspace (including an interrupted slide) into an independent GPU
   // image. Submits the copy before any subsequent pass can release the sampled client buffers.
   // No CPU readback or GPU wait. Allocation failure skips the optional transition; failed is

@@ -12,6 +12,15 @@ class VulkanDevice;
 class VulkanSharedImage;
 struct VulkanSwapchain;
 
+// How an image another process drew lies in its memory, as that process describes it: B8G8R8A8
+// pixels in one plane, `rowBytes` apart from `offset`, in the layout a DRM format modifier names.
+struct VulkanImageLayout {
+  SkISize size;
+  uint32_t rowBytes = 0;
+  uint32_t offset = 0;
+  uint64_t modifier = 0;
+};
+
 // A Vulkan device and a Skia Graphite context drawing on it, offscreen or, through VulkanDisplay,
 // on the screen.
 //
@@ -61,6 +70,19 @@ public:
   // Null, with `why`, where the device cannot export memory or sample such an image.
   std::unique_ptr<VulkanSharedImage> makeSharedImage(skgpu::graphite::Recorder &recorder,
                                                      SkISize size, std::string &why);
+
+  // An image another process drew, for sampling with Graphite on `recorder`: its memory is the
+  // dma-buf `descriptor` stands for, on DesktopOS a descriptor libgpu's desktop_gpu_resource_export
+  // gives, of `available` bytes as the memory's driver reports them. The descriptor is this
+  // context's on success, and stays the caller's otherwise. Sampled alpha is one. Null, with `why`,
+  // where the device cannot import an image, cannot sample the layout, or the layout does not fit
+  // in the memory.
+  //
+  // The producer may go on writing the image. A sample sees what was written by work that finished
+  // before the submission sampling it, provided the layout keeps no compression metadata, which
+  // Vulkan does not otherwise promise across layouts. See library/drawing/README.md.
+  sk_sp<SkImage> importImage(skgpu::graphite::Recorder &recorder, int descriptor,
+                             const VulkanImageLayout &layout, uint64_t available, std::string &why);
 
 private:
   friend class VulkanDisplay;

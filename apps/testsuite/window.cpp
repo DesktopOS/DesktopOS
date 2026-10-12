@@ -42,12 +42,30 @@ struct Signal {
   }
 };
 
+// Buffers drawn on the GPU stood in for by raster memory, so attaching them can be checked without
+// a GPU. Attaching is refused, as by the CPU path, until `attaching` is set.
+class AttachingBuffers : public compositor::RasterBuffers {
+public:
+  std::optional<compositor::WindowMemory> attach(base::Channel resource,
+                                                 const compositor::GpuLayout &layout,
+                                                 std::string &why,
+                                                 SystemCallError &error) override {
+    if (!attaching || !resource.valid()) {
+      error = SystemCallError::kNoCall;
+      return std::nullopt;
+    }
+    return make(layout.width, layout.height, why);
+  }
+
+  bool attaching = false;
+};
+
 struct Harness {
   base::Executor executor;
   std::vector<uint32_t> pixels = std::vector<uint32_t>(128 * 96);
   sk_sp<SkSurface> surface = drawing::wrapRaster({pixels.data(), 128, 96, 128 * 4});
   compositor::Scene scene;
-  compositor::RasterBuffers buffers;
+  AttachingBuffers buffers;
   std::string clipboard;
   bool clipboardHosted = true;
   bool hold = false;
@@ -73,7 +91,19 @@ struct Harness {
                                     {},
                                     {},
                                     clipboardHosted ? &clipboard : nullptr,
-                                    [this] { ++redecorations; }};
+                                    [this] { ++redecorations; },
+                                    {},
+                                    {},
+                                    [this](SystemCallError &error) { return connect(error); }};
+  // Window.connect's channels, served as the compositor serves them.
+  std::vector<std::unique_ptr<rpc::Window::Server>> connections;
+  desktop::ChannelHandle connect(SystemCallError &) {
+    auto pair = base::Channel::create();
+    connections.push_back(
+        std::make_unique<rpc::Window::Server>(executor, std::move(pair.first), service));
+    connections.back()->start();
+    return pair.second.release();
+  }
   base::ChannelPair rawPair = base::Channel::create();
   base::ChannelPair libraryPair = base::Channel::create();
   rpc::Window::Server rawServer{executor, std::move(rawPair.first), service};
@@ -109,8 +139,108 @@ struct Harness {
     transport.stop();
     rawServer.stop();
     libraryServer.stop();
+    for (auto &connection : connections) {
+      connection->stop();
+    }
   }
 };
+
+// Window.connect and Window.attach: buffers attached and committed through another channel to the
+// window, and released once that channel closes and nothing shows them.
+base::Task gpuBufferTests(Harness &test) {
+  auto connected = co_await test.raw.connectRequest().send();
+  test.check(connected.ok(), "a window gives another channel to itself");
+  if (!connected.ok()) {
+    test.executor.stop();
+    co_return;
+  }
+  base::rpc::Client transport{test.executor, connected.handles.window.take(),
+                              rpc::Window::kInterfaceId};
+  rpc::Window::Client other{transport};
+  transport.start();
+
+  auto configured = co_await [&] {
+    auto request = other.configureRequest();
+    request.setSince(UINT32_MAX);
+    return request.send();
+  }();
+  test.check(configured.ok() && configured.results().getWidth() == 40 &&
+                 configured.results().getGeneration() == test.service.generation(),
+             "another channel reads the window's configuration");
+
+  auto attach = [&](uint32_t stride) {
+    auto request = other.attachRequest();
+    request.handles.resource = base::Channel::create().first;
+    request.setWidth(40);
+    request.setHeight(30);
+    request.setStride(stride);
+    return request.send();
+  };
+  auto refused = co_await attach(160);
+  test.check(!refused.ok() && refused.status() == SystemCallError::kNoCall,
+             "the CPU path attaches no GPU buffer");
+  test.buffers.attaching = true;
+  auto narrow = co_await attach(100);
+  test.check(!narrow.ok() && narrow.status() == SystemCallError::kInvalid,
+             "rows narrower than the width are refused");
+  auto first = co_await attach(160);
+  auto second = co_await attach(160);
+  test.check(first.ok() && second.ok(), "GPU buffers attach through another channel");
+  if (!first.ok() || !second.ok()) {
+    transport.stop();
+    test.executor.stop();
+    co_return;
+  }
+  auto shownFirst = first.results().getBuffer();
+  auto shownSecond = second.results().getBuffer();
+
+  auto commit = [&](rpc::Window::Client &client, uint32_t buffer) {
+    auto request = client.commitRequest();
+    request.setBuffer(buffer);
+    request.setScale(120);
+    request.setGeneration(test.service.generation());
+    return request.send();
+  };
+  auto release = [&](uint32_t buffer) {
+    auto request = test.raw.releaseRequest();
+    request.setBuffer(buffer);
+    return request.send();
+  };
+  auto committed = co_await commit(other, shownFirst);
+  test.check(committed.ok() && committed.results().getReleased().size() == 0,
+             "an attached buffer commits through another channel");
+  committed = co_await commit(other, shownSecond);
+  test.check(committed.ok() && committed.results().getReleased().size() == 1 &&
+                 committed.results().getReleased()[0] == shownFirst,
+             "replacing an attached buffer releases the one before");
+
+  // Closing the channel releases what it attached, but the buffer shown stays until replaced.
+  transport.close();
+  test.service.disconnected(&test.connections.back()->transport());
+  auto gone = co_await release(shownFirst);
+  test.check(!gone.ok() && gone.status() == SystemCallError::kNotFound,
+             "a closed channel's unused buffer is released with it");
+  auto kept = co_await release(shownSecond);
+  test.check(!kept.ok() && kept.status() == SystemCallError::kNotReady,
+             "a closed channel's shown buffer stays while shown");
+
+  auto acquire = test.raw.acquireRequest();
+  acquire.setWidth(40);
+  acquire.setHeight(30);
+  auto acquired = co_await acquire.send();
+  test.check(acquired.ok(), "the window's own channel allocates after the other closed");
+  if (acquired.ok()) {
+    base::Pageset pages{acquired.handles.pages.release()};
+    auto replaced = co_await commit(test.raw, acquired.results().getBuffer());
+    test.check(replaced.ok() && replaced.results().getReleased().size() == 1 &&
+                   replaced.results().getReleased()[0] == shownSecond,
+               "replacing a closed channel's buffer reports it released");
+    auto swept = co_await release(shownSecond);
+    test.check(!swept.ok() && swept.status() == SystemCallError::kNotFound,
+               "a closed channel's buffer goes once replaced");
+  }
+  test.executor.stop();
+}
 
 base::Task rawTests(Harness &test) {
   auto acquire = test.raw.acquireRequest();
@@ -1385,6 +1515,15 @@ int testWindowPresentation() {
   {
     Harness test;
     test.executor.spawn(rawTests(test));
+    test.executor.run();
+    test.stop();
+    test.executor.drain();
+    test.window.close();
+    failures += test.failures;
+  }
+  {
+    Harness test;
+    test.executor.spawn(gpuBufferTests(test));
     test.executor.run();
     test.stop();
     test.executor.drain();

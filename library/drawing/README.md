@@ -98,6 +98,22 @@ memory, and frees them from its release callback once the `SkImage` is released 
 submitted still samples it. A submission sees host writes made before it. Writes made while
 one runs may or may not be seen by it.
 
+### Imported images
+
+`VulkanContext::importImage` wraps an image another process drew for Graphite to sample, which
+is how the compositor composes [buffers clients draw on the GPU](../../services/windows.md#buffers-drawn-on-a-gpu).
+Its memory comes as a dma-buf descriptor, on DesktopOS the one libgpu exports, with its layout:
+`B8G8R8A8` pixels in one plane, a row pitch and offset, and a DRM format modifier. Where the
+device offers `VK_EXT_external_memory_dma_buf`, `VK_EXT_image_drm_format_modifier` and
+`VK_KHR_image_format_list`, the context enables them. Import checks that the device samples the
+layout and that the image it describes fits in the memory, whose size the caller gives from the
+memory's driver, not from whoever drew the image. Sampled alpha is forced to one. Graphite has
+no tiling for DRM format modifiers and uses tiling only to choose which format features it
+checks, so a tiled image is described to it as optimal, and the image as being in the general
+layout, where the producer's writes are kept. Graphite then holds it in a sampling layout while
+the producer goes on writing it there, which leaves a layout without compression metadata
+unchanged; the compositor takes no other.
+
 ### Presenting
 
 A context created with `VulkanContext::Use::kDisplay` also enables `VK_KHR_surface` and

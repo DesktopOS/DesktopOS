@@ -8,7 +8,7 @@ window_library_flags = user_flags + user_visibility_flags + user_type_visibility
 
 window_library = static_library(
   'window',
-  files('window.cpp'),
+  files('surface.cpp', 'window.cpp'),
   # The interface headers end with their generated .calls.h, and window.capnp.h is
   # written by a target of its own; neither can be compiled against before it
   # exists.

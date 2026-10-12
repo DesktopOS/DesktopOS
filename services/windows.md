@@ -21,8 +21,9 @@ service. Pixel data remains in shared memory; RPC carries configuration, buffer
 identifiers, damage rectangles and ready fences.
 
 The compositor composes on the GPU where the display's GPU allows it, and on the CPU
-everywhere else; see [Backends](#backends). Clients draw on the CPU either way, and the
-Window interface is the same for both.
+everywhere else; see [Backends](#backends). Clients draw on the CPU either way, through the
+same Window interface, and where the compositor composes on the GPU they may also draw on
+it; see [Buffers drawn on a GPU](#buffers-drawn-on-a-gpu).
 
 ## Backends
 
@@ -83,13 +84,11 @@ carried is answered, and every window is shown again with its buffer's raster im
 everything is damaged. The CPU path's first flush then shows the firmware's surface again.
 The Vulkan context and the buffers it made stay for their clients.
 
-The GPU path does not offer these, which would each be separate work:
-
-- **GPU-drawn clients.** Clients draw on the CPU into their shared images. The protocol
-  already carries the fence such a client would commit with; the rest is a proposal in
-  [Buffers for GPU-drawn clients](#buffers-for-gpu-drawn-clients).
-- **Direct scanout** of a full-screen client's buffer, **the display engine's hardware
-  cursor**, and **a render thread** that would take drawing off the executor.
+The GPU path also samples buffers clients drew on the GPU; see
+[Buffers drawn on a GPU](#buffers-drawn-on-a-gpu). It does not offer these, which would each
+be separate work: **direct scanout** of a full-screen client's buffer, **the display
+engine's hardware cursor**, and **a render thread** that would take drawing off the
+executor.
 
 Its costs: the compositor loads Mesa at every boot where the AMD GPU is found (opening the
 display took about 70 ms in `graphitepresent`), and window buffers count against its GPU
@@ -395,36 +394,67 @@ provides no vblank event: completion follows the device flush, not a guarantee t
 physical panel has scanned out the frame. On the GPU path, completion follows the flip
 to the image that holds the frame.
 
-### Buffers for GPU-drawn clients
+### Buffers drawn on a GPU
 
-*Proposal.* Ready fences are implemented; nothing else here is.
+A client can draw its window on the GPU, where the compositor composes on the AMD GPU: Vulkan
+programs present into a window through `VK_DESKTOP_window_surface`
+([the Mesa port's window surfaces](../ports/mesa/README.md#windows)), which is built on two
+Window calls any client can make itself. There is no CPU path for these buffers, by design:
+where the compositor composes on the CPU, or under Venus, whose driver cannot share memory,
+they are refused, and Vulkan offers the window no surface support.
 
-The compositor goes on allocating every buffer. It knows what its sampler and, for
-direct scanout later, the display engine can read, which a client does not; and the
-protocol keeps one allocation path rather than an import path beside it.
+`Window.connect` gives another channel to the same window. Calls on it share the window's
+configuration, buffers and one outstanding commit; only the channel `createWindow`, `dialog` or
+`popup` gave decides when the window ends, and its end closes the others. A Vulkan swapchain
+presents from a thread of its own, with blocking calls, while the window's own channel belongs
+to the client's executor, so it needs a channel no one else answers on. Buffers are released
+when the channel that acquired or attached them closes, each once nothing shows it, so a
+swapchain that is destroyed, or replaced when the window changes size, leaves nothing behind.
+A window may have eight connections and eight buffers. The window library's
+`Window::connect` gives the channel, and [`<window/surface.h>`](../user-include/window/surface.h)
+is the C interface Mesa uses over one: blocking calls any thread may make.
 
-- **`acquire` gains a usage**: `cpu`, today's behavior, or `gpu`. A `gpu` buffer's reply
-  carries a channel to a GPU resource in place of the pageset, and a layout: format,
-  stride, and a modifier naming the tiling, linear at first. The client makes the channel
-  usable on its own `gpu/N` connection with `Gpu.adopt`, which recognizes the resource by
-  its far end (see [GPU devices](../drivers/gpu.md#gpu-devices)), and imports it into
-  Vulkan as a render target. `gpu` answers `kNoCall` where the compositor composes on the
-  CPU or its GPU cannot share resources, as under Venus; a client then draws offscreen and
-  copies into a `cpu` buffer.
-- **A GPU completion signals the fence.** The GPU driver needs a call that sets an event
-  end's peer signal when given completion tokens finish, in the path that raises the
-  progress page. Mesa's `export_sync_file` in [vdrm_desktop.c](../ports/mesa/vdrm_desktop.c)
-  would return that event as a descriptor, so a client exports its frame's semaphore and
-  commits the event as `ready`. `sync_file` import is not needed: a released buffer has no
-  outstanding reads, so there is nothing to wait for before writing it.
-- **Ages stay sound** only while the compositor never writes a client buffer. A `gpu`
-  buffer is sampled, never rendered to, by the compositor, as shared images are now.
+`Window.attach` makes a GPU resource the client drew into a buffer: a channel to a
+`GpuResource` of the compositor's GPU, with its size, stride, offset and the DRM format modifier
+naming its layout. The client allocates this memory, unlike every other buffer, which the
+compositor mints:
 
-What this needs below the protocol, each its own work: importing another connection's
-blob into a RADV context's address space (the port's `dmabuf_to_handle` returns nothing
-today), a Graphite render target over imported memory, the fence call in the AMD driver,
-and choosing tiled layouts both sides accept. Rendering to linear images works on RADV
-but is slower than tiled; how much slower on the laptop is not measured.
+- **It stays charged to the client's GPU context**, whose memory the AMD driver caps per
+  context. Memory the compositor allocated would count against the compositor's context, which
+  every window shares, so one program could exhaust it for all.
+- **Mesa's window-system code allocates and exports its images**, as it does for Wayland's
+  `linux-dmabuf` and for the display backend here; importing memory someone else made would
+  need a path through Mesa's image creation it does not have.
+- **Nothing is taken on trust.** The compositor opens the resource through its own connection
+  to the GPU, which says whether it is that GPU's (`kNotFound` if not) and how large it is. The
+  layout must fit in that size, so sampling it cannot read past the memory, which would lose the
+  compositor's GPU context. Only layouts without compression metadata are taken: linear, or one
+  of the GPU's `presentModifiers`, which the display could later scan out. The buffer is sampled
+  in place in a layout the client goes on writing in, which only such a layout keeps the same.
+
+The compositor's RADV imports the memory, which attaches the client's buffer to the
+compositor's own GPU context (`GpuContext.attach`, [drivers/gpu.md](../drivers/gpu.md#sharing-memory-between-contexts)).
+That attachment, not the client, keeps the memory alive, so a client that exits mid-frame
+cannot pull it out from under a pass. Graphite samples it as a texture, as it does a shared
+image, and [buffer ages](#client-frames) stay sound because the compositor only ever samples a
+client buffer. After a fall back to the CPU these buffers have no raster image, so their
+windows show nothing until their clients commit buffers of pages.
+
+A client commits a GPU buffer as any other, once the GPU has finished drawing it, or with a
+[ready fence](#ready-fences) a producer sets when it has. Mesa's window surface waits for each
+frame's rendering on the CPU and then commits; a ready fence the GPU driver sets on completion
+would save the client that wakeup and is not implemented. The commit's answer is the frame
+callback, so a swapchain presents first in first out at the compositor's pace, with three or
+four images: one shown, one committed, one being drawn.
+
+Not yet done: present modes other than FIFO, which would need a commit to replace an
+outstanding one, and a ready fence set by GPU completion.
+
+The suite's window test checks `connect`, `attach`, commits through a second channel and
+release on close with a stand-in for the GPU's buffers, on every machine.
+[vkwindow](../apps/vulkan/vkwindow.cpp), which the suite also runs, presents 240 frames into a
+window through Vulkan where the AMD GPU drives the display, and says there is no window
+support anywhere else. It has not yet run on the laptop.
 
 ## Layout and decorations
 

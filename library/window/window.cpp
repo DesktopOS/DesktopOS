@@ -446,6 +446,17 @@ base::Async<bool> Window::setKeyboardCapture(bool enabled) {
   co_return answer.ok();
 }
 
+base::Async<base::Channel> Window::connect() {
+  if (!valid()) {
+    co_return base::Channel();
+  }
+  auto answer = co_await state_->window.connectRequest().send();
+  if (!answer.ok() || !valid()) {
+    co_return base::Channel();
+  }
+  co_return answer.handles.window.take();
+}
+
 base::Async<bool> Window::writeClipboard(std::string_view text) {
   if (!valid() || text.size() > kMaximumClipboardBytes) {
     co_return false;

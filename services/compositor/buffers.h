@@ -6,6 +6,7 @@
  *   Desktop Core Program
  **********************************************************/
 #pragma once
+#include <base/channel.h>
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <cstdint>
@@ -17,7 +18,8 @@
 namespace desktop::compositor {
 
 // The memory behind one window buffer: the pages its client maps and draws into, and the images
-// the Scene draws it with. See Window.acquire in window.capnp.
+// the Scene draws it with. See Window.acquire in window.capnp. A buffer the client drew on the GPU
+// (Window.attach) has neither pages nor a raster image, only a texture.
 struct WindowMemory {
   // Duplicated to the client, which maps them writable. At least `stride` times the height.
   desktop::base::Pageset pages;
@@ -32,10 +34,20 @@ struct WindowMemory {
   // images, so it is destroyed after them, and after the pages, so it goes before them.
   std::shared_ptr<void> keep;
 
-  // The pages read in place by the CPU, which every buffer has, and by the GPU, which only a buffer
-  // made for the GPU has.
+  // The pages read in place by the CPU, which every buffer in pages has, and by the GPU, which a
+  // buffer made for the GPU or drawn on it has.
   sk_sp<SkImage> raster;
   sk_sp<SkImage> texture;
+};
+
+// How a buffer drawn on the GPU lies in its memory, as Window.attach gives it.
+struct GpuLayout {
+  uint32_t width = 0;
+  uint32_t height = 0;
+  uint32_t stride = 0;
+  uint32_t offset = 0;
+  // A DRM format modifier: zero for linear.
+  uint64_t modifier = 0;
 };
 
 // Makes window buffers and says which image the Scene draws each with. The Screen's is the
@@ -49,6 +61,16 @@ public:
 
   // The image the Scene draws a buffer with, for the canvas it composes into now.
   virtual const sk_sp<SkImage> &drawn(const WindowMemory &memory) const = 0;
+
+  // A buffer of memory the client drew on the GPU, given by a channel to its GpuResource, or
+  // nothing with `why` and the error Window.attach answers.
+  virtual std::optional<WindowMemory> attach(desktop::base::Channel resource,
+                                             const GpuLayout &layout, std::string &why,
+                                             desktop::SystemCallError &error) {
+    why = "the compositor composes on the CPU";
+    error = desktop::SystemCallError::kNoCall;
+    return std::nullopt;
+  }
 };
 
 // Buffers in ordinary pages, which the compositor maps and draws on the CPU.

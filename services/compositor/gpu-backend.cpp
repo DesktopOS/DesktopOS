@@ -8,6 +8,7 @@
 #include "gpu-backend.h"
 #include "include/gpu/graphite/Recording.h"
 #include "include/gpu/graphite/Surface.h"
+#include <base/files.h>
 #include <base/log.h>
 #include <base/port.h>
 #include <base/system/time.h>
@@ -151,6 +152,71 @@ std::optional<WindowMemory> GpuBackend::make(uint32_t width, uint32_t height, st
   memory.stride = stride;
   memory.texture = shared->image->image();
   memory.keep = std::move(shared);
+  return memory;
+}
+
+std::optional<WindowMemory> GpuBackend::attach(desktop::base::Channel resource,
+                                               const GpuLayout &layout, std::string &why,
+                                               desktop::SystemCallError &error) {
+  error = desktop::SystemCallError::kNoCall;
+  if (!display_) {
+    why = "the GPU backend is closed";
+    return std::nullopt;
+  }
+
+  // Layouts with compression metadata are refused: the image is sampled in a layout the client goes
+  // on writing it in, which only a layout without metadata keeps the same. The display's own
+  // layouts are such, and a buffer in one could later be scanned out directly.
+  error = desktop::SystemCallError::kInvalid;
+  desktop_gpu_capabilities capabilities = {};
+  auto offered = layout.modifier == 0;
+  if (!offered && !desktop_gpu_get_capabilities(gpu_, &capabilities)) {
+    for (size_t index = 0; index < capabilities.present_modifier_count; ++index) {
+      offered |= capabilities.present_modifiers[index] == layout.modifier;
+    }
+  }
+  if (!offered) {
+    why = "layout " + std::to_string(layout.modifier) + " is not one the compositor samples";
+    return std::nullopt;
+  }
+
+  // Vulkan imports a descriptor, which the C library makes of the channel.
+  const auto *files = desktop::base::fileOperations();
+  int descriptor = -1;
+  if (!files || !files->wrapHandle ||
+      files->wrapHandle(resource.release(), desktop::HandleRights(desktop::ChannelRights::kAll),
+                        &descriptor)) {
+    why = "no descriptor could stand for the resource";
+    error = desktop::SystemCallError::kNoMemory;
+    return std::nullopt;
+  }
+
+  // The memory's size is the driver's, through the compositor's own connection, which also says
+  // whether the resource is this GPU's at all.
+  auto *probe = desktop_gpu_resource_import(gpu_, descriptor);
+  if (!probe) {
+    ::close(descriptor);
+    why = "the resource is not this GPU's";
+    error = desktop::SystemCallError::kNotFound;
+    return std::nullopt;
+  }
+  auto available = desktop_gpu_resource_size(probe);
+  desktop_gpu_resource_destroy(probe);
+
+  drawing::VulkanImageLayout imported{
+      {static_cast<int>(layout.width), static_cast<int>(layout.height)},
+      layout.stride,
+      layout.offset,
+      layout.modifier};
+  auto image = context_->importImage(display_->recorder(), descriptor, imported, available, why);
+  if (!image) {
+    ::close(descriptor);
+    return std::nullopt;
+  }
+
+  WindowMemory memory;
+  memory.stride = layout.stride;
+  memory.texture = std::move(image);
   return memory;
 }
 

@@ -245,6 +245,9 @@ public:
   base::Async<bool> readClipboard(std::string &into);
   // Takes ownership of an existing dedicated Window channel.
   base::Async<bool> attach(base::Channel channel);
+  // Another channel to this window, for code that draws it on its own thread, such as a Vulkan
+  // surface (<window/vulkan.h>). Invalid on failure. See Window.connect in window.capnp.
+  base::Async<base::Channel> connect();
   bool valid() const;
   const Configuration &configuration() const { return configuration_; }
 
