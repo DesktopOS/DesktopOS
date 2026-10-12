@@ -583,6 +583,12 @@ bool checkBundleDeclaration(const Declaration &declaration, std::string_view bun
 
   for (const auto &entry : declaration.uses) {
     auto use = splitUse(entry);
+    // Drawing on a GPU is the one device access a bundle may declare: `devices:gpu` opens a `gpu`
+    // device, which cannot set modes, blank the screen or present on it (drivers/gpu.md).
+    if ((use.name == "devices") && use.scoped && (use.scope == "gpu")) {
+      continue;
+    }
+
     if (use.wildcard || (use.name == "devices") || (use.name == "volumes") ||
         use.name.starts_with("driver.") || use.name.starts_with("filesystem.") ||
         ((use.name == "loader") && use.scoped)) {

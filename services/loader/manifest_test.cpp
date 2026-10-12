@@ -391,6 +391,8 @@ int run() {
     expectBundle(R"({"program":"Doom","services":["doom"]})", false, "services");
     expectBundle(R"({"program":"Doom","uses":["devices"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["devices:keyboard"]})", false, "system");
+    expectBundle(R"({"program":"Doom","uses":["windows","devices:gpu"]})", true, "");
+    expectBundle(R"({"program":"Doom","uses":["devices:display"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["volumes"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["network.*"]})", false, "system");
     expectBundle(R"({"program":"Doom","uses":["driver.nvme"]})", false, "system");

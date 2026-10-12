@@ -116,9 +116,9 @@ bool grants(const std::vector<std::string> &uses, std::string_view service,
 
 // Checks a declaration read from a bundle's Manifest.json rather than the system's catalog, for the
 // bundle directory named `bundle`. A bundle declares what it uses and nothing else, names itself,
-// and may not use what only a system manifest can grant: device access, the partition layer, a
-// wildcard, a driver or file system's service, or a scope of the Loader. False, with `error` set,
-// if it breaks any of those rules. See library/loader.md#bundles.
+// and may not use what only a system manifest can grant: device access other than `devices:gpu`,
+// the partition layer, a wildcard, a driver or file system's service, or a scope of the Loader.
+// False, with `error` set, if it breaks any of those rules. See library/loader.md#bundles.
 bool checkBundleDeclaration(const Declaration &declaration, std::string_view bundle,
                             std::string &error);
 } // namespace desktop::loader
