@@ -20,6 +20,7 @@
 #include <list>
 #include <memory>
 #include <optional>
+#include <string>
 #include <vector>
 
 namespace desktop::amdgpu {
@@ -87,8 +88,11 @@ private:
 // progress page, where the driver reports its submissions' completion by timeline. See
 // drivers/gpu.md, The AMD native context.
 //
-// Nothing here waits for the GPU. Unmapping, releasing a buffer or destroying the context while
-// the GPU may still use the memory is the caller's to prevent.
+// Nothing here waits for the GPU. An unmapped range keeps its entries until the submissions issued
+// before it have completed, as amdgpu_vm_update_range syncs a VM's unmapping to its own command
+// submissions, because Mesa frees buffers its submissions in flight still read (RADV's preamble
+// buffers, for one). Releasing a buffer or destroying the context while the GPU may still use the
+// memory is the caller's to prevent.
 class Context {
 public:
   struct Limits {
@@ -127,37 +131,57 @@ public:
   // the context's quota for the heap would be exceeded or the memory is not there.
   Buffer *allocate(Buffer::Heap heap, size_t size, size_t alignment = PageTables::kPageSize);
 
-  // Unmaps every mapping of `buffer`, flushes the VMID if there were any, and lets it go: an
-  // allocation leaves the quota at once, and the memory is freed once no other context holds it.
-  void release(Buffer *buffer);
+  // Clears every entry `owner` still has mapping `buffer`, unmapped or not, flushes the VMID if
+  // there were any, and lets the buffer go: an allocation leaves the quota at once, and the memory
+  // is freed once nothing else holds it. The GPU must be done with it.
+  void release(Buffer *buffer, uint32_t owner = 0);
 
   // The buffer as something another context can hold, or null if this context does not hold it.
   std::shared_ptr<Buffer> share(const Buffer *buffer) const;
 
   // Holds another context's buffer, so this context can map it, until release. It counts against
-  // the quota of the context that allocated it, not this one's.
+  // the quota of the context that allocated it, not this one's. A buffer held twice, as a client's
+  // two imports of one buffer are, is released twice.
   Buffer *adopt(std::shared_ptr<Buffer> buffer);
 
-  // Maps `size` bytes of `buffer` from `offset` at `address`, all page-aligned, with the page table
-  // entry bits `flags`, or the heap's usual ones if zero (PageTables::kReadWrite for frame buffer
-  // memory, kSystemReadWrite for system memory). False if they are not aligned, the range lies
-  // outside the buffer or overlaps an existing mapping, or the heap has no room for tables. Takes
-  // effect for the GPU after flush().
+  // Maps `size` bytes of `buffer` from `offset` at `address` for `owner`, the client's name for the
+  // buffer, all page-aligned, with the page table entry bits `flags`, or the heap's usual ones if
+  // zero (PageTables::kReadWrite for frame buffer memory, kSystemReadWrite for system memory).
+  // False if they are not aligned, the range lies
+  // outside the buffer or overlaps an existing mapping, or the heap has no room for tables. The
+  // entries of an unmapped range it overlaps are replaced. Takes effect for the GPU after flush().
   bool map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size,
-           uint64_t flags = 0);
+           uint64_t flags = 0, uint32_t owner = 0);
 
-  // Removes the mapping of `buffer` that starts at `address`, as amdgpu_vm_bo_unmap does. False if
-  // there is none. Takes effect after flush().
-  bool unmap(uint64_t address, const Buffer &buffer);
+  // Why map would refuse those arguments, for reporting a refusal.
+  const char *refusal(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size) const;
 
-  // Removes every mapping of `buffer`, returning how many there were. Takes effect after flush().
-  size_t unmapAll(const Buffer &buffer);
+  // Removes `owner`'s mapping of `buffer` that starts at `address`, as amdgpu_vm_bo_unmap does:
+  // another mapping may take its range at once, and its entries are cleared once every submission
+  // issued so far has completed (clearUnmapped). False if there is none.
+  bool unmap(uint64_t address, const Buffer &buffer, uint32_t owner = 0);
+
+  // Removes every mapping `owner` has of `buffer` as unmap does, returning where they were.
+  struct Range {
+    uint64_t address;
+    uint64_t size;
+  };
+  std::vector<Range> unmapAll(const Buffer &buffer, uint32_t owner = 0);
+
+  // Clears the entries of unmapped ranges whose submissions have all completed. Takes effect for
+  // the GPU at the next flush.
+  void clearUnmapped();
 
   // The page table entry mapping `address`, or zero.
   uint64_t entry(uint64_t address) { return tables_.lookup(address); }
 
-  // Clears `size` bytes of mappings from `address`, as mapped by map. Takes effect after flush().
+  // Clears `size` bytes of mappings from `address`, as mapped by map, at once. Takes effect after
+  // flush().
   void unmap(uint64_t address, uint64_t size);
+
+  // What covers `address`: the mapping, or an unmapped range whose entries are kept, or else the
+  // nearest mappings on either side. For reporting a fault.
+  std::string describe(uint64_t address) const;
 
   // Invalidates the VMID's translations. False if the hub does not acknowledge.
   bool flush();
@@ -195,7 +219,24 @@ private:
     uint64_t size;
     const Buffer *buffer;
     uint64_t offset;
+    uint32_t owner;
   };
+
+  // An unmapped range whose entries stay until the submissions issued before it have completed.
+  struct Unmapped {
+    uint64_t address;
+    uint64_t size;
+    const Buffer *buffer;
+    uint32_t owner;
+    std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> issued;
+  };
+
+  // Whether every submission in `issued` has completed.
+  bool completed(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const;
+  // Moves a mapping to unmapped_, or clears it at once if nothing is in flight.
+  void retire(const Mapping &mapping);
+  // Forgets unmapped ranges within `size` bytes from `address`, whose entries a mapping replaces.
+  void reuse(uint64_t address, uint64_t size);
 
   Context(MemoryHub &hub, CarveOutHeap &heap, VmidPool &vmids, const Limits &limits);
 
@@ -213,6 +254,7 @@ private:
   PageTables tables_;
   std::list<Held> buffers_;
   std::vector<Mapping> mappings_;
+  std::vector<Unmapped> unmapped_;
   uint64_t vramUsed_ = 0;
   uint64_t gttUsed_ = 0;
   uint64_t generation_ = 0;

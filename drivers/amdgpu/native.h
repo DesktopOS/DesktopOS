@@ -17,6 +17,7 @@
 #include <base/pageset.h>
 #include <base/vmar.h>
 #include <base/waiters.h>
+#include <chrono>
 #include <cstdint>
 #include <map>
 #include <memory>
@@ -125,8 +126,9 @@ public:
   // is no memory for the view.
   const base::Pageset *view(Object &object, MemoryCache &cache);
 
-  // Frees the resource once the GPU is done with it: its mappings go at once, then the memory once
-  // every submission the context has made so far has completed. The client's view is revoked.
+  // Frees the resource once the GPU is done with it: its mappings go at once, then their entries
+  // and the memory once every submission the context has made so far has completed. The client's
+  // view is revoked.
   void release(uint32_t resourceId);
 
   // Waits for every submission so far to complete, then frees every resource. Nothing may be
@@ -176,6 +178,23 @@ private:
   // Revokes the client's view of the object's memory and frees it. The GPU must be done with it.
   void free(Object &object);
 
+  // The last changes to the address space, which a fault report searches for what was at the
+  // faulting address.
+  enum class Change : uint8_t { kMapped, kMapRefused, kUnmapped, kUnmapRefused, kReleased };
+  struct Remembered {
+    std::chrono::steady_clock::time_point when;
+    Change change;
+    // Whether submissions were in flight, so the entries outlived the change.
+    bool inFlight;
+    uint32_t resourceId;
+    uint64_t address;
+    uint64_t size;
+  };
+  static constexpr size_t kRemembered = 256;
+  void remember(Change change, uint32_t resourceId, uint64_t address, uint64_t size);
+  // Logs what the address space knows of `address`, and the changes that touched it.
+  void reportFault(uint64_t address) const;
+
   Device &device_;
   std::unique_ptr<Context> context_;
 
@@ -198,6 +217,9 @@ private:
   // submissions per ring, and uses one context unless told otherwise.
   std::vector<uint32_t> contexts_;
   uint32_t nextContextId_ = 1;
+
+  std::array<Remembered, kRemembered> remembered_{};
+  size_t changes_ = 0;
 
   FaultReport fault_;
   bool lost_ = false;

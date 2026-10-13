@@ -10,6 +10,7 @@
 #include <algorithm>
 #include <base/process.h>
 #include <base/system/futex.h>
+#include <cstdio>
 #include <cstring>
 #include <exception>
 #include <limits>
@@ -170,33 +171,111 @@ Buffer *Context::adopt(std::shared_ptr<Buffer> buffer) {
   return adopted;
 }
 
-size_t Context::unmapAll(const Buffer &buffer) {
+bool Context::completed(const std::array<uint32_t, DESKTOP_GPU_MAX_TIMELINES> &issued) const {
+  // Timeline zero is work the driver finished before answering.
+  for (size_t timeline = 1; timeline < issued.size(); ++timeline) {
+    auto done = __atomic_load_n(&progress_->completed[timeline], __ATOMIC_ACQUIRE);
+    if (static_cast<int32_t>(done - issued[timeline]) < 0) {
+      return false;
+    }
+  }
+  return true;
+}
+
+void Context::retire(const Mapping &mapping) {
+  std::erase_if(mappings_, [&](const Mapping &other) {
+    return (other.address == mapping.address) && (other.buffer == mapping.buffer) &&
+           (other.owner == mapping.owner);
+  });
+  if (completed(issued_)) {
+    tables_.unmap(mapping.address, mapping.size);
+    changed();
+    return;
+  }
+  unmapped_.push_back({mapping.address, mapping.size, mapping.buffer, mapping.owner, issued_});
+}
+
+void Context::reuse(uint64_t address, uint64_t size) {
+  auto end = address + size;
+  std::vector<Unmapped> kept;
+  for (const auto &range : unmapped_) {
+    auto rangeEnd = range.address + range.size;
+    if ((rangeEnd <= address) || (end <= range.address)) {
+      kept.push_back(range);
+      continue;
+    }
+    if (range.address < address) {
+      kept.push_back(
+          {range.address, address - range.address, range.buffer, range.owner, range.issued});
+    }
+    if (end < rangeEnd) {
+      kept.push_back({end, rangeEnd - end, range.buffer, range.owner, range.issued});
+    }
+  }
+  unmapped_ = std::move(kept);
+}
+
+std::vector<Context::Range> Context::unmapAll(const Buffer &buffer, uint32_t owner) {
   std::vector<Mapping> gone;
   for (const auto &mapping : mappings_) {
-    if (mapping.buffer == &buffer) {
+    if ((mapping.buffer == &buffer) && (mapping.owner == owner)) {
       gone.push_back(mapping);
     }
   }
+  std::vector<Range> ranges;
   for (const auto &mapping : gone) {
-    unmap(mapping.address, mapping.size);
+    retire(mapping);
+    ranges.push_back({mapping.address, mapping.size});
   }
-  return gone.size();
+  return ranges;
 }
 
-bool Context::unmap(uint64_t address, const Buffer &buffer) {
+bool Context::unmap(uint64_t address, const Buffer &buffer, uint32_t owner) {
   auto found = std::find_if(mappings_.begin(), mappings_.end(), [&](const Mapping &mapping) {
-    return (mapping.address == address) && (mapping.buffer == &buffer);
+    return (mapping.address == address) && (mapping.buffer == &buffer) && (mapping.owner == owner);
   });
   if (found == mappings_.end()) {
     return false;
   }
-  unmap(found->address, found->size);
+  retire(*found);
   return true;
 }
 
-void Context::release(Buffer *buffer) {
-  // The GPU must not reach the memory through a stale translation once it is reused.
-  if (unmapAll(*buffer)) {
+void Context::clearUnmapped() {
+  auto cleared = std::erase_if(unmapped_, [this](const Unmapped &range) {
+    if (!completed(range.issued)) {
+      return false;
+    }
+    tables_.unmap(range.address, range.size);
+    return true;
+  });
+  if (cleared) {
+    changed();
+  }
+}
+
+void Context::release(Buffer *buffer, uint32_t owner) {
+  // The GPU must not reach the memory through a stale translation once it is reused, so whatever
+  // still maps it goes now.
+  bool cleared = false;
+  std::erase_if(mappings_, [&](const Mapping &mapping) {
+    if ((mapping.buffer != buffer) || (mapping.owner != owner)) {
+      return false;
+    }
+    tables_.unmap(mapping.address, mapping.size);
+    cleared = true;
+    return true;
+  });
+  std::erase_if(unmapped_, [&](const Unmapped &range) {
+    if ((range.buffer != buffer) || (range.owner != owner)) {
+      return false;
+    }
+    tables_.unmap(range.address, range.size);
+    cleared = true;
+    return true;
+  });
+  if (cleared) {
+    changed();
     (void)flush();
   }
 
@@ -211,8 +290,21 @@ void Context::release(Buffer *buffer) {
   buffers_.erase(found);
 }
 
+const char *Context::refusal(uint64_t address, const Buffer &buffer, uint64_t offset,
+                             uint64_t size) const {
+  constexpr auto kPage = PageTables::kPageSize;
+  if ((address % kPage) || (offset % kPage) || (size % kPage) || !size || (offset > buffer.size_) ||
+      (size > buffer.size_ - offset)) {
+    return "the range is unaligned or outside the buffer";
+  }
+  auto overlaps = std::any_of(mappings_.begin(), mappings_.end(), [&](const Mapping &mapping) {
+    return (address < mapping.address + mapping.size) && (mapping.address < address + size);
+  });
+  return overlaps ? "it overlaps another mapping" : "the frame buffer heap has no page for a table";
+}
+
 bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint64_t size,
-                  uint64_t flags) {
+                  uint64_t flags, uint32_t owner) {
   constexpr auto kPage = PageTables::kPageSize;
   if ((address % kPage) || (offset % kPage) || (size % kPage) || !size || (offset > buffer.size_) ||
       (size > buffer.size_ - offset)) {
@@ -225,6 +317,9 @@ bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint6
     return false;
   }
 
+  // The new entries replace an unmapped range's, which submissions in flight may still read. They
+  // would read the new buffer, as they would once amdgpu had cleared the range and mapped again.
+  reuse(address, size);
   bool mapped = false;
   if (buffer.heap_ == Buffer::Heap::kVram) {
     auto pages = buffer.vram_;
@@ -237,7 +332,11 @@ bool Context::map(uint64_t address, const Buffer &buffer, uint64_t offset, uint6
         flags ? flags : PageTables::kSystemReadWrite);
   }
   if (mapped) {
-    mappings_.push_back({address, size, &buffer, offset});
+    mappings_.push_back({address, size, &buffer, offset, owner});
+  } else {
+    // Some entries may have been written, and an unmapped range's that are left would outlive the
+    // record that clears them.
+    tables_.unmap(address, size);
   }
   changed();
   return mapped;
@@ -249,6 +348,7 @@ void Context::unmap(uint64_t address, uint64_t size) {
   std::erase_if(mappings_, [&](const Mapping &mapping) {
     return (mapping.address >= address) && (mapping.address + mapping.size <= address + size);
   });
+  reuse(address, size);
 }
 
 bool Context::flush() { return hub_.flush(vmid_); }
@@ -291,5 +391,44 @@ void Context::lose() {
   __atomic_fetch_add(&progress_->generation, 1u, __ATOMIC_RELEASE);
   base::futexWake(reinterpret_cast<int *>(&progress_->generation),
                   std::numeric_limits<size_t>::max());
+}
+std::string Context::describe(uint64_t address) const {
+  auto range = [](const char *what, uint64_t start, uint64_t size, const Buffer *buffer) {
+    char text[160];
+    snprintf(text, sizeof(text), "%s %llx-%llx (%s buffer of %zu bytes at physical %llx)", what,
+             static_cast<unsigned long long>(start), static_cast<unsigned long long>(start + size),
+             (buffer->heap() == Buffer::Heap::kVram) ? "VRAM" : "GTT", buffer->size(),
+             static_cast<unsigned long long>(buffer->physical(0)));
+    return std::string(text);
+  };
+  for (const auto &mapping : mappings_) {
+    if ((address >= mapping.address) && (address - mapping.address < mapping.size)) {
+      return range("mapped by", mapping.address, mapping.size, mapping.buffer);
+    }
+  }
+  for (const auto &unmapped : unmapped_) {
+    if ((address >= unmapped.address) && (address - unmapped.address < unmapped.size)) {
+      return range("in the unmapped range", unmapped.address, unmapped.size, unmapped.buffer);
+    }
+  }
+
+  const Mapping *below = nullptr;
+  const Mapping *above = nullptr;
+  for (const auto &mapping : mappings_) {
+    if ((mapping.address < address) && (!below || (mapping.address > below->address))) {
+      below = &mapping;
+    }
+    if ((mapping.address > address) && (!above || (mapping.address < above->address))) {
+      above = &mapping;
+    }
+  }
+  std::string text = "unmapped, between ";
+  text += below ? range("the mapping", below->address, below->size, below->buffer) : "nothing";
+  text += " and ";
+  text += above ? range("the mapping", above->address, above->size, above->buffer) : "nothing";
+  char counts[64];
+  snprintf(counts, sizeof(counts), "; %zu mappings, %zu unmapped ranges kept", mappings_.size(),
+           unmapped_.size());
+  return text + counts;
 }
 } // namespace desktop::amdgpu

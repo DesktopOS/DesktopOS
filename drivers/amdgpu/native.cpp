@@ -234,6 +234,10 @@ base::Async<std::optional<uint32_t>> NativeContext::execute(std::span<const uint
     co_return std::nullopt;
   }
 
+  // Ranges unmapped earlier whose submissions have since completed, so a client that uses a freed
+  // address faults rather than reading what was there.
+  context_->clearUnmapped();
+
   std::optional<uint32_t> submitted;
   std::vector<uint8_t> command;
   size_t offset = 0;
@@ -481,12 +485,23 @@ int NativeContext::bufferVaOp(const uint8_t *command) {
     return 0;
   }
 
-  bool done = (request.op == AMDGPU_VA_OP_MAP)
-                  ? context_->map(address, *object->buffer, request.offset, size,
-                                  pageFlags(request.flags, *object))
-                  : context_->unmap(address, *object->buffer);
+  auto mapping = request.op == AMDGPU_VA_OP_MAP;
+  bool done = mapping ? context_->map(address, *object->buffer, request.offset, size,
+                                      pageFlags(request.flags, *object), object->resourceId)
+                      : context_->unmap(address, *object->buffer, object->resourceId);
+  remember(mapping ? (done ? Change::kMapped : Change::kMapRefused)
+                   : (done ? Change::kUnmapped : Change::kUnmapRefused),
+           object->resourceId, address, size);
   if (!done) {
-    answer.ret = (request.op == AMDGPU_VA_OP_MAP) ? -EINVAL : -ENOENT;
+    // The client learns of it only by asking whether its context was reset, so a buffer it goes on
+    // to use faults with no other sign of why.
+    base::logWarning("GPU context in VMID %u: %s resource %u (%llu bytes) at %llx failed: %s.",
+                     context_->vmid(), mapping ? "mapping" : "unmapping", object->resourceId,
+                     static_cast<unsigned long long>(size),
+                     static_cast<unsigned long long>(address),
+                     mapping ? context_->refusal(address, *object->buffer, request.offset, size)
+                             : "it is not mapped there");
+    answer.ret = mapping ? -EINVAL : -ENOENT;
     reportAsyncError();
   }
   return 0;
@@ -781,7 +796,7 @@ void NativeContext::free(Object &object) {
   if (object.view.valid()) {
     object.view.revoke();
   }
-  context_->release(object.buffer);
+  context_->release(object.buffer, object.resourceId);
   object.buffer = nullptr;
 }
 
@@ -793,9 +808,10 @@ void NativeContext::release(uint32_t resourceId) {
   auto object = std::move(found->second);
   objects_.erase(found);
 
-  // amdgpu_gem_object_close: the mappings go now, and the memory once nothing uses it.
-  if (context_->unmapAll(*object->buffer)) {
-    (void)context_->flush();
+  // amdgpu_gem_object_close: the mappings go now, their entries once the submissions so far have
+  // completed, and the memory then too.
+  for (auto range : context_->unmapAll(*object->buffer, object->resourceId)) {
+    remember(Change::kReleased, object->resourceId, range.address, range.size);
   }
   std::array<uint32_t, kTimelines> issued{};
   for (uint32_t timeline = 1; timeline < kTimelines; ++timeline) {
@@ -849,7 +865,52 @@ base::Async<bool> NativeContext::close() {
   co_return true;
 }
 
+void NativeContext::remember(Change change, uint32_t resourceId, uint64_t address, uint64_t size) {
+  bool inFlight = false;
+  for (uint32_t timeline = 1; timeline < kTimelines; ++timeline) {
+    inFlight = inFlight || !reached(progress().completed[timeline], context_->issued(timeline));
+  }
+  remembered_[changes_++ % kRemembered] = {
+      std::chrono::steady_clock::now(), change, inFlight, resourceId, address, size};
+}
+
+void NativeContext::reportFault(uint64_t address) const {
+  auto page = address & ~uint64_t{PageTables::kPageSize - 1};
+  base::logError(
+      "  The entry for %llx is %016llx; the address is %s.", static_cast<unsigned long long>(page),
+      static_cast<unsigned long long>(context_->entry(page)), context_->describe(page).c_str());
+
+  static constexpr const char *kChanges[] = {"mapped", "map refused", "unmapped", "unmap refused",
+                                             "released"};
+  auto now = std::chrono::steady_clock::now();
+  auto first = changes_ > kRemembered ? changes_ - kRemembered : 0;
+  size_t touched = 0;
+  for (size_t index = first; index < changes_; ++index) {
+    const auto &change = remembered_[index % kRemembered];
+    // The changes that covered the page, and the last few whatever they covered.
+    auto covers = (page >= change.address) && (page - change.address < change.size);
+    if (!covers && (changes_ - index > 8)) {
+      continue;
+    }
+    touched += covers;
+    auto ago = std::chrono::duration_cast<std::chrono::microseconds>(now - change.when).count();
+    base::logError("  %s%s resource %u at %llx-%llx, %lld us before the report%s.",
+                   covers ? "Covering it: " : "", kChanges[static_cast<size_t>(change.change)],
+                   change.resourceId, static_cast<unsigned long long>(change.address),
+                   static_cast<unsigned long long>(change.address + change.size),
+                   static_cast<long long>(ago),
+                   change.inFlight ? ", with submissions in flight" : "");
+  }
+  if (!touched) {
+    base::logError("  None of the last %zu changes to the address space covered it.",
+                   std::min(changes_, kRemembered));
+  }
+}
+
 void NativeContext::fault(uint64_t address, uint32_t status) {
+  if (!lost_) {
+    reportFault(address);
+  }
   fault_ = {address, status, 0};
   lose();
 }

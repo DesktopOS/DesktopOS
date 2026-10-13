@@ -242,8 +242,11 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     - `BO_VA_OP` maps and unmaps buffers in the context's 48-bit space with amdgpu's checks,
       sign-extended high addresses included, and the PTE bits `gmc_v9_0_get_vm_pte` gives
       GC 9.1: the memory type the client asks for, NC by default, UC for buffers made
-      uncached or coherent, and system memory snooped. Sparse buffers, PRT mappings,
-      `CLEAR` and `REPLACE` are refused.
+      uncached or coherent, and system memory snooped. An unmapped range is free for another
+      mapping at once, and its entries are cleared once the context's submissions issued
+      before it have completed (see [drivers/gpu.md](../gpu.md#the-amd-native-context)). A
+      refused map or unmap is logged, since the client learns of it only as a context reset.
+      Sparse buffers, PRT mappings, `CLEAR` and `REPLACE` are refused.
     - `CS_SUBMIT` runs up to 64 indirect buffers on the graphics ring (timeline 1) or the
       compute queue (timeline 2), after waiting for its dependencies and for room in the
       ring, then writes its user fence when it completes. It answers once the work is
@@ -279,12 +282,13 @@ Manager; the rest follow, so the screen does not wait for them. On binding it:
     presents of two blobs in turn completed 16.6 ms apart, one a frame, each by its
     interrupt.
 
-    A destroyed buffer's mappings go at once and its memory once every submission the
-    context had made has completed; a closed context waits the same way. A GPUVM fault in a
-    context's VMID, or a packet the CP rejects on a ring it has work on, marks it lost,
-    raising the response memory's `async_error` as virglrenderer does for any failed
-    command. A context whose work never completes, as after a CPC fault, holds its memory
-    and VMID until a reboot.
+    A destroyed buffer's mappings go at once, and their entries and its memory once every
+    submission the context had made has completed; a closed context waits the same way. A
+    GPUVM fault in a context's VMID, or a packet the CP rejects on a ring it has work on,
+    marks it lost, raising the response memory's `async_error` as virglrenderer does for
+    any failed command. The first fault also logs what the context's address space has at
+    the faulting page and the last changes to it that covered the page. A context whose
+    work never completes, as after a CPC fault, holds its memory and VMID until a reboot.
 
 Once it serves clients, the driver turns on graphics clock gating as amdgpu's late
 init does on this laptop (`Graphics::enableClockGating` in [gfx.cpp](gfx.cpp)). In

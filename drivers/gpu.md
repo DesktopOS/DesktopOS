@@ -91,8 +91,11 @@ heaps:
 | VRAM | The carve-out, above the firmware framebuffer | A physical view, write-combining, revoked when the buffer is destroyed |
 | GTT | Scatter pagesets, PTEs marked system and snooped | The same pageset, write-back |
 
-Destroying a buffer clears its PTEs, waits for every fence its context issued, then frees or
-revokes it, so a client that exits mid-frame holds memory until its last submission completes. A
+Unmapping or destroying a buffer frees its addresses for another mapping at once, but its PTEs
+stay until every fence its context had issued has passed, as amdgpu syncs a VM's unmapping to the
+VM's own submissions: Mesa frees buffers its submissions in flight still read. A destroyed
+buffer is then freed or revoked, so a client that exits mid-frame holds memory until its last
+submission completes. A
 GPUVM fault or illegal command on a context's VMID marks it lost on its progress page. The driver
 caps each context's memory itself, since nothing else charges GPU memory to its client; see the
 driver's [limitations](amdgpu/README.md#limitations), which also cover the lack of GPU reset.
