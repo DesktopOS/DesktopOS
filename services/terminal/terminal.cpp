@@ -30,6 +30,7 @@
 #include <device.rpc.h>
 #include <exception>
 #include <font/font.h>
+#include <functional>
 #include <keyboard.capnp.h>
 #include <keyboard.rpc.h>
 #include <loader.rpc.h>
@@ -41,6 +42,7 @@
 #include <terminal.capnp.h>
 #include <terminal.rpc.h>
 #include <ui/appearance.h>
+#include <ui/launcher/menu.h>
 #include <ui/settings/window.h>
 #include <utility>
 #include <vector>
@@ -650,7 +652,9 @@ desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::windo
 // window has focus; reading the device directly would keep receiving keys after another window took
 // focus.
 desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window::Window &window,
-                              StreamService &streams, Callers &callers) {
+                              StreamService &streams, Callers &callers,
+                              desktop::ui::launcher::ApplicationMenu &menu,
+                              const std::function<void()> &showSettings) {
   std::vector<desktop::window::Event> events;
 
   for (;;) {
@@ -668,8 +672,37 @@ desktop::base::Task readInput(desktop::base::Executor &executor, desktop::window
       }
     }
 
+    // The menu's requests and Super+, are the window's, not the program's.
+    std::erase_if(events, [&](const desktop::window::Event &event) {
+      if (event.kind == desktop::window::Input::kSettings) {
+        showSettings();
+        return true;
+      }
+      return menu.accept(event);
+    });
+
     callers.reap();
     (void)co_await streams.inputEvents(events);
+  }
+}
+
+// Names the program a Loader launch request starts, with its arguments, the first being the name it
+// is told it was started as, and this terminal's environment.
+template <typename Request>
+void describeLaunch(Request &request, const char *program,
+                    const std::vector<const char *> &arguments, char **envp) {
+  request.setName(program);
+  auto args = request.initArguments(static_cast<unsigned>(arguments.size()));
+  for (unsigned i = 0; i < arguments.size(); ++i) {
+    args.set(i, arguments[i]);
+  }
+  unsigned count = 0;
+  while (envp && envp[count]) {
+    ++count;
+  }
+  auto environment = request.initEnvironment(count);
+  for (unsigned i = 0; i < count; ++i) {
+    environment.set(i, envp[i]);
   }
 }
 
@@ -697,19 +730,7 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
   rpc::Loader::Client loader(transport);
   transport.start();
   auto request = loader.launchRequest();
-  request.setName(program);
-  auto args = request.initArguments(static_cast<unsigned>(arguments.size()));
-  for (unsigned i = 0; i < arguments.size(); ++i) {
-    args.set(i, arguments[i]);
-  }
-  unsigned count = 0;
-  while (envp && envp[count]) {
-    ++count;
-  }
-  auto environment = request.initEnvironment(count);
-  for (unsigned i = 0; i < count; ++i) {
-    environment.set(i, envp[i]);
-  }
+  describeLaunch(request, program, arguments, envp);
   request.handles.standardIn = callers.handout();
   request.handles.standardOut = callers.handout();
   request.handles.standardError = callers.handout();
@@ -739,6 +760,76 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
     co_return;
   }
   executor.stop();
+}
+
+// The Terminal's settings window, which this program runs as Terminal --settings, so it stays open
+// when the window that opened it closes. One at a time from each Terminal: while the one it opened
+// is still open, asking again opens no other.
+class SettingsLauncher {
+public:
+  SettingsLauncher(desktop::base::Executor &executor, char **envp)
+      : executor_(executor), envp_(envp) {}
+
+  void show() {
+    long code = 0;
+    if (stopped_ || launching_ || (window_.valid() && !window_.tryExitCode(&code))) {
+      return;
+    }
+    launching_ = true;
+    executor_.spawn(launch());
+  }
+
+  // Launches nothing more; one already asked for is let go once the Loader answers.
+  void stop() { stopped_ = true; }
+
+private:
+  desktop::base::Task launch() {
+    using namespace desktop;
+    auto opened = co_await base::openService(executor_, "loader");
+    if (!opened.ok() || stopped_) {
+      launching_ = false;
+      if (opened.ok()) {
+        base::handleClose(opened.handles.service.release());
+      }
+      co_return;
+    }
+    base::rpc::Client transport(executor_, opened.handles.service.take(),
+                                rpc::Loader::kInterfaceId);
+    rpc::Loader::Client loader(transport);
+    transport.start();
+    auto request = loader.launchRequest();
+    // This program, from where the Loader found it, so a Terminal bundle opens its own window.
+    const char *self = *base::programPath() ? base::programPath() : "Terminal";
+    describeLaunch(request, self, {"Terminal", "--settings"}, envp_);
+    auto launched = co_await request.send();
+    transport.stop();
+    launching_ = false;
+    if (!launched.ok()) {
+      base::logError("The Terminal's settings window could not be opened (%ld).",
+                     static_cast<long>(launched.status()));
+      co_return;
+    }
+    window_ = launched.handles.process.take();
+  }
+
+  desktop::base::Executor &executor_;
+  char **envp_;
+  desktop::base::Process window_;
+  bool launching_ = false, stopped_ = false;
+};
+
+// What the Terminal's menu holds. See services/terminal.md#menu.
+desktop::ui::launcher::Item menuOf(SettingsLauncher &settings) {
+  desktop::ui::launcher::Item root;
+  root.kind = desktop::ui::launcher::Item::Kind::kMenu;
+  desktop::ui::launcher::Item item;
+  item.name = "Settings";
+  item.identity = "settings";
+  item.keywords = {"preferences", "colors", "scheme", "scrollback"};
+  item.shortcut = "Super+,";
+  item.run = [&settings] { settings.show(); };
+  root.children.push_back(std::move(item));
+  return root;
 }
 } // namespace
 
@@ -849,11 +940,21 @@ int main(int argc, char *argv[], char *envp[]) {
                           child, result, stopping));
 
   executor.spawn(watchWindow(executor, window, screen, streams, stopping));
+
+  // The window's menu, which its caption icon and Super+M open, and its settings, which the menu
+  // and Super+, open.
+  SettingsLauncher settingsLauncher(executor, envp);
+  std::function<void()> showSettings = [&settingsLauncher] { settingsLauncher.show(); };
+  desktop::ui::launcher::ApplicationMenu menu(executor, window, appearance.current(),
+                                              {.program = "Terminal"});
+  menu.setRoot(menuOf(settingsLauncher));
+
   auto font = appearance.current().monospace;
   appearance.follow(executor, [&] {
     if (stopping) {
       return;
     }
+    menu.restyle();
     screen.setColors(appearance.current().colors);
     if (appearance.current().monospace != font) {
       font = appearance.current().monospace;
@@ -879,7 +980,7 @@ int main(int argc, char *argv[], char *envp[]) {
                                     failure.format().c_str());
         });
   }
-  executor.spawn(readInput(executor, window, streams, callers));
+  executor.spawn(readInput(executor, window, streams, callers, menu, showSettings));
   executor.run();
 
   // The loop ends when the window does, because it was closed or the compositor went away. Either
@@ -890,6 +991,8 @@ int main(int argc, char *argv[], char *envp[]) {
   // window first would resume them into freed memory.
   stopping = true;
   watcher.reset();
+  menu.stop();
+  settingsLauncher.stop();
   streams.stop();
   if (child.valid()) {
     (void)desktop::base::processTerminate(child.handle(), 0);

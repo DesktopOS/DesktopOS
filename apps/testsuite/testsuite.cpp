@@ -137,6 +137,7 @@
 #include <typeinfo>
 #include <ui/fonts.h>
 #include <ui/host.h>
+#include <ui/launcher/menu.h>
 #include <ui/popup.h>
 #include <unistd.h>
 #include <utility>
@@ -13202,6 +13203,99 @@ static int useMenus() {
   return failures;
 }
 
+// An application's menu over a window that draws itself: a menu request opens it and another
+// closes it, one from a press that closed it leaves it closed, choosing a row runs its action and
+// closes it, and stopping leaves nothing behind.
+static int useApplicationMenu() {
+  debugf("Showing an application menu:\n");
+  using desktop::window::Event;
+  using desktop::window::Input;
+  using desktop::window::Window;
+  namespace launcher = desktop::ui::launcher;
+  desktop::base::Executor executor;
+  Window owner(executor);
+  desktop::ui::Appearance appearance;
+  launcher::ApplicationMenu menu(executor, owner, appearance, {});
+  int failures = 0, chosen = 0;
+  launcher::Item root;
+  root.kind = launcher::Item::Kind::kMenu;
+  launcher::Item item;
+  item.name = "Settings";
+  item.identity = "settings";
+  item.shortcut = "Super+,";
+  item.run = [&chosen] { ++chosen; };
+  root.children.push_back(std::move(item));
+  menu.setRoot(std::move(root));
+  executor.spawn([](desktop::base::Executor &executor, Window &owner,
+                    launcher::ApplicationMenu &menu, int &chosen,
+                    int &failures) -> desktop::base::Task {
+    auto check = [&](bool held, const char *what) {
+      if (!held) {
+        desktop::base::logError("Application menu: %s", what);
+        ++failures;
+      }
+    };
+    // Waits for the menu's window to present, or to have gone, reading the owner's input meanwhile
+    // as an application would.
+    std::vector<Event> events;
+    auto settle = [&](bool shown) -> desktop::base::Async<bool> {
+      for (int turn = 0; turn < 200; ++turn) {
+        auto *host = menu.host();
+        if (shown ? host && host->frames() > 0 : menu.idle()) {
+          co_return true;
+        }
+        auto timer = desktop::base::Timer::create();
+        timer.setAfter(std::chrono::microseconds(10000));
+        (void)co_await desktop::base::Awaitable(executor, timer.handle());
+      }
+      co_return false;
+    };
+    if (!co_await owner.open("Application menu owner")) {
+      check(false, "the owner did not open");
+      executor.stop();
+      co_return;
+    }
+    while (co_await owner.input(events) &&
+           std::ranges::none_of(events, [](const Event &e) { return e.kind == Input::kFocused; })) {
+    }
+
+    Event request;
+    request.kind = Input::kMenu;
+    check(menu.accept(request), "a menu request is the menu's");
+    check(co_await settle(true), "it opens and draws");
+    check(menu.accept(request) && co_await settle(false), "another closes it");
+
+    Event dismissing = request;
+    dismissing.dismissedPopup = true;
+    check(menu.accept(dismissing) && !menu.shown(),
+          "one from a press that closed it does not open it");
+    Event key;
+    key.kind = Input::kKey;
+    check(!menu.accept(key), "other events are the owner's");
+
+    menu.accept(request);
+    if (co_await settle(true)) {
+      check(menu.host()->tree().act("row-0", desktop::ui::Act::Activate), "a row can be chosen");
+      check(chosen == 1, "choosing runs its action");
+      check(co_await settle(false), "and closes the menu");
+    } else {
+      check(false, "it does not open again");
+    }
+    owner.close();
+    executor.stop();
+  }(executor, owner, menu, chosen, failures));
+  executor.run();
+  menu.stop();
+  owner.stop();
+  executor.drain();
+  if (!menu.idle()) {
+    desktop::base::logError("Application menu: stopping leaves its window behind");
+    ++failures;
+  }
+  owner.close();
+  return failures;
+}
+
 // Owner-relative popup placement, focus, dismissal, and the shared combo host's shutdown.
 static int usePopups() {
   debugf("Opening anchored popups:\n");
@@ -23884,6 +23978,9 @@ int main(int argc, char *argv[], char *[]) {
     return result;
   }
   if (auto result = runTest("useMenus", useMenus)) {
+    return result;
+  }
+  if (auto result = runTest("useApplicationMenu", useApplicationMenu)) {
     return result;
   }
   if (auto result = runTest("useDialogs", useDialogs)) {

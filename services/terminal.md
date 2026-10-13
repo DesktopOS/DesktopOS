@@ -28,9 +28,12 @@ kept in `/User/Settings/Apps/Terminal.json`.
 | `scrollback` | Rows kept to scroll back to, 4,096 by default. |
 | `wheelRows` | Rows one wheel notch scrolls, three by default. |
 
-**Terminal Settings** in the launcher, which runs `Terminal --settings`, shows them in a window
-of their own, the form the Settings window uses over this one domain; the schemes are a map
-there, to choose, add and remove. Each running Terminal follows the file, so a change of scheme
+**Settings** in the Terminal's [menu](#menu), or Super+,, shows them in a window of their own,
+the form the Settings window uses over this one domain; the schemes are a map there, to choose,
+add and remove. The window is a program of its own, `Terminal --settings`, which the Terminal
+launches through the Loader, so it stays open when the Terminal that opened it closes. While the
+one a Terminal opened is still open, asking that Terminal again opens no other; another Terminal
+opens one of its own. Each running Terminal follows the file, so a change of scheme
 recolors the screen and its
 scrollback at once, and fewer scrollback rows drop the oldest at once. A scheme name no
 scheme has, or a domain that will not open, leaves the built-in colors, which are the
@@ -39,6 +42,13 @@ them, and `Settings remove 'apps.terminal.schemes.Paper'` removes a shipped one.
 
 The font is the system's `fonts.monospace` appearance setting; see
 [Resizing and presentation](#resizing-and-presentation).
+
+## Menu
+
+The Terminal's window has an [application menu](../library/ui/launcher.md#application-menus),
+which its caption icon and Super+M open. It holds **Settings**, which opens the settings window
+above. Choices made in it are kept in `/User/State/Terminal/Menu.json`. The menu's requests and
+Super+, reach the Terminal's window and never the program it runs.
 
 ## Modes and reads
 

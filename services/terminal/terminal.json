@@ -7,12 +7,6 @@
         "name": "Terminal",
         "keywords": ["shell", "console", "command line", "zsh"],
         "icon": "terminal"
-      },
-      {
-        "name": "Terminal Settings",
-        "arguments": ["--settings"],
-        "keywords": ["preferences", "colors", "scheme", "scrollback"],
-        "icon": "terminal"
       }
     ]
   }

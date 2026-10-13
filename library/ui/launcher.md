@@ -2,8 +2,9 @@
 
 A launcher is a searchable tree of menus and actions shown in a dark, translucent surface: a search
 field over a list of rows. The Shell's [launcher](../../apps/shell/launcher.md), which starts
-programs and stops the machine, is one. This file is the behavior every launcher shares and the
-library code that implements it.
+programs and stops the machine, is one, and so is every application's
+[menu](#application-menus). This file is the behavior every launcher shares and the library code
+that implements it.
 
 ## Behavior
 
@@ -70,6 +71,7 @@ history's remembered commands are not offered either.
 | Model | [model.h](../../user-include/ui/launcher/model.h) | The tree (`Item`), matching, ordering, history, confirmation and keys. Pure policy, tested on the build machine (`launcher model`) |
 | Rows | [rows.h](../../user-include/ui/launcher/rows.h) | `RowControl`: a picture or icon, the name, a detail and a menu's arrow |
 | Panel | [panel.h](../../user-include/ui/launcher/panel.h) | The field over the rows, the scrolling, the keys taken before the field sees them, and history's file |
+| Application menu | [menu.h](../../user-include/ui/launcher/menu.h) | A panel shown as a window's menu; see below |
 
 A `Panel` is what an owner shows. It builds its content each time the owner's view is built, says
 the size the surface should be, and answers keys through `Panel::key`, which the owner installs as
@@ -78,9 +80,37 @@ command, and to give each row its picture, which only the owner knows. Its color
 palette, `ui::hudColors` ([style.md](style.md#hud-surfaces)), and it is drawn into a
 [translucent](../../services/windows.md#translucent-windows) buffer; what is behind is not blurred.
 
+## Application menus
+
+An application's commands are in its windows' menus: there is no menu bar, and an application
+offers no other menu of its own. A window's menu is a launcher over a tree the application builds,
+whatever menus and actions it has, with the typing, keys, matching, history and confirmation above.
+It is asked for by the window's caption icon and by Super+M, which the compositor sends the window
+as `menu` requests, and the compositor places it with its top left corner just below the caption
+icon ([Window menus](../../services/windows.md#window-menus)). A second request closes it, as do
+choosing an action, Escape at the top and a click anywhere else.
+
+`ApplicationMenu` is one, for any window: one the program draws itself, as the Terminal does, or
+one a `WindowHost` draws. The program builds the tree (`setRoot`) and passes its window's events
+through `accept` before handling them; `accept` takes the `menu` requests, so the program need
+not know them. A request from a press on the icon that closed the menu (`dismissedPopup`) leaves it
+closed, so the icon closes the menu as well as opening it. The menu opens its fonts and pictures the
+first time it is shown, draws in the HUD palette of the appearance the program passes it
+(`restyle` after a change), and grows and shrinks with its rows through `Window::setSize`. Its
+history is kept in `/User/State/<program>/Menu.json`.
+
+The Super+, request for an application's settings, `settings`, is not the menu's: the program
+answers it, usually by running the same action as a **Settings** row in its menu, whose
+`shortcut` shows the keys. The Terminal's menu is the first; see
+[services/terminal.md](../../services/terminal.md#menu).
+
+The suite's `useApplicationMenu` opens, closes and chooses from one over a real window.
+
 ## Limitations
 
 - A row's selection is not reported to accessibility (`Semantics` has no selected state).
 - A row's shortcut is text the owner writes; nothing checks it against the keys that answer it.
+- The suite cannot press the caption icon or the keys that ask for an application menu; those are
+  tested on the build machine, in the compositor's frame, seat and shortcuts tests.
 - An item has no picture of its own, only what the owner's `look` hook gives its row, and nothing
   marks one as checked or disabled.
