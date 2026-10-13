@@ -12,6 +12,31 @@ tested without a window. The Terminal draws its cells, scrolling and cursor with
 For independent terminal windows and child environment handling, see
 [Terminal launches](../apps/shell/README.md#terminal-launches).
 
+## Settings
+
+The Terminal's settings are the `apps.terminal` domain
+([settings.json](terminal/settings.json), installed as
+`/Desktop/Settings/Apps/Terminal.schema.json`; see
+[library/settings.md](../library/settings.md#application-domains)). What a person changes is
+kept in `/User/Settings/Apps/Terminal.json`.
+
+| Key | Effect |
+|---|---|
+| `program` | What runs when the Terminal is given no program, zsh by default. Read at start. |
+| `scheme` | The color scheme in `schemes` the window draws in. |
+| `schemes` | Color schemes by name: default text and background and the sixteen ANSI colors. |
+| `scrollback` | Rows kept to scroll back to, 4,096 by default. |
+| `wheelRows` | Rows one wheel notch scrolls, three by default. |
+
+Each running Terminal follows the file, so a change of scheme recolors the screen and its
+scrollback at once, and fewer scrollback rows drop the oldest at once. A scheme name no
+scheme has, or a domain that will not open, leaves the built-in colors, which are the
+`Classic` scheme's. The system ships `Classic` and `Paper`; a person's own schemes add to
+them, and `Settings remove 'apps.terminal.schemes.Paper'` removes a shipped one.
+
+The font is the system's `fonts.monospace` appearance setting; see
+[Resizing and presentation](#resizing-and-presentation).
+
 ## Modes and reads
 
 `Stream.mode`, `setMode`, `windowSize` and `readinessEvent` support terminal detection,
@@ -89,6 +114,10 @@ SGR supports reset, foreground/background defaults, basic and bright ANSI colors
 256-color indexing (`38;5;n`, `48;5;n`) and RGB (`38;2;r;g;b`, `48;2;r;g;b`).
 See [escape.cpp](terminal/escape.cpp) for supported attributes and parsing limits.
 Unsupported attributes are ignored; colon-separated color syntax is unsupported.
+The sixteen basic and bright colors and the two defaults are the color scheme's: a cell
+keeps which of them it was drawn in rather than its pixels, so a change of scheme
+recolors the screen and its scrollback. Indexed colors past the sixteen, the xterm
+cube and gray ramp, and RGB colors are the same in every scheme.
 Bold (`1`) selects the same family's installed bold weight. Normal intensity (`22`)
 and reset (`0` or empty SGR) restore the configured monospace weight. Colors reset
 independently with `39` and `49`. Each cell retains its weight through scrollback,
@@ -120,7 +149,8 @@ shown only when output is presented after a pause; see
 
 ## Scrollback and view navigation
 
-Each Terminal retains up to 4,096 rows that leave the top of the live grid, including
+Each Terminal retains up to `scrollback` rows (see [Settings](#settings)) that leave the top of
+the live grid, including
 rows displaced to keep the cursor visible during a height reduction. The oldest
 rows expire when the buffer fills. Saved rows retain their text and colors.
 Screen erases affect the live grid and leave history intact.
@@ -135,7 +165,7 @@ column count does not change when the scrollbar appears. The scrollbar uses the
 shared [native UI geometry and painting](../library/ui/README.md) and appearance
 colors; terminal cells retain their own colors.
 
-The mouse wheel scrolls three rows per detent, accumulating fractional rows from
+The mouse wheel scrolls `wheelRows` rows per detent, accumulating fractional rows from
 smooth scrolling. Shift+Page Up and Shift+Page Down move by a screenful with one
 row of overlap; Shift+Home selects the oldest retained row and Shift+End returns
 to the live screen. These shortcuts are consumed locally in both canonical and raw

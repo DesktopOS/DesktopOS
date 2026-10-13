@@ -869,6 +869,43 @@ base::Task terminalTests(Harness &test) {
   test.check(screen.resize() && co_await screen.show(true) && test.pixels == incremental,
              "frames copied by buffer age hold the complete Terminal image");
 
+  // Cells name their colors, so a new scheme recolors what is already drawn, and what shows after
+  // the change is what a whole redraw in that scheme draws.
+  write("\33[H\33[2J\33[31mred\33[0m plain");
+  test.check(co_await screen.show(true), "present cells in the default scheme");
+  auto classic = test.pixels;
+  auto paper = screen.scheme();
+  paper.foreground = 0x000000;
+  paper.background = 0xffffff;
+  paper.palette[1] = 0x00aa00;
+  screen.setScheme(paper);
+  test.check(co_await screen.show(true) && test.pixels != classic,
+             "a new scheme recolors the cells on screen");
+  auto recolored = test.pixels;
+  test.check(screen.resize() && co_await screen.show(true) && test.pixels == recolored,
+             "a scheme change repaints as completely as a redraw");
+  screen.setScheme({});
+  test.check(co_await screen.show(true) && test.pixels == classic,
+             "the default scheme draws the cells as they were");
+
+  // The installed schema and the screen agree on what a scheme's colors are called: Classic is the
+  // built-in scheme, and Paper changes only what it names.
+  settings::Diagnostic settingsError;
+  auto installed = settings::domain::open({}, "apps.terminal", settingsError);
+  const auto *shippedClassic = installed ? installed->get("schemes.Classic") : nullptr;
+  const auto *shippedPaper = installed ? installed->get("schemes.Paper") : nullptr;
+  test.check(shippedClassic &&
+                 terminal::Screen::Scheme::from(*shippedClassic) == terminal::Screen::Scheme{},
+             "the shipped Classic scheme is the Terminal's built-in one");
+  if (shippedPaper) {
+    auto shipped = terminal::Screen::Scheme::from(*shippedPaper);
+    test.check(shipped.foreground == 0x000000 && shipped.background == 0xffffff &&
+                   shipped.palette[7] == 0x808080 && shipped.palette[1] == 0x800000,
+               "the shipped Paper scheme reads as its schema describes it");
+  } else {
+    test.check(false, "the installed Terminal settings hold a Paper scheme");
+  }
+
   auto boldFont = ui::Appearance{}.monospace;
   boldFont.bold = true;
   terminal::Screen boldReference;
@@ -1030,7 +1067,7 @@ base::Task terminalScrollbackTests(Harness &test) {
   test.check(screen.resize() && co_await screen.show(true) && sameText(test.pixels, history),
              "reallocating the image preserves the historical view");
 
-  screen.scrollView(-static_cast<int64_t>(terminal::Screen::kMaximumScrollback));
+  screen.scrollView(-static_cast<int64_t>(terminal::Screen::kDefaultScrollback));
   test.check(screen.viewOffset() == 0 && co_await screen.show(true) && test.pixels != live,
              "returning to the live grid shows output received while browsing");
   live = test.pixels;
@@ -1106,21 +1143,21 @@ base::Task terminalScrollbackTests(Harness &test) {
              "resized history paints the retained cells");
 
   // Exceed the bound while browsing, then compare the oldest retained rows with a fresh drawing.
-  for (uint32_t count = 0; count < terminal::Screen::kMaximumScrollback; ++count, ++next) {
+  for (uint32_t count = 0; count < terminal::Screen::kDefaultScrollback; ++count, ++next) {
     row(screen, next);
     screen.put('\n');
   }
-  test.check(screen.scrollbackRows() == terminal::Screen::kMaximumScrollback,
+  test.check(screen.scrollbackRows() == terminal::Screen::kDefaultScrollback,
              "scrollback discards rows beyond its bound");
   screen.scrollView(INT64_MAX);
-  expected(next - (screen.rows() - 1) - terminal::Screen::kMaximumScrollback);
+  expected(next - (screen.rows() - 1) - terminal::Screen::kDefaultScrollback);
   test.check(co_await reference.flush(), "paint bounded history reference");
   history = test.pixels;
   test.check(co_await screen.show(true) && sameText(test.pixels, history),
              "the oldest view contains the oldest retained rows");
   row(screen, next++);
   screen.put('\n');
-  expected(next - (screen.rows() - 1) - terminal::Screen::kMaximumScrollback);
+  expected(next - (screen.rows() - 1) - terminal::Screen::kDefaultScrollback);
   test.check(co_await reference.flush(), "paint expired history reference");
   history = test.pixels;
   test.check(co_await screen.show(true) && sameText(test.pixels, history),

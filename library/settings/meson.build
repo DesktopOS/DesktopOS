@@ -99,6 +99,7 @@ test(
     '../../services/compositor/touchpad.json',
     '../../services/network/settings.json',
     '../../services/power/settings.json',
+    '../../services/terminal/settings.json',
     '../../services/wireless/settings.json',
     '../ui/appearance.json',
   ),

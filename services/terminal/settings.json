@@ -1,0 +1,187 @@
+{
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "title": "Terminal",
+  "description": "What Terminal windows run and how they look.",
+  "type": "object",
+  "additionalProperties": false,
+  "properties": {
+    "program": {
+      "type": "string",
+      "title": "Program",
+      "description": "What a Terminal runs when it is not given a program: a name the Loader resolves, or a path. Read when a Terminal starts.",
+      "minLength": 1,
+      "default": "/Desktop/Apps/zsh"
+    },
+    "scheme": {
+      "type": "string",
+      "title": "Color scheme",
+      "description": "The scheme below that Terminal windows draw in. A name no scheme has draws in Classic's colors.",
+      "x-ui-keys-of": "schemes",
+      "default": "Classic"
+    },
+    "scrollback": {
+      "type": "integer",
+      "title": "Scrollback",
+      "description": "How many rows that leave the top of the screen are kept to scroll back to. Fewer drops the oldest at once.",
+      "minimum": 0,
+      "maximum": 10000,
+      "x-ui-unit": "rows",
+      "default": 4096
+    },
+    "wheelRows": {
+      "type": "integer",
+      "title": "Rows per wheel notch",
+      "description": "How far one notch of a mouse wheel scrolls the view.",
+      "minimum": 1,
+      "maximum": 12,
+      "x-ui-control": "slider",
+      "default": 3
+    },
+    "schemes": {
+      "type": "object",
+      "title": "Color schemes",
+      "description": "Color schemes by name: the default text and background colors and the sixteen ANSI colors programs choose from. Each color a scheme leaves out is Classic's.",
+      "default": {
+        "Classic": {},
+        "Paper": {
+          "foreground": "#000000",
+          "background": "#FFFFFF",
+          "white": "#808080",
+          "brightWhite": "#C0C0C0"
+        }
+      },
+      "additionalProperties": {
+        "type": "object",
+        "additionalProperties": false,
+        "properties": {
+          "foreground": {
+            "type": "string",
+            "format": "color",
+            "title": "Text",
+            "description": "Text drawn in the default color.",
+            "default": "#C8C8C8"
+          },
+          "background": {
+            "type": "string",
+            "format": "color",
+            "title": "Background",
+            "description": "The background of cells drawn in the default color.",
+            "default": "#000000"
+          },
+          "black": {
+            "type": "string",
+            "format": "color",
+            "title": "Black",
+            "description": "ANSI color 0.",
+            "default": "#000000"
+          },
+          "red": {
+            "type": "string",
+            "format": "color",
+            "title": "Red",
+            "description": "ANSI color 1.",
+            "default": "#800000"
+          },
+          "green": {
+            "type": "string",
+            "format": "color",
+            "title": "Green",
+            "description": "ANSI color 2.",
+            "default": "#008000"
+          },
+          "yellow": {
+            "type": "string",
+            "format": "color",
+            "title": "Yellow",
+            "description": "ANSI color 3.",
+            "default": "#808000"
+          },
+          "blue": {
+            "type": "string",
+            "format": "color",
+            "title": "Blue",
+            "description": "ANSI color 4.",
+            "default": "#000080"
+          },
+          "magenta": {
+            "type": "string",
+            "format": "color",
+            "title": "Magenta",
+            "description": "ANSI color 5.",
+            "default": "#800080"
+          },
+          "cyan": {
+            "type": "string",
+            "format": "color",
+            "title": "Cyan",
+            "description": "ANSI color 6.",
+            "default": "#008080"
+          },
+          "white": {
+            "type": "string",
+            "format": "color",
+            "title": "White",
+            "description": "ANSI color 7.",
+            "default": "#C0C0C0"
+          },
+          "brightBlack": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright black",
+            "description": "ANSI color 8.",
+            "default": "#808080"
+          },
+          "brightRed": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright red",
+            "description": "ANSI color 9.",
+            "default": "#FF0000"
+          },
+          "brightGreen": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright green",
+            "description": "ANSI color 10.",
+            "default": "#00FF00"
+          },
+          "brightYellow": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright yellow",
+            "description": "ANSI color 11.",
+            "default": "#FFFF00"
+          },
+          "brightBlue": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright blue",
+            "description": "ANSI color 12.",
+            "default": "#0000FF"
+          },
+          "brightMagenta": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright magenta",
+            "description": "ANSI color 13.",
+            "default": "#FF00FF"
+          },
+          "brightCyan": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright cyan",
+            "description": "ANSI color 14.",
+            "default": "#00FFFF"
+          },
+          "brightWhite": {
+            "type": "string",
+            "format": "color",
+            "title": "Bright white",
+            "description": "ANSI color 15.",
+            "default": "#FFFFFF"
+          }
+        }
+      }
+    }
+  }
+}

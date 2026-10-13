@@ -8330,6 +8330,9 @@ static int useSettingsCommand() {
 
   // The level the build installs (info in the test build), which no file or command may change: the
   // Logger reads it from the boot archive, which nothing written here reaches.
+  // An application's domain, whose shipped map entries take their members' defaults.
+  exact({"Settings", "get", "apps.terminal.schemes.Classic.foreground"}, "#C8C8C8\n");
+  exact({"Settings", "get", "apps.terminal.schemes.Paper.background"}, "#FFFFFF\n");
   exact({"Settings", "get", "system.log.level"}, "info\n");
   expect({"Settings", "describe", "system.log.level"}, 0, {"Read only"});
   expect({"Settings", "set", "system.log.level", "debug"}, 1, {});
@@ -9779,17 +9782,20 @@ static int useTerminalEscapes() {
         (surface.background(row, column) != background)) {
       auto seenForeground = surface.foreground(row, column);
       auto seenBackground = surface.background(row, column);
-      debugf("  %s used foreground #%02x%02x%02x and background #%02x%02x%02x.\n", what,
-             seenForeground.red, seenForeground.green, seenForeground.blue, seenBackground.red,
-             seenBackground.green, seenBackground.blue);
+      debugf("  %s used foreground #%02x%02x%02x (entry %u) and background #%02x%02x%02x "
+             "(entry %u).\n",
+             what, seenForeground.red, seenForeground.green, seenForeground.blue,
+             seenForeground.entry, seenBackground.red, seenBackground.green, seenBackground.blue,
+             seenBackground.entry);
       ++failures;
     }
   };
 
   constexpr desktop::terminal::Color defaultForeground{0xc8, 0xc8, 0xc8};
   constexpr desktop::terminal::Color black{0x00, 0x00, 0x00};
-  constexpr desktop::terminal::Color red{0x80, 0x00, 0x00};
-  constexpr desktop::terminal::Color brightBlue{0x00, 0x00, 0xff};
+  // The palette's entries are left for the screen's scheme to resolve; the rest are pixels.
+  constexpr auto red = desktop::terminal::Color::palette(1);
+  constexpr auto brightBlue = desktop::terminal::Color::palette(12);
   constexpr desktop::terminal::Color cube{0xd7, 0x5f, 0xaf};
   constexpr desktop::terminal::Color rgb{0x12, 0x34, 0x56};
 

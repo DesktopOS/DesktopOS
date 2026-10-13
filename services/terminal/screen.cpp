@@ -19,7 +19,7 @@ const Screen::Cell &Screen::viewCellAt(uint32_t column, uint32_t row) const {
 void Screen::remember(uint32_t row) {
   auto first = cells_.begin() + static_cast<size_t>(row) * columns_;
   history_.emplace_back(first, first + columns_);
-  if (history_.size() > kMaximumScrollback) {
+  if (history_.size() > scrollback_) {
     history_.pop_front();
   }
   if (viewOffset_) {
@@ -48,8 +48,8 @@ void Screen::scrollView(int64_t rows) {
 
 void Screen::wheel(int32_t vertical) {
   // Window scroll events use 120ths of a detent. Preserve partial rows from smooth scrolling,
-  // with three text rows per detent and positive input moving towards older output.
-  auto accumulated = wheelRemainder_ + static_cast<int64_t>(vertical) * 3;
+  // with wheelRows_ text rows per detent and positive input moving towards older output.
+  auto accumulated = wheelRemainder_ + static_cast<int64_t>(vertical) * wheelRows_;
   wheelRemainder_ = accumulated % 120;
   scrollView(accumulated / 120);
 }
@@ -72,6 +72,51 @@ void Screen::setColors(const ui::Colors &colors) {
     colors_ = colors;
     damageBar();
   }
+}
+
+Screen::Scheme Screen::Scheme::from(const settings::Value &entry) {
+  Scheme scheme;
+  auto color = [&entry](std::string_view key, uint32_t &into) {
+    const auto *value = entry.find(key);
+    if (auto parsed =
+            value && value->isString() ? ui::parseColor(value->asString()) : std::nullopt) {
+      into = *parsed;
+    }
+  };
+  color("foreground", scheme.foreground);
+  color("background", scheme.background);
+  constexpr std::string_view kPalette[] = {
+      "black",      "red",           "green",       "yellow",      "blue",        "magenta",
+      "cyan",       "white",         "brightBlack", "brightRed",   "brightGreen", "brightYellow",
+      "brightBlue", "brightMagenta", "brightCyan",  "brightWhite",
+  };
+  for (size_t index = 0; index < scheme.palette.size(); ++index) {
+    color(kPalette[index], scheme.palette[index]);
+  }
+  return scheme;
+}
+
+void Screen::setScheme(const Scheme &scheme) {
+  if (scheme_ == scheme) {
+    return;
+  }
+  scheme_ = scheme;
+  // Cells name their colors, so every painted cell is now out of date though none changed.
+  std::fill(painted_.begin(), painted_.end(), Painted{});
+  repaint();
+}
+
+void Screen::setScrollback(uint32_t rows) {
+  scrollback_ = rows;
+  if (history_.size() <= rows) {
+    return;
+  }
+  history_.erase(history_.begin(), history_.end() - rows);
+  if (viewOffset_ > scrollbackRows()) {
+    lift();
+    viewOffset_ = scrollbackRows();
+  }
+  repaint();
 }
 
 namespace {
@@ -237,7 +282,7 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
       ++column;
     }
     auto right = (column == columns_) ? textWidth_ : column * cellWidth();
-    paint.setColor(drawing::opaque(color));
+    paint.setColor(drawing::opaque(pixelFor(color, scheme_.background)));
     canvas.drawRect(SkRect::MakeLTRB(start * cellWidth(), top, right, bottom), paint);
   }
 
@@ -252,7 +297,8 @@ void Screen::paintCells(uint32_t row, uint32_t first, uint32_t last) {
     SkAutoCanvasRestore restore(&canvas, true);
     canvas.clipRect(SkRect::MakeXYWH(left, top, cellWidth(), cellHeight()));
     auto &text = cell.bold && boldText_ ? *boldText_ : *text_;
-    text.draw(canvas, cell.character, left, top + cell_.baseline, drawing::opaque(cell.foreground));
+    text.draw(canvas, cell.character, left, top + cell_.baseline,
+              drawing::opaque(pixelFor(cell.foreground, scheme_.foreground)));
   }
 
   if (cursorShown_ && (cursorY_ == row) && (cursorX_ >= first) && (cursorX_ < last)) {
@@ -468,13 +514,13 @@ void Screen::eraseDisplay(desktop::terminal::Erase what) {
   }
 }
 
-void Screen::setForeground(desktop::terminal::Color color) { foreground_ = pixelFor(color); }
+void Screen::setForeground(desktop::terminal::Color color) { foreground_ = inkFor(color); }
 
-void Screen::setBackground(desktop::terminal::Color color) { background_ = pixelFor(color); }
+void Screen::setBackground(desktop::terminal::Color color) { background_ = inkFor(color); }
 
-void Screen::resetForeground() { foreground_ = kDefaultForeground; }
+void Screen::resetForeground() { foreground_ = kDefaultInk; }
 
-void Screen::resetBackground() { background_ = kDefaultBackground; }
+void Screen::resetBackground() { background_ = kDefaultInk; }
 
 void Screen::setBold(bool bold) { bold_ = bold; }
 

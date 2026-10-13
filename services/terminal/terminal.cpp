@@ -34,6 +34,8 @@
 #include <keyboard.rpc.h>
 #include <loader.rpc.h>
 #include <memory>
+#include <settings/registry.h>
+#include <settings/watcher.h>
 #include <string>
 #include <string_view>
 #include <terminal.capnp.h>
@@ -272,10 +274,10 @@ public:
         screen_.scrollView(-page);
         break;
       case ViewCommand::kOldest:
-        screen_.scrollView(Screen::kMaximumScrollback);
+        screen_.scrollView(screen_.scrollbackRows());
         break;
       case ViewCommand::kLive:
-        screen_.scrollView(-static_cast<int64_t>(Screen::kMaximumScrollback));
+        screen_.scrollView(-static_cast<int64_t>(screen_.scrollbackRows()));
         break;
       case ViewCommand::kNone:
         break;
@@ -613,6 +615,27 @@ desktop::base::Task restyle(desktop::base::Executor &executor, Screen &screen,
   (void)co_await streams.resized();
 }
 
+// The scheme the settings name, from the map of schemes they hold. A name no scheme has leaves the
+// built-in scheme.
+Screen::Scheme schemeFrom(const desktop::settings::Store &settings) {
+  const auto *name = settings.get("scheme");
+  const auto *schemes = settings.get("schemes");
+  const auto *chosen =
+      (name && name->isString() && schemes) ? schemes->find(name->asString()) : nullptr;
+  return chosen ? Screen::Scheme::from(*chosen) : Screen::Scheme{};
+}
+
+// Applies what the settings say about the screen.
+void applySettings(const desktop::settings::Store &settings, Screen &screen) {
+  screen.setScheme(schemeFrom(settings));
+  if (const auto *rows = settings.get("scrollback"); rows && rows->isInteger()) {
+    screen.setScrollback(static_cast<uint32_t>(rows->asInteger()));
+  }
+  if (const auto *rows = settings.get("wheelRows"); rows && rows->isInteger()) {
+    screen.setWheelRows(static_cast<uint32_t>(rows->asInteger()));
+  }
+}
+
 // Asks the compositor for a window, then stops the executor so main can continue.
 desktop::base::Task openWindow(desktop::base::Executor &executor, desktop::window::Window &window,
                                bool &opened) {
@@ -720,14 +743,31 @@ desktop::base::Task runChild(desktop::base::Executor &executor, Callers &callers
 
 // Terminal [--hold] [program [arguments...]]
 //
-// Runs zsh, or the program named, in a new window. The terminal ends when the program does, unless
-// --hold keeps the window open until it is closed, so a program's last output can still be read.
+// Runs the program named, or the one its settings name (zsh unless changed), in a new window. The
+// terminal ends when the program does, unless --hold keeps the window open until it is closed, so a
+// program's last output can still be read.
 int main(int argc, char *argv[], char *envp[]) {
   auto hold = (argc > 1) && (std::strcmp(argv[1], "--hold") == 0);
   std::vector<const char *> arguments(argv + 1 + (hold ? 1 : 0), argv + argc);
-  const char *program = arguments.empty() ? "/Desktop/Apps/zsh" : arguments.front();
+
+  // The Terminal's own settings, at their defaults when the domain will not open. See
+  // services/terminal.md#settings.
+  desktop::settings::Diagnostic error;
+  auto settings = desktop::settings::domain::openApplication(error);
+  if (!settings) {
+    desktop::base::logWarning("The Terminal's settings could not be read: %s.",
+                              error.format().c_str());
+  }
+  std::string configured = "/Desktop/Apps/zsh";
+  if (const auto *named = settings ? settings->get("program") : nullptr;
+      named && named->isString()) {
+    configured = named->asString();
+  }
+  const char *program = arguments.empty() ? configured.c_str() : arguments.front();
+  // The name the program is told it was started by: the last part of its path.
+  const auto told = configured.substr(configured.rfind('/') + 1);
   if (arguments.empty()) {
-    arguments = {"zsh"};
+    arguments = {told.c_str()};
   }
 
   auto bootstrap = desktop::base::bootstrapChannel();
@@ -761,6 +801,9 @@ int main(int argc, char *argv[], char *envp[]) {
     return 1;
   }
   screen.setColors(appearance.current().colors);
+  if (settings) {
+    applySettings(*settings, screen);
+  }
 
   desktop::base::logInfo("%u columns of %u rows in a %ux%u window at a scale of %u/120.",
                          screen.columns(), screen.rows(), screen.width(), screen.height(),
@@ -789,6 +832,23 @@ int main(int argc, char *argv[], char *envp[]) {
       streams.appearanceChanged();
     }
   });
+  // Followed while the terminal runs, so a scheme chosen in the settings window recolors it.
+  std::unique_ptr<desktop::settings::Watcher> watcher;
+  if (settings) {
+    settings->subscribe("", [&](std::string_view, const desktop::settings::Value *,
+                                const desktop::settings::Value *) {
+      if (!stopping) {
+        applySettings(*settings, screen);
+        streams.appearanceChanged();
+      }
+    });
+    watcher = std::make_unique<desktop::settings::Watcher>(
+        executor, *settings, desktop::settings::Roots{}, "apps.terminal",
+        [](const desktop::settings::Diagnostic &failure) {
+          desktop::base::logWarning("The Terminal's settings were not reloaded: %s.",
+                                    failure.format().c_str());
+        });
+  }
   executor.spawn(readInput(executor, window, streams, callers));
   executor.run();
 
@@ -799,6 +859,7 @@ int main(int argc, char *argv[], char *envp[]) {
   // loops above is suspended in a call, with everything it references still alive; destroying the
   // window first would resume them into freed memory.
   stopping = true;
+  watcher.reset();
   streams.stop();
   if (child.valid()) {
     (void)desktop::base::processTerminate(child.handle(), 0);

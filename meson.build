@@ -1616,6 +1616,7 @@ endif
 # system.boot and system.log are generated above and also placed in the boot archive at the same
 # paths, for services that read them before this volume is mounted.
 settings_schemas = {
+  'apps.terminal': files('services/terminal/settings.json')[0],
   'system.boot': boot_configuration,
   'system.appearance': files('library/ui/appearance.json')[0],
   'system.audio': files('services/audio/volume.json')[0],

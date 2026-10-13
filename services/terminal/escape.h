@@ -16,13 +16,21 @@ namespace desktop::terminal {
 // How much of a line or a display an erase covers, counted from the cursor.
 enum class Erase { kToEnd, kToStart, kAll };
 
-// A terminal color after an ANSI palette entry is resolved to pixels. Resolving the palette in the
-// parser makes an indexed color mean the same on every kind of screen.
+// A terminal color as a sequence names it: one of the sixteen ANSI palette entries, which a
+// screen's color scheme gives pixels, or the pixels themselves. The indexed colors past the palette
+// -- the xterm color cube and gray ramp -- are fixed, and the parser resolves them, so they mean
+// the same in every scheme. The default colors are not a Color at all, but Surface's reset calls.
 struct Color {
-  uint8_t red;
-  uint8_t green;
-  uint8_t blue;
+  static constexpr uint8_t kDirect = 0xff;
 
+  uint8_t red = 0;
+  uint8_t green = 0;
+  uint8_t blue = 0;
+  // The palette entry, 0-15, or kDirect for the components above.
+  uint8_t entry = kDirect;
+
+  static constexpr Color palette(unsigned index) { return {0, 0, 0, static_cast<uint8_t>(index)}; }
+  constexpr bool direct() const { return entry == kDirect; }
   constexpr bool operator==(const Color &) const = default;
 };
 

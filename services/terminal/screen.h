@@ -1,9 +1,11 @@
 #pragma once
 #include "escape.h"
+#include <array>
 #include <deque>
 #include <drawing/raster.h>
 #include <drawing/skia.h>
 #include <optional>
+#include <settings/value.h>
 #include <ui/appearance.h>
 #include <ui/controls.h>
 #include <vector>
@@ -16,19 +18,43 @@ namespace desktop::terminal {
 // than one per character or scrolled line. The final row and column also paint and damage the
 // unused strips beyond the grid up to the reserved scrollbar gutter.
 class Screen : public desktop::terminal::Surface {
-  // Default light gray text on a black background. Little-endian 0xXXRRGGBB, as
-  // drivers/display.capnp says.
-  static constexpr uint32_t kDefaultForeground = 0x00c8c8c8;
-  static constexpr uint32_t kDefaultBackground = 0x00000000;
+public:
+  // What the scheme's colors are, as 0xRRGGBB: the default text and background, and the sixteen
+  // ANSI palette entries. Cells refer to these rather than holding their pixels, so a new scheme
+  // recolors everything already on screen and in history. The default is light gray on black with
+  // the VGA palette.
+  struct Scheme {
+    uint32_t foreground = 0xc8c8c8;
+    uint32_t background = 0x000000;
+    std::array<uint32_t, 16> palette = {
+        0x000000, 0x800000, 0x008000, 0x808000, 0x000080, 0x800080, 0x008080, 0xc0c0c0,
+        0x808080, 0xff0000, 0x00ff00, 0xffff00, 0x0000ff, 0xff00ff, 0x00ffff, 0xffffff,
+    };
 
+    // A scheme as the apps.terminal settings spell one: `#RRGGBB` strings named foreground,
+    // background and black through brightWhite. A color missing or malformed keeps the default's.
+    static Scheme from(const settings::Value &entry);
+
+    bool operator==(const Scheme &) const = default;
+  };
+
+  static constexpr uint32_t kDefaultScrollback = 4096;
+  static constexpr uint32_t kDefaultWheelRows = 3;
+
+private:
   // Tab stops are eight columns apart.
   static constexpr uint32_t kTabWidth = 8;
+
+  // A cell's color: 0xRRGGBB, or with kPaletteInk set, a palette entry in the low bits, or
+  // kDefaultInk for the scheme's default text or background, whichever the cell's use is.
+  static constexpr uint32_t kPaletteInk = 0x01000000;
+  static constexpr uint32_t kDefaultInk = 0x02000000;
 
   // Retained cells preserve text across image reallocation.
   struct Cell {
     char32_t character = U' ';
-    uint32_t foreground = kDefaultForeground;
-    uint32_t background = kDefaultBackground;
+    uint32_t foreground = kDefaultInk;
+    uint32_t background = kDefaultInk;
     bool bold = false;
 
     bool operator==(const Cell &) const = default;
@@ -46,8 +72,6 @@ class Screen : public desktop::terminal::Surface {
   };
 
 public:
-  static constexpr uint32_t kMaximumScrollback = 4096;
-
   // Attaches a window and allocates a private image for its configuration, drawing cells in `font`:
   // Appearance::monospace, unshaped (see library/font/README.md). False if the font will not open.
   bool attach(desktop::window::Window &window, const desktop::ui::Font &font);
@@ -111,6 +135,18 @@ public:
   void cancelPointer();
   void setColors(const ui::Colors &colors);
 
+  // The colors cells are drawn in. A different scheme repaints every row.
+  void setScheme(const Scheme &scheme);
+  const Scheme &scheme() const { return scheme_; }
+
+  // How many rows that leave the top of the live grid are kept, the oldest dropped first. Fewer
+  // than are kept drops the oldest at once.
+  void setScrollback(uint32_t rows);
+  uint32_t scrollback() const { return scrollback_; }
+
+  // Rows one wheel detent moves the view.
+  void setWheelRows(uint32_t rows) { wheelRows_ = rows; }
+
   // Resizes the private image and preserves terminal cells for the current configuration.
   bool resize();
 
@@ -171,9 +207,20 @@ private:
   void lift();
   void place();
 
-  static uint32_t pixelFor(desktop::terminal::Color color) {
+  static uint32_t inkFor(desktop::terminal::Color color) {
+    if (!color.direct()) {
+      return kPaletteInk | color.entry;
+    }
     return static_cast<uint32_t>(color.red) << 16 | static_cast<uint32_t>(color.green) << 8 |
            color.blue;
+  }
+
+  // A cell's ink as pixels in the current scheme, `fallback` for the default ink.
+  uint32_t pixelFor(uint32_t ink, uint32_t fallback) const {
+    if (ink == kDefaultInk) {
+      return fallback;
+    }
+    return (ink & kPaletteInk) ? scheme_.palette[ink & 0xf] : ink;
   }
 
   desktop::window::Window *window_ = nullptr;
@@ -210,7 +257,10 @@ private:
   // it. viewOffset_ is measured backwards from the live grid's first row.
   std::deque<std::vector<Cell>> history_;
   uint32_t viewOffset_ = 0;
+  uint32_t scrollback_ = kDefaultScrollback;
   int64_t wheelRemainder_ = 0;
+  uint32_t wheelRows_ = kDefaultWheelRows;
+  Scheme scheme_;
 
   // Scrollbar geometry and pointer positions use logical units; textWidth_ is its pixel boundary.
   // Its damage is independent of row damage, including when output keeps a historical view fixed.
@@ -228,8 +278,8 @@ private:
   uint32_t rows_ = 0;
   uint32_t x_ = 0;
   uint32_t y_ = 0;
-  uint32_t foreground_ = kDefaultForeground;
-  uint32_t background_ = kDefaultBackground;
+  uint32_t foreground_ = kDefaultInk;
+  uint32_t background_ = kDefaultInk;
   bool bold_ = false;
 
   // Rows whose pixels changed since the last commit, one flag each: painted, or moved by scrolling.
