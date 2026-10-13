@@ -109,6 +109,32 @@ static void wlan_fail(struct wlan *w, uint8_t failure, uint16_t reason) {
   w->reason = reason;
 }
 
+static int16_t wlan_signal(const struct wlan *w, const struct ieee80211com *ic,
+                           const struct ieee80211_node *ni);
+
+/*
+ * A join's steps, and any fall back from them, which net80211 prints only for an interface marked
+ * IFF_DEBUG. Scanning on its own, which repeats while nothing is found, is not logged.
+ */
+static void wlan_log_progress(struct wlan *w, enum ieee80211_state ostate,
+                              enum ieee80211_state nstate) {
+  struct ieee80211com *ic = (struct ieee80211com *)w->ifp;
+  struct ieee80211_node *ni = ic->ic_bss;
+  if (ostate == nstate || (ostate < IEEE80211_S_AUTH && nstate < IEEE80211_S_AUTH)) {
+    return;
+  }
+  if (nstate == IEEE80211_S_AUTH && ni != NULL && ni->ni_chan != NULL &&
+      ni->ni_chan != IEEE80211_CHAN_ANYC) {
+    printf("%s: authenticating with %s on channel %u%s, signal %d dBm\n", w->ifp->if_xname,
+           ether_sprintf(ni->ni_bssid), ieee80211_chan2ieee(ic, ni->ni_chan),
+           (ni->ni_chan->ic_flags & IEEE80211_CHAN_PASSIVE) ? " (passive)" : "",
+           wlan_signal(w, ic, ni));
+    return;
+  }
+  printf("%s: %s -> %s\n", w->ifp->if_xname, ieee80211_state_name[ostate],
+         ieee80211_state_name[nstate]);
+}
+
 /*
  * Every state change passes through here before the driver's handler, so a fall out of RUN or out
  * of authentication that no frame explained can be named.
@@ -137,6 +163,7 @@ static int wlan_newstate(struct ieee80211com *ic, enum ieee80211_state nstate, i
   if (ic->ic_bss != NULL && ic->ic_bss->ni_port_valid) {
     w->handshake_timeouts = 0;
   }
+  wlan_log_progress(w, ostate, nstate);
 
   int error = w->newstate(ic, nstate, arg);
   wlan_changed(w);

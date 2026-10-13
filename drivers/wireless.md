@@ -440,6 +440,16 @@ address could not be read is declined.
 - **Failure reasons.** `if_iwm.c` is compiled with `ieee80211_inputm` renamed to
   `bsd_wlan_inputm`, which passes each frame through `bsd_wlan_observe` before net80211,
   as the simulator does by hand.
+- **Transmit timeouts.** iwm gives each transmit queue 15 seconds to answer a frame,
+  then logs `device timeout` and restarts the hardware. In the second before that,
+  [iwm/timeouts.c](wireless/iwm/timeouts.c), in front of iwm's watchdog, logs the 802.11
+  state and access point, each queue with frames outstanding and how far the hardware's
+  scheduler has read it, whether the hardware has closed received buffers the interrupt
+  handler has not taken, the interrupt cause and mask registers, and the firmware's error
+  log, which is what iwm itself prints only for an interface marked `IFF_DEBUG`. The
+  wireless layer logs each join's steps the same way: the access point, channel and
+  signal it authenticates with, and every change of state into or out of
+  authentication, association and `RUN`.
 
 The platform's kill switch and stopping the machine are described in
 [Turning the radio off](#turning-the-radio-off).

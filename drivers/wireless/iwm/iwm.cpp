@@ -10,6 +10,7 @@
 #include "../dma.h"
 #include "../radio.h"
 #include "killswitch.h"
+#include "timeouts.h"
 
 #include <algorithm>
 #include <array>
@@ -307,6 +308,7 @@ public:
     bsd_host_lock();
     bsd_wlan_set_signal_floor(interface, kSignalFloor);
     kept->interrupts->attached(kept->softc, interface);
+    iwm_watch_timeouts(kept->softc);
     bsd_host_unlock();
     auto &mac = kept->radio->address;
     if (std::all_of(std::begin(mac), std::end(mac), [](uint8_t byte) { return byte == 0; })) {
