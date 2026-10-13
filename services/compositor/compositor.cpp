@@ -2531,9 +2531,11 @@ void Screen::arrange(uint32_t successor) {
     if (tabs.size() < 2) {
       tabs.clear();
     }
+    // A HUD surface is the panel's to the seat, so a press on the panel that takes focus from it
+    // says it dismissed it, as one on an anchored popup's owner does.
     if (!entry.tooltip) {
       placements.push_back({identifier, frame, content, scale_, std::move(tabs),
-                            dialogOf(identifier), entry.popupOwner});
+                            dialogOf(identifier), entry.hud ? panel_ : entry.popupOwner});
     }
   }
 

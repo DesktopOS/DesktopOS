@@ -152,6 +152,7 @@ private:
   void overlayLost(bool focus);
   void overlayInput(bool changed);
   base::Task openOverlay(Session &session);
+  base::Task resizePopup(Session &session);
   base::Task forward();
   base::Task clipboard();
   base::Async<bool> renderOverlay();

@@ -214,11 +214,13 @@ void paintScrollBar(SkCanvas &canvas, const ScrollBar &bar, const Colors &colors
 }
 
 Pictures::Pictures(const drawing::Icons &set)
-    : battery(set.find(icons::controls::kBattery)),
+    : application(set.find(icons::controls::kApplication)),
+      battery(set.find(icons::controls::kBattery)),
       brightness(set.find(icons::controls::kBrightness)),
       charging(set.find(icons::controls::kCharging)), check(set.find(icons::controls::kCheck)),
-      plug(set.find(icons::controls::kPlug)), power(set.find(icons::controls::kPower)),
-      volume(set.find(icons::controls::kVolume)), wireless(set.find(icons::controls::kWireless)),
+      launcher(set.find(icons::controls::kLauncher)), plug(set.find(icons::controls::kPlug)),
+      power(set.find(icons::controls::kPower)), volume(set.find(icons::controls::kVolume)),
+      wireless(set.find(icons::controls::kWireless)),
       wirelessOff(set.find(icons::controls::kWirelessOff)),
       wirelessJoining(set.find(icons::controls::kWirelessJoining)) {}
 

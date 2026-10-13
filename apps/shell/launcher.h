@@ -1,0 +1,556 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   The launcher's model
+ *   Desktop Shell
+ **********************************************************/
+#pragma once
+#include <algorithm>
+#include <cmath>
+#include <cstdint>
+#include <functional>
+#include <map>
+#include <optional>
+#include <string>
+#include <string_view>
+#include <vector>
+
+// What the launcher shows and how it answers keys, apart from drawing it: the tree of menus and
+// actions, matching and ordering typed text, usage history, confirming destructive actions, and
+// running a typed command. Pure policy, like the compositor's shortcuts, so it is tested on the
+// build machine. See apps/shell/launcher.md.
+namespace desktop::shell::launcher {
+
+// One entry of the tree: a menu, which opens to list its children, or an action.
+struct Item {
+  enum class Kind : uint8_t { kMenu, kAction };
+  Kind kind = Kind::kAction;
+  std::string name;
+
+  // How history knows it, stable across runs and unique in the tree: "apps/" and the program's
+  // identity and arguments for an application, "power/sleep" for an action of the Power menu.
+  std::string identity;
+
+  // Other words it is found by, such as "reboot" for Restart.
+  std::vector<std::string> keywords;
+
+  // Ordered before other rows that match as well, among those chosen as often.
+  bool application = false;
+
+  // Reached through search, it asks to be chosen twice; browsed to, it runs at once.
+  bool destructive = false;
+
+  // A menu whose children take part in search from elsewhere. A menu whose contents are expensive
+  // to find leaves them out, and is found itself.
+  bool searched = true;
+
+  std::vector<Item> children;
+
+  // What choosing an action does.
+  std::function<void()> run;
+};
+
+// How often and how lately each row was chosen, which orders rows that match equally well.
+class History {
+public:
+  struct Use {
+    uint32_t count = 0;
+    int64_t last = 0; // seconds since the epoch
+
+    bool operator==(const Use &) const = default;
+  };
+
+  // The most rows remembered. Past it, the least weighty is forgotten.
+  static constexpr size_t kMaximum = 256;
+
+  // A use counts half as much for each kHalfLife seconds since the row was last chosen.
+  static constexpr int64_t kHalfLife = 30 * 24 * 60 * 60;
+
+  void record(const std::string &identity, int64_t now) {
+    auto &use = uses_[identity];
+    ++use.count;
+    use.last = now;
+    while (uses_.size() > kMaximum) {
+      auto least = std::ranges::min_element(uses_, [&](const auto &left, const auto &right) {
+        return weightOf(left.second, now) < weightOf(right.second, now);
+      });
+      uses_.erase(least);
+    }
+  }
+
+  double weight(const std::string &identity, int64_t now) const {
+    auto found = uses_.find(identity);
+    return found == uses_.end() ? 0 : weightOf(found->second, now);
+  }
+
+  static double weightOf(const Use &use, int64_t now) {
+    auto age = static_cast<double>(std::max<int64_t>(0, now - use.last));
+    return use.count * std::exp2(-age / static_cast<double>(kHalfLife));
+  }
+
+  const std::map<std::string, Use> &uses() const { return uses_; }
+  void restore(std::map<std::string, Use> uses) { uses_ = std::move(uses); }
+
+private:
+  std::map<std::string, Use> uses_;
+};
+
+// History's identity for a command run from the Run row, and a remembered one's text.
+inline constexpr std::string_view kCommandPrefix = "run/";
+
+// ASCII case folding, which is all program and row names need to match ignoring case.
+inline char fold(char character) {
+  return (character >= 'A' && character <= 'Z') ? static_cast<char>(character - 'A' + 'a')
+                                                : character;
+}
+
+inline bool startsWithFolded(std::string_view text, std::string_view prefix) {
+  if (prefix.size() > text.size()) {
+    return false;
+  }
+  for (size_t index = 0; index < prefix.size(); ++index) {
+    if (fold(text[index]) != fold(prefix[index])) {
+      return false;
+    }
+  }
+  return true;
+}
+
+inline bool isWordCharacter(char character) {
+  return (character >= 'a' && character <= 'z') || (character >= 'A' && character <= 'Z') ||
+         (character >= '0' && character <= '9') || (static_cast<unsigned char>(character) >= 0x80);
+}
+
+// Whether a word of `text` other than its first starts with `prefix`.
+inline bool laterWordStarts(std::string_view text, std::string_view prefix) {
+  for (size_t index = 1; index < text.size(); ++index) {
+    if (!isWordCharacter(text[index - 1]) && isWordCharacter(text[index]) &&
+        startsWithFolded(text.substr(index), prefix)) {
+      return true;
+    }
+  }
+  return false;
+}
+
+// How well `query` matches a row, best first; kNone when it does not. See
+// apps/shell/launcher.md#matching-and-order.
+enum class Tier : uint8_t { kWhole = 1, kPrefix, kWord, kKeyword, kScattered, kNone };
+
+inline Tier match(std::string_view name, const std::vector<std::string> &keywords,
+                  std::string_view query) {
+  if (query.empty()) {
+    return Tier::kNone;
+  }
+  if (name.size() == query.size() && startsWithFolded(name, query)) {
+    return Tier::kWhole;
+  }
+  if (startsWithFolded(name, query)) {
+    return Tier::kPrefix;
+  }
+  if (laterWordStarts(name, query)) {
+    return Tier::kWord;
+  }
+  for (const auto &keyword : keywords) {
+    if (startsWithFolded(keyword, query) || laterWordStarts(keyword, query)) {
+      return Tier::kKeyword;
+    }
+  }
+  size_t found = 0;
+  for (char character : name) {
+    if (found < query.size() && fold(character) == fold(query[found])) {
+      ++found;
+    }
+  }
+  return found == query.size() ? Tier::kScattered : Tier::kNone;
+}
+
+// Splits a command into words as the Run row does: by spaces, with double quotes keeping spaces in
+// a word and a backslash taking the next character as it is, and nothing else expanded. An unclosed
+// quote runs to the end.
+inline std::vector<std::string> splitCommand(std::string_view text) {
+  std::vector<std::string> words;
+  std::string word;
+  bool inWord = false, quoted = false;
+  for (size_t index = 0; index < text.size(); ++index) {
+    auto character = text[index];
+    if (character == '\\' && index + 1 < text.size()) {
+      word += text[++index];
+      inWord = true;
+    } else if (character == '"') {
+      quoted = !quoted;
+      inWord = true;
+    } else if ((character == ' ' || character == '\t') && !quoted) {
+      if (inWord) {
+        words.push_back(std::move(word));
+        word.clear();
+        inWord = false;
+      }
+    } else {
+      word += character;
+      inWord = true;
+    }
+  }
+  if (inWord) {
+    words.push_back(std::move(word));
+  }
+  return words;
+}
+
+// One row the launcher shows.
+struct Row {
+  enum class Kind : uint8_t { kMenu, kAction, kCommand };
+  Kind kind = Kind::kAction;
+  std::string name;
+
+  // The menus it is in, such as "Power", which a search result shows beside its name.
+  std::string path;
+
+  std::string identity;
+  bool destructive = false;
+
+  // The item it is, for a menu or an action; a command row has none.
+  const Item *item = nullptr;
+
+  // A command row's words.
+  std::vector<std::string> command;
+
+  bool operator==(const Row &other) const {
+    return kind == other.kind && name == other.name && path == other.path &&
+           identity == other.identity && destructive == other.destructive && item == other.item &&
+           command == other.command;
+  }
+};
+
+// The keys the launcher answers. Anything else is the search field's.
+enum class Key : uint8_t { kUp, kDown, kHome, kEnd, kEnter, kRight, kBackspace, kEscape };
+
+// What an answer asks of the Shell: to show the rows again, to put new text in the field, to close
+// the launcher, and to run an action or a command.
+struct Outcome {
+  bool changed = false;
+  bool close = false;
+  std::optional<std::string> query;
+  const Item *action = nullptr;
+  std::vector<std::string> command;
+};
+
+class Launcher {
+public:
+  explicit Launcher(Item root = {}) : root_(std::move(root)) { refresh(); }
+
+  // Replaces the tree, as when an application is installed, keeping the open menus that still
+  // exist and the selected row if it is still shown.
+  void setRoot(Item root) {
+    std::vector<std::string> open;
+    for (const auto *menu : path_) {
+      open.push_back(menu->identity);
+    }
+    auto selected = selectedIdentity();
+    root_ = std::move(root);
+    path_.clear();
+    const Item *at = &root_;
+    for (const auto &identity : open) {
+      auto found = std::ranges::find_if(at->children, [&](const Item &child) {
+        return child.kind == Item::Kind::kMenu && child.identity == identity;
+      });
+      if (found == at->children.end()) {
+        break;
+      }
+      at = &*found;
+      path_.push_back(at);
+    }
+    refresh();
+    select(selected);
+  }
+
+  // Says whether a name is an installed program, which promotes the Run row for it.
+  void setInstalled(std::function<bool(std::string_view)> installed) {
+    installed_ = std::move(installed);
+  }
+
+  History &history() { return history_; }
+  const History &history() const { return history_; }
+
+  const std::vector<Row> &rows() const { return rows_; }
+  size_t selected() const { return selected_; }
+  const std::string &query() const { return query_; }
+
+  // The destructive row awaiting its second Enter, if any.
+  const std::string &confirming() const { return confirming_; }
+
+  // The names of the menus open, outermost first: empty at the top.
+  std::vector<std::string> path() const {
+    std::vector<std::string> names;
+    for (const auto *menu : path_) {
+      names.push_back(menu->name);
+    }
+    return names;
+  }
+
+  // The search field's text changed.
+  bool type(std::string query, int64_t now) {
+    if (query == query_) {
+      return false;
+    }
+    query_ = std::move(query);
+    now_ = now;
+    confirming_.clear();
+    refresh();
+    selected_ = 0;
+    return true;
+  }
+
+  // Back to the top, empty, as the launcher opens.
+  void reset(int64_t now) {
+    path_.clear();
+    query_.clear();
+    confirming_.clear();
+    now_ = now;
+    refresh();
+    selected_ = 0;
+  }
+
+  Outcome key(Key key, int64_t now) {
+    now_ = now;
+    switch (key) {
+    case Key::kUp:
+    case Key::kDown:
+      return move(key == Key::kUp ? -1 : 1);
+    case Key::kHome:
+    case Key::kEnd:
+      if (rows_.empty()) {
+        return {};
+      }
+      return selectIndex(key == Key::kHome ? 0 : rows_.size() - 1);
+    case Key::kEnter:
+      return choose(selected_, now);
+    case Key::kRight:
+      // Only with nothing typed, when the field has no caret to move.
+      if (query_.empty() && selected_ < rows_.size() && rows_[selected_].kind == Row::Kind::kMenu) {
+        return open(*rows_[selected_].item);
+      }
+      return {};
+    case Key::kBackspace:
+      return query_.empty() ? up() : Outcome{};
+    case Key::kEscape:
+      if (!query_.empty()) {
+        type({}, now);
+        return {.changed = true, .query = std::string()};
+      }
+      if (!path_.empty()) {
+        return up();
+      }
+      return {.close = true};
+    }
+    return {};
+  }
+
+  // A row chosen, by Enter or a click.
+  Outcome choose(size_t index, int64_t now) {
+    now_ = now;
+    if (index >= rows_.size()) {
+      return {};
+    }
+    const auto &row = rows_[index];
+    switch (row.kind) {
+    case Row::Kind::kMenu:
+      history_.record(row.identity, now);
+      return open(*row.item);
+    case Row::Kind::kAction:
+      // Typing found it, so a stray Enter after one letter must not stop the machine.
+      if (row.destructive && !query_.empty() && confirming_ != row.identity) {
+        confirming_ = row.identity;
+        selected_ = index;
+        return {.changed = true};
+      }
+      history_.record(row.identity, now);
+      return {.close = true, .action = row.item};
+    case Row::Kind::kCommand:
+      if (row.command.empty()) {
+        return {};
+      }
+      history_.record(row.identity, now);
+      return {.close = true, .command = row.command};
+    }
+    return {};
+  }
+
+  // Selects a row, as the pointer moving over it does.
+  Outcome selectIndex(size_t index) {
+    if (index >= rows_.size() || index == selected_) {
+      return {};
+    }
+    selected_ = index;
+    confirming_.clear();
+    return {.changed = true};
+  }
+
+private:
+  Outcome move(int by) {
+    if (rows_.empty()) {
+      return {};
+    }
+    auto count = static_cast<int64_t>(rows_.size());
+    auto next = (static_cast<int64_t>(selected_) + by + count) % count;
+    return selectIndex(static_cast<size_t>(next));
+  }
+
+  Outcome open(const Item &menu) {
+    path_.push_back(&menu);
+    query_.clear();
+    confirming_.clear();
+    refresh();
+    selected_ = 0;
+    return {.changed = true, .query = std::string()};
+  }
+
+  Outcome up() {
+    if (path_.empty()) {
+      return {};
+    }
+    auto left = path_.back()->identity;
+    path_.pop_back();
+    confirming_.clear();
+    refresh();
+    selected_ = 0;
+    select(left);
+    return {.changed = true};
+  }
+
+  std::string selectedIdentity() const {
+    return selected_ < rows_.size() ? rows_[selected_].identity : std::string();
+  }
+
+  void select(const std::string &identity) {
+    auto found =
+        std::ranges::find_if(rows_, [&](const Row &row) { return row.identity == identity; });
+    selected_ = found == rows_.end() ? 0 : static_cast<size_t>(found - rows_.begin());
+  }
+
+  static Row rowOf(const Item &item, std::string path) {
+    return {.kind = item.kind == Item::Kind::kMenu ? Row::Kind::kMenu : Row::Kind::kAction,
+            .name = item.name,
+            .path = std::move(path),
+            .identity = item.identity,
+            .destructive = item.destructive,
+            .item = &item};
+  }
+
+  void refresh() {
+    rows_.clear();
+    if (query_.empty()) {
+      const auto &menu = path_.empty() ? root_ : *path_.back();
+      for (const auto &child : menu.children) {
+        rows_.push_back(rowOf(child, {}));
+      }
+      return;
+    }
+
+    struct Found {
+      Row row;
+      Tier tier;
+      double weight;
+      bool application;
+    };
+    std::vector<Found> found;
+    auto query = std::string_view(query_);
+    while (!query.empty() && query.front() == ' ') {
+      query.remove_prefix(1);
+    }
+    while (!query.empty() && query.back() == ' ') {
+      query.remove_suffix(1);
+    }
+    if (query.empty()) {
+      return;
+    }
+
+    auto visit = [&](auto &&self, const Item &menu, const std::string &path) -> void {
+      for (const auto &child : menu.children) {
+        auto tier = match(child.name, child.keywords, query);
+        if (tier != Tier::kNone) {
+          found.push_back(
+              {rowOf(child, path), tier, history_.weight(child.identity, now_), child.application});
+        }
+        if (child.kind == Item::Kind::kMenu && child.searched) {
+          self(self, child, path.empty() ? child.name : path + " › " + child.name);
+        }
+      }
+    };
+    visit(visit, root_, {});
+
+    // Commands run before, found by their text.
+    bool remembered = false;
+    for (const auto &[identity, use] : history_.uses()) {
+      if (!identity.starts_with(kCommandPrefix)) {
+        continue;
+      }
+      auto text = identity.substr(kCommandPrefix.size());
+      auto tier = match(text, {}, query);
+      if (tier == Tier::kNone) {
+        continue;
+      }
+      remembered |= tier == Tier::kWhole;
+      found.push_back({{.kind = Row::Kind::kCommand,
+                        .name = text,
+                        .path = "Run",
+                        .identity = identity,
+                        .command = splitCommand(text)},
+                       tier,
+                       History::weightOf(use, now_),
+                       false});
+    }
+
+    std::ranges::stable_sort(found, [](const Found &left, const Found &right) {
+      if (left.tier != right.tier) {
+        return left.tier < right.tier;
+      }
+      if (left.weight != right.weight) {
+        return left.weight > right.weight;
+      }
+      if (left.application != right.application) {
+        return left.application;
+      }
+      auto compared = std::lexicographical_compare_three_way(
+          left.row.name.begin(), left.row.name.end(), right.row.name.begin(), right.row.name.end(),
+          [](char a, char b) { return fold(a) <=> fold(b); });
+      return compared < 0;
+    });
+
+    // The Run row: last, or first when the text starts with an installed program's name and nothing
+    // matches as well as a whole name does. A remembered command with the same text stands for it.
+    std::optional<Row> run;
+    auto words = splitCommand(query);
+    if (!remembered && !words.empty()) {
+      run = Row{.kind = Row::Kind::kCommand,
+                .name = "Run \"" + std::string(query) + "\"",
+                .path = {},
+                .identity = std::string(kCommandPrefix) + std::string(query),
+                .command = std::move(words)};
+    }
+    auto promoted =
+        run && installed_ && installed_(run->command.front()) &&
+        std::ranges::none_of(found, [](const Found &each) { return each.tier == Tier::kWhole; });
+    if (promoted) {
+      rows_.push_back(std::move(*run));
+    }
+    for (auto &each : found) {
+      rows_.push_back(std::move(each.row));
+    }
+    if (run && !promoted) {
+      rows_.push_back(std::move(*run));
+    }
+  }
+
+  Item root_;
+  std::vector<const Item *> path_;
+  std::string query_;
+  std::vector<Row> rows_;
+  size_t selected_ = 0;
+  std::string confirming_;
+  int64_t now_ = 0;
+  History history_;
+  std::function<bool(std::string_view)> installed_;
+};
+
+} // namespace desktop::shell::launcher

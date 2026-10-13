@@ -633,7 +633,8 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
   model.workspaces = {{1, "Main"}};
   model.shownWorkspace = 1;
   unsigned opened = 0;
-  model.menu = model.brightnessMenu = model.volumeMenu = model.workspaceMenu = [&] { ++opened; };
+  model.launcher = model.brightnessMenu = model.volumeMenu =
+      model.workspaceMenu = [&] { ++opened; };
   ui::Tree tree;
   ui::Input input;
   tree.update(model.view());
@@ -664,7 +665,7 @@ base::Task libraryTests(Harness &test, bool &watchFinished) {
     }
     co_return true;
   };
-  for (const ui::Id trigger : {"power", "brightness", "volume", "workspace"}) {
+  for (const ui::Id trigger : {"launcher", "brightness", "volume", "workspace"}) {
     auto before = opened;
     co_await click(trigger, true, trigger);
     test.check(opened == before, "a dismissed shell popup does not reopen on release");

@@ -21,7 +21,8 @@ match until the arrow keys move the selection.
 | Key | Effect |
 |---|---|
 | Up, Down | Move the selection; focus stays in the field |
-| Enter, Right | Choose the selected row; on a menu, open it |
+| Enter | Choose the selected row; on a menu, open it |
+| Right with an empty field | Open the selected menu |
 | Backspace with an empty field | Go up a level |
 | Escape | Clear the field; if it is empty, go up a level; at the top, close |
 | Super+Space | Close |
@@ -40,8 +41,10 @@ Matching ignores case. A row's score is its best tier, best first:
 5. The text's characters appear in order in the name ("sttg" finds Settings).
 
 Within a tier, rows are ordered by usage history, then applications before other rows, then
-alphabetically. History is kept per row identity (below) as a count and last-used time with decay,
-and records choices made in the launcher only, commands run with **Run** included. Browsing a menu without typing uses the menu's own
+alphabetically. History is kept per row identity (below) as a count and last-used time, which
+counts half as much for each 30 days since, and records choices made in the launcher only, commands
+run with **Run** included. It is kept in `/User/Settings/Launcher.json`, at most 256 rows, and
+nothing is written there until the file has been read. Browsing a menu without typing uses the menu's own
 order, so history never reorders a menu.
 
 ### Destructive actions
@@ -79,9 +82,13 @@ A row's identity, used for history, is its provider and a key the provider choos
 application, the program's identity as [workspaces.md](../../services/workspaces.md) defines it
 plus the entry's arguments.
 
-The model (tree navigation, matching, ordering, confirmation and key handling) is pure policy, like
-the compositor's [shortcuts.h](../../services/compositor/shortcuts.h), and is tested on the build
-machine.
+The model, [launcher.h](launcher.h) (tree navigation, matching, ordering, confirmation and key
+handling), is pure policy, like the compositor's
+[shortcuts.h](../../services/compositor/shortcuts.h), and is tested on the build machine
+(`shell launcher`). [launcher_view.h](launcher_view.h) draws the rows: a picture, the name, where a
+search result lives, and an arrow on a menu. Rows never take keyboard focus from the search field;
+a click chooses one, the wheel scrolls the list, and at most ten are shown, scrolled to keep the
+selected one in view.
 
 ## Application entries
 
@@ -168,8 +175,8 @@ between processes.
 
 An entry's `icon` names an icon in the system's Apps [icon set](../../icons/README.md)
 (`/Desktop/Icons/Apps.icons`) for a program under `/Desktop`, and in the bundle's own
-`Icons.icons` for a bundle, which the SDK builds with the same compiler. The first version draws a
-generic application glyph for every row. The same icon can later replace the generic caption icon
+`Icons.icons` for a bundle, which the SDK builds with the same compiler. Until those exist, every
+application's row draws the generic application glyph from the Controls set. The same icon can later replace the generic caption icon
 on window frames.
 
 ## The launcher's window
@@ -241,6 +248,6 @@ takes the field's place at the left, after the workspace button. The status line
    ([Panel events](../../services/windows.md#panel-events)); [HUD
    surfaces](../../services/windows.md#hud-surfaces) with their focus and fullscreen rules.
 4. Done: translucent window buffers, and the HUD colors.
-5. The launcher in the Shell; the bar's power menu and launch field go.
+5. Done: the launcher in the Shell; the bar's power menu and launch field went.
 6. Volume and brightness notifications.
 7. Application icons: the Apps set, bundle icons through the SDK, and frame caption icons.

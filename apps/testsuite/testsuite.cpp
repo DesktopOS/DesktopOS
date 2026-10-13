@@ -12354,9 +12354,9 @@ static desktop::base::Task watchConfiguration(desktop::rpc::Window::Client &clie
   answered = true;
 }
 
-// Paints the bar and power menu, then the Wi-Fi picker after a scan and its connection dialog when
-// the simulator is available. Control editing is checked on the host; this covers service watches,
-// popup/dialog transport, and closing with those watches outstanding.
+// Paints the bar and the launcher, then the Wi-Fi picker after a scan and its connection dialog
+// when the simulator is available. Control editing is checked on the host; this covers service
+// watches, popup/dialog transport, and closing with those watches outstanding.
 static desktop::base::Async<bool> shellSmoke(desktop::base::Executor &executor,
                                              desktop::rpc::Loader::Client &loader,
                                              const char *mode) {

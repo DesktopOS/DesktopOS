@@ -1,5 +1,8 @@
+#include "launcher.h"
+#include "launcher_view.h"
 #include "model.h"
 #include <algorithm>
+#include <applications/catalog.h>
 #include <base/log.h>
 #include <base/process.h>
 #include <base/registry.h>
@@ -7,7 +10,9 @@
 #include <base/timer.h>
 #include <cstdio>
 #include <ctime>
+#include <dirent.h>
 #include <drawing/skia.h>
+#include <fcntl.h>
 #include <keyboard.capnp.h>
 #include <loader.rpc.h>
 #include <optional>
@@ -15,8 +20,11 @@
 #include <power.capnp.h>
 #include <power.rpc.h>
 #include <service_registry.rpc.h>
+#include <settings/json.h>
 #include <string>
+#include <sys/stat.h>
 #include <ui/host.h>
+#include <unistd.h>
 #include <utility>
 #include <vector>
 #include <window.rpc.h>
@@ -26,9 +34,9 @@
 
 namespace desktop::shell {
 
-// What a surface the bar opens holds: the power menu, the brightness and volume sliders, workspace
-// controls, or Wi-Fi controls.
-enum class Surface { Menu, Brightness, Volume, Workspaces, Rename, Wireless, Saved, Join };
+// What a surface the bar opens holds: the brightness and volume sliders, workspace controls, or
+// Wi-Fi controls. The launcher is apart from these; see apps/shell/launcher.md.
+enum class Surface { Brightness, Volume, Workspaces, Rename, Wireless, Saved, Join };
 
 class Application {
   struct Work {
@@ -52,20 +60,12 @@ public:
       auto *current = fonts_.current();
       return current ? current->measure(value) : 0.0f;
     };
-    model_.launch = [this](std::string name) {
-      status_.clear();
-      invalidate();
-      executor_.spawn(launch(std::move(name)));
-    };
-    model_.menu = [this] { openSurface(Surface::Menu); };
+    model_.launcher = [this] { toggleLauncher(); };
     model_.brightnessMenu = [this] { openSurface(Surface::Brightness); };
     model_.brightened = [this] { brightened(); };
     model_.volumeMenu = [this] { openSurface(Surface::Volume); };
     model_.volumeChanged = [this] { volumeChanged(); };
     model_.dismiss = [this] { closeSurface(); };
-    model_.sleep = [this] { executor_.spawn(suspendMachine()); };
-    model_.shutdown = [this] { executor_.spawn(stopMachine(false)); };
-    model_.restart = [this] { executor_.spawn(stopMachine(true)); };
     model_.workspaceMenu = [this] { openSurface(Surface::Workspaces); };
     model_.showWorkspace = [this](uint32_t identifier) {
       closeSurface();
@@ -148,6 +148,9 @@ public:
     model_.wireless.lifetime.cancel();
     model_.wireless.password.set("");
     closeSurface();
+    closeLauncher();
+    // Following the catalog keeps directory watches waiting.
+    catalogWatcher_.reset();
     bar_.stop();
     timer_.close();
     // These service watches wait for a change.
@@ -184,8 +187,11 @@ public:
     if (!bar_.start()) {
       co_return;
     }
-    // The launcher's field takes the keys at once.
-    bar_.tree().key(ui::Key::Tab);
+    // The catalog is read now and followed from here on, so the launcher opens at once.
+    catalogWatcher_ =
+        std::make_unique<applications::Watcher>(executor_, catalog_, [this] { rebuildLauncher(); });
+    findInstalled();
+    rebuildLauncher();
     executor_.spawn(clock());
     executor_.spawn(power());
     executor_.spawn(followVolume());
@@ -201,6 +207,14 @@ private:
     options.padding = kBarPadding;
     options.footer = kRule;
     options.tooltips = true;
+    // The compositor's events for the panel: Super+Space, and the brightness and volume keys.
+    options.intercept = [this](const window::Event &event) {
+      if (event.kind == window::Input::kLauncher) {
+        toggleLauncher();
+        return true;
+      }
+      return false;
+    };
     options.handled = [this](const window::Event &, bool changed) {
       if (changed) {
         status_.clear();
@@ -222,8 +236,8 @@ private:
       edge.setColor(drawing::opaque(colors.shadow));
       canvas.drawRect(SkRect::MakeXYWH(0, rule * scale, configuration.width * scale, kRule * scale),
                       edge);
-      // After the Launch button, which the workspace name before the field moves along.
-      if (const auto *launch = bar_.tree().find("launch");
+      // After the launcher's icon, which the workspace name before it moves along.
+      if (const auto *launch = bar_.tree().find("launcher");
           launch && !status_.empty() && configuration.width > 500) {
         auto x = static_cast<int>(launch->bounds.x + launch->bounds.width) + 8;
         faces.text().draw(canvas, status_, x * scale, 19 * scale, drawing::opaque(colors.text));
@@ -236,11 +250,13 @@ private:
       presented_ = true;
       base::logInfo("Desktop shell is ready.");
 
-      // A smoke run then opens the power menu and stops once it has drawn, so it covers everything
-      // the bar does: the panel, the overlay under the icon that opens it, and both painted.
-      // Stopping at the bar would leave the overlay path untested. See apps/shell/README.md.
+      // A smoke run then opens the launcher with text typed in it and stops once it has drawn, so
+      // it covers the panel, the HUD surface the launcher is, and both painted. See
+      // apps/shell/README.md.
       if (smoke_) {
-        openSurface(Surface::Menu);
+        openLauncher();
+        query_.set("s");
+        invalidate();
         return;
       }
       startWirelessSmoke();
@@ -265,7 +281,9 @@ private:
     stop();
   }
   void invalidate() { bar_.invalidate(); }
-  base::Task launch(std::string name) {
+  // Starts a program through the Loader: `name` resolves as a bare name or an absolute path, and
+  // `arguments` begins with the program's own name.
+  base::Task launch(std::string name, std::vector<std::string> arguments) {
     Work held(*this);
     auto opened = co_await base::openService(executor_, "loader");
     if (!opened.ok()) {
@@ -279,8 +297,10 @@ private:
     transport.start();
     auto request = loader.launchRequest();
     request.setName(name.c_str());
-    auto arguments = request.initArguments(1);
-    arguments.set(0, name.c_str());
+    auto list = request.initArguments(static_cast<unsigned>(arguments.size()));
+    for (unsigned index = 0; index < arguments.size(); ++index) {
+      list.set(index, arguments[index].c_str());
+    }
     unsigned count = 0;
     while (environment_ && environment_[count]) {
       ++count;
@@ -289,8 +309,8 @@ private:
     for (unsigned i = 0; i < count; ++i) {
       environment.set(i, environment_[i]);
     }
-    // A command-line program gets a Terminal window of its own, since the bar has no terminal to
-    // give it.
+    // A command-line program gets a Terminal window of its own, since the launcher has no terminal
+    // to give it.
     request.setTerminal(true);
     auto launched = co_await request.send();
     transport.stop();
@@ -1010,6 +1030,381 @@ private:
     invalidate();
   }
 
+  // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
+  // the compositor places. See apps/shell/launcher.md.
+
+  static int64_t seconds() { return static_cast<int64_t>(std::time(nullptr)); }
+
+  void toggleLauncher() {
+    if (launcherOpen_) {
+      closeLauncher();
+    } else {
+      openLauncher();
+    }
+  }
+
+  void openLauncher() {
+    closeSurface();
+    loadHistory();
+    launcher_.reset(seconds());
+    query_.set("");
+    first_ = 0;
+    launcherOpen_ = true;
+    invalidate();
+  }
+
+  void closeLauncher() {
+    if (!launcherOpen_) {
+      return;
+    }
+    launcherOpen_ = false;
+    query_.set("");
+    invalidate();
+  }
+
+  // The names of every program in the system's Apps directory, which is sealed, so it is read once:
+  // a name the Run row starts with puts it first.
+  void findInstalled() {
+    if (DIR *directory = ::opendir("/Desktop/Apps")) {
+      while (auto *entry = ::readdir(directory)) {
+        std::string name = entry->d_name;
+        if (name != "." && name != "..") {
+          installed_.push_back(folded(std::move(name)));
+        }
+      }
+      ::closedir(directory);
+    }
+    launcher_.setInstalled([this](std::string_view name) {
+      auto wanted = folded(std::string(name));
+      if (std::ranges::find(installed_, wanted) != installed_.end()) {
+        return true;
+      }
+      // A bundle on the user volume, which bare names reach first.
+      return std::ranges::any_of(catalog_.bundles(), [&](const std::string &bundle) {
+        return folded(bundle.substr(bundle.rfind('/') + 1)) == wanted;
+      });
+    });
+  }
+
+  static std::string folded(std::string name) {
+    for (auto &character : name) {
+      character = launcher::fold(character);
+    }
+    return name;
+  }
+
+  // The tree the launcher shows: Apps, from the catalog, and Power.
+  void rebuildLauncher() {
+    launcher::Item root;
+    root.kind = launcher::Item::Kind::kMenu;
+
+    launcher::Item apps;
+    apps.kind = launcher::Item::Kind::kMenu;
+    apps.name = "Apps";
+    apps.identity = "apps";
+    apps.keywords = {"applications", "programs"};
+    for (const auto &entry : catalog_.entries()) {
+      launcher::Item app;
+      app.name = entry.name;
+      // As workspaces.md identifies a program: its name under /Desktop, its path in a bundle.
+      app.identity = "apps/" + (entry.bundle.empty() ? entry.program : entry.path);
+      for (const auto &argument : entry.arguments) {
+        app.identity += ' ' + argument;
+      }
+      app.keywords = entry.keywords;
+      app.application = true;
+      app.run = [this, entry] {
+        std::vector<std::string> arguments{entry.program};
+        arguments.insert(arguments.end(), entry.arguments.begin(), entry.arguments.end());
+        status_.clear();
+        executor_.spawn(launch(entry.path, std::move(arguments)));
+      };
+      apps.children.push_back(std::move(app));
+    }
+    root.children.push_back(std::move(apps));
+
+    launcher::Item power;
+    power.kind = launcher::Item::Kind::kMenu;
+    power.name = "Power";
+    power.identity = "power";
+    auto action = [](std::string name, std::string identity, std::vector<std::string> keywords,
+                     bool destructive, std::function<void()> run) {
+      launcher::Item item;
+      item.name = std::move(name);
+      item.identity = std::move(identity);
+      item.keywords = std::move(keywords);
+      item.destructive = destructive;
+      item.run = std::move(run);
+      return item;
+    };
+    power.children.push_back(action("Sleep", "power/sleep", {"suspend"}, false,
+                                    [this] { executor_.spawn(suspendMachine()); }));
+    power.children.push_back(action("Shut Down", "power/shutdown",
+                                    {"power off", "turn off", "halt"}, true,
+                                    [this] { executor_.spawn(stopMachine(false)); }));
+    power.children.push_back(action("Restart", "power/restart", {"reboot"}, true,
+                                    [this] { executor_.spawn(stopMachine(true)); }));
+    root.children.push_back(std::move(power));
+
+    launcher_.setRoot(std::move(root));
+    if (launcherOpen_) {
+      invalidate();
+    }
+  }
+
+  // History is kept with the person's other settings, on the user volume, which may attach after
+  // the shell starts; until it has been read, nothing is written over it.
+  static constexpr const char *kHistoryFile = "/User/Settings/Launcher.json";
+
+  void loadHistory() {
+    if (historyRead_) {
+      return;
+    }
+    struct stat user{};
+    if (::stat("/User", &user) != 0 || !S_ISDIR(user.st_mode)) {
+      return;
+    }
+    historyRead_ = true;
+    std::string text;
+    const int descriptor = ::open(kHistoryFile, O_RDONLY);
+    if (descriptor < 0) {
+      return;
+    }
+    char buffer[4096];
+    for (;;) {
+      auto count = ::read(descriptor, buffer, sizeof(buffer));
+      if (count <= 0) {
+        break;
+      }
+      text.append(buffer, static_cast<size_t>(count));
+    }
+    ::close(descriptor);
+
+    settings::Value value;
+    settings::Diagnostic error;
+    const settings::Value *uses = nullptr;
+    if (!settings::parseJson(text, value, error) || !(uses = value.find("uses")) ||
+        !uses->isObject()) {
+      base::logWarning("%s is not the launcher's history; it is started again.", kHistoryFile);
+      return;
+    }
+    std::map<std::string, launcher::History::Use> restored;
+    for (const auto &[identity, use] : uses->asObject()) {
+      const auto *count = use.find("count");
+      const auto *last = use.find("last");
+      if (count && count->isInteger() && count->asInteger() > 0 && last && last->isInteger()) {
+        restored[identity] = {static_cast<uint32_t>(count->asInteger()), last->asInteger()};
+      }
+    }
+    launcher_.history().restore(std::move(restored));
+  }
+
+  void saveHistory() {
+    if (!historyRead_) {
+      return;
+    }
+    settings::Value::Object uses;
+    for (const auto &[identity, use] : launcher_.history().uses()) {
+      uses.emplace_back(identity, settings::Value(settings::Value::Object{
+                                      {"count", settings::Value(static_cast<int64_t>(use.count))},
+                                      {"last", settings::Value(use.last)}}));
+    }
+    std::string text;
+    settings::Diagnostic error;
+    if (!settings::formatJson(
+            settings::Value(settings::Value::Object{{"uses", settings::Value(std::move(uses))}}),
+            text, error)) {
+      return;
+    }
+    ::mkdir("/User/Settings", 0700);
+    auto temporary = std::string(kHistoryFile) + ".new";
+    const int descriptor = ::open(temporary.c_str(), O_WRONLY | O_CREAT | O_TRUNC, 0600);
+    if (descriptor < 0) {
+      return;
+    }
+    auto written = ::write(descriptor, text.data(), text.size());
+    ::close(descriptor);
+    if (written != static_cast<ssize_t>(text.size()) ||
+        ::rename(temporary.c_str(), kHistoryFile) != 0) {
+      base::logWarning("Could not keep the launcher's history in %s.", kHistoryFile);
+      ::unlink(temporary.c_str());
+    }
+  }
+
+  // Carries out what the model asked for after a key or a click.
+  void apply(const launcher::Outcome &outcome, bool chose) {
+    auto run = outcome.action ? outcome.action->run : std::function<void()>();
+    auto command = outcome.command;
+    if (outcome.query) {
+      query_.set(*outcome.query);
+      first_ = 0;
+    }
+    if (chose) {
+      saveHistory();
+    }
+    if (outcome.close) {
+      closeLauncher();
+    }
+    if (run) {
+      run();
+    }
+    if (!command.empty()) {
+      status_.clear();
+      auto name = command.front();
+      executor_.spawn(launch(std::move(name), std::move(command)));
+    }
+    invalidate();
+  }
+
+  // The launcher's keys, before its search field sees them: what moves the selection, chooses,
+  // goes into and out of menus, and closes it. Right and Backspace are the field's unless nothing
+  // is typed.
+  bool launcherKey(const window::Event &event) {
+    if (event.kind != window::Input::kKey ||
+        event.keyAction == static_cast<uint8_t>(::KeyAction::RELEASE)) {
+      return false;
+    }
+    launcher::Key key;
+    switch (static_cast<::Key>(event.key)) {
+    case ::Key::UP:
+      key = launcher::Key::kUp;
+      break;
+    case ::Key::DOWN:
+      key = launcher::Key::kDown;
+      break;
+    case ::Key::ENTER:
+    case ::Key::KP_ENTER:
+      key = launcher::Key::kEnter;
+      break;
+    case ::Key::RIGHT:
+      key = launcher::Key::kRight;
+      break;
+    case ::Key::BACKSPACE:
+      key = launcher::Key::kBackspace;
+      break;
+    case ::Key::ESCAPE:
+      key = launcher::Key::kEscape;
+      break;
+    default:
+      return false;
+    }
+    auto now = seconds();
+    launcher_.type(query_.get(), now);
+    auto outcome = launcher_.key(key, now);
+    auto taken = key == launcher::Key::kUp || key == launcher::Key::kDown ||
+                 key == launcher::Key::kEnter || key == launcher::Key::kEscape || outcome.changed ||
+                 outcome.close;
+    apply(outcome, key == launcher::Key::kEnter);
+    return taken;
+  }
+
+  // The rows shown, at most kLauncherRows, scrolled so the selected one is among them.
+  static constexpr size_t kLauncherRows = 10;
+  static constexpr float kLauncherWidth = 520;
+  static constexpr float kLauncherGap = 6;
+
+  ui::Popup launcherPopup() {
+    auto now = seconds();
+    if (launcher_.type(query_.get(), now)) {
+      first_ = 0;
+    }
+    const auto &rows = launcher_.rows();
+    auto selected = launcher_.selected();
+    if (selected < first_) {
+      first_ = selected;
+    } else if (selected >= first_ + kLauncherRows) {
+      first_ = selected + 1 - kLauncherRows;
+    }
+    first_ = std::min(first_, rows.size() > kLauncherRows ? rows.size() - kLauncherRows : 0);
+
+    auto path = launcher_.path();
+    std::string hint = "Search";
+    if (!path.empty()) {
+      hint = path.front();
+      for (size_t index = 1; index < path.size(); ++index) {
+        hint += " › " + path[index];
+      }
+    }
+    auto field = ui::field("search", hint, query_.bind(), {.compact = true, .maxLength = 256});
+    std::vector<ui::Element> children;
+
+    auto wheel = [this](float distance) {
+      auto count = launcher_.rows().size();
+      if (count <= kLauncherRows) {
+        return false;
+      }
+      auto by = static_cast<int64_t>(std::lround(distance / launcher::RowControl::kHeight));
+      by = by ? by : (distance > 0 ? 1 : -1);
+      auto next = std::clamp<int64_t>(static_cast<int64_t>(first_) + by, 0,
+                                      static_cast<int64_t>(count - kLauncherRows));
+      if (static_cast<size_t>(next) == first_) {
+        return false;
+      }
+      first_ = static_cast<size_t>(next);
+      // The selection stays shown, so scrolling past it moves it.
+      auto selected = launcher_.selected();
+      if (selected < first_ || selected >= first_ + kLauncherRows) {
+        launcher_.selectIndex(selected < first_ ? first_ : first_ + kLauncherRows - 1);
+      }
+      invalidate();
+      return true;
+    };
+
+    auto shown = std::min(rows.size(), first_ + kLauncherRows);
+    for (size_t index = first_; index < shown; ++index) {
+      const auto &row = rows[index];
+      launcher::Look look;
+      look.name = row.name;
+      look.detail = row.path;
+      look.menu = row.kind == launcher::Row::Kind::kMenu;
+      look.selected = index == selected;
+      look.confirming = look.selected && launcher_.confirming() == row.identity;
+      if (row.item && row.item->application) {
+        look.picture = launcher::Picture::kApplication;
+      } else if (row.identity == "apps") {
+        look.picture = launcher::Picture::kLauncher;
+      } else if (row.identity.starts_with("power")) {
+        look.picture = launcher::Picture::kPower;
+      }
+      children.push_back(
+          launcher::row("row-" + std::to_string(index), std::move(look),
+                        {model_.lifetime.token(),
+                         [this, index] { apply(launcher_.choose(index, seconds()), true); }},
+                        wheel));
+    }
+    if (rows.empty()) {
+      auto empty = ui::label("empty", "Nothing here", ui::LabelStyle::Secondary);
+      empty.height = launcher::RowControl::kHeight;
+      children.push_back(std::move(empty));
+    }
+
+    // The field, then the rows touching one another, as a list's are.
+    auto count = static_cast<float>(std::max<size_t>(1, shown - first_));
+    auto height = 2 * Model::kPadding + 22 + kLauncherGap + count * launcher::RowControl::kHeight;
+    auto content = ui::column(
+        "launcher", {std::move(field), ui::column("rows", std::move(children), {.gap = 0})},
+        {.gap = kLauncherGap});
+    auto popup =
+        ui::hud("launcher", std::move(content), kLauncherWidth, height, ui::HudPlace::Launcher,
+                {model_.lifetime.token(), [this] { closeLauncher(); }});
+    popup.title = "Launcher";
+    popup.padding = Model::kPadding;
+    popup.focus = true;
+    popup.colors = hudColors_;
+    popup.intercept = [this](const window::Event &event) { return launcherKey(event); };
+    popup.failed = {model_.lifetime.token(), [this] {
+                      launcherOpen_ = false;
+                      status_ = "Could not open the launcher";
+                    }};
+    if (smoke_) {
+      popup.presented = [this] {
+        base::logInfo("The launcher is drawn.");
+        stop();
+      };
+    }
+    return popup;
+  }
+
   // Shows a surface, in place of any other: the bar's view declares it as a popup for as long as it
   // is shown.
   void openSurface(Surface kind) {
@@ -1037,6 +1432,14 @@ private:
   // undo snapshots.
   ui::Element view() {
     auto bar = model_.view();
+    // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
+    if (launcherOpen_) {
+      for (auto &child : bar.children) {
+        if (child.key == "launcher") {
+          child.popups.push_back(launcherPopup());
+        }
+      }
+    }
     if (!shown_) {
       return bar;
     }
@@ -1059,14 +1462,11 @@ private:
 
   // A surface's popup, and the element it is declared on.
   std::pair<ui::Id, ui::Popup> surface(Surface kind) {
-    float width = Model::kMenuWidth;
-    float height = Model::kMenuHeight;
-    const char *title = "Power menu";
+    float width = 0;
+    float height = 0;
+    const char *title = "";
     ui::Element content;
     switch (kind) {
-    case Surface::Menu:
-      content = model_.menuView();
-      break;
     case Surface::Brightness:
     case Surface::Volume:
       width = Model::kLevelWidth;
@@ -1105,7 +1505,7 @@ private:
       content = model_.wireless.joinView();
       break;
     }
-    if (kind == Surface::Menu || kind == Surface::Workspaces) {
+    if (kind == Surface::Workspaces) {
       width = std::max(width, ui::menuWidth(content, model_.measure));
     }
 
@@ -1128,9 +1528,7 @@ private:
     popup.title = title;
     popup.padding = Model::kPadding;
     popup.belowWindow = true;
-    popup.align = kind == Surface::Menu         ? ui::PopupAlign::End
-                  : kind == Surface::Workspaces ? ui::PopupAlign::Start
-                                                : ui::PopupAlign::Center;
+    popup.align = kind == Surface::Workspaces ? ui::PopupAlign::Start : ui::PopupAlign::Center;
     popup.escape = kind == Surface::Join;
 
     // Sliders and the dialog's first field take the keys at once, so arrows adjust a level and
@@ -1162,7 +1560,6 @@ private:
       popup.presented = [this, kind] { surfaceDrawn(kind); };
     }
     const char *anchor = dialog                                                ? "bar"
-                         : kind == Surface::Menu                               ? "power"
                          : kind == Surface::Workspaces                         ? "workspace"
                          : kind == Surface::Volume                             ? "volume"
                          : kind == Surface::Wireless || kind == Surface::Saved ? "wireless"
@@ -1172,8 +1569,6 @@ private:
 
   static const char *surfaceId(Surface kind) {
     switch (kind) {
-    case Surface::Menu:
-      return "power-menu";
     case Surface::Brightness:
       return "brightness-level";
     case Surface::Volume:
@@ -1194,10 +1589,7 @@ private:
 
   // A smoke run checks only that the surfaces it opens are drawn.
   void surfaceDrawn(Surface kind) {
-    if (smoke_) {
-      base::logInfo("The power menu is drawn.");
-      stop();
-    } else if (kind == Surface::Wireless && !model_.wireless.scanning) {
+    if (kind == Surface::Wireless && !model_.wireless.scanning) {
       if (!model_.wireless.scanned) {
         fail("The Wi-Fi picker could not scan");
       } else {
@@ -1215,6 +1607,7 @@ private:
   // open keeps the old one.
   void restyle() {
     fonts_.restyle(appearance_.current());
+    hudColors_ = std::make_shared<const ui::Colors>(ui::hudColors(appearance_.current().colors));
     invalidate();
   }
 
@@ -1262,6 +1655,19 @@ private:
   // dialogs are the panel's. See services/windows.md.
   std::optional<Surface> shown_;
   uint64_t surfaceRevision_ = 0;
+
+  // The launcher: whether it is open, what is typed in it, the first row shown, its model, and the
+  // installed programs it lists. Its colors are the HUD's.
+  bool launcherOpen_ = false;
+  ui::State<std::string> query_{""};
+  size_t first_ = 0;
+  launcher::Launcher launcher_;
+  bool historyRead_ = false;
+  std::vector<std::string> installed_;
+  applications::Catalog catalog_;
+  std::unique_ptr<applications::Watcher> catalogWatcher_;
+  std::shared_ptr<const ui::Colors> hudColors_ =
+      std::make_shared<const ui::Colors>(ui::hudColors(appearance_.current().colors));
 };
 } // namespace desktop::shell
 int main(int argc, char **argv, char **envp) {

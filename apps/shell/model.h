@@ -10,22 +10,17 @@
 
 namespace desktop::shell {
 
-// What the bar and the surfaces it opens are made of: the power menu, the brightness and volume
-// sliders, the workspace menu with its rename dialog, and Wi-Fi.
+// What the bar and the surfaces it opens are made of: the brightness and volume sliders, the
+// workspace menu with its rename dialog, and Wi-Fi. The launcher is apart, in launcher.h.
 //
 // The views share the state they are drawn from: the battery the bar draws is the reading the shell
 // last asked for, and the sliders show the values their services own.
 class Model {
 public:
-  ui::State<std::string> name{""};
   ui::Lifetime lifetime;
   WirelessModel wireless;
 
-  std::function<void(std::string)> launch;
-  std::function<void()> menu;
-  std::function<void()> sleep;
-  std::function<void()> shutdown;
-  std::function<void()> restart;
+  std::function<void()> launcher;
   std::function<void()> dismiss;
   std::function<void()> brightnessMenu;
   std::function<void()> brightened;
@@ -73,15 +68,6 @@ public:
   // battery.
   bool mains = false;
   bool acPresent = false;
-
-  void submit() {
-    if (name.get().empty() || !launch) {
-      return;
-    }
-    auto submitted = name.get();
-    name.set("");
-    launch(std::move(submitted));
-  }
 
   // The battery charge as a fraction, or negative when the firmware reports no reading. A percent
   // of 255 is not empty; see services/power/power.capnp.
@@ -203,15 +189,6 @@ public:
   }
 
   ui::Element view() {
-    // The button is as wide as its label; see ui::Tree::measure. It is the default, so Enter in
-    // the field launches, and it is disabled while the field is empty, so an empty Enter does
-    // nothing.
-    auto launcher = ui::defaultButton("launch", "Launch", {lifetime.token(), [this] { submit(); }},
-                                      !name.get().empty());
-
-    auto field = ui::field("app", "App name", name.bind(), {.compact = true, .maxLength = 64});
-    field.width = 184;
-
     auto time = ui::label("clock", clockNow());
     time.tooltip = clockNow(true);
     time.width = 48;
@@ -226,8 +203,14 @@ public:
                                                                  }
                                                                }}));
     }
-    children.push_back(std::move(field));
-    children.push_back(std::move(launcher));
+    // The launcher's icon, which Super+Space also answers; see apps/shell/launcher.md.
+    auto opener = ui::icon("launcher", ui::Icon::Launcher, "Launcher", {lifetime.token(), [this] {
+                                                                          if (launcher) {
+                                                                            launcher();
+                                                                          }
+                                                                        }});
+    opener.tooltip = "Launcher (Super+Space)";
+    children.push_back(std::move(opener));
 
     // Everything after this is at the right edge, since a row divides leftover width among
     // zero-width children and this is the only one.
@@ -239,12 +222,6 @@ public:
       level.tooltip = batteryTooltip();
       children.push_back(std::move(level));
     }
-
-    children.push_back(ui::icon("power", ui::Icon::Power, "Power", {lifetime.token(), [this] {
-                                                                      if (menu) {
-                                                                        menu();
-                                                                      }
-                                                                    }}));
 
     // Absent on a display whose backlight the system cannot set.
     if (backlight) {
@@ -275,27 +252,6 @@ public:
     children.push_back(std::move(time));
 
     return ui::row("bar", std::move(children));
-  }
-
-  // The power icon's menu: Sleep, Shut Down and Restart.
-  ui::Element menuView() {
-    std::vector<ui::Element> items;
-    items.push_back(ui::menuItem("sleep", "Sleep", {lifetime.token(), [this] {
-                                                      if (sleep) {
-                                                        sleep();
-                                                      }
-                                                    }}));
-    items.push_back(ui::menuItem("shutdown", "Shut Down", {lifetime.token(), [this] {
-                                                             if (shutdown) {
-                                                               shutdown();
-                                                             }
-                                                           }}));
-    items.push_back(ui::menuItem("restart", "Restart", {lifetime.token(), [this] {
-                                                          if (restart) {
-                                                            restart();
-                                                          }
-                                                        }}));
-    return ui::menu("menu", std::move(items), {lifetime.token(), dismiss});
   }
 
   // The surface the brightness icon opens: the percentage over a slider from 0 to 100, which the
@@ -394,8 +350,6 @@ public:
   // use kPadding on every side: 22-unit buttons and the slider surfaces' 18-unit label, 4
   // apart. A dialog's title is in the caption the compositor draws around it.
   static constexpr float kPadding = 8;
-  static constexpr float kMenuWidth = 160;
-  static constexpr float kMenuHeight = 2 * ui::MenuMetrics::kInset + 3 * ui::MenuMetrics::kRow;
 
   // The slider surfaces: wide enough for "100%" between the gaps either side, and a 131-unit
   // slider, whose thumb travels 120 units, below the 18-unit percentage.

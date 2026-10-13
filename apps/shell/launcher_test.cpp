@@ -1,0 +1,211 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   Launcher model tests
+ **********************************************************/
+#include "launcher.h"
+
+#include <cstdio>
+
+namespace desktop::shell::launcher {
+namespace {
+
+int failures = 0;
+
+void check(bool held, const char *what) {
+  if (!held) {
+    std::fprintf(stderr, "FAILED: %s\n", what);
+    ++failures;
+  }
+}
+
+Item action(std::string name, std::string identity, std::vector<std::string> keywords = {},
+            bool application = false, bool destructive = false) {
+  Item item;
+  item.name = std::move(name);
+  item.identity = std::move(identity);
+  item.keywords = std::move(keywords);
+  item.application = application;
+  item.destructive = destructive;
+  return item;
+}
+
+Item menu(std::string name, std::string identity, std::vector<Item> children) {
+  Item item;
+  item.kind = Item::Kind::kMenu;
+  item.name = std::move(name);
+  item.identity = std::move(identity);
+  item.children = std::move(children);
+  return item;
+}
+
+Item tree() {
+  Item root;
+  root.kind = Item::Kind::kMenu;
+  root.children.push_back(menu("Apps", "apps",
+                               {action("Settings", "apps/Settings", {"preferences"}, true),
+                                action("Sound Tone", "apps/sound-tone", {}, true),
+                                action("Terminal", "apps/Terminal", {"shell"}, true),
+                                action("top", "apps/top", {"processes"}, true)}));
+  root.children.push_back(menu("Power", "power",
+                               {action("Sleep", "power/sleep", {"suspend"}),
+                                action("Shut Down", "power/shutdown", {"power off"}, false, true),
+                                action("Restart", "power/restart", {"reboot"}, false, true)}));
+  return root;
+}
+
+std::vector<std::string> names(const Launcher &launcher) {
+  std::vector<std::string> found;
+  for (const auto &row : launcher.rows()) {
+    found.push_back(row.name);
+  }
+  return found;
+}
+
+int run() {
+  check(match("Settings", {}, "settings") == Tier::kWhole, "a whole name matches first");
+  check(match("Settings", {}, "set") == Tier::kPrefix, "then a prefix");
+  check(match("Shut Down", {}, "do") == Tier::kWord, "then a later word's prefix");
+  check(match("Restart", {"reboot"}, "reb") == Tier::kKeyword, "then a keyword");
+  check(match("Shut Down", {"power off"}, "off") == Tier::kKeyword, "a keyword's later word too");
+  check(match("Settings", {}, "sttg") == Tier::kScattered, "then letters in order");
+  check(match("Settings", {}, "xyz") == Tier::kNone, "and nothing else");
+  check(match("Settings", {}, "") == Tier::kNone, "empty text matches nothing");
+
+  check(splitCommand("ls -l") == std::vector<std::string>{"ls", "-l"}, "words split at spaces");
+  check(splitCommand(R"(echo "a b"  c\ d)") == std::vector<std::string>{"echo", "a b", "c d"},
+        "quotes and backslashes keep spaces");
+  check(splitCommand(R"(say "")") == std::vector<std::string>{"say", ""}, "an empty word is kept");
+  check(splitCommand("  ").empty(), "spaces alone are no words");
+
+  Launcher launcher(tree());
+  launcher.setInstalled([](std::string_view name) { return name == "vi" || name == "top"; });
+
+  // Browsing.
+  check(names(launcher) == std::vector<std::string>{"Apps", "Power"}, "the top lists the menus");
+  auto outcome = launcher.key(Key::kDown, 0);
+  check(outcome.changed && launcher.selected() == 1, "Down selects the next row");
+  launcher.key(Key::kDown, 0);
+  check(launcher.selected() == 0, "and wraps");
+  launcher.key(Key::kDown, 0);
+  outcome = launcher.key(Key::kEnter, 0);
+  check(outcome.changed && launcher.path() == std::vector<std::string>{"Power"} &&
+            names(launcher) == std::vector<std::string>{"Sleep", "Shut Down", "Restart"},
+        "Enter opens a menu");
+  launcher.key(Key::kDown, 0);
+  outcome = launcher.key(Key::kEnter, 0);
+  check(outcome.close && outcome.action && outcome.action->identity == "power/shutdown",
+        "a destructive action browsed to runs at once");
+  outcome = launcher.key(Key::kBackspace, 0);
+  check(outcome.changed && launcher.path().empty() && launcher.selected() == 1,
+        "Backspace with nothing typed goes up, to the menu left");
+  outcome = launcher.key(Key::kRight, 0);
+  check(outcome.changed && launcher.path() == std::vector<std::string>{"Power"},
+        "Right opens a menu with nothing typed");
+  outcome = launcher.key(Key::kEscape, 0);
+  check(launcher.path().empty() && !outcome.close, "Escape goes up");
+  outcome = launcher.key(Key::kEscape, 0);
+  check(outcome.close, "and at the top, closes");
+
+  // Searching from inside a menu searches everything.
+  {
+    Launcher fresh(tree());
+    fresh.key(Key::kEnter, 0); // Apps
+    fresh.type("s", 0);
+    auto found = names(fresh);
+    check(found.size() >= 4 && found[0] == "Settings" && found[1] == "Sound Tone" &&
+              found[2] == "Shut Down" && found[3] == "Sleep",
+          "matches from every menu, applications first among equals, then alphabetically");
+    check(fresh.rows().back().kind == Row::Kind::kCommand &&
+              fresh.rows().back().name == "Run \"s\"",
+          "the Run row is last");
+    check(fresh.rows()[2].path == "Power", "a result says where it lives");
+    fresh.type("to", 0);
+    check(names(fresh).front() == "top" && names(fresh)[1] == "Sound Tone",
+          "a prefix comes before a later word's prefix");
+  }
+
+  // Confirming.
+  launcher.type("shut", 0);
+  outcome = launcher.key(Key::kEnter, 0);
+  check(outcome.changed && !outcome.close && launcher.confirming() == "power/shutdown",
+        "a destructive action found by search asks again");
+  outcome = launcher.key(Key::kEnter, 0);
+  check(outcome.close && outcome.action && outcome.action->identity == "power/shutdown",
+        "and runs on the second Enter");
+  launcher.type("rest", 0);
+  launcher.key(Key::kEnter, 0);
+  launcher.key(Key::kDown, 0);
+  launcher.key(Key::kUp, 0);
+  check(launcher.confirming().empty(), "moving the selection forgets a confirmation");
+
+  // History orders equal matches, before applications and names.
+  {
+    Launcher fresh(tree());
+    fresh.history().record("power/sleep", 1000);
+    fresh.history().record("power/sleep", 1000);
+    fresh.type("s", 1000);
+    auto found = names(fresh);
+    check(found[0] == "Sleep" && found[1] == "Settings", "a chosen row comes first among equals");
+    for (int use = 0; use < 5; ++use) {
+      fresh.history().record("power/restart", 1000);
+    }
+    fresh.type("", 1000);
+    fresh.type("s", 1000);
+    found = names(fresh);
+    auto restart = std::ranges::find(found, "Restart") - found.begin();
+    auto settings = std::ranges::find(found, "Settings") - found.begin();
+    check(settings < restart, "history does not lift a row above a better match");
+  }
+  {
+    Launcher equal(tree());
+    equal.type("t", 0);
+    // Terminal and top are both prefixes and both applications.
+    auto rows = names(equal);
+    check(rows[0] == "Terminal" && rows[1] == "top", "ties are alphabetical, ignoring case");
+    equal.history().record("apps/top", 10);
+    equal.type("", 10);
+    equal.type("t", 10);
+    check(names(equal)[0] == "top", "and history comes before the alphabet");
+  }
+  check(History::weightOf({2, 0}, History::kHalfLife) == 1.0, "a use halves over the half-life");
+
+  // The Run row.
+  launcher.reset(0);
+  launcher.type("vi notes.txt", 0);
+  check(launcher.rows().front().kind == Row::Kind::kCommand &&
+            launcher.rows().front().command == std::vector<std::string>{"vi", "notes.txt"},
+        "an installed program's name puts the Run row first");
+  outcome = launcher.key(Key::kEnter, 50);
+  check(outcome.close && outcome.command == std::vector<std::string>{"vi", "notes.txt"},
+        "Enter runs the command");
+  launcher.reset(60);
+  launcher.type("notes", 60);
+  check(std::ranges::any_of(launcher.rows(),
+                            [](const Row &row) {
+                              return row.kind == Row::Kind::kCommand && row.name == "vi notes.txt";
+                            }),
+        "a command run before is offered again");
+  launcher.type("top", 60);
+  check(launcher.rows().front().name == "top" && launcher.rows().back().name == "Run \"top\"",
+        "a whole match keeps the Run row last");
+
+  // A new tree keeps the open menu.
+  launcher.reset(0);
+  launcher.key(Key::kDown, 0);
+  launcher.key(Key::kEnter, 0); // Power
+  auto replaced = tree();
+  replaced.children[0].children.push_back(action("Doom", "apps/Doom", {}, true));
+  launcher.setRoot(std::move(replaced));
+  check(launcher.path() == std::vector<std::string>{"Power"}, "a new tree keeps the open menu");
+
+  if (failures) {
+    std::fprintf(stderr, "%d launcher checks failed.\n", failures);
+  }
+  return failures ? 1 : 0;
+}
+} // namespace
+} // namespace desktop::shell::launcher
+
+int main() { return desktop::shell::launcher::run(); }

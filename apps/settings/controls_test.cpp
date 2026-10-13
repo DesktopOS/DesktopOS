@@ -1797,57 +1797,41 @@ int tests(const char *output) {
   }
   {
     shell::Model model;
-    std::vector<std::string> launched;
-    model.launch = [&](std::string name) {
-      check(model.name.get().empty(), "submission clears the field before launching");
-      launched.push_back(std::move(name));
-    };
-    model.name.set("Terminal");
-    model.submit();
-    model.name.set("Settings");
+    bool opened = false;
+    model.launcher = [&] { opened = true; };
     ui::Tree tree;
     tree.update(model.view());
 
-    // The whole bar, which is the whole screen: the launcher on the left and the icons and the
-    // clock against the right edge, with the spacer between them taking what is left. The bar is
-    // the 29-unit panel less its rule, with 3 around its 22-unit controls. Text is measured at 8
-    // units a character, so "Launch" is 48 wide and its button the 72-unit minimum.
+    // The whole bar, which is the whole screen: the launcher's icon on the left and the status
+    // icons and the clock against the right edge, with the spacer between them taking what is left.
+    // The bar is the 29-unit panel less its rule, with 3 around its 22-unit controls.
     constexpr float kBarWidth = 1280;
     tree.measure([](std::string_view text) { return 8.0f * static_cast<float>(text.size()); });
     tree.layout(kBarWidth, 28, 3);
 
-    auto button = tree.find("launch");
-    check(button && button->bounds.width == 72 && button->bounds.height == 22,
-          "launch button fits beside the field");
+    // Pressing the launcher's icon opens the launcher, so the icon is an element that can be
+    // hit-tested rather than something painted beside the tree.
+    auto launcher = tree.find("launcher");
+    check(launcher && launcher->bounds.x < 10 && launcher->bounds.height == 22,
+          "the launcher's icon is first on the bar");
+    check(tree.hover(launcher->bounds.x + 2, launcher->bounds.y + 2) &&
+              ui::names(tree.hovered(), "launcher"),
+          "the pointer raises the launcher's icon");
+    check(click(tree, launcher->bounds.x + 2, launcher->bounds.y + 2) && opened,
+          "clicking the launcher's icon opens the launcher");
     tree.update(ui::row("wide", {ui::button("long", "Restore defaults", {})}));
     tree.layout(kBarWidth, 28, 3);
     check(tree.find("long")->bounds.width == 16 * 8 + 16,
           "a longer label makes a button its width plus 8 either side");
     tree.update(model.view());
     tree.layout(kBarWidth, 28, 3);
-    button = tree.find("launch");
-    check(click(tree, button->bounds.x + 2, 15), "launch button receives clicks");
-    model.submit();
-    check(launched == std::vector<std::string>{"Terminal", "Settings"},
-          "button and Enter share submission; empty submits do nothing");
-
-    // Enter in the field launches through the default button, and does nothing while it is empty.
-    tree.update(model.view());
-    tree.key(ui::Key::Tab);
-    check(ui::names(tree.focus(), "app") && !tree.key(ui::Key::Enter),
-          "an empty field launches nothing");
-    tree.text("Terminal");
-    tree.update(model.view());
-    check(tree.key(ui::Key::Enter) && launched.size() == 3 && launched.back() == "Terminal",
-          "Enter in the field launches what it holds");
 
     // The right-hand group is against the right edge, which is the spacer's doing and not an
     // alignment property: a row shares what is left among the children whose width is zero.
     auto clock = tree.find("clock");
     check(clock && (clock->bounds.x + clock->bounds.width >= kBarWidth - 5),
           "the clock sits against the right edge");
-    check(tree.find("power") && tree.find("power")->bounds.x < clock->bounds.x,
-          "the power icon is left of the clock");
+    check(tree.find("power") == nullptr, "the power menu is the launcher's now");
     check(tree.find("gap")->bounds.width > 0, "the spacer takes the width left over");
 
     // A machine with no battery draws none.
@@ -1898,22 +1882,10 @@ int tests(const char *output) {
     check(model.batteryTooltip().find("Rate: unknown") != std::string::npos &&
               model.batteryTooltip().find("Estimated time") == std::string::npos,
           "an unknown rate does not claim an estimated remaining time");
-    check(tree.find("battery")->bounds.x < tree.find("power")->bounds.x &&
-              tree.find("power")->bounds.x < tree.find("brightness")->bounds.x &&
+    check(tree.find("battery")->bounds.x < tree.find("brightness")->bounds.x &&
               tree.find("brightness")->bounds.x < tree.find("volume")->bounds.x &&
               tree.find("volume")->bounds.x < tree.find("clock")->bounds.x,
-          "the right-hand group runs from battery through power, brightness, volume, and clock");
-
-    // Pressing the power icon opens the menu, so the icon is an element that can be hit-tested
-    // rather than something painted beside the tree.
-    bool asked = false;
-    model.menu = [&] { asked = true; };
-    tree.update(model.view());
-    tree.layout(kBarWidth, 28, 3);
-    auto icon = tree.find("power")->bounds;
-    check(tree.hover(icon.x + 2, icon.y + 2) && ui::names(tree.hovered(), "power"),
-          "the pointer raises the power icon");
-    check(click(tree, icon.x + 2, icon.y + 2) && asked, "clicking the power icon opens the menu");
+          "the right-hand group runs from battery through brightness, volume, and clock");
 
     // And a reading the firmware would not give is drawn as no reading rather than as empty.
     model.reading.percent = 255;
@@ -1961,24 +1933,6 @@ int tests(const char *output) {
     tree.key(ui::Key::PageUp);
     check(model.volume.get() == 61 && changes == 2,
           "volume slider sends percentage changes with shared keyboard steps");
-  }
-  {
-    // The power menu.
-    shell::Model model;
-    int stopped = 0;
-    int restarted = 0;
-    model.shutdown = [&] { ++stopped; };
-    model.restart = [&] { ++restarted; };
-
-    ui::Tree menu;
-    menu.update(model.menuView());
-    menu.layout(shell::Model::kMenuWidth, shell::Model::kMenuHeight, 8);
-    check(menu.find("shutdown") && menu.find("restart"), "the menu offers both actions");
-    check(menu.find("cancel") == nullptr, "menu dismissal is separate from its action rows");
-    check(click(menu, menu.find("restart")->bounds.x + 2, menu.find("restart")->bounds.y + 2) &&
-              (restarted == 1),
-          "a menu item does what it says");
-    check(stopped == 0, "drawing the menu stops nothing");
   }
   {
     ui::Lifetime owner;

@@ -5,11 +5,13 @@
     "#0a246a": "accent"
   },
   "icons": {
+    "application": { "source": "controls/application.svg" },
     "battery": { "source": "controls/battery.svg", "anchors": ["level"] },
     "brightness": { "source": "controls/brightness.svg" },
     "charging": { "source": "controls/charging.svg" },
     "check": { "source": "controls/check.svg" },
     "plug": { "source": "controls/plug.svg" },
+    "launcher": { "source": "controls/launcher.svg" },
     "volume": { "source": "controls/volume.svg" },
     "power": { "source": "controls/power.svg" },
     "wireless": { "source": "controls/wireless.svg" },

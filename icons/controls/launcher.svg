@@ -1,0 +1,13 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 16 16">
+  <!-- Nine squares in a three-by-three grid, for the launcher: the classic picture of applications
+       to choose from. Each is 3.5 units with 1.25 between, centred on the 16-unit cell. -->
+  <rect x="1.5" y="1.5" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="6.25" y="1.5" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="11" y="1.5" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="1.5" y="6.25" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="6.25" y="6.25" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="11" y="6.25" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="1.5" y="11" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="6.25" y="11" width="3.5" height="3.5" fill="#000000"/>
+  <rect x="11" y="11" width="3.5" height="3.5" fill="#000000"/>
+</svg>

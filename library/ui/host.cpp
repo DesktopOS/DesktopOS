@@ -43,6 +43,16 @@ struct WindowHost::Session {
   bool opening = true, closing = false;
   bool overlay = false;
   Control::OverlayPopup request;
+
+  // The colors a popup with its own is drawn in, which its host refers to, so a later declaration's
+  // are copied in rather than replacing the object.
+  Colors colors;
+
+  // The size a HUD surface was last given, whether a resize is being sent, and the release waiting
+  // for it to finish before the session goes.
+  float width = 0, height = 0;
+  bool resizing = false;
+  std::coroutine_handle<> resized;
 };
 struct WindowHost::Declared {
   Id anchor;
@@ -217,9 +227,20 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
       return !session->closing && !session->overlay && session->popup.id == entry.popup.id;
     });
     if (shown != sessions_.end()) {
-      (*shown)->anchor = std::move(entry.anchor);
-      (*shown)->popup = std::move(entry.popup);
-      (*shown)->host->offer(std::move(content));
+      auto &session = **shown;
+      session.anchor = std::move(entry.anchor);
+      session.popup = std::move(entry.popup);
+      if (session.popup.colors && *session.popup.colors != session.colors) {
+        session.colors = *session.popup.colors;
+        session.host->invalidate();
+      }
+      session.host->offer(std::move(content));
+      if (session.popup.kind == PopupKind::Hud && !session.opening && !session.resizing &&
+          (session.popup.width != session.width || session.popup.height != session.height)) {
+        session.resizing = true;
+        ++work_;
+        executor_.spawn(resizePopup(session));
+      }
       continue;
     }
     if (!running_ ||
@@ -239,12 +260,14 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
       auto escape = session.popup.escape && event.kind == window::Input::kKey &&
                     event.key == static_cast<uint16_t>(::Key::ESCAPE) &&
                     event.keyAction != static_cast<uint8_t>(::KeyAction::RELEASE);
-      if (escape ||
-          (event.kind == window::Input::kUnfocused && session.popup.kind == PopupKind::Anchored)) {
+      auto transient = session.popup.kind == PopupKind::Anchored ||
+                       (session.popup.kind == PopupKind::Hud && session.popup.interactive);
+      if (escape || (event.kind == window::Input::kUnfocused && transient)) {
         dismissPopup(session);
         return true;
       }
-      return false;
+      // The owner's own handling, after the dismissals above, which it may not prevent.
+      return session.popup.intercept && session.popup.intercept(event);
     };
     options.ended = [this, &session](End) { dismissPopup(session); };
     options.decorate = [&session](SkCanvas &canvas, Faces &faces,
@@ -258,8 +281,12 @@ void WindowHost::reconcile(std::vector<Declared> declared) {
         session.popup.presented();
       }
     };
+    if (session.popup.colors) {
+      session.colors = *session.popup.colors;
+    }
     session.host = std::unique_ptr<WindowHost>(
-        new WindowHost(executor_, {}, fonts_, pictures_, colors_, std::move(options), this));
+        new WindowHost(executor_, {}, fonts_, pictures_,
+                       session.popup.colors ? session.colors : colors_, std::move(options), this));
     session.host->offer(std::move(content));
     ++work_;
     executor_.spawn(openPopup(session));
@@ -310,6 +337,17 @@ base::Task WindowHost::openPopup(Session &session) {
       if (opened && !session.closing) {
         opened = co_await shown.window().setSize(width, height);
       }
+    } else if (popup.kind == PopupKind::Hud) {
+      session.width = popup.width;
+      session.height = popup.height;
+      // A press on the element it is declared on that dismisses it is consumed, as for an anchored
+      // popup, so the element can close it as well as open it.
+      trigger_ = session.anchor;
+      opened = co_await window_.openHud(shown.window(), width, height,
+                                        popup.place == HudPlace::Notification
+                                            ? window::HudPlacement::kNotification
+                                            : window::HudPlacement::kLauncher,
+                                        popup.interactive);
     } else {
       Rect anchor;
       if (const auto *node = tree_.find(session.anchor)) {
@@ -351,9 +389,36 @@ base::Task WindowHost::openPopup(Session &session) {
   }
 }
 
+// Gives a HUD surface the size its latest declaration has, until the two agree. The compositor
+// places it again, and the new size arrives through its configuration.
+base::Task WindowHost::resizePopup(Session &session) {
+  Work held(*this);
+  while (!session.closing && running_ &&
+         (session.popup.width != session.width || session.popup.height != session.height)) {
+    session.width = session.popup.width;
+    session.height = session.popup.height;
+    if (!co_await session.host->window().setSize(
+            static_cast<uint32_t>(std::ceil(session.width)),
+            static_cast<uint32_t>(std::ceil(session.height)))) {
+      break;
+    }
+  }
+  session.resizing = false;
+  if (session.resized) {
+    executor_.ready(std::exchange(session.resized, {}));
+  }
+}
+
 base::Task WindowHost::releasePopup(Session &session) {
   Work held(*this);
   co_await session.host->drain();
+  struct Resized {
+    Session &session;
+    bool await_ready() const { return !session.resizing; }
+    void await_suspend(std::coroutine_handle<> next) { session.resized = next; }
+    void await_resume() const {}
+  };
+  co_await Resized{session};
   session.host->close();
   forget(session);
   quiet();

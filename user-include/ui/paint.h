@@ -23,10 +23,12 @@ struct Export Pictures {
   // (drawing::Icons::open logs why).
   static Pictures installed();
 
+  std::optional<drawing::Icon> application;
   std::optional<drawing::Icon> battery;
   std::optional<drawing::Icon> brightness;
   std::optional<drawing::Icon> charging;
   std::optional<drawing::Icon> check;
+  std::optional<drawing::Icon> launcher;
   std::optional<drawing::Icon> plug;
   std::optional<drawing::Icon> power;
   std::optional<drawing::Icon> volume;

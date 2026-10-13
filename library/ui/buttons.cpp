@@ -244,6 +244,8 @@ public:
         battery(p, b, value_, supply_, tint);
       } else if (glyph_ == Icon::Power && pictures.power) {
         p.picture(*pictures.power, b, tint);
+      } else if (glyph_ == Icon::Launcher && pictures.launcher) {
+        p.picture(*pictures.launcher, b, tint);
       } else if (glyph_ == Icon::Volume && pictures.volume) {
         p.picture(*pictures.volume, b, tint);
       } else if (glyph_ == Icon::Brightness && pictures.brightness) {

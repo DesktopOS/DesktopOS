@@ -1,10 +1,9 @@
 # Desktop shell
 
 Production boots `Shell` with the environment configured in the root Meson file.
-The top bar is one row: the shown workspace's name, an app-name field and a Launch
-button on the left, then a spacer, then the battery if there is one, the power
-icon, the brightness icon if the display has a backlight the system sets, the
-volume icon once Audio answers, the Wi-Fi icon when a radio is present, and a
+The top bar is one row: the shown workspace's name and the launcher's icon on the left, then a
+spacer, then the battery if there is one, the brightness icon if the display has a backlight the
+system sets, the volume icon once Audio answers, the Wi-Fi icon when a radio is present, and a
 local-time clock at the far right.
 Nothing is positioned manually, which gives the icons hit testing; a row divides
 leftover width among zero-width children, and the spacer is the only one.
@@ -13,23 +12,18 @@ Clicking a menu or slider's bar button again dismisses its popup. Clicking a dif
 popup button switches to that popup. This uses the shared
 [popup trigger input handling](../../library/ui/README.md#interaction).
 
-The [launcher proposal](launcher.md) replaces the launch field and the power menu.
+## Launcher
 
-Type an installed name such as `Settings` or `Terminal`, then press Enter or click
-Launch; Launch is the bar's default button, disabled while the field is empty.
-Submitting clears the field. Names are case-sensitive; a bare name resolves to an
-application bundle under `/User/Apps` before `/Desktop/Apps` (see
-[library/loader.md](../../library/loader.md#application-bundles)), and absolute
-executable paths also work. The field contains
-one program name, not a command line with arguments or shell expansion. Empty
-input does nothing, and launch failures appear beside the field.
+The launcher's icon, or Super+Space, opens the [launcher](launcher.md): the installed
+applications, the power actions and a Run row for any other program, searched as they are typed.
+Its model is [launcher.h](launcher.h), tested on the build machine, and its rows are drawn by
+[launcher_view.h](launcher_view.h).
 
-The shell launches every name through Loader with `terminal` set: a program that
+The shell launches through the Loader with `terminal` set: a program that
 declares no use of `windows`, such as `zsh` or `top`, runs in a new Terminal window
-(see [Terminal launches](#terminal-launches)), and anything else starts by itself.
-It uses the [native field editing and focus behavior](../../library/ui/README.md#text-editing)
-with an explicit 64-byte input limit. The clock wakes at minute boundaries, or every second while
-its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
+(see [Terminal launches](#terminal-launches)), and anything else starts by itself. Launch failures
+appear on the bar after the launcher's icon. The clock wakes at minute boundaries, or every second
+while its tooltip is targeted, and is an element of the bar. Closing applications leaves the bar
 available for another launch.
 
 The shell sends its inherited environment unchanged to Loader, including custom
@@ -44,13 +38,12 @@ working directories are currently library state initialized from the environment
 The [Power service](../../services/power.md) does the work; the shell only
 requests and displays, and makes no shutdown decisions itself.
 
-The power icon opens a menu offering Sleep, Shut Down and Restart. Sleep suspends the machine
-and returns once it wakes; a machine that cannot suspend leaves "This machine cannot sleep" in
-the status line, and the log says which device kept it awake; one that wakes with a device its
-driver could not bring back leaves "A device did not wake", and the log names it. The menu is an
-[anchored popup](../../services/windows.md#anchored-popups) anchored under the icon, and it
-closes when it loses focus, which pressing anywhere else causes. Both menus use the
-[shared menu controls](../../library/ui/README.md#interaction): hover selects a row;
+Sleep, Shut Down and Restart are the launcher's Power menu. Sleep suspends the machine and returns
+once it wakes; a machine that cannot suspend leaves "This machine cannot sleep" in the status line,
+and the log says which device kept it awake; one that wakes with a device its driver could not
+bring back leaves "A device did not wake", and the log names it.
+
+Menus use the [shared menu controls](../../library/ui/README.md#interaction): hover selects a row;
 Up/Down wrap through enabled rows, Home/End select the ends, Enter/Space activate, and Escape
 or Tab dismiss. The selected workspace has a radio mark in the gutter. Menus scroll if the
 output constrains their height.
@@ -85,8 +78,8 @@ a separator, New Workspace, Rename…, Delete Workspace, which is disabled while
 one, another separator, and Reset Arrangement. Choosing a workspace shows it, New Workspace makes one with a default name and shows
 it, Delete Workspace deletes the one shown, its windows joining the workspace before it, and Reset
 Arrangement forgets where applications' windows go back to in the one shown
-([windows.md](../../services/windows.md#where-windows-go-back-to)). Like the
-power menu, it is an anchored popup and closes when it loses focus.
+([windows.md](../../services/windows.md#where-windows-go-back-to)). It is an
+[anchored popup](../../services/windows.md#anchored-popups) and closes when it loses focus.
 
 Rename… opens a dialog of the panel with the shown workspace's name in a field that has focus,
 and Rename, the default button, so Enter renames; it is disabled while the field is empty.
@@ -102,7 +95,7 @@ driver's panel has one. Pressing it opens an anchored popup centred below it: th
 as a percentage over a vertical slider from 0 to 100. The slider has focus as it opens,
 so the arrow keys move it a step and Page Up and Down move it ten, the step the
 brightness keys take; the pointer drags it or moves it to a press beside the thumb, and
-the wheel moves it a step. Like the power menu, it closes when it loses focus.
+the wheel moves it a step. It closes when it loses focus.
 
 The compositor owns the brightness
 ([Brightness](../../services/windows.md#brightness)). Each move of the slider is sent
@@ -125,10 +118,10 @@ immediate read after sending reconciles the slider with the service.
 The [audio service](../../services/audio.md#master-volume) owns master volume,
 applies it to all streams, and saves `system.audio.volume` after the changes settle.
 
-`Shell --smoke` opens the panel, paints the bar, opens the power menu as though the
-icon had been pressed, paints it, and exits. The test suite runs it: the bar's
-layout and the icon's hit testing are checked on the build machine and the overlay
-protocol by the window tests, and this covers them together.
+`Shell --smoke` opens the panel, paints the bar, opens the launcher with "s" typed in it,
+paints it, and exits. The test suite runs it: the bar's layout and the icon's hit testing are
+checked on the build machine, the launcher's model by `shell launcher`, and the HUD surface
+protocol by the suite's `useHud`, and this covers them together.
 
 ## Wi-Fi
 

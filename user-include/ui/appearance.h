@@ -76,6 +76,12 @@ struct Colors {
   bool operator==(const Colors &) const = default;
 };
 
+// A palette for a HUD surface, from `colors.hud`: the face is the HUD's background at its opacity,
+// text and selections are the HUD's, and a field's well is the search field color with its bevel
+// drawn in the same color, so controls are flat on the dark surface. See
+// library/ui/style.md#hud-surfaces.
+Export Colors hudColors(const Colors &colors);
+
 struct Export Font {
   std::string family = "Noto Sans";
   uint32_t size = 12; // logical units

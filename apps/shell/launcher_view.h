@@ -1,0 +1,128 @@
+/**********************************************************
+ *   Desktop Operating System
+ *   Copyright (C) Andrew Harper
+ *
+ *   The launcher's rows
+ *   Desktop Shell
+ **********************************************************/
+#pragma once
+#include <cmath>
+#include <functional>
+#include <memory>
+#include <string>
+#include <ui/control.h>
+#include <ui/controls.h>
+#include <ui/paint.h>
+
+// How the launcher draws a row of its list: a picture, the name, where a search result lives, and
+// an arrow on a menu, over the selection color when it is selected. Rows never take keyboard focus,
+// which stays in the search field; a click chooses one and the wheel scrolls the list. See
+// apps/shell/launcher.md.
+namespace desktop::shell::launcher {
+
+// The picture at the start of a row.
+enum class Picture : uint8_t { kNone, kApplication, kLauncher, kPower };
+
+struct Look {
+  std::string name;
+  std::string detail;
+  Picture picture = Picture::kNone;
+  bool menu = false;
+  bool selected = false;
+  bool confirming = false;
+};
+
+class RowControl : public ui::Control {
+public:
+  static constexpr float kHeight = 30;
+
+  RowControl(Look look, std::function<bool(float)> wheel)
+      : look_(std::move(look)), wheel_(std::move(wheel)) {}
+
+  ui::Role role() const override { return ui::Role::Button; }
+  bool focusable() const override { return false; }
+  ui::Size measure(const ui::Tree &, const ui::Node &, ui::Constraints) const override {
+    return {0, kHeight};
+  }
+
+  std::optional<bool> wheel(ui::Tree &, ui::Node &, float distance) const override {
+    if (!wheel_) {
+      return {};
+    }
+    return wheel_(distance);
+  }
+
+  void paint(ui::Painter &p, const ui::Tree &, const ui::Node &node,
+             const ui::Shown &shown) const override {
+    const auto &colors = p.colors;
+    auto b = node.bounds;
+    if (look_.selected) {
+      p.box(b, colors.selection);
+    } else if (shown.pointed) {
+      p.box(b, colors.latched);
+    }
+    auto ink = look_.selected ? colors.selectionText : colors.text;
+    auto quiet = look_.selected ? colors.selectionText : colors.secondaryText;
+
+    const std::optional<drawing::Icon> *picture = nullptr;
+    switch (look_.picture) {
+    case Picture::kApplication:
+      picture = &p.pictures.application;
+      break;
+    case Picture::kLauncher:
+      picture = &p.pictures.launcher;
+      break;
+    case Picture::kPower:
+      picture = &p.pictures.power;
+      break;
+    case Picture::kNone:
+      break;
+    }
+    if (picture && *picture) {
+      p.picture(**picture, {b.x + kInset, b.y + (b.height - kPicture) / 2, kPicture, kPicture},
+                ink);
+    }
+
+    auto right = b.x + b.width - kInset;
+    if (look_.menu) {
+      auto arrow = std::string("›");
+      right -= p.width(arrow);
+      p.text(arrow, right, b.y, b.height, ink);
+      right -= kGap;
+    }
+    auto detail = look_.confirming ? std::string("Press Enter again") : look_.detail;
+    if (!detail.empty()) {
+      right -= p.width(detail);
+      p.text(detail, right, b.y, b.height, quiet);
+      right -= kGap;
+    }
+
+    SkAutoCanvasRestore restore(&p.canvas, true);
+    auto left = b.x + kInset + kPicture + kGap;
+    p.canvas.clipRect(SkRect::MakeLTRB(left, b.y, std::max(left, right), b.y + b.height));
+    auto name = look_.confirming ? look_.name + "?" : look_.name;
+    p.text(name, left, b.y, b.height, ink);
+  }
+
+private:
+  static constexpr float kInset = 10;
+  static constexpr float kPicture = 16;
+  static constexpr float kGap = 10;
+
+  Look look_;
+  std::function<bool(float)> wheel_;
+};
+
+// One row of the launcher's list. `chosen` runs when it is clicked; `wheel` scrolls the list.
+inline ui::Element row(std::string key, Look look, ui::Action chosen,
+                       std::function<bool(float)> wheel) {
+  ui::Element element;
+  element.key = std::move(key);
+  element.label = look.name;
+  element.action = std::move(chosen);
+  element.height = RowControl::kHeight;
+  element.control = std::make_shared<const RowControl>(std::move(look), std::move(wheel));
+  return element;
+}
+
+} // namespace desktop::shell::launcher

@@ -17,7 +17,8 @@ class SkCanvas;
 
 namespace desktop::window {
 struct Configuration;
-}
+struct Event;
+} // namespace desktop::window
 
 namespace desktop::ui {
 inline constexpr float kUnbounded = std::numeric_limits<float>::infinity();
@@ -173,6 +174,9 @@ enum class Icon : uint8_t {
   // A ring with a gap at the top and a stem through it.
   Power,
 
+  // Nine squares in a grid, for the launcher.
+  Launcher,
+
   // A sun: a disc with rays, for the screen's brightness.
   Brightness,
 
@@ -242,9 +246,17 @@ struct Element {
   Export Role role() const;
 };
 
-// How a declared popup is shown: hanging below its anchor element, as a menu or a slider is, or as
-// a dialog that the compositor centers and frames, owned by the anchor's window.
-enum class PopupKind : uint8_t { Anchored, Dialog };
+// How a declared popup is shown: hanging below its anchor element, as a menu or a slider is, as a
+// dialog that the compositor centers and frames, owned by the anchor's window, or as a HUD surface
+// the compositor places, which only the desktop panel's window can open
+// (services/windows.md#hud-surfaces).
+enum class PopupKind : uint8_t { Anchored, Dialog, Hud };
+
+// Where the compositor places a HUD surface: centered below the panel for the launcher, or at the
+// right under it for a notification. See window::HudPlacement.
+enum class HudPlace : uint8_t { Launcher, Notification };
+
+struct Colors;
 
 // Which edges an anchored popup lines up with its anchor's: the left, the center or the right.
 enum class PopupAlign : uint8_t { Start, Center, End };
@@ -270,6 +282,20 @@ struct Popup {
   float padding = 8;   // Tree::layout's outer padding.
   bool focus = false;  // Focuses its first control when it opens, so keys reach it at once.
   bool escape = false; // Escape dismisses it.
+
+  // A HUD surface's placement, and whether it takes keyboard focus, which losing dismisses it as it
+  // does an anchored popup. A passive one takes no input. Unlike the other kinds, a HUD surface
+  // takes a later declaration's size.
+  HudPlace place = HudPlace::Launcher;
+  bool interactive = true;
+
+  // The colors it is drawn in, rather than its owner's, as a HUD surface's are. A later
+  // declaration's colors replace them.
+  std::shared_ptr<const Colors> colors;
+
+  // Sees each event before its host does, and returns true to consume it, as WindowHost::Options'
+  // intercept does.
+  std::function<bool(const window::Event &)> intercept;
 
   Element content;
 
@@ -418,6 +444,10 @@ Export Element spacer(std::string key);
 
 // A popup hanging below its anchor, and a dialog the anchor's window owns, showing `content`.
 Export Popup popup(Id id, Element content, float width, float height, Action dismissed = {});
+
+// A HUD surface of the panel's window, placed by the compositor; see Popup::place.
+Export Popup hud(Id id, Element content, float width, float height, HudPlace place,
+                 Action dismissed = {});
 Export Popup dialog(Id id, std::string title, Element content, float width, float height,
                     Action dismissed = {});
 

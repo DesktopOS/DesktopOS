@@ -1,3 +1,4 @@
+#include <algorithm>
 #include <settings/store.h>
 #include <ui/appearance.h>
 #include <ui/controls.h>
@@ -41,6 +42,30 @@ std::string Font::file() const {
     }
   }
   return name + (bold ? "-Bold" : "-Regular");
+}
+
+Colors hudColors(const Colors &colors) {
+  const auto &hud = colors.hud;
+  Colors made = colors;
+  made.face = hud.background;
+  made.faceOpacity = static_cast<uint8_t>((std::min<uint32_t>(hud.opacity, 100) * 255 + 50) / 100);
+  made.window = hud.field;
+  made.text = hud.text;
+  made.secondaryText = hud.secondaryText;
+  made.grayText = hud.secondaryText;
+  made.highlight = hud.field;
+  made.shadow = hud.field;
+  made.raiseShadow = hud.field;
+  made.darkShadow = hud.field;
+  made.latched = hud.rule;
+  made.pointedRule = hud.selection;
+  made.selection = hud.selection;
+  made.selectionText = hud.selectionText;
+  made.selectionRow = hud.selection;
+  made.inactiveSelectionRow = hud.rule;
+  made.scrollThumb = hud.rule;
+  made.scrollThumbPointed = hud.secondaryText;
+  return made;
 }
 
 Appearance Appearance::from(const Store &store) {

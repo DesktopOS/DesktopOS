@@ -16,6 +16,12 @@ Popup popup(Id id, Element content, float width, float height, Action dismissed)
   made.dismissed = std::move(dismissed);
   return made;
 }
+Popup hud(Id id, Element content, float width, float height, HudPlace place, Action dismissed) {
+  auto made = popup(std::move(id), std::move(content), width, height, std::move(dismissed));
+  made.kind = PopupKind::Hud;
+  made.place = place;
+  return made;
+}
 Popup dialog(Id id, std::string title, Element content, float width, float height,
              Action dismissed) {
   auto made = popup(std::move(id), std::move(content), width, height, std::move(dismissed));
