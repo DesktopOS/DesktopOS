@@ -753,6 +753,39 @@ written under `/User` with a place for the suite named as the Loader names it, a
 `openFullscreen` that a request for fullscreen is granted with nothing remembered and gives way
 to a remembered place.
 
+## The desktop
+
+Where no window covers, the screen shows the desktop: `colors.desktop` in `system.appearance`,
+and over it the picture `wallpaper.image` names, placed as `wallpaper.placement` says. The
+[schema](../library/ui/appearance.json) describes the placements; center and tile draw a picture
+pixel per logical unit, so the picture follows display scaling as everything else does.
+
+The Compositor reads the file when the setting names another path, or again after a read that
+failed, and keeps its bytes. It decodes them with Skia's PNG, JPEG and BMP decoders
+([the port](../ports/skia/README.md)), turns the picture upright by its EXIF orientation, and
+composes it over the color into one opaque image the output's size
+([wallpaper.h](compositor/wallpaper.h)). That happens again only when the output's size or scale,
+the placement or the color changes. The Scene copies the image pixel for pixel wherever it would
+have filled with the color, so a pass costs about what the fill did, rather than the much slower
+scaled draw described at `Scene::show`. A JPEG is decoded reduced, in libjpeg-turbo's eighths, as
+far as its placement allows without enlarging it again; other formats decode whole. The picture
+slides with its workspace during a [workspace transition](#workspace-transitions).
+
+A path that cannot be read, a file larger than 64 MiB, one that will not decode, or one that would
+decode to more than 2^25 pixels logs an error and shows the color. The host tests check placement
+and drawing; the suite's `useWallpaper` checks reading and the PNG and JPEG decoders.
+
+Limitations:
+
+- Reading, decoding and scaling run on the Compositor's thread and block composition while they
+  last. How long has not been measured.
+- A file changed in place under the same path shows only once the setting next changes or the
+  Compositor restarts.
+- Pixels are taken to be in the display's color space; an embedded profile is ignored.
+- On the GPU, the recorder uploads each composed image once and keeps its last 1,024 uploads
+  ([vulkan.cpp](../library/drawing/vulkan.cpp)), so a replaced wallpaper's texture stays in GPU
+  memory until newer uploads push it out.
+
 ## Input and current limits
 
 Keyboard focus is click-to-focus: a press anywhere on a window, chrome included,

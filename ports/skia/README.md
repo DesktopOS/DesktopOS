@@ -14,7 +14,15 @@ submodule. SkSL's checked-in generated module data is used without regeneration.
 The build includes CPU raster surfaces, Graphite's Vulkan backend, SPIR-V generation,
 paths, image filters, gradients, SkSL runtime effects, path operations, BMP/WBMP
 decoding and the bundled skcms color management implementation. Ganesh, native font discovery, Skia's
-FreeType adapter, shaping, PDF/SVG, other codecs and Perfetto are not enabled. The one
+FreeType adapter, shaping, PDF/SVG, encoders, other codecs and Perfetto are not enabled.
+
+`libskia.so` also decodes PNG and ICO through [libpng](../libpng/README.md) and JPEG through
+[libjpeg-turbo](../libjpeg-turbo/README.md), without JPEG gain maps: upstream's
+`png_decode_libpng` and `jpeg_decode` targets, whose files [meson.build](meson.build) names,
+since `BUILD.gn` lists them inline rather than in a `.gni`. They are compiled only into the
+target library, so `SkCodec::MakeFromData` finds them there, and the host build used by tests
+decodes BMP alone. The [wallpaper](../../services/windows.md#the-desktop) is their first user,
+and the suite's `useWallpaper` checks them. The one
 GPU dependency is AMD's Vulkan Memory Allocator (VMA), the allocator behind Skia's own
 `VulkanMemoryAllocator`, pinned in `external/vulkanmemoryallocator` at the revision
 Skia's `DEPS` names; its license is in that directory. Effect deserialization is disabled. The [drawing library](../../library/drawing/README.md) integrates existing

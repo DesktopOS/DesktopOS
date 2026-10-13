@@ -16,6 +16,8 @@
 #include <utility>
 #include <vector>
 
+class SkRegion;
+
 namespace desktop::compositor {
 
 // The last frame a window committed. Kept so an uncovered window can be redrawn immediately, rather
@@ -81,6 +83,13 @@ public:
               const drawing::Icons *window = nullptr, const ui::Colors &colors = {});
   const Output &output() const { return output_; }
   const Frame &frame() const { return frame_; }
+
+  // Shows a picture where no window covers, in place of the desktop color: an opaque raster image
+  // the output's size, copied pixel for pixel, which composeWallpaper makes. Null, or an image of
+  // another size than the output, shows the color. Kept across attach(), so an output of a new size
+  // shows the color until it is given a picture of that size. Damages the whole output. On the GPU
+  // the image is uploaded once and must not change afterwards.
+  void setWallpaper(sk_sp<SkImage> wallpaper);
 
   // Adds a window on top, or moves an existing one. Both rectangles are in output pixels: `frame`
   // is the whole window including chrome, and `content` is where the client's buffer goes.
@@ -281,6 +290,9 @@ private:
                    std::optional<bool> stationary = std::nullopt, bool background = true);
   void drawScene(SkCanvas &canvas, const Rectangle &what);
   void fill(SkCanvas &canvas, const Rectangle &what, uint32_t color);
+  // The wallpaper where it fits the output, otherwise the desktop color.
+  void drawBackground(SkCanvas &canvas, const SkRegion &where);
+  bool wallpaperFits() const;
   void draw(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawWindow(SkCanvas &canvas, const Window &window, const Rectangle &what);
   void drawCursor(SkCanvas &canvas, const Rectangle &what);
@@ -323,8 +335,9 @@ private:
   Transition workspaceSlide_;
   float workspaceDirection_ = 1;
 
-  // Shown where no window covers.
+  // Shown where no window covers: the wallpaper when it fits the output, otherwise the color.
   uint32_t background_ = ui::Colors{}.desktop;
+  sk_sp<SkImage> wallpaper_;
 
   // The window face, shown beside an outdated buffer. See show().
   uint32_t face_ = ui::Colors{}.face;

@@ -9,6 +9,7 @@
 #include "include/core/SkData.h"
 #include "installed_icons_test.h"
 #include "scene.h"
+#include "wallpaper.h"
 
 #include <drawing/raster.h>
 #include <stdio.h>
@@ -836,7 +837,130 @@ void workspaceSlides() {
   }
 }
 
+// Each placement puts the picture where the setting says, over the desktop color, at the output's
+// size.
+void wallpaperPlacements() {
+  using desktop::compositor::composeWallpaper;
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Output;
+  using Placement = desktop::ui::Wallpaper::Placement;
+  constexpr uint32_t kColor = 0x00123456;
+  Picture red(2, 2, kRed);
+  auto picture = red.asBuffer(kUnitScale).image;
+
+  auto composed = [&](const sk_sp<SkImage> &from, Output output, Placement placement) {
+    Picture screen(output.width, output.height, kNothing);
+    auto image = composeWallpaper(from, output, placement, kColor);
+    check("a wallpaper is composed", image != nullptr);
+    if (image) {
+      check("at the output's size", image->width() == static_cast<int>(output.width) &&
+                                        image->height() == static_cast<int>(output.height));
+      check("and opaque", image->isOpaque());
+      check("and read back",
+            image->readPixels(SkImageInfo::MakeN32Premul(static_cast<int>(screen.width),
+                                                         static_cast<int>(screen.height)),
+                              screen.pixels.data(), screen.stride(), 0, 0));
+    }
+    return screen;
+  };
+
+  auto fill = composed(picture, {8, 4, kUnitScale}, Placement::kFill);
+  checkValue("fill covers the screen", count(fill, kRed), 32);
+  auto stretch = composed(picture, {8, 4, kUnitScale}, Placement::kStretch);
+  checkValue("stretch covers the screen", count(stretch, kRed), 32);
+  auto fit = composed(picture, {8, 4, kUnitScale}, Placement::kFit);
+  checkValue("fit shows the whole picture", count(fit, kRed), 16);
+  check("in the middle, with the color beside it", fit.at(1, 0) == kColor && fit.at(2, 0) == kRed &&
+                                                       fit.at(5, 3) == kRed &&
+                                                       fit.at(6, 3) == kColor);
+  auto center = composed(picture, {8, 4, kUnitScale}, Placement::kCenter);
+  checkValue("center shows the picture at its own size", count(center, kRed), 4);
+  check("in the middle", center.at(3, 1) == kRed && center.at(4, 2) == kRed);
+  auto doubled = composed(picture, {8, 4, 2 * kUnitScale}, Placement::kCenter);
+  checkValue("one picture pixel per logical unit", count(doubled, kRed), 16);
+  check("still in the middle", doubled.at(2, 0) == kRed && doubled.at(5, 3) == kRed);
+
+  Picture stripes(2, 1, kRed);
+  stripes.put(1, 0, kBlue);
+  auto tile = composed(stripes.asBuffer(kUnitScale).image, {8, 4, kUnitScale}, Placement::kTile);
+  checkValue("tiles repeat the picture", count(tile, kRed), 16);
+  check("from the top left", tile.at(0, 0) == kRed && tile.at(1, 0) == kBlue &&
+                                 tile.at(6, 3) == kRed && tile.at(7, 3) == kBlue);
+
+  // Buffers are opaque, so the transparent picture is made apart from them.
+  uint32_t clear[4] = {};
+  auto transparent =
+      composed(SkImages::RasterFromPixmapCopy(SkPixmap(SkImageInfo::MakeN32Premul(2, 2), clear, 8)),
+               {8, 4, kUnitScale}, Placement::kStretch);
+  checkValue("a transparent picture shows the color", count(transparent, kColor), 32);
+}
+
+// The scene shows a wallpaper wherever no window covers, and only on an output its size.
+void wallpaperBackground() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  Picture screen(64, 32, kNothing);
+  Picture green(64, 32, kGreen);
+  Picture red(16, 8, kRed);
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.setWallpaper(green.asBuffer(kUnitScale).image);
+  (void)scene.composite();
+  checkValue("the wallpaper covers an empty screen", count(screen, kGreen), 64u * 32);
+
+  scene.place(1, {8, 8, 16, 8}, {8, 8, 16, 8});
+  scene.show(1, red.asBuffer(kUnitScale));
+  (void)scene.composite();
+  checkValue("a window covers it", count(screen, kRed), 16u * 8);
+  checkValue("and it shows around the window", count(screen, kGreen), 64u * 32 - 16 * 8);
+
+  scene.place(1, {30, 8, 16, 8}, {30, 8, 16, 8});
+  (void)scene.composite();
+  check("and where the window was", screen.at(8, 8) == kGreen && screen.at(30, 8) == kRed);
+
+  Picture smaller(32, 16, kNothing);
+  scene.attach(smaller.asOutput(kUnitScale));
+  scene.forget(1);
+  (void)scene.composite();
+  checkValue("an output of another size shows the color", count(smaller, kBackground), 32u * 16);
+
+  scene.setWallpaper(nullptr);
+  scene.attach(screen.asOutput(kUnitScale));
+  (void)scene.composite();
+  checkValue("no wallpaper shows the color", count(screen, kBackground), 64u * 32);
+}
+
+// A workspace slide moves the wallpaper with both workspaces, as it moves their windows.
+void wallpaperSlides() {
+  using desktop::compositor::kUnitScale;
+  using desktop::compositor::Rectangle;
+  constexpr Rectangle area{0, 0, 40, 10};
+  Picture screen(40, 10, kNothing);
+  Picture halves(40, 10, kRed);
+  for (uint32_t y = 0; y < 10; ++y) {
+    for (uint32_t x = 20; x < 40; ++x) {
+      halves.put(x, y, kBlue);
+    }
+  }
+  TestScene scene;
+  scene.attach(screen.asOutput(kUnitScale));
+  scene.setEffects(true);
+  scene.setWallpaper(halves.asBuffer(kUnitScale).image);
+  (void)scene.composite();
+  scene.slideWorkspace(scene.snapshotWorkspace(area), area, true, 1'000'000);
+  scene.advance(1'030'000);
+  (void)scene.composite();
+  // Partway, the leaving wallpaper's red half has started out on the left, and the arriving one's
+  // red half has come in on the right where a fixed wallpaper would still be blue.
+  check("the slide has started and not finished",
+        screen.at(0, 5) == kRed && screen.at(20, 5) == kBlue);
+  check("the arriving wallpaper moves in with its workspace", screen.at(39, 5) == kRed);
+}
+
 int main() {
+  wallpaperPlacements();
+  wallpaperBackground();
+  wallpaperSlides();
   scaledDamage();
   smoothResampling();
   dropHint();

@@ -23158,6 +23158,7 @@ int useExecutorThreads();
 int useOpenSsl();
 int useSuspend(const std::string &dataRoot);
 int useIdleSleep();
+int useWallpaper();
 
 static int finishSuite();
 
@@ -23584,6 +23585,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("useUserFonts", useUserFonts)) {
+    return result;
+  }
+
+  if (auto result = runTest("useWallpaper", useWallpaper)) {
     return result;
   }
 

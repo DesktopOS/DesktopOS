@@ -1,7 +1,9 @@
 #include <algorithm>
 #include <settings/store.h>
+#include <string_view>
 #include <ui/appearance.h>
 #include <ui/controls.h>
+#include <utility>
 
 namespace desktop::ui {
 namespace {
@@ -109,6 +111,23 @@ Appearance Appearance::from(const Store &store) {
   font(store, "ui", result.ui);
   font(store, "caption", result.caption);
   font(store, "monospace", result.monospace);
+  if (const Value *image = store.get("wallpaper.image"); image && image->isString()) {
+    result.wallpaper.image = image->asString();
+  }
+  if (const Value *placement = store.get("wallpaper.placement");
+      placement && placement->isString()) {
+    using Placement = Wallpaper::Placement;
+    static constexpr std::pair<std::string_view, Placement> kPlacements[] = {
+        {"fill", Placement::kFill},       {"fit", Placement::kFit},
+        {"stretch", Placement::kStretch}, {"center", Placement::kCenter},
+        {"tile", Placement::kTile},
+    };
+    for (auto [name, value] : kPlacements) {
+      if (placement->asString() == name) {
+        result.wallpaper.placement = value;
+      }
+    }
+  }
   return result;
 }
 } // namespace desktop::ui

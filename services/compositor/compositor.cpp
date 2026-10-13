@@ -18,6 +18,7 @@
 #include "scene.h"
 #include "seat.h"
 #include "shortcuts.h"
+#include "wallpaper.h"
 #include "window-service.h"
 #include "workspace-file.h"
 #include "workspaces.h"
@@ -747,7 +748,8 @@ public:
   bool rescale(uint32_t scale);
 
   // Handles a saved change to system.appearance: frames and the desktop are redrawn in its colors,
-  // with the caption font it names. A caption family that will not open keeps the current one.
+  // with the caption font and wallpaper it names. A caption family that will not open keeps the
+  // current one.
   bool restyle(const desktop::ui::Appearance &appearance);
 
   // Computes every window's position, notifies those that changed, and marks what moved. A focused
@@ -879,6 +881,10 @@ public:
 private:
   // How many passes are kept for Compositor.passes.
   static constexpr size_t kPassesKept = 1024;
+
+  // Gives the scene the appearance's wallpaper composed for the current output, or none. Reading,
+  // decoding and scaling the picture block this thread; that has not been measured.
+  void rewallpaper();
 
   // Composites and presents the result. On the CPU it answers the commits the pass carried once
   // flushed; on the GPU, once shown() says the present reached the screen.
@@ -1026,6 +1032,22 @@ private:
   uint32_t generation_ = 0;
   uint32_t scale_;
   desktop::ui::Appearance appearance_;
+
+  // The wallpaper file's bytes and the path they were read from. Read when the appearance names
+  // another path, or again after a read that failed, so a file changed in place shows once the
+  // setting next changes. See rewallpaper().
+  std::string wallpaperPath_;
+  sk_sp<SkData> wallpaperFile_;
+
+  // What the scene's wallpaper was composed for, so that a resize or restyle changing none of it
+  // decodes nothing.
+  struct WallpaperFit {
+    uint32_t width, height, scale;
+    desktop::ui::Wallpaper::Placement placement;
+    uint32_t color;
+    bool operator==(const WallpaperFit &) const = default;
+  };
+  std::optional<WallpaperFit> wallpaperFit_;
 
   // The caption font, opened again only when the appearance names another. The mapping must outlive
   // every face made from it, since a Face reads the bytes without owning them, so the two are
@@ -2780,10 +2802,56 @@ bool Screen::resize(uint32_t width, uint32_t height, uint32_t stride) {
   stride_ = stride;
 
   scene_.attach({width, height, scale_}, title_.get(), windowIcons_.get(), appearance_.colors);
+  rewallpaper();
   seat_.attach(width, height, scale_);
   arrange();
 
   return true;
+}
+
+void Screen::rewallpaper() {
+  const auto &wallpaper = appearance_.wallpaper;
+  if (wallpaper.image.empty()) {
+    if (wallpaperFile_ || wallpaperFit_) {
+      wallpaperPath_.clear();
+      wallpaperFile_.reset();
+      wallpaperFit_.reset();
+      scene_.setWallpaper(nullptr);
+    }
+    return;
+  }
+
+  if (wallpaper.image != wallpaperPath_ || !wallpaperFile_) {
+    wallpaperPath_ = wallpaper.image;
+    wallpaperFit_.reset();
+    std::string why;
+    wallpaperFile_ = desktop::compositor::readWallpaper(wallpaperPath_, why);
+    if (!wallpaperFile_) {
+      desktop::base::logError("Could not read the wallpaper %s (%s); showing the desktop color.",
+                              wallpaperPath_.c_str(), why.c_str());
+      scene_.setWallpaper(nullptr);
+      return;
+    }
+  }
+
+  const auto &output = scene_.output();
+  WallpaperFit fit{output.width, output.height, output.scale, wallpaper.placement,
+                   appearance_.colors.desktop};
+  if (wallpaperFit_ == fit) {
+    return;
+  }
+
+  // A picture that will not decode is not tried again until the path, placement, color or output
+  // changes.
+  wallpaperFit_ = fit;
+  std::string why;
+  auto composed = desktop::compositor::composeWallpaper(wallpaperFile_, output, wallpaper.placement,
+                                                        appearance_.colors.desktop, why);
+  if (!composed) {
+    desktop::base::logError("Could not show the wallpaper %s: %s; showing the desktop color.",
+                            wallpaperPath_.c_str(), why.c_str());
+  }
+  scene_.setWallpaper(std::move(composed));
 }
 
 bool Screen::rescale(uint32_t scale) {

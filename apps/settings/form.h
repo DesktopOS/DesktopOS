@@ -459,11 +459,21 @@ private:
   bool complete() const {
     for (const auto &field : fields_) {
       if (field->type != "object" && field->type != "boolean" && !field->readOnly &&
-          field->content.get().empty()) {
+          field->content.get().empty() && !emptyAllowed(*field)) {
         return false;
       }
     }
     return true;
+  }
+
+  // Whether an empty field is a value: a plain string the schema lets be empty, such as a path
+  // left unset. Every other type has no empty spelling.
+  static bool emptyAllowed(const Field &field) {
+    if (field.type != "string" || !field.node || field.node->find("format")) {
+      return false;
+    }
+    const auto *minimum = field.node->find("minLength");
+    return !minimum || (minimum->isInteger() && minimum->asInteger() == 0);
   }
 
   bool collect(const Group &group, std::vector<SettingUpdate> &updates, Diagnostic &error) const {

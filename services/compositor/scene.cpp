@@ -528,6 +528,32 @@ void Scene::fill(SkCanvas &canvas, const Rectangle &what, uint32_t color) {
   canvas.drawRect(drawing::rectangle(what), paint);
 }
 
+bool Scene::wallpaperFits() const {
+  return wallpaper_ && wallpaper_->width() == static_cast<int>(output_.width) &&
+         wallpaper_->height() == static_cast<int>(output_.height);
+}
+
+void Scene::setWallpaper(sk_sp<SkImage> wallpaper) {
+  wallpaper_ = std::move(wallpaper);
+  damage(Rectangle{0, 0, output_.width, output_.height});
+}
+
+void Scene::drawBackground(SkCanvas &canvas, const SkRegion &where) {
+  if (!wallpaperFits()) {
+    SkPaint paint;
+    paint.setColor(drawing::opaque(background_));
+    canvas.drawRegion(where, paint);
+    return;
+  }
+  // A rectangle at a time rather than clipping to the region, since a region clip ignores the
+  // translation a workspace slide draws under. Opaque and unscaled, so each is a copy.
+  for (SkRegion::Iterator part(where); !part.done(); part.next()) {
+    auto rectangle = SkRect::Make(part.rect());
+    canvas.drawImageRect(wallpaper_, rectangle, rectangle, SkSamplingOptions(), nullptr,
+                         SkCanvas::kFast_SrcRectConstraint);
+  }
+}
+
 void Scene::draw(SkCanvas &canvas, const Window &window, const Rectangle &what) {
   // Chrome first, since it fills the part of the window the client's buffer does not. Nothing is
   // drawn twice: the content comes from the buffer below.
@@ -831,7 +857,9 @@ void Scene::paintWorkspace(SkCanvas &canvas, const Rectangle &area) {
 
   auto part = area.meet(workspaceArea_);
   canvas.clipRect(drawing::rectangle(part));
-  fill(canvas, part, background_);
+  drawBackground(canvas, SkRegion(SkIRect::MakeXYWH(
+                             static_cast<int32_t>(part.x), static_cast<int32_t>(part.y),
+                             static_cast<int32_t>(part.width), static_cast<int32_t>(part.height))));
   // Integer offsets keep text sharp and both planes meet at exactly the same screen pixel.
   auto traveled = std::lround(workspaceArea_.width * workspaceSlide_.value);
   auto leaving = -workspaceDirection_ * traveled;
@@ -896,9 +924,7 @@ void Scene::drawWindows(SkCanvas &canvas, const Rectangle &what, std::optional<b
       }
     }
 
-    SkPaint paint;
-    paint.setColor(drawing::opaque(background_));
-    canvas.drawRegion(uncovered, paint);
+    drawBackground(canvas, uncovered);
   }
 
   for (auto index = from; index < windows_.size(); ++index) {

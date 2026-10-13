@@ -42,6 +42,7 @@ program_sources += {
     'compositor/seat.cpp',
     'compositor/idle.cpp',
     'compositor/gestures.cpp',
+    'compositor/wallpaper.cpp',
   ) + compositor_frame_source,
   # One program per format, each in its own directory like every service, since the file systems a
   # program reads are declared in its manifest and probed. Reading, caching and paging are shared in
@@ -373,7 +374,7 @@ test('mount point naming', naming_test)
 # into an ordinary allocation and the pixels are read back.
 scene_test = executable(
   'scene-test',
-  files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp'),
+  files('compositor/scene_test.cpp', 'compositor/scene.cpp', 'compositor/frame.cpp', 'compositor/wallpaper.cpp'),
   link_with: [drawing_host_library, font_native_library, freetype_native_library, skia_native_library],
   sources: icon_headers,
   native: true,

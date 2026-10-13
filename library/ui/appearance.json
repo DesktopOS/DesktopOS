@@ -1,7 +1,7 @@
 {
   "$schema": "https://json-schema.org/draft/2020-12/schema",
   "title": "Appearance",
-  "description": "Colors and fonts for controls and window frames. See library/ui/style.md for where each is used.",
+  "description": "Colors, fonts and the wallpaper for controls, window frames and the desktop. See library/ui/style.md for where each is used.",
   "type": "object",
   "additionalProperties": false,
   "properties": {
@@ -129,6 +129,21 @@
             "selectionText": {"type": "string", "format": "color", "default": "#FFFFFF", "title": "Selected text"},
             "rule": {"type": "string", "format": "color", "default": "#38404B", "title": "Rules", "description": "Separators and the level meter's track."}
           }
+        }
+      }
+    },
+    "wallpaper": {
+      "type": "object",
+      "title": "Wallpaper",
+      "description": "A picture shown on the desktop where no window covers it, over the desktop color.",
+      "additionalProperties": false,
+      "properties": {
+        "image": {"type": "string", "default": "", "title": "Image", "description": "The path of a PNG, JPEG or BMP file, such as /User/Home/Pictures/Beach.jpg. Empty shows the desktop color alone, as does a file that cannot be read."},
+        "placement": {
+          "enum": ["fill", "fit", "stretch", "center", "tile"],
+          "default": "fill",
+          "title": "Placement",
+          "description": "Fill covers the screen and crops what does not fit. Fit shows the whole picture, with the desktop color beside it. Stretch covers the screen without keeping the picture's proportions. Center and tile show the picture at one pixel per logical unit, once in the middle or repeated from the top left."
         }
       }
     },

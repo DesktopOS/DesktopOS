@@ -157,7 +157,8 @@ within it, and `Settings list` prints every key every installed schema declares.
 write the owning domain's user file.
 
 The system declares `system.display`, the `system.appearance` colors and fonts
-([library/ui/style.md](ui/style.md)), the `system.mouse` and `system.touchpad` input settings
+([library/ui/style.md](ui/style.md)) and wallpaper
+([services/windows.md](../services/windows.md#the-desktop)), the `system.mouse` and `system.touchpad` input settings
 ([services/windows.md](../services/windows.md#mouse-and-touchpad-settings)) and what closing the lid
 does, `system.power` ([services/power.md](../services/power.md#the-lid)), which can be changed, and
 the read-only `system.boot` and `system.log` domains. The layering, the CLI and the generated window are general; what is

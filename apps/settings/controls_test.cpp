@@ -391,7 +391,8 @@ const char *kExampleSchema = R"json(
     "flags": {"type": "array", "title": "Flags", "minItems": 8, "maxItems": 8,
               "items": {"type": "boolean"},
               "default": [true, true, true, false, false, false, false, false]},
-    "color": {"type": "string", "format": "color", "title": "Accent", "default": "#123456"}
+    "color": {"type": "string", "format": "color", "title": "Accent", "default": "#123456"},
+    "note": {"type": "string", "title": "Note", "default": ""}
   }
 }
 )json";
@@ -896,6 +897,10 @@ void controls() {
   tree.update(form.view());
   check(!ui::enabled(tree.find("apply")->element), "an empty required field disables Apply");
   name->content.set("My Desktop");
+  tree.update(form.view());
+  check(form.field("apps.example.note")->content.get().empty() &&
+            ui::enabled(tree.find("apply")->element),
+        "a string the schema lets be empty leaves Apply enabled");
 
   // Applying writes each domain's own file, and a fresh registry reads them back.
   scale->content.set("1.25");
@@ -1123,12 +1128,16 @@ void appearance() {
   Store edited(schema);
   check(edited.loadText("",
                         "[colors]\nface = \"#102030\"\n[fonts.ui]\nsize = 14\n"
-                        "[fonts.monospace]\nsize = 16\n",
+                        "[fonts.monospace]\nsize = 16\n"
+                        "[wallpaper]\nimage = \"/User/Home/Beach.jpg\"\nplacement = \"tile\"\n",
                         error),
         "a user appearance loads");
   auto look = ui::Appearance::from(edited);
   check(look.colors.face == 0x00102030 && look.ui.size == 14 && look.monospace.size == 16,
         "user values are read");
+  check(look.wallpaper.image == "/User/Home/Beach.jpg" &&
+            look.wallpaper.placement == ui::Wallpaper::Placement::kTile,
+        "the wallpaper's path and placement are read");
   check(look.colors.text == ui::Colors{}.text && look.caption.bold,
         "and everything else keeps its default");
 

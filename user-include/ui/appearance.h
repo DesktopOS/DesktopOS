@@ -16,7 +16,7 @@ class Watcher;
 
 namespace desktop::ui {
 
-// The colors and fonts of the system.appearance settings domain, whose schema is
+// The colors, fonts and wallpaper of the system.appearance settings domain, whose schema is
 // library/ui/appearance.json; library/ui/style.md says where each is used. Colors are 0x00RRGGBB,
 // as drawing::opaque takes them.
 //
@@ -94,11 +94,25 @@ struct Export Font {
   bool operator==(const Font &) const = default;
 };
 
+// The picture on the desktop, from `wallpaper`. The compositor draws it; see
+// services/windows.md#the-desktop.
+struct Wallpaper {
+  // How the picture covers the screen, as the schema's `placement` describes.
+  enum class Placement { kFill, kFit, kStretch, kCenter, kTile };
+
+  // A path to an image file, or empty for none.
+  std::string image;
+  Placement placement = Placement::kFill;
+
+  bool operator==(const Wallpaper &) const = default;
+};
+
 struct Export Appearance {
   Colors colors;
   Font ui;
   Font caption{"Noto Sans", 12, true};
   Font monospace{"JetBrainsMono Nerd Font Mono", 12, false};
+  Wallpaper wallpaper;
 
   // The values a system.appearance store holds. A key that is missing, or not the shape the
   // schema declares, keeps its default here, so a store opened on another schema cannot produce a

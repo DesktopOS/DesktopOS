@@ -10,7 +10,8 @@ scales with the display.
 
 Colors and fonts are settings in the `system.appearance` domain, whose schema is
 [appearance.json](appearance.json). This document names colors by their key there (`colors.face`),
-and the schema holds their defaults.
+and the schema holds their defaults. The domain also holds the desktop's
+[wallpaper](../../services/windows.md#the-desktop).
 
 ## Principles
 

@@ -16,7 +16,8 @@ The [SDK](../../library/sdk.md) exports `png.h`, `pngconf.h`, `pnglibconf.h` and
 `libpng` pkg-config package with the pinned upstream version. It requires `zlib`.
 An SDK Meson consumer uses `dependency('libpng', version: '>=1.6')`; it does not
 need to bundle either shared library. Public headers use the standard libpng API.
-This port does not enable additional codecs in Skia or PNG support in FreeType.
+Skia's PNG decoder uses this library; see [its port](../skia/README.md). FreeType's PNG
+support is not enabled.
 
 [The SDK fixture](../../apps/testsuite/sdk/png.c) checks the installed shared
 libraries: header/runtime versions, RGBA memory encoding and decoding, stdio

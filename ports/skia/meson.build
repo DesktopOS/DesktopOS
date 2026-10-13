@@ -37,6 +37,26 @@ skia_public_flags = [
   '-I' + skia_root,
   '-I' + skia_root / 'include' / 'third_party' / 'vulkan',
 ]
+# The PNG (with ICO) and JPEG decoders, over the ports of libpng and libjpeg-turbo. Upstream's
+# png_decode_libpng and jpeg_decode targets in BUILD.gn name these files, without JPEG gain maps.
+# Only the target library has them: the host build has no libpng or libjpeg-turbo.
+skia_codec_sources = files(
+  '../../external/skia/src/codec/SkIcoCodec.cpp',
+  '../../external/skia/src/codec/SkJpegCodec.cpp',
+  '../../external/skia/src/codec/SkJpegDecoderMgr.cpp',
+  '../../external/skia/src/codec/SkJpegMetadataDecoderImpl.cpp',
+  '../../external/skia/src/codec/SkJpegSourceMgr.cpp',
+  '../../external/skia/src/codec/SkJpegUtility.cpp',
+  '../../external/skia/src/codec/SkPngCodec.cpp',
+  '../../external/skia/src/codec/SkPngCodecBase.cpp',
+  '../../external/skia/src/codec/SkPngCompositeChunkReader.cpp',
+)
+skia_codec_flags = [
+  '-DSK_CODEC_DECODES_ICO',
+  '-DSK_CODEC_DECODES_JPEG',
+  '-DSK_CODEC_DECODES_PNG',
+  '-DSK_CODEC_DECODES_PNG_WITH_LIBPNG',
+]
 # Skia's Vulkan memory allocator is AMD's VMA, at the revision Skia's DEPS pins. Its headers are
 # private to the Skia build; clients reach it through ports/skia/vulkan.cpp.
 skia_flags = ['-std=c++20', '-O3'] + skia_public_flags + [
