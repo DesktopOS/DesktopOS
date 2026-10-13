@@ -327,9 +327,10 @@ labelled too, with its own start as the base:
   reservation of their own by [memory.cpp](base/memory.cpp) rather than from the heap.
 - `heap`: the reservation the C library allocates from, `mmap` included.
 
-When a process takes a page fault or another exception that ends it, the kernel looks up
-the reservation holding the program counter and appends where it is to the report. A page
-fault's report does the same for the fault address:
+When a process takes a page fault or another exception that ends it, the kernel logs a
+report, in production builds as in test builds. It looks up the reservation holding the
+program counter and appends where it is to the report. A page fault's report does the
+same for the fault address:
 
 ```
 Page fault in process 12 (vkpresent) at (nullptr) outside any reservation (rip 0x100012e33d4 in libvulkan_radeon.so+0xcca3d4, not present read user)

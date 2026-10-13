@@ -40,8 +40,11 @@ allocator may be unreliable.
 
 Kernel diagnostics and panic output use the architecture's debug device directly
 (PC port `0xe9`, or PL011 on QEMU virt). `debugWrite` is available in production
-builds. `DbgPrintf` call sites remain conditional on `DBG`. The panic reason uses
-a lock-free output path because the panic may occur while a lock is held.
+builds. `DbgPrintf` call sites remain conditional on `DBG`; `reportPrintf` lines are
+written in every build, and report a program the kernel ended: for a page fault or
+another exception ([locating a fault](../library/loader.md#locating-a-fault)), or for
+want of memory. The panic reason uses a lock-free output path because the panic
+may occur while a lock is held.
 
 The first CPU entering panic claims the display and prints the reason before
 requesting that other CPUs stop. Concurrent or recursive panics halt without

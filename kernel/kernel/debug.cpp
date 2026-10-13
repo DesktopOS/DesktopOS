@@ -134,33 +134,48 @@ void panicWrite(const char *message) {
   }
 }
 
-#ifdef DBG
-
-void debugPrintf(const char *filename, int line, const char *text, ...) {
+namespace {
+// Formats one line after `prefix` and writes it with one debugWrite, so the line is the unit the
+// lock protects.
+void writeLine(const char *prefix, const char *text, va_list args) {
   char message[256];
-
-  // No processor number in the prefix, even though it would help with several processors sharing
-  // the port. Finding the caller's processor reads %gs:0, which an application processor has not
-  // programmed until well into its bring-up, so logging would fault exactly when it is most needed.
-  // debugWrite's lock keeps lines separate.
   size_t used = 0;
-  auto count = snprintf(message, countof(message), "%s <%d>: ", filename, line);
+  auto count = snprintf(message, countof(message), "%s", prefix);
   if (count > 0) {
     used = std::min(static_cast<size_t>(count), countof(message) - 1);
   }
 
-  va_list args;
-  va_start(args, text);
   count = vsnprintf(message + used, countof(message) - used, text, args);
-  va_end(args);
-
   if (count > 0) {
     used = std::min(used + static_cast<size_t>(count), countof(message) - 1);
   }
 
-  // One write rather than three, so a line is the unit the lock protects.
   message[used] = '\n';
   debugWrite(message, used + 1);
+}
+} // namespace
+
+void reportPrintf(const char *text, ...) {
+  va_list args;
+  va_start(args, text);
+  writeLine("", text, args);
+  va_end(args);
+}
+
+#ifdef DBG
+
+void debugPrintf(const char *filename, int line, const char *text, ...) {
+  // No processor number in the prefix, even though it would help with several processors sharing
+  // the port. Finding the caller's processor reads %gs:0, which an application processor has not
+  // programmed until well into its bring-up, so logging would fault exactly when it is most needed.
+  // debugWrite's lock keeps lines separate.
+  char prefix[128];
+  snprintf(prefix, countof(prefix), "%s <%d>: ", filename, line);
+
+  va_list args;
+  va_start(args, text);
+  writeLine(prefix, text, args);
+  va_end(args);
 }
 
 #else // DBG

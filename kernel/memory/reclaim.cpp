@@ -267,9 +267,9 @@ bool killLargestProcess() {
   }
 
   auto held = victim->addressSpace().ownedPages();
-  DbgPrintf("Out of memory: ending process %llu (%s), which owns %llu page(s)",
-            static_cast<unsigned long long>(victim->getId()), victim->getImageName().c_str(),
-            static_cast<unsigned long long>(held));
+  reportPrintf("Out of memory: ending process %llu (%s), which owns %llu page(s)",
+               static_cast<unsigned long long>(victim->getId()), victim->getImageName().c_str(),
+               static_cast<unsigned long long>(held));
 
   victim->exit(-1);
 

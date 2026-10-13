@@ -761,8 +761,8 @@ extern "C" void pageFaultHandler(TrapFrame *frame) {
         return;
       }
     } catch (const std::exception &e) {
-      DbgPrintf("Page fault in process %llu at %p could not be resolved: %s",
-                static_cast<unsigned long long>(currentProcess()->getId()), pointer, e.what());
+      reportPrintf("Page fault in process %llu at %p could not be resolved: %s",
+                   static_cast<unsigned long long>(currentProcess()->getId()), pointer, e.what());
     }
   }
 
@@ -778,15 +778,15 @@ extern "C" void pageFaultHandler(TrapFrame *frame) {
     currentProcess()->addressSpace().describe(address, touched, sizeof(touched));
     currentProcess()->addressSpace().describe(frame->rip, where, sizeof(where));
 
-    DbgPrintf("Page fault in process %llu (%s) at %p%s (rip %p%s,%s%s%s%s%s)",
-              static_cast<unsigned long long>(currentProcess()->getId()),
-              currentProcess()->getImageName().c_str(), pointer, touched,
-              reinterpret_cast<void *>(frame->rip), where,
-              (frame->errorCode & kFaultPresent) ? " protection" : " not present",
-              (frame->errorCode & kFaultWrite) ? " write" : " read",
-              (frame->errorCode & kFaultUser) ? " user" : " supervisor",
-              (frame->errorCode & kFaultReserved) ? " reserved" : "",
-              (frame->errorCode & kFaultFetch) ? " fetch" : "");
+    reportPrintf("Page fault in process %llu (%s) at %p%s (rip %p%s,%s%s%s%s%s)",
+                 static_cast<unsigned long long>(currentProcess()->getId()),
+                 currentProcess()->getImageName().c_str(), pointer, touched,
+                 reinterpret_cast<void *>(frame->rip), where,
+                 (frame->errorCode & kFaultPresent) ? " protection" : " not present",
+                 (frame->errorCode & kFaultWrite) ? " write" : " read",
+                 (frame->errorCode & kFaultUser) ? " user" : " supervisor",
+                 (frame->errorCode & kFaultReserved) ? " reserved" : "",
+                 (frame->errorCode & kFaultFetch) ? " fetch" : "");
 
     currentProcess()->exit(-1);
     terminateCurrentThread();

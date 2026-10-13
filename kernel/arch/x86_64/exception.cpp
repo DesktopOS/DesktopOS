@@ -37,10 +37,10 @@ static void terminateOrPanic(const char *what, TrapFrame *frame) {
     char where[kVmarLabelLength + 32];
     currentProcess()->addressSpace().describe(frame->rip, where, sizeof(where));
 
-    DbgPrintf("%s in process %llu (%s) at rip %p%s (error %lx)", what,
-              static_cast<unsigned long long>(currentProcess()->getId()),
-              currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->rip), where,
-              frame->errorCode);
+    reportPrintf("%s in process %llu (%s) at rip %p%s (error %lx)", what,
+                 static_cast<unsigned long long>(currentProcess()->getId()),
+                 currentProcess()->getImageName().c_str(), reinterpret_cast<void *>(frame->rip),
+                 where, frame->errorCode);
 
     currentProcess()->exit(-1);
     terminateCurrentThread();
