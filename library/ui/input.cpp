@@ -9,8 +9,13 @@ namespace desktop::ui {
 bool Input::accept(Tree &tree, const window::Event &event, const Id &popupTrigger) {
   if (event.kind == window::Input::kReset || event.kind == window::Input::kUnfocused ||
       event.kind == window::Input::kFocused) {
-    ++clipboardGeneration_;
-    clipboard_.reset();
+    // Losing the focus or the input ends clipboard work. Regaining the focus does not: a window
+    // host's overlay popup hands it back just after its menu asks for an edit, and the host passes
+    // on no loss while the popup has it.
+    if (event.kind != window::Input::kFocused) {
+      ++clipboardGeneration_;
+      clipboard_.reset();
+    }
     clicks_ = 0;
     leftShift_ = rightShift_ = caps_ = false;
     leftControl_ = rightControl_ = leftAlt_ = rightAlt_ = false;

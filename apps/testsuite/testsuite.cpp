@@ -13232,9 +13232,22 @@ static int usePopups() {
              desktop::ui::colorPicker("color", "Color", color.bind()),
              desktop::ui::field("edit", "", text.bind(), {.compact = true})});
       };
+      // Each popup takes the owner's focus and gives it back when it closes. The owner hears both
+      // on its own input, which can arrive after the popup's opening or closing shows here. A
+      // person's clicks and keys would come after them, so the checks wait for them too.
+      int losses = 0;
+      bool ownerFocused = true;
       desktop::ui::WindowHost::Options options;
       options.name = "overlay owner";
       options.idle = [&] { idle.set(); };
+      options.handled = [&](const desktop::window::Event &event, bool) {
+        if (event.kind == desktop::window::Input::kUnfocused) {
+          ++losses;
+          ownerFocused = false;
+        } else if (event.kind == desktop::window::Input::kFocused) {
+          ownerFocused = true;
+        }
+      };
       options.presented = [&] { drawn.set(); };
       desktop::ui::WindowHost host(executor, view, fonts, pictures, appearance.colors, options);
       auto opened = co_await dialog.openDialog(host.window(), "Overlay owner");
@@ -13245,6 +13258,9 @@ static int usePopups() {
       if (opened) {
         co_await drawn;
         auto &shown = host.tree();
+        auto handedOver = [&](int before) { return until([&] { return losses > before; }); };
+        auto handedBack = [&] { return until([&] { return ownerFocused && shown.active(); }); };
+        auto before = losses;
         shown.key(desktop::ui::Key::Tab);
         shown.key(desktop::ui::Key::Space);
         host.invalidate();
@@ -13253,12 +13269,15 @@ static int usePopups() {
         check(co_await until([&] { return desktop::ui::ComboBox::list(shown).shown; }) &&
                   desktop::ui::ComboBox::list(shown).count == 4,
               "the list's popup opens and the list fills the area it was granted");
+        check(co_await handedOver(before), "the list's popup takes the owner's focus");
         shown.key(desktop::ui::Key::End);
         shown.key(desktop::ui::Key::Enter);
         host.invalidate();
         check(co_await until([&] { return !shown.overlayHosted(); }) && value.get() == "Fourth",
               "choosing from the list writes the binding and closes its popup");
+        check(co_await handedBack(), "the list's popup gives the owner its focus back");
 
+        before = losses;
         check(shown.act("color/swatch", desktop::ui::Act::Expand), "the color panel opens");
         host.invalidate();
         check(co_await until([&] { return desktop::ui::ColorPicker::panel(shown).shown; }),
@@ -13267,9 +13286,11 @@ static int usePopups() {
         auto area = shown.overlayArea();
         check(panel.x == area.x && panel.y == area.y && panel.width == area.width,
               "the panel fills its popup, which may leave the window");
+        check(co_await handedOver(before), "the panel's popup takes the owner's focus");
         shown.key(desktop::ui::Key::Escape);
         host.invalidate();
         check(co_await until([&] { return !shown.overlayHosted(); }), "Escape closes the panel");
+        check(co_await handedBack(), "the panel's popup gives the owner its focus back");
 
         for (std::string_view action : {"copy", "paste"}) {
           text.set("Selected text");
@@ -13279,10 +13300,12 @@ static int usePopups() {
           check(shown.act("edit", desktop::ui::Act::Focus), "the field takes focus");
           shown.key(desktop::ui::Key::SelectAll);
           auto box = shown.find("edit")->bounds;
+          before = losses;
           check(shown.context(box.x + 4, box.y + 4), "a secondary press opens a text menu");
           host.invalidate();
           check(co_await until([&] { return shown.overlayArea().width > 0; }),
                 "the text menu opens in a popup");
+          check(co_await handedOver(before), "the text menu's popup takes the owner's focus");
           // Down selects Cut, then Copy, then Paste.
           for (int presses = action == "paste" ? 3 : 2; presses > 0; --presses) {
             shown.key(desktop::ui::Key::Down);
@@ -13292,6 +13315,8 @@ static int usePopups() {
           std::string copied;
           check(co_await until([&] { return !shown.overlayHosted(); }),
                 "choosing from the menu closes it");
+          // The paste may still be reading the clipboard when the focus comes back, and goes on.
+          check(co_await handedBack(), "the text menu's popup gives the owner its focus back");
           if (action == "copy") {
             // The copy completes on its own turn; ask until it shows.
             for (int tries = 0; tries < 100 && copied != "Selected text"; ++tries) {

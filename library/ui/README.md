@@ -425,7 +425,7 @@ write. Paste takes the first line, changes tabs to
 spaces, and rejects unsupported bytes or an over-limit resulting value atomically.
 An empty paste preserves selection. Edit completions check the same binding,
 value, selection and focused field, and are discarded after input reset or window
-focus transitions. Cut and paste are separate undo steps.
+focus loss. Cut and paste are separate undo steps.
 
 Whatever reads the window's input calls `Input::clipboard` whenever `clipboardPending()` is
 true after an event, as the [window host](#window-host) does; its result reports whether
