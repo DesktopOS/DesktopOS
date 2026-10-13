@@ -359,7 +359,12 @@ tools/faults.py build-x86_64/run.log
 The suite's `faults in labelled memory` test starts two children that fault: one calls a
 function in the [test plugin](../apps/testsuite/plugin.cpp) that faults, and one overflows
 a thread's stack into its guard page. Every headless run therefore leaves a report in an
-opened object and one in `thread-stacks` for `faults.py --all` to show.
+opened object and one in `thread-stacks` for `faults.py --all` to show. The `no execution
+from read/write memory` test that follows leaves seven more, each a fetch from `heap`: its
+children write a return instruction into memory allocated read/write in different ways
+(`malloc` blocks large and small, from a second thread, `desktop::base::allocate` pages
+first touched by a write or a read, and one made read-only) and call it. Each logs the
+address it is about to call, which is how `faults.py` knows those faults were meant.
 
 ## Thread-local storage
 

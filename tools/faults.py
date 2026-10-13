@@ -56,6 +56,10 @@ EXPECTED = (
 # was. Recognized by the preceding line rather than its own.
 KILLED = re.compile(r"Out of memory: ending process (\d+)")
 
+# The children that call code written to read/write memory, which fault at an address in the heap or a reservation
+# rather than in a function. Each logs the address it is about to call, and a fault fetching from it was the point.
+CALLED = re.compile(r"Calling .* memory at (0x[0-9a-f]+); the kernel should end this process")
+
 # The rest, recognized by the function running rather than the address. The suite names every child it expects to fault
 # with a name ending in Child (see apps/testsuite/testsuite.cpp), so the symbol says whether a fault was the point of a
 # test or the reason it failed.
@@ -251,36 +255,41 @@ def main() -> int:
     if not tool:
         print("llvm-symbolizer was not found; addresses are printed unresolved.", file=sys.stderr)
 
+    with open(arguments.log, encoding="utf-8", errors="replace") as log:
+        lines = log.readlines()
+
+    # A child's line can reach the log after the kernel's report of the fault it announced.
+    called = {calling.group(1) for line in lines if (calling := CALLED.search(line))}
+
     killed = set()
     unexpected = 0
 
-    with open(arguments.log, encoding="utf-8", errors="replace") as log:
-        for line in log:
-            victim = KILLED.search(line)
-            if victim:
-                killed.add(victim.group(1))
-                continue
+    for line in lines:
+        victim = KILLED.search(line)
+        if victim:
+            killed.add(victim.group(1))
+            continue
 
-            fault = match(line)
-            if not fault:
-                continue
+        fault = match(line)
+        if not fault:
+            continue
 
-            process, name = fault.group("process"), fault.group("name")
-            at = fault.groupdict().get("at")
-            where = resolve(tool, files, fault)
+        process, name = fault.group("process"), fault.group("name")
+        at = fault.groupdict().get("at")
+        where = resolve(tool, files, fault)
 
-            deliberate = (name, at) in EXPECTED or process in killed or bool(DELIBERATE.search(where))
+        deliberate = (name, at) in EXPECTED or process in killed or at in called or bool(DELIBERATE.search(where))
 
-            if deliberate and not arguments.all:
-                continue
+        if deliberate and not arguments.all:
+            continue
 
-            if not deliberate:
-                unexpected += 1
+        if not deliberate:
+            unexpected += 1
 
-            note = " (the suite meant this one)" if deliberate else ""
-            touched = fault.groupdict().get("touched") or ""
-            print(f"{name} ({process}){' at ' + at + touched if at else ''}, {fault.group('how')}{note}")
-            print("    " + where)
+        note = " (the suite meant this one)" if deliberate else ""
+        touched = fault.groupdict().get("touched") or ""
+        print(f"{name} ({process}){' at ' + at + touched if at else ''}, {fault.group('how')}{note}")
+        print("    " + where)
 
     if not unexpected and not arguments.all:
         print("No unexpected faults.")

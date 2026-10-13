@@ -16923,6 +16923,110 @@ static int stackOverflowChild() {
   return 2;
 }
 
+// Writes a return instruction at `code`.
+static void writeReturn(void *code) {
+#if defined(__x86_64__)
+  static constexpr uint8_t kReturn[] = {0xc3};
+#elif defined(__aarch64__)
+  static constexpr uint8_t kReturn[] = {0xc0, 0x03, 0x5f, 0xd6};
+#endif
+
+  memcpy(code, kReturn, sizeof(kReturn));
+  __builtin___clear_cache(static_cast<char *>(code), static_cast<char *>(code) + sizeof(kReturn));
+}
+
+// Calls the return instruction at `code` in memory that must not be executable, so the call should
+// end the process with a fetch fault; returning means it ran. The line logged first is how
+// tools/faults.py tells this fault from one the suite did not mean.
+[[gnu::noinline]] static int callChild(const char *kind, void *code) {
+  desktop::base::logInfo("Calling %s memory at %p; the kernel should end this process.", kind,
+                         code);
+  reinterpret_cast<void (*)()>(code)();
+
+  desktop::base::logError("Calling %s memory at %p returned.", kind, code);
+  return 2;
+}
+
+static int executeChild(const char *kind, void *code) {
+  writeReturn(code);
+  return callChild(kind, code);
+}
+
+// The ways a heap comes by read/write memory, each run in its own child by executeChild. Any exit
+// code this returns means the memory was executable or the variant could not be set up.
+static int executeMemoryChild(const char *variant) {
+  constexpr size_t kPageSize = 0x1000;
+
+  if (!strcmp(variant, "malloc-small")) {
+    return executeChild("a small malloc block's", malloc(64));
+  }
+
+  // Past mimalloc's huge block threshold, so the block has its own fresh pages, and far enough in
+  // that the page holding the code is the first one touched.
+  if (!strcmp(variant, "malloc-large")) {
+    constexpr size_t kSize = 64 * 1024 * 1024;
+    auto *block = static_cast<uint8_t *>(malloc(kSize));
+    return block ? executeChild("a large malloc block's", block + kSize - kPageSize) : 1;
+  }
+
+  // From a thread other than the first, which may be running on another processor.
+  if (!strcmp(variant, "malloc-thread")) {
+    pthread_t thread;
+    if (pthread_create(
+            &thread, nullptr,
+            [](void *) -> void * {
+              return reinterpret_cast<void *>(static_cast<uintptr_t>(
+                  executeChild("another thread's malloc block's", malloc(64))));
+            },
+            nullptr)) {
+      return 1;
+    }
+    pthread_join(thread, nullptr);
+    return 2;
+  }
+
+  uintptr_t region = 0;
+  constexpr size_t kRegionSize = 16 * kPageSize;
+  if (desktop::base::allocate(0, kRegionSize, desktop::MemoryPermissions::kReadWrite, &region) !=
+      desktop::SystemCallError::kSuccess) {
+    return 1;
+  }
+  auto *page = reinterpret_cast<uint8_t *>(region) + 8 * kPageSize;
+
+  // Writing the code is the page's first touch.
+  if (!strcmp(variant, "allocate-untouched")) {
+    return executeChild("freshly allocated", page);
+  }
+
+  // Read first, so the page is produced by a read fault and only then written.
+  if (!strcmp(variant, "allocate-read")) {
+    if (*reinterpret_cast<volatile uint8_t *>(page + 64)) {
+      return 1;
+    }
+    return executeChild("read-before-written", page);
+  }
+
+  // Every page written before the code, and the region's last page written after it too.
+  if (!strcmp(variant, "allocate-written")) {
+    memset(reinterpret_cast<void *>(region), 0x5a, kRegionSize);
+    return executeChild("already written", page);
+  }
+
+  // Written, then made read-only, which rebuilds the entries.
+  if (!strcmp(variant, "allocate-protected")) {
+    writeReturn(page);
+    if (desktop::base::protect(reinterpret_cast<uintptr_t>(page), kPageSize,
+                               desktop::MemoryPermissions::kRead) !=
+        desktop::SystemCallError::kSuccess) {
+      return 1;
+    }
+    return callChild("read-only", page);
+  }
+
+  desktop::base::logError("No memory variant named %s.", variant);
+  return 1;
+}
+
 // Launches TestSuite with `argument` and checks the kernel ended it for faulting. What the fault
 // report says is tools/faults.py's to check.
 static desktop::base::Task faultingChildLauncher(desktop::base::Executor &executor,
@@ -16996,6 +17100,40 @@ static int faultsInLabelledMemory() {
   debugf("Faulting inside an opened object and off the end of a thread stack:\n");
 
   return runFaultingChild("--opened-object-fault") + runFaultingChild("--stack-overflow");
+}
+
+// Read/write memory is never executable, however it was allocated or first touched. Each variant
+// calls code written into such memory in its own child, which the fetch should end; see
+// executeMemoryChild. The suite runs the same code itself from read/execute memory first.
+static int executesNoData() {
+  debugf("Calling code written to read/write memory:\n");
+
+  // The control: the same instruction, written the same way, runs once its page is made read and
+  // execute. Without it a wrong encoding or a trapping cache flush would pass as a fetch fault.
+  constexpr size_t kPageSize = 0x1000;
+  uintptr_t region = 0;
+  if (desktop::base::allocate(0, kPageSize, desktop::MemoryPermissions::kReadWriteExecute,
+                              &region) != desktop::SystemCallError::kSuccess) {
+    debugf("  allocating read/write/execute memory failed.\n");
+    return 1;
+  }
+  writeReturn(reinterpret_cast<void *>(region));
+  if (desktop::base::protect(region, kPageSize, desktop::MemoryPermissions::kReadExecute) !=
+      desktop::SystemCallError::kSuccess) {
+    debugf("  making the code read/execute failed.\n");
+    return 1;
+  }
+  reinterpret_cast<void (*)()>(region)();
+  desktop::base::release(region, kPageSize);
+
+  int failures = 0;
+  for (auto *argument :
+       {"--execute=malloc-small", "--execute=malloc-large", "--execute=malloc-thread",
+        "--execute=allocate-untouched", "--execute=allocate-read", "--execute=allocate-written",
+        "--execute=allocate-protected"}) {
+    failures += runFaultingChild(argument);
+  }
+  return failures;
 }
 
 // Faults on eight cold compressed files on the system volume at once, two runs of each. DesktopFs
@@ -22926,6 +23064,9 @@ int main(int argc, char *argv[], char *[]) {
   if ((argc == 2) && !strcmp(argv[1], "--stack-overflow")) {
     return stackOverflowChild();
   }
+  if ((argc == 2) && !strncmp(argv[1], "--execute=", 10)) {
+    return executeMemoryChild(argv[1] + 10);
+  }
   printf("Running system tests from %s.\n", argv[0]);
   debugf("Started with %d argument(s).\n", argc);
 
@@ -23205,6 +23346,10 @@ int main(int argc, char *argv[], char *[]) {
   }
 
   if (auto result = runTest("faults in labelled memory", faultsInLabelledMemory)) {
+    return result;
+  }
+
+  if (auto result = runTest("no execution from read/write memory", executesNoData)) {
     return result;
   }
 
