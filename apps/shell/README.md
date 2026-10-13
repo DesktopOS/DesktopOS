@@ -13,6 +13,8 @@ Clicking a menu or slider's bar button again dismisses its popup. Clicking a dif
 popup button switches to that popup. This uses the shared
 [popup trigger input handling](../../library/ui/README.md#interaction).
 
+The [launcher proposal](launcher.md) replaces the launch field and the power menu.
+
 Type an installed name such as `Settings` or `Terminal`, then press Enter or click
 Launch; Launch is the bar's default button, disabled while the field is empty.
 Submitting clears the field. Names are case-sensitive; a bare name resolves to an
