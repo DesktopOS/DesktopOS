@@ -1,6 +1,7 @@
 #include "launcher.h"
 #include "launcher_view.h"
 #include "model.h"
+#include "notice.h"
 #include <algorithm>
 #include <applications/catalog.h>
 #include <base/log.h>
@@ -8,6 +9,7 @@
 #include <base/registry.h>
 #include <base/rpc/client.h>
 #include <base/timer.h>
+#include <chrono>
 #include <cstdio>
 #include <ctime>
 #include <dirent.h>
@@ -153,6 +155,7 @@ public:
     catalogWatcher_.reset();
     bar_.stop();
     timer_.close();
+    noticeTimer_.close();
     // These service watches wait for a change.
     if (compositorTransport_) {
       compositorTransport_->stop();
@@ -192,6 +195,7 @@ public:
         std::make_unique<applications::Watcher>(executor_, catalog_, [this] { rebuildLauncher(); });
     findInstalled();
     rebuildLauncher();
+    noticeTimer_ = base::Timer::create();
     executor_.spawn(clock());
     executor_.spawn(power());
     executor_.spawn(followVolume());
@@ -211,6 +215,10 @@ private:
     options.intercept = [this](const window::Event &event) {
       if (event.kind == window::Input::kLauncher) {
         toggleLauncher();
+        return true;
+      }
+      if (event.kind == window::Input::kBrightnessKey || event.kind == window::Input::kVolumeKey) {
+        notify(event.kind == window::Input::kBrightnessKey ? Notice::kBrightness : Notice::kVolume);
         return true;
       }
       return false;
@@ -1030,6 +1038,65 @@ private:
     invalidate();
   }
 
+  // The notification a brightness or volume key shows: the level, at the right under the bar, until
+  // kNoticeTime after the last such key. Only the keys show one; see apps/shell/launcher.md.
+  enum class Notice { kBrightness, kVolume };
+  static constexpr auto kNoticeTime = std::chrono::milliseconds(1500);
+  static constexpr float kNoticeWidth = 240;
+
+  void notify(Notice kind) {
+    // A key for a level the shell cannot show, as on a display without a backlight.
+    if ((kind == Notice::kBrightness && !model_.backlight) ||
+        (kind == Notice::kVolume && !model_.audio)) {
+      return;
+    }
+    notice_ = kind;
+    noticeUntil_ = std::chrono::steady_clock::now() + kNoticeTime;
+    if (!noticing_) {
+      noticing_ = true;
+      executor_.spawn(hideNotice());
+    }
+    invalidate();
+  }
+
+  base::Task hideNotice() {
+    Work held(*this);
+    while (running_ && notice_) {
+      auto now = std::chrono::steady_clock::now();
+      if (now >= noticeUntil_) {
+        notice_.reset();
+        invalidate();
+        break;
+      }
+      noticeTimer_.setAfter(
+          std::chrono::duration_cast<std::chrono::microseconds>(noticeUntil_ - now));
+      if (co_await base::Awaitable(executor_, noticeTimer_.handle()) != SystemCallError::kSuccess) {
+        break;
+      }
+    }
+    noticing_ = false;
+  }
+
+  ui::Popup noticePopup(Notice kind) {
+    auto brightness = kind == Notice::kBrightness;
+    auto percent = brightness ? model_.brightness.get() : model_.volume.get();
+    auto text = std::to_string(std::lround(percent)) + "%";
+    auto shown = ui::label("percent", text);
+    shown.width = model_.measure ? std::ceil(model_.measure("100%")) : 32.0f;
+    auto content = ui::row("notice",
+                           {ui::icon("glyph", brightness ? ui::Icon::Brightness : ui::Icon::Volume,
+                                     brightness ? "Brightness" : "Volume"),
+                            notice::meter("meter", percent), std::move(shown)},
+                           {.gap = 10});
+    auto popup = ui::hud("notice", std::move(content), kNoticeWidth, 22 + 2 * Model::kPadding,
+                         ui::HudPlace::Notification);
+    popup.title = brightness ? "Brightness" : "Volume";
+    popup.padding = Model::kPadding;
+    popup.interactive = false;
+    popup.colors = hudColors_;
+    return popup;
+  }
+
   // The launcher: a tree of menus and actions, searched as it is typed in, shown as a HUD surface
   // the compositor places. See apps/shell/launcher.md.
 
@@ -1432,6 +1499,9 @@ private:
   // undo snapshots.
   ui::Element view() {
     auto bar = model_.view();
+    if (notice_) {
+      bar.popups.push_back(noticePopup(*notice_));
+    }
     // Declared on the launcher's icon, so a click there that dismisses it does not open it again.
     if (launcherOpen_) {
       for (auto &child : bar.children) {
@@ -1655,6 +1725,12 @@ private:
   // dialogs are the panel's. See services/windows.md.
   std::optional<Surface> shown_;
   uint64_t surfaceRevision_ = 0;
+
+  // The notification showing, if any, until when, and whether a task is waiting to hide it.
+  std::optional<Notice> notice_;
+  std::chrono::steady_clock::time_point noticeUntil_;
+  bool noticing_ = false;
+  base::Timer noticeTimer_;
 
   // The launcher: whether it is open, what is typed in it, the first row shown, its model, and the
   // installed programs it lists. Its colors are the HUD's.

@@ -224,8 +224,8 @@ Super+Space reaches the captured window, as other shortcuts do.
 
 The same event carries brightness and volume key presses, which the compositor already handles.
 The Shell shows a passive HUD notification with the new level, which it learns from the
-`Compositor.brightness` and `Audio.masterVolume` watches it already keeps, and hides it after a
-moment. Changes made with the bar's sliders or in Settings show no notification.
+`Compositor.brightness` and `Audio.masterVolume` watches it already keeps, and hides it 1.5 seconds
+after the last key. Changes made with the bar's sliders or in Settings show no notification.
 
 ## The bar
 
@@ -249,5 +249,5 @@ takes the field's place at the left, after the workspace button. The status line
    surfaces](../../services/windows.md#hud-surfaces) with their focus and fullscreen rules.
 4. Done: translucent window buffers, and the HUD colors.
 5. Done: the launcher in the Shell; the bar's power menu and launch field went.
-6. Volume and brightness notifications.
+6. Done: volume and brightness notifications ([README](README.md#notifications)).
 7. Application icons: the Apps set, bundle icons through the SDK, and frame caption icons.

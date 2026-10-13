@@ -341,8 +341,10 @@ base::Task WindowHost::openPopup(Session &session) {
       session.width = popup.width;
       session.height = popup.height;
       // A press on the element it is declared on that dismisses it is consumed, as for an anchored
-      // popup, so the element can close it as well as open it.
-      trigger_ = session.anchor;
+      // popup, so the element can close it as well as open it. A passive one is never dismissed so.
+      if (popup.interactive) {
+        trigger_ = session.anchor;
+      }
       opened = co_await window_.openHud(shown.window(), width, height,
                                         popup.place == HudPlace::Notification
                                             ? window::HudPlacement::kNotification

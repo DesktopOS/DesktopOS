@@ -106,6 +106,18 @@ shell ignores what it hears, since those answers are behind the slider; a change
 compositor makes after the last move is answered after that move's reply, so it still
 reaches the slider.
 
+## Notifications
+
+A brightness or volume key shows the level it left in a passive
+[HUD surface](../../services/windows.md#hud-surfaces) at the right under the bar: the key's
+picture, a meter and the percentage, in the HUD's colors ([notice.h](notice.h)). It stays for
+1.5 seconds after the last such key, and a key held down keeps it up, following the level as the
+service reports it. The compositor sends the keys to the panel as
+[panel events](../../services/windows.md#panel-events) once it has applied them, so a slider or
+Settings changing the level shows nothing. A brightness key on a display without a backlight the
+system sets, or a volume key before Audio answers, shows nothing either. Nothing tests this
+automatically; it was checked on the screen under QEMU with the volume keys.
+
 ## Volume
 
 The speaker icon opens a volume overlay with the same percentage, slider, focus,
